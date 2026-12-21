@@ -18,7 +18,7 @@ use winapi::{
     shared::{
         minwindef::{BOOL, DWORD, FALSE, HINSTANCE, LPARAM, LRESULT, TRUE, UINT, WPARAM},
         windef::{HBRUSH, HDC, HMONITOR, HWND, LPRECT, RECT},
-        winerror::{ERROR_ACCESS_DENIED, S_OK},
+        winerror::S_OK,
     },
     um::{
         dwmapi::{
@@ -203,7 +203,8 @@ fn watch(mut desktops: Vec<CoveredDesktop>, opacity: u8) -> ! {
 }
 
 fn start_covering(name: String, opacity: u8, covered: Option<mpsc::Sender<()>>) -> CoveredDesktop {
-    let checks = Arc::new(AtomicU32::new(0));
+    // Not zero, so that a thread which hangs before its first check is noticed as well.
+    let checks = Arc::new(AtomicU32::new(1));
     let thread = {
         let (name, checks) = (name.clone(), Arc::clone(&checks));
         thread::Builder::new()
@@ -244,9 +245,11 @@ fn cover_desktop(
     let mut covers = Vec::new();
     let mut tally = Tally::new(FAILED_CHECKS);
     let mut first_thread = Listener::new();
+    let mut fault_since_last_check = None;
     loop {
         let is_visible = may_be_on_screens(desktop);
-        let held = hold_screens(&mut covers, is_user_desktop, is_visible, opacity);
+        let now = hold_screens(&mut covers, is_user_desktop, is_visible, opacity);
+        let held = fault_since_last_check.take().map_or(now, Err);
         if held.is_ok() && !covers.is_empty() {
             if let Some(covered) = covered.take() {
                 if covered.send(()).is_err() {
@@ -269,8 +272,9 @@ fn cover_desktop(
             return;
         }
         while let Work::ScreensChanged = next_work() {
-            // The next check judges the result.
-            let _ = hold_screens(&mut covers, is_user_desktop, is_visible, opacity);
+            // This repairs at once, and the next check counts what it found.
+            let found = hold_screens(&mut covers, is_user_desktop, is_visible, opacity);
+            fault_since_last_check = found.err().or(fault_since_last_check);
         }
     }
 }

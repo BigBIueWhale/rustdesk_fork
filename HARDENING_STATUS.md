@@ -13794,10 +13794,10 @@ sandbox implementation and checker-repair history remain in Git.
   writable, permissive, or mixed seeds.
 
   The dependency-controlled JVM no longer executes against a virtiofs-backed writable output or directly
-  memory-maps its SDK/Maven classpath archives through virtiofs. The transaction makes independently validated
-  guest-local projections of the exact Android SDK closure (including the pinned command-line-tools archive for
-  closure validation) and the `rustls-platform-verifier-android` Maven repository, then shadow-mounts only the
-  SDK and Maven subtrees read-only at their canonical `/online` paths. The canonical inputs remain read-only.
+  memory-maps its SDK classpath archives through virtiofs. The transaction makes an independently validated
+  guest-local projection of the exact Android SDK closure (including the pinned command-line-tools archive for
+  closure validation), then shadow-mounts only the SDK subtree read-only at its canonical `/online` path. The
+  canonical inputs remain read-only.
   Gradle writes one different-filesystem guest-local producer root; only after exit does trusted code revalidate
   canonical and projected inputs, normalize and digest the quiescent output, import it into the still-unmounted
   durable candidate, require producer-before/import/producer-after/durable digests to agree, and publish.

@@ -25,22 +25,27 @@ use pake::{Initiator, PakeError, Responder, Step1, Step2, Step3, Step4, CI_PORT}
 use protobuf::Message as _;
 use sodiumoxide::crypto::secretbox::{self, Key, Nonce};
 
-/// Per-step bounded-read deadline (R-P14b). Matches the inherited
-/// CONNECT_TIMEOUT/READ_TIMEOUT of 18 s; the timeout is the sole bound on a peer
-/// that opens the connection and then stalls (the codec returns no error on a
-/// dribbled frame).
+/// Per-step bounded I/O deadline (R-P14b). Matches the inherited
+/// CONNECT_TIMEOUT/READ_TIMEOUT of 18 s. It bounds each send and the initiator's wait for
+/// step ②. [`RESPONDER_HANDSHAKE_TIMEOUT_MS`] bounds the responder as a whole and the
+/// initiator's wait for step ④.
 const HANDSHAKE_STEP_TIMEOUT_MS: u64 = 18_000;
-/// R1(a) DoS hardening — a SHORTER deadline for the responder's FIRST inbound step
-/// (WAIT_1) ONLY. A legitimate viewer prepares its credential before acquiring the socket and
-/// sends CPace step ① as the very first frame immediately after TCP connect, so 5 s does not reject
-/// a real first step even over a high-latency/lossy link (worst realistic case ~1–3 s incl.
-/// TCP retransmits). But it slashes the pre-key silent-hold: an attacker who opens a
-/// connection and then sends nothing pins its R-T1 handshake permit for 5 s, not 18 s
-/// (~3.6× less capacity consumed per slot → ~3.6× the flood rate to saturate). Every
-/// LATER step keeps the full 18 s — post-step-① progress legitimately involves crypto
-/// plus a network round-trip, so it must not be rushed. Responder WAIT_1 is the only
-/// recv an UNAUTHENTICATED internet attacker drives, so it is the only one shortened.
+/// The responder's deadline for step ①. A viewer derives its credential before it opens the
+/// socket and sends step ① as its first frame, so this wait covers one flight and its
+/// retransmission, not computation.
 const HANDSHAKE_FIRST_STEP_TIMEOUT_MS: u64 = 5_000;
+/// One absolute deadline for the whole responder handshake (R-P14b), and therefore the longest
+/// time one unauthenticated connection can hold its R-T1 pre-key slot.
+///
+/// Both responder waits are driven by an unauthenticated peer: step ① needs no password, so
+/// anyone can send a valid one and then withhold step ③. A per-step deadline alone would let
+/// such a peer hold the slot for the sum of the steps.
+///
+/// An honest viewer needs one round trip plus two scalar multiplications between step ① and
+/// step ③; its Argon2id derivation finished before it connected. With RFC 6298's first
+/// retransmission timeout of three round-trip times, losing one segment in each direction costs
+/// about seven round trips, so 10 s carries a 1 s mobile round trip with margin.
+pub const RESPONDER_HANDSHAKE_TIMEOUT_MS: u64 = 10_000;
 /// The pre-key frame cap (R-S7 / R-P14b). Each CPace step is ≤ ~120 B; this bounds
 /// the only attacker-reachable parser before keying.
 const MAX_CPACE_PACKET: usize = 4096;
@@ -60,12 +65,13 @@ pub const MAX_SESSION_PACKET: usize = 32 * 1024 * 1024;
 pub enum HandshakeError {
     /// R-P3 key-confirmation tag mismatch — the sole online-guess event.
     Confirmation,
-    /// The initiator successfully submitted step ③ but could not obtain step ④.
-    /// The responder may have rejected the initiator's confirmation (for example,
-    /// because the PRSs differ), or the transport/peer may have failed before its
-    /// confirmation arrived. This ambiguity is intentionally preserved: it is a
-    /// local credential-replacement opportunity, not proof of a password guess,
-    /// and therefore never feeds the responder's per-source limiter.
+    /// The peer closed the connection after the initiator submitted step ③, without
+    /// step ④ and before the responder's own deadline could have closed it. The
+    /// responder may have rejected the initiator's confirmation (for example,
+    /// because the PRSs differ), or the peer may have failed at that moment. This
+    /// ambiguity is intentionally preserved: it is a local credential-replacement
+    /// opportunity, not proof of a password guess, and therefore never feeds the
+    /// responder's per-source limiter.
     PeerConfirmationUnavailable,
     /// Wrong / duplicate / out-of-order oneof variant, an unset union, a
     /// length-invalid field, or a decode failure (R-P14a). Does not feed the limiter.
@@ -209,8 +215,8 @@ async fn send_cpace(stream: &mut FramedStream, msg: Cpace) -> HResult<()> {
     // MALICIOUS ROUTER manipulating TCP flow control (a forged zero-window advertisement, or dropping
     // the peer's ACKs) can stall ANY send regardless of frame size, leaving `poll_write` Pending
     // forever. Without this deadline the responder/initiator would block inside `send` indefinitely,
-    // holding its R-T1 handshake permit (+ task + fd); 256 such stalled connections exhaust the
-    // semaphore and deny legitimate handshakes, and keepalive cannot help (the router ACKs probes
+    // holding its R-T1 handshake slot (+ task + fd); enough such stalled connections exhaust the
+    // slots and deny legitimate handshakes, and keepalive cannot help (the router ACKs probes
     // while holding the window at zero). The bound is therefore the DEADLINE, not the frame size. A
     // timeout aborts the handshake fail-closed (HandshakeError::Io); the stream is then dropped, so
     // the partially-flushed pre-key frame is discarded (no cipher is engaged yet, so no nonce state).
@@ -246,15 +252,30 @@ pub async fn run_responder(stream: &mut FramedStream, password: &str) -> HResult
 /// PLUS the [`Transcript`] (`sid`/`Ya`/`Yb`) that binds this PAKE session. Caller
 /// installs the keys and passes any failure to [`record_handshake_failure`],
 /// which alone owns the R-P14c limiter taxonomy.
+///
+/// The complete exchange, sends included, ends within [`RESPONDER_HANDSHAKE_TIMEOUT_MS`].
+/// Expiry drops the pake state, whose secrets are wiped by their owners, and is an
+/// [`HandshakeError::Io`] abort that never feeds the limiter.
 pub async fn run_responder_with_transcript(
+    stream: &mut FramedStream,
+    password: &str,
+) -> HResult<(DirectionalKeys, Transcript)> {
+    crate::timeout(
+        RESPONDER_HANDSHAKE_TIMEOUT_MS,
+        drive_responder(stream, password),
+    )
+    .await
+    .unwrap_or(Err(HandshakeError::Io))
+}
+
+async fn drive_responder(
     stream: &mut FramedStream,
     password: &str,
 ) -> HResult<(DirectionalKeys, Transcript)> {
     stream.set_max_packet_length(MAX_CPACE_PACKET); // R-S7, before the first byte
     let responder = Responder::new(password, CI_PORT)?;
 
-    // WAIT_1: accept ONLY step ① (R-P14a). Shorter deadline (R1(a)) — this is the only
-    // recv an unauthenticated internet attacker drives; a real viewer's step ① is immediate.
+    // WAIT_1: accept ONLY step ① (R-P14a). A real viewer's step ① is immediate.
     let step1 = match recv_cpace(stream, HANDSHAKE_FIRST_STEP_TIMEOUT_MS).await?.union {
         Some(CpaceUnion::Step1(s)) => to_step1(&s)?,
         _ => return Err(HandshakeError::Protocol),
@@ -262,7 +283,8 @@ pub async fn run_responder_with_transcript(
     let (responder, step2) = responder.recv_step1(&step1)?;
     send_cpace(stream, from_step2(&step2)).await?;
 
-    // WAIT_3: accept ONLY step ③. Full deadline — the initiator did crypto + a round-trip.
+    // WAIT_3: accept ONLY step ③. The peer is still unauthenticated here; the whole-handshake
+    // deadline is what bounds this wait.
     let step3 = match recv_cpace(stream, HANDSHAKE_STEP_TIMEOUT_MS).await?.union {
         Some(CpaceUnion::Step3(s)) => to_step3(&s)?,
         _ => return Err(HandshakeError::Protocol),
@@ -293,6 +315,10 @@ pub async fn run_initiator_with_transcript(
     password: &str,
 ) -> HResult<(DirectionalKeys, Transcript)> {
     stream.set_max_packet_length(MAX_CPACE_PACKET);
+    // The responder starts its deadline when it accepts, and its close takes a flight to reach us.
+    // A close seen before this much time has passed therefore has another cause.
+    let started = Instant::now();
+    let responder_deadline = Duration::from_millis(RESPONDER_HANDSHAKE_TIMEOUT_MS);
     let (initiator, step1) = Initiator::new(password, CI_PORT)?;
     send_cpace(stream, from_step1(&step1)).await?;
 
@@ -304,15 +330,23 @@ pub async fn run_initiator_with_transcript(
     let (initiator, step3) = initiator.recv_step2(&step2)?;
     send_cpace(stream, from_step3(&step3)).await?;
 
-    // WAIT_4: accept ONLY step ④; verify the responder's tag (R-P3). Initiator side — full 18 s.
-    // A responder with a different PRS rejects our step ③ and closes without a step ④. Once step ③
-    // was successfully submitted, an I/O abort is therefore intrinsically ambiguous: it can be a
-    // credential rejection, transport loss, or a hostile peer. Preserve that exact stage instead of
-    // collapsing it into the early-handshake `Io` class or claiming that the password was wrong.
-    let step4_message = match recv_cpace(stream, HANDSHAKE_STEP_TIMEOUT_MS).await {
-        Ok(message) => message,
-        Err(HandshakeError::Io) => return Err(HandshakeError::PeerConfirmationUnavailable),
-        Err(error) => return Err(error),
+    // WAIT_4: accept ONLY step ④; verify the responder's tag (R-P3). The responder answers or
+    // closes within its own deadline, which began before step ②, so a longer wait cannot help.
+    //
+    // A responder with a different PRS rejects our step ③ and closes at once, without a step ④. So
+    // a close is ambiguous: it can be a credential rejection, a peer failure or a hostile peer.
+    // Preserve that exact stage instead of claiming that the password was wrong. Silence, or a
+    // close that the responder's deadline explains, is a slow or broken path and says nothing
+    // about the credential.
+    let answer = crate::timeout(RESPONDER_HANDSHAKE_TIMEOUT_MS, stream.next())
+        .await
+        .map_err(|_| HandshakeError::Io)?;
+    let step4_message = match answer {
+        Some(Ok(bytes)) => Cpace::parse_from_bytes(&bytes).map_err(|_| HandshakeError::Protocol)?,
+        Some(Err(_)) | None if started.elapsed() < responder_deadline => {
+            return Err(HandshakeError::PeerConfirmationUnavailable)
+        }
+        Some(Err(_)) | None => return Err(HandshakeError::Io),
     };
     let step4 = match step4_message.union {
         Some(CpaceUnion::Step4(s)) => to_step4(&s)?,
@@ -731,8 +765,8 @@ lazy_static::lazy_static! {
 }
 
 /// True if `source` may attempt a handshake; false if it has exceeded the online-
-/// guess rate within the current window (R-S10). MUST be called before the
-/// scalar-mult (R-P14c) so a blocked source costs almost nothing.
+/// guess rate within the current window (R-S10). The accept loop asks before it
+/// claims a pre-key slot or spawns a task, so a blocked source costs one lookup.
 pub fn guess_limiter_allows(source: IpAddr) -> bool {
     let source = source.to_canonical();
     let map = GUESS_FAILURES.lock().unwrap();

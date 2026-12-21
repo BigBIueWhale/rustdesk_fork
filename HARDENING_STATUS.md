@@ -14,10 +14,10 @@ universal model count. Reproduce it with
 `/bin/bash scripts/smoke-verifier-vm-authority.sh --ledger-token-count`.
 Add `--requirements` to count the sealed `requirements.html` in the same VM with
 the same method, controls and round trip; each result binds its own complete input.
-Its storage profile admits the unchanged 2 GiB guest, 4 GiB RAM scratch,
-6 GiB host headroom and 1 GiB overhead. QEMU has a 1 GiB hard file ceiling;
+Its storage profile admits the unchanged 2 GiB guest with 6 GiB host headroom and
+1 GiB overhead, and 4 GiB of SSD scratch. QEMU has a 1 GiB hard file ceiling;
 prepared inputs must leave that capacity free. Memory/storage monitoring and
-joined retirement remain mandatory; the profile has no disk-scratch fallback.
+joined retirement remain mandatory; no other filesystem may hold the scratch.
 The first admitted count at source `6b331fd1` was **272,407 tokens** / 1,202,445 bytes,
 within the approximate 400,000-token budget. Exact input identity, method, environment,
 controls and raw evidence are in `.harness-state/verifier-vm/ledger-token-count-6b331fd1.json`.
@@ -8196,13 +8196,58 @@ remain OPEN; this acceptance covers new runs of the offline Linux verifier.
 
 **VM transient storage (R-S11cj/R-S11dh): the observed Linux VM disk-churn path is corrected.**
 Verification and acquisition use the shared ordinary-user, identity-checked private workspace on the
-existing `/dev/shm` for overlays, input/seed media, source archives and tool temporary files. Admission
-reserves scratch, guest RAM, 6 GiB host headroom and 1 GiB overhead before VM reservation;
-insufficient resources refuse without disk scratch. The standard profile reserves 16 GiB scratch
-with an 8 GiB overlay ceiling. The ordinary filesystem-test profile uses 6 GiB scratch and
+SSD for overlays, input/seed media, source archives and tool temporary files. The storage helper alone
+names its location and refuses unless that ext4 `nosuid,nodev` disk is itself mounted. RAM admission is
+guest memory plus 1 GiB overhead and 6 GiB host headroom; disk admission is the scratch limit plus 64 GiB
+of headroom for the disk's other projects. The live monitor enforces the scratch limit, both
+headrooms, a 3 GiB limit on a published artifact and a 1 GiB limit on run diagnostics. The launchers take
+the machine-wide RAM-heavy slot themselves, wait for it up to six hours, and refuse at once when one of
+their own callers holds it. Exit status 75 means that resources were unavailable, and 2 that a caller holds the slot; neither tested
+anything. The source is checked before the wait and again once the slot is taken.
+
+No single process death leaves a guest without its monitor or a lock with an orphan. Every process of a
+run inherits three locks: the slot, the shared input root and the workspace root. The kernel kills the
+deadline process, exporters and captures when the launcher dies, the supervisor when the deadline process
+dies, and QEMU when the supervisor dies; each checks its parent after arming that signal. The supervisor
+stops QEMU when the monitor exits. When the launcher dies, the monitor stays until it has killed every
+other process that holds the run's own workspace lock. A launcher deletes its workspace only when no other
+process holds that lock.
+
+The workspace survives a crash or reboot, so it is itself a durable marker. A leftover workspace blocks new
+runs, and `reconcile` deletes only `run.*` workspaces and only while holding the workspace-root lock, which
+proves that no process of the run is left. A failed run whose cleanup is complete keeps its diagnostics
+without blocking the next run (the newest sixteen); uncertain cleanup still blocks. Builds publish to the
+SSD, and a lane cannot write the shared boot cache.
+
+A detached lane worktree runs its own exact clean commit before it lands. Every run prints the commit,
+the tree and whether the commit has landed. The main checkout runs only pushed master, as do the audits;
+the release lifecycle keeps its detached release-snapshot rule.
+
+Evidence from the real launcher, kept in the SSD directory `evidence/vm-storage/`:
+
+- `kill-probe.log` (SHA-256 `daec2b481e0404118a649c59c3fdd68625de2db8181365c42833b5307caf6a1b`, lane commit
+  `b7e2b7a9`): one SIGKILL each of the launcher before QEMU started with an exporter ready, the launcher,
+  monitor, supervisor and deadline process with the guest running, then repeated TERM. QEMU was gone within
+  0.07 s of the last three SIGKILLs, and after every case the slot was free within 0.85 s with no process
+  left. The two killed launchers blocked the next run until the documented recovery. A slot held by the
+  caller was refused in 0.25 s; one held by another job was waited for.
+- At lane commit `37bfa737`, cold boot derivation (`base-readonly.log`) and the run-admission cases
+  (`run-admission.log`) passed. The native helper cases passed in `--ledger-token-count`.
+
+No retained run added a non-loopback host listener. Not executed: a product compile from a lane, a real
+reboot, the acquisition launcher with these changes, and a guest that exceeds a share limit in a real run.
+A file that a guest unlinks but keeps open escapes the share limit and is bounded only by the disk
+headroom. The acquisition launcher still writes `online/` on the root disk without a byte limit: **OPEN**.
+The default authority workload stops before its admission cases because
+`verify-flutter-peer-presentation.py` requires `--connect 127.0.0.1`, which the committed stage script
+does not contain; that failure predates this change and is **OPEN**.
+
+The per-profile figures below that count RAM scratch are historical measurements of the earlier
+`/dev/shm` workspace; their scratch and overlay limits still apply, now on the SSD. The standard profile
+reserves 16 GiB scratch with an 8 GiB overlay ceiling. The ordinary filesystem-test profile uses 6 GiB scratch and
 a 4 GiB overlay ceiling with its unchanged 6 GiB guest, for a 19 GiB admission floor. Its prepared
 inputs must occupy at most 2 GiB before launch, reserving the full overlay ceiling independently
-of monitor polling. Its VM deadline is 300 seconds; the complete existing filesystem workload,
+of monitor polling. Its VM deadline is 450 seconds plus 32 for writing the overlay to the SSD; the complete existing filesystem workload,
 5 GiB container, source/input authority and all outcome checks remain. The named Linux execution
 at `432cd6d1` below passed with this profile. The credential-dialog profile uses
 7 GiB scratch/6 GiB overlay with its unchanged 4 GiB guest, for 18 GiB admission and
@@ -8211,7 +8256,7 @@ scratch and 6,133,387,264 bytes of overlay.
 Exact source `bca72101` now passes its 54 tests and three parser controls in 292 VM seconds
 with 6,375,006,208 bytes of scratch and 6,215,176,192 bytes of overlay. The earlier partial
 formatter/compiler failures remain retained; current acceptance is the named warm-boot dialog
-transaction only. Its 120-second test/300-second VM budgets, bridge generation and complete
+transaction only. Its 120-second test budget, its VM deadline of 600 seconds plus 48 for the overlay, bridge generation and complete
 outcome checks remain. Other lanes retain their selected storage profiles.
 Other file ceilings remain 5 GiB input ISO, 256 MiB source and
 8 MiB seed. QEMU initializes shared RAM while paused; its direct supervisor
@@ -8422,13 +8467,12 @@ the prior full section is archived in Git at `facf345b`:
 The standalone `scripts/smoke-verifier-media.py` disk-scratch launcher is absent. The shared
 `smoke-verifier-vm-authority.sh --media-kernel-tests` profile now admits the kernel/V4L2 fixture with
 2 GiB guest RAM, 4 GiB scratch and a 3 GiB hard overlay ceiling. One QEMU process performs a guest-local
-kexec handoff; all writable boot assets remain in its RAM-backed overlay, without host raw/partition
+kexec handoff; all writable boot assets remain in its overlay, without host raw/partition
 extraction. Its accepted normal lifecycle is recorded under ViewCamera below. Supplier compilation,
 other media workloads, Windows storage/graphical/installed/release behavior, complete acquisition/
 bootstrap closure, full release and other-platform storage acceptance remain OPEN. `AGENTS.md` forbids
-other VM launchers until equivalent admission, limits, isolation and joined cleanup exist; no disk
-fallback or override is supplied. Tmpfs is swappable: no host swap/mount change or
-zero-system-I/O claim is made. Design sources: [Linux tmpfs](https://docs.kernel.org/filesystems/tmpfs.html),
+other VM launchers until equivalent admission, limits, isolation and joined cleanup exist; no fallback
+to another filesystem or override is supplied. Design sources: [flock(2)](https://man7.org/linux/man-pages/man2/flock.2.html),
 [QEMU disk images](https://www.qemu.org/docs/master/system/images.html), and
 [QMP](https://www.qemu.org/docs/master/interop/qmp-spec.html).
 
@@ -12106,7 +12150,9 @@ allocation, and undeclared register use from the fourteen functions that it does
 failure; decode and Windows capture previously discarded it.
 [The codec watch](docs/NATIVE-CODEC-WATCH.md) holds the range proof, call map and limits.
 
-Everything below is reasoning over the source; there is no accepted execution evidence.
+The port test has one accepted run, at `37bfa737` in the verifier VM: x64, the pinned builder's GCC 8, a
+CPU without AVX-512, and the port as patched. The codec watch records its result and limits. Everything
+else below is reasoning over the source.
 No scaling fault was reachable, and the overflows in called functions need frames near 2 GiB,
 which the decode path cannot produce. The reachable defects were the discarded results, and null
 writes under memory exhaustion: 16-bit X11 capture, Windows displays rotated by 180 degrees, and
@@ -12119,8 +12165,8 @@ refreshes the display list and restarts capture, or falls back to GDI. It is unc
 Windows compile has run yet.
 
 OPEN: the cached Linux and Android libraries predate the patches. Both release builds now refuse
-them, so no Debian or Android release can be built until they are rebuilt and re-pinned. The port
-test needs an accepted run in the verifier VM, and no Windows build has run. The watcher's
+them, so no Debian or Android release can be built until they are rebuilt and re-pinned. NEON, AVX-512
+and every shipped library remain unexecuted, and no Windows build has run. The watcher's
 `OPEN ADVISORY` stays and keeps refusing release.
 
 OPEN: delete `mediacodec.rs`, `hwcodec.rs` and their feature code. No build selects them, the first
@@ -12195,6 +12241,67 @@ sandbox implementation and checker-repair history remain in Git.
   five seconds after a restoration can bring the hidden style back; a style that came from a system
   default is restored as an equal explicit user value; and a user with two simultaneous sessions may
   see the option in the one that is not served.
+
+- **Pre-key admission and the macOS credential replica (R-T1/R-T12/R-S9/R-S10/R-P14b) — source corrected;
+  compile and native acceptance OPEN.** Unauthenticated connections no longer cause credential IPC or
+  change credential state on any platform.
+  - *macOS credential.* One timer-driven owner in the LaunchAgent renews the replica
+    (`src/ipc/credential_replica.rs`). It is a lease that ends 5 seconds after it was requested; `Config`
+    enforces the end wherever a credential is read or an authorization is committed. The root service
+    reports a password change one lease after storing it. Other local accounts are refused before they
+    occupy the credential budget.
+  - *Slots* (`src/direct_service/prekey_admission.rs`). There are 256. One source can hold at most 128;
+    while 128 or fewer are free, a source that holds 8 is refused. The whole handshake ends within
+    10 seconds, and a failed one keeps its slot for at least 1 second. Loopback counts as one source.
+  - *Accept loop.* Guess-limited sources are refused before they get a slot. Refusals, and accept errors
+    that peers can cause, draw on a budget of 4,000 per second instead of pausing the loop each time;
+    only a lack of resources backs off. The macOS server raises its 256-descriptor soft limit.
+  - *Viewer.* It waits for step 4 no longer than the server's deadline, and only a prompt close after
+    step 3 still suggests a wrong password. Silence is a transport failure without a password prompt, but
+    it still needs a manual reconnect.
+
+  **Specification changes made with this item.** R-S9 required a live read of the stored PRS and effect on
+  the next connection. A service-owned macOS server cannot do that without privileged IPC for every
+  unauthenticated connection, so R-S9 now fixes the outcome: a change is reported only when no older
+  credential can authenticate. A leased replica ends within 5 seconds of its request. The owner of any other
+  replica delivers the new credential, or stops the process that holds the old one, within 5 seconds of
+  storing the change. R-T1(a) allowed only
+  lowering the soft descriptor limit; macOS starts below what the bounded slots need, so raising it within
+  the hard limit is now allowed there. R-T1(b) now lets a failed handshake keep its permit briefly, because
+  that is what bounds the handshake rate; lets a per-source cap act once half of the permits are taken,
+  because a cap that acts only on a full table protects nobody; and requires the token bucket for refused
+  connections instead of preferring one for all.
+
+  **Still open.**
+  - *Linux does not meet the new R-S9 bound.* Its replica is not a lease. If the service child does not
+    confirm a new credential, root retries for up to 600 seconds (`src/ipc.rs`,
+    `PASSWORD_MUTATION_RECOVERY_TIMEOUT` in `complete_main_password_mutation`) before it stops the service
+    generation, and the child can accept the former password until then. The change is not reported as
+    applied meanwhile. The `linux-service-child` slice, now in review, replaces this with a 3-second bound
+    after which the child is killed.
+  - *macOS `_service` and `_service_password` take a permit before they look at the peer's account*
+    (`run_service_ipc`), so another local account can occupy them and delay a password change. They need the
+    check that `_service_credential` now has.
+  - *"Applied" is reported exactly when the lease ends.* The lease check and the authorization that follows
+    it are not atomic with time, so a session admitted at the last instant can complete just after the
+    report. Report about 250 ms after the lease ends.
+  - *Automatic retry is decided by text.* `check_if_retry` (`src/client.rs:4716`) refuses to retry any error
+    whose text contains "handshake", which includes every handshake transport failure. Replace it with a
+    rule on the typed error.
+  - *Redundant macOS reads.* Three macOS-only generation reads in
+    `send_logon_response_and_keep_alive` (`src/server/connection.rs`) date from when a read refreshed the
+    replica. The generation callback after each now decides alone; delete them.
+  - *The refusal limit is not measured.* Above 4,000 refused connections per second the backlog fills and
+    the owner's attempts are dropped too. Measure the cost of a refusal, then raise the limit.
+  - *Loopback in the R-S10 guess limiter.* Each loopback address is still its own source, so a local process
+    gets ten guesses a minute per address, bounded by 128 handshakes per second. Folding them needs another
+    unrelated source for the container limiter stage, whose network has only loopback, and for the receipt
+    that `smoke-verifier-vm-authority*.sh` pins.
+  - *Inherent.* A flood from 17 or more sources, or an attacker behind the owner's own address, can still
+    deny logins.
+  - *Required evidence.* Linux, Windows, Android and macOS compiles; the focused tests; an owner login under
+    one-source and distributed floods; connect-and-reset on Windows; and, on macOS, password change, console
+    switch, service restart, renewal failure and descriptor limit with the signed artifacts.
 
 - **Linux service-child lifecycle ownership — OPEN.** Source topology and release-gate
   wiring are implemented; exact-current installed/cold-artifact acceptance remains OPEN.

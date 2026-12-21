@@ -39,7 +39,6 @@
 
 		<Feature Id="App" Level="1" AllowAdvertise="no" Display="expand" Title="!(loc.F_App)" Description="!(loc.F_App_Desc)" AllowAbsent="no">
 			<ComponentGroupRef Id="Components" />
-			<ComponentRef Id="App.Data.Folder" />
 			<ComponentRef Id="App.MachineConfigFolder" />
 
 			<ComponentRef Id="Product.Registry.InstallFolder" />

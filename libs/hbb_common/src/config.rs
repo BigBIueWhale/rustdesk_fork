@@ -214,12 +214,16 @@ mod windows_machine_config {
         },
         path::{Component, Path, PathBuf, Prefix},
         ptr::{copy_nonoverlapping, null_mut},
-        sync::{Mutex, OnceLock},
+        sync::{Mutex, MutexGuard, OnceLock},
+        time::Duration,
     };
     use winapi::{
-        shared::ntdef::{
-            HANDLE, NTSTATUS, NT_SUCCESS, OBJECT_ATTRIBUTES, OBJ_CASE_INSENSITIVE, PVOID,
-            UNICODE_STRING,
+        shared::{
+            ntdef::{
+                HANDLE, NTSTATUS, NT_SUCCESS, OBJECT_ATTRIBUTES, OBJ_CASE_INSENSITIVE, PVOID,
+                UNICODE_STRING,
+            },
+            winerror::{ERROR_ACCESS_DENIED, ERROR_DIRECTORY, ERROR_SHARING_VIOLATION},
         },
         um::{
             fileapi::{
@@ -234,7 +238,7 @@ mod windows_machine_config {
                 FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_PERSISTENT_ACLS,
                 FILE_READ_ATTRIBUTES, FILE_READ_ONLY_VOLUME, FILE_SHARE_DELETE, FILE_SHARE_READ,
                 FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES, GENERIC_WRITE,
-                READ_CONTROL, SYNCHRONIZE,
+                READ_CONTROL, SYNCHRONIZE, WRITE_DAC, WRITE_OWNER,
             },
         },
     };
@@ -243,17 +247,17 @@ mod windows_machine_config {
     // While a handle opened this way exists, nobody can open the object for delete access, which
     // both renaming and deleting it require.
     const SHARE_PINNED: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
-    /// Full control for SYSTEM and Administrators, inherited by everything below, and nobody else.
-    const PRIVATE_DIRECTORY_SDDL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
     const STATUS_OBJECT_NAME_NOT_FOUND: NTSTATUS = 0xC000_0034u32 as NTSTATUS;
     const STATUS_OBJECT_NAME_COLLISION: NTSTATUS = 0xC000_0035u32 as NTSTATUS;
     const STATUS_OBJECT_PATH_NOT_FOUND: NTSTATUS = 0xC000_003Au32 as NTSTATUS;
+    const STATUS_ACCESS_DENIED: NTSTATUS = 0xC000_0022u32 as NTSTATUS;
+    const STATUS_SHARING_VIOLATION: NTSTATUS = 0xC000_0043u32 as NTSTATUS;
+    const STATUS_NOT_A_DIRECTORY: NTSTATUS = 0xC000_0103u32 as NTSTATUS;
 
     pub(super) struct Root {
         path: PathBuf,
-        // The directory above `path`. The installer protects it too, so no lower principal can
-        // rename the configuration away or take the name of a sibling.
-        product_identity: FileIdentity,
+        // The directory above `path`, which also holds the service's logs and recordings.
+        product: OwnedHandle,
         handle: OwnedHandle,
         durability_volume: Option<OwnedHandle>,
         write_authority: bool,
@@ -269,6 +273,9 @@ mod windows_machine_config {
 
     static ROOT: OnceLock<Root> = OnceLock::new();
     static PINNED: Mutex<Option<HashMap<PathBuf, PinnedDirectory>>> = Mutex::new(None);
+    // What the durable writer last read or stored, by path. Holding the lock is what makes a read,
+    // a store and a repair of the same file exclude each other.
+    static DURABLE: Mutex<Option<HashMap<PathBuf, Vec<u8>>>> = Mutex::new(None);
 
     fn invalid(message: &'static str) -> io::Error {
         io::Error::new(io::ErrorKind::InvalidInput, message)
@@ -279,6 +286,12 @@ mod windows_machine_config {
             io::Error::from(io::ErrorKind::NotFound)
         } else if status == STATUS_OBJECT_NAME_COLLISION {
             io::Error::from(io::ErrorKind::AlreadyExists)
+        } else if status == STATUS_ACCESS_DENIED {
+            io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32)
+        } else if status == STATUS_SHARING_VIOLATION {
+            io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION as i32)
+        } else if status == STATUS_NOT_A_DIRECTORY {
+            io::Error::from_raw_os_error(ERROR_DIRECTORY as i32)
         } else {
             io::Error::new(
                 io::ErrorKind::Other,
@@ -489,23 +502,12 @@ mod windows_machine_config {
         access
     }
 
-    fn open_directory_at(
-        parent: HANDLE,
-        name: &[u16],
-        write_authority: bool,
-        create: bool,
-    ) -> io::Result<OwnedHandle> {
-        if create {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "machine config root descendants must be installer-provisioned",
-            ));
-        }
+    fn open_directory_at(parent: HANDLE, name: &[u16], access: u32) -> io::Result<OwnedHandle> {
         unsafe {
             open_at(
                 parent,
                 name,
-                directory_access(write_authority),
+                access,
                 FILE_OPEN,
                 FILE_DIRECTORY_FILE | FILE_OPEN_FOR_BACKUP_INTENT,
             )
@@ -525,33 +527,38 @@ mod windows_machine_config {
         })
     }
 
+    /// Opens the service's configuration directory and, in the durable writer, first makes it and
+    /// the product directory around it trustworthy. See `secure_directory`.
     pub(super) fn initialize(path: PathBuf, write_authority: bool) -> Result<PathBuf> {
         let (drive, components) = decompose(&path)?;
-        if components.len() < 2 {
+        let [above @ .., product_name, config_name] = components.as_slice() else {
             return Err(anyhow!(
                 "machine config root has no product directory above it"
             ));
-        }
-        let mut current = open_volume_root(drive)?;
-        let mut product_identity = None;
-        for (index, component) in components.iter().enumerate() {
-            let final_root = index + 1 == components.len();
-            current = open_directory_at(
-                current.as_raw_handle() as HANDLE,
-                component,
-                write_authority && final_root,
-                false,
+        };
+        let mut program_data = open_volume_root(drive)?;
+        for name in above {
+            program_data = open_directory_at(
+                program_data.as_raw_handle() as HANDLE,
+                name,
+                directory_access(false),
             )?;
-            if index + 2 == components.len() {
-                let product = current.as_raw_handle() as HANDLE;
-                windows_config_acl::verify_machine_root_handle(product)
-                    .map_err(|err| anyhow!("product data directory is not protected: {err:#}"))?;
-                product_identity = Some(identity(product)?);
-            }
         }
-        let product_identity = product_identity
-            .ok_or_else(|| anyhow!("machine config product directory was not observed"))?;
-        windows_config_acl::verify_machine_root_handle(current.as_raw_handle() as HANDLE)?;
+        let program_data = program_data.as_raw_handle() as HANDLE;
+        let (product, current) = if write_authority {
+            establish(program_data, &path, product_name, config_name)?
+        } else {
+            let product = open_directory_at(program_data, product_name, directory_access(false))?;
+            let config = open_directory_at(
+                product.as_raw_handle() as HANDLE,
+                config_name,
+                directory_access(false),
+            )?;
+            (product, config)
+        };
+        for directory in [&product, &current] {
+            windows_config_acl::verify_machine_root_handle(directory.as_raw_handle() as HANDLE)?;
+        }
         let root_identity = identity(current.as_raw_handle() as HANDLE)?;
         let (root_volume_serial, root_volume_flags) =
             volume_information(current.as_raw_handle() as HANDLE)?;
@@ -581,7 +588,7 @@ mod windows_machine_config {
         };
         let root = Root {
             path: path.clone(),
-            product_identity,
+            product,
             identity: root_identity,
             handle: current,
             durability_volume,
@@ -594,7 +601,6 @@ mod windows_machine_config {
                     return Err(anyhow!("machine config root initialization was lost"));
                 };
                 if existing.path == candidate.path
-                    && existing.product_identity == candidate.product_identity
                     && existing.identity == candidate.identity
                     && existing.write_authority == candidate.write_authority
                 {
@@ -608,43 +614,281 @@ mod windows_machine_config {
         }
     }
 
-    /// Directories held so that `path` cannot come to name anything else while this value lives.
-    ///
-    /// Every component is opened relative to its parent without following a reparse point and
-    /// without sharing delete access, so none can be renamed, removed or replaced. Each one also
-    /// contains the next, and Windows refuses to turn a nonempty directory into a junction. Code
-    /// that opens files below `path` by name therefore always reaches this directory.
-    struct PinnedDirectory {
-        _components: Vec<OwnedHandle>,
-        _occupant: Option<OwnedHandle>,
+    fn establish(
+        program_data: HANDLE,
+        path: &Path,
+        product_name: &[u16],
+        config_name: &[u16],
+    ) -> Result<(OwnedHandle, OwnedHandle)> {
+        let product_path = path
+            .parent()
+            .ok_or_else(|| anyhow!("machine config root has no product directory above it"))?;
+        let access = directory_access(true) | WRITE_DAC | WRITE_OWNER;
+        let product = secure_directory(
+            program_data,
+            product_name,
+            product_path,
+            access,
+            SHARE_ALL,
+            Contents::Checked,
+        )?;
+        let config = secure_directory(
+            product.handle.as_raw_handle() as HANDLE,
+            config_name,
+            path,
+            access,
+            SHARE_ALL,
+            Contents::Checked,
+        )?;
+        if let Some(displaced) = product.displaced {
+            if let Err(err) = recover_configuration(
+                displaced.as_raw_handle() as HANDLE,
+                config_name,
+                config.handle.as_raw_handle() as HANDLE,
+                &String::from_utf16_lossy(product_name),
+            ) {
+                windows_config_acl::report_event(&format!(
+                    "The configuration in the replaced directory was not taken over: {err}"
+                ));
+            }
+        }
+        Ok((product.handle, config.handle))
     }
 
-    fn open_pinned(parent: HANDLE, name: &[u16]) -> io::Result<OwnedHandle> {
-        unsafe {
-            open_shared_at(
+    /// Whether code relies on the names it finds in a directory.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub(super) enum Contents {
+        /// No: each object inside is checked before it is used, or only new names are created.
+        Checked,
+        /// Yes: nobody else may have been able to put a name there.
+        Trusted,
+    }
+
+    struct SecuredDirectory {
+        handle: OwnedHandle,
+        // The object that had the name before, if it had to make way.
+        displaced: Option<OwnedHandle>,
+    }
+
+    enum Examined {
+        Absent,
+        Private,
+        Foreign(String),
+    }
+
+    /// Opens or creates a directory that only SYSTEM and Administrators can change.
+    ///
+    /// Users may list it, because Explorer otherwise offers to "permanently get access", which
+    /// gives the account that accepts full control of everything inside.
+    ///
+    /// If an administrator owns the directory, its ACL is put right in place. Anything else that
+    /// has the name is moved aside untouched, whether it is a link or a directory somebody
+    /// prepared: its owner may hold a handle that can undo a new ACL. A replacement is created
+    /// with its final ACL, so nobody else ever had a handle to it.
+    fn secure_directory(
+        parent: HANDLE,
+        name: &[u16],
+        path: &Path,
+        access: u32,
+        share: u32,
+        contents: Contents,
+    ) -> io::Result<SecuredDirectory> {
+        let descriptor = windows_config_acl::private_directory_descriptor()?;
+        let mut displaced = None;
+        for _ in 0..4 {
+            let open = |disposition, descriptor| {
+                retry_sharing(|| unsafe {
+                    open_shared_at(
+                        parent,
+                        name,
+                        access,
+                        share,
+                        disposition,
+                        FILE_DIRECTORY_FILE | FILE_OPEN_FOR_BACKUP_INTENT,
+                        descriptor,
+                    )
+                })
+            };
+            let reason = match examine(parent, name, path, contents)? {
+                Examined::Absent => match open(FILE_CREATE, descriptor.as_ptr()) {
+                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                    created => {
+                        return Ok(SecuredDirectory {
+                            handle: created?,
+                            displaced,
+                        })
+                    }
+                },
+                Examined::Private => {
+                    return Ok(SecuredDirectory {
+                        handle: open(FILE_OPEN, null_mut())?,
+                        displaced,
+                    })
+                }
+                Examined::Foreign(reason) => reason,
+            };
+            displaced = Some(displace(parent, name, path, &reason)?);
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "directory name kept changing while it was secured",
+        ))
+    }
+
+    fn examine(
+        parent: HANDLE,
+        name: &[u16],
+        path: &Path,
+        contents: Contents,
+    ) -> io::Result<Examined> {
+        // An owner always has these rights, so an administrator's directory answers here even if
+        // its ACL shuts this process out.
+        let opened = unsafe {
+            nt_create_at(
                 parent,
                 name,
-                FILE_LIST_DIRECTORY | FILE_TRAVERSE,
-                SHARE_PINNED,
+                READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES,
+                SHARE_ALL,
                 FILE_OPEN,
                 FILE_DIRECTORY_FILE | FILE_OPEN_FOR_BACKUP_INTENT,
                 null_mut(),
             )
+        };
+        let directory = match opened {
+            Ok(directory) => directory,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Examined::Absent),
+            Err(err)
+                if err.kind() == io::ErrorKind::PermissionDenied
+                    || err.raw_os_error() == Some(ERROR_DIRECTORY as i32) =>
+            {
+                return Ok(Examined::Foreign(err.to_string()));
+            }
+            Err(err) => return Err(err),
+        };
+        let handle = directory.as_raw_handle() as HANDLE;
+        if require_ordinary(handle).is_err() {
+            return Ok(Examined::Foreign("it is a link".to_owned()));
         }
+        let security = windows_config_acl::object_security(handle)?;
+        if let Some(reason) = security.distrust() {
+            if contents == Contents::Trusted || !security.owner_is_privileged() {
+                return Ok(Examined::Foreign(reason));
+            }
+        }
+        if !security.is_private_directory() {
+            windows_config_acl::make_directory_private(handle, false)?;
+            if security.others_can_change() {
+                report_restored(path);
+            }
+        }
+        Ok(Examined::Private)
     }
 
-    fn create_pinned(parent: HANDLE, name: &[u16], descriptor: PVOID) -> io::Result<OwnedHandle> {
-        unsafe {
-            open_shared_at(
+    fn report_restored(path: &Path) {
+        windows_config_acl::report_event(&format!(
+            "Restricted '{}' to SYSTEM and Administrators, because other accounts could change it",
+            path.display()
+        ));
+    }
+
+    /// Another program may have a directory open for a moment, for example to scan it.
+    fn retry_sharing<T>(mut open: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+        for _ in 0..20 {
+            match open() {
+                Err(err) if err.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                result => return result,
+            }
+        }
+        open()
+    }
+
+    /// Moves whatever has a name aside, without opening or following it, and says where it went.
+    fn displace(
+        parent: HANDLE,
+        name: &[u16],
+        path: &Path,
+        reason: &str,
+    ) -> io::Result<OwnedHandle> {
+        // Our rights on the parent grant these two whatever the ACL of the object says.
+        let object = retry_sharing(|| unsafe {
+            nt_create_at(
                 parent,
                 name,
-                FILE_LIST_DIRECTORY | FILE_TRAVERSE,
-                SHARE_PINNED,
-                FILE_CREATE,
-                FILE_DIRECTORY_FILE | FILE_OPEN_FOR_BACKUP_INTENT,
-                descriptor,
+                DELETE | FILE_READ_ATTRIBUTES,
+                SHARE_ALL,
+                FILE_OPEN,
+                FILE_OPEN_FOR_BACKUP_INTENT,
+                null_mut(),
             )
+        })?;
+        let aside = path.with_file_name(format!(
+            "{}.untrusted.{}",
+            String::from_utf16_lossy(name),
+            crate::uuid::Uuid::new_v4().simple()
+        ));
+        let aside_name = component_wide(aside.file_name().unwrap_or_default())?;
+        unsafe {
+            rename_at(object.as_raw_handle() as HANDLE, parent, &aside_name, false)?;
         }
+        windows_config_acl::report_event(&format!(
+            "'{}' could not be trusted ({reason}). It was moved to '{}' and is not used.",
+            path.display(),
+            aside.display()
+        ));
+        Ok(object)
+    }
+
+    /// Takes the configuration along when the directory around it had to be replaced. The files
+    /// vouch for themselves: nobody but SYSTEM and Administrators can have written them.
+    fn recover_configuration(
+        old_product: HANDLE,
+        config_name: &[u16],
+        config: HANDLE,
+        app_name: &str,
+    ) -> io::Result<()> {
+        if require_ordinary(old_product).is_err() {
+            return Ok(());
+        }
+        let old_config = match open_directory_at(old_product, config_name, directory_access(false))
+        {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            result => result?,
+        };
+        let old_config = old_config.as_raw_handle() as HANDLE;
+        verify_machine_child_handle(old_config, true)?;
+        for file_name in [format!("{app_name}.toml"), format!("{app_name}2.toml")] {
+            let file_name = component_wide(OsStr::new(&file_name))?;
+            let file = match unsafe {
+                open_at(
+                    old_config,
+                    &file_name,
+                    DELETE | FILE_GENERIC_READ,
+                    FILE_OPEN,
+                    FILE_NON_DIRECTORY_FILE,
+                )
+            } {
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                result => result?,
+            };
+            let file = file.as_raw_handle() as HANDLE;
+            verify_machine_child_handle(file, false)?;
+            unsafe { rename_at(file, config, &file_name, false)? };
+        }
+        Ok(())
+    }
+
+    /// Directories held so that `path` cannot come to name anything else while this value lives.
+    ///
+    /// Every component is opened relative to its parent without following a reparse point and
+    /// without sharing delete access, so none can be renamed, removed or replaced. Windows also
+    /// refuses to turn a nonempty directory into a junction, and each one contains the next or, at
+    /// the end, a file this process holds. Code that opens files below `path` by name therefore
+    /// always reaches this directory.
+    struct PinnedDirectory {
+        _components: Vec<OwnedHandle>,
+        _occupant: OwnedHandle,
     }
 
     fn last_handle(components: &[OwnedHandle]) -> io::Result<HANDLE> {
@@ -659,12 +903,23 @@ mod windows_machine_config {
         let mut components = vec![open_volume_root(drive)?];
         for name in &names {
             let parent = last_handle(&components)?;
-            let handle = match open_pinned(parent, name) {
+            let open = |disposition| {
+                retry_sharing(|| unsafe {
+                    open_shared_at(
+                        parent,
+                        name,
+                        FILE_LIST_DIRECTORY | FILE_TRAVERSE,
+                        SHARE_PINNED,
+                        disposition,
+                        FILE_DIRECTORY_FILE | FILE_OPEN_FOR_BACKUP_INTENT,
+                        null_mut(),
+                    )
+                })
+            };
+            let handle = match open(FILE_OPEN) {
                 Err(err) if create && err.kind() == io::ErrorKind::NotFound => {
-                    match create_pinned(parent, name, null_mut()) {
-                        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-                            open_pinned(parent, name)?
-                        }
+                    match open(FILE_CREATE) {
+                        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => open(FILE_OPEN)?,
                         result => result?,
                     }
                 }
@@ -675,143 +930,14 @@ mod windows_machine_config {
         Ok(components)
     }
 
-    /// Opens or creates a directory that only SYSTEM and Administrators can reach.
-    ///
-    /// A directory that fails the check is never adopted: whoever made it may still hold a handle
-    /// that can rewrite its ACL. It is renamed aside, untouched, and a new one is created with its
-    /// final security descriptor, so no other principal ever had a chance to open it.
-    fn open_private_directory(parent: HANDLE, name: &str) -> io::Result<OwnedHandle> {
-        let descriptor = windows_config_acl::SecurityDescriptor::from_sddl(PRIVATE_DIRECTORY_SDDL)
-            .map_err(|err| io::Error::new(io::ErrorKind::Other, format!("{err:#}")))?;
-        let wide_name = component_wide(OsStr::new(name))?;
-        for _ in 0..4 {
-            let existing = match open_pinned(parent, &wide_name) {
-                Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                    let created = match create_pinned(parent, &wide_name, descriptor.as_ptr()) {
-                        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-                        result => result?,
-                    };
-                    verify_private_directory(created.as_raw_handle() as HANDLE)?;
-                    return Ok(created);
-                }
-                result => result,
-            };
-            match existing.and_then(|handle| {
-                verify_private_directory(handle.as_raw_handle() as HANDLE).map(|()| handle)
-            }) {
-                Ok(handle) => return Ok(handle),
-                Err(reason) => displace(parent, &wide_name, name, &reason)?,
-            }
-        }
-        Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "private directory name kept changing while it was opened",
-        ))
-    }
-
-    fn verify_private_directory(handle: HANDLE) -> io::Result<()> {
-        windows_config_acl::verify_machine_root_handle(handle)
-            .map_err(|err| io::Error::new(io::ErrorKind::PermissionDenied, format!("{err:#}")))
-    }
-
-    fn displace(parent: HANDLE, name: &[u16], label: &str, reason: &io::Error) -> io::Result<()> {
-        // DELETE is the only right requested because our FILE_DELETE_CHILD on the parent grants it
-        // whatever the foreign ACL says. The entry itself moves, never what it may point to.
-        let handle = unsafe {
-            nt_create_at(
-                parent,
-                name,
-                DELETE,
-                SHARE_ALL,
-                FILE_OPEN,
-                FILE_OPEN_FOR_BACKUP_INTENT,
-                null_mut(),
-            )?
-        };
-        let aside = format!("{label}.untrusted.{}", crate::uuid::Uuid::new_v4().simple());
-        let aside_name = component_wide(OsStr::new(&aside))?;
-        unsafe { rename_at(handle.as_raw_handle() as HANDLE, parent, &aside_name, false)? };
-        windows_config_acl::report_event(&format!(
-            "Moved an unprotected '{label}' directory to '{aside}' and replaced it: {reason}"
-        ));
-        Ok(())
-    }
-
-    fn pin(path: &Path, open: impl FnOnce() -> io::Result<PinnedDirectory>) -> io::Result<()> {
+    fn pin(path: &Path, open: impl FnOnce() -> io::Result<Vec<OwnedHandle>>) -> io::Result<()> {
         let mut pinned = PINNED
             .lock()
             .map_err(|_| io::Error::new(io::ErrorKind::Other, "pinned directory lock poisoned"))?;
         let pinned = pinned.get_or_insert_with(HashMap::new);
         if !pinned.contains_key(path) {
-            let directory = open()?;
-            // An empty component could have become a junction before its child existed. By now each
-            // has a child that cannot be removed, and the last is private or occupied, so none can
-            // change after this check.
-            for component in &directory._components {
-                require_ordinary(component.as_raw_handle() as HANDLE)?;
-            }
-            pinned.insert(path.to_path_buf(), directory);
-        }
-        Ok(())
-    }
-
-    /// Pins `<base>\<names...>` for the rest of the process, where every directory in `names` is
-    /// private to SYSTEM and Administrators.
-    fn pin_private(
-        base: &Path,
-        create_base: bool,
-        names: &[&str],
-        verify_base: impl FnOnce(HANDLE) -> io::Result<()>,
-    ) -> io::Result<PathBuf> {
-        let mut path = base.to_path_buf();
-        path.extend(names);
-        pin(&path, || {
-            let mut components = pin_components(base, create_base)?;
-            verify_base(last_handle(&components)?)?;
-            for name in names {
-                let directory = open_private_directory(last_handle(&components)?, name)?;
-                components.push(directory);
-            }
-            Ok(PinnedDirectory {
-                _components: components,
-                _occupant: None,
-            })
-        })?;
-        Ok(path)
-    }
-
-    /// Pins a private directory of the service, next to its configuration.
-    pub(super) fn pin_service_directory(names: &[&str]) -> io::Result<PathBuf> {
-        let root = ROOT
-            .get()
-            .ok_or_else(|| invalid("machine config root is not initialized"))?;
-        let product = root
-            .path
-            .parent()
-            .ok_or_else(|| invalid("machine config root has no product directory"))?;
-        pin_private(product, false, names, |handle| {
-            verify_private_directory(handle)?;
-            if identity(handle)? != root.product_identity {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "product data directory was replaced after startup",
-                ));
-            }
-            Ok(())
-        })
-    }
-
-    /// Pins a private directory below the user's profile for an elevated process.
-    pub(super) fn pin_elevated_directory(base: &Path, names: &[&str]) -> io::Result<PathBuf> {
-        pin_private(base, true, names, |_| Ok(()))
-    }
-
-    /// Pins a directory the unelevated user can write, for an elevated process that is about to
-    /// use names in it. An open file keeps it from being emptied and turned into a junction.
-    pub(super) fn pin_shared_directory(path: &Path, create: bool) -> io::Result<()> {
-        pin(path, || {
-            let components = pin_components(path, create)?;
-            let occupant = format!(".elevated-{}", crate::uuid::Uuid::new_v4().simple());
+            let components = open()?;
+            let occupant = format!(".in-use-{}", crate::uuid::Uuid::new_v4().simple());
             let occupant = unsafe {
                 open_shared_at(
                     last_handle(&components)?,
@@ -823,11 +949,85 @@ mod windows_machine_config {
                     null_mut(),
                 )?
             };
-            Ok(PinnedDirectory {
-                _components: components,
-                _occupant: Some(occupant),
-            })
+            // An empty component could have become a junction before its child existed. By now each
+            // has a child that cannot be removed, so none can change after this check.
+            for component in &components {
+                require_ordinary(component.as_raw_handle() as HANDLE)?;
+            }
+            pinned.insert(
+                path.to_path_buf(),
+                PinnedDirectory {
+                    _components: components,
+                    _occupant: occupant,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// Pins `<base>\<names...>` for the rest of the process, where only SYSTEM and Administrators
+    /// can change the directories in `names`.
+    fn pin_private(
+        base: &Path,
+        create_base: bool,
+        names: &[(&str, Contents)],
+        verify_base: impl FnOnce(HANDLE) -> io::Result<()>,
+    ) -> io::Result<PathBuf> {
+        let mut path = base.to_path_buf();
+        path.extend(names.iter().map(|(name, _)| name));
+        pin(&path, || {
+            let mut components = pin_components(base, create_base)?;
+            verify_base(last_handle(&components)?)?;
+            let mut location = base.to_path_buf();
+            for (name, contents) in names {
+                location.push(name);
+                let directory = secure_directory(
+                    last_handle(&components)?,
+                    &component_wide(OsStr::new(name))?,
+                    &location,
+                    FILE_LIST_DIRECTORY | FILE_TRAVERSE,
+                    SHARE_PINNED,
+                    *contents,
+                )?;
+                components.push(directory.handle);
+            }
+            Ok(components)
+        })?;
+        Ok(path)
+    }
+
+    /// Pins a private directory of the service, next to its configuration.
+    pub(super) fn pin_service_directory(names: &[(&str, Contents)]) -> io::Result<PathBuf> {
+        let root = ROOT
+            .get()
+            .ok_or_else(|| invalid("machine config root is not initialized"))?;
+        let product = root
+            .path
+            .parent()
+            .ok_or_else(|| invalid("machine config root has no product directory"))?;
+        pin_private(product, false, names, |handle| {
+            if identity(handle)? != identity(root.product.as_raw_handle() as HANDLE)? {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "product data directory was replaced after startup",
+                ));
+            }
+            Ok(())
         })
+    }
+
+    /// Pins a private directory below the user's profile for an elevated process.
+    pub(super) fn pin_elevated_directory(
+        base: &Path,
+        names: &[(&str, Contents)],
+    ) -> io::Result<PathBuf> {
+        pin_private(base, true, names, |_| Ok(()))
+    }
+
+    /// Pins a directory the unelevated user can write, for an elevated process that is about to
+    /// use names in it.
+    pub(super) fn pin_shared_directory(path: &Path, create: bool) -> io::Result<()> {
+        pin(path, || pin_components(path, create))
     }
 
     pub(super) fn root_path() -> Option<&'static Path> {
@@ -880,7 +1080,7 @@ mod windows_machine_config {
         let mut owned = Vec::new();
         let mut parent = root.handle.as_raw_handle() as HANDLE;
         for directory in directories {
-            let handle = open_directory_at(parent, directory, write, false)?;
+            let handle = open_directory_at(parent, directory, directory_access(write))?;
             verify_machine_child_handle(handle.as_raw_handle() as HANDLE, true)?;
             parent = handle.as_raw_handle() as HANDLE;
             owned.push(handle);
@@ -897,7 +1097,28 @@ mod windows_machine_config {
         })
     }
 
+    fn durable() -> io::Result<MutexGuard<'static, Option<HashMap<PathBuf, Vec<u8>>>>> {
+        DURABLE
+            .lock()
+            .map_err(|_| io::Error::new(io::ErrorKind::Other, "machine config lock poisoned"))
+    }
+
+    fn is_durable_writer() -> bool {
+        ROOT.get().is_some_and(|root| root.write_authority)
+    }
+
     pub(super) fn read(path: &Path) -> io::Result<Vec<u8>> {
+        let mut durable = durable()?;
+        let bytes = read_file(path)?;
+        if is_durable_writer() {
+            durable
+                .get_or_insert_with(HashMap::new)
+                .insert(path.to_path_buf(), bytes.clone());
+        }
+        Ok(bytes)
+    }
+
+    fn read_file(path: &Path) -> io::Result<Vec<u8>> {
         with_parent(path, false, |parent, name| {
             let handle = unsafe {
                 open_at(
@@ -908,7 +1129,17 @@ mod windows_machine_config {
                     FILE_NON_DIRECTORY_FILE,
                 )?
             };
-            verify_machine_child_handle(handle.as_raw_handle() as HANDLE, false)?;
+            let security = windows_config_acl::object_security(handle.as_raw_handle() as HANDLE)?;
+            if let Some(reason) = security.distrust() {
+                drop(handle);
+                if !is_durable_writer() {
+                    return Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
+                }
+                // Another account could have written this, so the service starts without it. The
+                // name is freed so that an administrator can set the value again.
+                displace(parent, name, path, &reason)?;
+                return Err(io::Error::from(io::ErrorKind::NotFound));
+            }
             let opened_identity = identity(handle.as_raw_handle() as HANDLE)?;
             let mut file = File::from(handle);
             let mut bytes = Vec::new();
@@ -923,12 +1154,125 @@ mod windows_machine_config {
         })
     }
 
+    /// Undoes, in the durable writer, changed permissions on the configuration, for example after an
+    /// administrator gave an account full control of it.
+    pub(super) fn maintain() -> io::Result<()> {
+        let Some(root) = ROOT.get().filter(|root| root.write_authority) else {
+            return Ok(());
+        };
+        // Whoever holds the lock is reading or storing, and a store does the same work first.
+        let Ok(mut durable) = DURABLE.try_lock() else {
+            return Ok(());
+        };
+        restore_configuration(root, durable.get_or_insert_with(HashMap::new))
+    }
+
+    /// Rewrites, from what this process last read or stored, every file that programs of another
+    /// account may have changed or replaced. What an administrator changes without opening the
+    /// configuration to others is kept.
+    fn restore_configuration(
+        root: &Root,
+        durable: &mut HashMap<PathBuf, Vec<u8>>,
+    ) -> io::Result<()> {
+        let exposed = restore_directories(root)?;
+        let mut removed = Vec::new();
+        for (path, bytes) in durable.iter_mut() {
+            let rewrite = match inspect_file(path)? {
+                FileState::Trusted(current) if !exposed => {
+                    *bytes = current;
+                    false
+                }
+                FileState::Missing if !exposed => {
+                    removed.push(path.clone());
+                    false
+                }
+                // In an exposed directory a trusted file may still stand under the wrong name.
+                FileState::Trusted(current) => current != *bytes,
+                FileState::Missing | FileState::Untrusted => true,
+            };
+            if rewrite {
+                store_file(path, bytes, ConfigStoreFault::None)?;
+                windows_config_acl::report_event(&format!(
+                    "Rewrote '{}' from memory because other accounts could have changed it",
+                    path.display()
+                ));
+            }
+        }
+        for path in removed {
+            durable.remove(&path);
+        }
+        Ok(())
+    }
+
+    enum FileState {
+        Trusted(Vec<u8>),
+        Untrusted,
+        Missing,
+    }
+
+    fn inspect_file(path: &Path) -> io::Result<FileState> {
+        with_parent(path, false, |parent, name| {
+            let handle = match unsafe {
+                open_at(
+                    parent,
+                    name,
+                    FILE_GENERIC_READ | WRITE_DAC,
+                    FILE_OPEN,
+                    FILE_NON_DIRECTORY_FILE,
+                )
+            } {
+                Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(FileState::Missing),
+                Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+                    return Ok(FileState::Untrusted)
+                }
+                result => result?,
+            };
+            let raw = handle.as_raw_handle() as HANDLE;
+            if windows_config_acl::object_security(raw)?
+                .distrust()
+                .is_some()
+            {
+                return Ok(FileState::Untrusted);
+            }
+            windows_config_acl::make_file_private(raw)?;
+            let mut bytes = Vec::new();
+            File::from(handle).read_to_end(&mut bytes)?;
+            Ok(FileState::Trusted(bytes))
+        })
+    }
+
+    /// Returns whether other accounts could change either directory.
+    fn restore_directories(root: &Root) -> io::Result<bool> {
+        let product_path = root.path.parent().unwrap_or(&root.path);
+        let mut exposed = false;
+        for (directory, path) in [
+            (&root.product, product_path),
+            (&root.handle, root.path.as_path()),
+        ] {
+            let handle = directory.as_raw_handle() as HANDLE;
+            let security = windows_config_acl::object_security(handle)?;
+            if security.is_private_directory() {
+                continue;
+            }
+            windows_config_acl::make_directory_private(handle, true)?;
+            if security.distrust().is_some() {
+                report_restored(path);
+                exposed = true;
+            }
+        }
+        Ok(exposed)
+    }
+
     pub(super) fn preserve_corrupt(path: &Path) -> io::Result<()> {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
             .unwrap_or(0);
-        let backup_name = component_wide(OsStr::new(&super::config_recovery_file_name(path, stamp)?))?;
+        let backup_name =
+            component_wide(OsStr::new(&super::config_recovery_file_name(path, stamp)?))?;
+        if let Some(durable) = durable()?.as_mut() {
+            durable.remove(path);
+        }
         with_parent(path, true, |parent, name| {
             let handle = unsafe {
                 open_at(
@@ -1048,6 +1392,18 @@ mod windows_machine_config {
     }
 
     pub(super) fn store(path: &Path, bytes: &[u8], fault: ConfigStoreFault) -> Result<()> {
+        let mut durable = durable()?;
+        let durable = durable.get_or_insert_with(HashMap::new);
+        if let Some(root) = ROOT.get().filter(|root| root.write_authority) {
+            // The new file inherits its ACL from the directory.
+            restore_configuration(root, durable)?;
+        }
+        store_file(path, bytes, fault)?;
+        durable.insert(path.to_path_buf(), bytes.to_vec());
+        Ok(())
+    }
+
+    fn store_file(path: &Path, bytes: &[u8], fault: ConfigStoreFault) -> io::Result<()> {
         with_parent(path, true, |parent, final_name| {
             for attempt in 0..128 {
                 let temporary_name = config_temp_file_name(path, attempt)
@@ -1066,7 +1422,16 @@ mod windows_machine_config {
                     Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
                     Err(err) => return Err(err),
                 };
-                verify_machine_child_handle(handle.as_raw_handle() as HANDLE, false)?;
+                // Checked before the first byte is written, because these bytes are secret.
+                if !windows_config_acl::object_security(handle.as_raw_handle() as HANDLE)?
+                    .is_private_file()
+                {
+                    unsafe { mark_delete(handle.as_raw_handle() as HANDLE)? };
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "a new machine config file would be accessible to other accounts",
+                    ));
+                }
                 let opened_identity = identity(handle.as_raw_handle() as HANDLE)?;
                 let mut file = File::from(handle);
                 let precommit = (|| -> io::Result<()> {
@@ -1096,8 +1461,11 @@ mod windows_machine_config {
                         )),
                     };
                 }
-                unsafe {
-                    rename_at(file.as_raw_handle() as HANDLE, parent, final_name, true)?;
+                let raw = file.as_raw_handle() as HANDLE;
+                if let Err(err) = unsafe { rename_at(raw, parent, final_name, true) } {
+                    // The old file is still in place; do not leave the new one beside it.
+                    unsafe { mark_delete(raw)? };
+                    return Err(err);
                 }
                 if fault == ConfigStoreFault::AfterReplace {
                     std::process::abort();
@@ -1117,7 +1485,6 @@ mod windows_machine_config {
                 "could not allocate a machine config temporary file",
             ))
         })
-        .map_err(Into::into)
     }
 
     #[cfg(test)]
@@ -1859,6 +2226,112 @@ fn windows_config_acl_sddl(user_sid: &str, inherit_to_children: bool) -> String 
     }
 }
 
+/// One entry of a Windows ACL.
+#[cfg(any(windows, test))]
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct WindowsAce {
+    /// False only for a plain deny entry. An entry of a kind this code does not know is read as
+    /// granting everything, so that it never looks harmless.
+    allow: bool,
+    flags: u8,
+    mask: u32,
+    sid: String,
+}
+
+/// Who owns a Windows file or directory and what its ACL says.
+#[cfg(any(windows, test))]
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct WindowsObjectSecurity {
+    owner: String,
+    protected: bool,
+    aces: Vec<WindowsAce>,
+}
+
+#[cfg(any(windows, test))]
+impl WindowsObjectSecurity {
+    const SYSTEM: &'static str = "S-1-5-18";
+    const ADMINISTRATORS: &'static str = "S-1-5-32-544";
+    const USERS: &'static str = "S-1-5-32-545";
+    const FULL: u32 = 0x001f_01ff;
+    const LIST: u32 = 0x0012_00a9;
+    // Write data or add a file, append or add a directory, write extended attributes, delete a
+    // child, write attributes, delete, change the ACL, take ownership, and generic write and all.
+    const CHANGE: u32 = 0x5000_0000 | 0x000d_0000 | 0x0000_0156;
+    const PROPAGATE: u8 = 0x03;
+    const INHERIT_ONLY: u8 = 0x08;
+
+    /// The ACL of every directory the service keeps to itself, and the only one that
+    /// `is_private_directory` accepts. The last entry lets users list the directory itself. It is
+    /// not inherited, so it opens no file and no subdirectory.
+    #[cfg(windows)]
+    const PRIVATE_DIRECTORY_SDDL: &'static str =
+        "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;;;BU)";
+
+    fn is_privileged(sid: &str) -> bool {
+        sid.eq_ignore_ascii_case(Self::SYSTEM) || sid.eq_ignore_ascii_case(Self::ADMINISTRATORS)
+    }
+
+    fn owner_is_privileged(&self) -> bool {
+        Self::is_privileged(&self.owner)
+    }
+
+    /// Whether the ACL lets anybody but SYSTEM and Administrators change the object, what it
+    /// contains, or the ACL itself.
+    fn others_can_change(&self) -> bool {
+        self.aces.iter().any(|ace| {
+            ace.allow
+                && ace.flags & Self::INHERIT_ONLY == 0
+                && ace.mask & Self::CHANGE != 0
+                && !Self::is_privileged(&ace.sid)
+        })
+    }
+
+    /// Why this object may hold something SYSTEM or an administrator did not put there.
+    fn distrust(&self) -> Option<String> {
+        if !self.owner_is_privileged() {
+            Some(format!("it belongs to {}", self.owner))
+        } else if self.others_can_change() {
+            Some("other accounts can change it".to_owned())
+        } else {
+            None
+        }
+    }
+
+    fn is_private_directory(&self) -> bool {
+        let entry = |sid: &str, flags, mask| WindowsAce {
+            allow: true,
+            flags,
+            mask,
+            sid: sid.to_owned(),
+        };
+        self.owner_is_privileged()
+            && self.protected
+            && self.aces.len() == 3
+            && [
+                entry(Self::SYSTEM, Self::PROPAGATE, Self::FULL),
+                entry(Self::ADMINISTRATORS, Self::PROPAGATE, Self::FULL),
+                entry(Self::USERS, 0, Self::LIST),
+            ]
+            .iter()
+            .all(|expected| self.aces.contains(expected))
+    }
+
+    fn is_private_file(&self) -> bool {
+        let grants_full = |sid: &str| {
+            self.aces
+                .iter()
+                .any(|ace| ace.sid == sid && ace.mask == Self::FULL)
+        };
+        self.owner_is_privileged()
+            && self
+                .aces
+                .iter()
+                .all(|ace| ace.allow && Self::is_privileged(&ace.sid))
+            && grants_full(Self::SYSTEM)
+            && grants_full(Self::ADMINISTRATORS)
+    }
+}
+
 /// Compares two SDDL DACLs, ignoring the auto-inherited flag: it records how an ACL was written
 /// and grants nothing.
 #[cfg(any(windows, test))]
@@ -1873,7 +2346,11 @@ fn same_windows_dacl(left: &str, right: &str) -> bool {
 
 #[cfg(windows)]
 mod windows_config_acl {
-    use super::{same_windows_dacl, windows_config_acl_sddl, windows_machine_config, APP_NAME};
+    use super::{
+        same_windows_dacl, windows_config_acl_sddl,
+        windows_machine_config::{self, Contents},
+        WindowsAce, WindowsObjectSecurity, APP_NAME,
+    };
     use anyhow::{anyhow, Result};
     use std::{
         fs::{self, File},
@@ -1903,7 +2380,7 @@ mod windows_config_acl {
             processthreadsapi::{GetCurrentProcess, OpenProcessToken},
             securitybaseapi::{
                 GetAce, GetAclInformation, GetSecurityDescriptorControl, GetTokenInformation,
-                IsValidSid, SetKernelObjectSecurity,
+                SetKernelObjectSecurity,
             },
             winbase::{
                 DeregisterEventSource, LocalFree, RegisterEventSourceW, ReportEventW,
@@ -1911,14 +2388,13 @@ mod windows_config_acl {
             },
             winnt::{
                 AclSizeInformation, TokenElevationType, TokenElevationTypeFull, TokenUser,
-                ACCESS_ALLOWED_ACE, ACCESS_ALLOWED_ACE_TYPE, ACE_HEADER, ACL_SIZE_INFORMATION,
-                CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, EVENTLOG_WARNING_TYPE,
-                FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-                FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-                OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION, PACL,
-                PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, READ_CONTROL,
-                SECURITY_DESCRIPTOR_CONTROL, SE_DACL_PROTECTED, SID_MAX_SUB_AUTHORITIES,
-                SID_REVISION, TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TOKEN_USER, WRITE_DAC,
+                ACCESS_ALLOWED_ACE, ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, ACE_HEADER,
+                ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, EVENTLOG_WARNING_TYPE,
+                FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+                FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OWNER_SECURITY_INFORMATION,
+                PACL, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+                READ_CONTROL, SECURITY_DESCRIPTOR_CONTROL, SECURITY_INFORMATION, SE_DACL_PROTECTED,
+                TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TOKEN_USER, WRITE_DAC,
             },
         },
     };
@@ -2037,8 +2513,14 @@ mod windows_config_acl {
             ),
             None => return Err(anyhow!("log directory has no name")),
         };
-        let mut names = vec![if service_owned { "log" } else { "log-elevated" }];
-        names.extend(role);
+        let top = if service_owned { "log" } else { "log-elevated" };
+        // The logger trusts the names of old log files, so it gets a directory no other account
+        // could ever add one to.
+        let mut names = match role {
+            Some(_) => vec![(top, Contents::Checked)],
+            None => vec![(top, Contents::Trusted)],
+        };
+        names.extend(role.map(|role| (role, Contents::Trusted)));
         let pinned = if service_owned {
             windows_machine_config::pin_service_directory(&names)
         } else {
@@ -2144,23 +2626,18 @@ mod windows_config_acl {
         }
     }
 
+    /// A directory the service reads its configuration through.
     pub(super) fn verify_machine_root_handle(handle: HANDLE) -> Result<()> {
-        verify_machine_handle(handle, true, true)
+        verify_machine_child_handle(handle, true)
     }
 
+    /// Accepts an object only SYSTEM and Administrators can have changed. Others may be able to
+    /// read it: that does not make its contents doubtful, and `maintain` ends it.
     pub(super) fn verify_machine_child_handle(
         handle: HANDLE,
         expected_directory: bool,
     ) -> Result<()> {
-        verify_machine_handle(handle, expected_directory, false)
-    }
-
-    fn verify_machine_handle(
-        handle: HANDLE,
-        expected_directory: bool,
-        require_protected_inheritable_dacl: bool,
-    ) -> Result<()> {
-        let mut information = unsafe { zeroed() };
+        let mut information: BY_HANDLE_FILE_INFORMATION = unsafe { zeroed() };
         if unsafe { GetFileInformationByHandle(handle, &mut information) } == FALSE {
             return Err(anyhow!(
                 "GetFileInformationByHandle failed for machine config object: win32_error={}",
@@ -2175,7 +2652,22 @@ mod windows_config_acl {
                 "Machine config object type or reparse-point validation failed"
             ));
         }
+        match object_security(handle)?.distrust() {
+            Some(reason) => Err(anyhow!(reason)),
+            None => Ok(()),
+        }
+    }
 
+    pub(super) fn object_security(handle: HANDLE) -> io::Result<WindowsObjectSecurity> {
+        read_object_security(handle).map_err(|err| {
+            io::Error::new(
+                io::ErrorKind::Other,
+                format!("could not read who can access a service object: {err:#}"),
+            )
+        })
+    }
+
+    fn read_object_security(handle: HANDLE) -> Result<WindowsObjectSecurity> {
         let mut owner: PSID = ptr::null_mut();
         let mut dacl: PACL = ptr::null_mut();
         let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
@@ -2191,116 +2683,128 @@ mod windows_config_acl {
                 &mut descriptor,
             )
         };
-        if result != ERROR_SUCCESS || descriptor.is_null() || owner.is_null() || dacl.is_null() {
-            return Err(anyhow!(
-                "GetSecurityInfo returned no authoritative machine config owner/DACL: win32_error={result}"
-            ));
-        }
         let _descriptor_guard = LocalFreeGuard(descriptor as HLOCAL);
-        let owner = sid_to_string(owner)?;
-        if !owner.eq_ignore_ascii_case("S-1-5-18") && !owner.eq_ignore_ascii_case("S-1-5-32-544") {
-            return Err(anyhow!(
-                "Machine config object owner is not SYSTEM or Administrators"
-            ));
+        if result != ERROR_SUCCESS || descriptor.is_null() || owner.is_null() {
+            return Err(anyhow!("GetSecurityInfo failed: win32_error={result}"));
         }
-
-        if require_protected_inheritable_dacl {
-            let mut control: SECURITY_DESCRIPTOR_CONTROL = 0;
-            let mut revision = 0;
-            if unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) }
-                == FALSE
-                || control & SE_DACL_PROTECTED == 0
-            {
-                return Err(anyhow!("Machine config root DACL is not protected"));
-            }
-        }
-
-        let mut acl_information: ACL_SIZE_INFORMATION = unsafe { zeroed() };
-        if unsafe {
-            GetAclInformation(
-                dacl,
-                (&mut acl_information as *mut ACL_SIZE_INFORMATION).cast(),
-                size_of::<ACL_SIZE_INFORMATION>() as DWORD,
-                AclSizeInformation,
-            )
-        } == FALSE
+        let mut control: SECURITY_DESCRIPTOR_CONTROL = 0;
+        let mut revision = 0;
+        if unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) } == FALSE
         {
             return Err(anyhow!(
-                "GetAclInformation failed for machine config object: win32_error={}",
+                "GetSecurityDescriptorControl failed: win32_error={}",
                 unsafe { GetLastError() }
             ));
         }
-        if acl_information.AceCount == 0 {
-            return Err(anyhow!("Machine config object has an empty DACL"));
-        }
-
-        let mut system_full = false;
-        let mut administrators_full = false;
-        for index in 0..acl_information.AceCount {
-            let mut raw_ace: LPVOID = ptr::null_mut();
-            if unsafe { GetAce(dacl, index, &mut raw_ace) } == FALSE || raw_ace.is_null() {
+        let everything = |flags| WindowsAce {
+            allow: true,
+            flags,
+            mask: WindowsObjectSecurity::FULL,
+            sid: String::new(),
+        };
+        let mut aces = Vec::new();
+        if dacl.is_null() {
+            // No ACL at all admits everybody.
+            aces.push(everything(0));
+        } else {
+            let mut information: ACL_SIZE_INFORMATION = unsafe { zeroed() };
+            if unsafe {
+                GetAclInformation(
+                    dacl,
+                    (&mut information as *mut ACL_SIZE_INFORMATION).cast(),
+                    size_of::<ACL_SIZE_INFORMATION>() as DWORD,
+                    AclSizeInformation,
+                )
+            } == FALSE
+            {
                 return Err(anyhow!(
-                    "GetAce failed for machine config object: index={index}, win32_error={}",
+                    "GetAclInformation failed: win32_error={}",
                     unsafe { GetLastError() }
                 ));
             }
-            let header = unsafe { &*(raw_ace as *const ACE_HEADER) };
-            let sid_offset = size_of::<ACCESS_ALLOWED_ACE>() - size_of::<DWORD>();
-            let ace_size = usize::from(header.AceSize);
-            if header.AceType != ACCESS_ALLOWED_ACE_TYPE || ace_size < sid_offset + 8 {
-                return Err(anyhow!(
-                    "Machine config DACL contains a non-basic allow ACE"
-                ));
-            }
-            let ace = unsafe { &*(raw_ace as *const ACCESS_ALLOWED_ACE) };
-            if ace.Mask & FILE_ALL_ACCESS != FILE_ALL_ACCESS {
-                return Err(anyhow!(
-                    "Machine config DACL contains a non-full-control ACE"
-                ));
-            }
-            if require_protected_inheritable_dacl
-                && ace.Header.AceFlags & (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE)
-                    != (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE)
-            {
-                return Err(anyhow!(
-                    "Machine config root DACL does not propagate to files and directories"
-                ));
-            }
-            let sid_bytes = unsafe {
-                std::slice::from_raw_parts(
-                    (raw_ace as *const u8).add(sid_offset),
-                    ace_size - sid_offset,
-                )
-            };
-            let sub_authorities = usize::from(sid_bytes[1]);
-            let sid_length = sub_authorities
-                .checked_mul(size_of::<DWORD>())
-                .and_then(|length| 8usize.checked_add(length))
-                .ok_or_else(|| anyhow!("Machine config DACL SID length overflow"))?;
-            if sid_bytes[0] != SID_REVISION
-                || sub_authorities > usize::from(SID_MAX_SUB_AUTHORITIES)
-                || sid_length > sid_bytes.len()
-            {
-                return Err(anyhow!("Machine config DACL contains a malformed SID"));
-            }
-            let sid: PSID = sid_bytes.as_ptr().cast_mut().cast();
-            if unsafe { IsValidSid(sid) } == FALSE {
-                return Err(anyhow!("Machine config DACL contains an invalid SID"));
-            }
-            match sid_to_string(sid)?.to_ascii_uppercase().as_str() {
-                "S-1-5-18" => system_full = true,
-                "S-1-5-32-544" => administrators_full = true,
-                _ => {
-                    return Err(anyhow!(
-                        "Machine config DACL grants access to a lower principal"
-                    ));
+            for index in 0..information.AceCount {
+                let mut ace: LPVOID = ptr::null_mut();
+                if unsafe { GetAce(dacl, index, &mut ace) } == FALSE || ace.is_null() {
+                    return Err(anyhow!("GetAce failed: win32_error={}", unsafe {
+                        GetLastError()
+                    }));
                 }
+                let header = unsafe { &*(ace as *const ACE_HEADER) };
+                if header.AceType != ACCESS_ALLOWED_ACE_TYPE
+                    && header.AceType != ACCESS_DENIED_ACE_TYPE
+                {
+                    aces.push(everything(header.AceFlags));
+                    continue;
+                }
+                // Plain allow and deny entries share one layout, which ends in the SID.
+                let entry = ace as *const ACCESS_ALLOWED_ACE;
+                let sid = unsafe { ptr::addr_of!((*entry).SidStart) } as PSID;
+                aces.push(WindowsAce {
+                    allow: header.AceType == ACCESS_ALLOWED_ACE_TYPE,
+                    flags: header.AceFlags,
+                    mask: unsafe { (*entry).Mask },
+                    sid: sid_to_string(sid)?,
+                });
             }
         }
-        if !system_full || !administrators_full {
-            return Err(anyhow!(
-                "Machine config DACL does not grant full control to SYSTEM and Administrators"
-            ));
+        Ok(WindowsObjectSecurity {
+            owner: sid_to_string(owner)?,
+            protected: control & SE_DACL_PROTECTED != 0,
+            aces,
+        })
+    }
+
+    pub(super) fn private_directory_descriptor() -> io::Result<SecurityDescriptor> {
+        SecurityDescriptor::from_sddl(WindowsObjectSecurity::PRIVATE_DIRECTORY_SDDL)
+            .map_err(|err| io::Error::new(io::ErrorKind::Other, format!("{err:#}")))
+    }
+
+    /// Gives a directory the service's private ACL and, if asked, makes Administrators its owner.
+    pub(super) fn make_directory_private(handle: HANDLE, take_ownership: bool) -> io::Result<()> {
+        let owner = if take_ownership {
+            OWNER_SECURITY_INFORMATION
+        } else {
+            0
+        };
+        set_security(handle, owner, &private_directory_descriptor()?)?;
+        if object_security(handle)?.is_private_directory() {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "a service directory did not accept its private ACL",
+            ))
+        }
+    }
+
+    pub(super) fn make_file_private(handle: HANDLE) -> io::Result<()> {
+        if object_security(handle)?.is_private_file() {
+            return Ok(());
+        }
+        let descriptor = SecurityDescriptor::from_sddl("D:P(A;;FA;;;SY)(A;;FA;;;BA)")
+            .map_err(|err| io::Error::new(io::ErrorKind::Other, format!("{err:#}")))?;
+        set_security(handle, 0, &descriptor)
+    }
+
+    /// Sets the ACL, and the owner if `also` says so, of this one object.
+    ///
+    /// Microsoft advises SetSecurityInfo for files, because it also passes inheritable entries on
+    /// to what a directory already contains. Here that is the danger: an entry in the directory
+    /// may be a hard link somebody planted, and its file would then get the new permissions.
+    fn set_security(
+        handle: HANDLE,
+        also: SECURITY_INFORMATION,
+        descriptor: &SecurityDescriptor,
+    ) -> io::Result<()> {
+        if unsafe {
+            SetKernelObjectSecurity(
+                handle,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION | also,
+                descriptor.as_ptr() as PSECURITY_DESCRIPTOR,
+            )
+        } == FALSE
+        {
+            return Err(io::Error::last_os_error());
         }
         Ok(())
     }
@@ -2398,23 +2902,12 @@ mod windows_config_acl {
         if same_windows_dacl(&object_dacl_sddl(handle, path)?, &expected) {
             return Ok(());
         }
-        let descriptor = SecurityDescriptor::from_sddl(&expected)?;
-        // Not SetSecurityInfo: it also rewrites the ACLs of everything already in a directory,
-        // and an entry there may be a hard link to a file that is not ours.
-        if unsafe {
-            SetKernelObjectSecurity(
-                handle,
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                descriptor.as_ptr() as PSECURITY_DESCRIPTOR,
+        set_security(handle, 0, &SecurityDescriptor::from_sddl(&expected)?).map_err(|err| {
+            anyhow!(
+                "Could not set the ACL of config path '{}': {err}",
+                path.display()
             )
-        } == FALSE
-        {
-            return Err(anyhow!(
-                "SetKernelObjectSecurity failed for config path '{}': win32_error={}",
-                path.display(),
-                unsafe { GetLastError() }
-            ));
-        }
+        })?;
         require_dacl(handle, path, &expected)
     }
 
@@ -3831,8 +4324,16 @@ impl Config {
     /// recorder's file names below it cannot be redirected.
     #[cfg(windows)]
     pub fn pin_windows_recording_directory() -> crate::ResultType<PathBuf> {
-        windows_machine_config::pin_service_directory(&["recording"])
+        let recording = ("recording", windows_machine_config::Contents::Checked);
+        windows_machine_config::pin_service_directory(&[recording])
             .map_err(|err| anyhow!("no protected recording directory is available: {err}"))
+    }
+
+    /// Puts back the permissions of the service's configuration if somebody changed them. Only the
+    /// durable writer does anything here.
+    #[cfg(windows)]
+    pub fn maintain_windows_service_root() -> crate::ResultType<()> {
+        Ok(windows_machine_config::maintain()?)
     }
 
     /// Reports a failure that the log files cannot carry to the Windows Application event log.
@@ -7005,6 +7506,113 @@ unrelated = "preserved"
         let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
         fs::remove_dir_all(&dir).ok();
         assert_eq!(mode, 0o600);
+    }
+
+    fn windows_ace(sid: &str, flags: u8, mask: u32) -> WindowsAce {
+        WindowsAce {
+            allow: true,
+            flags,
+            mask,
+            sid: sid.to_owned(),
+        }
+    }
+
+    fn windows_private_directory() -> WindowsObjectSecurity {
+        WindowsObjectSecurity {
+            owner: "S-1-5-32-544".to_owned(),
+            protected: true,
+            aces: vec![
+                windows_ace("S-1-5-18", 3, 0x001f_01ff),
+                windows_ace("S-1-5-32-544", 3, 0x001f_01ff),
+                windows_ace("S-1-5-32-545", 0, 0x0012_00a9),
+            ],
+        }
+    }
+
+    #[test]
+    fn windows_private_directory_accepts_exactly_the_listing_entry() {
+        let private = windows_private_directory();
+        assert!(private.is_private_directory());
+        assert_eq!(private.distrust(), None);
+
+        // An inherited listing entry would let users read what is inside.
+        let mut inherited = private.clone();
+        inherited.aces[2].flags = 3;
+        let mut wider = private.clone();
+        wider.aces[2].mask |= 0x2;
+        let mut unprotected = private.clone();
+        unprotected.protected = false;
+        let mut missing = private.clone();
+        missing.aces.pop();
+        let mut repeated = private.clone();
+        repeated.aces[2] = repeated.aces[1].clone();
+        let mut extra = private.clone();
+        extra
+            .aces
+            .push(windows_ace("S-1-5-21-1-2-3-1001", 3, 0x001f_01ff));
+        for changed in [inherited, wider, unprotected, missing, repeated, extra] {
+            assert!(!changed.is_private_directory(), "{:?}", changed);
+        }
+    }
+
+    #[test]
+    fn windows_objects_others_could_change_are_not_trusted() {
+        const USER: &str = "S-1-5-21-1-2-3-1001";
+        let with = |ace: WindowsAce| {
+            let mut security = windows_private_directory();
+            security.aces.push(ace);
+            security
+        };
+        // What Explorer's "Continue" adds, what ProgramData passes on to a directory made in it,
+        // and each right that is enough on its own.
+        for mask in [
+            0x001f_01ff,
+            0x0000_0116,
+            0x2,
+            0x4,
+            0x10,
+            0x40,
+            0x100,
+            0x0001_0000,
+            0x0004_0000,
+            0x0008_0000,
+            0x1000_0000,
+            0x4000_0000,
+        ] {
+            assert!(
+                with(windows_ace(USER, 3, mask)).distrust().is_some(),
+                "{:#x}",
+                mask
+            );
+        }
+        // Reading, a deny entry and an entry that only applies to children change nothing.
+        assert_eq!(with(windows_ace(USER, 3, 0x0012_00a9)).distrust(), None);
+        assert_eq!(with(windows_ace(USER, 0x0b, 0x1000_0000)).distrust(), None);
+        let mut deny = windows_ace(USER, 0, 0x001f_01ff);
+        deny.allow = false;
+        assert_eq!(with(deny).distrust(), None);
+
+        let mut foreign = windows_private_directory();
+        foreign.owner = USER.to_owned();
+        assert!(foreign.distrust().is_some());
+        assert!(!foreign.is_private_directory());
+    }
+
+    #[test]
+    fn windows_private_file_admits_nobody_else_even_to_read() {
+        let mut file = windows_private_directory();
+        file.protected = false;
+        assert!(
+            !file.is_private_file(),
+            "the listing entry must not reach a file"
+        );
+        file.aces.pop();
+        for ace in &mut file.aces {
+            ace.flags = 0x10;
+        }
+        assert!(file.is_private_file());
+        file.aces.pop();
+        assert!(!file.is_private_file());
     }
 
     #[test]

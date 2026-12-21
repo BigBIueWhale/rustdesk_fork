@@ -160,6 +160,8 @@ use ipc_fs::{
     check_existing_listener, scrub_secure_ipc_parent_dir,
     should_scrub_parent_entries_after_listener_check,
 };
+#[cfg(target_os = "linux")]
+use ipc_fs::{prepare_ipc_listener_bind, probe_existing_listener};
 use parity_tokio_ipc::{Connection as Conn, ConnectionClient as ConnClient};
 #[cfg(not(windows))]
 use parity_tokio_ipc::{Endpoint, Incoming, SecurityAttributes};
@@ -3483,6 +3485,17 @@ pub(crate) const WINDOWS_SERVICE_MAIN_CONTROL_IPC_POSTFIX: &str = "_service_main
 pub(crate) const WINDOWS_SERVICE_SAS_IPC_POSTFIX: &str = "_service_sas";
 #[cfg(target_os = "windows")]
 pub(crate) const WINDOWS_SERVICE_SAS_CLIENT_TIMEOUT_MS: u64 = 5_000;
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) const WINDOWS_IPC_LONGEST_PAUSE: std::time::Duration =
+    std::time::Duration::from_secs(60);
+
+/// How long a pipe listener waits after `failures` failed accepts in a row.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn windows_ipc_accept_pause(failures: u32) -> std::time::Duration {
+    let doublings = failures.saturating_sub(1).min(16);
+    std::time::Duration::from_millis(100 << doublings).min(WINDOWS_IPC_LONGEST_PAUSE)
+}
 
 /// Who serves a local endpoint. It decides which pipe namespace the endpoint's name lives in.
 #[cfg(any(target_os = "windows", test))]
@@ -7965,9 +7978,7 @@ async fn main_ipc_request_on_stream_deadline(
 }
 
 #[cfg(target_os = "windows")]
-async fn connect_windows_cm_main(
-    ms_timeout: u64,
-) -> ResultType<ConnectionTmpl<ConnClient>> {
+async fn connect_windows_cm_main(ms_timeout: u64) -> ResultType<ConnectionTmpl<ConnClient>> {
     // The connection manager answers to the server that launched it, which need not be the
     // installed one.
     let owner = windows_ipc_owner("", ipc_auth::windows_cm_was_launched_by_service()?);
@@ -13016,6 +13027,19 @@ mod test {
         assert!(linux_trusted_authority_command_path(Path::new("pkcheck")).is_none());
         assert!(
             linux_trusted_authority_command_path(Path::new("/usr/bin/../bin/pkcheck")).is_none()
+        );
+    }
+
+    #[test]
+    fn windows_failing_pipe_listener_backs_off_to_one_attempt_a_minute() {
+        let pauses: Vec<_> = (1..=12)
+            .map(|failures| windows_ipc_accept_pause(failures).as_millis())
+            .collect();
+        assert_eq!(&pauses[..4], &[100, 200, 400, 800]);
+        assert_eq!(&pauses[9..], &[51_200, 60_000, 60_000]);
+        assert_eq!(
+            windows_ipc_accept_pause(u32::MAX),
+            WINDOWS_IPC_LONGEST_PAUSE
         );
     }
 

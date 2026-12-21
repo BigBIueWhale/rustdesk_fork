@@ -1628,9 +1628,22 @@ fn authorize_service_scoped_ipc_connection(
     true
 }
 
-/// A listener the service could not bind costs only its own operations, so it is retried and never
-/// stops the service, which also carries remote access.
-const WINDOWS_SERVICE_LISTENER_RETRY: Duration = Duration::from_secs(10);
+/// How often the service looks after what it owns: it restores changed permissions on its
+/// configuration and binds a listener it does not have. A missing service listener costs only its
+/// own operations and never stops the service, which also carries remote access.
+const WINDOWS_SERVICE_UPKEEP_INTERVAL: Duration = Duration::from_secs(10);
+
+fn restore_windows_service_configuration(last_error: &mut Option<String>) {
+    let error = Config::maintain_windows_service_root()
+        .err()
+        .map(|err| err.to_string());
+    if error != *last_error {
+        if let Some(err) = &error {
+            log::error!("Could not restore the service configuration's permissions: {err}");
+        }
+        *last_error = error;
+    }
+}
 
 /// Hands the request channel to the password listener once one exists. Until then the service keeps
 /// it, so that only the loss of a running listener closes the channel.
@@ -2611,6 +2624,11 @@ fn windows_process_identity(
 }
 
 fn launch_windows_service_server(session_id: DWORD) -> ResultType<WindowsServiceProcessTree> {
+    // The child reads the configuration once, when it starts, and refuses it if others could have
+    // changed it.
+    if let Err(err) = Config::maintain_windows_service_root() {
+        log::warn!("Could not check the configuration before launching the server: {err}");
+    }
     let job = create_windows_service_process_job()?;
     let exe = require_current_exe_is_fixed_service_runtime()?;
     let supervisor_identity = ipc::current_windows_process_identity_key()?;
@@ -3005,9 +3023,12 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
         mpsc::channel(WINDOWS_SERVICE_CREDENTIAL_REQUEST_CAPACITY);
     let mut unclaimed_password_requests = Some(credential_request_tx);
     let mut incoming = ipc::new_listener(crate::POSTFIX_SERVICE).await.ok();
-    let mut sas_incoming = ipc::new_listener(ipc::WINDOWS_SERVICE_SAS_IPC_POSTFIX).await.ok();
+    let mut sas_incoming = ipc::new_listener(ipc::WINDOWS_SERVICE_SAS_IPC_POSTFIX)
+        .await
+        .ok();
     let mut password_listener = bind_service_password_listener(&mut unclaimed_password_requests);
-    let mut next_listener_bind = Instant::now() + WINDOWS_SERVICE_LISTENER_RETRY;
+    let mut next_upkeep = Instant::now() + WINDOWS_SERVICE_UPKEEP_INTERVAL;
+    let mut upkeep_error = None;
     let mut desired_session_id = current_service_session_id();
     let mut process_tree = {
         let _transition = status_transition.lock().unwrap();
@@ -3259,8 +3280,9 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                     );
                     desired_session_id = current_session_id;
                 }
-                if Instant::now() >= next_listener_bind {
-                    next_listener_bind = Instant::now() + WINDOWS_SERVICE_LISTENER_RETRY;
+                if Instant::now() >= next_upkeep {
+                    next_upkeep = Instant::now() + WINDOWS_SERVICE_UPKEEP_INTERVAL;
+                    restore_windows_service_configuration(&mut upkeep_error);
                     if incoming.is_none() {
                         incoming = ipc::new_listener(crate::POSTFIX_SERVICE).await.ok();
                     }
@@ -3367,6 +3389,7 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
     }
     drop(incoming);
     drop(sas_incoming);
+    restore_windows_service_configuration(&mut upkeep_error);
     let mut stop_checkpoint = 1u32;
     let mut stop_status_error = None;
     {
@@ -4985,7 +5008,9 @@ pub fn bootstrap() -> bool {
         // The recorder creates its files by path, so the directory is fixed before anything can
         // record. Without it only recording is lost.
         if let Err(err) = Config::pin_windows_recording_directory() {
-            Config::report_windows_event(&format!("Incoming recording is off for this run: {err:#}"));
+            Config::report_windows_event(&format!(
+                "Incoming recording is off for this run: {err:#}"
+            ));
             config::OVERWRITE_SETTINGS.write().unwrap().insert(
                 config::keys::OPTION_ALLOW_AUTO_RECORD_INCOMING.to_owned(),
                 "N".to_owned(),

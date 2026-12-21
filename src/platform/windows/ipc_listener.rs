@@ -50,6 +50,8 @@ pub(crate) struct WindowsIpcListener {
     sddl: String,
     pipe: NamedPipeServer,
     next_principal_check: tokio::time::Instant,
+    failed_accepts: u32,
+    accept_after: Option<tokio::time::Instant>,
 }
 
 impl WindowsIpcListener {
@@ -73,10 +75,31 @@ impl WindowsIpcListener {
             sddl,
             pipe,
             next_principal_check: tokio::time::Instant::now() + PRINCIPAL_POLL,
+            failed_accepts: 0,
+            accept_after: None,
         })
     }
 
+    /// Accepts the next client. While accepting keeps failing, the pauses between attempts grow,
+    /// which also bounds what callers log.
     pub(crate) async fn next(&mut self) -> io::Result<NamedPipeServer> {
+        if let Some(accept_after) = self.accept_after {
+            tokio::time::sleep_until(accept_after).await;
+        }
+        let accepted = self.accept().await;
+        if accepted.is_ok() {
+            self.failed_accepts = 0;
+            self.accept_after = None;
+        } else {
+            self.failed_accepts = self.failed_accepts.saturating_add(1);
+            self.accept_after = Some(
+                tokio::time::Instant::now() + ipc::windows_ipc_accept_pause(self.failed_accepts),
+            );
+        }
+        accepted
+    }
+
+    async fn accept(&mut self) -> io::Result<NamedPipeServer> {
         if self.service_owned && ipc::windows_ipc_admits_logged_on_user(&self.postfix) {
             loop {
                 tokio::select! {
@@ -118,8 +141,12 @@ impl WindowsIpcListener {
                 );
                 self.sddl = current;
             }
-            // Accept-time authorization still applies, and the next poll tries again.
-            Err(err) => log::warn!("Could not update access to ipc{}: {err}", self.postfix),
+            // Accept-time authorization still applies. Trying again soon would only repeat this.
+            Err(err) => {
+                log::warn!("Could not update access to ipc{}: {err}", self.postfix);
+                self.next_principal_check =
+                    tokio::time::Instant::now() + ipc::WINDOWS_IPC_LONGEST_PAUSE;
+            }
         }
     }
 }

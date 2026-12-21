@@ -13332,6 +13332,17 @@ sandbox implementation and checker-repair history remain in Git.
   owns each acquisition container and only its typed cache outputs. Host Docker, root, a live-source mount,
   host forwarding/TAP/bridge, a published port, and a non-loopback management listener are absent.
 
+  Listener refusal decides by ownership (`scripts/vm-run-sockets.py`); its guest test is OPEN. Until
+  2026-12-22 the launcher compared the whole host's listeners, so another project's port 127.0.0.1:38085 failed
+  an acquisition. It now refuses a run only when one of the run's own processes has a listening TCP or a bound
+  UDP socket on any address, or cannot be read: before QEMU starts, about every two seconds while it runs, and
+  after it ends. Own means a descendant of the launcher or a holder of its inherited exclusive run lock. Limits:
+  a socket that opens and closes between two samples, one that is only in transit in a message, and an orphan
+  that has also closed the lock stay unseen. QEMU itself has no kernel rule against listening. The verifier
+  launcher needs no such check, because seccomp denies IP sockets to its whole process tree. New non-loopback
+  listeners of other programs are printed as a note. `smoke-flutter-presentation-windows.sh`, which is not
+  admitted to run, still fails on any new non-loopback TCP listener of the host.
+
   Acquisition serial retention passed native replay at source `2235b68a1d01a5b890dda5a5d3c5b654c51e65c1`.
   The existing archiver retains a bounded, no-clobber, fsynced 0600 serial copy outside disposable scratch;
   success requires exact metadata, byte equality and digest, and the v5 receipt names the archive.

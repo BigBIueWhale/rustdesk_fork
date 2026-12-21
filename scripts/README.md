@@ -153,6 +153,7 @@ the key required by the committed certificate pin. Verify artifacts using
 | [vm-transient-storage.py](./vm-transient-storage.py), [vm-transient-storage.sh](./vm-transient-storage.sh) | SSD workspace location, RAM and disk admission, the RAM-heavy slot, storage limits, monitoring, retirement and crash recovery for Linux VM orchestration. |
 | [run-named-tests.py](./run-named-tests.py) | Guest side of `--named-tests`: builds the chosen test targets and checks which tests matched and ran. |
 | [vm-host-network.py](./vm-host-network.py) | Inherited host socket restrictions and listener-observation retention for offline verification. |
+| [vm-run-sockets.py](./vm-run-sockets.py) | Refuses an acquisition run when one of its own processes has a network listener. |
 | [build-release.sh](./build-release.sh) | Release transaction coordinating independent builds, artifact comparison and publication. |
 | [build-debian.sh](./build-debian.sh), [build-android.sh](./build-android.sh) | Debian x86_64 and Android aarch64 artifact recipes admitted inside the verifier VM. |
 | [stage-debian-systemd-runtime-libs.sh](./stage-debian-systemd-runtime-libs.sh) | Runtime-library staging for the verifier's `--debian-systemd-lifecycle` workload. |

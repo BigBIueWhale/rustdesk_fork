@@ -11282,6 +11282,16 @@ echo "== Android app-open exact-generation MainService startup and callback-work
 "${RUN[@]}" cargo test --lib --features linux-pkg-config \
   direct_service::direct_connection_task_tests:: -- --test-threads=1
 echo "  ok  R-S11hq parent cancellation owns and joins every accepted child task (Tokio unit behavior; Android native evidence remains separate)"
+echo "== Pre-key admission, accept-error policy and the credential replica lease (R-T1/R-T12/R-S9) =="
+"${RUN[@]}" cargo test --lib --features linux-pkg-config \
+  direct_service::prekey_admission::tests:: -- --test-threads=1
+"${RUN[@]}" cargo test --lib --features linux-pkg-config \
+  direct_service::accept_policy_tests:: -- --test-threads=1
+"${RUN[@]}" cargo test --lib --features linux-pkg-config \
+  server::prekey_slot_tests:: -- --test-threads=1
+"${RUN[@]}" cargo test --lib --features linux-pkg-config \
+  ipc::credential_replica::tests:: -- --test-threads=1
+echo "  ok  R-T1/R-T12/R-S9 slot, refusal, accept-error and lease rules (Linux unit behavior; flood, Windows and macOS native evidence remain separate)"
 # R-T13 supplementary wiring checks. The listener-state tests above execute generation
 # admission; these patterns do not prove network callbacks, listener rebinding or power behavior.
 # A partial wake lock does not bypass Doze. Device network-change/Doze recovery remains required.

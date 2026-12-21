@@ -154183,8 +154183,10 @@ Correction: one task in the LaunchAgent server owns the replica and renews it ev
 unchanged R-S11ij transaction. All other code reads memory. The replica is a lease of 5 s from the moment
 of the request, so one slow failed renewal is harmless and a lasting failure withdraws the credential and
 closes the listener. `Config` enforces the end of the lease in the credential read and inside the generation
-callback, under the lock that commits an authorization, so a connection keyed just before the end cannot be
-authorized after it and nothing depends on the owner task running in time. A server whose user left the
+callback, under the lock that commits an authorization, so a connection keyed just before the end is refused
+afterwards and nothing depends on the owner task running in time. The check and the authorization behind it
+are not atomic with time, so one admitted at the last instant can complete just after the report; reporting
+about 250 ms later would cover that and is open. A server whose user left the
 console withdraws within one interval. The process starts with an ended lease, so the user's own stored
 credential cannot stand in. The root service reports a change one lease after storing it. A replica of the
 former password was requested before the change and has then ended; a replica still live was requested after
@@ -154230,15 +154232,31 @@ empty it for everyone without being refused once. Only a lack of resources (R-T1
 The viewer waited 18 s for step 4 and took every loss there for a possible password rejection, which
 prompts and revokes automatic reconnect. A responder that rejects closes at once. The viewer now waits no
 longer than the responder's deadline, and reports silence, or a close which that deadline explains, as a
-transport failure (`cpace.rs`, `run_initiator_with_transcript`).
+transport failure (`cpace.rs`, `run_initiator_with_transcript`). That removes a wrong password prompt. It does
+not improve R-F5 recovery: `check_if_retry` (`client.rs:4716`) refuses to retry any error whose text contains
+"handshake", so a silent server still needs a manual reconnect.
 
 | Attacker | Before | After |
 | --- | --- | --- |
-| One source, owner elsewhere | 11.1 connections/s; on Windows probably a few resets | more than 4,000/s, which fills the backlog |
+| One source, owner elsewhere | 11.1 connections/s; on Windows probably a few resets | refusals above 4,000/s fill the backlog; see below |
 | One source, owner behind the same address | 11.1/s | 12.8/s |
 | Distributed | 11.1/s from any one source | 25.6/s in total from at least 17 sources |
 
 The cost of a refusal and of a handshake is estimated, not measured.
+
+Above the refusal limit the kernel drops new connections for everybody. The re-review calculated what 8,000 and
+31,000 connections per second do to the owner, whose viewer tries to connect for 18 s and sends about five SYNs
+in that time:
+
+| Connections per second | Attempts of the owner that are dropped | Owner locked out for the whole 18 s |
+| --- | --- | --- |
+| 4,000 | none | no |
+| 8,000 | about half | about 3% of the time |
+| 31,000 | about 87% | about half the time |
+
+An attempt is dropped with probability 1 - 4,000/rate, and a lockout needs five in a row; the 3% and 87% follow
+from that. This is calculated, not measured. The limit should be raised once the cost of a refusal has been
+measured.
 
 What cannot be fixed here: before authentication the owner is indistinguishable from other peers. Enough
 sources, or a peer sharing the owner's address, can still take the places the owner needs. An attacker
@@ -154256,9 +154274,13 @@ source is unaffected" uses 127.0.0.2 as that source, the container stage has no 
 better rule: the token bucket for refused connections, and back-off only for exhaustion (R-T12, unchanged).
 The text follows the code in four places. R-S9 demanded a live read of the stored PRS and effect on the next
 connection; without privileged IPC per unauthenticated connection a service-owned macOS server can only
-guarantee that no older credential authenticates once the change is reported, and that an unconfirmed replica
-ends within 5 s. R-T1(a) forbade raising a soft descriptor limit that is below the bounded need. R-T1(b) made
-a failed handshake return its permit at once, which leaves the handshake rate unbounded, and made a
+guarantee that no older credential authenticates once the change is reported, and that its lease ends within
+5 s of the request. The owner of a replica that is not a lease must deliver the new credential, or stop the
+process that holds the old one, within 5 s of storing the change. Linux does not meet that yet: root retries an
+unconfirmed delivery for up to 600 s (`ipc.rs:234`, `:8579`) before it stops the generation, without reporting
+the change as applied. The `linux-service-child` slice, now in review, replaces this with a 3 s bound. R-T1(a)
+forbade raising a soft descriptor limit that is below the bounded need. R-T1(b) made a failed handshake return
+its permit at once, which leaves the handshake rate unbounded, and made a
 per-source cap act only on a full table, which protects nobody because permits are never taken back.
 
 **Not covered.** A process of the console user can occupy the two root credential slots and let the lease

@@ -154292,8 +154292,8 @@ alone, so they can be deleted.
 
 ## 2026-12-21 — connection authority over shared video, session admission and the file clipboard
 
-Source audit and correction, from base `fa8ea631`. Evidence is reasoning over the source; nothing in this
-entry was compiled or run. Line numbers refer to the base commit.
+Source audit and correction, from base `fa8ea631`. Line numbers refer to the base commit. The support is
+reasoning over the source and the Linux unit tests listed at the end.
 
 **1. Codec preferences outlived their session (LOW to MEDIUM; confirmed, but not with the reported
 effect).** `update_options` entered any session's `supported_decoding` into the shared negotiation
@@ -154381,3 +154381,11 @@ defects named above.
 | Remote | codec, quality, rate, own refresh, screenshot | shares codec and rate; a refresh restarts displays it watches |
 | ViewCamera | the same, for its camera | shares codec and rate; monitors restart only for a codec or recording change |
 | FileTransfer, Terminal, PortForward | none | none; opening, options and closing leave video alone |
+
+**Tests.** The lane commit `91af1a9c` ran in the verifier VM through the `--viewer-video-tests` lane. A
+scratch commit on top, `9b8d3d7c`, changed only two runner scripts: it added this slice's tests and compiled
+with `unix-file-copy-paste`, which the lane's printed feature list does not show. The library compiled with
+Rust 1.75, and 13 tests of this slice, 14 codec tests of `scrap` and the lane's own 27 passed. The log and the
+runner patch are in `evidence/connection-authority/` on the SSD. Not compiled: Windows, macOS, Android and
+the Flutter feature. The Windows branch around the GDI decision and the Windows clipboard sink are therefore
+unproved beyond reasoning. No test logs in through the connection manager or uses a real capturer.

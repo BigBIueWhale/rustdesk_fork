@@ -3239,8 +3239,8 @@ It records a separate transient unknown UDP endpoint in the external during snap
 listener-invariance claim or host mutation. Mounted FUSE, kernel/VFS behavior, concurrency/resources,
 cross-platform, whole-app and release acceptance remain OPEN.
 
-**Shared video state, session admission and the file clipboard — source corrected; compile and native
-acceptance OPEN.** The codec choice, rate control and refresh that all viewers share are reachable only
+**Shared video state, session admission and the clipboard — source corrected; Linux unit tests pass; other
+compiles and native acceptance OPEN.** The codec choice, rate control and refresh that all viewers share are reachable only
 through a `VideoPeer` (`src/server/connection/video_peer.rs`). `Remote` and `ViewCamera` sessions get one
 at authorization, other types never do, and dropping it retires everything the session registered. A viewer
 that shares no codec with the viewers before it is left out instead of leaving all of them without one, and
@@ -3250,9 +3250,15 @@ changes are granted at most every 500 ms, and the last one is kept. A failed GDI
 capture error, so the service backs off instead of spinning. A keyed session counts toward the 16-session
 cap before it logs in and has 30 seconds to do so; a second login ends it. The host clipboard, text and
 files, belongs to `Remote` sessions only on every platform, and local file-clipboard messages leave through
-the gate that admits the peer's. **Still required:** Linux, Windows, macOS and Android compiles; the focused
-tests; all five session types alone and together against real peers; and, on Windows, unplugging the last
-monitor. **Open defects of this area:**
+the gate that admits the peer's.
+
+At `91af1a9c` the library compiled for Linux with the file clipboard and without Flutter, and its 13 tests,
+the 14 codec tests of `scrap` and the 27 tests of the viewer-video lane passed in the verifier VM. They cover
+negotiation and its lease, pacing, own-display refresh, recording without viewers, the session cap and login
+deadline, the second login, the clipboard of each type, and the decision after a capture error. They do not
+cover a real capturer, a complete login or two real viewers. **Still required:** Windows, macOS, Android and
+Flutter compiles; all five session types alone and together against real peers; and, on Windows, unplugging
+the last monitor. **Open defects of this area:**
 
 - A viewer that falls behind makes the server restart the shared capture (`VideoEgressItem::RefreshRequired`),
   at most once per frame it receives, and so does one that drops and renews its subscription. A second,

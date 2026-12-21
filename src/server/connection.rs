@@ -42,6 +42,8 @@ mod host_end;
 use host_end::HostEndWatch;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod host_end_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod voice_call_tests;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod resolution_work;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1299,6 +1301,20 @@ lazy_static::lazy_static! {
 lazy_static::lazy_static! {
     static ref FINAL_REMOTE_CLEANUP_COORDINATOR: Arc<FinalRemoteCleanupCoordinator> =
         Arc::new(FinalRemoteCleanupCoordinator::new());
+}
+
+/// Whether `conn_id` belongs to a session of this host and not to a call that this process makes.
+pub(super) fn is_session(conn_id: i32) -> bool {
+    AUTHED_CONNS
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|conn| conn.conn_id == conn_id)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn published_session_for_test(conn_id: i32) -> impl Sized {
+    raii::AuthedConnID::published_for_test(conn_id, AuthConnType::Remote)
 }
 
 // Admission and shutdown count every unpublished, live, and retiring reservation.
@@ -8424,7 +8440,7 @@ impl Connection {
                 if !self.can_sub_file_clipboard_service() {
                     noperms.push(super::clipboard_service::FILE_NAME);
                 }
-                if !self.audio_enabled() {
+                if !self.hears_system_sound() {
                     noperms.push(super::audio_service::NAME);
                 }
                 let mut s = s.write().unwrap();
@@ -11410,15 +11426,7 @@ impl Connection {
                 )).await;
             }
             self.send(msg).await;
-            if self.is_authed_view_camera_conn() {
-                if let Some(s) = self.server.upgrade() {
-                    s.write().unwrap().subscribe(
-                        super::audio_service::NAME,
-                        self.inner.clone(),
-                        self.audio_enabled() && accepted,
-                    );
-                }
-            }
+            self.update_audio_subscriptions();
         } else {
             log::warn!("Possible a voice call attack.");
         }
@@ -11442,15 +11450,28 @@ impl Connection {
         self.send_to_cm(Data::VoiceCallEvent(
             ipc::CmVoiceCallEvent::Closed { call_id, reason: String::new() },
         )).await;
-        if self.is_authed_view_camera_conn() {
-            if let Some(s) = self.server.upgrade() {
-                s.write()
-                    .unwrap()
-                    .subscribe(super::audio_service::NAME, self.inner.clone(), false);
-            }
-        }
+        self.update_audio_subscriptions();
         self.stop_controlled_audio().await;
         true
+    }
+
+    fn hears_system_sound(&self) -> bool {
+        self.is_authed_remote_conn() && self.audio_enabled() && self.voice_call_input.is_none()
+    }
+
+    /// The peer of an accepted call hears the microphone, and any other Remote the system sound.
+    fn update_audio_subscriptions(&mut self) {
+        if let Some(s) = self.server.upgrade() {
+            s.write().unwrap().subscribe(
+                super::audio_service::NAME,
+                self.inner.clone(),
+                self.hears_system_sound(),
+            );
+        }
+        let listens = self.audio_enabled();
+        if let Some(call) = self.voice_call_input.as_mut() {
+            call.set_listener(self.inner.clone(), listens);
+        }
     }
 
     async fn update_options(&mut self, o: &OptionMessage) -> ResultType<()> {
@@ -11519,23 +11540,7 @@ impl Connection {
                 if self.disable_audio {
                     self.stop_controlled_audio().await;
                 }
-                if let Some(s) = self.server.upgrade() {
-                    if self.is_authed_view_camera_conn() {
-                        if self.voice_call_input.is_some() || !self.audio_enabled() {
-                            s.write().unwrap().subscribe(
-                                super::audio_service::NAME,
-                                self.inner.clone(),
-                                self.audio_enabled(),
-                            );
-                        }
-                    } else {
-                        s.write().unwrap().subscribe(
-                            super::audio_service::NAME,
-                            self.inner.clone(),
-                            self.audio_enabled(),
-                        );
-                    }
-                }
+                self.update_audio_subscriptions();
             }
         }
         #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -15139,6 +15144,35 @@ mod raii {
                 return Ok(owner);
             }
             Ok(owner)
+        }
+
+        /// A published session that holds none of the native resources of a Remote.
+        #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+        pub(super) fn published_for_test(conn_id: i32, conn_type: AuthConnType) -> Self {
+            let registry_generation = next_authed_conn_generation().unwrap();
+            AUTHED_CONNS.lock().unwrap().push(AuthedConn {
+                conn_id,
+                conn_type,
+                session_key: SessionKey {
+                    peer_id: String::new(),
+                    name: String::new(),
+                    session_id: conn_id as u64,
+                },
+                registry_generation,
+                published: true,
+                retiring: false,
+                cm_auth_token: format!("test-{conn_id}"),
+                cm_file: false,
+                cm_clipboard: false,
+            });
+            Self {
+                conn_id,
+                conn_type,
+                registry_generation,
+                published: true,
+                video_peer: None,
+                final_remote_cleanup: None,
+            }
         }
 
         pub(super) fn commit_publication(&mut self) -> ResultType<()> {

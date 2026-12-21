@@ -79,8 +79,6 @@ errno = "0.3"
 [build-dependencies]
 protobuf-codegen = { version = "3.7" }
 
-[dev-dependencies]
-clap = "4.5.51"
 # R-SV4: the WebRTC transport is FULLY EXCISED from the fork — `mod webrtc`
 # (libs/hbb_common/src/webrtc.rs, a public-server ICE/STUN/TURN path antithetical to
 # direct-IP-only) and its optional `webrtc` dependency are removed outright ("removed

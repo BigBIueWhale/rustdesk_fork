@@ -569,11 +569,16 @@ mod cpal_impl {
             let recording = select(&sp.sp);
             let source = (recording, recording.device());
             if state.source.as_ref() != Some(&source) {
-                // Without a source, the next call tries again if this one fails.
                 state.source = None;
                 state.stream = None;
                 sp.snapshot(|_sps: ServiceSwap<_>| Ok(()))?;
-                state.stream = play(&sp, &source)?;
+                match play(&sp, &source) {
+                    Ok(stream) => state.stream = stream,
+                    // The next call of this function tries again. The system sound waits for another
+                    // listener or device instead: many computers have no sound device at all.
+                    Err(err) if source.0 == Recording::Microphone => return Err(err),
+                    Err(err) => log::error!("The system sound is not recorded: {err}"),
+                }
                 state.source = Some(source);
                 if let Some((_, format)) = &state.stream {
                     sp.send_shared(format.clone());

@@ -4873,6 +4873,7 @@ run_focused_rust_tests() {
             src/ui_cm_interface.rs
             src/ui_session_interface.rs
             src/whiteboard/server.rs
+            libs/arboard/src/dib.rs
         )
         required_tests=(
             clipboard::native_clipboard_limit_tests::accepts_bounded_text_payload
@@ -4982,6 +4983,12 @@ run_focused_rust_tests() {
             caller_specific_limit_rejects_before_the_global_ceiling
             valid_empty_frame_is_successful_even_at_zero_limit
             truncated_frame_is_an_explicit_error
+            dib::tests::documented_layouts_decode
+            dib::tests::alpha_declared_with_bi_rgb_is_kept
+            dib::tests::repeated_colour_masks_are_not_pixels
+            dib::tests::a_profile_offset_does_not_move_the_pixels
+            dib::tests::data_that_does_not_match_its_header_is_refused
+            dib::tests::no_header_byte_makes_the_decoder_panic
         )
         if [ "$RUST_TEST_PROFILE" = installer-package ]; then
             container_name=rustdesk-installer-package-tests
@@ -7829,6 +7836,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
                             return "$status"
                         }
                         run_decode_tests COMPRESS compress "" -p compress_it --test compress
+                        run_decode_tests DIB arboard dib::tests:: -p arboard --lib
                         run_decode_tests TERMINAL librustdesk flutter::compressed_ui_handoff_tests:: \
                             --lib --features linux-pkg-config,flutter
                         cargo test --offline --locked --lib --features linux-pkg-config,flutter \
@@ -8948,7 +8956,7 @@ PY
             && [ "$(grep -Fxc 'WHITEBOARD_HELPER_PARENT=pass owner=normal-exit helper=alive-at-cli-return worker=joined child=adopted-reaped' "$output")" -eq 1 ] \
             || fail 'native parent-process lifetime observations differ'
     else
-        expected_groups=17
+        expected_groups=18
         if [ "$RUST_TEST_PROFILE" = linux-password-admission ]; then
             expected_groups=5
         elif [ "$RUST_TEST_PROFILE" = whiteboard-display-lifetime ]; then
@@ -9038,8 +9046,8 @@ PY
             [ "$(grep -Ec '^FILE_RECEIVE_CALLER_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} groups=2 unchanged=before-between-after$' "$output")" -eq 1 ] \
                 && [ "$(grep -Fc 'FILE_RECEIVE_CALLER_ARTIFACT=' "$output")" -eq 1 ] \
                 || fail 'receive-file caller artifact receipt is absent, malformed or duplicated'
-            for label in COMPRESS TERMINAL; do
-                [ "$(grep -Ec "^${label}_DECODE_ARTIFACT=observed sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/(compress|librustdesk)-[0-9a-f]{16} status=0 unchanged=before-after$" "$output")" -eq 1 ] \
+            for label in COMPRESS DIB TERMINAL; do
+                [ "$(grep -Ec "^${label}_DECODE_ARTIFACT=observed sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/(arboard|compress|librustdesk)-[0-9a-f]{16} status=0 unchanged=before-after$" "$output")" -eq 1 ] \
                     && [ "$(grep -Fc "${label}_DECODE_ARTIFACT=" "$output")" -eq 1 ] \
                     || fail 'compressed-data test artifact receipt is absent, malformed or duplicated'
             done
@@ -9760,8 +9768,8 @@ PY
             grep -E '^CLIPBOARD_DECODE_ARTIFACT_BEFORE=sha256=' "$output"
             grep -E '^CLIPBOARD_DECODE_ARTIFACT=pass ' "$output"
             grep -E '^FILE_RECEIVE_CALLER_ARTIFACT=pass |^test (client::io_loop::tests::r_s11fi_|ui_cm_interface::tests::r_s11fi_)' "$output"
-            grep -E '^(COMPRESS|TERMINAL)_DECODE_ARTIFACT(_BEFORE)?=' "$output"
-            grep -E '^test (flutter::compressed_ui_handoff_tests::|roundtrip_small_payload|within_cap_payload_survives|r_s7_rejects_a_decompression_bomb|garbage_input_is_an_explicit_error|caller_specific_limit_rejects_before_the_global_ceiling|valid_empty_frame_is_successful_even_at_zero_limit|truncated_frame_is_an_explicit_error)' "$output"
+            grep -E '^(COMPRESS|DIB|TERMINAL)_DECODE_ARTIFACT(_BEFORE)?=' "$output"
+            grep -E '^test (dib::tests::|flutter::compressed_ui_handoff_tests::|roundtrip_small_payload|within_cap_payload_survives|r_s7_rejects_a_decompression_bomb|garbage_input_is_an_explicit_error|caller_specific_limit_rejects_before_the_global_ceiling|valid_empty_frame_is_successful_even_at_zero_limit|truncated_frame_is_an_explicit_error)' "$output"
             printf 'ANDROID_RUST_LIFECYCLE_VM=pass commit=%s tree=%s tests=%s target=linux-x86_64 scope=listener-generation-child-convergence-exact-resource-owners-typed-viewer-keying-software-rgba-mailbox-cm-file-framing-and-admission-linux-service-uid-selection-terminal-cursor-decode rust=1.75.0 flutter=3.24.5 llvm=15.0.6 frb=%s vendor=%s pub_cache=%s bridge_builder=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
                 "$SHA256_FLUTTER_PEER_FRB_CODEGEN" \

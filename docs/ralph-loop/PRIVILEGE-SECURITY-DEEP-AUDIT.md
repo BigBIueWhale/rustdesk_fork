@@ -154660,3 +154660,36 @@ battery exemption was granted.
 
 **Limits.** Any app can still bring RustDesk to the front or show the confirmation for a link; it cannot answer
 it. Nothing here was compiled or run on a device. `HARDENING_STATUS.md` lists the emulator checks.
+
+## 2026-12-22 — Android permission requests without XXPermissions
+
+The app used the JitPack library `com.github.getActivity:XXPermissions` for one question and one request
+(`common.kt`, `BootReceiver.kt`, `MainActivity.kt` at `cb85257e`). `isPermissionGranted` and
+`MainActivity.requestPermission` replace it. Runtime permissions use `requestPermissions`; all-files access and
+the battery exemption use their system screens through `startActivityForResult`.
+
+**Ownership.** One request is open per Activity instance, and it holds the UUID that Dart gave it. The answer
+goes to the channel of that instance, not to the process-wide `flutterMethodChannel` as before, and `onDestroy`
+drops the request. Dart accepts an answer only for its current UUID. `performResumeActivity` delivers pending
+results before `onResume` (AOSP 11 and 14), so a request cannot be open while the person uses the app.
+
+**Result.** The answer is always the state of the permission at that moment. What the screen returned is not
+used, and neither result callback passes it to Flutter, whose plugins would otherwise receive it (R-X6).
+
+| Case | Outcome |
+| --- | --- |
+| Already granted | Answered at once, no screen |
+| Granted now, or refused | The state after the screen closed |
+| Refused for good | Android closes its dialog unseen. For the microphone, which is asked for only on "Grant", the settings page of the app opens. Notifications are asked for at every start of sharing, so there a refusal stands |
+| Dialog closed without an answer, or by opening the app again | Refused; the result is empty and no settings page opens |
+| Granted or withdrawn later in the settings | `ServerPage` reads the states again whenever the app resumes |
+| Left open, then granted after 120 seconds | Dart has given up; the late answer has an old UUID, and the resume refreshes the state |
+| Activity recreated | The result reaches an instance without a request and is dropped |
+| Activity finished | Android delivers nothing; the request is gone with its instance |
+| No such system screen | Refused, with a log entry |
+
+Android does not tell a permanent refusal from closing the first dialog with Back. Back therefore also opens the
+settings page once. Below Android 11, all-files access does not exist and counts as refused; the version check
+goes when the minimum version becomes 11.
+
+**Limits.** Reasoning over the code and AOSP only. Nothing was compiled or run on a device.

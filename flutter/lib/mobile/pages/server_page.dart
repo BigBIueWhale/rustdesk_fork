@@ -75,11 +75,26 @@ class _DropDownAction extends StatelessWidget {
   }
 }
 
-class _ServerPageState extends State<ServerPage> {
+class _ServerPageState extends State<ServerPage> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     gFFI.serverModel.checkAndroidPermission();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // The person can grant or withdraw a permission in the system settings at any time.
+    if (state == AppLifecycleState.resumed) {
+      gFFI.serverModel.checkAndroidPermission();
+    }
   }
 
   @override
@@ -110,18 +125,8 @@ class _ServerPageState extends State<ServerPage> {
   }
 }
 
-void checkService() async {
+void checkService() {
   gFFI.invokeMethod("check_service");
-  // for Android 10/11, request MANAGE_EXTERNAL_STORAGE permission from system setting page
-  final permissionRequestId =
-      AndroidPermissionManager.pendingId(kManageExternalStorage);
-  if (permissionRequestId != null && !gFFI.serverModel.fileOk) {
-    AndroidPermissionManager.complete(
-        kManageExternalStorage,
-        permissionRequestId,
-        await AndroidPermissionManager.check(kManageExternalStorage));
-    debugPrint("file permission finished");
-  }
 }
 
 class ServiceNotRunningNotification extends StatelessWidget {

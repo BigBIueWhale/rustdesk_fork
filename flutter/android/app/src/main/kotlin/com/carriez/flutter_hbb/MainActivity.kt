@@ -9,6 +9,8 @@ package com.carriez.flutter_hbb
 
 import ffi.FFI
 
+import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -18,10 +20,10 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Build
 import android.os.IBinder
+import android.provider.Settings
 import android.util.Log
 import android.view.WindowManager
 import androidx.annotation.RequiresApi
-import com.hjq.permissions.XXPermissions
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -35,6 +37,9 @@ class MainActivity : FlutterActivity() {
         REMOVED,
         FAILED,
     }
+
+    /** The one open permission request. [id] names the request in the Flutter engine of this Activity. */
+    private class PermissionRequest(val type: String, val id: String, val refusedOnce: Boolean)
 
     companion object {
         internal data class ClientSessionOwner(val generation: Long, val sessionId: String) {
@@ -88,6 +93,7 @@ class MainActivity : FlutterActivity() {
     private var clientSessionOwnerGeneration = 0L
     private var clientSessionOwner: ClientSessionOwner? = null
     private var isActivityStopped = false
+    private var permissionRequest: PermissionRequest? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         if (!VoiceCallAudioCoordinator.initialize(applicationContext)) {
@@ -122,6 +128,91 @@ class MainActivity : FlutterActivity() {
             action = ACT_REQUEST_MEDIA_PROJECTION
         }
         startActivity(intent)
+    }
+
+    /**
+     * Asks the person for [type]. The answer goes to Dart as `on_android_permission_result`. Android
+     * delivers the result of a system screen before this Activity resumes, so no request is open
+     * while the person can make another one.
+     */
+    private fun requestPermission(type: String, id: String): Boolean {
+        if (permissionRequest != null) {
+            return false
+        }
+        permissionRequest = PermissionRequest(type, id, shouldShowRequestPermissionRationale(type))
+        if (isPermissionGranted(this, type)) {
+            finishPermissionRequest()
+            return true
+        }
+        when (type) {
+            Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS ->
+                requestPermissions(arrayOf(type), REQ_PERMISSION)
+            Manifest.permission.MANAGE_EXTERNAL_STORAGE ->
+                openPermissionScreen(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
+            Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS ->
+                openPermissionScreen(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+            else -> finishPermissionRequest()
+        }
+        return true
+    }
+
+    private fun openPermissionScreen(action: String) {
+        try {
+            startActivityForResult(
+                Intent(action, Uri.fromParts("package", packageName, null)),
+                REQ_PERMISSION,
+            )
+        } catch (e: ActivityNotFoundException) {
+            Log.e(logTag, "This device has no screen for $action", e)
+            finishPermissionRequest()
+        }
+    }
+
+    /** Reports the state of the permission itself, not what the closed screen returned. */
+    private fun finishPermissionRequest() {
+        val request = permissionRequest ?: return
+        permissionRequest = null
+        activityFlutterMethodChannel?.invokeMethod(
+            "on_android_permission_result",
+            mapOf(
+                "type" to request.type,
+                "id" to request.id,
+                "result" to isPermissionGranted(this, request.type),
+            ),
+        )
+    }
+
+    // The results of our own permission screens are not passed on to the Flutter engine (R-X6).
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQ_PERMISSION) {
+            finishPermissionRequest()
+        } else {
+            super.onActivityResult(requestCode, resultCode, data)
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        if (requestCode != REQ_PERMISSION) {
+            super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+            return
+        }
+        // Android stops showing its dialog after repeated refusal, and "Grant" would then do nothing.
+        // Only the settings of the app remain. An empty result means that the dialog was closed.
+        val request = permissionRequest ?: return
+        if (request.type == Manifest.permission.RECORD_AUDIO &&
+            grantResults.isNotEmpty() &&
+            !isPermissionGranted(this, request.type) &&
+            !request.refusedOnce &&
+            !shouldShowRequestPermissionRationale(request.type)
+        ) {
+            openPermissionScreen(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+        } else {
+            finishPermissionRequest()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -164,6 +255,7 @@ class MainActivity : FlutterActivity() {
             }
         }
         clientSessionOwner = null
+        permissionRequest = null
 
         activityFlutterMethodChannel?.setMethodCallHandler(null)
         if (flutterMethodChannel === activityFlutterMethodChannel) {
@@ -374,7 +466,7 @@ class MainActivity : FlutterActivity() {
                 }
                 "check_permission" -> {
                     if (call.arguments is String) {
-                        result.success(XXPermissions.isGranted(context, call.arguments as String))
+                        result.success(isPermissionGranted(this, call.arguments as String))
                     } else {
                         result.success(false)
                     }
@@ -387,9 +479,9 @@ class MainActivity : FlutterActivity() {
                         result.success(false)
                     } else {
                         try {
-                            requestPermission(context, type, id)
-                            result.success(true)
+                            result.success(requestPermission(type, id))
                         } catch (e: RuntimeException) {
+                            permissionRequest = null
                             Log.e(logTag, "Failed to dispatch Android permission request", e)
                             result.error(
                                 "PERMISSION_REQUEST_FAILED",

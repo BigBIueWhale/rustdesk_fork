@@ -12211,7 +12211,9 @@ picture quality and latency natively.
 **Release builds need more than the native trees — OPEN.** `build-debian.sh`, `build-android.sh`, the Windows builders and the gates
 `verify.sh` and `dart-verify.sh` authenticate all of `online/inputs` with one digest. On 2026-12-22 that directory lacked the
 WiX packages, the Flutter Windows engine archive and `rustup-init.exe`, and the golden Windows image was missing as well. So
-these refuse to run even with new trees. [The codec watch](docs/NATIVE-CODEC-WATCH.md) lists each of them and
+these refuse to run even with new trees. The Pub cache there is also older than `flutter/pubspec.lock`: 32 locked packages are
+missing, and the lock needs Flutter 3.47 while `stage_pub_cache` uses 3.24.5. So `--android-build-inputs` fails, too, until the
+Flutter migration has replaced both. [The codec watch](docs/NATIVE-CODEC-WATCH.md) lists each of them and
 the order of the rebuild.
 
 **libsodium is initialized before use — SOURCE CHANGED; arm64, Windows and AVX-512 results OPEN.** Nothing called

@@ -268,9 +268,10 @@ fail to delete it.
    `online-input-provenance.py maintenance-print-root --tree`, and each file by SHA-256, and keep the digests there. Only then
    make the originals writable with `chmod -R u+w` and delete them.
 3. In the main checkout, at the landed commit and with a clean tree, run `online-fetch.sh` once with each of these, in this order:
-   `--vcpkg-distfiles`, `--flutter-peer-inputs` (x64-linux), `--android-build-inputs` (arm64-android) and
-   `--maintenance-stage-vcpkg-x64-android`. Without an argument it never builds the x64-android tree, and it ends with an error at
-   the missing `win/rustup-init.exe`.
+   `--vcpkg-distfiles`, `--flutter-peer-inputs` (x64-linux), `--maintenance-stage-vcpkg-arm64-android` and
+   `--maintenance-stage-vcpkg-x64-android`. Two others look right but end with an error. `--android-build-inputs` stops at the Pub
+   cache, before it builds the arm64 tree: `flutter/pubspec.lock` needs Flutter 3.47 and 32 packages that the cache lacks, and that
+   step still uses Flutter 3.24.5. Without an argument the script does the same.
 4. Run the three `--maintenance-reproduce-…` commands there. Each must pass; `pin=differs` is right at this point.
 5. Pin the three digests they print: `SHA256_FLUTTER_PEER_VCPKG_X64_LINUX_CLOSURE_V1`, `SHA256_VCPKG_ARM64_ANDROID_CLOSURE_V1`
    and `SHA256_ANDROID_EMULATOR_VCPKG_X64_ANDROID_CLOSURE_V1`. Clear the two open entries above.

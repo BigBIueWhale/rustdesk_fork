@@ -157,6 +157,11 @@ application behavior also remain unexecuted.
   their native tree with its pin. The cached trees predate the patches, so both release builds
   refuse to run until those trees are rebuilt. That is intended: shipping the old library is a
   release blocker.
+- `android-rust-check.sh` checks the arm64 tree against the same pin, so the focused Android
+  compile check refuses in every lane until the rebuild.
+- `online-fetch.sh` stops on a stale tree instead of replacing it, so move the old tree aside
+  before rebuilding it: `online/inputs/vcpkg/installed/` holds `x64-linux` and `arm64-android`, and
+  `online/candidates/android-emulator/vcpkg/installed/` holds `x64-android`.
 - `build-windows.ps1` rebuilds libyuv from the port on every build instead of linking the golden
   image's copy.
 - Lanes that authenticate a native tree only by its `..._CLOSURE_V1` digest, such as the Flutter

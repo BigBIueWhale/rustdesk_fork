@@ -12102,20 +12102,26 @@ every frame that Windows captures through GDI, which turns each one by 180 degre
 DXGI capture also sized its reads from an earlier display enumeration, so a resolution drop before
 duplication could read past the mapped surface. It now checks the acquired texture's size and the
 mapped pitch, and takes the rotation from the duplication. A mismatch is a capture error, which
-refreshes the display list and restarts capture, or falls back to GDI. Not compiled: `hbb_common`
-does not build for Windows (next entry).
+refreshes the display list and restarts capture, or falls back to GDI. It is uncompiled because no
+Windows compile has run yet.
 
 OPEN: the cached Linux and Android libraries predate the patches. Both release builds now refuse
 them, so no Debian or Android release can be built until they are rebuilt and re-pinned. The port
 test needs an accepted run in the verifier VM, and no Windows build has run. The watcher's
 `OPEN ADVISORY` stays and keeps refusing release.
 
-**Windows compilation of `hbb_common` — OPEN, STOP-SHIP.** Two errors in committed
-`libs/hbb_common/src/fs.rs` stop every Windows build:
-`LOCKFILE_*` is imported from `winapi::um::winbase` instead of `minwinbase` (since
-`d9b46bc3`), and `io_invalid_input`, defined only for Unix, is called from shared code.
-Both follow from the source and the vendored `winapi` 0.3.9. No Windows artifact can be built
-from this source until they are fixed.
+OPEN: delete `mediacodec.rs`, `hwcodec.rs` and their feature code. No build selects them, the first
+still discards libyuv results, and the second cannot compile against the narrowed binding.
+
+**Windows compilation of `hbb_common` — SOURCE CORRECTED; native compile OPEN.** `2dbc4839` imports
+`LOCKFILE_*` from the `winapi` module that defines them and makes `io_invalid_input` available on
+every platform. Those two errors in `libs/hbb_common/src/fs.rs` stopped every Windows build. No
+Windows compile has run since.
+
+**Windows golden provisioning — OPEN.** `win-guest-setup.ps1` also installs `opus`, `libjpeg-turbo`
+and `cpu-features`, whose ports download their sources from GitHub. The guest has no network, and the
+provisioning media carry only the libvpx and libyuv sources and the build tools, so a new golden image
+cannot be built until those archives are pinned and staged.
 
 **The remaining native-decode residual is distinct (recorded 2026-07-05 under the universal-deployment re-rating).**
 The in-process VP8/VP9, image, audio, clipboard, and compression decode paths on

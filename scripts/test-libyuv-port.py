@@ -26,11 +26,13 @@ FIXTURE = Path(__file__).resolve().with_name("test-libyuv-port.cc")
 BINDINGS = Path(__file__).resolve().parent.parent / "libs/scrap/build.rs"
 REMOVED = {"ScalePlane", "ScalePlane_16", "ScalePlane_12", "UVScale", "ARGBScale",
            "ARGBAffineRow_C", "ARGBAffineRow_SSE2", "MJPGToI420", "I444ToI420"}
-OPTIMIZED = ["-O2"]
+# The compiler and flags of the shipped x64 library, with Ubuntu's default hardening.
+COMPILER = "/usr/bin/g++-8"
+OPTIMIZED = ["-O3", "-DNDEBUG", "-fPIC"]
 CHECKED = ["-O1", "-fsanitize=undefined", "-fno-sanitize=alignment",
            "-fno-sanitize-recover=undefined"]
-LIBC = {"__assert_fail", "fclose", "fgets", "fopen", "free", "malloc", "memcpy",
-        "memset", "strstr", "_GLOBAL_OFFSET_TABLE_"}
+LIBC = {"fclose", "fgets", "fopen", "free", "malloc", "memcpy", "memset", "strstr",
+        "__memcpy_chk", "__stack_chk_fail", "_GLOBAL_OFFSET_TABLE_"}
 
 
 def require(condition, message):
@@ -56,7 +58,7 @@ def sources(tree):
 
 def build(tree, output, flags):
     output.mkdir()
-    command = ["g++", "-std=c++11", "-w", *flags, "-I", str(tree / "include")]
+    command = [COMPILER, "-w", *flags, "-I", str(tree / "include")]
 
     def compile_one(source):
         target = output / (source.stem + ".o")

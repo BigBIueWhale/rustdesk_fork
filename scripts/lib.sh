@@ -139,7 +139,7 @@ require_current_vcpkg_natives() {
     local kind="${1:?}" key="${2:?}"
     local marker="$ONLINE_DIR/vcpkg/installed/$kind/.rustdesk-vcpkg-native-output-key-v1"
     [ -f "$marker" ] && [ ! -L "$marker" ] && [ "$(<"$marker")" = "$key" ] \
-        || die "the $kind native libraries do not come from the pinned recipe; rebuild them with online-fetch.sh"
+        || die "the $kind native libraries do not come from the pinned recipe; move online/inputs/vcpkg/installed/$kind aside, then rebuild it with online-fetch.sh, which never replaces a stale tree"
 }
 
 assert_single_online_match() {

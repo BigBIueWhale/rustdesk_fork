@@ -12089,27 +12089,33 @@ The port in `res/vcpkg/libyuv` now carries two in-tree patches on the unchanged 
 code that the fork never calls, which includes all seven faults reproduced at `05d1f560`.
 `0002-bound-called-conversions.patch` removes `int` overflow, null writes after a failed
 allocation, and undeclared register use from the fourteen functions that it does call.
-`libs/scrap/build.rs` binds only those fourteen, and all of their callers now report failure;
-decode and Windows capture previously discarded it.
+`libs/scrap/build.rs` binds only those fourteen, and every caller in a selected build now reports
+failure; decode and Windows capture previously discarded it.
 [The codec watch](docs/NATIVE-CODEC-WATCH.md) holds the range proof, call map and limits.
 
-By reasoning: no scaling fault was reachable, and the overflows in called functions need
-frames near 2 GiB, which the decode path cannot produce. The reachable defects were the
-discarded results and the null writes under memory exhaustion (16-bit X11 capture and
-180-degree Windows rotation). By execution, on x64 with GCC only: `test-libyuv-port.py`
-passes, and `scrap` passes 97 native tests, excluding two that need an X server. The Windows
-edits are type-checked against Windows `std`, not run.
+Everything below is reasoning over the source; there is no accepted execution evidence.
+No scaling fault was reachable, and the overflows in called functions need frames near 2 GiB,
+which the decode path cannot produce. The reachable defects were the discarded results, and null
+writes under memory exhaustion: 16-bit X11 capture, Windows displays rotated by 180 degrees, and
+every frame that Windows captures through GDI, which turns each one by 180 degrees.
 
-OPEN: the cached Linux and Android libraries predate the patches and need a rebuild and new
-closure digests, no Windows build has run, and the arm64 kernels have source review only.
-The watcher's `OPEN ADVISORY` therefore stays and keeps refusing release.
+DXGI capture also sized its reads from an earlier display enumeration, so a resolution drop before
+duplication could read past the mapped surface. It now checks the acquired texture's size and the
+mapped pitch, and takes the rotation from the duplication. A mismatch is a capture error, which
+refreshes the display list and restarts capture, or falls back to GDI. Not compiled: `hbb_common`
+does not build for Windows (next entry).
 
-**Windows compilation of `hbb_common` — OPEN, STOP-SHIP.** Checking `scrap` for
-`x86_64-pc-windows-msvc` stops at two errors in committed `libs/hbb_common/src/fs.rs`:
+OPEN: the cached Linux and Android libraries predate the patches. Both release builds now refuse
+them, so no Debian or Android release can be built until they are rebuilt and re-pinned. The port
+test needs an accepted run in the verifier VM, and no Windows build has run. The watcher's
+`OPEN ADVISORY` stays and keeps refusing release.
+
+**Windows compilation of `hbb_common` — OPEN, STOP-SHIP.** Two errors in committed
+`libs/hbb_common/src/fs.rs` stop every Windows build:
 `LOCKFILE_*` is imported from `winapi::um::winbase` instead of `minwinbase` (since
 `d9b46bc3`), and `io_invalid_input`, defined only for Unix, is called from shared code.
-Correcting both in a scratch copy lets `hbb_common` and `scrap` type-check. No Windows
-artifact can be built from this source until they are fixed.
+Both follow from the source and the vendored `winapi` 0.3.9. No Windows artifact can be built
+from this source until they are fixed.
 
 **The remaining native-decode residual is distinct (recorded 2026-07-05 under the universal-deployment re-rating).**
 The in-process VP8/VP9, image, audio, clipboard, and compression decode paths on

@@ -154049,3 +154049,23 @@ Findings beyond the known advisory:
   also fails before reaching its codec checks. Both failures predate this change.
 
 None of this is a demonstrated privilege escalation. The native libraries still need their rebuild.
+
+### Libyuv — corrections after independent review (2026-12-21)
+
+This corrects the libyuv entry above. The review confirmed the patches, ranges and kernels.
+
+- Evidence: the runs behind that entry used the host's Docker daemon, which R-S11dh forbids, with an
+  unpinned image and GCC 14. They are exploratory and count as no evidence. The support is reasoning.
+- Windows: the per-build libyuv rebuild could not find a compiler. The port asks vcpkg for `CLANG`,
+  vcpkg clears `LLVMInstallDir` from its environment, and the guest has no network. Older golden
+  provisioning hid this by downloading LLVM. Both guest scripts now name `LLVMInstallDir` in
+  `VCPKG_KEEP_ENV_VARS`. The pinned `vcpkg_find_acquire_program(CLANG).cmake` searches it first with
+  default paths disabled, so the compiler is the authenticated LLVM 15.0.6 or the build stops.
+- Debian and Android release builds linked whatever native tree the cache held. They now compare its
+  recipe key with the pin, and refuse the current trees until those are rebuilt.
+- DXGI capture sized `slice::from_raw_parts` and `ARGBRotate` from the display enumeration, not from
+  the surface it had mapped. A resolution drop between the two read past the mapping. The effect is a
+  crash of the capture process or stray memory in a captured frame; no privilege gain was found. The
+  acquired texture's size and the mapped pitch now decide, and the rotation comes from the duplication.
+- GDI capture turns every frame by 180 degrees, so its null write on a failed allocation was reachable
+  on any Windows display that falls back to GDI, not only on rotated ones.

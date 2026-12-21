@@ -8,11 +8,12 @@ For valid buffers and strides other than INT_MIN, no expression below overflows:
 - Rows are coalesced only while width * height, computed in 64 bits, keeps the
   same bound. CopyPlane counts bytes, so its bound is INT_MAX.
 - Every stride product is computed in ptrdiff_t: |a * b| <= 2^62 for int a, b.
+  This assumes a 64-bit ptrdiff_t, as on every target the fork builds.
 - halfwidth and half_height round up without adding 1 to INT_MAX.
 
 A failed row allocation returns 1 instead of writing through NULL. The three
-SSSE3 chroma kernels declare the xmm3-xmm5 registers they overwrite; current
-compilers emit the same code, but inlining could have corrupted a live value.
+SSSE3 chroma kernels declare the xmm3-xmm5 registers they overwrite. Nothing
+inlines them and the registers are volatile, so that defect was latent.
 
 Related upstream commits: 31e1d6f8, def473f5, 61354d26, 4ac0a3ae, c98edcc8,
 62fffa9e, 45258a40, 666b4ee5. Not from upstream as of a8bf30eb: the INT_MAX / 4

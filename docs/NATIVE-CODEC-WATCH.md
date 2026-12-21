@@ -89,23 +89,29 @@ SIMD kernels that the fork calls. Most of the relevant fixes conflict with 1857,
 patches are derived here and only informed by upstream.
 
 **What the fork calls.** `LIBYUV_API` in `libs/scrap/build.rs` lists the fourteen functions
-that bindgen exposes; calling any other function does not compile. The call graph from
-those fourteen, taken from relocations for x64 GCC, x64 Clang and arm64 Clang, reaches no
-scaler, `ARGBAffineRow`, MJPEG, compare or planar-rotate code.
+that bindgen exposes; calling any other function does not compile. In the source they call
+only `I420ToARGBMatrix`, `I444ToARGBMatrix`, `ARGBShuffle`, `ARGBCopy`, `CopyPlane`, the static
+helpers in `rotate_argb.cc`, CPU detection and row kernels. Row kernels call only other row
+kernels. None of them is a scaler, `ARGBAffineRow`, MJPEG, compare or planar-rotate function.
 
 - Decode: `GoogleImage::to` calls `I420To{ARGB,ABGR}` or `I444To{ARGB,ABGR}`. Its output is
   capped at 160 MiB, so a peer cannot approach the `int` limits below.
 - Capture: `convert_to_yuv` calls the RGB functions after `YuvConversionLayout` checks every
   plane, stride and dimension.
-- Windows capture: `dxgi/mod.rs` and `dxgi/gdi.rs` call `ARGBRotate` and `ARGBMirror`.
+- Windows capture: `dxgi/mod.rs` calls `ARGBRotate` for rotated displays, after checking the
+  acquired texture's size and the mapped pitch. `dxgi/gdi.rs` calls `ARGBMirror` and a 180-degree
+  `ARGBRotate` for every frame it captures.
+
+`mediacodec.rs` and `hwcodec.rs` also call libyuv, but no build selects their features. They are
+outside this analysis, and `hwcodec.rs` cannot compile against the narrowed binding.
 
 **`0001-remove-uncalled-code.patch`** compiles only the fourteen source files behind those
 functions and deletes the functions that needed the removed files. Guards were rejected:
 the scalers return `void`, so refusing bad input would have been reported as success.
 
 **`0002-bound-called-conversions.patch`** makes the called functions free of `int` overflow
-for every argument, given valid buffers and strides other than `INT_MIN`. Let W and H be
-the arguments, and M = `INT_MAX` = 2^31 - 1.
+for every argument, given valid buffers, strides other than `INT_MIN` and a 64-bit
+`ptrdiff_t`. Let W and H be the arguments, and M = `INT_MAX` = 2^31 - 1.
 
 | Expression (patched source) | Range | Why it fits |
 | --- | --- | --- |
@@ -126,8 +132,8 @@ the arguments, and M = `INT_MAX` = 2^31 - 1.
 A failed row allocation in `RGB565ToI420`, `ARGBToNV12`, `ABGRToNV12` or `ARGBRotate180`
 returns 1 instead of writing through a null pointer. `align_buffer_64` maps a null
 allocation to null and any other to at least 64, so the test is exact. Three SSSE3 chroma
-kernels also gain the xmm3-xmm5 clobbers they lacked. GCC 14 emits identical code for them,
-so that was a latent defect, not an observed one.
+kernels also gain the xmm3-xmm5 clobbers they lacked. Those registers are volatile in both
+x64 calling conventions and nothing inlines the kernels, so the defect was latent.
 
 The other reachable kernels were compared with every later upstream fix that names them.
 AVX-512 selection already tests the BW and VL bits separately, and the `_Any` stack
@@ -135,22 +141,33 @@ buffers hold the widest call (32 pixels, 128 bytes per plane). One fix is left o
 `2fed9193` and `2fcc1272` replace `uint32_t` accesses in the C fallbacks of
 `ScaleARGBRowDownEven` and `ARGBMirrorRow` that may be misaligned. x64 and arm64 allow them.
 
-Every caller now acts on the result. Previously `GoogleImage::to` and both Windows
-callers discarded it and presented an unconverted frame as success.
+Every caller in a selected build now acts on the result. Previously `GoogleImage::to` and both
+Windows callers discarded it and presented an unconverted frame as success.
 
-**Executed.** `scripts/test-libyuv-port.py` passes for GCC x64: 152,064 image shapes match the
-unpatched library exactly with every buffer ending at an unmapped page, 55 overflows and
-4 null writes occur before the patches, and none after. The port also builds offline
-through vcpkg for x64-linux and arm64-android, with a stub `libjpeg-turbo`.
+**Support.** The proof, call map and kernel comparison above are reasoning over the source and
+upstream history. There is no accepted execution evidence. Exploratory runs during development
+used this host's Docker daemon, which R-S11dh forbids, with an unpinned image and GCC 14 instead
+of the shipping GCC 8, and no output of the final `scripts/test-libyuv-port.py` was kept. The
+accepted run belongs in the verifier VM with the pinned builder image. NEON, AVX-512, Windows and
+application behavior also remain unexecuted.
 
-**Not executed.** The NEON and AVX-512 kernels, the Windows build, the pinned builder images,
-and any application artifact. Those kernels rest on source review alone.
+**Which builds get the patches.**
 
-**Remaining.** The Linux and Android recipe keys changed, so acquisition refuses the cached
-libraries until they are rebuilt. Lanes that authenticate `vcpkg/installed` only by its
-`..._CLOSURE_V1` digest still link the old library. Rebuild the three native trees, re-pin
-those digests, and run a Windows build, which now recompiles libyuv instead of using the
-golden image's copy.
+- `build-debian.sh` and `build-android.sh` compare the `.rustdesk-vcpkg-native-output-key-v1` of
+  their native tree with its pin. The cached trees predate the patches, so both release builds
+  refuse to run until those trees are rebuilt. That is intended: shipping the old library is a
+  release blocker.
+- `build-windows.ps1` rebuilds libyuv from the port on every build instead of linking the golden
+  image's copy.
+- Lanes that authenticate a native tree only by its `..._CLOSURE_V1` digest, such as the Flutter
+  peer and Android emulator lanes, still link the old library.
+- Every `linux-pkg-config` build links Debian's unpatched `libyuv-dev`
+  (`scripts/Dockerfile.devcheck`). No result from one says anything about this port.
+
+**Remaining.** Rebuild the three native trees in the pinned builders, then re-pin
+`SHA256_ONLINE_CLOSURE_V1` and the two `..._CLOSURE_V1` native digests. Run the port test in the
+verifier VM, and a Windows build. Nothing uses `libjpeg-turbo` now that MJPEG is gone; removing it
+also changes the native set listed in `requirements.html`, so do that before the rebuild.
 
 Package: opus
 Status: reviewed

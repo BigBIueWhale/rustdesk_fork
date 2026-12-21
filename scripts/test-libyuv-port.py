@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Check the libyuv port patches against the pinned source they apply to.
-
-Run in an unprivileged container without network that has g++, git, nm and 6 GiB
-of memory, with the repository and the pinned archive mounted read-only:
+"""Compare the patched libyuv port with the pinned source it applies to.
 
     python3 -I scripts/test-libyuv-port.py libyuv-<commit>.tar.gz
 
+A run is evidence only inside the R-S11dh verifier VM, in the pinned Debian builder
+image whose GCC 8 compiles the shipped library, with its output retained. A run
+anywhere else is exploratory. The container needs git, nm and 6 GiB of memory.
+
 It builds the source twice, with only the CMake port patch and with every port
 patch, and drives both through test-libyuv-port.cc. x64 only; it does not cover
-the NEON kernels, the AVX-512 kernel that clang enables, or the application.
+the NEON kernels, the AVX-512 kernel that Clang enables, or the application.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -38,7 +39,8 @@ def require(condition, message):
 
 
 def run(command, **options):
-    result = subprocess.run(command, capture_output=True, text=True, timeout=300, **options)
+    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            universal_newlines=True, timeout=300, **options)
     require(result.returncode == 0, f"{command[0]} failed: {result.stderr[-2000:]}")
     return result.stdout
 
@@ -69,7 +71,8 @@ def build(tree, output, flags):
 
 
 def outcome(binary, mode, function):
-    result = subprocess.run([str(binary), mode, function], capture_output=True, text=True, timeout=120)
+    result = subprocess.run([str(binary), mode, function], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, universal_newlines=True, timeout=120)
     if result.returncode:
         return "overflow" if "runtime error:" in result.stderr else f"exit {result.returncode}"
     return re.search(r"result=(-?\d+)", result.stdout)[1]
@@ -90,10 +93,10 @@ def main():
         root = Path(scratch)
         for name, patches in (("before", lists[0][:1]), ("after", lists[0])):
             with tarfile.open(archive) as source:
-                source.extractall(root / name, filter="data")
+                source.extractall(str(root / name))
             for patch in patches:
                 run(["git", "apply", "--ignore-whitespace", "--whitespace=nowarn", str(PORT / patch)],
-                    cwd=root / name, env={"PATH": "/usr/bin:/bin", "GIT_CEILING_DIRECTORIES": scratch})
+                    cwd=str(root / name), env={"PATH": "/usr/bin:/bin", "GIT_CEILING_DIRECTORIES": scratch})
         before, _ = build(root / "before", root / "before-optimized", OPTIMIZED)
         after, objects = build(root / "after", root / "after-optimized", OPTIMIZED)
         before_checked, _ = build(root / "before", root / "before-checked", CHECKED)

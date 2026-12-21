@@ -12811,8 +12811,11 @@ sandbox implementation and checker-repair history remain in Git.
   - *Not recognized:* a supervisor from a release up to `hardened.6`, which holds no lease, and one whose lease
     file systemd deleted earlier, when an administrator stopped the unit. `RuntimeDirectoryPreserve=yes` in
     `res/rustdesk.service` would close the second case; the lifecycle tests expect the folder to be gone.
-  - *Open:* `remove`, `purge`, upgrade, refused upgrade and refused downgrade in a VM, under systemd, SysV and
-    runit.
+  - *Tested* at `62c60807` with real dpkg and systemd (`--debian-maintainer-tests`, a fixture package with these
+    scripts and a harmless unit): removal and upgrade are refused while another process holds the lease, also
+    when systemd deletes the lease during the stop; a downgrade is refused; each refusal leaves the package
+    installed and its service running; upgrade, removal and purge then work.
+  - *Open:* the same with the real package and supervisor, and under SysV, OpenRC and runit.
 
 - **R-S11bv/R-S11e-88 — Windows uninstall never deletes unowned certificate state — SOURCE
   IMPLEMENTED; CURRENT NATIVE MSI/UNINSTALL AND EXACT-ARTIFACT ACCEPTANCE OPEN.**

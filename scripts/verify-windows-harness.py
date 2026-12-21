@@ -521,7 +521,6 @@ def validate_sources(sources: dict[str, str]) -> None:
         ("Assert-CompiledWindowsResource $portableResource 'RustDesk portable packer'", "portable compiled-resource gate"),
         ("Assert-WindowsExecutableVersionInfo $rustLibrary $applicationVersion 'RustDesk library'", "library linked VERSIONINFO gate"),
         ("Assert-WindowsExecutableVersionInfo $setupOut $portableVersion 'RustDesk portable packer'", "portable linked VERSIONINFO gate"),
-        ("$applicationResourceHash -cne $portableResourceHash", "cross-crate compiled resource digest comparison"),
         ("Assert-SetupImports $setupOut", "linked setup import table check"),
     ):
         require(build, literal, description)

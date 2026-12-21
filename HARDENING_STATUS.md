@@ -12159,14 +12159,42 @@ sandbox implementation and checker-repair history remain in Git.
 
 ## Open residuals (tracked, not regressions)
 
-- **Linux wallpaper restoration — OPEN at the user's request, source finding.** The current remover saves
-  one path, but the pinned wallpaper.rs XFCE backend reads only the first `last-image`
-  property and writes all matching properties. Distinct display/workspace backgrounds
-  can therefore be replaced by that first path on restoration. The Linux wrapper also
-  ignores dark-background read/write errors. Exact per-property capture/restoration,
-  failure handling and isolated desktop verification remain required. No wallpaper
-  change, native reproduction or privilege-escalation claim is made. See the audit
-  journal's screenshot-capacity investigation for the pinned dependency reference.
+- **Linux wallpaper restoration — OPEN; corrected in source, no compile or native evidence yet.**
+  The pinned wallpaper.rs saved the first Xfce `last-image` and wrote it to every monitor and
+  workspace, its GNOME and Plasma paths were lossy too, dark-picture errors were dropped and
+  restoration errors reached only the debug log. Nothing survived a crash. In installed service mode
+  the option did nothing, because the service starts its server without `XDG_CURRENT_DESKTOP`, while
+  the settings page still offered it.
+  `src/platform/linux/wallpaper.rs` replaces it on Linux; the crate is now a Windows-only dependency.
+  - Only the picture style changes: `picture-options` on the GNOME family (one key for the light and
+    the dark picture) and `image-style` per configured monitor and workspace on Xfce. Picture paths
+    are never written. Other desktops, Plasma included, are refused without a change.
+  - The settings page and every server find the session the same way: through the environment that
+    the desktop uploaded to its user's systemd manager, admitted only for the X display in use. This
+    works inside the unit's own mount namespace, where the R-S11ht rule rightly hides the desktop's
+    processes. Without a systemd user manager the option is refused and not offered.
+  - The original styles are fsynced to a locked per-desktop record in the user's config directory
+    before the first change. The record is cleared only after every original was written back and
+    read again, which also settles a write whose confirmation was lost. A third value is the user's
+    and is left alone.
+  - The tools run as the session user from trusted fixed paths with a cleared environment, and die
+    with their server. Root is refused.
+  - The work runs off the runtime and holds the Remote cleanup lease. Final cleanup restores
+    resolutions first, then the background within three seconds. A failed restoration is logged and
+    kept in the record; it does not latch final cleanup, which would refuse later Remotes.
+
+  Supported by source reasoning over the product and the upstream desktop sources, plus `rustfmt`.
+  Unit tests of the record and of the hide, lost-reply, restore and recovery sequence are written
+  but have not run.
+  Still open: independent review, the Linux compile and those tests; recovery at server start (it
+  now runs at the next Remote login or removal, so a crash without a reconnect leaves the background
+  hidden until then); and native runs of the installed unit on Xfce with distinct backgrounds and on
+  GNOME with a dark picture, covering disconnect, SIGKILL, logout and a change made by the user.
+  Known limits: a picture that Xfce 4.20 draws for a never-configured monitor or workspace stays
+  visible; "None" chosen by the user while a record exists is undone; losing power or xfconfd within
+  five seconds after a restoration can bring the hidden style back; a style that came from a system
+  default is restored as an equal explicit user value; and a user with two simultaneous sessions may
+  see the option in the one that is not served.
 
 - **Pre-key admission and the macOS credential replica (R-T1/R-T12/R-S9/R-S10/R-P14b) — source corrected;
   compile and native acceptance OPEN.** Unauthenticated connections no longer cause credential IPC or

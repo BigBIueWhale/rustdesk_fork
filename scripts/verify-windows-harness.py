@@ -2264,7 +2264,7 @@ def validate_sources(sources: dict[str, str]) -> None:
     require(installed_limited, "if ($token.Elevated)", "limited-token fail-closed proof")
     require(installed_limited, "$LimitedFixture $false", "limited mutation rejection transaction")
     windows_password_start = ipc.find(
-        "fn set_windows_service_owned_unattended_password(v: SensitivePassword)"
+        "fn set_windows_service_owned_unattended_password("
     )
     windows_password_end = ipc.find(
         '#[cfg(target_os = "macos")]', windows_password_start + 1
@@ -2277,7 +2277,7 @@ def validate_sources(sources: dict[str, str]) -> None:
         (
             "validate_unattended_password_value(&v)?;",
             "require_current_exe_is_fixed_service_runtime()?;",
-            "set_windows_service_owned_unattended_password_with_ack(v)?",
+            "set_windows_service_owned_unattended_password_with_ack(v)",
         ),
         "fixed-image preflight before Windows service-password transport",
     )

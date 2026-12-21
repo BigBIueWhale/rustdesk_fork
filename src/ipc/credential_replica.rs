@@ -6,10 +6,11 @@
 //! exchange. Everything else reads the replica from memory.
 //!
 //! A replica is a lease. It may authenticate until `REPLICA_LEASE` after the moment it was
-//! requested, which carries the server over a failed renewal. After that it is withdrawn and the
-//! listener closes. The root service reports a password change as applied one lease after storing
-//! it. Both processes read the same monotonic clock, so at that point
-//! - every replica of the former password has expired, because it was requested before the change;
+//! requested, which carries the server over a failed renewal. `Config` enforces the end of the
+//! lease wherever a credential is read or an authorization is committed, so it does not depend on
+//! this task being scheduled in time. The root service reports a password change as applied one
+//! lease after storing it. Both processes read the same monotonic clock, so at that point
+//! - every replica of the former password has ended, because it was requested before the change;
 //! - a replica that is still live was requested after the change and is the new password.
 
 #[cfg(target_os = "macos")]
@@ -36,51 +37,29 @@ enum Renewal {
     Failed,
 }
 
-#[derive(Debug, Eq, PartialEq)]
-struct NextStep {
-    withdraw: bool,
-    renew_after: Duration,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LeaseChange {
+    ExtendTo(Instant),
+    Keep,
+    End,
 }
 
-struct ReplicaLease {
-    expires_at: Option<Instant>,
-}
-
-impl ReplicaLease {
-    const fn none() -> Self {
-        Self { expires_at: None }
+/// What one renewal attempt means for the lease that ends at `lease_end`, and how long to wait
+/// before the next attempt.
+fn settle(
+    renewal: Renewal,
+    requested_at: Instant,
+    lease_end: Instant,
+    now: Instant,
+) -> (LeaseChange, Duration) {
+    match renewal {
+        Renewal::Installed => (
+            LeaseChange::ExtendTo(requested_at + REPLICA_LEASE),
+            RENEW_INTERVAL,
+        ),
+        Renewal::Failed if now < lease_end => (LeaseChange::Keep, RETRY_INTERVAL),
+        Renewal::Failed | Renewal::NotEntitled => (LeaseChange::End, RENEW_INTERVAL),
     }
-
-    fn is_live(&self, now: Instant) -> bool {
-        self.expires_at.is_some_and(|expires_at| now < expires_at)
-    }
-
-    fn settle(&mut self, renewal: Renewal, requested_at: Instant, now: Instant) -> NextStep {
-        match renewal {
-            Renewal::Installed => self.expires_at = Some(requested_at + REPLICA_LEASE),
-            Renewal::NotEntitled => self.expires_at = None,
-            Renewal::Failed if self.is_live(now) => {
-                return NextStep {
-                    withdraw: false,
-                    renew_after: RETRY_INTERVAL,
-                }
-            }
-            Renewal::Failed => self.expires_at = None,
-        }
-        NextStep {
-            withdraw: self.expires_at.is_none(),
-            renew_after: RENEW_INTERVAL,
-        }
-    }
-}
-
-/// Never held across a `Config` call: key installation reads it under the generation lock.
-#[cfg(target_os = "macos")]
-static LEASE: Mutex<ReplicaLease> = Mutex::new(ReplicaLease::none());
-
-#[cfg(target_os = "macos")]
-pub(crate) fn macos_credential_replica_is_live() -> bool {
-    LEASE.lock().unwrap().is_live(Instant::now())
 }
 
 /// If this process is the service-owned server, request the first replica and then start the only
@@ -92,46 +71,67 @@ pub(crate) async fn start_macos_credential_replica_owner(
     if !crate::common::is_service_owned_server_process() {
         return None;
     }
-    let renew_after = renew_lease().await;
-    Some(tokio::spawn(own_credential_replica(
-        renew_after,
-        cancellation,
-    )))
+    let mut owner = CredentialReplicaOwner {
+        lease_end: Instant::now(),
+    };
+    let renew_after = owner.renew().await;
+    Some(tokio::spawn(owner.run(renew_after, cancellation)))
 }
 
 #[cfg(target_os = "macos")]
-async fn own_credential_replica(mut renew_after: Duration, cancellation: CancellationToken) {
-    loop {
-        tokio::select! {
-            biased;
-            _ = cancellation.cancelled() => break,
-            _ = tokio::time::sleep(renew_after) => {}
+struct CredentialReplicaOwner {
+    lease_end: Instant,
+}
+
+#[cfg(target_os = "macos")]
+impl CredentialReplicaOwner {
+    async fn run(mut self, mut renew_after: Duration, cancellation: CancellationToken) {
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => break,
+                _ = tokio::time::sleep(renew_after) => {}
+            }
+            // Not cancelled in flight: abandoning a Security.framework proof is process-fatal, and
+            // the exchange has its own deadline.
+            renew_after = self.renew().await;
         }
-        // Not cancelled in flight: abandoning a Security.framework proof is process-fatal, and the
-        // exchange has its own deadline.
-        renew_after = renew_lease().await;
+        self.end_lease();
     }
-    *LEASE.lock().unwrap() = ReplicaLease::none();
-    withdraw_credential_replica();
+
+    /// Make one renewal attempt and return how long to wait before the next.
+    async fn renew(&mut self) -> Duration {
+        let requested_at = Instant::now();
+        let renewal = request_replica().await;
+        let (change, renew_after) = settle(renewal, requested_at, self.lease_end, Instant::now());
+        match change {
+            LeaseChange::ExtendTo(end) => {
+                self.lease_end = end;
+                Config::set_runtime_permanent_password_lease_end(end);
+            }
+            LeaseChange::Keep => {}
+            LeaseChange::End => self.end_lease(),
+        }
+        renew_after
+    }
+
+    fn end_lease(&mut self) {
+        self.lease_end = Instant::now();
+        Config::set_runtime_permanent_password_lease_end(self.lease_end);
+        // The ended lease already withholds the replica. This removes it from memory and retires
+        // the generation of any handshake that used it.
+        match Config::set_permanent_password_prs_for_runtime("") {
+            Ok(true) => log::warn!("macOS service-owned credential replica was withdrawn"),
+            Ok(false) => {}
+            Err(err) => {
+                log::error!("macOS service-owned credential replica was not erased: {err}")
+            }
+        }
+    }
 }
 
-/// Make one renewal attempt and return how long to wait before the next.
 #[cfg(target_os = "macos")]
-async fn renew_lease() -> Duration {
-    let requested_at = Instant::now();
-    let renewal = renew_credential_replica().await;
-    let next = LEASE
-        .lock()
-        .unwrap()
-        .settle(renewal, requested_at, Instant::now());
-    if next.withdraw {
-        withdraw_credential_replica();
-    }
-    next.renew_after
-}
-
-#[cfg(target_os = "macos")]
-async fn renew_credential_replica() -> Renewal {
+async fn request_replica() -> Renewal {
     // The root service applies the same rule to this process's socket. Asking here first lets a
     // server whose user left the console close its listener within one interval instead of one
     // lease, and keeps background sessions out of the service's credential budget.
@@ -149,15 +149,6 @@ async fn renew_credential_replica() -> Renewal {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn withdraw_credential_replica() {
-    match Config::set_permanent_password_prs_for_runtime("") {
-        Ok(true) => log::warn!("macOS service-owned credential replica was withdrawn"),
-        Ok(false) => {}
-        Err(err) => log::error!("macOS service-owned credential replica was not withdrawn: {err}"),
-    }
-}
-
 /// When the root service last stored a new credential.
 #[cfg(target_os = "macos")]
 static COMMITTED_AT: Mutex<Option<Instant>> = Mutex::new(None);
@@ -168,12 +159,17 @@ pub(super) fn note_credential_commit() {
     *COMMITTED_AT.lock().unwrap() = Some(Instant::now());
 }
 
+/// When a credential stored at `committed_at` may be reported as applied.
+fn applied_at(committed_at: Instant) -> Instant {
+    committed_at + REPLICA_LEASE
+}
+
 /// Wait until no replica of a replaced credential can authenticate.
 #[cfg(target_os = "macos")]
 pub(super) async fn superseded_replicas_expired() {
     let committed_at = *COMMITTED_AT.lock().unwrap();
     if let Some(committed_at) = committed_at {
-        tokio::time::sleep_until((committed_at + REPLICA_LEASE).into()).await;
+        tokio::time::sleep_until(applied_at(committed_at).into()).await;
     }
 }
 
@@ -181,42 +177,41 @@ pub(super) async fn superseded_replicas_expired() {
 mod tests {
     use super::*;
 
+    const MOMENT: Duration = Duration::from_millis(1);
+
     #[test]
     fn a_failed_renewal_keeps_the_replica_until_its_lease_ends() {
         let requested = Instant::now();
-        let mut lease = ReplicaLease::none();
-        assert!(!lease.is_live(requested));
-
-        let installed = lease.settle(Renewal::Installed, requested, requested + RENEW_TIMEOUT);
-        assert_eq!(installed.renew_after, RENEW_INTERVAL);
-        assert!(!installed.withdraw);
-
-        // The lease runs from the request, not from the reply, and a failure never extends it.
-        let last = requested + REPLICA_LEASE - Duration::from_millis(1);
-        let failed = lease.settle(Renewal::Failed, last, last);
-        assert_eq!(failed.renew_after, RETRY_INTERVAL);
-        assert!(!failed.withdraw && lease.is_live(last));
-        assert!(!lease.is_live(requested + REPLICA_LEASE));
-
-        let expired = requested + REPLICA_LEASE;
-        assert!(lease.settle(Renewal::Failed, last, expired).withdraw);
-        assert!(!lease.is_live(last), "an ended lease is not revived");
-
-        let again = lease.settle(Renewal::Installed, expired, expired);
-        assert!(!again.withdraw && lease.is_live(expired));
+        let end = requested + REPLICA_LEASE;
+        // The lease runs from the request, not from the reply.
+        assert_eq!(
+            settle(
+                Renewal::Installed,
+                requested,
+                requested,
+                requested + RENEW_TIMEOUT
+            ),
+            (LeaseChange::ExtendTo(end), RENEW_INTERVAL)
+        );
+        let last = end - MOMENT;
+        assert_eq!(
+            settle(Renewal::Failed, last, end, last),
+            (LeaseChange::Keep, RETRY_INTERVAL)
+        );
+        assert_eq!(
+            settle(Renewal::Failed, last, end, end),
+            (LeaseChange::End, RENEW_INTERVAL)
+        );
     }
 
     #[test]
-    fn leaving_the_console_withdraws_the_replica_at_once() {
+    fn leaving_the_console_ends_a_live_lease() {
         let requested = Instant::now();
-        let mut lease = ReplicaLease::none();
-        lease.settle(Renewal::Installed, requested, requested);
-        assert!(
-            lease
-                .settle(Renewal::NotEntitled, requested, requested)
-                .withdraw
+        let end = requested + REPLICA_LEASE;
+        assert_eq!(
+            settle(Renewal::NotEntitled, requested, end, requested).0,
+            LeaseChange::End
         );
-        assert!(!lease.is_live(requested));
     }
 
     #[test]
@@ -225,5 +220,16 @@ mod tests {
         let first = RENEW_TIMEOUT + RENEW_INTERVAL;
         let failed = RENEW_TIMEOUT + RETRY_INTERVAL;
         assert!(first + failed + RENEW_TIMEOUT < REPLICA_LEASE);
+    }
+
+    #[test]
+    fn a_change_is_reported_when_only_replicas_requested_after_it_are_live() {
+        let committed = Instant::now();
+        let live_at_report = |requested| {
+            let (change, _) = settle(Renewal::Installed, requested, requested, requested);
+            matches!(change, LeaseChange::ExtendTo(end) if applied_at(committed) < end)
+        };
+        assert!(!live_at_report(committed));
+        assert!(live_at_report(committed + MOMENT));
     }
 }

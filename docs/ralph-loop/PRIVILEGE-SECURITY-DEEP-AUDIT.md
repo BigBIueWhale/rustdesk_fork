@@ -154182,22 +154182,33 @@ credential on failure.
 Correction: one task in the LaunchAgent server owns the replica and renews it every second with the
 unchanged R-S11ij transaction. All other code reads memory. The replica is a lease of 5 s from the moment
 of the request, so one slow failed renewal is harmless and a lasting failure withdraws the credential and
-closes the listener. A server whose user left the console withdraws within one interval. The process starts
-with an explicit empty replica, so the user's own stored credential cannot stand in. The root service
-reports a change one lease after storing it. A replica of the former password was requested before the
-change and has then expired; a replica still live was requested after it and is the new password. Both
-processes use the same monotonic clock. A root push was not used: R-S11i/R-S11ep/R-S11ij allow a PRS to
+closes the listener. `Config` enforces the end of the lease in the credential read and inside the generation
+callback, under the lock that commits an authorization, so a connection keyed just before the end cannot be
+authorized after it and nothing depends on the owner task running in time. A server whose user left the
+console withdraws within one interval. The process starts with an ended lease, so the user's own stored
+credential cannot stand in. The root service reports a change one lease after storing it. A replica of the
+former password was requested before the change and has then ended; a replica still live was requested after
+it and is the new password. Both processes use the same monotonic clock. The root service now refuses other
+accounts before they occupy its credential budget; the socket is mode 0666, and any local account could
+otherwise have starved the renewals and closed the public listener. A root push was not used: R-S11i/R-S11ep/R-S11ij allow a PRS to
 reach the runtime sink only through the requested one-shot transaction, and each release has to prove the
 console owner again.
 
 **2. All platforms: one source could hold every pre-key slot (MEDIUM, confirmed).** Step 1 needs no
 password. A peer could send it just before the 5 s deadline and withhold step 3 for 18 s
 (`cpace.rs:32`, `:266`), so 256 slots needed 256/23 = 11.1 connections per second from one host (14.2 if
-step 1 is immediate). The comment that only the first receive is attacker-driven was false. Two adjacent
-defects: every refusal slept 2 ms in the accept loop (`direct_service.rs:1235`), so about 500 connections
-per second filled the 128-entry backlog whatever the slot policy was; and a guess-limited source was
-refused only after it had a slot and a task (`server.rs:857`), against R-T0 rule 2. On macOS launchd's
-256-descriptor soft limit (xnu `NOFILE`) is reached before 256 slots are.
+step 1 is immediate). The comment that only the first receive is attacker-driven was false. Four adjacent
+defects:
+
+- every refusal slept 2 ms in the accept loop (`direct_service.rs:1235`), so about 500 connections per
+  second filled the 128-entry backlog whatever the slot policy was;
+- every accept error backed off, 50 ms doubling to 5 s (`direct_service.rs:1298-1318`). Windows `accept`
+  returns WSAECONNRESET when the peer resets first (Microsoft `winsock2.h` reference), BSD returns
+  ECONNABORTED, and Linux passes on errors of the new socket (accept(2)). A client that connects and
+  resets could therefore stall the loop with a few connections. This is not reproduced natively;
+- a guess-limited source was refused only after it had a slot and a task (`server.rs:857`), against R-T0
+  rule 2;
+- on macOS launchd's 256-descriptor soft limit (xnu `NOFILE`) is reached before 256 slots are.
 
 Correction and bounds, per process:
 
@@ -154205,31 +154216,54 @@ Correction and bounds, per process:
 | --- | --- |
 | Slots | 256 in total; at most 128 for one source; a source holding none is admitted while any slot is free |
 | Time | 10 s for the whole responder handshake, 5 s for step 1; a failed handshake keeps its slot for at least 1 s |
-| CPU | at most 256 handshakes started per second, each at most one generator derivation and two scalar multiplications |
+| CPU | at most 256 handshakes started per second, each at most one generator derivation and two scalar multiplications; at most 4,000 refused connections or peer-caused accept errors per second, then the loop pauses for 8 ms |
 | Memory and descriptors | one socket, one task and 4-KiB frames per slot; soft limit 8192 descriptors on Linux and macOS |
 | Privileged IPC, credential state | none |
 
 The 10 s comes from the viewer: Argon2id finishes before it connects (`client.rs:504-508`), so step 3 is
 one round trip after step 2. With a first retransmission timeout of three round trips, one loss in each
 direction costs seven round trips, 7 s on a 1 s mobile path. The slot table is the counting semaphore and
-the source accounting in one lock-free array. The minimum hold does the work of R-T1's accept-rate bucket.
-A source-agnostic bucket is a second budget that one host can empty for everyone, so it is not added.
+the source accounting in one lock-free array. The minimum hold bounds the handshake rate. The accept-rate
+bucket of R-T1 meters refused connections only: a bucket that admitted connections drain would let one host
+empty it for everyone without being refused once. Only a lack of resources (R-T12) still backs off.
+
+The viewer waited 18 s for step 4 and took every loss there for a possible password rejection, which
+prompts and revokes automatic reconnect. A responder that rejects closes at once. The viewer now waits no
+longer than the responder's deadline, and reports silence, or a close which that deadline explains, as a
+transport failure (`cpace.rs`, `run_initiator_with_transcript`).
 
 | Attacker | Before | After |
 | --- | --- | --- |
-| One source, owner elsewhere | 11.1 connections/s | slots cannot be exhausted; the accept loop, CPU or link must be saturated |
+| One source, owner elsewhere | 11.1 connections/s; on Windows probably a few resets | more than 4,000/s, which fills the backlog |
 | One source, owner behind the same address | 11.1/s | 12.8/s |
 | Distributed | 11.1/s from any one source | 25.6/s in total from at least 17 sources |
+
+The cost of a refusal and of a handshake is estimated, not measured.
 
 What cannot be fixed here: before authentication the owner is indistinguishable from other peers. Enough
 sources, or a peer sharing the owner's address, can still take the places the owner needs. An attacker
 behind the owner's address can also trip the R-S10 guess limiter with ten wrong passwords per minute; the
 block decays and leaves other sources alone, which is what R-A8 requires.
 
-**3. Loopback addresses were separate guess sources (LOW, confirmed).** The limiter keyed on the canonical
-address (`cpace.rs:737`), so a Linux process could use a new 127.0.0.0/8 address for every ten guesses.
-All loopback addresses now share one identity in the limiter and in slot accounting. A local process can
-still use each address assigned to the host as a source, which is a small fixed number.
+**3. Loopback addresses are separate guess sources (LOW, confirmed; limiter part OPEN).** The limiter keys
+on the canonical address (`cpace.rs:737`), so a Linux process can use a new 127.0.0.0/8 address for every
+ten guesses. Slot accounting now treats all loopback addresses as one source, which bounds such a process to
+128 handshakes per second in total. The limiter is unchanged: the only live evidence for R-A8's "a different
+source is unaffected" uses 127.0.0.2 as that source, the container stage has no other address to offer
+(`--network=none`, no capabilities), and its receipt is pinned in two launchers outside this slice.
 
-Not covered: a local process of the console user can occupy the two root credential slots and let the
-lease expire. It can already end that server directly, so it gains nothing.
+**Specification.** This slice changed exactly R-S9 and R-T1. The code follows the text where the text was the
+better rule: the token bucket for refused connections, and back-off only for exhaustion (R-T12, unchanged).
+The text follows the code in four places. R-S9 demanded a live read of the stored PRS and effect on the next
+connection; without privileged IPC per unauthenticated connection a service-owned macOS server can only
+guarantee that no older credential authenticates once the change is reported, and that an unconfirmed replica
+ends within 5 s. R-T1(a) forbade raising a soft descriptor limit that is below the bounded need. R-T1(b) made
+a failed handshake return its permit at once, which leaves the handshake rate unbounded, and made a
+per-source cap act only on a full table, which protects nobody because permits are never taken back.
+
+**Not covered.** A process of the console user can occupy the two root credential slots and let the lease
+end; it can already end that server directly. The macOS `_service` and `_service_password` endpoints
+(`ipc.rs:4397`, `:4337`) still take a permit before they look at the peer's account, so another local
+account can delay a password change there. `src/server/connection.rs:7645`, `:7680` and `:7750` hold
+macOS-only generation reads from when a read refreshed the replica; the callback next to each now decides
+alone, so they can be deleted.

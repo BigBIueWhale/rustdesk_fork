@@ -26,8 +26,9 @@ use protobuf::Message as _;
 use sodiumoxide::crypto::secretbox::{self, Key, Nonce};
 
 /// Per-step bounded I/O deadline (R-P14b). Matches the inherited
-/// CONNECT_TIMEOUT/READ_TIMEOUT of 18 s. It alone bounds the initiator's waits; the
-/// responder's steps are additionally bounded by [`RESPONDER_HANDSHAKE_TIMEOUT_MS`].
+/// CONNECT_TIMEOUT/READ_TIMEOUT of 18 s. It bounds each send and the initiator's wait for
+/// step ②. [`RESPONDER_HANDSHAKE_TIMEOUT_MS`] bounds the responder as a whole and the
+/// initiator's wait for step ④.
 const HANDSHAKE_STEP_TIMEOUT_MS: u64 = 18_000;
 /// The responder's deadline for step ①. A viewer derives its credential before it opens the
 /// socket and sends step ① as its first frame, so this wait covers one flight and its
@@ -64,12 +65,13 @@ pub const MAX_SESSION_PACKET: usize = 32 * 1024 * 1024;
 pub enum HandshakeError {
     /// R-P3 key-confirmation tag mismatch — the sole online-guess event.
     Confirmation,
-    /// The initiator successfully submitted step ③ but could not obtain step ④.
-    /// The responder may have rejected the initiator's confirmation (for example,
-    /// because the PRSs differ), or the transport/peer may have failed before its
-    /// confirmation arrived. This ambiguity is intentionally preserved: it is a
-    /// local credential-replacement opportunity, not proof of a password guess,
-    /// and therefore never feeds the responder's per-source limiter.
+    /// The peer closed the connection after the initiator submitted step ③, without
+    /// step ④ and before the responder's own deadline could have closed it. The
+    /// responder may have rejected the initiator's confirmation (for example,
+    /// because the PRSs differ), or the peer may have failed at that moment. This
+    /// ambiguity is intentionally preserved: it is a local credential-replacement
+    /// opportunity, not proof of a password guess, and therefore never feeds the
+    /// responder's per-source limiter.
     PeerConfirmationUnavailable,
     /// Wrong / duplicate / out-of-order oneof variant, an unset union, a
     /// length-invalid field, or a decode failure (R-P14a). Does not feed the limiter.
@@ -313,6 +315,10 @@ pub async fn run_initiator_with_transcript(
     password: &str,
 ) -> HResult<(DirectionalKeys, Transcript)> {
     stream.set_max_packet_length(MAX_CPACE_PACKET);
+    // The responder starts its deadline when it accepts, and its close takes a flight to reach us.
+    // A close seen before this much time has passed therefore has another cause.
+    let started = Instant::now();
+    let responder_deadline = Duration::from_millis(RESPONDER_HANDSHAKE_TIMEOUT_MS);
     let (initiator, step1) = Initiator::new(password, CI_PORT)?;
     send_cpace(stream, from_step1(&step1)).await?;
 
@@ -324,15 +330,23 @@ pub async fn run_initiator_with_transcript(
     let (initiator, step3) = initiator.recv_step2(&step2)?;
     send_cpace(stream, from_step3(&step3)).await?;
 
-    // WAIT_4: accept ONLY step ④; verify the responder's tag (R-P3). Initiator side — full 18 s.
-    // A responder with a different PRS rejects our step ③ and closes without a step ④. Once step ③
-    // was successfully submitted, an I/O abort is therefore intrinsically ambiguous: it can be a
-    // credential rejection, transport loss, or a hostile peer. Preserve that exact stage instead of
-    // collapsing it into the early-handshake `Io` class or claiming that the password was wrong.
-    let step4_message = match recv_cpace(stream, HANDSHAKE_STEP_TIMEOUT_MS).await {
-        Ok(message) => message,
-        Err(HandshakeError::Io) => return Err(HandshakeError::PeerConfirmationUnavailable),
-        Err(error) => return Err(error),
+    // WAIT_4: accept ONLY step ④; verify the responder's tag (R-P3). The responder answers or
+    // closes within its own deadline, which began before step ②, so a longer wait cannot help.
+    //
+    // A responder with a different PRS rejects our step ③ and closes at once, without a step ④. So
+    // a close is ambiguous: it can be a credential rejection, a peer failure or a hostile peer.
+    // Preserve that exact stage instead of claiming that the password was wrong. Silence, or a
+    // close that the responder's deadline explains, is a slow or broken path and says nothing
+    // about the credential.
+    let answer = crate::timeout(RESPONDER_HANDSHAKE_TIMEOUT_MS, stream.next())
+        .await
+        .map_err(|_| HandshakeError::Io)?;
+    let step4_message = match answer {
+        Some(Ok(bytes)) => Cpace::parse_from_bytes(&bytes).map_err(|_| HandshakeError::Protocol)?,
+        Some(Err(_)) | None if started.elapsed() < responder_deadline => {
+            return Err(HandshakeError::PeerConfirmationUnavailable)
+        }
+        Some(Err(_)) | None => return Err(HandshakeError::Io),
     };
     let step4 = match step4_message.union {
         Some(CpaceUnion::Step4(s)) => to_step4(&s)?,
@@ -726,22 +740,9 @@ mod seal_tests {
 // NOT increment it, or a malformed-frame flood would trip the owner's own block).
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-
-/// The accounting identity of a peer address, shared by the online-guess limiter and pre-key
-/// admission (R-S10/R-T1). An IPv4-mapped address is its IPv4 host. Every loopback address is this
-/// one host: any local process may bind any of 127.0.0.0/8, so counting them apart would give it a
-/// fresh budget per address.
-pub fn accounting_source(source: IpAddr) -> IpAddr {
-    let source = source.to_canonical();
-    if source.is_loopback() {
-        IpAddr::V4(Ipv4Addr::LOCALHOST)
-    } else {
-        source
-    }
-}
 
 /// Fixed (tumbling) per-source window for the online-guess limiter — NOT sliding: the window
 /// start is not advanced per failure (see `record_handshake_failure`). A retained entry blocks
@@ -767,7 +768,7 @@ lazy_static::lazy_static! {
 /// guess rate within the current window (R-S10). The accept loop asks before it
 /// claims a pre-key slot or spawns a task, so a blocked source costs one lookup.
 pub fn guess_limiter_allows(source: IpAddr) -> bool {
-    let source = accounting_source(source);
+    let source = source.to_canonical();
     let map = GUESS_FAILURES.lock().unwrap();
     match map.get(&source) {
         Some(&(count, start)) if start.elapsed() < GUESS_WINDOW => count < MAX_GUESSES_PER_WINDOW,
@@ -785,7 +786,7 @@ pub fn record_handshake_failure(source: IpAddr, error: HandshakeError) -> bool {
         return false;
     }
 
-    let source = accounting_source(source);
+    let source = source.to_canonical();
     let mut map = GUESS_FAILURES.lock().unwrap();
     let now = Instant::now();
     match map.get_mut(&source) {
@@ -826,6 +827,7 @@ pub fn guess_limiter_tracked_count() -> usize {
 #[cfg(test)]
 mod guess_limiter_tests {
     use super::*;
+    use std::net::Ipv4Addr;
 
     static TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -914,31 +916,6 @@ mod guess_limiter_tests {
         println!("GUESS_LIMITER_ALIAS=cases:4 blocked:{blocked_cases} entries:{entries}");
         assert_eq!(blocked_cases, 4, "both representations must share the same failure budget");
         assert_eq!(entries, 4, "one source must occupy exactly one map entry");
-        drop(map);
-
-        // Every loopback alias is this one host, and no routable address is folded into it.
-        let loopback = |index: u8| match index % 3 {
-            0 => IpAddr::V4(Ipv4Addr::new(127, index, 0, 1)),
-            1 => IpAddr::V6(Ipv4Addr::new(127, 0, index, 9).to_ipv6_mapped()),
-            _ => IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
-        };
-        for index in 0..10 {
-            assert!(guess_limiter_allows(loopback(index)));
-            assert!(record_handshake_failure(
-                loopback(index),
-                HandshakeError::Confirmation
-            ));
-        }
-        for index in 0..=255 {
-            assert!(!guess_limiter_allows(loopback(index)));
-        }
-        for outside in [
-            Ipv4Addr::new(126, 255, 255, 255),
-            Ipv4Addr::new(128, 0, 0, 1),
-        ] {
-            assert_eq!(accounting_source(IpAddr::V4(outside)), IpAddr::V4(outside));
-            assert!(guess_limiter_allows(IpAddr::V4(outside)));
-        }
     }
 
     #[test]

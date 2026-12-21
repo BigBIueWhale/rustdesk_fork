@@ -12168,22 +12168,41 @@ sandbox implementation and checker-repair history remain in Git.
   change, native reproduction or privilege-escalation claim is made. See the audit
   journal's screenshot-capacity investigation for the pinned dependency reference.
 
-- **Pre-key admission and the macOS credential replica (R-T1/R-S9/R-S10/R-P14b) — source corrected;
+- **Pre-key admission and the macOS credential replica (R-T1/R-T12/R-S9/R-S10/R-P14b) — source corrected;
   compile and native acceptance OPEN.** Unauthenticated connections no longer cause credential IPC or
-  change credential state on any platform. The macOS LaunchAgent has one timer-driven replica owner
-  (`src/ipc/credential_replica.rs`) with a 5-second lease; accepted connections, the accept loop and the
-  status query only read memory. The root service reports a password change one lease after storing it,
-  when no server can still hold the former password. Pre-key slots stay at 256, but one source can hold
-  at most 128, sources above 8 are refused while 128 or fewer are free, a slot is held for at most
-  10 seconds and a failed handshake keeps it for at least 1 second
-  (`src/direct_service/prekey_admission.rs`). Refusals no longer delay the accept loop, a guess-limited
-  source is refused before it gets a slot, all loopback addresses are one source, and the macOS server
-  raises its 256-descriptor soft limit. No accept-rate bucket exists: a source-agnostic one would let one
-  host drain it for everybody. A flood from 17 or more sources, and an attacker behind the owner's own
-  address, can still deny logins. **Still required:** Linux, Windows, Android and macOS compiles; the
-  focused tests; the three limiter harnesses that use `127.0.0.2` as an unrelated source; an owner login
-  under one-source and distributed floods; and, on macOS, password change, console switch, service
-  restart, renewal failure and descriptor-limit behaviour with the signed artifacts.
+  change credential state on any platform.
+  - *macOS credential.* One timer-driven owner in the LaunchAgent renews the replica
+    (`src/ipc/credential_replica.rs`). It is a lease that ends 5 seconds after it was requested; `Config`
+    enforces the end wherever a credential is read or an authorization is committed. The root service
+    reports a password change one lease after storing it. Other local accounts are refused before they
+    occupy the credential budget.
+  - *Slots* (`src/direct_service/prekey_admission.rs`). There are 256. One source can hold at most 128;
+    while 128 or fewer are free, a source that holds 8 is refused. The whole handshake ends within
+    10 seconds, and a failed one keeps its slot for at least 1 second. Loopback counts as one source.
+  - *Accept loop.* Guess-limited sources are refused before they get a slot. Refusals, and accept errors
+    that peers can cause, draw on a budget of 4,000 per second instead of pausing the loop each time;
+    only a lack of resources backs off. The macOS server raises its 256-descriptor soft limit.
+  - *Viewer.* It waits for step 4 no longer than the server's deadline, and only a prompt close after
+    step 3 still suggests a wrong password.
+
+  **Specification changes made with this item.** R-S9 required a live read of the stored PRS and effect on
+  the next connection. A service-owned macOS server cannot do that without privileged IPC for every
+  unauthenticated connection, so R-S9 now fixes the outcome: a change is reported only when no older
+  credential can authenticate, and an unconfirmed replica ends within 5 seconds. R-T1(a) allowed only
+  lowering the soft descriptor limit; macOS starts below what the bounded slots need, so raising it within
+  the hard limit is now allowed there. R-T1(b) now lets a failed handshake keep its permit briefly, because
+  that is what bounds the handshake rate; lets a per-source cap act once half of the permits are taken,
+  because a cap that acts only on a full table protects nobody; and requires the token bucket for refused
+  connections instead of preferring one for all.
+
+  **Still open.** The R-S10 guess limiter still counts each loopback address as its own source, so a local
+  process gets ten guesses a minute per address, bounded by 128 handshakes per second. Folding them needs
+  another unrelated source for the container limiter stage, whose network has only loopback, and for the
+  receipt that `smoke-verifier-vm-authority*.sh` pins. A flood from 17 or more sources, more than 4,000
+  connections per second, or an attacker behind the owner's own address can still deny logins. Required
+  evidence: Linux, Windows, Android and macOS compiles; the focused tests; an owner login under one-source
+  and distributed floods; connect-and-reset on Windows; and, on macOS, password change, console switch,
+  service restart, renewal failure and descriptor limit with the signed artifacts.
 
 - **Linux service-child lifecycle ownership — OPEN.** Source topology and release-gate
   wiring are implemented; exact-current installed/cold-artifact acceptance remains OPEN.

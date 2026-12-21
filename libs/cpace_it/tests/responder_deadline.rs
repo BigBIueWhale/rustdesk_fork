@@ -1,12 +1,13 @@
 //! R-P14b / R-T1(b): an unauthenticated peer can produce a valid step ① without knowing the
 //! password. The responder must then end the handshake at its absolute deadline, however the peer
-//! divides its waiting between the steps, and must not charge the wait as a password guess.
+//! divides its waiting between the steps, and must not charge the wait as a password guess. The
+//! viewer must not mistake that deadline, or a silent path, for a rejected password.
 
 use hbb_common::{
     bytes::Bytes,
     cpace::{
-        guess_limiter_allows, record_handshake_failure, run_responder, HandshakeError,
-        RESPONDER_HANDSHAKE_TIMEOUT_MS,
+        guess_limiter_allows, record_handshake_failure, run_initiator, run_responder,
+        HandshakeError, RESPONDER_HANDSHAKE_TIMEOUT_MS,
     },
     message_proto::{cpace::Union, Cpace, CpaceStep1},
     tcp::FramedStream,
@@ -71,4 +72,53 @@ async fn withheld_step3_ends_at_the_whole_handshake_deadline() {
         assert!(!record_handshake_failure(source, HandshakeError::Io));
     }
     assert!(guess_limiter_allows(source));
+}
+
+/// Relay a real handshake up to step ③, withhold that step from the responder, and close the
+/// viewer's connection `close_after` its start, or never.
+async fn viewer_outcome_without_step4(
+    step2_delay: Duration,
+    close_after: Option<Duration>,
+) -> HandshakeError {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (client, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
+    let mut viewer = FramedStream::from(client.unwrap(), addr);
+    let mut to_viewer = FramedStream::from(accepted.unwrap().0, addr);
+    let (client, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
+    let mut to_responder = FramedStream::from(client.unwrap(), addr);
+    let mut server = FramedStream::from(accepted.unwrap().0, addr);
+
+    let started = Instant::now();
+    let responder = tokio::spawn(async move { run_responder(&mut server, "password").await });
+    let viewer = tokio::spawn(async move { run_initiator(&mut viewer, "password").await });
+
+    let step1 = to_viewer.next().await.unwrap().unwrap();
+    to_responder.send_raw(step1.to_vec()).await.unwrap();
+    let step2 = to_responder.next().await.unwrap().unwrap();
+    tokio::time::sleep(step2_delay).await;
+    to_viewer.send_raw(step2.to_vec()).await.unwrap();
+    to_viewer.next().await.unwrap().unwrap(); // step ③
+    if let Some(close_after) = close_after {
+        tokio::time::sleep_until(started + close_after).await;
+        drop(to_viewer);
+    }
+
+    let outcome = viewer.await.unwrap();
+    responder.abort();
+    outcome.err().expect("no step ④ was sent")
+}
+
+#[tokio::test]
+async fn only_a_prompt_close_after_step3_suggests_a_rejected_password() {
+    let deadline = Duration::from_millis(RESPONDER_HANDSHAKE_TIMEOUT_MS);
+    let slow = Duration::from_secs(3);
+    let (rejected, deadline_closed, silent) = tokio::join!(
+        viewer_outcome_without_step4(Duration::ZERO, Some(Duration::from_millis(200))),
+        viewer_outcome_without_step4(slow, Some(deadline + Duration::from_millis(500))),
+        viewer_outcome_without_step4(Duration::ZERO, None),
+    );
+    assert_eq!(rejected, HandshakeError::PeerConfirmationUnavailable);
+    assert_eq!(deadline_closed, HandshakeError::Io);
+    assert_eq!(silent, HandshakeError::Io);
 }

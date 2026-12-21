@@ -12,9 +12,7 @@ pub use clipboard_non_file::ClipboardNonFile;
 #[path = "ipc/credential_replica.rs"]
 mod credential_replica;
 #[cfg(target_os = "macos")]
-pub(crate) use credential_replica::{
-    macos_credential_replica_is_live, start_macos_credential_replica_owner,
-};
+pub(crate) use credential_replica::start_macos_credential_replica_owner;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "ipc/uid_policy.rs"]
 mod uid_policy;
@@ -4303,6 +4301,14 @@ async fn run_service_ipc(postfix: &str, listeners: PreparedServiceIpc) -> Result
                                 continue;
                             }
                         };
+                        // Any local account can connect. Only root and the console user may occupy
+                        // the budget that keeps the server's credential lease alive.
+                        if !ipc_auth::service_scoped_ipc_peer_uid_is_admitted(
+                            &stream,
+                            password::SERVICE_CREDENTIAL_IPC_POSTFIX,
+                        ) {
+                            continue;
+                        }
                         let Some(permit) = try_acquire_service_credential_ipc_transaction_slot() else {
                             continue;
                         };
@@ -7350,14 +7356,6 @@ fn macos_launch_agent_owns_service_owned_server_pid(
     true
 }
 
-#[cfg(target_os = "macos")]
-async fn permanent_password_is_set_for_current_process() -> bool {
-    crate::server::effective_permanent_password_prs_status()
-        .await
-        .is_available()
-}
-
-#[cfg(not(target_os = "macos"))]
 async fn permanent_password_is_set_for_current_process() -> bool {
     Config::has_permanent_password()
 }

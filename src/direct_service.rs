@@ -5,7 +5,8 @@ use hbb_common::{
     log, sleep, tokio, ResultType,
 };
 mod prekey_admission;
-pub use prekey_admission::{PrekeyPermit, PREKEY_HANDSHAKE_SLOTS};
+pub use prekey_admission::{PrekeyPermit, PrekeySlots};
+use prekey_admission::{RefusalBudget, PREKEY_HANDSHAKE_SLOTS};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod resource_limits;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,7 +17,7 @@ use std::sync::Mutex;
 use crate::android_listener_lifecycle::AndroidListenerLifecycle;
 #[cfg(not(target_os = "android"))]
 use crate::server::check_zombie;
-use crate::server::{new as new_server, ServerPtr};
+use crate::server::{new as new_server, SecurityEvent, ServerPtr};
 
 // R-D4 (Stage 2): the rendezvous-mediator PROTOCOL is removed from the tree. The
 // registration loop, `register_pk`, the relay / punch-hole / intranet handlers, the
@@ -988,6 +989,39 @@ async fn drain_direct_connection_tasks(
     drained
 }
 
+/// Decide about a just accepted connection before anything is spent on its socket, on a task or on
+/// a lock that sessions use (R-T0 rule 2).
+fn admit_connection(
+    slots: &'static PrekeySlots,
+    source: std::net::IpAddr,
+) -> Result<PrekeyPermit, SecurityEvent> {
+    if !hbb_common::cpace::guess_limiter_allows(source) {
+        return Err(SecurityEvent::RateLimited);
+    }
+    slots.try_acquire_owned(source).ok_or(SecurityEvent::Shed)
+}
+
+/// How long to stop accepting after accept() failed (R-T12).
+///
+/// Only a lack of resources waits, 50 ms doubling to 5 s, because the listener stays readable until
+/// something is freed. Every other error used up one pending connection that its peer had already
+/// ended. Peers cause those at will, so waiting for them would let one host stall the loop; they
+/// are charged like refusals, which also keeps a listener that fails for good from spinning.
+fn pause_after_accept_error(
+    err: &std::io::Error,
+    streak: &mut u32,
+    refusals: &mut RefusalBudget,
+    now: tokio::time::Instant,
+) -> Option<std::time::Duration> {
+    if !crate::server::accept_error_is_exhaustion(err) {
+        return refusals.charge(now);
+    }
+    let accept_err_streak = *streak;
+    *streak = accept_err_streak.saturating_add(1);
+    let backoff_ms = (50u64 << accept_err_streak.min(7)).min(5000);
+    Some(std::time::Duration::from_millis(backoff_ms))
+}
+
 #[cfg_attr(not(target_os = "android"), allow(unused_variables))]
 async fn direct_server(
     server: ServerPtr,
@@ -1024,9 +1058,10 @@ async fn direct_server(
             return;
         }
     };
-    // R-T12: the consecutive accept()-error streak, driving the escalating bounded back-off in the
-    // error arm below; reset on any successful accept or the benign 1s poll-timeout.
+    // R-T12: the consecutive resource-exhaustion streak, driving the escalating bounded back-off in
+    // the error arm below; reset on any successful accept or the benign 1s poll-timeout.
     let mut accept_err_streak: u32 = 0;
+    let mut refusals = RefusalBudget::new(tokio::time::Instant::now());
     // The consecutive bind()-error streak, driving the escalating bounded back-off in the bind arm
     // below before RE-attempting the bind. The port is a pinned compile-time constant (R-F4
     // get_direct_port), so the listener always rebinds the same v4 address; a transient bind failure
@@ -1222,23 +1257,18 @@ async fn direct_server(
             match accepted {
                 Ok(Ok((stream, addr))) => {
                     accept_err_streak = 0; // R-T12: a successful accept resets the error back-off
-                    // R-T0 rule 2: refuse before anything is spent on the socket, a task or a lock
-                    // that sessions use. Both refusals cost accept+close. They must not wait: this
-                    // loop also serves the owner, so a delay per refused connection would let that
-                    // many connections per second fill the kernel backlog and shut the owner out.
-                    if !hbb_common::cpace::guess_limiter_allows(addr.ip()) {
-                        crate::server::note_security_event(
-                            crate::server::SecurityEvent::RateLimited,
-                            addr.ip(),
-                        );
-                        continue;
-                    }
-                    let Some(permit) = PREKEY_HANDSHAKE_SLOTS.try_acquire_owned(addr.ip()) else {
-                        crate::server::note_security_event(
-                            crate::server::SecurityEvent::Shed,
-                            addr.ip(),
-                        );
-                        continue;
+                    let permit = match admit_connection(&PREKEY_HANDSHAKE_SLOTS, addr.ip()) {
+                        Ok(permit) => permit,
+                        Err(refusal) => {
+                            drop(stream);
+                            crate::server::note_security_event(refusal, addr.ip());
+                            // This loop also serves the owner, so it pauses only once a flood has
+                            // used up the refusal budget, not for every refusal.
+                            if let Some(pause) = refusals.charge(tokio::time::Instant::now()) {
+                                tokio::time::sleep(pause).await;
+                            }
+                            continue;
+                        }
                     };
                     // Permit held — this connection WILL be handled, so set up its socket now (a
                     // shed connection skipped all of the below).
@@ -1300,24 +1330,24 @@ async fn direct_server(
                     });
                 }
                 Ok(Err(e)) => {
-                    // R-T12: a real accept() error (EMFILE/ENFILE/WSAEMFILE/WSAENOBUFS under fd/
-                    // resource exhaustion — note_accept_error maps the errno) — observe it
-                    // rate-limited, then back off with an ESCALATING bounded delay, not a flat sleep:
-                    // the kernel keeps signalling the socket readable while accept() returns EMFILE,
-                    // so a fixed sleep still busy-spins. min(50ms·2^streak, 5s) damps the spin yet
-                    // recovers fast once fds free up; the streak resets on the next success/timeout.
                     crate::server::note_accept_error(port as u16, &e);
-                    let backoff_ms = (50u64 << accept_err_streak.min(7)).min(5000);
-                    accept_err_streak = accept_err_streak.saturating_add(1);
-                    tokio::select! {
-                        biased;
-                        _ = connection_cancellation.cancelled() => break 'admission,
-                        completed = connection_tasks.join_next(), if !connection_tasks.is_empty() => {
-                            if let Some(completed) = completed {
-                                report_direct_connection_task(completed);
+                    let pause = pause_after_accept_error(
+                        &e,
+                        &mut accept_err_streak,
+                        &mut refusals,
+                        tokio::time::Instant::now(),
+                    );
+                    if let Some(pause) = pause {
+                        tokio::select! {
+                            biased;
+                            _ = connection_cancellation.cancelled() => break 'admission,
+                            completed = connection_tasks.join_next(), if !connection_tasks.is_empty() => {
+                                if let Some(completed) = completed {
+                                    report_direct_connection_task(completed);
+                                }
                             }
+                            _ = tokio::time::sleep(pause) => {}
                         }
-                        _ = sleep(backoff_ms as f32 / 1000.0) => {}
                     }
                 }
                 Err(_) => {
@@ -1347,6 +1377,74 @@ async fn direct_server(
     connection_cancellation.cancel();
     let drained = drain_direct_connection_tasks(&mut connection_tasks).await;
     log::info!("direct listener drained {drained} accepted connection task(s)");
+}
+
+#[cfg(test)]
+mod accept_policy_tests {
+    use super::*;
+    use hbb_common::cpace::HandshakeError;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    fn source(last: u8) -> IpAddr {
+        IpAddr::V4(Ipv4Addr::new(203, 0, 113, last))
+    }
+
+    #[test]
+    fn a_guess_limited_source_is_refused_without_taking_a_slot() {
+        let slots = PrekeySlots::leaked();
+        for _ in 0..10 {
+            hbb_common::cpace::record_handshake_failure(source(1), HandshakeError::Confirmation);
+        }
+        assert_eq!(
+            admit_connection(slots, source(1)).err(),
+            Some(SecurityEvent::RateLimited)
+        );
+        assert_eq!(slots.held(), 0);
+
+        let mut held = Vec::new();
+        let refusal = loop {
+            match admit_connection(slots, source(2)) {
+                Ok(permit) => held.push(permit),
+                Err(refusal) => break refusal,
+            }
+        };
+        assert_eq!(refusal, SecurityEvent::Shed);
+        assert!(admit_connection(slots, source(3)).is_ok());
+        assert_eq!(slots.held(), held.len());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_resource_exhaustion_stops_the_accept_loop() {
+        use hbb_common::libc;
+        use std::time::Duration;
+
+        let now = tokio::time::Instant::now();
+        let mut refusals = RefusalBudget::new(now);
+        let mut streak = 0;
+        let mut pause = |code, now| {
+            let err = std::io::Error::from_raw_os_error(code);
+            pause_after_accept_error(&err, &mut streak, &mut refusals, now)
+        };
+
+        // A peer that resets before the accept costs a refusal, never a back-off.
+        for _ in 0..100 {
+            assert_eq!(pause(libc::ECONNABORTED, now), None);
+        }
+        let mut expected = 50;
+        for code in [libc::EMFILE, libc::ENFILE, libc::ENOBUFS, libc::ENOMEM]
+            .into_iter()
+            .cycle()
+            .take(10)
+        {
+            assert_eq!(pause(code, now), Some(Duration::from_millis(expected)));
+            expected = (expected * 2).min(5000);
+        }
+
+        // Errors without end are paced by milliseconds, so they neither spin nor stall.
+        let paced = (0..100).find_map(|_| pause(libc::ECONNABORTED, now));
+        assert!(paced.is_some_and(|pause| pause < Duration::from_millis(50)));
+    }
 }
 
 #[cfg(test)]

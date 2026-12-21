@@ -276,28 +276,11 @@ pub(crate) fn query_windows_credential_replica() -> crate::ipc::WindowsCredentia
     }
 }
 
-/// Whether this process may no longer authenticate with the credential replica it holds. Only the
-/// macOS replica expires: its owner renews it from the root service on a timer.
-fn credential_replica_is_expired() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        crate::common::is_service_owned_server_process()
-            && !crate::ipc::macos_credential_replica_is_live()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        false
-    }
-}
-
 /// The credential state that decides whether the public listener may be bound.
 ///
 /// This and the snapshot below run for every accepted connection, so they only read memory. They
 /// never contact the credential's owner and never change the credential or its generation.
 pub async fn effective_permanent_password_prs_status() -> PermanentPasswordPrsRead {
-    if credential_replica_is_expired() {
-        return PermanentPasswordPrsRead::Empty;
-    }
     Config::read_permanent_password_prs()
 }
 
@@ -406,7 +389,7 @@ lazy_static::lazy_static! {
 }
 
 /// R-T12 security-event categories whose hot-path observability is rate-limited (R-T0 rule 1).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SecurityEvent {
     /// R-T1(b): an inbound connection refused by `PREKEY_HANDSHAKE_SLOTS`.
     Shed,
@@ -471,7 +454,7 @@ pub fn note_security_event(kind: SecurityEvent, ip: std::net::IpAddr) {
 pub fn note_accept_error(port: u16, err: &std::io::Error) {
     use std::sync::atomic::Ordering::Relaxed;
     ACCEPT_ERR_COUNT.fetch_add(1, Relaxed);
-    let class = accept_error_class(err);
+    let class = accept_error_class(err).unwrap_or(" — transient accept error");
     if let Ok(mut state) = ACCEPT_ERR_LOG_STATE.try_lock() {
         state.1 = Some(class);
         let due = match state.0 {
@@ -537,8 +520,8 @@ pub fn note_accept_setup_error(kind: AcceptSetupEvent, ip: std::net::IpAddr, err
 /// CAUSE, not a bare number — under the R-T1 connection flood the box hits its fd/socket ceiling and
 /// accept() returns exactly these while the kernel keeps the socket readable (the busy-spin the
 /// escalating back-off damps). EMFILE/ENFILE/ENOBUFS on unix; WSAEMFILE/WSAENOBUFS on Windows.
-fn accept_error_class(err: &std::io::Error) -> &'static str {
-    match err.raw_os_error() {
+fn accept_error_class(err: &std::io::Error) -> Option<&'static str> {
+    Some(match err.raw_os_error() {
         #[cfg(not(windows))]
         Some(n) if n == hbb_common::libc::EMFILE || n == hbb_common::libc::ENFILE => {
             " = process/system fd table exhausted (EMFILE/ENFILE)"
@@ -551,8 +534,15 @@ fn accept_error_class(err: &std::io::Error) -> &'static str {
         Some(10024) => " = process socket table exhausted (WSAEMFILE)",
         #[cfg(windows)]
         Some(10055) => " = no buffer space (WSAENOBUFS)",
-        _ => " — transient accept error",
-    }
+        _ => return None,
+    })
+}
+
+/// Whether accept() failed because this process or host ran out of a resource. Any other error is
+/// about one connection that is already gone: `accept` reports WSAECONNRESET on Windows and
+/// ECONNABORTED on BSD when the peer resets first, and Linux passes on the new socket's own error.
+pub fn accept_error_is_exhaustion(err: &std::io::Error) -> bool {
+    accept_error_class(err).is_some()
 }
 
 /// R-T9 (§20): a clone of the process-wide shutdown token. A connection's run-loop holds one and
@@ -828,15 +818,13 @@ async fn authenticate_tcp_stream(stream: &mut Stream, addr: SocketAddr) -> Resul
         // R-P14 / R-S1: the single mandatory CPace handshake at the choke point.
         // The direct path gains mandatory keying here — every transport is mutually
         // password-authenticated and keyed before any application message. The PRS is
-        // the live permanent password read fresh per connection (R-P1/R-S16); an
-        // empty PRS fails closed (R-S9). Note: the matching viewer must run the
+        // this process's current credential, read from memory for each connection
+        // (R-P1/R-S16): the stored one, or the runtime replica of a service-owned
+        // one. An empty PRS fails closed (R-S9). Note: the matching viewer must run the
         // CPace initiator (client.rs) — fork peers only, no downgrade (R-P11).
         #[cfg(target_os = "windows")]
         if windows_credential_authentication_is_quiesced() {
             bail!("Permanent password transition is in progress");
-        }
-        if credential_replica_is_expired() {
-            bail!("Refusing connection: the service-owned credential replica is not current");
         }
         let credential = effective_permanent_password_credential_snapshot().await;
         let (prs_status, credential_generation) = credential.into_parts();
@@ -888,9 +876,6 @@ async fn authenticate_tcp_stream(stream: &mut Stream, addr: SocketAddr) -> Resul
             Config::with_current_permanent_password_generation(credential_generation, || {
                 #[cfg(target_os = "windows")]
                 if windows_credential_authentication_is_quiesced() {
-                    return false;
-                }
-                if credential_replica_is_expired() {
                     return false;
                 }
                 stream.set_session_keys(keys);
@@ -1248,14 +1233,11 @@ pub async fn start_server() {
             }
         }
     }
-    // Until the root service has released the credential, this process has none. Without the
-    // explicit empty replica the user's own stored credential would stand in for it (R-S11b).
+    // Until the root service has released the credential, this process has none. An ended lease
+    // also keeps the user's own stored credential from standing in for it (R-S11b).
     #[cfg(target_os = "macos")]
     if crate::common::is_service_owned_server_process() {
-        if let Err(err) = Config::set_permanent_password_prs_for_runtime("") {
-            log::error!("macOS service-owned credential could not be withheld: {err}");
-            std::process::exit(1);
-        }
+        Config::set_runtime_permanent_password_lease_end(std::time::Instant::now());
     }
     // R-A4 is a pre-admission invariant on desktop: prove it before any authority-bearing
     // local IPC listener or the public direct listener is created.
@@ -1546,5 +1528,63 @@ mod credential_generation_tests {
 
         Config::set_permanent_password_storage_for_runtime("", "").unwrap();
         assert_quiesce_ack_drains_final_authorization_callback();
+    }
+}
+
+#[cfg(test)]
+mod prekey_slot_tests {
+    use super::*;
+    use crate::direct_service::PrekeySlots;
+    use hbb_common::{tcp::FramedStream, tokio_util::sync::CancellationToken};
+    use std::time::Instant;
+
+    fn server() -> ServerPtr {
+        Arc::new(RwLock::new(Server {
+            connections: HashMap::new(),
+            services: HashMap::new(),
+            #[cfg(target_os = "linux")]
+            camera_pool: Default::default(),
+            #[cfg(target_os = "linux")]
+            camera_connections: HashMap::new(),
+            #[cfg(target_os = "linux")]
+            retiring_camera_services: Vec::new(),
+            #[cfg(target_os = "android")]
+            android_generation: None,
+        }))
+    }
+
+    /// The outcome does not depend on the process-wide credential other tests change: without one
+    /// the connection is refused, and with one this frame is not step ①.
+    #[tokio::test]
+    async fn a_failed_handshake_closes_at_once_and_returns_its_slot_after_the_hold() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (client, accepted) =
+            tokio::join!(tokio::net::TcpStream::connect(addr), listener.accept());
+        let mut client = FramedStream::from(client.unwrap(), addr);
+        let (stream, peer) = accepted.unwrap();
+
+        let slots = PrekeySlots::leaked();
+        let started = Instant::now();
+        let permit = slots.try_acquire_owned(peer.ip()).unwrap();
+        let connection = tokio::spawn(create_tcp_connection(
+            server(),
+            Stream::Tcp(FramedStream::from(stream, addr)),
+            peer,
+            None,
+            permit,
+            None,
+            CancellationToken::new(),
+        ));
+        client.send_raw(vec![0xff; 8]).await.ok();
+        let answer = tokio::time::timeout(Duration::from_millis(500), client.next())
+            .await
+            .expect("the refused connection must close before its slot returns");
+        assert!(!matches!(answer, Some(Ok(_))));
+        assert_eq!(slots.held(), 1);
+
+        assert!(connection.await.unwrap().is_err());
+        assert!(started.elapsed() >= Duration::from_secs(1));
+        assert_eq!(slots.held(), 0);
     }
 }

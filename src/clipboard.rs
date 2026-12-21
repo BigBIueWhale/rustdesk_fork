@@ -1290,8 +1290,7 @@ pub fn handle_msg_multi_clipboards(mcb: MultiClipboards) {
     if !android_clip::notice_is_due(&mut LAST_NOTICE.lock().unwrap(), std::time::Instant::now()) {
         return;
     }
-    let notice = crate::client::translate(notice.to_owned());
-    if let Err(error) = scrap::android::call_clipboard_manager_show_notice(&notice) {
+    if let Err(error) = scrap::android::call_clipboard_manager_show_notice(notice) {
         log::error!("could not tell the user about a refused clip: {error}");
     }
 }

@@ -116,7 +116,7 @@ class RdClipboardManager(private val clipboardManager: ClipboardManager) {
     @Keep
     fun rustShowNotice(context: Context, text: String) {
         Handler(Looper.getMainLooper()).post {
-            Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+            Toast.makeText(context, translate(text), Toast.LENGTH_LONG).show()
         }
     }
 }

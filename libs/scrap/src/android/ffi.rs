@@ -779,7 +779,7 @@ pub fn call_clipboard_manager_set_peer_clip(text: &str, html: Option<&str>) -> J
     })
 }
 
-/// Shows `text` to the user in a short system message, whichever app is on the screen.
+/// Shows `text`, translated, in a short system message, whichever app is on the screen.
 pub fn call_clipboard_manager_show_notice(text: &str) -> JniResult<()> {
     let context = APPLICATION_CONTEXT.read().unwrap().clone();
     let context = context.ok_or(JniError::ThrowFailed(-1))?;

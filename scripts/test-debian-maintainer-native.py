@@ -101,6 +101,58 @@ def package(work, version, sources, prerm):
     return output
 
 
+def refusals(work, sources, candidate):
+    """A held supervisor lease blocks removal and upgrade, and an older version never replaces a newer one."""
+    def version():
+        return run(['dpkg-query', '-W', '-f=${Version}', PACKAGE]).strip()
+
+    def refuse(arguments, message, expected_version, case):
+        output = run(arguments, expected=1)
+        require(message in output, f'{case}: refusal does not explain itself')
+        require(status() == 'installed' and version() == expected_version and service_state() == 'active',
+                f'{case}: refusal did not leave the package installed with its service running')
+        cases.append(case)
+
+    cases = []
+    newer = package(work, '3.0', sources, sources['prerm'])
+    lease = Path('/run/rustdesk/service-supervisor.lock')
+    drop = Path('/etc/systemd/system/rustdesk.service.d/process.conf')
+    remove = ['dpkg', '--remove', PACKAGE]
+    run(['dpkg', '--install', str(candidate)])
+    require(service_state() == 'active' and lease.parent.is_dir(), 'refusal fixture service is not active')
+
+    # This process stands in for a supervisor under another service manager. The unit has no process, so
+    # stopping it would do nothing but delete the lease.
+    with lease.open('xb') as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        refuse(remove, 'service is still running', '2.0', 'remove-while-held')
+        refuse(['dpkg', '--install', str(newer)], 'service is still running', '2.0', 'upgrade-while-held')
+        require(lease.exists(), 'package scripts deleted the lease of another supervisor')
+
+    # A unit with a process is stopped, and systemd then deletes the lease before the scripts test it.
+    write(drop, b'[Service]\nType=simple\nRemainAfterExit=no\nExecStart=\nExecStart=/bin/sleep infinity\n')
+    run(['systemctl', 'daemon-reload'])
+    run(['systemctl', 'restart', UNIT])
+    with lease.open('xb') as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        refuse(remove, 'service is still running', '2.0', 'remove-while-held-and-deleted')
+        require(not lease.exists(), 'fixture did not make systemd delete the lease')
+    drop.unlink()
+    drop.parent.rmdir()
+    run(['systemctl', 'daemon-reload'])
+    run(['systemctl', 'restart', UNIT])
+
+    run(['dpkg', '--install', str(newer)])
+    require(version() == '3.0' and service_state() == 'active', 'upgrade without a held lease failed')
+    refuse(['dpkg', '--install', str(candidate)], 'refusing to downgrade 3.0 to 2.0', '3.0', 'downgrade')
+    run(remove)
+    require(status() == 'config-files' and service_state() == 'inactive', 'removal without a held lease failed')
+    run(['dpkg', '--purge', PACKAGE])
+    require(not INIT.exists() and not links(), 'purge after the refusals left package state')
+    print('DEBIAN_MAINTAINER_REFUSALS=' + json.dumps({'refused': cases, 'then': [
+        'upgrade', 'remove', 'purge']}), flush=True)
+
+
 def main():
     require(os.geteuid() == os.getegid() == 0, 'requires disposable VM root')
     require(REPO.is_dir() and os.statvfs(REPO).f_flag & os.ST_RDONLY,
@@ -207,6 +259,7 @@ def main():
         require(neighbor.is_symlink() and os.readlink(neighbor) == '../init.d/rustdesk-neighbor',
                 'purge changed the neighboring service link')
         neighbor.unlink()
+        refusals(work, sources, candidate)
         for name in ('preinst', 'postinst', 'prerm', 'postrm'):
             require((REPO / 'res/DEBIAN' / name).read_bytes() == sources[name],
                     f'input changed: {name}')

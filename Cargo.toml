@@ -171,6 +171,7 @@ windows = { version = "0.61", features = [
     "Win32_System_Threading",
     "Win32_UI_Shell",
 ] }
+wallpaper = { git = "https://github.com/rustdesk-org/wallpaper.rs" }
 winreg = "0.11"
 windows-service = "0.6"
 # R-X9 (slices 2-4): `impersonate_system` (SYSTEM token-theft for run_as_system) and
@@ -200,7 +201,6 @@ image = "0.24"
 keepawake = { git = "https://github.com/rustdesk-org/keepawake-rs" }
 
 [target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
-wallpaper = { git = "https://github.com/rustdesk-org/wallpaper.rs" }
 tiny-skia = "0.11"
 softbuffer = "0.4"
 fontdb = "0.23"

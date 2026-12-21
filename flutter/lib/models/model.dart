@@ -1601,22 +1601,24 @@ class FfiModel with ChangeNotifier {
       for (int i = 0; i < displays.length; ++i) {
         newDisplays.add(evtToDisplay(displays[i]));
       }
-      final displayCountChanged = newDisplays.length != _pi.displays.length;
+      if (_pi.currentDisplay == kAllDisplayValue &&
+          newDisplays.isNotEmpty &&
+          newDisplays.length != _pi.displays.length) {
+        // This view shows every display, but the native side captures, sizes and
+        // accepts textures only for selected ones. Select them before the new
+        // list makes the view create their textures.
+        final ffi = parent.target;
+        if (ffi == null ||
+            !await selectRemoteDisplays(ffi, sessionId,
+                List.generate(newDisplays.length, (index) => index),
+                expectedTopologyRevision: topologyRevision)) {
+          return;
+        }
+      }
       _pi.displays.value = newDisplays;
       _pi.displaysCount.value = _pi.displays.length;
 
       if (_pi.currentDisplay == kAllDisplayValue) {
-        if (displayCountChanged && newDisplays.isNotEmpty) {
-          // This view shows every display, but the native side captures and
-          // sizes only the displays that were selected.
-          final ffi = parent.target;
-          if (ffi == null ||
-              !await selectRemoteDisplays(ffi, sessionId,
-                  List.generate(newDisplays.length, (index) => index),
-                  expectedTopologyRevision: topologyRevision)) {
-            return;
-          }
-        }
         if (!await updateCurDisplay(sessionId, topologyRevision)) return;
       } else {
         if (_pi.currentDisplay >= 0 &&

@@ -829,9 +829,7 @@ fn perform_final_remote_cleanup() -> ResultType<()> {
     try_stop_record_cursor_pos()?;
     privacy_mode::wait_for_pending_privacy_activation()?;
 
-    // On Linux a failed restoration is logged and stays in the remover's durable record for a later
-    // attempt. It is not a cleanup failure: that would refuse every later Remote.
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    #[cfg(target_os = "windows")]
     {
         *WALLPAPER_REMOVER.lock().unwrap() = None;
     }
@@ -847,6 +845,13 @@ fn perform_final_remote_cleanup() -> ResultType<()> {
     #[cfg(target_os = "windows")]
     if let Err(error) = virtual_display_manager::reset_all() {
         failures.push(format!("virtual-display teardown failed: {error}"));
+    }
+    // Resolutions go first because they have no durable record. A failed wallpaper restoration is
+    // logged and stays in the remover's record for a later attempt. It is not a cleanup failure:
+    // that would refuse every later Remote.
+    #[cfg(target_os = "linux")]
+    {
+        *WALLPAPER_REMOVER.lock().unwrap() = None;
     }
 
     if !failures.is_empty() {

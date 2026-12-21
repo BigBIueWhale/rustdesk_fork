@@ -12293,6 +12293,22 @@ sandbox implementation and checker-repair history remain in Git.
     recipe (`require_current_vcpkg_natives`). `--android-rust-target-check` and `--android-emulator-app` also
     select 3.24.5 and the older cache, which cannot resolve the current lock.
 
+- **Android dependencies — first use is no longer trusted; not yet executed by Gradle, OPEN.**
+  `flutter/android/gradle/verification-metadata.xml` makes Gradle refuse every plugin, library and metadata
+  file that it does not list, also for Flutter's included build and the plugins' own build classpaths.
+  `scripts/authenticate-gradle-dependencies.py` wrote its 1,784 entries from the staged `online/inputs/gradle-home`,
+  which until now had been trusted on first use. For 1,227 files the publisher's signature verifies (81 keys, first
+  pinned here); for 556 the publisher's digest matches and a mirror of another operator serves the same bytes; one
+  is a vendored crate file that `Cargo.lock` authenticates. No staged file differed. Fifteen altered files were
+  all refused. Weakest records: 40 files have only a SHA-1 from their publisher, and `XXPermissions` is built by
+  JitPack, not by its author.
+  - `flutter/android/build.gradle` uses Maven Central instead of `jcenter()`, and JitPack may serve only
+    `com.github.getActivity:XXPermissions`. No locked plugin declares either repository. The unused
+    `androidsvg-aar` and three unreferenced Flutter patches are gone.
+  - *Open.* No mode reaches Gradle today, so neither the file nor the repository filter has run. The entries
+    belong to Gradle 8.7, AGP 8.5.2 and Kotlin 2.0.21. The change to the current Flutter SDK brings other
+    versions, must regenerate the file, and must add Flutter's own engine artifacts, which it leaves out.
+
 - **Linux wallpaper restoration — OPEN; corrected in source; unit tests pass on Linux; no native evidence yet.**
   The pinned wallpaper.rs saved the first Xfce `last-image` and wrote it to every monitor and
   workspace, its GNOME and Plasma paths were lossy too, dark-picture errors were dropped and

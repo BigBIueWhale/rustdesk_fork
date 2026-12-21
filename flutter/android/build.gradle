@@ -1,8 +1,12 @@
 allprojects {
     repositories {
         google()
-        jcenter()
-        maven { url 'https://jitpack.io' }
+        mavenCentral()
+        // JitPack builds from any GitHub repository on demand. It may serve this module only.
+        exclusiveContent {
+            forRepository { maven { url 'https://jitpack.io' } }
+            filter { includeModule 'com.github.getActivity', 'XXPermissions' }
+        }
     }
 }
 

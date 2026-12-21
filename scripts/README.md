@@ -135,6 +135,14 @@ Digest provenance is recorded alongside the pins; missing, pending or mismatched
 inputs fail closed. Independent cold builds must satisfy R-B2's artifact equality
 and source-manifest binding before release acceptance.
 
+Gradle refuses every plugin, library and metadata file that
+[verification-metadata.xml](../flutter/android/gradle/verification-metadata.xml) does not
+list with its SHA-256. Never let Gradle write that file: it would record whatever it
+downloaded. Regenerate it from an acquired Gradle cache with
+[authenticate-gradle-dependencies.py](./authenticate-gradle-dependencies.py), which checks
+each file against its publisher and a second, independent source and records both. Review the
+diff.
+
 Recover the existing Android signing identity using
 [ANDROID-SIGNING-RECOVERY.md](../docs/ANDROID-SIGNING-RECOVERY.md).
 `gen-android-keystore.sh` creates a new identity; it cannot recover or replace
@@ -159,6 +167,7 @@ the key required by the committed certificate pin. Verify artifacts using
 | [test-android-owner-state.sh](./test-android-owner-state.sh) | Focused production Kotlin state tests used by `--android-owner-tests`; framework and device acceptance remain separate. |
 | [smoke-flutter-peer-presentation.sh](./smoke-flutter-peer-presentation.sh) | Source-bound Linux/X11 production-peer and viewer presentation scenarios inside the verifier VM. |
 | [apple-conform-check.sh](./apple-conform-check.sh) | macOS/iOS source conformance and target compilation; signed artifacts and native Apple execution require their own acceptance. |
+| [authenticate-gradle-dependencies.py](./authenticate-gradle-dependencies.py) | Authenticates an acquired Gradle cache from two independent sources per file and writes Gradle's verification metadata. |
 | [vm-run-sockets.py](./vm-run-sockets.py) | Refuses an acquisition run when one of its own processes has a network listener. |
 | [gen-android-keystore.sh](./gen-android-keystore.sh) | Guest-only creation of a new signing identity, subject to the signing-recovery restriction above. |
 | [windows-helper-runtime.sh](./windows-helper-runtime.sh), [provision-windows-vm.sh](./provision-windows-vm.sh) | Windows helper authority and golden-VM preparation, subject to the storage restriction above. |

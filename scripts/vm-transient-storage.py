@@ -758,15 +758,17 @@ def show_queue():
         return (f"  outside the queue, for the whole machine: pid={pid} since {clock(since)} "
                 f"({int(now - since) // 60} min)  {command.replace(chr(0), ' ')[:160]}")
 
-    exclusive = {pid: arrival(pid) for pid in map(int, filter(str.isdigit, os.listdir('/proc')))
-                 if holds_lock(pid, HEAVY_SLOT, 'WRITE')}
-    # Every process of the job holds the lock; the oldest one names it.
-    exclusive = sorted(exclusive.items(), key=lambda item: item[1])[:1]
+    exclusive = []
+    for pid in map(int, filter(str.isdigit, os.listdir('/proc'))):
+        with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+            if holds_lock(pid, HEAVY_SLOT, 'WRITE'):
+                exclusive.append((arrival(pid), pid))
     print(f'running: {len(active) + held} of {MAX_RUNS}')
     for ticket in active:
         print(describe(ticket, ticket['started']) + f" used={gib(used[ticket['name']])}"
               + (' alone' if ticket['writer'] else ''))
-    for pid, since in exclusive:
+    # Every process of an exclusive job holds the lock; the oldest one names it.
+    for since, pid in sorted(exclusive)[:1]:
         print(describe_outsider(pid, since))
     queue = [(arrived, describe_outsider(pid, arrived)) for arrived, pid in outside]
     for ticket in waiting:

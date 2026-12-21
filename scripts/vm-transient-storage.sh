@@ -3,13 +3,17 @@ VM_TRANSIENT=
 VM_TRANSIENT_ID=
 VM_TRANSIENT_ROOT_FD=
 VM_STORAGE_MONITOR_PID=
+VM_WORKSPACE_ROOT=
+VM_RUN_ROOT=
+VM_HEAVY_SLOT=
+VM_HEAVY_SLOT_FD=
 readonly VM_STORAGE_SOURCE="$SCRIPT_DIR/vm-transient-storage.py"
 if [ "${MODE:-}" = ledger-token-count ]; then
     readonly VM_STORAGE_PROFILE=ledger-token-count
 elif [ "${MODE:-}" = fixed-archive-tests ] || [ "${MODE:-}" = windows-service-result-tests ] \
     || [ "${MODE:-}" = pe-canonicalizer-tests ]; then
     readonly VM_STORAGE_PROFILE=fixed-archive-tests
-elif [ "${MODE:-}" = debian-package-tests ] || [ "${MODE:-}" = linux-launcher-tests ] || [ "${MODE:-}" = libyuv-arithmetic-tests ]; then
+elif [ "${MODE:-}" = debian-package-tests ] || [ "${MODE:-}" = linux-launcher-tests ]; then
     readonly VM_STORAGE_PROFILE=debian-package-tests
 elif [ "${MODE:-}:${MEDIA_NOKHWA:-0}" = media-kernel-tests:1 ]; then
     readonly VM_STORAGE_PROFILE=media-nokhwa
@@ -105,7 +109,7 @@ elif [ "${MODE:-}:${FLUTTER_APP_REPLAY:-0}" = flutter-peer-presentation:1 ]; the
     case "${FLUTTER_VIEWER_SUSPEND:-0}" in
         0) readonly VM_STORAGE_PROFILE=linux-flutter-replay ;;
         1) readonly VM_STORAGE_PROFILE=linux-flutter-suspend ;;
-        *) fail 'VM workload has no admitted RAM storage profile' ;;
+        *) fail 'VM workload has no admitted storage profile' ;;
     esac
 elif [ "${MODE:-}:${ANDROID_STORAGE_TESTS:-0}" = android-emulator-boot:1 ]; then
     readonly VM_STORAGE_PROFILE=android-storage-key
@@ -183,7 +187,7 @@ else
         linux-systemd-notification-tests|rust-audit|transaction|x11-display-tests)
             readonly VM_STORAGE_PROFILE=standard
             ;;
-        *) fail 'VM workload has no admitted RAM storage profile' ;;
+        *) fail 'VM workload has no admitted storage profile' ;;
     esac
 fi
 
@@ -219,26 +223,38 @@ finally:
 PY
 }
 
+# The storage helper alone names the paths, and only after proving that the SSD is mounted.
+vm_storage_locate() {
+    local located
+    located=$(/usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" locate) \
+        || fail 'VM storage is unavailable'
+    { read -r VM_WORKSPACE_ROOT && read -r VM_RUN_ROOT && read -r VM_HEAVY_SLOT; } <<<"$located" \
+        || fail 'VM storage location receipt differs'
+}
+
+# The launcher takes the RAM-heavy slot itself and never waits for it, so a caller that
+# already holds the slot gets a refusal instead of a deadlock. Every child inherits the
+# descriptor: if the launcher is killed, the slot stays taken until its last child exits.
 vm_storage_preflight() {
+    [ -n "$VM_WORKSPACE_ROOT" ] || vm_storage_locate
+    exec {VM_HEAVY_SLOT_FD}<"$VM_HEAVY_SLOT" || fail 'cannot open the RAM-heavy slot'
     /usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" preflight --memory-mib "$VM_MEMORY" \
-        --storage-profile "$VM_STORAGE_PROFILE" \
-        || fail 'VM RAM admission failed; no disk-backed scratch fallback is permitted'
+        --storage-profile "$VM_STORAGE_PROFILE" --slot-fd "$VM_HEAVY_SLOT_FD" \
+        || fail 'VM admission failed'
 }
 
 reserve_vm_storage() {
     local reserved
+    exec {VM_TRANSIENT_ROOT_FD}<"$VM_WORKSPACE_ROOT" \
+        || fail 'cannot open the VM workspace root'
     reserved=$(/usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" reserve --memory-mib "$VM_MEMORY" \
-        --storage-profile "$VM_STORAGE_PROFILE") \
-        || fail 'cannot reserve bounded VM RAM scratch'
+        --storage-profile "$VM_STORAGE_PROFILE" --root-fd "$VM_TRANSIENT_ROOT_FD") \
+        || fail 'cannot reserve a bounded VM workspace'
     VM_TRANSIENT=${reserved%%$'\n'*}
     VM_TRANSIENT_ID=${reserved#*$'\n'}
-    [[ "$VM_TRANSIENT" =~ ^/dev/shm/rustdesk-fork-vm-$HOST_UID/run\.[A-Za-z0-9_]+$ ]] \
+    [[ "$VM_TRANSIENT" == "$VM_WORKSPACE_ROOT"/run.* ]] \
         && [[ "$VM_TRANSIENT_ID" =~ ^[0-9]+:[0-9]+$ ]] \
-        || fail 'RAM scratch reservation receipt differs'
-    exec {VM_TRANSIENT_ROOT_FD}<"/dev/shm/rustdesk-fork-vm-$HOST_UID" \
-        || fail 'cannot retain the RAM scratch parent'
-    /usr/bin/flock --exclusive --nonblock "$VM_TRANSIENT_ROOT_FD" \
-        || fail 'RAM scratch parent is held by another harness'
+        || fail 'VM workspace reservation receipt differs'
     printf '%s\n%s\n' "$VM_TRANSIENT" "$VM_TRANSIENT_ID" >"$RUN/storage.workspace"
     export TMPDIR="$VM_TRANSIENT"
     /usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" watch --memory-mib "$VM_MEMORY" \
@@ -250,17 +266,17 @@ reserve_vm_storage() {
     for _ in $(/usr/bin/seq 1 100); do
         [ -f "$RUN/storage.ready" ] && return 0
         kill -0 "$VM_STORAGE_MONITOR_PID" 2>/dev/null \
-            || fail 'VM RAM monitor exited before readiness'
+            || fail 'VM storage monitor exited before readiness'
         /usr/bin/sleep 0.05
     done
-    fail 'VM RAM monitor did not become ready'
+    fail 'VM storage monitor did not become ready'
 }
 
 vm_storage_check() {
     /usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" check --memory-mib "$VM_MEMORY" \
         --storage-profile "$VM_STORAGE_PROFILE" \
         --workspace "$VM_TRANSIENT" --identity "$VM_TRANSIENT_ID" \
-        || fail 'VM RAM storage admission changed before launch'
+        || fail 'VM storage admission changed before launch'
 }
 
 vm_source_command() (
@@ -281,6 +297,8 @@ vm_seed_command() (
     "$@"
 )
 
+# Return 0 when everything retired, 2 when it did but the monitor refused the run, and 1
+# when an owner or the workspace is uncertain.
 retire_vm_storage() {
     local joined=$1 monitor_failed=0
     if [ -n "$VM_STORAGE_MONITOR_PID" ]; then
@@ -301,5 +319,6 @@ retire_vm_storage() {
         exec {VM_TRANSIENT_ROOT_FD}<&- || return 1
         VM_TRANSIENT_ROOT_FD=
     fi
-    [ "$monitor_failed" -eq 0 ] && [ "$joined" -eq 0 ]
+    [ "$joined" -eq 0 ] || return 1
+    [ "$monitor_failed" -eq 0 ] || return 2
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ordinary-user RAM scratch admission and monitoring for owned QEMU runs."""
+"""Ordinary-user SSD workspace admission and monitoring for owned QEMU runs."""
 import argparse
 import errno
 import fcntl
@@ -17,8 +17,18 @@ import time
 
 GIB = 1024 ** 3
 SCRATCH_LIMIT = 16 * GIB
+# RAM left for the other workloads on this machine, and for QEMU and its helpers.
 HEADROOM = 6 * GIB
 OVERHEAD = GIB
+# Disk space left for the other projects on the shared SSD.
+STORAGE_HEADROOM = 64 * GIB
+
+# The only definition of where VM storage lives; the shell reads it through `locate`.
+STORAGE_MOUNT = Path('/media/user/EDK8')
+STORAGE_PROJECT = STORAGE_MOUNT / 'rustdesk_fork'
+WORKSPACE_ROOT = STORAGE_PROJECT / 'vm/workspaces'
+RUN_ROOT = STORAGE_PROJECT / 'vm/runs'
+HEAVY_SLOT = STORAGE_PROJECT / 'locks/heavy.lock'
 
 
 def storage_limits(profile, memory_mib):
@@ -32,7 +42,7 @@ def storage_limits(profile, memory_mib):
         return 16 * GIB, 8 * GIB
     if profile == 'media-nokhwa':
         require(memory_mib == 4096, 'native camera supplier requires its 4 GiB guest')
-        # Sealed vendor/image media and the single compiler/kernel overlay share RAM.
+        # Sealed vendor/image media and the single compiler/kernel overlay share scratch.
         return 12 * GIB, 8 * GIB
     if profile in ('media-kernel-tests', 'protobuf-parser'):
         require(memory_mib == 2048, f'{profile} requires its 2 GiB guest')
@@ -140,69 +150,195 @@ def available_memory():
     raise ValueError('MemAvailable is unavailable')
 
 
-def tmpfs_root():
+def available_storage(descriptor):
+    usage = os.fstatvfs(descriptor)
+    require(not usage.f_flag & os.ST_RDONLY, 'VM storage is read-only')
+    return usage.f_bavail * usage.f_frsize
+
+
+def storage_device():
+    """Return the mounted SSD's device number, or refuse.
+
+    Nothing here creates the mount point, so an absent disk can never be replaced by a
+    directory on the root filesystem.
+    """
     require(os.geteuid() != 0 and os.getegid() != 0, 'host root is forbidden')
-    mount = Path('/dev/shm')
-    metadata = mount.lstat()
-    require(stat.S_ISDIR(metadata.st_mode) and metadata.st_uid == 0
-            and stat.S_IMODE(metadata.st_mode) == 0o1777 and mount.resolve() == mount,
-            '/dev/shm authority differs')
-    result = subprocess.run(['/usr/bin/findmnt', '-rn', '-o', 'TARGET,FSTYPE',
-                             '--target', str(mount)], check=True, capture_output=True,
-                            text=True, timeout=5)
-    require(result.stdout.split() == ['/dev/shm', 'tmpfs'],
-            'VM scratch requires the existing /dev/shm tmpfs; disk fallback is forbidden')
-    return mount
+    mounts = [line.split() for line in Path('/proc/self/mountinfo').read_text().splitlines()]
+    mounts = [fields for fields in mounts if fields[4] == str(STORAGE_MOUNT)]
+    require(mounts, f'VM refused: {STORAGE_MOUNT} is not mounted; '
+            'no other filesystem may hold VM storage')
+    # The last record is the topmost mount; the device comparison below confirms it.
+    fields = mounts[-1]
+    filesystem, _, super_options = fields[fields.index('-') + 1:]
+    require(fields[3] == '/' and filesystem == 'ext4'
+            and {'rw', 'nosuid', 'nodev'} <= set(fields[5].split(','))
+            and 'rw' in super_options.split(','),
+            f'VM refused: {STORAGE_MOUNT} is not the writable ext4 nosuid,nodev SSD')
+    device = os.makedev(*map(int, fields[2].split(':')))
+    require(STORAGE_MOUNT.lstat().st_dev == device != Path('/').stat().st_dev,
+            f'VM refused: {STORAGE_MOUNT} does not resolve to its own filesystem')
+    return device
 
 
-def preflight(memory_mib, profile='standard'):
-    scratch_limit, _ = storage_limits(profile, memory_mib)
-    mount = tmpfs_root()
-    required = memory_mib * 1024 ** 2 + scratch_limit + HEADROOM + OVERHEAD
+def require_memory(memory_mib):
+    # Scratch is on the SSD and costs no RAM. The overlay bypasses the page cache, and
+    # `check` writes the prepared files out, so this run's cached pages can all be dropped
+    # at once and MemAvailable counts them correctly. Guest RAM and QEMU itself remain.
+    required = memory_mib * 1024 ** 2 + OVERHEAD + HEADROOM
     available = available_memory()
     require(available >= required,
-            f'VM refused: RAM requires {required // 1024 ** 2} MiB including scratch '
+            f'VM refused: RAM requires {required // 1024 ** 2} MiB including overhead '
             f'and headroom; only {available // 1024 ** 2} MiB available')
-    filesystem = os.statvfs(mount)
-    require(filesystem.f_bavail * filesystem.f_frsize >= scratch_limit + OVERHEAD,
-            'VM refused: /dev/shm has insufficient capacity for bounded scratch')
-    return mount
 
 
-def private_directory(path, expected=None):
+def require_storage(descriptor, growth):
+    required = growth + STORAGE_HEADROOM
+    available = available_storage(descriptor)
+    require(available >= required,
+            f'VM refused: the SSD requires {required // 1024 ** 2} MiB free including '
+            f'headroom; only {available // 1024 ** 2} MiB available')
+
+
+def private_directory(path, device, expected=None):
     descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
         metadata = os.fstat(descriptor)
         require((metadata.st_uid, metadata.st_gid, stat.S_IMODE(metadata.st_mode))
-                == (os.geteuid(), os.getegid(), 0o700), 'RAM scratch ownership differs')
-        require(Path(path).resolve() == Path(path), 'RAM scratch path is not canonical')
+                == (os.geteuid(), os.getegid(), 0o700), f'{path} is not private to this user')
+        require(Path(path).resolve() == Path(path), f'{path} is not canonical')
+        require(metadata.st_dev == device, f'{path} is not on the VM storage filesystem')
         if expected is not None:
             require(f'{metadata.st_dev}:{metadata.st_ino}' == expected,
-                    'RAM scratch creation identity differs')
-        require(metadata.st_dev == Path('/dev/shm').stat().st_dev,
-                'RAM scratch left the authenticated tmpfs')
+                    f'{path} is not the directory that was created')
         return descriptor
     except BaseException:
         os.close(descriptor)
         raise
 
 
-def reserve(memory_mib, profile='standard'):
-    mount = preflight(memory_mib, profile)
-    root = mount / f'rustdesk-fork-vm-{os.geteuid()}'
+def private_root(path, device):
+    # The private project directory keeps every other user away from all of its children.
+    os.close(private_directory(STORAGE_PROJECT, device))
     try:
-        root.mkdir(mode=0o700)
+        path.mkdir(mode=0o700)
     except FileExistsError:
         pass
-    descriptor = private_directory(root)
+    return private_directory(path, device)
+
+
+def private_workspace(path, device, expected):
+    require(Path(path).parent == WORKSPACE_ROOT, f'{path} is not a VM workspace')
+    return private_directory(path, device, expected)
+
+
+def hold(descriptor, path, refusal):
+    """Lock the file that the caller opened, without waiting.
+
+    The lock belongs to that open file, not to this process: it lasts until the launcher
+    and every child that inherited the descriptor have closed it.
+    """
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        require(not os.listdir(descriptor),
-                f'earlier RAM workspace remains at {root}; reconcile its exact owners first')
-        workspace = Path(tempfile.mkdtemp(prefix='run.', dir=root))
-        metadata = workspace.stat()
-        print(workspace)
-        print(f'{metadata.st_dev}:{metadata.st_ino}')
+    except BlockingIOError:
+        raise ValueError(refusal) from None
+    held, current = os.fstat(descriptor), os.stat(path, follow_symlinks=False)
+    require((held.st_dev, held.st_ino) == (current.st_dev, current.st_ino)
+            and held.st_uid == os.geteuid(), f'{path} is not the file that was locked')
+
+
+def locate():
+    device = storage_device()
+    for root in (WORKSPACE_ROOT, RUN_ROOT):
+        os.close(private_root(root, device))
+        print(root)
+    print(HEAVY_SLOT)
+
+
+def admit(memory_mib, profile):
+    scratch_limit, _ = storage_limits(profile, memory_mib)
+    device = storage_device()
+    require_memory(memory_mib)
+    descriptor = private_root(WORKSPACE_ROOT, device)
+    try:
+        require_storage(descriptor, scratch_limit)
+    finally:
+        os.close(descriptor)
+
+
+def preflight(memory_mib, profile, slot):
+    storage_device()
+    # Take the slot first, so that the memory reading cannot race another admitted job.
+    hold(slot, HEAVY_SLOT,
+         f'VM refused: the RAM-heavy slot {HEAVY_SLOT} is held. This launcher takes it '
+         'itself: do not hold it around this command, and retry when the current job ends')
+    admit(memory_mib, profile)
+
+
+def reserve(memory_mib, profile, root):
+    admit(memory_mib, profile)
+    hold(root, WORKSPACE_ROOT, 'VM refused: a live VM run still owns the workspace root')
+    retained = sorted(os.listdir(root))
+    require(not retained,
+            f'VM refused: an earlier workspace remains in {WORKSPACE_ROOT}: {retained[:4]}. '
+            'Its run did not finish its cleanup; see "Interrupted runs" in scripts/README.md')
+    workspace = Path(tempfile.mkdtemp(prefix='run.', dir=WORKSPACE_ROOT))
+    metadata = workspace.stat()
+    print(workspace)
+    print(f'{metadata.st_dev}:{metadata.st_ino}')
+
+
+def reconcile():
+    """Remove the workspaces of runs that are certainly over.
+
+    Every process that writes a workspace inherits the root lock, and a reboot ends them
+    all, so holding the lock proves that no such process is left. A workspace is never
+    reused: whatever a crash left in it is only deleted.
+    """
+    device = storage_device()
+    root = private_root(WORKSPACE_ROOT, device)
+    try:
+        hold(root, WORKSPACE_ROOT, 'a live VM run still owns the workspace root')
+        for name in sorted(os.listdir(root)):
+            workspace = WORKSPACE_ROOT / name
+            descriptor = private_workspace(workspace, device, None)
+            try:
+                metadata = os.fstat(descriptor)
+            finally:
+                os.close(descriptor)
+            subprocess.run(
+                ['/usr/bin/python3', '-I', '-S',
+                 str(Path(__file__).resolve().with_name('verify-private-tree-closure.py')),
+                 '--remove-private-root', str(workspace),
+                 '--expected-identity', f'{metadata.st_dev}:{metadata.st_ino}'], check=True)
+            print(f'VM_WORKSPACE_RECONCILED={workspace}')
+    finally:
+        os.close(root)
+
+
+def write_out(path):
+    # MemAvailable counts unwritten file pages as free, but reusing one waits for the disk
+    # and stalls every other workload. Pay for that here, before the guest starts.
+    for directory, _, files in os.walk(path, followlinks=False):
+        for name in files:
+            descriptor = os.open(Path(directory) / name,
+                                 os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+
+
+def check(args):
+    scratch_limit, overlay_limit = storage_limits(args.storage_profile, args.memory_mib)
+    descriptor = private_workspace(args.workspace, storage_device(), args.identity)
+    try:
+        # Only QEMU may write after this check. Its hard file limit bounds the remaining
+        # growth independently of the polling monitor.
+        require(allocation(args.workspace) <= scratch_limit - overlay_limit,
+                'prepared inputs leave insufficient overlay capacity')
+        write_out(args.workspace)
+        require_storage(descriptor, overlay_limit)
+        require_memory(args.memory_mib)
     finally:
         os.close(descriptor)
 
@@ -220,7 +356,7 @@ def allocation(path):
     for directory, children, files in os.walk(path, followlinks=False, onerror=walk_error):
         for name in children + files:
             entries += 1
-            require(entries <= 256, 'RAM scratch inventory exceeds its bound')
+            require(entries <= 256, 'VM workspace inventory exceeds its bound')
             try:
                 metadata = (Path(directory) / name).lstat()
             except FileNotFoundError:
@@ -232,7 +368,7 @@ def allocation(path):
                     and metadata.st_gid == os.getegid()
                     and (stat.S_ISDIR(metadata.st_mode)
                          or (stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1)),
-                    'RAM scratch contains an unexpected object')
+                    'VM workspace contains an unexpected object')
             total += metadata.st_blocks * 512
     return total
 
@@ -408,8 +544,7 @@ def run_qemu(args):
 
 def watch(args):
     scratch_limit, overlay_limit = storage_limits(args.storage_profile, args.memory_mib)
-    tmpfs_root()
-    descriptor = private_directory(args.workspace, args.identity)
+    descriptor = private_workspace(args.workspace, storage_device(), args.identity)
     require(os.getppid() == args.parent, 'storage monitor is not the harness child')
     parent = os.pidfd_open(args.parent)
     poll = select.poll()
@@ -419,6 +554,7 @@ def watch(args):
     overlay_peak = 0
     overlay_reclaimed = 0
     minimum_memory = available_memory()
+    minimum_storage = available_storage(descriptor)
     samples = 0
     qemu_io = None
     durable_peak = 0
@@ -428,7 +564,7 @@ def watch(args):
         while True:
             private = os.stat(args.workspace, follow_symlinks=False)
             require(f'{private.st_dev}:{private.st_ino}' == args.identity,
-                    'live RAM workspace identity changed')
+                    'live VM workspace identity changed')
             used = allocation(args.workspace)
             peak = max(peak, used)
             overlay = Path(args.workspace) / 'overlay.qcow2'
@@ -437,6 +573,7 @@ def watch(args):
                 overlay_peak = max(overlay_peak, overlay_allocated)
                 overlay_reclaimed = max(overlay_reclaimed, overlay_peak - overlay_allocated)
             minimum_memory = min(minimum_memory, available_memory())
+            minimum_storage = min(minimum_storage, available_storage(descriptor))
             durable = 0
             for entry in Path(args.run).rglob('*'):
                 try:
@@ -448,8 +585,10 @@ def watch(args):
                     durable += metadata.st_blocks * 512
             durable_peak = max(durable_peak, durable)
             samples += 1
-            if used > scratch_limit or minimum_memory < HEADROOM:
-                reason = 'scratch-budget' if used > scratch_limit else 'memory-headroom'
+            if (used > scratch_limit or minimum_memory < HEADROOM
+                    or minimum_storage < STORAGE_HEADROOM):
+                reason = ('scratch-budget' if used > scratch_limit else 'memory-headroom'
+                          if minimum_memory < HEADROOM else 'storage-headroom')
                 signal.pidfd_send_signal(parent, signal.SIGTERM)
                 break
             if Path(args.stop).exists():
@@ -466,19 +605,20 @@ def watch(args):
             signal.pidfd_send_signal(parent, signal.SIGTERM)
     finally:
         publish(args.receipt, {
-            'storage': 'existing-/dev/shm-tmpfs', 'workspace': args.workspace,
+            'storage': str(STORAGE_MOUNT), 'workspace': args.workspace,
             'identity': args.identity, 'scratch_limit_bytes': scratch_limit,
             'storage_profile': args.storage_profile, 'overlay_limit_bytes': overlay_limit,
-            'headroom_bytes': HEADROOM, 'guest_memory_mib': args.memory_mib,
+            'headroom_bytes': HEADROOM, 'storage_headroom_bytes': STORAGE_HEADROOM,
+            'guest_memory_mib': args.memory_mib,
             'peak_allocated_bytes': peak, 'overlay_peak_allocated_bytes': overlay_peak,
             'overlay_reclaimed_from_peak_bytes': overlay_reclaimed,
-            'minimum_mem_available_bytes': minimum_memory, 'samples': samples,
+            'minimum_mem_available_bytes': minimum_memory,
+            'minimum_storage_available_bytes': minimum_storage, 'samples': samples,
             'observed_qemu_block_write_bytes': qemu_io['write_bytes'] if qemu_io else None,
             'qemu_io': qemu_io,
             'qemu_io_source': 'supervisor-waited-child-rusage' if qemu_io else 'unavailable',
             'durable_run_peak_allocated_bytes': durable_peak,
             'elapsed_seconds': round(time.monotonic() - began, 3), 'reason': reason,
-            'tmpfs_swap_disabled': False,
         })
         os.close(parent)
         os.close(descriptor)
@@ -488,8 +628,9 @@ def watch(args):
 def main():
     require(os.geteuid() != 0 and os.getegid() != 0, 'host root is forbidden')
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('preflight', 'reserve', 'check', 'watch', 'run'))
-    parser.add_argument('--memory-mib', type=int, required=True)
+    parser.add_argument('operation', choices=('locate', 'preflight', 'reserve', 'check',
+                                              'watch', 'run', 'reconcile'))
+    parser.add_argument('--memory-mib', type=int)
     parser.add_argument('--storage-profile',
                         choices=('standard', 'hbb-common-fs', 'linux-logind', 'cpace-recovery-tests',
                                  'flutter-credential-dialog', 'flutter-dialog-tests', 'flutter-keyboard-layout', 'flutter-locales', 'flutter-divider', 'flutter-password-fields', 'flutter-file-columns', 'flutter-file-progress', 'flutter-peer-search', 'flutter-audio-input', 'linux-service-build',
@@ -501,6 +642,8 @@ def main():
                                  'android-storage-key', 'android-app', 'android-replay', 'linux-flutter-suspend', 'media-kernel-tests', 'media-nokhwa',
                                  'debian-package-tests', 'protobuf-parser', 'tcp-key-transition'),
                         default='standard')
+    parser.add_argument('--slot-fd', type=int)
+    parser.add_argument('--root-fd', type=int)
     parser.add_argument('--workspace')
     parser.add_argument('--identity')
     parser.add_argument('--parent', type=int)
@@ -511,23 +654,19 @@ def main():
     parser.add_argument('--qmp')
     parser.add_argument('--qemu', nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    require(2048 <= args.memory_mib <= 24576, 'guest memory is outside the fixed profile bounds')
-    scratch_limit, overlay_limit = storage_limits(args.storage_profile, args.memory_mib)
+    if args.operation == 'locate':
+        return locate()
+    if args.operation == 'reconcile':
+        return reconcile()
+    require(args.memory_mib is not None and 2048 <= args.memory_mib <= 24576,
+            'guest memory is outside the fixed profile bounds')
+    storage_limits(args.storage_profile, args.memory_mib)
     if args.operation == 'preflight':
-        preflight(args.memory_mib, args.storage_profile)
+        preflight(args.memory_mib, args.storage_profile, args.slot_fd)
     elif args.operation == 'reserve':
-        reserve(args.memory_mib, args.storage_profile)
+        reserve(args.memory_mib, args.storage_profile, args.root_fd)
     elif args.operation == 'check':
-        descriptor = private_directory(args.workspace, args.identity)
-        try:
-            # Only QEMU may write after this check. Its selected hard file limit
-            # bounds the remaining growth independently of the polling monitor.
-            require(allocation(args.workspace) <= scratch_limit - overlay_limit,
-                    'prepared inputs leave insufficient RAM overlay capacity')
-            require(available_memory() >= args.memory_mib * 1024 ** 2 + HEADROOM + OVERHEAD,
-                    'RAM headroom changed before QEMU launch')
-        finally:
-            os.close(descriptor)
+        check(args)
     elif args.operation == 'watch':
         watch(args)
     else:

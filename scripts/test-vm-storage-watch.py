@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Exercise production watch with native filesystem faults inside the verifier VM."""
+"""Exercise the production storage helper natively inside the verifier VM."""
+import contextlib
 import ctypes
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -13,6 +15,8 @@ import tempfile
 import time
 from types import SimpleNamespace
 
+# The guest's ext4 root: the production workspace is on ext4 too.
+SCRATCH = '/var/tmp'
 AT_FDCWD = -100
 RENAME_NOREPLACE = 1
 
@@ -34,11 +38,21 @@ def publish(path, value):
         Path(temporary).unlink(missing_ok=True)
 
 
-def worker(helper, base, scenario):
-    spec = importlib.util.spec_from_file_location('storage_watch_subject', helper)
+def load(helper, base):
+    """Load the production helper with its storage location moved into the guest."""
+    spec = importlib.util.spec_from_file_location('storage_subject', helper)
     subject = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(subject)
+    subject.storage_device = lambda: base.stat().st_dev
+    subject.STORAGE_PROJECT = subject.WORKSPACE_ROOT = base
+    subject.available_memory = lambda: 64 * subject.GIB
+    subject.available_storage = lambda descriptor: 128 * subject.GIB
+    return subject
+
+
+def worker(helper, base, scenario):
     base = Path(base)
+    subject = load(helper, base)
     run = base / 'run'
     target = run / ('blocked/diagnostic' if scenario == 'permission' else 'transient')
     original = Path.rglob
@@ -88,6 +102,8 @@ def worker(helper, base, scenario):
     # production thresholds and the outer VM's real admission remain unchanged.
     subject.available_memory = lambda: subject.HEADROOM + (
         -1 if scenario == 'headroom' else 64 * 1024 ** 2)
+    subject.available_storage = lambda descriptor: subject.STORAGE_HEADROOM + (
+        -1 if scenario == 'storage-headroom' else 64 * 1024 ** 2)
     workspace = base / 'workspace'
     identity = workspace.stat()
     os.walk = enumerate_workspace
@@ -217,7 +233,7 @@ def run_early_supervisor_case(helper, scenario):
     forced = False
     fixture_joined = False
     try:
-        with tempfile.TemporaryDirectory(prefix='storage-early.', dir='/dev/shm') as name:
+        with tempfile.TemporaryDirectory(prefix='storage-early.', dir=SCRATCH) as name:
             base = Path(name)
             (base / 'run').mkdir(mode=0o700)
             try:
@@ -278,7 +294,7 @@ def run_early_supervisor_case(helper, scenario):
 def run_supervisor_case(helper, scenario):
     child_identity = None
     supervisor = None
-    with tempfile.TemporaryDirectory(prefix='storage-supervisor.', dir='/dev/shm') as name:
+    with tempfile.TemporaryDirectory(prefix='storage-supervisor.', dir=SCRATCH) as name:
         base = Path(name)
         (base / 'run').mkdir(mode=0o700)
         try:
@@ -349,7 +365,7 @@ def run_case(helper, scenario):
     previous = signal.signal(signal.SIGTERM, lambda signum, frame: terms.append(signum))
     child = None
     endpoint = None
-    with tempfile.TemporaryDirectory(prefix='storage-watch.', dir='/dev/shm') as name:
+    with tempfile.TemporaryDirectory(prefix='storage-watch.', dir=SCRATCH) as name:
         base = Path(name)
         run = base / 'run'
         run.mkdir(mode=0o700)
@@ -399,7 +415,8 @@ def run_case(helper, scenario):
                           and receipt['durable_run_peak_allocated_bytes'] >= minimum_allocation)
             else:
                 permission = scenario in ('permission', 'workspace-permission')
-                expected = 'PermissionError:' if permission else 'memory-headroom'
+                expected = ('PermissionError:' if permission else
+                            'memory-headroom' if scenario == 'headroom' else scenario)
                 passed = (ready and child.returncode != 0 and terms == [signal.SIGTERM]
                           and receipt['reason'].startswith(expected)
                           and receipt['qemu_io'] is None
@@ -430,6 +447,70 @@ def run_case(helper, scenario):
             signal.signal(signal.SIGTERM, previous)
 
 
+def refused(operation, *arguments):
+    try:
+        operation(*arguments)
+    except ValueError as error:
+        return str(error)
+    return ''
+
+
+def run_lock_cases(helper):
+    with tempfile.TemporaryDirectory(prefix='storage-lock.', dir=SCRATCH) as name:
+        base = Path(name)
+        hold = load(helper, base).hold
+        slot = base / 'slot'
+        slot.touch(mode=0o600)
+        first, second = (os.open(slot, os.O_RDONLY) for _ in range(2))
+        # As in the launcher, a short-lived helper locks the descriptor it inherited.
+        subprocess.run([sys.executable, '-B', '-I', '-S', '-c',
+                        'import runpy, sys; runpy.run_path(sys.argv[1])["hold"]'
+                        '(int(sys.argv[2]), sys.argv[3], "busy")', helper, str(first), str(slot)],
+                       pass_fds=(first,), check=True, timeout=5)
+        assert refused(hold, second, slot, 'busy') == 'busy', 'the lock ended with its helper'
+        os.close(first)
+        assert not refused(hold, second, slot, 'busy'), 'a released lock was refused'
+        (base / 'other').touch(mode=0o600)
+        os.replace(base / 'other', slot)
+        assert 'is not the file that was locked' in refused(hold, second, slot, 'busy')
+        os.close(second)
+
+
+def run_recovery_cases(helper):
+    with tempfile.TemporaryDirectory(prefix='storage-recovery.', dir=SCRATCH) as name:
+        base = Path(name)
+        subject = load(helper, base)
+
+        def reserve(root):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                subject.reserve(2048, 'ledger-token-count', root)
+            path, identity = output.getvalue().splitlines()
+            metadata = Path(path).lstat()
+            assert Path(path).parent == base and metadata.st_mode & 0o7777 == 0o700
+            assert identity == f'{metadata.st_dev}:{metadata.st_ino}'
+            return Path(path)
+
+        live = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
+        workspace = reserve(live)
+        (workspace / 'overlay.qcow2').write_bytes(b'x' * 8192)
+        (workspace / 'nested').mkdir(mode=0o700)
+        assert 'an earlier workspace remains' in refused(subject.reserve, 2048, 'ledger-token-count', live)
+        assert 'a live VM run still owns' in refused(subject.reconcile)
+        assert (workspace / 'overlay.qcow2').exists(), 'a refusal changed the live workspace'
+        # Closing the last descriptor is what a killed run or a reboot does to the lock.
+        os.close(live)
+        later = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
+        assert 'an earlier workspace remains' in refused(subject.reserve, 2048, 'ledger-token-count', later)
+        os.close(later)
+        with contextlib.redirect_stdout(io.StringIO()):
+            subject.reconcile()
+        assert not os.listdir(base), 'reconciliation left the workspace'
+        later = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
+        reserve(later).rmdir()
+        os.close(later)
+
+
 def main():
     if os.geteuid() != 4000 or os.getegid() != 4000:
         raise SystemExit('storage-watch fixture requires verifier guest principal 4000')
@@ -445,14 +526,19 @@ def main():
     if len(sys.argv) != 2:
         raise SystemExit('expected one production storage helper')
     results = [run_case(sys.argv[1], case)
-               for case in ('socket', 'regular', 'permission', 'headroom',
+               for case in ('socket', 'regular', 'permission', 'headroom', 'storage-headroom',
                             'workspace-permission', 'workspace-retired')]
     for result in results:
         print('VM_TRANSIENT_WATCH_CASE=' + json.dumps(result, sort_keys=True), flush=True)
     if not all(result['passed'] for result in results):
         raise SystemExit('production storage watch regression failed')
-    print('VM_TRANSIENT_WATCH=pass cases=6 disappeared=3 refusals=3 filesystem=native '
+    print('VM_TRANSIENT_WATCH=pass cases=7 disappeared=3 refusals=4 filesystem=native '
           'schedule=controlled memory=fixed qemu=not-started children=joined')
+    run_lock_cases(sys.argv[1])
+    print('VM_TRANSIENT_LOCKS=pass held=refused helper_exit=retained release=admitted replaced=refused')
+    run_recovery_cases(sys.argv[1])
+    print('VM_TRANSIENT_RECOVERY=pass reserve=private retained=refused live=refused '
+          'reconciled=removed readmission=pass')
     results = [run_supervisor_case(sys.argv[1], case)
                for case in ('normal', 'graceful', 'stubborn')]
     for result in results:

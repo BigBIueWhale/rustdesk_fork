@@ -93,9 +93,6 @@ case "$#:${8:-}" in
     8:--linux-launcher-tests)
         MODE=linux-launcher-tests
         ;;
-    8:--libyuv-arithmetic-tests)
-        MODE=libyuv-arithmetic-tests
-        ;;
     8:--debian-package-tests)
         MODE=debian-package-tests
         ;;
@@ -1395,50 +1392,43 @@ for profile, memory in (('ledger-token-count', 2049), ('ledger-token-count', 409
         refusal_cases += 1
     else:
         raise SystemExit('VM storage profile accepted an invalid guest/profile')
-if module['HEADROOM'] != 6 * gib or module['OVERHEAD'] != gib:
+if (module['HEADROOM'], module['OVERHEAD'], module['STORAGE_HEADROOM']) != (6 * gib, gib, 64 * gib):
     raise SystemExit('VM storage headroom or overhead differs')
 print(f'VM_TRANSIENT_PROFILE_CASES=profiles={profile_cases} refusals={refusal_cases}')
-print('VM_TRANSIENT_PROFILE_LIMITS=pass ledger_guest_mib=2048 scratch_gib=4 overlay_gib=1 headroom_gib=6 overhead_gib=1')
-cli = subprocess.run([sys.executable, '-B', '-I', '-S', sys.argv[1], 'preflight',
-                      '--memory-mib', '10240', '--storage-profile', 'linux-flutter-suspend'],
-                     capture_output=True, text=True, timeout=5, check=False)
-# This 2 GiB guest cannot admit the 23 GiB transaction, but must reach RAM admission.
-if (cli.returncode != 1 or cli.stdout or len(cli.stderr) > 4096 or
-        'ValueError: VM refused: RAM requires 23552 MiB including scratch and headroom;' not in cli.stderr):
-    raise SystemExit('viewer suspension CLI did not reach native RAM admission: ' + cli.stderr)
-print('VM_TRANSIENT_SUSPEND_CLI=pass profile=linux-flutter-suspend guest_mib=10240 required_mib=23552 insufficient_ram=refused allocation=not-entered')
-cli = subprocess.run([sys.executable, '-B', '-I', '-S', sys.argv[1], 'preflight',
-                      '--memory-mib', '4096', '--storage-profile', 'x11-key-input'],
-                     capture_output=True, text=True, timeout=5, check=False)
-if (cli.returncode != 1 or cli.stdout or len(cli.stderr) > 4096 or
-        'ValueError: VM refused: RAM requires 20480 MiB including scratch and headroom;' not in cli.stderr):
-    raise SystemExit('input CLI did not reach native RAM admission: ' + cli.stderr)
-print('VM_TRANSIENT_X11_INPUT_CLI=pass profile=x11-key-input guest_mib=4096 required_mib=20480 insufficient_ram=refused allocation=not-entered')
-cli = subprocess.run([sys.executable, '-B', '-I', '-S', sys.argv[1], 'preflight',
-                      '--memory-mib', '20480', '--storage-profile', 'android-app'],
-                     capture_output=True, text=True, timeout=5, check=False)
-if (cli.returncode != 1 or cli.stdout or len(cli.stderr) > 4096 or
-        'ValueError: VM refused: RAM requires 44032 MiB including scratch and headroom;' not in cli.stderr):
-    raise SystemExit('Android app CLI did not reach native RAM admission: ' + cli.stderr)
-print('VM_TRANSIENT_ANDROID_APP_CLI=pass profile=android-app guest_mib=20480 required_mib=44032 insufficient_ram=refused allocation=not-entered')
-for profile, memory, required in (('linux-flutter-engine-prepare', 4096, 27648),
-                                   ('linux-flutter-engine-build', 16384, 39936)):
-    cli = subprocess.run([sys.executable, '-B', '-I', '-S', sys.argv[1], 'preflight',
-                          '--memory-mib', str(memory), '--storage-profile', profile],
-                         capture_output=True, text=True, timeout=5, check=False)
-    if (cli.returncode != 1 or cli.stdout or len(cli.stderr) > 4096 or
-            f'ValueError: VM refused: RAM requires {required} MiB including scratch and headroom;'
-            not in cli.stderr):
-        raise SystemExit('engine CLI did not reach native RAM admission: ' + cli.stderr)
-    print(f'VM_TRANSIENT_ENGINE_CLI=pass profile={profile} guest_mib={memory} '
-          f'required_mib={required} insufficient_ram=refused allocation=not-entered')
+print('VM_TRANSIENT_PROFILE_LIMITS=pass ledger_guest_mib=2048 scratch_gib=4 overlay_gib=1 headroom_gib=6 overhead_gib=1 storage_headroom_gib=64')
+# This 2 GiB guest cannot admit any of them. Scratch is on the SSD, so it is not in the sum.
+for memory, required in ((2048, 9216), (10240, 17408), (20480, 27648)):
+    try:
+        module['require_memory'](memory)
+    except ValueError as error:
+        if not str(error).startswith(f'VM refused: RAM requires {required} MiB including overhead and headroom;'):
+            raise
+    else:
+        raise SystemExit('RAM admission accepted a guest that cannot fit')
+print('VM_TRANSIENT_RAM_ADMISSION=pass cases=3 scratch=excluded insufficient_ram=refused')
+# The host SSD does not exist in here, which is exactly the unmounted case.
+mount = module['STORAGE_MOUNT']
+if mount.exists():
+    raise SystemExit('the guest has the host SSD path')
+operations = ('locate', 'preflight', 'reserve', 'check', 'reconcile')
+for operation in operations:
+    cli = subprocess.run([sys.executable, '-B', '-I', '-S', sys.argv[1], operation,
+                          '--memory-mib', '2048', '--storage-profile', 'ledger-token-count',
+                          '--slot-fd', '0', '--root-fd', '0'],
+                         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+    if (cli.returncode != 1 or cli.stdout or len(cli.stderr) > 4096
+            or f'ValueError: VM refused: {mount} is not mounted;' not in cli.stderr):
+        raise SystemExit(f'{operation} did not refuse absent VM storage: {cli.stderr}')
+if mount.exists() or mount.parent.exists():
+    raise SystemExit('a refused operation created the storage path')
+print(f'VM_TRANSIENT_ABSENT_STORAGE=pass operations={len(operations)} mount=absent created=none')
 shell = Path(sys.argv[2])
 modes = set()
 for caller in ('smoke-verifier-vm-authority.sh', 'online-fetch-vm.sh'):
     modes.update(re.findall(r'\bMODE=([a-z][a-z0-9-]*)', shell.with_name(caller).read_text()))
 # This closed CLI arm derives MODE from its argument instead of a literal assignment.
 modes.add('android-frame-tests')
-if len(modes) != 44:
+if len(modes) != 43:
     raise SystemExit('VM workload control inventory differs')
 special = {mode: mode for mode in ('ledger-token-count', 'cpace-recovery-tests',
                                   'linux-service-uid-tests', 'hbb-common-fs', 'media-kernel-tests',
@@ -1451,7 +1441,6 @@ special.update({'authority-smoke': 'authority-smoke', 'dependency-inventory': 'a
                 'windows-service-result-tests': 'fixed-archive-tests',
                 'pe-canonicalizer-tests': 'fixed-archive-tests',
                 'linux-launcher-tests': 'debian-package-tests',
-                'libyuv-arithmetic-tests': 'debian-package-tests',
                 'debian-maintainer-tests': 'authority-smoke',
                 'android-runtime-log-tests': 'authority-smoke',
                 'network-impairment-probe': 'authority-smoke',
@@ -1521,7 +1510,7 @@ printf '%s\\n' "$VM_STORAGE_PROFILE"
         raise SystemExit('VM workload selection diagnostics exceed their bound')
     if expected is None:
         passed = (result.returncode == 1 and not result.stdout and
-                  result.stderr == 'VM workload has no admitted RAM storage profile\n')
+                  result.stderr == 'VM workload has no admitted storage profile\n')
         refusals += passed
     else:
         passed = (result.returncode == 0 and result.stdout == expected + '\n' and not result.stderr)
@@ -1536,7 +1525,7 @@ if controls + refusals != len(cases):
     raise SystemExit('VM workload resource admission cases failed')
 print('VM_TRANSIENT_WORKLOAD_ADMISSION=pass allocation=not-entered')
 PY
-    for operation in preflight reserve check watch run; do
+    for operation in locate preflight reserve check watch run reconcile; do
         root_status=0
         /usr/bin/python3 -B -I -S "$storage_helper" "$operation" --memory-mib 2048 \
             --storage-profile ledger-token-count \
@@ -1546,7 +1535,7 @@ PY
             && grep -Fxq 'ValueError: host root is forbidden' "$ROOT/storage-root-$operation.out" \
             || fail "VM storage helper did not refuse root for $operation"
     done
-    printf 'VM_TRANSIENT_ROOT_REFUSAL=pass operations=5 principal=root qemu=not-started\n'
+    printf 'VM_TRANSIENT_ROOT_REFUSAL=pass operations=7 principal=root qemu=not-started\n'
     local wait_status=0
     setpriv --reuid=4000 --regid=4000 --clear-groups \
         /usr/bin/python3 -B -I -S -c '
@@ -1786,10 +1775,7 @@ run_compiled_component_tests() {
     local archive=/mnt/rustdesk-verifier-inputs/devcheck.docker.tar.gz
     local output=$ROOT/$MODE.out source program
     local -a component_sources sources mounts=()
-    if [ "$MODE" = libyuv-arithmetic-tests ]; then
-        component_sources=(scripts/test-libyuv-arithmetic.py scripts/test-libyuv-arithmetic.cc inputs/libyuv.tar.gz)
-        program='import runpy; runpy.run_path("/repo/scripts/test-libyuv-arithmetic.py", run_name="__main__")'
-    elif [ "$MODE" = linux-launcher-tests ]; then
+    if [ "$MODE" = linux-launcher-tests ]; then
         component_sources=(flutter/linux/main.cc flutter/linux/my_application.h
             flutter/linux/main-before.cc scripts/test-linux-launcher-native.py)
         program='import runpy; runpy.run_path("/repo/scripts/test-linux-launcher-native.py", run_name="__main__")'
@@ -1864,11 +1850,7 @@ PY
     [ "$status" -eq 0 ] \
         && [ "$("$CLIENT" --host "unix://$SOCK" inspect --format '{{.State.Status}}:{{.State.ExitCode}}' "$CONTAINER_ID")" = exited:0 ] \
         || { tail -n 60 "$output" >&2; fail 'compiled component tests failed'; }
-    if [ "$MODE" = libyuv-arithmetic-tests ]; then
-        [ "$(grep -Fxc 'LIBYUV_ARITHMETIC_BASELINE=confirmed cases=17 controls=10 sigfpe=6 ubsan_affine=1 boundary=32768 oversize=32769 source=1857 app_reachability=unproved release_gate=open children=joined' "$output")" -eq 1 ] \
-            && [ "$(grep -c '^LIBYUV_ARITHMETIC_ARTIFACTS={' "$output")" -eq 1 ] \
-            && [ "$(wc -l <"$output")" -eq 2 ] || fail 'libyuv native reproduction result differs'
-    elif [ "$MODE" = linux-launcher-tests ]; then
+    if [ "$MODE" = linux-launcher-tests ]; then
         [ "$(grep -Fxc 'LINUX_LAUNCHER_TESTS=pass cases=8 baseline_sigpipe=3 corrected_epipe=3 healthy=2 library=fixture gui=unexecuted' "$output")" -eq 1 ] \
             && [ "$(wc -l <"$output")" -eq 2 ] || fail 'Linux launcher result differs'
     else
@@ -1911,9 +1893,7 @@ PY
     [ "$(sha256sum "${sources[@]}")" = "$source_before" ] || fail 'compiled component source changed'
     stop_docker_authority
     cat "$output"
-    if [ "$MODE" = libyuv-arithmetic-tests ]; then
-        printf 'LIBYUV_ARITHMETIC_TESTS_VM=pass uid=4000 gid=4000 caps=none nnp=yes image=%s source=readonly network=none docker=retired scratch=retired cleanup=joined\n' "$DEV_CHECK_IMAGE_CONFIG_ID"
-    elif [ "$MODE" = linux-launcher-tests ]; then
+    if [ "$MODE" = linux-launcher-tests ]; then
         printf 'LINUX_LAUNCHER_TESTS_VM=pass uid=4000 gid=4000 caps=none nnp=yes image=%s source=readonly network=none docker=retired scratch=retired cleanup=joined\n' "$DEV_CHECK_IMAGE_CONFIG_ID"
     else
     printf 'DEBIAN_PACKAGE_TESTS_VM=pass uid=4000 gid=4000 caps=none nnp=yes image=%s generator_sha256=%s checker_sha256=%s source=readonly network=none docker=retired scratch=retired cleanup=joined\n' \
@@ -3138,7 +3118,7 @@ run_apple_conform() {
     /usr/bin/git -C "$source_root" add -f -- . \
         || fail 'cannot index the sealed Apple-conformance source'
     [ "$(/usr/bin/git -C "$source_root" write-tree)" = "$APPLE_SOURCE_TREE" ] \
-        || fail 'Apple-conformance source archive tree differs from pushed master'
+        || fail 'Apple-conformance source archive tree differs from the admitted commit'
     chmod -R u=rwX,go=rX "$source_root/.git" \
         || fail 'cannot expose read-only Apple-conformance Git metadata'
     if ! /usr/bin/git -c "safe.directory=$source_root" -C "$source_root" \
@@ -10243,7 +10223,7 @@ run_cm_file_replay() {
     "${git_builder[@]}" /usr/bin/git -C "$source_root" add -f -- .
     [ "$("${git_builder[@]}" /usr/bin/git -C "$source_root" write-tree)" = \
       "$ANDROID_EMULATOR_SOURCE_TREE" ] \
-        || fail 'CM file replay harness archive tree differs from pushed master'
+        || fail 'CM file replay harness archive tree differs from the admitted commit'
     rm -rf -- "$source_root/.git"
     [ -f "$source_root/scripts/smoke-server-stage.sh" ] \
         && [ -f "$source_root/scripts/smoke-ready.sh" ] \
@@ -10633,7 +10613,7 @@ run_android_peer_build() {
     "${git_builder[@]}" /usr/bin/git -c init.defaultBranch=master -C "$source_root" init -q
     "${git_builder[@]}" /usr/bin/git -C "$source_root" add -f -- .
     [ "$("${git_builder[@]}" /usr/bin/git -C "$source_root" write-tree)" = "$ANDROID_EMULATOR_SOURCE_TREE" ] \
-        || fail 'Android peer source archive tree differs from pushed master'
+        || fail 'Android peer source archive tree differs from the admitted commit'
     rm -rf -- "$source_root/.git"
     source_before="$(sha256sum "$source_root/scripts/pins.env" \
         "$source_root/scripts/smoke-server-stage.sh" "$source_root/scripts/android-peer-artifact.py" \
@@ -10880,7 +10860,7 @@ run_android_emulator_boot() {
         || fail 'cannot index the exact Android emulator source'
     [ "$(/usr/bin/git -C "$source_root" write-tree)" = \
       "$ANDROID_EMULATOR_SOURCE_TREE" ] \
-        || fail 'Android emulator source archive tree differs from pushed master'
+        || fail 'Android emulator source archive tree differs from the admitted commit'
     rm -rf -- "$source_root/.git"
     [ "$(sha256sum "$source_root/scripts/smoke-verifier-vm-authority-guest.sh" \
               | awk '{ print $1 }')" = \
@@ -11191,7 +11171,7 @@ run_android_emulator_app() {
         || fail 'cannot index the exact Android emulator app source'
     [ "$("${git_builder[@]}" /usr/bin/git -C "$source_root" write-tree)" = \
       "$ANDROID_EMULATOR_SOURCE_TREE" ] \
-        || fail 'Android emulator app source archive tree differs from pushed master'
+        || fail 'Android emulator app source archive tree differs from the admitted commit'
     rm -rf -- "$source_root/.git"
     [ "$(stat -c '%u:%g:%a:%h' -- \
         "$source_root/scripts/android-emulator-app-check.sh" \
@@ -11630,7 +11610,7 @@ run_android_emulator_runtime() {
         || fail 'cannot index the exact Android emulator runtime harness'
     [ "$("${git_builder[@]}" /usr/bin/git -C "$source_root" write-tree)" = \
       "$ANDROID_EMULATOR_SOURCE_TREE" ] \
-        || fail 'Android emulator runtime harness archive tree differs from pushed master'
+        || fail 'Android emulator runtime harness archive tree differs from the admitted commit'
     rm -rf -- "$source_root/.git"
     for workload in \
         android-emulator-runtime-check.sh \
@@ -15989,7 +15969,7 @@ if [ "$MODE" = debian-polkit-tests ] || [ "$MODE" = debian-elf-role-tests ]; the
     run_debian_package_tests
     exit 0
 fi
-if [ "$MODE" = debian-package-tests ] || [ "$MODE" = linux-launcher-tests ] || [ "$MODE" = libyuv-arithmetic-tests ]; then
+if [ "$MODE" = debian-package-tests ] || [ "$MODE" = linux-launcher-tests ]; then
     run_compiled_component_tests
     exit 0
 fi

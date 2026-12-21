@@ -1,4 +1,3 @@
-use crate::ui_interface::get_option;
 #[cfg(windows)]
 use crate::{display_service, ipc::Data, platform::is_installed};
 use hbb_common::tokio;
@@ -507,7 +506,7 @@ pub trait PrivacyMode: Sync + Send {
 }
 
 lazy_static::lazy_static! {
-    pub static ref DEFAULT_PRIVACY_MODE_IMPL: String = {
+    static ref DEFAULT_PRIVACY_MODE_IMPL: String = {
         #[cfg(windows)]
         {
             if win_exclude_from_capture::is_supported() {
@@ -538,15 +537,12 @@ lazy_static::lazy_static! {
     };
 
     static ref PRIVACY_MODE: Arc<Mutex<Option<Box<dyn PrivacyMode>>>> = {
-        let mut cur_impl = get_option("privacy-mode-impl-key".to_owned());
-        if !get_supported_privacy_mode_impl().iter().any(|(k, _)| k == &cur_impl) {
-            cur_impl = DEFAULT_PRIVACY_MODE_IMPL.to_owned();
-        }
-
-        let privacy_mode = match PRIVACY_MODE_CREATOR.lock().unwrap().get(&(&cur_impl as &str)) {
-            Some(creator) => Some(creator(&cur_impl)),
-            None => None,
-        };
+        let default_impl = DEFAULT_PRIVACY_MODE_IMPL.as_str();
+        let privacy_mode = PRIVACY_MODE_CREATOR
+            .lock()
+            .unwrap()
+            .get(default_impl)
+            .map(|creator| creator(default_impl));
         Arc::new(Mutex::new(privacy_mode))
     };
 }
@@ -585,23 +581,29 @@ lazy_static::lazy_static! {
 }
 
 fn get_supported_impl(impl_key: &str) -> ResultType<String> {
-    let supported_impls = get_supported_privacy_mode_impl();
-    if !impl_key.is_empty() {
-        if supported_impls.iter().any(|(key, _)| key == &impl_key) {
-            return Ok(impl_key.to_owned());
-        }
-        bail!("Unsupported privacy mode: {impl_key}");
-    }
+    select_impl(
+        impl_key,
+        &get_supported_privacy_mode_impl(),
+        DEFAULT_PRIVACY_MODE_IMPL.as_str(),
+    )
+}
 
-    let configured = get_option("privacy-mode-impl-key".to_owned());
-    if supported_impls.iter().any(|(key, _)| key == &configured) {
-        return Ok(configured);
+/// The authenticated Remote request alone chooses the backend: a named one is used exactly or
+/// refused, and a request that names none gets the platform default.
+fn select_impl(
+    requested: &str,
+    supported: &[(&'static str, &'static str)],
+    platform_default: &str,
+) -> ResultType<String> {
+    let is_supported = |impl_key: &str| supported.iter().any(|(key, _)| *key == impl_key);
+    if !requested.is_empty() {
+        if is_supported(requested) {
+            return Ok(requested.to_owned());
+        }
+        bail!("Unsupported privacy mode: {requested}");
     }
-    if supported_impls
-        .iter()
-        .any(|(key, _)| key == &DEFAULT_PRIVACY_MODE_IMPL.as_str())
-    {
-        return Ok(DEFAULT_PRIVACY_MODE_IMPL.to_owned());
+    if is_supported(platform_default) {
+        return Ok(platform_default.to_owned());
     }
     bail!("No supported privacy mode implementation is available")
 }
@@ -1043,8 +1045,8 @@ pub fn is_in_privacy_mode() -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        run_privacy_activation, run_privacy_retirement_requests, PrivacyModeConnectionOwner,
-        PrivacyRetirementRequest,
+        run_privacy_activation, run_privacy_retirement_requests, select_impl,
+        PrivacyModeConnectionOwner, PrivacyRetirementRequest,
     };
     use hbb_common::tokio;
     use std::{
@@ -1054,6 +1056,27 @@ mod tests {
         },
         time::Duration,
     };
+
+    #[test]
+    fn backend_is_the_exact_supported_request_or_the_platform_default() {
+        let supported = [("primary", "tip"), ("secondary", "tip")];
+
+        assert_eq!(
+            select_impl("primary", &supported, "primary").unwrap(),
+            "primary"
+        );
+        assert_eq!(
+            select_impl("secondary", &supported, "primary").unwrap(),
+            "secondary"
+        );
+        assert_eq!(select_impl("", &supported, "primary").unwrap(), "primary");
+
+        // Neither an unsupported name nor an unavailable default falls back to another backend.
+        assert!(select_impl("retired", &supported, "primary").is_err());
+        assert!(select_impl("", &supported[1..], "primary").is_err());
+        assert!(select_impl("", &supported, "").is_err());
+        assert!(select_impl("", &[], "").is_err());
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn r_s11iu_privacy_resource_owner_distinguishes_same_id_token_replacement() {

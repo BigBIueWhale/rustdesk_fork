@@ -3036,8 +3036,8 @@ maintenance_stage_flutter_plugin_cache() {
         online_docker run --rm --pull=never --network="$network" --read-only \
             --user "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID" \
             --cap-drop=ALL --security-opt=no-new-privileges \
-            --pids-limit=512 --memory=8g --memory-swap=8g --cpus=4 \
-            --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=2g \
+            --pids-limit=512 --memory=2g --memory-swap=2g --cpus=4 \
+            --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=1g \
             "${mounts[@]}" "${phase_mounts[@]}" "$(online_fetch_builder_runtime_ref "$builder")" \
             /bin/bash --noprofile --norc /authority/derive.sh "$phase"
     done

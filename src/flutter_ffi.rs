@@ -1296,9 +1296,12 @@ pub fn main_set_local_option(key: String, value: String) -> Result<()> {
         let value = get_local_option(key);
         let session_event = [("v", &value)];
         for session in sessions::get_sessions() {
+            // Retire the old renderer's frames, announce the new one, and only then request a
+            // frame. Any other order can discard the requested frame, and a static screen sends
+            // no second one.
+            session.ui_handler.update_use_texture_render();
             session.push_event("use_texture_render", &session_event, &[]);
             session.use_texture_render_changed();
-            session.ui_handler.update_use_texture_render();
         }
     }
     if is_d3d_render_key {

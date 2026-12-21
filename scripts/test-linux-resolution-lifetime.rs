@@ -139,7 +139,7 @@ mod command_tests {
         drop(restore);
         let error = result.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Other);
-        assert_eq!(error.to_string(), "xrandr requires retained child wait authority");
+        assert_eq!(error.to_string(), "command requires retained child wait authority");
         assert!(!refused.0.join("pid").exists(), "refused child must never execute");
         admitted_child();
     }

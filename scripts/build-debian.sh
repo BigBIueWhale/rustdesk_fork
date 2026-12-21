@@ -388,6 +388,7 @@ preflight() {
         "rust-${RUST_VERSION}.tar.xz"       "${SHA256_RUST_1_75}" \
         "flutter-${FLUTTER_VERSION}.tar.xz" "${SHA256_FLUTTER_3_24_5}" \
         "llvm-${LLVM_VERSION}.tar.xz"       "${SHA256_LLVM_15_0_6}"
+    require_current_vcpkg_natives x64-linux "$VCPKG_X64_LINUX_OUTPUT_KEY_V1"
     case "$SHA256_BASEIMAGE_UBUNTU_1804" in *"${SHA_PENDING}"*) die "the ubuntu:18.04 base digest is the R-B12 sentinel — record it in pins.env first" ;; esac
     case "${DOUBLE_BUILD:-1}" in
         0|1) ;;

@@ -9668,15 +9668,15 @@ ra6_clean() { # token, human label
   echo "  ok  $label absent"
 }
 
-# R1(a) DoS hardening (regression gate): the responder's FIRST pre-key step (WAIT_1) — the ONLY recv an
-# unauthenticated internet attacker drives — MUST use a SHORTER deadline (5s) than the 18s of later steps,
-# so a silent-hold flood costs ~3.6x less per R-T1 handshake permit. A real viewer's step ① is immediate,
-# so 5s never rejects it. Guards against a silent revert to the full 18s.
+# R1(a) DoS hardening (regression gate): the responder's FIRST pre-key step (WAIT_1) keeps its own 5s
+# deadline inside the 10s deadline of the whole responder handshake. An unauthenticated peer drives both
+# responder waits; a real viewer's step ① is immediate. Guards against a silent revert to the 18s step
+# deadline, which bounds only the viewer.
 r1a=
 grep -qF 'const HANDSHAKE_FIRST_STEP_TIMEOUT_MS: u64 = 5_000;' libs/hbb_common/src/cpace.rs || r1a="$r1a no-5s-const"
 grep -qF 'recv_cpace(stream, HANDSHAKE_FIRST_STEP_TIMEOUT_MS)' libs/hbb_common/src/cpace.rs   || r1a="$r1a WAIT_1-not-short"
 if [ -n "$r1a" ]; then echo "  FAIL R1(a) pre-key first-step short deadline:$r1a"; rc=1; else
-  echo "  ok  R1(a) responder WAIT_1 uses the 5s first-step deadline (vs 18s later) — pre-key silent-hold DoS hardening"; fi
+  echo "  ok  R1(a) responder WAIT_1 uses the 5s first-step deadline — pre-key silent-hold DoS hardening"; fi
 
 # fork versioning (release identity) gate — docs/VERSIONING.md. The single source of truth is the
 # FORK_VERSION file; assert (a) it exists + is well-formed + its base equals Cargo.toml's version (no
@@ -10624,19 +10624,11 @@ afr=libs/scrap/src/android/frame_raw.rs
 grep -qE 'return START_NOT_STICKY' "$ms" || r_d7a="$r_d7a onStartCommand-not-START_NOT_STICKY"
 grep -qE 'return START_STICKY|START_REDELIVER_INTENT' "$ms" && r_d7a="$r_d7a sticky-restart-present"
 grep -qE 'val useVP9|startVP9VideoRecorder|createMediaCodec|MIMETYPE_VIDEO_VP9' "$ms" && r_d7a="$r_d7a vp9-encoder-present"
-grep -qF 'data: Vec<u8>' "$afr" || r_d7a="$r_d7a android-raw-media-not-owned"
-grep -qF 'update_from_jni_buffer' "$af" || r_d7a="$r_d7a android-raw-media-jni-wiring-missing"
-grep -qF 'pub(crate) fn update_from_jni_buffer' "$afr" || r_d7a="$r_d7a android-raw-media-no-jni-copy"
-grep -qF 'MAX_ANDROID_VIDEO_RAW_BYTES' "$af" || r_d7a="$r_d7a android-video-raw-no-cap"
-grep -qF 'MAX_ANDROID_AUDIO_RAW_BYTES' "$af" || r_d7a="$r_d7a android-audio-raw-no-cap"
-grep -qF 'if len > max_len {' "$afr" || r_d7a="$r_d7a android-raw-media-no-cap-enforcement"
-grep -qF 'dropping oversized Android' "$afr" || r_d7a="$r_d7a android-raw-media-no-oversize-drop"
-grep -qF 'self.data.extend_from_slice(slice);' "$afr" || r_d7a="$r_d7a android-raw-media-no-owned-copy"
 grep -qF 'AtomicPtr' "$af" "$afr" && r_d7a="$r_d7a android-raw-media-retains-pointer"
 if [ -n "$r_d7a" ]; then
-  echo "  FAIL R-D7a: keep-screen-on / onStartCommand / useVP9-encoder / Android raw-media JNI not conformant:$r_d7a"; rc=1
+  echo "  FAIL R-D7a: keep-screen-on / onStartCommand / useVP9-encoder / Android raw-media pointer not conformant:$r_d7a"; rc=1
 else
-  echo "  ok  R-D7a keep-screen-on pinned during-controlled + onStartCommand START_NOT_STICKY + dead useVP9/MediaCodec encoder excised (raw ImageReader single) + Android raw media JNI copies into bounded Rust-owned storage"
+  echo "  ok  R-D7a keep-screen-on pinned during-controlled + onStartCommand START_NOT_STICKY + dead useVP9/MediaCodec encoder excised (raw ImageReader single) + no AtomicPtr raw-media slot"
 fi
 # R-D7a / R-T4 / R-S11eb: MainService deliberately survives task removal. One Flutter
 # Activity/isolate therefore keeps one exact owner UUID while each successive outgoing connection
@@ -11290,6 +11282,16 @@ echo "== Android app-open exact-generation MainService startup and callback-work
 "${RUN[@]}" cargo test --lib --features linux-pkg-config \
   direct_service::direct_connection_task_tests:: -- --test-threads=1
 echo "  ok  R-S11hq parent cancellation owns and joins every accepted child task (Tokio unit behavior; Android native evidence remains separate)"
+echo "== Pre-key admission, accept-error policy and the credential replica lease (R-T1/R-T12/R-S9) =="
+"${RUN[@]}" cargo test --lib --features linux-pkg-config \
+  direct_service::prekey_admission::tests:: -- --test-threads=1
+"${RUN[@]}" cargo test --lib --features linux-pkg-config \
+  direct_service::accept_policy_tests:: -- --test-threads=1
+"${RUN[@]}" cargo test --lib --features linux-pkg-config \
+  server::prekey_slot_tests:: -- --test-threads=1
+"${RUN[@]}" cargo test --lib --features linux-pkg-config \
+  ipc::credential_replica::tests:: -- --test-threads=1
+echo "  ok  R-T1/R-T12/R-S9 slot, refusal, accept-error and lease rules (Linux unit behavior; flood, Windows and macOS native evidence remain separate)"
 # R-T13 supplementary wiring checks. The listener-state tests above execute generation
 # admission; these patterns do not prove network callbacks, listener rebinding or power behavior.
 # A partial wake lock does not bypass Doze. Device network-change/Doze recovery remains required.
@@ -11870,13 +11872,13 @@ else
   echo "  ok  R-A2 inbound clipboard-file (Cliprdr) arm gated on can_sub_file_clipboard_service (not version-only)"
 fi
 # R-T1 / R-T12 (§20 CRITICAL): the DMZ connection-flood bound + flood-safe observability MUST be
-# present — the pre-key handshake semaphore (PREKEY_HANDSHAKE_SLOTS, acquired in the accept loop
-# before the task is spawned, server.rs) and the rate-limited AGGREGATED security log
+# present — the pre-key slot table (PREKEY_HANDSHAKE_SLOTS, claimed in the accept loop before the
+# task is spawned, direct_service/prekey_admission.rs) and the rate-limited AGGREGATED security log
 # (note_security_event), so an unauthenticated flood is shed before it can exhaust the host
 # WITHOUT the shed itself becoming a log-amplification DoS (R-T0 rule 1). The systemd cgroup caps
 # (res/rustdesk.service MemoryMax/TasksMax) bound the blast radius to the service, never the host.
 r_t1_missing=
-grep -q 'PREKEY_HANDSHAKE_SLOTS' src/server.rs                  || r_t1_missing="$r_t1_missing server.rs:semaphore"
+grep -q 'static PREKEY_HANDSHAKE_SLOTS' src/direct_service/prekey_admission.rs || r_t1_missing="$r_t1_missing prekey_admission.rs:slot-table"
 grep -q 'fn note_security_event' src/server.rs                  || r_t1_missing="$r_t1_missing server.rs:agg-log"
 grep -q 'fn note_accept_setup_error' src/server.rs              || r_t1_missing="$r_t1_missing server.rs:accept-setup-agg-log"
 grep -q 'try_acquire_owned' src/direct_service.rs          || r_t1_missing="$r_t1_missing mediator:acquire-before-spawn"
@@ -13355,7 +13357,6 @@ r_s14_input_owner_kt=flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb
 r_s14_input_queue_kt=flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/ExactOwnerBoundedQueue.kt
 r_s14_ffi_kt=flutter/android/app/src/main/kotlin/ffi.kt
 r_s14_ffi_rs=libs/scrap/src/android/ffi.rs
-r_s14_frame_raw=libs/scrap/src/android/frame_raw.rs
 r_s14_frame_raw_generation=libs/scrap/src/android/frame_raw_generation.rs
 r_s14_scrap_lib=libs/scrap/src/lib.rs
 r_s14_flutter=src/flutter.rs
@@ -13510,8 +13511,6 @@ fi
 grep -qF '@Volatile' "$r_s14_kt" && grep -qF 'private var captureActive = false' "$r_s14_kt" || r_s14_missing="$r_s14_missing instance-local-capture-authority-missing"
 grep -qF 'pub(crate) struct FrameRawGenerationOwner' "$r_s14_frame_raw_generation" || r_s14_missing="$r_s14_missing raw-video-generation-state-missing"
 grep -qF 'generation != 0 && self.active_generation == Some(generation)' "$r_s14_frame_raw_generation" || r_s14_missing="$r_s14_missing raw-video-exact-generation-admission-missing"
-grep -qF 'owner: FrameRawGenerationOwner' "$r_s14_frame_raw" || r_s14_missing="$r_s14_missing raw-video-owner-not-coupled-to-buffer"
-grep -qF 'if !self.owner.admits(generation)' "$r_s14_frame_raw" || r_s14_missing="$r_s14_missing raw-video-mutation-not-owner-gated"
 grep -qF 'android_frame_raw_generation_tests' "$r_s14_scrap_lib" || r_s14_missing="$r_s14_missing raw-video-generation-behavior-source-not-host-tested"
 grep -qF 'VIDEO_RAW.lock().unwrap().begin_generation(generation)' "$r_s14_ffi_rs" || r_s14_missing="$r_s14_missing raw-video-generation-not-begun-with-service"
 grep -qF 'VIDEO_RAW.lock().unwrap().retire_generation(generation)' "$r_s14_ffi_rs" || r_s14_missing="$r_s14_missing raw-video-generation-not-retired-with-service"

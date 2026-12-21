@@ -154025,6 +154025,271 @@ the viewer's privacy-state defect as separate OPEN R-S0 items; this slice fixes 
 Support is source reasoning. Nothing has been compiled or run, and installed Windows
 evidence remains OPEN.
 
+### Libyuv — called code bounded, uncalled code removed (2026-12-21)
+
+Selected blocker: R-R3 native codec. The seven faults reproduced at `05d1f560` are all in code the
+fork never calls. The relocation call graph from the fourteen libyuv functions that `scrap` calls
+reaches no scaler or affine code on x64 GCC, x64 Clang or arm64 Clang. The port patches therefore
+delete that code, and bound and prove the arithmetic of the code that is called. The range table,
+call map and evidence limits are in `docs/NATIVE-CODEC-WATCH.md`.
+
+Findings beyond the known advisory:
+
+- `GoogleImage::to` and both Windows capture callers discarded libyuv's result and reported an
+  unconverted frame as success. A native test fails on the old code and passes now.
+- Three SSSE3 chroma kernels in the capture path overwrote xmm3-xmm5 without declaring them. Upstream
+  fixed this silently in a 2025 rewrite. Generated code is unchanged with GCC 14, so it was latent.
+- Windows builds linked the libyuv compiled into the golden image and would never have received a
+  port patch. `build-windows.ps1` now rebuilds it, as it already did for libvpx. Not run on Windows.
+- `CapturerGDI` computed its buffer size in wrapping `i32`. It now refuses sizes that do not fit.
+- `hbb_common` does not compile for Windows at this source (`libs/hbb_common/src/fs.rs`): STOP-SHIP,
+  recorded in `HARDENING_STATUS.md` and left to the lane that owns the file.
+- `native-codec-watch.sh` expects three literals in `online-fetch.sh` that have since moved to
+  `build-vcpkg-native-output.sh`, so it fails regardless of the advisory. `verify-windows-harness.py`
+  also fails before reaching its codec checks. Both failures predate this change.
+
+None of this is a demonstrated privilege escalation. The native libraries still need their rebuild.
+
+### Libyuv — corrections after independent review (2026-12-21)
+
+This corrects the libyuv entry above. The review confirmed the patches, ranges and kernels.
+
+- Evidence: the runs behind that entry used the host's Docker daemon, which R-S11dh forbids, with an
+  unpinned image and GCC 14. They are exploratory and count as no evidence. The support is reasoning.
+- Windows: the per-build libyuv rebuild could not find a compiler. The port asks vcpkg for `CLANG`,
+  vcpkg clears `LLVMInstallDir` from its environment, and the guest has no network. Older golden
+  provisioning hid this by downloading LLVM. Both guest scripts now name `LLVMInstallDir` in
+  `VCPKG_KEEP_ENV_VARS`. The pinned `vcpkg_find_acquire_program(CLANG).cmake` searches it first with
+  default paths disabled, so the compiler is the authenticated LLVM 15.0.6 or the build stops.
+- Debian and Android release builds linked whatever native tree the cache held. They now compare its
+  recipe key with the pin, and refuse the current trees until those are rebuilt.
+- DXGI capture sized `slice::from_raw_parts` and `ARGBRotate` from the display enumeration, not from
+  the surface it had mapped. A resolution drop between the two read past the mapping. The effect is a
+  crash of the capture process or stray memory in a captured frame; no privilege gain was found. The
+  acquired texture's size and the mapped pitch now decide, and the rotation comes from the duplication.
+- GDI capture turns every frame by 180 degrees, so its null write on a failed allocation was reachable
+  on any Windows display that falls back to GDI, not only on rotated ones.
+
+## 2026-12-21 — Android raw-video slot holds the current screen (R-F5, R-S11em)
+
+**Defect, confirmed by reasoning.** `FrameRaw::take` deleted a video frame produced more than 100 ms before the
+poll, and a successful read emptied the slot. `ImageReader` calls back only for a new image, and a virtual display
+composes one only when the screen changes. On a screen that has stopped changing, the deleted frame was therefore
+the only copy of what it shows. Two effects followed for every viewer platform:
+
+- The capture loop waits for the previous frame's receipt and then for its frame interval
+  (`src/server/video_service.rs:1538-1569`). A last change that landed during a longer wait was deleted at the next
+  poll. Any rate below 10 fps is enough.
+- A refresh ends `run()` (`:1252-1265`) and the next run builds a new `Capturer`. A viewer that joins others reaches
+  the same path: `display_service.rs:254-262` resends the displays, and the connection task answers its own `PeerInfo`
+  with a refresh (`connection.rs:7132-7134`). The first frame that new capturer took was also thrown away when
+  `handle_one_frame` broke off to admit the new subscriber (`video_service.rs:1838-1849`). No key frame, and no
+  pending screenshot, could be produced until the screen changed.
+
+**Ownership now.** `GenerationOwnedVideoFrame` (`libs/scrap/src/android/frame_raw_generation.rs`) keeps the newest
+frame, its pixel size and a sequence number. Reading copies and does not consume.
+
+- *Refresh, new viewer, several capturers.* Each `Capturer` owns a position that starts at zero and the last frame it
+  received. A new one gets the current screen at its first poll, an existing one gets each change once, and one capturer
+  cannot take a frame from another.
+- *Equal frames.* They are suppressed on Android for the first time. The old test `last.len() == self.data.len()` never
+  passed, because only the comparison behind it could fill `last`, so every delivered frame was encoded whether or not it
+  differed. The comparison now covers whole rows, padding included. Equal buffers always show the same picture. A plane
+  whose padding differs between two of ImageReader's buffers is delivered and encoded again; that costs one frame and never
+  hides a change.
+- *Memory.* One retained frame of at most 64 MiB and one copy per capturer, which is two buffers for one capturer, as
+  before. A capturer that is still comparing or copying a frame when a newer one arrives keeps the older one until it
+  has finished. Publication replaces a frame nobody is reading in place; frames of one capture have one size, so it
+  allocates only for the first frame and in that overlap. If that allocation fails, the refusal is logged and the slot
+  keeps the previous frame, which is then not current until the screen changes again. A failed copy to a capturer is an
+  error and does not count as seen.
+- *ImageReader buffers.* Kotlin holds the `MainService` monitor across the reader check, `acquireLatestImage`, the
+  JNI copy and `Image.close` (`MainService.kt:1040-1055`), and teardown closes the reader under the same monitor. The
+  slot owns its bytes, so no `Image` stays open and the reader's four buffers always return to the producer.
+- *Stride.* AOSP 7, 10, 12, 14 and 15 (`android_media_Utils.cpp`, `HAL_PIXEL_FORMAT_RGBA_8888`) report a pixel stride of
+  4 and a plane of exactly `stride * height * 4` bytes, so the capturer's `len / height` is the row stride, padding
+  included. Admission refuses a plane that is not a whole number of rows or whose rows are shorter than the width.
+- *Rotation, size and scale.* `updateScreenInfo` publishes the new size, then stops and restarts the pipeline, all
+  under the monitor (`MainService.kt:857-917`). The size a callback reads from `SCREEN_SIZE` is therefore the size its
+  reader was created with. The frame carries that size and only a capturer of the same size receives it. Before, a
+  portrait capturer could take and encode a landscape buffer, or the reverse, until the 300 ms display poll.
+- *Rebuild after a size change.* `get_video_raw` compares the capturer's size with `SCREEN_SIZE` and reports a difference as
+  an error other than `WouldBlock`. The loop's error branch (`video_service.rs:1506-1519`) then reads the displays from the
+  same `SCREEN_SIZE`, announces the change and ends the run, and the next run builds its capturer from that state. This
+  cannot repeat by itself: a capturer takes its size from `SCREEN_SIZE`, so each error needs a publication after the
+  capturer was built, and Kotlin publishes only when the size, scale or density changes. If the size changes back between
+  the two reads, the branch returns the error and the service rebuilds after its ordinary backoff. The display service
+  still notices the change and asks for a refresh, so a rotation can cost a second key frame. In the short window where the
+  new size is published and the old frame not yet erased, a new capturer sees the frame's own size and gets `WouldBlock`.
+- *Stop and generations.* Disable, enable, begin and exact retirement all drop the retained frame, and publication and
+  reading both require the exact active generation with capture enabled. `onMediaProjectionStopped` and every other
+  stop path run `stopCapturePipeline`, which disables first (`MainService.kt:1125-1132`). The sequence never restarts,
+  so a capturer that outlives a restart cannot mistake the first new frame for an old one. The frame is retained only
+  while a controlled connection requires capture.
+- *Who can hold pixels after a stop.* The slot holds none once the disabling call returns. A capturer that took its
+  reference before the stop holds that frame until the comparison and copy in the same `frame()` call end, and returns
+  it, as a frame taken just before a stop always could be. A capturer's own copy lasts until its next poll finds capture
+  off; that poll follows within the frame interval, or within the three-second receipt wait. If capture restarts before
+  that poll, the copy lasts until a different frame replaces it or the run ends. Memory is released, not overwritten;
+  YUV and encoder buffers hold the same content and are not overwritten either.
+- *Contention.* A read holds the slot lock only to take a reference; the old read held it for a pointer swap. The
+  comparison and copy run on the encoder thread without the lock. The old path had neither, so each delivered frame now
+  costs that thread one comparison and one copy, as on X11 and GDI. Publication holds the lock for one copy, as before,
+  so an encoder poll can still wait for a callback preempted at background priority. The callback, which holds the
+  `MainService` monitor and an open `Image`, no longer waits for more than taking a reference. No code takes another
+  lock, or logs, while it holds this one.
+
+Audio used `FrameRaw` directly and still does: a late sample is worthless, so single use and the one-second limit are
+right there. `GenerationOwnedFrameRaw` had no other user and is deleted. No change in `src/server/` is needed.
+
+**Other capture backends.** None shares the defect. X11 reads the whole screen at every poll and a new capturer has an
+empty comparison cache (`x11/capturer.rs`). GDI does the same. The magnifier requests an image at every poll and
+returns an error without one. DXGI may report no first image on a static desktop, and the loop then changes to GDI at
+the fourth empty poll (`video_service.rs:1452-1459`), so a refresh is answered a few intervals late and that run stays
+on GDI. macOS keeps the newest `CGDisplayStream` frame with no age
+limit (`common/quartz.rs`); that a new stream delivers a first frame on a static screen is assumed, not verified.
+
+**Limits.** Source reasoning only. Nothing was compiled or run. A stop by the system erases the frame when `onStop`
+reaches the service, not at the instant of the stop. While the device's display is off, the slot still holds the last
+composed screen. Device evidence for all cases above remains OPEN.
+
+**Harness.** The audio-mailbox lane compiled the deleted type. Its raw-slot cases now test the audio slot, and five slot
+tests and one allocation-refusal test cover the video slot. Ten `verify.sh` checks that searched `frame_raw.rs` or `ffi.rs`
+for fixed strings are deleted, because audio code alone satisfied them or they showed nothing about enforcement. Three
+hard-coded `ANDROID_RAW_*=pass` lines and their receipts are deleted, because they proved only that a print ran.
+
+**Correction after independent review.** The first version of this slice compared and copied under the slot lock, and
+this entry wrongly said that the old path did the same and held three buffers. Both are corrected above.
+
+## 2026-12-21 — pre-key admission: unauthenticated peers, credential IPC and slot ownership
+
+Source audit and correction, from base `00daa34f`. Evidence is reasoning over the source; nothing in
+this entry was compiled or run. Line numbers refer to the base commit.
+
+**1. macOS service mode: network traffic drove root credential IPC and erased the credential (HIGH,
+confirmed).** `create_tcp_connection` read the credential through a `_service_credential` transaction
+before the limiter or any peer byte (`server.rs:844`, `:290`), and the accept loop did the same on every
+pass (`direct_service.rs:1082`). The root side admits two transactions and two proofs and drops the rest
+(`ipc.rs:290`, `:587`, `:4287-4294`, `:6770`). A dropped refresh installed an empty PRS (`server.rs:294`),
+which advanced the generation, failed handshakes in flight (`server.rs:889`) and dropped the listener
+(`direct_service.rs:1096`). Each refresh runs several code-signing proofs, process scans and a `launchctl`
+child, so a few connections per second kept three or more in flight. Three further defects shared the
+cause. The accept loop waited for each refresh, so it accepted only as fast as the root service answered.
+`select!` could drop a refresh during a proof on shutdown, which aborts the process (`ipc.rs:714-721`). The
+status query returned "the replica changed" as "a password is set" (`ipc.rs:7338`) and erased the
+credential on failure.
+
+Correction: one task in the LaunchAgent server owns the replica and renews it every second with the
+unchanged R-S11ij transaction. All other code reads memory. The replica is a lease of 5 s from the moment
+of the request, so one slow failed renewal is harmless and a lasting failure withdraws the credential and
+closes the listener. `Config` enforces the end of the lease in the credential read and inside the generation
+callback, under the lock that commits an authorization, so a connection keyed just before the end is refused
+afterwards and nothing depends on the owner task running in time. The check and the authorization behind it
+are not atomic with time, so one admitted at the last instant can complete just after the report; reporting
+about 250 ms later would cover that and is open. A server whose user left the
+console withdraws within one interval. The process starts with an ended lease, so the user's own stored
+credential cannot stand in. The root service reports a change one lease after storing it. A replica of the
+former password was requested before the change and has then ended; a replica still live was requested after
+it and is the new password. Both processes use the same monotonic clock. The root service now refuses other
+accounts before they occupy its credential budget; the socket is mode 0666, and any local account could
+otherwise have starved the renewals and closed the public listener. A root push was not used: R-S11i/R-S11ep/R-S11ij allow a PRS to
+reach the runtime sink only through the requested one-shot transaction, and each release has to prove the
+console owner again.
+
+**2. All platforms: one source could hold every pre-key slot (MEDIUM, confirmed).** Step 1 needs no
+password. A peer could send it just before the 5 s deadline and withhold step 3 for 18 s
+(`cpace.rs:32`, `:266`), so 256 slots needed 256/23 = 11.1 connections per second from one host (14.2 if
+step 1 is immediate). The comment that only the first receive is attacker-driven was false. Four adjacent
+defects:
+
+- every refusal slept 2 ms in the accept loop (`direct_service.rs:1235`), so about 500 connections per
+  second filled the 128-entry backlog whatever the slot policy was;
+- every accept error backed off, 50 ms doubling to 5 s (`direct_service.rs:1298-1318`). Windows `accept`
+  returns WSAECONNRESET when the peer resets first (Microsoft `winsock2.h` reference), BSD returns
+  ECONNABORTED, and Linux passes on errors of the new socket (accept(2)). A client that connects and
+  resets could therefore stall the loop with a few connections. This is not reproduced natively;
+- a guess-limited source was refused only after it had a slot and a task (`server.rs:857`), against R-T0
+  rule 2;
+- on macOS launchd's 256-descriptor soft limit (xnu `NOFILE`) is reached before 256 slots are.
+
+Correction and bounds, per process:
+
+| Resource | Bound |
+| --- | --- |
+| Slots | 256 in total; at most 128 for one source; a source holding none is admitted while any slot is free |
+| Time | 10 s for the whole responder handshake, 5 s for step 1; a failed handshake keeps its slot for at least 1 s |
+| CPU | at most 256 handshakes started per second, each at most one generator derivation and two scalar multiplications; at most 4,000 refused connections or peer-caused accept errors per second, then the loop pauses for 8 ms |
+| Memory and descriptors | one socket, one task and 4-KiB frames per slot; soft limit 8192 descriptors on Linux and macOS |
+| Privileged IPC, credential state | none |
+
+The 10 s comes from the viewer: Argon2id finishes before it connects (`client.rs:504-508`), so step 3 is
+one round trip after step 2. With a first retransmission timeout of three round trips, one loss in each
+direction costs seven round trips, 7 s on a 1 s mobile path. The slot table is the counting semaphore and
+the source accounting in one lock-free array. The minimum hold bounds the handshake rate. The accept-rate
+bucket of R-T1 meters refused connections only: a bucket that admitted connections drain would let one host
+empty it for everyone without being refused once. Only a lack of resources (R-T12) still backs off.
+
+The viewer waited 18 s for step 4 and took every loss there for a possible password rejection, which
+prompts and revokes automatic reconnect. A responder that rejects closes at once. The viewer now waits no
+longer than the responder's deadline, and reports silence, or a close which that deadline explains, as a
+transport failure (`cpace.rs`, `run_initiator_with_transcript`). That removes a wrong password prompt. It does
+not improve R-F5 recovery: `check_if_retry` (`client.rs:4716`) refuses to retry any error whose text contains
+"handshake", so a silent server still needs a manual reconnect.
+
+| Attacker | Before | After |
+| --- | --- | --- |
+| One source, owner elsewhere | 11.1 connections/s; on Windows probably a few resets | refusals above 4,000/s fill the backlog; see below |
+| One source, owner behind the same address | 11.1/s | 12.8/s |
+| Distributed | 11.1/s from any one source | 25.6/s in total from at least 17 sources |
+
+The cost of a refusal and of a handshake is estimated, not measured.
+
+Above the refusal limit the kernel drops new connections for everybody. The re-review calculated what 8,000 and
+31,000 connections per second do to the owner, whose viewer tries to connect for 18 s and sends about five SYNs
+in that time:
+
+| Connections per second | Attempts of the owner that are dropped | Owner locked out for the whole 18 s |
+| --- | --- | --- |
+| 4,000 | none | no |
+| 8,000 | about half | about 3% of the time |
+| 31,000 | about 87% | about half the time |
+
+An attempt is dropped with probability 1 - 4,000/rate, and a lockout needs five in a row; the 3% and 87% follow
+from that. This is calculated, not measured. The limit should be raised once the cost of a refusal has been
+measured.
+
+What cannot be fixed here: before authentication the owner is indistinguishable from other peers. Enough
+sources, or a peer sharing the owner's address, can still take the places the owner needs. An attacker
+behind the owner's address can also trip the R-S10 guess limiter with ten wrong passwords per minute; the
+block decays and leaves other sources alone, which is what R-A8 requires.
+
+**3. Loopback addresses are separate guess sources (LOW, confirmed; limiter part OPEN).** The limiter keys
+on the canonical address (`cpace.rs:737`), so a Linux process can use a new 127.0.0.0/8 address for every
+ten guesses. Slot accounting now treats all loopback addresses as one source, which bounds such a process to
+128 handshakes per second in total. The limiter is unchanged: the only live evidence for R-A8's "a different
+source is unaffected" uses 127.0.0.2 as that source, the container stage has no other address to offer
+(`--network=none`, no capabilities), and its receipt is pinned in two launchers outside this slice.
+
+**Specification.** This slice changed exactly R-S9 and R-T1. The code follows the text where the text was the
+better rule: the token bucket for refused connections, and back-off only for exhaustion (R-T12, unchanged).
+The text follows the code in four places. R-S9 demanded a live read of the stored PRS and effect on the next
+connection; without privileged IPC per unauthenticated connection a service-owned macOS server can only
+guarantee that no older credential authenticates once the change is reported, and that its lease ends within
+5 s of the request. The owner of a replica that is not a lease must deliver the new credential, or stop the
+process that holds the old one, within 5 s of storing the change. Linux does not meet that yet: root retries an
+unconfirmed delivery for up to 600 s (`ipc.rs:234`, `:8579`) before it stops the generation, without reporting
+the change as applied. The `linux-service-child` slice, now in review, replaces this with a 3 s bound. R-T1(a)
+forbade raising a soft descriptor limit that is below the bounded need. R-T1(b) made a failed handshake return
+its permit at once, which leaves the handshake rate unbounded, and made a
+per-source cap act only on a full table, which protects nobody because permits are never taken back.
+
+**Not covered.** A process of the console user can occupy the two root credential slots and let the lease
+end; it can already end that server directly. The macOS `_service` and `_service_password` endpoints
+(`ipc.rs:4397`, `:4337`) still take a permit before they look at the peer's account, so another local
+account can delay a password change there. `src/server/connection.rs:7645`, `:7680` and `:7750` hold
+macOS-only generation reads from when a read refreshed the replica; the callback next to each now decides
+alone, so they can be deleted.
+
 ### Viewer files and clipboard against a hostile controlled machine
 
 Principal: the machine being controlled, keyed with the correct password and otherwise free to send

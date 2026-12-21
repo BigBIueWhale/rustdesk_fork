@@ -226,6 +226,12 @@ fn ffmpeg() {
 }
 */
 
+/// The libyuv API that scrap may call. The port patches in `res/vcpkg/libyuv` bound the arithmetic
+/// of exactly these functions; prove and patch any other function there before listing it here.
+const LIBYUV_API: &str = "I420ToARGB|I420ToABGR|I444ToARGB|I444ToABGR\
+    |ARGBToI420|ABGRToI420|RGB565ToI420|ARGBToI444|ARGBToNV12|ABGRToNV12\
+    |RGB565ToARGB|ABGRToARGB|ARGBMirror|ARGBRotate|RotationMode";
+
 fn main() {
     // in this crate, these are also valid configurations
     println!("cargo:rustc-check-cfg=cfg(dxgi,quartz,x11)");
@@ -246,7 +252,7 @@ fn main() {
 
     find_package("libyuv");
     gen_vcpkg_package("libvpx", "vpx_ffi.h", "vpx_ffi.rs", "^[vV].*");
-    gen_vcpkg_package("libyuv", "yuv_ffi.h", "yuv_ffi.rs", ".*");
+    gen_vcpkg_package("libyuv", "yuv_ffi.h", "yuv_ffi.rs", LIBYUV_API);
     // ffmpeg();
 
     if target_os == "ios" {

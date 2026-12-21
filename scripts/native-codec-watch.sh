@@ -262,6 +262,7 @@ fi
 libvpx_version=$(json_string_value version res/vcpkg/libvpx/vcpkg.json)
 libvpx_port_version=$(json_number_value port-version res/vcpkg/libvpx/vcpkg.json)
 libyuv_version=$(json_string_value version res/vcpkg/libyuv/vcpkg.json)
+libyuv_port_version=$(json_number_value port-version res/vcpkg/libyuv/vcpkg.json)
 opus_version=$(json_string_value version res/vcpkg/opus/vcpkg.json)
 libvpx_sha=$(first_sha512 res/vcpkg/libvpx/portfile.cmake)
 libvpx_patch_sha=$(sha512sum res/vcpkg/libvpx/0005-cve-2026-1861.patch | awk '{print $1}')
@@ -277,6 +278,7 @@ require_literal "LIBVPX_FIX_COMMIT: $LIBVPX_FIX_COMMIT" "$LEDGER"
 require_literal "libvpx patch SHA512: $SHA512_LIBVPX_PATCH" "$LEDGER"
 require_literal "CVE-2026-2447" "$LEDGER"
 require_literal "libyuv version: $libyuv_version" "$LEDGER"
+require_literal "libyuv port-version: $libyuv_port_version" "$LEDGER"
 require_literal "LIBYUV_COMMIT: $LIBYUV_COMMIT" "$LEDGER"
 require_literal "libyuv SHA512: $SHA512_LIBYUV" "$LEDGER"
 require_literal "opus version: $opus_version" "$LEDGER"

@@ -1,0 +1,791 @@
+Remove the libyuv code this fork never calls.
+
+scrap calls fourteen libyuv functions (the allowlist in libs/scrap/build.rs).
+None of them reaches a scaler, ARGBAffineRow, the MJPEG decoder, compare, or the
+planar rotate family on x64 or arm64. Version 1857 has known faults there:
+ScalePlane, ScalePlane_16 and ScalePlane_12 divide by a wrapped quotient
+(SIGFPE) for 32768 or more source rows, and ARGBAffineRow_C overflows int when
+it multiplies the row by the stride. The affected scalers return void, so a
+guard could only turn those faults into unreported failures.
+
+Compile only the sources behind the called functions, and delete the fourteen
+functions in convert.cc that depended on the removed sources. The public headers
+are unchanged: using a removed function fails at link time.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 42e72a3..475a89e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -17,8 +17,23 @@ SET ( ly_lib_name	yuv )
+ SET ( ly_lib_static	${ly_lib_name} )
+ 
+ FILE ( GLOB_RECURSE ly_include_files ${ly_inc_dir}/libyuv/*.h )
+-FILE ( GLOB_RECURSE	ly_source_files ${ly_src_dir}/*.cc )
+-LIST ( SORT			ly_source_files )
++# Only the sources behind the conversions this port's consumer calls.
++SET ( ly_source_files
++  ${ly_src_dir}/convert.cc
++  ${ly_src_dir}/convert_argb.cc
++  ${ly_src_dir}/convert_from_argb.cc
++  ${ly_src_dir}/cpu_id.cc
++  ${ly_src_dir}/planar_functions.cc
++  ${ly_src_dir}/rotate_argb.cc
++  ${ly_src_dir}/row_any.cc
++  ${ly_src_dir}/row_common.cc
++  ${ly_src_dir}/row_gcc.cc
++  ${ly_src_dir}/row_neon64.cc
++  ${ly_src_dir}/scale_any.cc
++  ${ly_src_dir}/scale_common.cc
++  ${ly_src_dir}/scale_gcc.cc
++  ${ly_src_dir}/scale_neon64.cc
++)
+ 
+ FILE ( GLOB_RECURSE	ly_unittest_sources ${ly_tst_dir}/*.cc )
+ LIST ( SORT			ly_unittest_sources )
+@@ -33,10 +48,6 @@ endif()
+ ADD_LIBRARY				( ${ly_lib_static} STATIC ${ly_source_files} )
+ SET_TARGET_PROPERTIES     ( ${ly_lib_static} PROPERTIES PUBLIC_HEADER include/libyuv.h )
+ 
+-# this creates the conversion tool
+-ADD_EXECUTABLE			( yuvconvert ${ly_base_dir}/util/yuvconvert.cc )
+-TARGET_LINK_LIBRARIES   ( yuvconvert ${ly_lib_static} )
+-
+ # this creates the yuvconstants tool
+ ADD_EXECUTABLE          ( yuvconstants ${ly_base_dir}/util/yuvconstants.c )
+ TARGET_LINK_LIBRARIES   ( yuvconstants ${ly_lib_static} )
+@@ -86,7 +97,6 @@ if(TEST)
+ endif()
+ 
+ # install the conversion tool, .so, .a, and all the header files
+-INSTALL ( TARGETS yuvconvert DESTINATION tools )
+ INSTALL ( FILES ${ly_include_files} DESTINATION include/libyuv )
+ INSTALL ( TARGETS ${ly_lib_static} EXPORT libyuv-targets DESTINATION lib INCLUDES DESTINATION include PUBLIC_HEADER DESTINATION include )
+ INSTALL( EXPORT libyuv-targets DESTINATION share/cmake/libyuv/ EXPORT_LINK_INTERFACE_LIBRARIES )
+diff --git a/source/convert.cc b/source/convert.cc
+index 9a26353..273d70b 100644
+--- a/source/convert.cc
++++ b/source/convert.cc
+@@ -13,11 +13,8 @@
+ #include "libyuv/basic_types.h"
+ #include "libyuv/cpu_id.h"
+ #include "libyuv/planar_functions.h"
+-#include "libyuv/rotate.h"
+ #include "libyuv/row.h"
+-#include "libyuv/scale.h"      // For ScalePlane()
+ #include "libyuv/scale_row.h"  // For FixedDiv
+-#include "libyuv/scale_uv.h"   // For UVScale()
+ 
+ #ifdef __cplusplus
+ namespace libyuv {
+@@ -29,44 +26,6 @@ extern "C" {
+ //   a is amount to add to round up
+ //   s is shift to subsample down
+ #define SUBSAMPLE(v, a, s) (v < 0) ? (-((-v + a) >> s)) : ((v + a) >> s)
+-static __inline int Abs(int v) {
+-  return v >= 0 ? v : -v;
+-}
+-
+-// Any I4xx To I420 format with mirroring.
+-static int I4xxToI420(const uint8_t* src_y,
+-                      int src_stride_y,
+-                      const uint8_t* src_u,
+-                      int src_stride_u,
+-                      const uint8_t* src_v,
+-                      int src_stride_v,
+-                      uint8_t* dst_y,
+-                      int dst_stride_y,
+-                      uint8_t* dst_u,
+-                      int dst_stride_u,
+-                      uint8_t* dst_v,
+-                      int dst_stride_v,
+-                      int src_y_width,
+-                      int src_y_height,
+-                      int src_uv_width,
+-                      int src_uv_height) {
+-  const int dst_y_width = Abs(src_y_width);
+-  const int dst_y_height = Abs(src_y_height);
+-  const int dst_uv_width = SUBSAMPLE(dst_y_width, 1, 1);
+-  const int dst_uv_height = SUBSAMPLE(dst_y_height, 1, 1);
+-  if (src_uv_width <= 0 || src_uv_height == 0) {
+-    return -1;
+-  }
+-  if (dst_y) {
+-    ScalePlane(src_y, src_stride_y, src_y_width, src_y_height, dst_y,
+-               dst_stride_y, dst_y_width, dst_y_height, kFilterBilinear);
+-  }
+-  ScalePlane(src_u, src_stride_u, src_uv_width, src_uv_height, dst_u,
+-             dst_stride_u, dst_uv_width, dst_uv_height, kFilterBilinear);
+-  ScalePlane(src_v, src_stride_v, src_uv_width, src_uv_height, dst_v,
+-             dst_stride_v, dst_uv_width, dst_uv_height, kFilterBilinear);
+-  return 0;
+-}
+ 
+ // Copy I420 with optional flipping.
+ // TODO(fbarchard): Use Scale plane which supports mirroring, but ensure
+@@ -295,52 +254,6 @@ int I210ToI422(const uint16_t* src_y,
+                            0, 10);
+ }
+ 
+-LIBYUV_API
+-int I410ToI420(const uint16_t* src_y,
+-               int src_stride_y,
+-               const uint16_t* src_u,
+-               int src_stride_u,
+-               const uint16_t* src_v,
+-               int src_stride_v,
+-               uint8_t* dst_y,
+-               int dst_stride_y,
+-               uint8_t* dst_u,
+-               int dst_stride_u,
+-               uint8_t* dst_v,
+-               int dst_stride_v,
+-               int width,
+-               int height) {
+-  const int depth = 10;
+-  const int scale = 1 << (24 - depth);
+-
+-  if (width <= 0 || height == 0) {
+-    return -1;
+-  }
+-  // Negative height means invert the image.
+-  if (height < 0) {
+-    height = -height;
+-    src_y = src_y + (height - 1) * src_stride_y;
+-    src_u = src_u + (height - 1) * src_stride_u;
+-    src_v = src_v + (height - 1) * src_stride_v;
+-    src_stride_y = -src_stride_y;
+-    src_stride_u = -src_stride_u;
+-    src_stride_v = -src_stride_v;
+-  }
+-
+-  {
+-    const int uv_width = SUBSAMPLE(width, 1, 1);
+-    const int uv_height = SUBSAMPLE(height, 1, 1);
+-
+-    Convert16To8Plane(src_y, src_stride_y, dst_y, dst_stride_y, scale, width,
+-                      height);
+-    ScalePlaneDown2_16To8(width, height, uv_width, uv_height, src_stride_u,
+-                          dst_stride_u, src_u, dst_u, scale, kFilterBilinear);
+-    ScalePlaneDown2_16To8(width, height, uv_width, uv_height, src_stride_v,
+-                          dst_stride_v, src_v, dst_v, scale, kFilterBilinear);
+-  }
+-  return 0;
+-}
+-
+ LIBYUV_API
+ int I410ToI444(const uint16_t* src_y,
+                int src_stride_y,
+@@ -425,83 +338,6 @@ int I412ToI444(const uint16_t* src_y,
+                            0, 12);
+ }
+ 
+-// Any Ix10 To I010 format with mirroring.
+-static int Ix10ToI010(const uint16_t* src_y,
+-                      int src_stride_y,
+-                      const uint16_t* src_u,
+-                      int src_stride_u,
+-                      const uint16_t* src_v,
+-                      int src_stride_v,
+-                      uint16_t* dst_y,
+-                      int dst_stride_y,
+-                      uint16_t* dst_u,
+-                      int dst_stride_u,
+-                      uint16_t* dst_v,
+-                      int dst_stride_v,
+-                      int width,
+-                      int height,
+-                      int subsample_x,
+-                      int subsample_y) {
+-  const int dst_y_width = Abs(width);
+-  const int dst_y_height = Abs(height);
+-  const int src_uv_width = SUBSAMPLE(width, subsample_x, subsample_x);
+-  const int src_uv_height = SUBSAMPLE(height, subsample_y, subsample_y);
+-  const int dst_uv_width = SUBSAMPLE(dst_y_width, 1, 1);
+-  const int dst_uv_height = SUBSAMPLE(dst_y_height, 1, 1);
+-  if (width <= 0 || height == 0) {
+-    return -1;
+-  }
+-  if (dst_y) {
+-    ScalePlane_12(src_y, src_stride_y, width, height, dst_y, dst_stride_y,
+-                  dst_y_width, dst_y_height, kFilterBilinear);
+-  }
+-  ScalePlane_12(src_u, src_stride_u, src_uv_width, src_uv_height, dst_u,
+-                dst_stride_u, dst_uv_width, dst_uv_height, kFilterBilinear);
+-  ScalePlane_12(src_v, src_stride_v, src_uv_width, src_uv_height, dst_v,
+-                dst_stride_v, dst_uv_width, dst_uv_height, kFilterBilinear);
+-  return 0;
+-}
+-
+-LIBYUV_API
+-int I410ToI010(const uint16_t* src_y,
+-               int src_stride_y,
+-               const uint16_t* src_u,
+-               int src_stride_u,
+-               const uint16_t* src_v,
+-               int src_stride_v,
+-               uint16_t* dst_y,
+-               int dst_stride_y,
+-               uint16_t* dst_u,
+-               int dst_stride_u,
+-               uint16_t* dst_v,
+-               int dst_stride_v,
+-               int width,
+-               int height) {
+-  return Ix10ToI010(src_y, src_stride_y, src_u, src_stride_u, src_v,
+-                    src_stride_v, dst_y, dst_stride_y, dst_u, dst_stride_u,
+-                    dst_v, dst_stride_v, width, height, 0, 0);
+-}
+-
+-LIBYUV_API
+-int I210ToI010(const uint16_t* src_y,
+-               int src_stride_y,
+-               const uint16_t* src_u,
+-               int src_stride_u,
+-               const uint16_t* src_v,
+-               int src_stride_v,
+-               uint16_t* dst_y,
+-               int dst_stride_y,
+-               uint16_t* dst_u,
+-               int dst_stride_u,
+-               uint16_t* dst_v,
+-               int dst_stride_v,
+-               int width,
+-               int height) {
+-  return Ix10ToI010(src_y, src_stride_y, src_u, src_stride_u, src_v,
+-                    src_stride_v, dst_y, dst_stride_y, dst_u, dst_stride_u,
+-                    dst_v, dst_stride_v, width, height, 1, 0);
+-}
+-
+ // Any I[420]1[02] to P[420]1[02] format with mirroring.
+ static int IxxxToPxxx(const uint16_t* src_y,
+                       int src_stride_y,
+@@ -603,29 +439,6 @@ int I212ToP212(const uint16_t* src_y,
+                     width, height, 1, 0, 12);
+ }
+ 
+-// 422 chroma is 1/2 width, 1x height
+-// 420 chroma is 1/2 width, 1/2 height
+-LIBYUV_API
+-int I422ToI420(const uint8_t* src_y,
+-               int src_stride_y,
+-               const uint8_t* src_u,
+-               int src_stride_u,
+-               const uint8_t* src_v,
+-               int src_stride_v,
+-               uint8_t* dst_y,
+-               int dst_stride_y,
+-               uint8_t* dst_u,
+-               int dst_stride_u,
+-               uint8_t* dst_v,
+-               int dst_stride_v,
+-               int width,
+-               int height) {
+-  const int src_uv_width = SUBSAMPLE(width, 1, 1);
+-  return I4xxToI420(src_y, src_stride_y, src_u, src_stride_u, src_v,
+-                    src_stride_v, dst_y, dst_stride_y, dst_u, dst_stride_u,
+-                    dst_v, dst_stride_v, width, height, src_uv_width, height);
+-}
+-
+ LIBYUV_API
+ int I422ToI210(const uint8_t* src_y,
+                int src_stride_y,
+@@ -668,47 +481,6 @@ int I422ToI210(const uint8_t* src_y,
+   return 0;
+ }
+ 
+-// TODO(fbarchard): Implement row conversion.
+-LIBYUV_API
+-int I422ToNV21(const uint8_t* src_y,
+-               int src_stride_y,
+-               const uint8_t* src_u,
+-               int src_stride_u,
+-               const uint8_t* src_v,
+-               int src_stride_v,
+-               uint8_t* dst_y,
+-               int dst_stride_y,
+-               uint8_t* dst_vu,
+-               int dst_stride_vu,
+-               int width,
+-               int height) {
+-  int halfwidth = (width + 1) >> 1;
+-  int halfheight = (height + 1) >> 1;
+-  // Negative height means invert the image.
+-  if (height < 0) {
+-    height = -height;
+-    halfheight = (height + 1) >> 1;
+-    src_y = src_y + (height - 1) * src_stride_y;
+-    src_u = src_u + (height - 1) * src_stride_u;
+-    src_v = src_v + (height - 1) * src_stride_v;
+-    src_stride_y = -src_stride_y;
+-    src_stride_u = -src_stride_u;
+-    src_stride_v = -src_stride_v;
+-  }
+-
+-  // Allocate u and v buffers
+-  align_buffer_64(plane_u, halfwidth * halfheight * 2);
+-  uint8_t* plane_v = plane_u + halfwidth * halfheight;
+-
+-  I422ToI420(src_y, src_stride_y, src_u, src_stride_u, src_v, src_stride_v,
+-             dst_y, dst_stride_y, plane_u, halfwidth, plane_v, halfwidth, width,
+-             height);
+-  MergeUVPlane(plane_v, halfwidth, plane_u, halfwidth, dst_vu, dst_stride_vu,
+-               halfwidth, halfheight);
+-  free_aligned_buffer_64(plane_u);
+-  return 0;
+-}
+-
+ LIBYUV_API
+ int MM21ToNV12(const uint8_t* src_y,
+                int src_stride_y,
+@@ -868,176 +640,6 @@ int MT2TToP010(const uint8_t* src_y,
+   return 0;
+ }
+ 
+-#ifdef I422TONV21_ROW_VERSION
+-// Unittest fails for this version.
+-// 422 chroma is 1/2 width, 1x height
+-// 420 chroma is 1/2 width, 1/2 height
+-// Swap src_u and src_v to implement I422ToNV12
+-LIBYUV_API
+-int I422ToNV21(const uint8_t* src_y,
+-               int src_stride_y,
+-               const uint8_t* src_u,
+-               int src_stride_u,
+-               const uint8_t* src_v,
+-               int src_stride_v,
+-               uint8_t* dst_y,
+-               int dst_stride_y,
+-               uint8_t* dst_vu,
+-               int dst_stride_vu,
+-               int width,
+-               int height) {
+-  int y;
+-  void (*MergeUVRow)(const uint8_t* src_u, const uint8_t* src_v,
+-                     uint8_t* dst_uv, int width) = MergeUVRow_C;
+-  void (*InterpolateRow)(uint8_t* dst_ptr, const uint8_t* src_ptr,
+-                         ptrdiff_t src_stride, int dst_width,
+-                         int source_y_fraction) = InterpolateRow_C;
+-  int halfwidth = (width + 1) >> 1;
+-  int halfheight = (height + 1) >> 1;
+-  if (!src_u || !src_v || !dst_vu || width <= 0 || height == 0) {
+-    return -1;
+-  }
+-  // Negative height means invert the image.
+-  if (height < 0) {
+-    height = -height;
+-    halfheight = (height + 1) >> 1;
+-    src_y = src_y + (height - 1) * src_stride_y;
+-    src_u = src_u + (halfheight - 1) * src_stride_u;
+-    src_v = src_v + (halfheight - 1) * src_stride_v;
+-    src_stride_y = -src_stride_y;
+-    src_stride_u = -src_stride_u;
+-    src_stride_v = -src_stride_v;
+-  }
+-#if defined(HAS_MERGEUVROW_SSE2)
+-  if (TestCpuFlag(kCpuHasSSE2)) {
+-    MergeUVRow = MergeUVRow_Any_SSE2;
+-    if (IS_ALIGNED(halfwidth, 16)) {
+-      MergeUVRow = MergeUVRow_SSE2;
+-    }
+-  }
+-#endif
+-#if defined(HAS_MERGEUVROW_AVX2)
+-  if (TestCpuFlag(kCpuHasAVX2)) {
+-    MergeUVRow = MergeUVRow_Any_AVX2;
+-    if (IS_ALIGNED(halfwidth, 32)) {
+-      MergeUVRow = MergeUVRow_AVX2;
+-    }
+-  }
+-#endif
+-#if defined(HAS_MERGEUVROW_NEON)
+-  if (TestCpuFlag(kCpuHasNEON)) {
+-    MergeUVRow = MergeUVRow_Any_NEON;
+-    if (IS_ALIGNED(halfwidth, 16)) {
+-      MergeUVRow = MergeUVRow_NEON;
+-    }
+-  }
+-#endif
+-#if defined(HAS_MERGEUVROW_MSA)
+-  if (TestCpuFlag(kCpuHasMSA)) {
+-    MergeUVRow = MergeUVRow_Any_MSA;
+-    if (IS_ALIGNED(halfwidth, 16)) {
+-      MergeUVRow = MergeUVRow_MSA;
+-    }
+-  }
+-#endif
+-#if defined(HAS_MERGEUVROW_LSX)
+-  if (TestCpuFlag(kCpuHasLSX)) {
+-    MergeUVRow = MergeUVRow_Any_LSX;
+-    if (IS_ALIGNED(halfwidth, 16)) {
+-      MergeUVRow = MergeUVRow_LSX;
+-    }
+-  }
+-#endif
+-#if defined(HAS_INTERPOLATEROW_SSSE3)
+-  if (TestCpuFlag(kCpuHasSSSE3)) {
+-    InterpolateRow = InterpolateRow_Any_SSSE3;
+-    if (IS_ALIGNED(width, 16)) {
+-      InterpolateRow = InterpolateRow_SSSE3;
+-    }
+-  }
+-#endif
+-#if defined(HAS_INTERPOLATEROW_AVX2)
+-  if (TestCpuFlag(kCpuHasAVX2)) {
+-    InterpolateRow = InterpolateRow_Any_AVX2;
+-    if (IS_ALIGNED(width, 32)) {
+-      InterpolateRow = InterpolateRow_AVX2;
+-    }
+-  }
+-#endif
+-#if defined(HAS_INTERPOLATEROW_NEON)
+-  if (TestCpuFlag(kCpuHasNEON)) {
+-    InterpolateRow = InterpolateRow_Any_NEON;
+-    if (IS_ALIGNED(width, 16)) {
+-      InterpolateRow = InterpolateRow_NEON;
+-    }
+-  }
+-#endif
+-#if defined(HAS_INTERPOLATEROW_MSA)
+-  if (TestCpuFlag(kCpuHasMSA)) {
+-    InterpolateRow = InterpolateRow_Any_MSA;
+-    if (IS_ALIGNED(width, 32)) {
+-      InterpolateRow = InterpolateRow_MSA;
+-    }
+-  }
+-#endif
+-#if defined(HAS_INTERPOLATEROW_LSX)
+-  if (TestCpuFlag(kCpuHasLSX)) {
+-    InterpolateRow = InterpolateRow_Any_LSX;
+-    if (IS_ALIGNED(width, 32)) {
+-      InterpolateRow = InterpolateRow_LSX;
+-    }
+-  }
+-#endif
+-
+-  if (dst_y) {
+-    CopyPlane(src_y, src_stride_y, dst_y, dst_stride_y, halfwidth, height);
+-  }
+-  {
+-    // Allocate 2 rows of vu.
+-    int awidth = halfwidth * 2;
+-    align_buffer_64(row_vu_0, awidth * 2);
+-    uint8_t* row_vu_1 = row_vu_0 + awidth;
+-
+-    for (y = 0; y < height - 1; y += 2) {
+-      MergeUVRow(src_v, src_u, row_vu_0, halfwidth);
+-      MergeUVRow(src_v + src_stride_v, src_u + src_stride_u, row_vu_1,
+-                 halfwidth);
+-      InterpolateRow(dst_vu, row_vu_0, awidth, awidth, 128);
+-      src_u += src_stride_u * 2;
+-      src_v += src_stride_v * 2;
+-      dst_vu += dst_stride_vu;
+-    }
+-    if (height & 1) {
+-      MergeUVRow(src_v, src_u, dst_vu, halfwidth);
+-    }
+-    free_aligned_buffer_64(row_vu_0);
+-  }
+-  return 0;
+-}
+-#endif  // I422TONV21_ROW_VERSION
+-
+-// 444 chroma is 1x width, 1x height
+-// 420 chroma is 1/2 width, 1/2 height
+-LIBYUV_API
+-int I444ToI420(const uint8_t* src_y,
+-               int src_stride_y,
+-               const uint8_t* src_u,
+-               int src_stride_u,
+-               const uint8_t* src_v,
+-               int src_stride_v,
+-               uint8_t* dst_y,
+-               int dst_stride_y,
+-               uint8_t* dst_u,
+-               int dst_stride_u,
+-               uint8_t* dst_v,
+-               int dst_stride_v,
+-               int width,
+-               int height) {
+-  return I4xxToI420(src_y, src_stride_y, src_u, src_stride_u, src_v,
+-                    src_stride_v, dst_y, dst_stride_y, dst_u, dst_stride_u,
+-                    dst_v, dst_stride_v, width, height, width, height);
+-}
+-
+ LIBYUV_API
+ int I444ToNV12(const uint8_t* src_y,
+                int src_stride_y,
+@@ -1224,55 +826,6 @@ int NV21ToI420(const uint8_t* src_y,
+                     width, height);
+ }
+ 
+-LIBYUV_API
+-int NV12ToNV24(const uint8_t* src_y,
+-               int src_stride_y,
+-               const uint8_t* src_uv,
+-               int src_stride_uv,
+-               uint8_t* dst_y,
+-               int dst_stride_y,
+-               uint8_t* dst_uv,
+-               int dst_stride_uv,
+-               int width,
+-               int height) {
+-  if (width <= 0 || height == 0) {
+-    return -1;
+-  }
+-
+-  if (dst_y) {
+-    ScalePlane(src_y, src_stride_y, width, height, dst_y, dst_stride_y,
+-               Abs(width), Abs(height), kFilterBilinear);
+-  }
+-  UVScale(src_uv, src_stride_uv, SUBSAMPLE(width, 1, 1),
+-          SUBSAMPLE(height, 1, 1), dst_uv, dst_stride_uv, Abs(width),
+-          Abs(height), kFilterBilinear);
+-  return 0;
+-}
+-
+-LIBYUV_API
+-int NV16ToNV24(const uint8_t* src_y,
+-               int src_stride_y,
+-               const uint8_t* src_uv,
+-               int src_stride_uv,
+-               uint8_t* dst_y,
+-               int dst_stride_y,
+-               uint8_t* dst_uv,
+-               int dst_stride_uv,
+-               int width,
+-               int height) {
+-  if (width <= 0 || height == 0) {
+-    return -1;
+-  }
+-
+-  if (dst_y) {
+-    ScalePlane(src_y, src_stride_y, width, height, dst_y, dst_stride_y,
+-               Abs(width), Abs(height), kFilterBilinear);
+-  }
+-  UVScale(src_uv, src_stride_uv, SUBSAMPLE(width, 1, 1), height, dst_uv,
+-          dst_stride_uv, Abs(width), Abs(height), kFilterBilinear);
+-  return 0;
+-}
+-
+ // Any P[420]1[02] to I[420]1[02] format with mirroring.
+ static int PxxxToIxxx(const uint16_t* src_y,
+                       int src_stride_y,
+@@ -1337,55 +890,6 @@ int P012ToI012(const uint16_t* src_y,
+                     width, height, 1, 1, 12);
+ }
+ 
+-LIBYUV_API
+-int P010ToP410(const uint16_t* src_y,
+-               int src_stride_y,
+-               const uint16_t* src_uv,
+-               int src_stride_uv,
+-               uint16_t* dst_y,
+-               int dst_stride_y,
+-               uint16_t* dst_uv,
+-               int dst_stride_uv,
+-               int width,
+-               int height) {
+-  if (width <= 0 || height == 0) {
+-    return -1;
+-  }
+-
+-  if (dst_y) {
+-    ScalePlane_16(src_y, src_stride_y, width, height, dst_y, dst_stride_y,
+-                  Abs(width), Abs(height), kFilterBilinear);
+-  }
+-  UVScale_16(src_uv, src_stride_uv, SUBSAMPLE(width, 1, 1),
+-             SUBSAMPLE(height, 1, 1), dst_uv, dst_stride_uv, Abs(width),
+-             Abs(height), kFilterBilinear);
+-  return 0;
+-}
+-
+-LIBYUV_API
+-int P210ToP410(const uint16_t* src_y,
+-               int src_stride_y,
+-               const uint16_t* src_uv,
+-               int src_stride_uv,
+-               uint16_t* dst_y,
+-               int dst_stride_y,
+-               uint16_t* dst_uv,
+-               int dst_stride_uv,
+-               int width,
+-               int height) {
+-  if (width <= 0 || height == 0) {
+-    return -1;
+-  }
+-
+-  if (dst_y) {
+-    ScalePlane_16(src_y, src_stride_y, width, height, dst_y, dst_stride_y,
+-                  Abs(width), Abs(height), kFilterBilinear);
+-  }
+-  UVScale_16(src_uv, src_stride_uv, SUBSAMPLE(width, 1, 1), height, dst_uv,
+-             dst_stride_uv, Abs(width), Abs(height), kFilterBilinear);
+-  return 0;
+-}
+-
+ // Convert YUY2 to I420.
+ LIBYUV_API
+ int YUY2ToI420(const uint8_t* src_yuy2,
+@@ -3487,29 +2991,6 @@ int RAWToJ400(const uint8_t* src_raw,
+   return 0;
+ }
+ 
+-// Convert Android420 to I420.
+-LIBYUV_API
+-int Android420ToI420(const uint8_t* src_y,
+-                     int src_stride_y,
+-                     const uint8_t* src_u,
+-                     int src_stride_u,
+-                     const uint8_t* src_v,
+-                     int src_stride_v,
+-                     int src_pixel_stride_uv,
+-                     uint8_t* dst_y,
+-                     int dst_stride_y,
+-                     uint8_t* dst_u,
+-                     int dst_stride_u,
+-                     uint8_t* dst_v,
+-                     int dst_stride_v,
+-                     int width,
+-                     int height) {
+-  return Android420ToI420Rotate(src_y, src_stride_y, src_u, src_stride_u, src_v,
+-                                src_stride_v, src_pixel_stride_uv, dst_y,
+-                                dst_stride_y, dst_u, dst_stride_u, dst_v,
+-                                dst_stride_v, width, height, kRotate0);
+-}
+-
+ #ifdef __cplusplus
+ }  // extern "C"
+ }  // namespace libyuv
+diff --git a/source/row_common.cc b/source/row_common.cc
+index 84afd35..de17dc3 100644
+--- a/source/row_common.cc
++++ b/source/row_common.cc
+@@ -3540,29 +3540,6 @@ void CumulativeSumToAverageRow_C(const int32_t* tl,
+   }
+ }
+ 
+-// Copy pixels from rotated source to destination row with a slope.
+-LIBYUV_API
+-void ARGBAffineRow_C(const uint8_t* src_argb,
+-                     int src_argb_stride,
+-                     uint8_t* dst_argb,
+-                     const float* uv_dudv,
+-                     int width) {
+-  int i;
+-  // Render a row of pixels from source into a buffer.
+-  float uv[2];
+-  uv[0] = uv_dudv[0];
+-  uv[1] = uv_dudv[1];
+-  for (i = 0; i < width; ++i) {
+-    int x = (int)(uv[0]);
+-    int y = (int)(uv[1]);
+-    *(uint32_t*)(dst_argb) =
+-        *(const uint32_t*)(src_argb + y * src_argb_stride + x * 4);
+-    dst_argb += 4;
+-    uv[0] += uv_dudv[2];
+-    uv[1] += uv_dudv[3];
+-  }
+-}
+-
+ // Blend 2 rows into 1.
+ static void HalfRow_C(const uint8_t* src_uv,
+                       ptrdiff_t src_uv_stride,
+diff --git a/source/row_gcc.cc b/source/row_gcc.cc
+index f36d0cf..3701eb3 100644
+--- a/source/row_gcc.cc
++++ b/source/row_gcc.cc
+@@ -8539,94 +8539,6 @@ void CumulativeSumToAverageRow_SSE2(const int32_t* topleft,
+ }
+ #endif  // HAS_CUMULATIVESUMTOAVERAGEROW_SSE2
+ 
+-#ifdef HAS_ARGBAFFINEROW_SSE2
+-// Copy ARGB pixels from source image with slope to a row of destination.
+-LIBYUV_API
+-void ARGBAffineRow_SSE2(const uint8_t* src_argb,
+-                        int src_argb_stride,
+-                        uint8_t* dst_argb,
+-                        const float* src_dudv,
+-                        int width) {
+-  intptr_t src_argb_stride_temp = src_argb_stride;
+-  intptr_t temp;
+-  asm volatile(
+-      "movq        (%3),%%xmm2                   \n"
+-      "movq        0x08(%3),%%xmm7               \n"
+-      "shl         $0x10,%1                      \n"
+-      "add         $0x4,%1                       \n"
+-      "movd        %1,%%xmm5                     \n"
+-      "sub         $0x4,%4                       \n"
+-      "jl          49f                           \n"
+-
+-      "pshufd      $0x44,%%xmm7,%%xmm7           \n"
+-      "pshufd      $0x0,%%xmm5,%%xmm5            \n"
+-      "movdqa      %%xmm2,%%xmm0                 \n"
+-      "addps       %%xmm7,%%xmm0                 \n"
+-      "movlhps     %%xmm0,%%xmm2                 \n"
+-      "movdqa      %%xmm7,%%xmm4                 \n"
+-      "addps       %%xmm4,%%xmm4                 \n"
+-      "movdqa      %%xmm2,%%xmm3                 \n"
+-      "addps       %%xmm4,%%xmm3                 \n"
+-      "addps       %%xmm4,%%xmm4                 \n"
+-
+-      // 4 pixel loop
+-      LABELALIGN
+-      "40:                                       \n"
+-      "cvttps2dq   %%xmm2,%%xmm0                 \n"  // x,y float->int first 2
+-      "cvttps2dq   %%xmm3,%%xmm1                 \n"  // x,y float->int next 2
+-      "packssdw    %%xmm1,%%xmm0                 \n"  // x, y as 8 shorts
+-      "pmaddwd     %%xmm5,%%xmm0                 \n"  // off = x*4 + y*stride
+-      "movd        %%xmm0,%k1                    \n"
+-      "pshufd      $0x39,%%xmm0,%%xmm0           \n"
+-      "movd        %%xmm0,%k5                    \n"
+-      "pshufd      $0x39,%%xmm0,%%xmm0           \n"
+-      "movd        0x00(%0,%1,1),%%xmm1          \n"
+-      "movd        0x00(%0,%5,1),%%xmm6          \n"
+-      "punpckldq   %%xmm6,%%xmm1                 \n"
+-      "addps       %%xmm4,%%xmm2                 \n"
+-      "movq        %%xmm1,(%2)                   \n"
+-      "movd        %%xmm0,%k1                    \n"
+-      "pshufd      $0x39,%%xmm0,%%xmm0           \n"
+-      "movd        %%xmm0,%k5                    \n"
+-      "movd        0x00(%0,%1,1),%%xmm0          \n"
+-      "movd        0x00(%0,%5,1),%%xmm6          \n"
+-      "punpckldq   %%xmm6,%%xmm0                 \n"
+-      "addps       %%xmm4,%%xmm3                 \n"
+-      "movq        %%xmm0,0x08(%2)               \n"
+-      "lea         0x10(%2),%2                   \n"
+-      "sub         $0x4,%4                       \n"
+-      "jge         40b                           \n"
+-
+-      "49:                                       \n"
+-      "add         $0x3,%4                       \n"
+-      "jl          19f                           \n"
+-
+-      // 1 pixel loop
+-      LABELALIGN
+-      "10:                                       \n"
+-      "cvttps2dq   %%xmm2,%%xmm0                 \n"
+-      "packssdw    %%xmm0,%%xmm0                 \n"
+-      "pmaddwd     %%xmm5,%%xmm0                 \n"
+-      "addps       %%xmm7,%%xmm2                 \n"
+-      "movd        %%xmm0,%k1                    \n"
+-      "movd        0x00(%0,%1,1),%%xmm0          \n"
+-      "movd        %%xmm0,(%2)                   \n"
+-      "lea         0x04(%2),%2                   \n"
+-      "sub         $0x1,%4                       \n"
+-      "jge         10b                           \n"
+-      "19:                                       \n"
+-      : "+r"(src_argb),              // %0
+-        "+r"(src_argb_stride_temp),  // %1
+-        "+r"(dst_argb),              // %2
+-        "+r"(src_dudv),              // %3
+-        "+rm"(width),                // %4
+-        "=&r"(temp)                  // %5
+-      :
+-      : "memory", "cc", "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6",
+-        "xmm7");
+-}
+-#endif  // HAS_ARGBAFFINEROW_SSE2
+-
+ #ifdef HAS_INTERPOLATEROW_SSSE3
+ // Bilinear filter 16x2 -> 16x1
+ void InterpolateRow_SSSE3(uint8_t* dst_ptr,

@@ -17070,14 +17070,14 @@ or release closure follows.
 
 ### R-S19/R-S8 — a viewer's files and clipboard against a hostile controlled machine
 
-**SOURCE CORRECTED AFTER ONE INDEPENDENT REVIEW; NOT COMPILED OR RUN; NATIVE WINDOWS/macOS/LINUX
+**SOURCE CORRECTED AFTER TWO INDEPENDENT REVIEWS; NOT COMPILED OR RUN; NATIVE WINDOWS/macOS/LINUX
 EVIDENCE OPEN.**
 Downloads: a name listed by the host can no longer choose where a file lands. Dart passes the
 chosen directory and the source path; `libs/hbb_common/src/path_style.rs` takes one component from
 the source, checks it against the rules of the system that will create it, and joins it. Nested
 empty directories and every component of a recursive listing pass the same check. Ordinary Unix
 names (`a:b`, `a\b`, newlines, `aux`) still transfer to Unix. Windows refuses them, and one such
-name (`aux.c`) stops a whole folder; the job now shows which file it was.
+name (`aux.c`) stops a whole folder; the job now shows which file it was. See the next item.
 
 Clipboard: only a Remote session with the live view-only, option and host-permission state open
 exchanges anything, for every CLIPRDR variant and for text in both directions. Each file-clipboard
@@ -17085,13 +17085,32 @@ route owns its exchange (`libs/clipboard/src/exchange.rs`): the list announced t
 the list it was last sent, and the requests this computer still has outstanding. The process-wide
 Unix file list and the shared Windows list are gone. A withdrawn list is released in the C code too,
 and Windows serves no other clipboard format. Every content request has its own id, so a late answer
-cannot fill a later one. The controlled side runs the same exchange. On macOS a paste target is used
-once, by the connection the paste belongs to. On Windows a pasted file list whose names leave the
-target folder is refused (`paste_names.rs`), and only the clipboard thread touches the offered object.
+cannot fill a later one. File list answers have no id: a late one is refused by order, and a request
+that is never answered costs at most one later paste. The controlled side runs the same exchange. On
+macOS a paste target is used once, by the connection the paste belongs to. On Windows a pasted file
+list whose names leave the target folder is refused (`paste_names.rs`), and only the clipboard thread
+touches the offered object.
 
 Open: compile and focused tests on Linux, Windows (C and Rust) and macOS; installed file copy in
 both directions with a hostile peer on each; the `src/server` follow-ups named in the audit entry.
 Following the host's current display and the terminal-tab limit are separate work.
+
+### R-S11c-4 — transfer the rest of a folder when the destination refuses some names
+
+**OPEN; NOT STARTED; FOLLOWS THE RECEIVE-LAYOUT LANE.**
+Copying a folder to Windows stops completely when one name in it cannot exist there (`aux.c`,
+`a:b`, a trailing dot). The user should get every other file and one report that lists the refused
+names. This holds for uploads and downloads. A name that would leave the chosen folder must still end
+the job, because no honest host lists one.
+
+- Upload: the file list sent to the host must have the same indexes as `job.files()`, so the refused
+  entries have to leave the job before that list is sent (`src/client/io_loop.rs`).
+- Download: the protocol can answer `Skip` for one file. The receiver sends that answer only after
+  `inspect_receive_digest` in `libs/hbb_common/src/fs.rs` has inspected the destination path, so a
+  refused entry has to be skipped before that point.
+
+Done when both directions deliver the rest, name every refused file, and never report the whole
+folder as complete.
 
 ### R-S11ha/R-S11e-239 — exact-command CM file-job log ownership (2026-08-20)
 

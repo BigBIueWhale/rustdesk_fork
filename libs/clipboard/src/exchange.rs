@@ -50,9 +50,12 @@ pub(crate) struct FileClipboardExchange {
     /// The announced list this connection was last sent. Content requests carry only an index into
     /// it, so it outlives a newer announcement until the peer asks for that one.
     served: Option<AnnouncedFiles>,
-    /// Deadlines, in the order sent. A list answer carries no identity, but the connection is
-    /// ordered and each request gets one answer, so an abandoned request stays here to take its own.
+    /// Deadlines, in the order sent. A list answer carries no identity, but answers come in order, so
+    /// an abandoned request stays here for a while to take its own late answer.
     list_requests: VecDeque<Instant>,
+    /// An abandoned request took an answer while a live one was waiting. A peer may never answer a
+    /// request, so if the live one then runs out too, the answer was most likely its own.
+    list_answer_in_doubt: bool,
     contents_requests: VecDeque<ContentsRequest>,
 }
 
@@ -103,7 +106,7 @@ impl FileClipboardExchange {
     /// Ends the exchange while its connection continues. Returns whether a local paste was waiting.
     pub(crate) fn retire(&mut self) -> bool {
         let now = Instant::now();
-        let waiting = self.list_requests.iter().any(|deadline| *deadline > now)
+        let waiting = self.list_request_is_live(now)
             || self
                 .contents_requests
                 .iter()
@@ -112,8 +115,30 @@ impl FileClipboardExchange {
         for deadline in &mut self.list_requests {
             *deadline = now.min(*deadline);
         }
+        // A request cut short here says nothing about whose answer was taken.
+        self.list_answer_in_doubt = false;
         self.contents_requests.clear();
         waiting
+    }
+
+    /// A recorded list request is being dropped instead of sent, so nothing will answer it. The
+    /// entries differ only in their deadlines, so the newest can stand for it.
+    pub(crate) fn forget_unsent_list_request(&mut self) {
+        self.list_requests.pop_back();
+    }
+
+    fn list_request_is_live(&self, now: Instant) -> bool {
+        self.list_requests.iter().any(|deadline| *deadline > now)
+    }
+
+    /// Drops the list requests that no answer is expected for any more.
+    fn expire_list_requests(&mut self, now: Instant) {
+        self.list_requests
+            .retain(|deadline| *deadline + LATE_ANSWER_WINDOW > now);
+        if self.list_answer_in_doubt && !self.list_request_is_live(now) {
+            self.list_requests.clear();
+            self.list_answer_in_doubt = false;
+        }
     }
 
     /// Records what this computer is about to send, before the peer can answer it.
@@ -133,7 +158,9 @@ impl FileClipboardExchange {
                 self.serve();
             }
             ClipboardFile::FormatDataRequest { .. } => {
-                push_bounded(&mut self.list_requests, Instant::now() + RESPONSE_DEADLINE);
+                let now = Instant::now();
+                self.expire_list_requests(now);
+                push_bounded(&mut self.list_requests, now + RESPONSE_DEADLINE);
             }
             ClipboardFile::FileContentsRequest {
                 stream_id,
@@ -185,11 +212,16 @@ impl FileClipboardExchange {
                 .ok_or_else(|| refused("this connection was not sent an announced file list")),
             ClipboardFile::FormatDataResponse { .. } => {
                 let now = Instant::now();
-                self.list_requests
-                    .retain(|deadline| *deadline + LATE_ANSWER_WINDOW > now);
+                self.expire_list_requests(now);
                 match self.list_requests.pop_front() {
-                    Some(deadline) if deadline > now => Ok(()),
-                    Some(_) => Err(refused("the file list answers an abandoned request")),
+                    Some(deadline) if deadline > now => {
+                        self.list_answer_in_doubt = false;
+                        Ok(())
+                    }
+                    Some(_) => {
+                        self.list_answer_in_doubt = self.list_request_is_live(now);
+                        Err(refused("the file list answers an abandoned request"))
+                    }
                     None => Err(refused("no file list was requested from this connection")),
                 }
             }
@@ -352,11 +384,59 @@ mod tests {
         assert!(exchange.admit(&LIST).is_err(), "it answers the first paste");
         assert!(exchange.admit(&LIST).is_ok());
 
-        // A peer that never answers must not hold up later pastes for good.
+        // A request that is never answered is forgotten after a while.
         exchange.record_local(&REQUEST);
         exchange.list_requests[0] = Instant::now() - LATE_ANSWER_WINDOW;
         exchange.record_local(&REQUEST);
         assert!(exchange.admit(&LIST).is_ok());
+
+        // Until then it takes the answer to the second paste, but not the one to the third.
+        exchange.record_local(&REQUEST);
+        run_out(&mut exchange);
+        exchange.record_local(&REQUEST);
+        assert!(exchange.admit(&LIST).is_err(), "it may be a late answer");
+        run_out(&mut exchange);
+        exchange.record_local(&REQUEST);
+        assert!(exchange.admit(&LIST).is_ok());
+        assert!(exchange.admit(&LIST).is_err());
+
+        // A peer that is only slow answers both, and neither answer is the third paste's.
+        exchange.record_local(&REQUEST);
+        run_out(&mut exchange);
+        exchange.record_local(&REQUEST);
+        assert!(exchange.admit(&LIST).is_err());
+        run_out(&mut exchange);
+        assert!(exchange.admit(&LIST).is_err());
+        exchange.record_local(&REQUEST);
+        assert!(exchange.admit(&LIST).is_ok());
+
+        // A second paste that was cut short is no sign that the first will stay unanswered.
+        exchange.record_local(&REQUEST);
+        exchange.retire();
+        exchange.record_local(&REQUEST);
+        assert!(exchange.admit(&LIST).is_err());
+        exchange.retire();
+        exchange.record_local(&REQUEST);
+        assert!(
+            exchange.admit(&LIST).is_err(),
+            "it answers the second paste"
+        );
+        assert!(exchange.admit(&LIST).is_ok());
+
+        // A request that was never sent takes no answer.
+        exchange.record_local(&REQUEST);
+        assert!(exchange.retire());
+        exchange.forget_unsent_list_request();
+        exchange.record_local(&REQUEST);
+        assert!(exchange.admit(&LIST).is_ok());
+    }
+
+    /// Every outstanding list request reaches its deadline.
+    fn run_out(exchange: &mut FileClipboardExchange) {
+        let now = Instant::now();
+        for deadline in &mut exchange.list_requests {
+            *deadline = now.min(*deadline);
+        }
     }
 
     #[cfg(feature = "unix-file-copy-paste")]

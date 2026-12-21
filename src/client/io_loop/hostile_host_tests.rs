@@ -226,6 +226,90 @@ async fn copied_files_answer_only_an_open_remote_session() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_paste_works_after_an_earlier_one_met_the_option_switched_off() {
+    let _turn = crate::clipboard::file_exchange_tests::ROUTES
+        .lock()
+        .unwrap();
+    let (mut viewer, mut host) = keyed_pair().await;
+    let mut remote = remote(ConnType::DEFAULT_CONN);
+    let (conn_id, mut receiver, _route) = clipboard::register_cliprdr_viewer("hostile-host");
+    remote.client_conn_id = conn_id;
+    let answer = clipboard::ClipboardFile::FormatDataResponse {
+        msg_flags: 2,
+        format_data: Vec::new(),
+    };
+    let unrelated = clip(clipboard::ClipboardFile::FormatListResponse { msg_flags: 1 });
+
+    for sent_in_time in [true, false] {
+        let request = queued_list_request(conn_id, &mut receiver).await;
+        if sent_in_time {
+            remote
+                .handle_local_clipboard_msg(&mut viewer, request)
+                .await;
+            switch_file_clipboard(&remote, false);
+            let late = clip(answer.clone());
+            let sent = exchange(&mut remote, &mut viewer, &mut host, &late).await;
+            assert_eq!(sent, [list_request()]);
+        } else {
+            switch_file_clipboard(&remote, false);
+            remote
+                .handle_local_clipboard_msg(&mut viewer, request)
+                .await;
+            let sent = exchange(&mut remote, &mut viewer, &mut host, &unrelated).await;
+            assert!(sent.is_empty(), "{sent:?}");
+        }
+
+        switch_file_clipboard(&remote, true);
+        let request = queued_list_request(conn_id, &mut receiver).await;
+        remote
+            .handle_local_clipboard_msg(&mut viewer, request)
+            .await;
+        let sent = exchange(&mut remote, &mut viewer, &mut host, &unrelated).await;
+        assert_eq!(sent, [list_request()]);
+        assert!(
+            clipboard::admit_peer_message(conn_id, &answer).is_ok(),
+            "sent in time: {sent_in_time}"
+        );
+        assert!(clipboard::admit_peer_message(conn_id, &answer).is_err());
+    }
+}
+
+/// What a local paste leaves for the session loop to send.
+async fn queued_list_request(
+    conn_id: i32,
+    receiver: &mut clipboard::ClipboardFileEgressReceiver,
+) -> clipboard::ClipboardFile {
+    let request = clipboard::ClipboardFile::FormatDataRequest {
+        requested_format_id: FILEDESCRIPTOR_FORMAT_ID,
+    };
+    clipboard::send_data(conn_id, request).unwrap();
+    match receiver.recv().await {
+        Some(clipboard::ClipboardFileEgressItem::Message(request)) => request,
+        _ => panic!("the request was not queued"),
+    }
+}
+
+fn switch_file_clipboard(remote: &TestRemote, enabled: bool) {
+    {
+        let mut lc = remote.handler.lc.write().unwrap();
+        lc.get_config().enable_file_copy_paste.v = enabled;
+    }
+    let value = if enabled {
+        BoolOption::Yes
+    } else {
+        BoolOption::No
+    };
+    let mut option = Misc::new();
+    option.set_option(OptionMessage {
+        enable_file_transfer: value.into(),
+        ..Default::default()
+    });
+    let mut message = Message::new();
+    message.set_misc(option);
+    remote.apply_clipboard_options(&message);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_listing_with_an_escaping_name_ends_its_download() {
     let fixture = Fixture::new();
     let (mut viewer, mut host) = keyed_pair().await;

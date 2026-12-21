@@ -154376,9 +154376,8 @@ Verified against the code; still source reasoning, with nothing compiled or run.
    successful answer is sent, which the C code does after publishing the list.
 2. A content answer that arrived after its request timed out could fill a later request, because
    Windows sent the truncated stream pointer and macOS the list index as the id. Each request now has
-   its own id. File list answers have no id in the protocol. The connection is ordered and each
-   request gets one answer, so an abandoned request stays queued for 30 seconds to take its own.
-   A peer that never answers therefore costs at most the next paste within that window.
+   its own id. File list answers have no id in the protocol, so an abandoned request stays queued
+   for 30 seconds to take its own late answer. The second review below corrects this rule.
 3. Windows, use after free. A stop during `CliprdrDataObject_GetData` empties the clipboard, which
    drops our reference and the one OLE called on (Wine's `render_format` shows OLE taking no other).
    `GetData` now holds its own. `CliprdrStream_Read` is the only other object method that waits; its
@@ -154400,3 +154399,36 @@ Verified against the code; still source reasoning, with nothing compiled or run.
 Tests added or strengthened, all unrun: the clipboard library lane selects 27 cases, the FUSE process
 lane 44 and the file-navigation lane 132. `dart-verify.sh` runs the `path_style`, hostile-host and
 dispatcher cases, because only it builds the main crate with `unix-file-copy-paste`.
+
+#### Second independent review, and the corrections
+
+Still source reasoning, with nothing compiled or run.
+
+1. Blocking, and introduced by point 2 above. That rule assumed that every recorded list request gets
+   one answer that reaches `admit`. Three cases break it: the session loop drops a request because the
+   file clipboard closed, the answer arrives while it is closed, or the host never answers. One spare
+   entry then took the answer to the next paste, which ran out and became the next spare entry, so
+   every paste within the window failed after 30 seconds. Now a dropped request is removed, answers
+   spend their request even while the clipboard is closed, and `exchange.rs` remembers when an
+   abandoned request took an answer that a live one was waiting for. If the live one then runs out
+   too, the queue is cleared. The last rule also covers the requests that the connection manager and
+   the controlled side can drop. Limits: a host that never answered one request still costs one
+   later paste, if that follows within 30 seconds of the first one ending. A host that takes more than 30
+   seconds for two answers in a row can have the second taken for the third paste. That list is the
+   host's own and passes the same checks, but it may be older than the files then read.
+2. Windows teardown could wait forever. `wf_cliprdr_uninit` ends the clipboard thread with a message
+   to its window, and sent none if the window did not exist yet; it runs with the clipboard locks
+   held, so every later Remote session would block. `wf_cliprdr_init` now returns only once the
+   window exists or has failed, and fails with it. The same wait had a second cause, which a host
+   could trigger: each announcement posts a message, so while a paste waits for the host, 10,000 of
+   them fill the queue (the default limit, from Microsoft's `PostMessage` page) and the quit message
+   is lost. It is now posted until it is accepted or the thread has ended.
+3. Windows, smaller. A request that began just after `uninit` cleared the stop flag; teardown has its
+   own flag now, which nothing clears. Buffers left by an answer after its paste gave up are freed. A
+   new offer replaces the old one only after `OleSetClipboard` succeeds, so an offer that stays on
+   the clipboard can still be withdrawn. The unused `streamid` parameter stays: the stand-in for this
+   function in `scripts/test-windows-cliprdr-read.c` requires it.
+
+Tests, unrun: `a_late_list_is_not_taken_for_the_next_one` now covers a third paste, a slow host, a
+paste cut short and a request never sent. `a_paste_works_after_an_earlier_one_met_the_option_switched_off`
+drives both session-loop handlers. No test covers the Windows teardown; it needs a Windows run.

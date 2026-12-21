@@ -733,6 +733,14 @@ pub fn retire_file_exchange(conn_id: i32) -> bool {
     paste_waiting
 }
 
+/// The owner of this route's receiver dropped a list request instead of sending it.
+#[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+pub fn forget_unsent_list_request(conn_id: i32) {
+    if let Some(exchange) = route_exchange(conn_id) {
+        exchange.lock().unwrap().forget_unsent_list_request();
+    }
+}
+
 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
 #[inline]
 pub fn send_data(conn_id: i32, data: ClipboardFile) -> Result<(), CliprdrError> {

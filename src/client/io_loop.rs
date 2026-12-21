@@ -1769,8 +1769,11 @@ impl<T: InvokeUiSession> Remote<T> {
                         clipboard::retire_file_announcement(self.client_conn_id);
                     }
                     // A paste on this computer is waiting for the host.
-                    clipboard::ClipboardFile::FormatDataRequest { .. }
-                    | clipboard::ClipboardFile::FileContentsRequest { .. } => {
+                    clipboard::ClipboardFile::FormatDataRequest { .. } => {
+                        self.retire_file_clipboard();
+                        clipboard::forget_unsent_list_request(self.client_conn_id);
+                    }
+                    clipboard::ClipboardFile::FileContentsRequest { .. } => {
                         self.retire_file_clipboard();
                     }
                     // The host is waiting for content it may no longer have.
@@ -4404,6 +4407,14 @@ impl<T: InvokeUiSession> Remote<T> {
         // powerful as the ones that begin an exchange.
         if !self.is_connected || !self.file_clipboard_open() {
             log::debug!("The file clipboard is closed; refusing a peer clipboard message");
+            // An answer still spends its request, or it would later be expected of another one.
+            if matches!(
+                clip,
+                clipboard::ClipboardFile::FormatDataResponse { .. }
+                    | clipboard::ClipboardFile::FileContentsResponse { .. }
+            ) {
+                let _ = clipboard::admit_peer_message(self.client_conn_id, &clip);
+            }
             if self.handler.is_default() {
                 if let Some(refusal) = crate::clipboard_file::refusal_msg(&clip) {
                     allow_err!(peer.send(&refusal).await);

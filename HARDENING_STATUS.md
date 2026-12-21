@@ -3210,15 +3210,15 @@ host mutation, including physical resolution changes, only for `Remote`; capture
 per-video QoS feedback are admitted only for the appropriate `Remote` or `ViewCamera` source. Sink checks separately
 confine clipboard text, audio and voice-call state,
 cursor/window capture, whiteboard, Windows session behavior, and file clipboard. `FileTransfer` retains only
-its connection-owned filesystem and file-clipboard authority. This is the required structural disposition
+its connection-owned filesystem authority. This is the required structural disposition
 for CVE-2026-58056 and the broader R-S19 class; the §2 trusted-password-holder model does not remove this
 defense-in-depth requirement.
 
 Exact-owner adjuncts keep authority from crossing otherwise valid sessions: screenshot requests are keyed by
 connection, capture source, and display; viewer clipboard application is limited to the default remote-control
 session; Android MediaProjection demand comes from the typed Remote owner set; and Windows CLIPRDR forwarding
-requires the confined file/clipboard authority. Voice-call accept, close, and teardown admit only an owning
-`Remote`/`ViewCamera` connection with pending or active call state. Linux FUSE reads now own one
+admits only `Remote` sessions with file and clipboard authority. Voice-call accept, close, and teardown admit
+only an owning `Remote`/`ViewCamera` connection with pending or active call state. Linux FUSE reads now own one
 pending response slot per context, keyed by connection and a process-wide stream ID that never
 wraps or repeats, including after context replacement. The first matching response consumes the
 slot; wrong-connection, wrong-stream, stale and duplicate responses cannot complete another read.
@@ -3238,6 +3238,53 @@ SHA-256 `3eefece25f3019bd3b9370b8274558ae81b8ab1bfe3a0e0ca67609597359f6d3`).
 It records a separate transient unknown UDP endpoint in the external during snapshot; no continuous
 listener-invariance claim or host mutation. Mounted FUSE, kernel/VFS behavior, concurrency/resources,
 cross-platform, whole-app and release acceptance remain OPEN.
+
+**Shared video state, session admission and the clipboard — source corrected; Linux unit tests pass; other
+compiles and native acceptance OPEN.** The codec choice, rate control and refresh that all viewers share are reachable only
+through a `VideoPeer` (`src/server/connection/video_peer.rs`). `Remote` and `ViewCamera` sessions get one
+at authorization, other types never do, and dropping it retires everything the session registered. A viewer
+that shares no codec with the viewers before it is left out instead of leaving all of them without one, and
+it is told so. While no viewer can decode anything, video is encoded only for an incoming recording. A
+refresh reaches only the displays its session is watching; peer refreshes, codec changes and recording
+changes are granted at most every 500 ms, and the last one is kept. A failed GDI fallback returns the
+capture error, so the service backs off instead of spinning. A keyed session counts toward the 16-session
+cap before it logs in and has 30 seconds to do so; a second login ends it. The host clipboard, text and
+files, belongs to `Remote` sessions only on every platform, and local file-clipboard messages leave through
+the gate that admits the peer's.
+
+At `91af1a9c` the library compiled for Linux with the file clipboard and without Flutter, and its 13 tests,
+the 14 codec tests of `scrap` and the 27 tests of the viewer-video lane passed in the verifier VM. They cover
+negotiation and its lease, pacing, own-display refresh, recording without viewers, the session cap and login
+deadline, the second login, the clipboard of each type, and the decision after a capture error. They do not
+cover a real capturer, a complete login or two real viewers. **Still required:** Windows, macOS, Android and
+Flutter compiles; all five session types alone and together against real peers; and, on Windows, unplugging
+the last monitor. **Open defects of this area:**
+
+- A viewer that falls behind makes the server restart the shared capture (`VideoEgressItem::RefreshRequired`),
+  at most once per frame it receives, and so does one that drops and renews its subscription. A second,
+  slower viewer therefore disturbs the first, and a hostile one can do so on purpose. The remedy is a
+  key-frame request to the running encoder, not a slower restart.
+- A dead connection keeps one of the 16 places. A session holds it for its 30-second silence limit and its
+  cleanup. A tunnel holds it until TCP keepalive fails after about 60 seconds, or, with data in flight, until
+  retransmission gives up, which takes minutes. At the cap the owner's reconnect gets the login error "Too
+  many active sessions", and the viewer retries only connection errors (`check_if_retry`). R-F5 requires
+  recovery without a manual reconnect.
+- A dead `Remote` or `ViewCamera` session limits every viewer to 2 frames per second from the third second
+  until its 30-second timeout, because one overdue latency probe caps the shared rate
+  (`VideoQoS::adjust_fps`). R-F5.
+- On Windows the connection manager registers a file-clipboard route for every session type
+  (`src/ui_cm_interface.rs:1626`). When files are copied locally, a session whose peer has not enabled the
+  file clipboard sets one process-wide stop flag (`:2089`), and a `Remote` session's paste that is waiting for
+  its peer is then abandoned (`wf_cliprdr.c:1733`). Only `Remote` sessions should have a route.
+- A viewer's refresh, switch or capture request for a display that has just vanished closes its connection
+  (`validate_peer_display_index` and `validate_peer_display_indexes`), although the viewer could not know yet.
+  R-F5.
+- During an accepted voice call every `Remote` session with audio enabled receives the microphone, because
+  all of them share one input. The specification does not say who may hear it.
+- A `Remote` session that joined before another one turned privacy mode on is told to leave. A fork viewer
+  does, but the server neither ends the session nor stops its video.
+- At the macOS login window an agent runs as root (Apple TN2083) and Terminal is not refused, so it would be
+  a root shell. Windows refuses Terminal before logon. R-X8 decides this only for Linux.
 
 Focused source gates in `scripts/verify.sh` bind derivation-before-options, dispatcher and sink allowlists,
 exact screenshot ownership, viewer/mobile confinement, voice-call ownership, and the Linux response router;

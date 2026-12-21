@@ -102,7 +102,7 @@ fn failed_incoming_recording_retires_while_video_continues() {
         assert_eq!(handle_one_frame(
             0, &service, &controller, EncodeInput::YUV(&yuv), index * 2000,
             &mut encoder, &mut recorder, &mut failures, &mut first_frame,
-            64, 48, &mut None,
+            64, 48, true, &mut None,
         ).expect("recording failure must not fail video publication"), ControlFlow::Continue(true));
         if index == 1 { retired_after_failure = recorder.is_none(); }
         assert_eq!(failures, 0);

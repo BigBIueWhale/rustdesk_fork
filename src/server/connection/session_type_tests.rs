@@ -1,0 +1,148 @@
+use super::*;
+use hbb_common::{cpace::DirectionalKeys, tcp::FramedStream, tokio::net::TcpListener};
+use scrap::{codec::Encoder, CodecFormat};
+use video_service::SHARED_VIDEO_TEST;
+
+fn session_key(id: i32) -> SessionKey {
+    SessionKey {
+        peer_id: "session-type-test".to_owned(),
+        name: String::new(),
+        session_id: id as u64,
+    }
+}
+
+async fn session_owner(id: i32, conn_type: AuthConnType) -> raii::AuthedConnID {
+    let token = format!("session-type-test-{id}");
+    raii::AuthedConnID::new(id, conn_type, session_key(id), token, false, false)
+        .await
+        .unwrap()
+}
+
+/// A keyed connection that has not logged in, and its peer's end.
+async fn connection(id: i32) -> (Connection, ConnectionMailboxes, FramedStream) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (peer, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
+    let mut peer = FramedStream::from(peer.unwrap(), addr);
+    let mut stream = FramedStream::from(accepted.unwrap().0, addr);
+    for (stream, send, recv) in [(&mut peer, 1, 2), (&mut stream, 2, 1)] {
+        stream.set_max_packet_length(4_096);
+        stream.set_session_keys(DirectionalKeys {
+            send: [send; 32],
+            recv: [recv; 32],
+        });
+    }
+    let (conn, mailboxes) = Connection::new(
+        super::super::Stream::Tcp(stream),
+        id,
+        super::super::ServerPtrWeak::new(),
+        None,
+        0,
+        None,
+    );
+    (conn, mailboxes, peer)
+}
+
+async fn next_message(peer: &mut FramedStream) -> Option<Message> {
+    let frame = time::timeout(Duration::from_millis(500), peer.next())
+        .await
+        .ok()??
+        .unwrap();
+    Some(Message::parse_from_bytes(&frame).unwrap())
+}
+
+#[tokio::test]
+async fn only_a_published_video_session_leases_a_share_of_the_video() {
+    let _turn = SHARED_VIDEO_TEST.lock().unwrap();
+    let recording = || video_service::VIDEO_QOS.lock().unwrap().record();
+
+    let mut files = session_owner(5_000_001, AuthConnType::FileTransfer).await;
+    files.commit_publication().unwrap();
+    files.open_video_peer(None);
+    assert!(files.video_peer().is_none());
+    drop(files);
+
+    let mut camera = session_owner(5_000_002, AuthConnType::ViewCamera).await;
+    camera.open_video_peer(None);
+    assert!(camera.video_peer().is_none(), "not published yet");
+    camera.commit_publication().unwrap();
+    camera.open_video_peer(None);
+    camera
+        .video_peer_mut()
+        .unwrap()
+        .set_recording(true, Instant::now());
+    assert_eq!(Encoder::negotiated_codec(), CodecFormat::VP9);
+    assert!(recording());
+
+    drop(camera);
+    assert_eq!(Encoder::negotiated_codec(), CodecFormat::Unknown);
+    assert!(!recording());
+}
+
+#[tokio::test]
+async fn a_second_login_ends_the_session_and_changes_nothing() {
+    let (mut conn, _mailboxes, _peer) = connection(5_000_003).await;
+    conn.lr.version = "first".to_owned();
+    conn.authorized = true;
+
+    let mut login = Message::new();
+    login.set_login_request(LoginRequest {
+        version: "second".to_owned(),
+        video_frame_receipt_version: VIDEO_FRAME_RECEIPT_VERSION,
+        ..Default::default()
+    });
+    assert!(!conn.on_message(login).await);
+    assert!(conn.closed);
+    assert_eq!(conn.lr.version, "first");
+    assert!(conn.options_in_login.is_none());
+}
+
+#[tokio::test]
+async fn only_a_remote_session_keeps_the_clipboard() {
+    for (offset, (conn_type, clipboard, file)) in [
+        (AuthConnType::Remote, true, true),
+        (AuthConnType::FileTransfer, false, true),
+        (AuthConnType::ViewCamera, false, false),
+        (AuthConnType::Terminal, false, false),
+        (AuthConnType::PortForward, false, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (mut conn, _mailboxes, _peer) = connection(5_000_010 + offset as i32).await;
+        conn.clipboard = true;
+        conn.file = true;
+        conn.enable_file_transfer = true;
+        conn.confine_capabilities_to_conn_type(conn_type);
+        let kept = (conn.clipboard, conn.file);
+        assert_eq!(kept, (clipboard, file), "{conn_type:?}");
+        #[cfg(feature = "unix-file-copy-paste")]
+        assert_eq!(conn.can_sub_file_clipboard_service(), clipboard);
+    }
+}
+
+#[tokio::test]
+async fn a_viewer_without_a_codec_is_told_once() {
+    let _turn = SHARED_VIDEO_TEST.lock().unwrap();
+    let vp8 = SupportedDecoding {
+        ability_vp8: 1,
+        ..Default::default()
+    };
+    let other = VideoPeer::open(5_000_020, Some(vp8));
+
+    let (mut conn, _mailboxes, mut peer) = connection(5_000_021).await;
+    let mut owner = session_owner(5_000_021, AuthConnType::ViewCamera).await;
+    owner.commit_publication().unwrap();
+    owner.open_video_peer(None);
+    conn.authed_conn_id = Some(owner);
+
+    conn.explain_missing_picture().await;
+    let message = next_message(&mut peer).await.unwrap();
+    assert!(message.has_message_box());
+    conn.explain_missing_picture().await;
+    assert!(next_message(&mut peer).await.is_none());
+
+    drop(other);
+    conn.explain_missing_picture().await;
+    assert!(next_message(&mut peer).await.is_none());
+}

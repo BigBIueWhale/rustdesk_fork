@@ -448,6 +448,16 @@ pub fn init_log(_is_async: bool, _name: &str) -> Option<flexi_logger::LoggerHand
             if !_name.is_empty() {
                 path.push(_name);
             }
+            #[cfg(windows)]
+            let path = match config::Config::pin_windows_log_directory(path) {
+                Ok(path) => path,
+                Err(err) => {
+                    config::Config::report_windows_event(&format!(
+                        "File logging is off for this run: {err:#}"
+                    ));
+                    return;
+                }
+            };
             if let Ok(logger) = file_logger(_is_async, path) {
                 logger_holder = logger.start().ok();
             }

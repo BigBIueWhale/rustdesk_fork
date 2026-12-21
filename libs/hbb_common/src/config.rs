@@ -5,7 +5,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
-    sync::{Mutex, RwLock},
+    sync::{Mutex, RwLock, RwLockWriteGuard},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -17,7 +17,8 @@ use rand::Rng;
 use serde as de;
 use serde_derive::{Deserialize, Serialize};
 use serde_json;
-use sodiumoxide::base64;
+use sodiumoxide::{base64, crypto::auth::hmacsha256};
+use tokio::sync::watch;
 
 mod permanent_password;
 
@@ -876,8 +877,26 @@ lazy_static::lazy_static! {
     // This lock is the credential publication/authorization linearization point. Writers hold it
     // while publishing a changed persisted or runtime credential and advancing the generation;
     // a new session holds the read side while validating its captured generation and committing
-    // its authorization state. Existing authorized sessions deliberately do not retain the lock.
+    // its authorization state. An authorized session does not retain the lock. It compares the
+    // credential that it authenticated with against `PERMANENT_PASSWORD_IN_FORCE` and ends when
+    // another one is in force.
     static ref PERMANENT_PASSWORD_CREDENTIAL_GENERATION: RwLock<u64> = RwLock::new(1);
+    static ref PERMANENT_PASSWORD_IN_FORCE: watch::Sender<PermanentPasswordInForce> =
+        watch::channel(Config::permanent_password_in_force()).0;
+    static ref PERMANENT_PASSWORD_COMPARISON_KEY: hmacsha256::Key = hmacsha256::Key(rand::random());
+}
+
+/// The credential that this process holds, in a form that can only be compared. A generation also
+/// advances when a replica is withdrawn and the same credential returns; this value does not change
+/// then, so it tells a new password from an interruption.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum PermanentPasswordInForce {
+    /// A keyed digest of the PRS. The key is random and never leaves this process.
+    Set([u8; 32]),
+    /// The process holds an empty credential.
+    Empty,
+    /// The lease of the replica has ended. Only its owner knows what is in force.
+    LeaseEnded,
 }
 
 #[cfg(target_os = "android")]
@@ -3661,6 +3680,7 @@ impl Config {
         drop(config);
         if Self::read_permanent_password_prs_unlocked() != old_effective_prs {
             advance_permanent_password_credential_generation(&mut generation);
+            Self::publish_permanent_password_in_force(&generation);
         }
         Ok(true)
     }
@@ -3682,6 +3702,11 @@ impl Config {
         if Self::runtime_permanent_password_lease_has_ended() {
             return PermanentPasswordPrsRead::Empty;
         }
+        Self::held_permanent_password_prs()
+    }
+
+    /// The credential in this process's memory, whether or not its lease still allows its use.
+    fn held_permanent_password_prs() -> PermanentPasswordPrsRead {
         if let Some(prs) = RUNTIME_PERMANENT_PASSWORD_PRS.read().unwrap().as_ref() {
             return if prs.is_empty() {
                 PermanentPasswordPrsRead::Empty
@@ -3756,7 +3781,9 @@ impl Config {
             sodiumoxide::utils::memzero(unsafe { previous.as_mut_vec() });
         }
         *runtime_prs = Some(prs.to_owned());
+        drop(runtime_prs);
         advance_permanent_password_credential_generation(&mut generation);
+        Self::publish_permanent_password_in_force(&generation);
         Ok(true)
     }
 
@@ -3766,7 +3793,48 @@ impl Config {
     /// authorizes, and the user's own stored credential does not stand in. A caller that extends
     /// the lease has already installed the PRS the extension is for.
     pub fn set_runtime_permanent_password_lease_end(end: Instant) {
+        let generation = PERMANENT_PASSWORD_CREDENTIAL_GENERATION.write().unwrap();
         *RUNTIME_PERMANENT_PASSWORD_LEASE_END.write().unwrap() = Some(end);
+        Self::publish_permanent_password_in_force(&generation);
+    }
+
+    /// Follows the credential in force for as long as a session lives.
+    pub fn watch_permanent_password_in_force() -> watch::Receiver<PermanentPasswordInForce> {
+        PERMANENT_PASSWORD_IN_FORCE.subscribe()
+    }
+
+    /// The credential of `generation`, or `None` if that generation can no longer authorize.
+    pub fn permanent_password_in_force_at(generation: u64) -> Option<PermanentPasswordInForce> {
+        Self::with_current_permanent_password_generation(generation, || {
+            Self::comparable_permanent_password()
+        })
+    }
+
+    /// The caller still holds the generation lock, so publications keep the order of the changes.
+    fn publish_permanent_password_in_force(_generation: &RwLockWriteGuard<'_, u64>) {
+        let in_force = Self::permanent_password_in_force();
+        PERMANENT_PASSWORD_IN_FORCE.send_if_modified(|published| {
+            std::mem::replace(published, in_force) != in_force
+        });
+    }
+
+    fn permanent_password_in_force() -> PermanentPasswordInForce {
+        if Self::runtime_permanent_password_lease_has_ended() {
+            PermanentPasswordInForce::LeaseEnded
+        } else {
+            Self::comparable_permanent_password()
+        }
+    }
+
+    fn comparable_permanent_password() -> PermanentPasswordInForce {
+        match Self::held_permanent_password_prs() {
+            PermanentPasswordPrsRead::Available(prs) => PermanentPasswordInForce::Set(
+                hmacsha256::authenticate(prs.as_bytes(), &PERMANENT_PASSWORD_COMPARISON_KEY).0,
+            ),
+            PermanentPasswordPrsRead::Empty | PermanentPasswordPrsRead::UndecryptableStorage => {
+                PermanentPasswordInForce::Empty
+            }
+        }
     }
 
     fn runtime_permanent_password_lease_has_ended() -> bool {

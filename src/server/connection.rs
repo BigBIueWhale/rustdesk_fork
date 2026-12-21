@@ -38,6 +38,10 @@ use latency_probe::LatencyProbe;
 mod idle_timeout_tests;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod session_type_tests;
+mod host_end;
+use host_end::HostEndWatch;
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod host_end_tests;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod resolution_work;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -5166,6 +5170,7 @@ pub struct Connection {
     authorized: bool,
     connected_at: Option<hbb_common::connection_time::BootTime>,
     credential_generation: u64,
+    host_end: HostEndWatch,
     #[cfg(target_os = "android")]
     android_server_generation: u64,
     keyboard: bool,
@@ -6661,6 +6666,7 @@ impl Connection {
             authorized: false,
             connected_at: None,
             credential_generation,
+            host_end: HostEndWatch::new(credential_generation),
             #[cfg(target_os = "android")]
             android_server_generation: android_generation.unwrap_or_default(),
             keyboard: Self::permission(keys::OPTION_ENABLE_KEYBOARD, &control_permissions),
@@ -6798,6 +6804,16 @@ impl Connection {
             credential_generation,
             android_generation,
         );
+        conn.serve(mailboxes, addr, session_place.is_some(), cancellation).await;
+    }
+
+    async fn serve(
+        self,
+        mailboxes: ConnectionMailboxes,
+        addr: SocketAddr,
+        has_session_place: bool,
+        cancellation: hbb_common::tokio_util::sync::CancellationToken,
+    ) {
         let ConnectionMailboxes {
             tx_from_cm_holder: _tx_from_cm_holder,
             mut rx_from_cm,
@@ -6812,10 +6828,11 @@ impl Connection {
             tx_from_cm,
         } = mailboxes;
         // The connection is dropped before the mailboxes that its services still send to.
-        let mut conn = conn;
+        let mut conn = self;
+        let id = conn.inner.id();
         let mut rx_video = rx_video.with_connection_owner(id);
         let addr = hbb_common::try_into_v4(addr);
-        if !conn.on_open(addr, session_place.is_some()).await {
+        if !conn.on_open(addr, has_session_place).await {
             conn.closed = true;
             // sleep to ensure msg got received.
             sleep(1.).await;
@@ -6880,6 +6897,10 @@ impl Connection {
             }
         };
         loop {
+            if let Some(end) = conn.host_end.due() {
+                conn.end(end).await;
+                break;
+            }
             if let Some(error) = conn.cm_command_failure.take() {
                 conn.on_close(
                     &format!("connection-manager command publication failed: {error}"),
@@ -6910,6 +6931,7 @@ impl Connection {
             let restart_due = conn.video_peer().and_then(VideoPeer::restart_due);
 
             tokio::select! {
+                _ = conn.host_end.wait() => {}
                 completion = conn.file_confirmations.next() => {
                     match completion.job {
                         Ok(Some(job)) => {
@@ -7086,6 +7108,9 @@ impl Connection {
                                 break;
                             },
                             Ok(bytes) => {
+                                if conn.host_end.due().is_some() {
+                                    continue;
+                                }
                                 last_recv_time = Instant::now();
                                 let msg_in = match Message::parse_from_bytes(&bytes) {
                                     Ok(msg) => msg,
@@ -7206,6 +7231,9 @@ impl Connection {
                         conn.on_close("video egress mailbox retired", false).await;
                         break;
                     };
+                    if conn.host_end.due().is_some() {
+                        continue;
+                    }
                     match item {
                         VideoEgressItem::SwitchDisplay((_queued_at, value)) => {
                             if let Err(err) = conn.stream.send(&value as &Message).await {
@@ -7265,6 +7293,9 @@ impl Connection {
                         conn.on_close("controlled control egress retired", false).await;
                         break;
                     };
+                    if conn.host_end.due().is_some() {
+                        continue;
+                    }
                     let value = match item {
                         ControlEgressItem::Message(message) => message,
                         ControlEgressItem::Failed(failure) => {
@@ -7807,16 +7838,6 @@ impl Connection {
     // Authorizes the connection and returns the action that may run only after the CM login has
     // been queued. `None` closes the connection.
     async fn send_logon_response_and_keep_alive(&mut self) -> Option<CmLoginFollowup> {
-        #[cfg(target_os = "macos")]
-        if super::effective_permanent_password_credential_snapshot()
-            .await
-            .generation()
-            != self.credential_generation
-        {
-            self.send_login_error("Permanent password changed during authorization")
-                .await;
-            return None;
-        }
         if Config::with_current_permanent_password_generation(self.credential_generation, || ())
             .is_none()
         {
@@ -7840,16 +7861,6 @@ impl Connection {
         // dial failure fails the login CLOSED; on success self.port_forward_socket is Some and the
         // sealed relay (try_port_forward_loop) runs after the main loop. No-op for non-tunnel logins.
         if !self.connect_port_forward_if_needed().await {
-            return None;
-        }
-        #[cfg(target_os = "macos")]
-        if super::effective_permanent_password_credential_snapshot()
-            .await
-            .generation()
-            != self.credential_generation
-        {
-            self.send_login_error("Permanent password changed during authorization")
-                .await;
             return None;
         }
         if Config::with_current_permanent_password_generation(self.credential_generation, || ())
@@ -7909,19 +7920,6 @@ impl Connection {
         if auth_conn_type == AuthConnType::Remote && !self.start_input_worker().await {
             self.authorized = false;
             self.send_login_error("Remote input service is unavailable")
-                .await;
-            return None;
-        }
-        #[cfg(target_os = "macos")]
-        if super::effective_permanent_password_credential_snapshot()
-            .await
-            .generation()
-            != self.credential_generation
-        {
-            self.authorized = false;
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            self.stop_input_worker().await;
-            self.send_login_error("Permanent password changed during authorization")
                 .await;
             return None;
         }
@@ -8841,6 +8839,7 @@ impl Connection {
             let mut local_read_closed = false;
             let pending_write = None;
             tokio::pin!(pending_write);
+            let Self { stream, host_end, .. } = self;
             let mut last_recv_time = Instant::now();
             let mut idle_timer = crate::rustdesk_interval(time::interval(Duration::from_secs(1)));
             // Retain the same relay future across nonterminal CM messages so a pending
@@ -8865,12 +8864,12 @@ impl Connection {
                             if let Some(res) = res {
                                 last_recv_time = Instant::now();
                                 // local target -> seal on the keyed stream -> peer.
-                                self.stream.send_bytes(res?.into()).await?;
+                                stream.send_bytes(res?.into()).await?;
                             } else {
                                 local_read_closed = true;
                             }
                         },
-                        res = self.stream.next(), if local_writer.is_some() => {
+                        res = stream.next(), if local_writer.is_some() => {
                             if let Some(res) = res {
                                 last_recv_time = Instant::now();
                                 // peer -> decrypted frame -> local target.
@@ -8903,6 +8902,8 @@ impl Connection {
                     _ = cancellation.cancelled() => {
                         bail!("Server is shutting down");
                     }
+                    // The peer reads this stream as bytes of the target, so it cannot be told why.
+                    _ = host_end.wait() => bail!("The host ended the session"),
                     item = rx_from_cm.recv() => {
                         let data = match item {
                             Some(crate::ui_cm_interface::CmEgressItem::Data(data)) => data,

@@ -39,6 +39,12 @@ mkdir "$SDK/build-tools" "$SDK/ndk"
 # Without the pinned NDK in this place, Flutter configures a CMake build to make Gradle download one.
 ln -s /online/android-ndk "$SDK/ndk/$NDK_REVISION"
 grep -Fxq "Pkg.Revision = $NDK_REVISION" "$SDK/ndk/$NDK_REVISION/source.properties"
+# Keep long build output out of the run's bounded result, but show the end of it on failure.
+logged() { # NAME COMMAND...
+    local log=$WORK/$1.log
+    shift
+    "$@" >"$log" 2>&1 || { tail -n 200 "$log" >&2; return 1; }
+}
 add_package() { # ARCHIVE SIZE SHA256 ROOT_DIRECTORY DESTINATION
     curl --disable --proto '=https' --tlsv1.2 --fail --silent --show-error --max-redirs 0 --max-time 300 \
         --max-filesize "$2" --output "$TMPDIR/$1" "https://dl.google.com/android/repository/$1"
@@ -125,9 +131,9 @@ rm -rf -- "${TOOLCHAIN:?}/$llvm"
 printf 'systemProp.org.gradle.dependency.verification=lenient\n' >"$GRADLE_USER_HOME/gradle.properties"
 cd flutter
 # No native library is present: which files Gradle resolves does not depend on it.
-flutter build apk --release --target-platform android-arm64 --split-per-abi
+logged application flutter build apk --release --target-platform android-arm64 --split-per-abi
 # The runtime test application and its test package resolve the x86_64 engine and test libraries.
-(cd android && ./gradlew --no-daemon -Ptarget-platform=android-x64 \
+(cd android && logged test-application ./gradlew --no-daemon -Ptarget-platform=android-x64 \
     "-Pflutter.androidSdkRoot=$SDK" "-Pflutter.installedNdkVersions=$NDK_REVISION" \
     :app:assembleRelease :app:assembleReleaseAndroidTest)
 printf 'GRADLE_DISCOVERY_BUILD=pass flutter=%s gradle=%s agp=%s kotlin=%s files=%s\n' \

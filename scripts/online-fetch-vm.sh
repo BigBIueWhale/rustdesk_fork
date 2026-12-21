@@ -29,6 +29,7 @@ case "$#:${1:-}" in
         ;;
     1:--maintenance-stage-flutter-plugin-cache|1:--maintenance-probe-android-candidate-gradle|\
     1:--maintenance-stage-next-flutter|1:--maintenance-discover-gradle-dependencies|\
+    1:--maintenance-stage-next-engine-sources|\
     1:--maintenance-discover-flutter-plugin-archives|1:--maintenance-discover-android-gradle|1:--fixed-archives|\
     1:--rust-test-inputs|1:--flutter-test-inputs|1:--flutter-peer-inputs|1:--android-build-inputs|1:--libvpx-distfiles|1:--wix-nuget-packages|1:--dart-audit-inputs|1:--maintenance-discover-osv-pub-database|1:--maintenance-discover-android-emulator-inputs|1:--maintenance-discover-rust-android-x86-input|1:--maintenance-discover-flutter-android-maven|1:--maintenance-stage-android-emulator-inputs|1:--maintenance-stage-rust-android-x86-input|1:--maintenance-stage-vcpkg-x64-android|1:--maintenance-stage-flutter-presentation-candidate|1:--maintenance-discover-flutter-presentation-pub|\
     1:--maintenance-build-deb-builder-bootstrap-candidate|\
@@ -150,6 +151,11 @@ elif [ "$REQUEST" = --maintenance-discover-gradle-dependencies ]; then
     readonly VM_TIMEOUT_SECONDS=3600
     readonly OVERLAY_SIZE=24G
     readonly VM_MEMORY=6144
+elif [ "$REQUEST" = --maintenance-stage-next-engine-sources ]; then
+    # The five stages run one after another; the graph stage sets the memory and the disk.
+    readonly VM_TIMEOUT_SECONDS=7200
+    readonly OVERLAY_SIZE=32G
+    readonly VM_MEMORY=4096
 elif [ "$REQUEST" = --maintenance-probe-android-candidate-gradle ]; then
     readonly VM_TIMEOUT_SECONDS=900
     readonly OVERLAY_SIZE=8G

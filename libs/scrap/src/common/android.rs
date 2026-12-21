@@ -4,8 +4,8 @@ use std::{io, time::Duration};
 
 pub struct Capturer {
     display: Display,
-    rgba: Vec<u8>,
-    saved_raw_data: Vec<u8>, // for faster compare and copy
+    rgba: Vec<u8>, // the last frame received
+    seen: u64,     // its position in the capture slot
 }
 
 impl Capturer {
@@ -19,7 +19,7 @@ impl Capturer {
         Ok(Capturer {
             display,
             rgba: Vec::new(),
-            saved_raw_data: Vec::new(),
+            seen: 0,
         })
     }
 
@@ -34,21 +34,17 @@ impl Capturer {
 
 impl crate::TraitCapturer for Capturer {
     fn frame<'a>(&'a mut self, _timeout: Duration) -> io::Result<Frame<'a>> {
-        if get_video_raw(
+        get_video_raw(
             self.display.service_generation,
+            (self.display.rect.w, self.display.rect.h),
+            &mut self.seen,
             &mut self.rgba,
-            &mut self.saved_raw_data,
-        )
-        .is_some()
-        {
-            Ok(Frame::PixelBuffer(PixelBuffer::new(
-                &self.rgba,
-                self.width(),
-                self.height(),
-            )))
-        } else {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
+        )?;
+        Ok(Frame::PixelBuffer(PixelBuffer::new(
+            &self.rgba,
+            self.width(),
+            self.height(),
+        )))
     }
 }
 

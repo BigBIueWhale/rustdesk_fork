@@ -2,6 +2,7 @@ use crate::codec::{EncoderApi, EncoderCfg};
 use crate::test_allocator::{arm, refusals, take_armed};
 use crate::{GoogleImage, ImageFormat, ImageRgb, VpxDecoder, VpxDecoderConfig,
             VpxEncoder, VpxEncoderConfig, VpxVideoCodecId};
+use hbb_common::message_proto::Chroma;
 
 fn convert_native_images(warmed: bool) {
     let mut combinations = 0;
@@ -88,4 +89,37 @@ fn decoded_image_allocation_failure_preserves_output_and_retries() {
 #[test]
 fn warmed_decoded_image_conversion_needs_no_allocation() {
     convert_native_images(true);
+}
+
+struct MissingChroma([u8; 64]);
+
+impl GoogleImage for MissingChroma {
+    fn width(&self) -> usize {
+        8
+    }
+
+    fn height(&self) -> usize {
+        8
+    }
+
+    fn stride(&self) -> [i32; 4] {
+        [8, 4, 4, 0]
+    }
+
+    fn planes(&self) -> [*mut u8; 4] {
+        let missing = std::ptr::null_mut();
+        [self.0.as_ptr().cast_mut(), missing, missing, missing]
+    }
+
+    fn chroma(&self) -> Chroma {
+        Chroma::I420
+    }
+}
+
+#[test]
+fn refused_color_conversion_is_reported() {
+    let mut rgb = ImageRgb::new(ImageFormat::ARGB, 0);
+    let error = MissingChroma([128; 64]).to(&mut rgb).unwrap_err();
+    assert_eq!(error.to_string(), "native video color conversion failed: -1");
+    assert_eq!((rgb.w, rgb.h), (0, 0));
 }

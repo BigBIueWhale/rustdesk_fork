@@ -30,7 +30,7 @@ impl CommandChild {
             return Err(io::Error::last_os_error());
         }
         if event.revents & (libc::POLLERR | libc::POLLNVAL) != 0 {
-            return Err(io::Error::new(io::ErrorKind::Other, "xrandr pidfd became invalid"));
+            return Err(io::Error::new(io::ErrorKind::Other, "command pidfd became invalid"));
         }
         Ok(event.revents & (libc::POLLIN | libc::POLLHUP) != 0)
     }
@@ -48,7 +48,7 @@ impl CommandChild {
                 if result < 0 {
                     let error = io::Error::last_os_error();
                     if error.raw_os_error() != Some(libc::ESRCH) {
-                        log::error!("Could not terminate owned xrandr child: {error}");
+                        log::error!("Could not terminate owned command child: {error}");
                     }
                 }
             }
@@ -68,16 +68,16 @@ impl CommandChild {
                                 return Err(error);
                             }
                             Ok(false) => {}
-                            Err(poll_error) => log::error!("Could not prove xrandr exit: {poll_error}"),
+                            Err(poll_error) => log::error!("Could not prove command exit: {poll_error}"),
                         }
                     }
-                    log::error!("Owned xrandr child has not been reaped: {error}");
+                    log::error!("Owned command child has not been reaped: {error}");
                     // Keep ownership and bound retry CPU even if a wait syscall fails.
                     let result = unsafe { libc::poll(std::ptr::null_mut(), 0, 50) };
                     if result < 0 {
                         let error = io::Error::last_os_error();
                         if error.kind() != io::ErrorKind::Interrupted {
-                            log::error!("xrandr retirement retry wait failed: {error}");
+                            log::error!("Command retirement retry wait failed: {error}");
                         }
                     }
                 }
@@ -89,13 +89,17 @@ impl CommandChild {
 impl Drop for CommandChild {
     fn drop(&mut self) {
         if let Err(error) = self.retire() {
-            log::error!("Owned xrandr child exit status was unavailable: {error}");
+            log::error!("Owned command child exit status was unavailable: {error}");
         }
     }
 }
 
 pub(super) fn run(command: Command) -> io::Result<Output> {
-    run_with_limits(command, COMMAND_TIMEOUT, OUTPUT_LIMIT)
+    run_within(command, COMMAND_TIMEOUT)
+}
+
+pub(super) fn run_within(command: Command, timeout: Duration) -> io::Result<Output> {
+    run_with_limits(command, timeout, OUTPUT_LIMIT)
 }
 
 fn run_with_limits(mut command: Command, timeout: Duration, output_limit: usize) -> io::Result<Output> {
@@ -104,7 +108,7 @@ fn run_with_limits(mut command: Command, timeout: Duration, output_limit: usize)
         return Err(io::Error::last_os_error());
     }
     if disposition.sa_sigaction == libc::SIG_IGN || disposition.sa_flags & libc::SA_NOCLDWAIT != 0 {
-        return Err(io::Error::new(io::ErrorKind::Other, "xrandr requires retained child wait authority"));
+        return Err(io::Error::new(io::ErrorKind::Other, "command requires retained child wait authority"));
     }
     let deadline = Instant::now() + timeout;
     let child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
@@ -115,7 +119,7 @@ fn run_with_limits(mut command: Command, timeout: Duration, output_limit: usize)
     }
     owned.pidfd = Some(unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) });
     let Some(mut stdout) = owned.child.stdout.take() else {
-        return Err(io::Error::new(io::ErrorKind::Other, "xrandr stdout pipe is missing"));
+        return Err(io::Error::new(io::ErrorKind::Other, "command stdout pipe is missing"));
     };
     let flags = unsafe { libc::fcntl(stdout.as_raw_fd(), libc::F_GETFL) };
     if flags < 0 || unsafe { libc::fcntl(stdout.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
@@ -133,7 +137,7 @@ fn run_with_limits(mut command: Command, timeout: Duration, output_limit: usize)
         }
         if Instant::now() >= deadline {
             owned.retire()?;
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "xrandr command exceeded its deadline"));
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "command exceeded its deadline"));
         }
         let mut progressed = false;
         if !eof {
@@ -142,7 +146,7 @@ fn run_with_limits(mut command: Command, timeout: Duration, output_limit: usize)
                 Ok(count) => {
                     if count > output_limit.saturating_sub(bytes.len()) {
                         owned.retire()?;
-                        return Err(io::Error::new(io::ErrorKind::InvalidData, "xrandr output exceeds its limit"));
+                        return Err(io::Error::new(io::ErrorKind::InvalidData, "command output exceeds its limit"));
                     }
                     bytes.extend_from_slice(&buffer[..count]);
                     progressed = true;

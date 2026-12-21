@@ -5055,6 +5055,19 @@ baseline proves MediaProjection readiness survives two task removals/reopens and
 it does not drive connection-owned raw frames, projection/service replacement, stale callbacks, reconnect,
 actual presentation, or bounded-resource behavior. R-S11em owns the complete contract.
 
+The raw-video slot holds the current screen rather than one delivery of it (R-F5). `ImageReader` reports only
+changes, so the former 100 ms age limit and single-use read lost the last change after a slow round, and left a
+refresh, key-frame request or new viewer without a picture until the screen changed again. The slot now keeps the
+newest frame, with its pixel size and a sequence number, while capture is enabled for that exact generation. Each
+capturer keeps its own position, accepts only frames of its own size, and compares and copies without holding the slot
+lock. A changed screen size ends the capture run at the next poll. Disable, pipeline restart and generation
+retirement release the retained frame. A capturer's own copy lasts until its next poll finds capture off; if capture
+restarts before that poll, it lasts until a different frame replaces it or the run ends. Released memory is not
+overwritten. Audio keeps its single-use slot and one-second limit. Support is source reasoning only: the slot tests
+and the Android target have not been compiled or run with this change. A device must still show the first frame of a
+new or reattached virtual display, and refresh, late join, slow-link last change, rotation and projection stop on a
+static screen.
+
 **R-S11en/R-S11e-175 exact MainService status and explicit-stop lifecycle ownership — SOURCE IMPLEMENTED;
 TARGET/PACKAGE/DEVICE EVIDENCE OPEN.** One private serialized status owner publishes only the exact active
 service generation and MediaProjection readiness. Current begin is idempotent, replacement resets
@@ -12142,14 +12155,103 @@ sandbox implementation and checker-repair history remain in Git.
 
 ## Open residuals (tracked, not regressions)
 
-- **Linux wallpaper restoration — OPEN at the user's request, source finding.** The current remover saves
-  one path, but the pinned wallpaper.rs XFCE backend reads only the first `last-image`
-  property and writes all matching properties. Distinct display/workspace backgrounds
-  can therefore be replaced by that first path on restoration. The Linux wrapper also
-  ignores dark-background read/write errors. Exact per-property capture/restoration,
-  failure handling and isolated desktop verification remain required. No wallpaper
-  change, native reproduction or privilege-escalation claim is made. See the audit
-  journal's screenshot-capacity investigation for the pinned dependency reference.
+- **Linux wallpaper restoration — OPEN; corrected in source, no compile or native evidence yet.**
+  The pinned wallpaper.rs saved the first Xfce `last-image` and wrote it to every monitor and
+  workspace, its GNOME and Plasma paths were lossy too, dark-picture errors were dropped and
+  restoration errors reached only the debug log. Nothing survived a crash. In installed service mode
+  the option did nothing, because the service starts its server without `XDG_CURRENT_DESKTOP`, while
+  the settings page still offered it.
+  `src/platform/linux/wallpaper.rs` replaces it on Linux; the crate is now a Windows-only dependency.
+  - Only the picture style changes: `picture-options` on the GNOME family (one key for the light and
+    the dark picture) and `image-style` per configured monitor and workspace on Xfce. Picture paths
+    are never written. Other desktops, Plasma included, are refused without a change.
+  - The settings page and every server find the session the same way: through the environment that
+    the desktop uploaded to its user's systemd manager, admitted only for the X display in use. This
+    works inside the unit's own mount namespace, where the R-S11ht rule rightly hides the desktop's
+    processes. Without a systemd user manager the option is refused and not offered.
+  - The original styles are fsynced to a locked per-desktop record in the user's config directory
+    before the first change. The record is cleared only after every original was written back and
+    read again, which also settles a write whose confirmation was lost. A third value is the user's
+    and is left alone.
+  - The tools run as the session user from trusted fixed paths with a cleared environment, and die
+    with their server. Root is refused.
+  - The work runs off the runtime and holds the Remote cleanup lease. Final cleanup restores
+    resolutions first, then the background within three seconds. A failed restoration is logged and
+    kept in the record; it does not latch final cleanup, which would refuse later Remotes.
+
+  Supported by source reasoning over the product and the upstream desktop sources, plus `rustfmt`.
+  Unit tests of the record and of the hide, lost-reply, restore and recovery sequence are written
+  but have not run.
+  Still open: independent review, the Linux compile and those tests; recovery at server start (it
+  now runs at the next Remote login or removal, so a crash without a reconnect leaves the background
+  hidden until then); and native runs of the installed unit on Xfce with distinct backgrounds and on
+  GNOME with a dark picture, covering disconnect, SIGKILL, logout and a change made by the user.
+  Known limits: a picture that Xfce 4.20 draws for a never-configured monitor or workspace stays
+  visible; "None" chosen by the user while a record exists is undone; losing power or xfconfd within
+  five seconds after a restoration can bring the hidden style back; a style that came from a system
+  default is restored as an equal explicit user value; and a user with two simultaneous sessions may
+  see the option in the one that is not served.
+
+- **Pre-key admission and the macOS credential replica (R-T1/R-T12/R-S9/R-S10/R-P14b) — source corrected;
+  compile and native acceptance OPEN.** Unauthenticated connections no longer cause credential IPC or
+  change credential state on any platform.
+  - *macOS credential.* One timer-driven owner in the LaunchAgent renews the replica
+    (`src/ipc/credential_replica.rs`). It is a lease that ends 5 seconds after it was requested; `Config`
+    enforces the end wherever a credential is read or an authorization is committed. The root service
+    reports a password change one lease after storing it. Other local accounts are refused before they
+    occupy the credential budget.
+  - *Slots* (`src/direct_service/prekey_admission.rs`). There are 256. One source can hold at most 128;
+    while 128 or fewer are free, a source that holds 8 is refused. The whole handshake ends within
+    10 seconds, and a failed one keeps its slot for at least 1 second. Loopback counts as one source.
+  - *Accept loop.* Guess-limited sources are refused before they get a slot. Refusals, and accept errors
+    that peers can cause, draw on a budget of 4,000 per second instead of pausing the loop each time;
+    only a lack of resources backs off. The macOS server raises its 256-descriptor soft limit.
+  - *Viewer.* It waits for step 4 no longer than the server's deadline, and only a prompt close after
+    step 3 still suggests a wrong password. Silence is a transport failure without a password prompt, but
+    it still needs a manual reconnect.
+
+  **Specification changes made with this item.** R-S9 required a live read of the stored PRS and effect on
+  the next connection. A service-owned macOS server cannot do that without privileged IPC for every
+  unauthenticated connection, so R-S9 now fixes the outcome: a change is reported only when no older
+  credential can authenticate. A leased replica ends within 5 seconds of its request. The owner of any other
+  replica delivers the new credential, or stops the process that holds the old one, within 5 seconds of
+  storing the change. R-T1(a) allowed only
+  lowering the soft descriptor limit; macOS starts below what the bounded slots need, so raising it within
+  the hard limit is now allowed there. R-T1(b) now lets a failed handshake keep its permit briefly, because
+  that is what bounds the handshake rate; lets a per-source cap act once half of the permits are taken,
+  because a cap that acts only on a full table protects nobody; and requires the token bucket for refused
+  connections instead of preferring one for all.
+
+  **Still open.**
+  - *Linux does not meet the new R-S9 bound.* Its replica is not a lease. If the service child does not
+    confirm a new credential, root retries for up to 600 seconds (`src/ipc.rs`,
+    `PASSWORD_MUTATION_RECOVERY_TIMEOUT` in `complete_main_password_mutation`) before it stops the service
+    generation, and the child can accept the former password until then. The change is not reported as
+    applied meanwhile. The `linux-service-child` slice, now in review, replaces this with a 3-second bound
+    after which the child is killed.
+  - *macOS `_service` and `_service_password` take a permit before they look at the peer's account*
+    (`run_service_ipc`), so another local account can occupy them and delay a password change. They need the
+    check that `_service_credential` now has.
+  - *"Applied" is reported exactly when the lease ends.* The lease check and the authorization that follows
+    it are not atomic with time, so a session admitted at the last instant can complete just after the
+    report. Report about 250 ms after the lease ends.
+  - *Automatic retry is decided by text.* `check_if_retry` (`src/client.rs:4716`) refuses to retry any error
+    whose text contains "handshake", which includes every handshake transport failure. Replace it with a
+    rule on the typed error.
+  - *Redundant macOS reads.* Three macOS-only generation reads in
+    `send_logon_response_and_keep_alive` (`src/server/connection.rs`) date from when a read refreshed the
+    replica. The generation callback after each now decides alone; delete them.
+  - *The refusal limit is not measured.* Above 4,000 refused connections per second the backlog fills and
+    the owner's attempts are dropped too. Measure the cost of a refusal, then raise the limit.
+  - *Loopback in the R-S10 guess limiter.* Each loopback address is still its own source, so a local process
+    gets ten guesses a minute per address, bounded by 128 handshakes per second. Folding them needs another
+    unrelated source for the container limiter stage, whose network has only loopback, and for the receipt
+    that `smoke-verifier-vm-authority*.sh` pins.
+  - *Inherent.* A flood from 17 or more sources, or an attacker behind the owner's own address, can still
+    deny logins.
+  - *Required evidence.* Linux, Windows, Android and macOS compiles; the focused tests; an owner login under
+    one-source and distributed floods; connect-and-reset on Windows; and, on macOS, password change, console
+    switch, service restart, renewal failure and descriptor limit with the signed artifacts.
 
 - **Linux service-child lifecycle ownership — OPEN.** Source topology and release-gate
   wiring are implemented; exact-current installed/cold-artifact acceptance remains OPEN.
@@ -17370,12 +17472,13 @@ a successor; active failure wakes the worker without another packet.
 `OwnedMediaThread` and the bounded completion pool retain close/join authority.
 Controlled playback keeps accepted-call input authority and its separate format.
 
-Android `FrameRaw` consumer handoff swaps the owned frame and returns cleared
-destination storage for reuse. Ingress still copies JNI bytes synchronously.
-Reservation before borrowing/copying preserves pending bytes, allocation, original
-freshness and generation on refusal; expired frames remain expired and later
-successful publication recovers. Existing enable/comparison/timeout/generation
-guards remain.
+Android `FrameRaw`, which now carries audio only, swaps the owned frame at
+consumer handoff and returns cleared destination storage for reuse. Ingress
+still copies JNI bytes synchronously. Reservation before borrowing/copying
+preserves pending bytes, allocation and original freshness on refusal; expired
+frames remain expired and later
+successful publication recovers. Existing enable/comparison/timeout guards
+remain. Video uses the generation-owned slot described under R-S11em.
 
 | Surface / named source | Accepted observation and material limit | Retained capsule |
 | --- | --- | --- |

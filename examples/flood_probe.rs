@@ -2,11 +2,11 @@
 //! connection-flood bound). NOT shipped.
 //!
 //! Opens many pre-key TCP connections to the loopback `--server` and HOLDS them without ever
-//! sending the CPace step1, so each occupies a `PREKEY_HANDSHAKE_SLOTS` permit (budget 256) while
-//! its `run_responder` blocks waiting for the first frame. Past the budget the server MUST
-//! CAPACITY-shed the excess (R-T1) — a capacity shed, never a per-source ban (R-S10) — which it
-//! records in the rate-limited `R-S10/R-T12 security summary … shed=N`. Retries past the
-//! transient TCP backlog (128) so enough connections are accepted to cross the 256 budget.
+//! sending the CPace step1, so each occupies a `PREKEY_HANDSHAKE_SLOTS` slot while its
+//! `run_responder` blocks waiting for the first frame. One source may hold half of the 256 slots.
+//! Past that the server MUST CAPACITY-shed the excess (R-T1) — a capacity shed, never a per-source
+//! ban (R-S10) — which it records in the rate-limited `R-S10/R-T12 security summary … shed=N`.
+//! Retries past the transient TCP backlog (128) so enough connections are accepted to get there.
 //!
 //! Usage: `flood_probe <addr> <count>`
 use std::time::Duration;

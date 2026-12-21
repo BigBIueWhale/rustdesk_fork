@@ -871,6 +871,8 @@ lazy_static::lazy_static! {
     pub static ref HARD_SETTINGS: RwLock<HashMap<String, String>> = Default::default();
     pub static ref BUILTIN_SETTINGS: RwLock<HashMap<String, String>> = Default::default();
     static ref RUNTIME_PERMANENT_PASSWORD_PRS: RwLock<Option<String>> = RwLock::new(None);
+    // Set only where the runtime PRS is a lease: from this moment on, this process has no credential.
+    static ref RUNTIME_PERMANENT_PASSWORD_LEASE_END: RwLock<Option<Instant>> = RwLock::new(None);
     // This lock is the credential publication/authorization linearization point. Writers hold it
     // while publishing a changed persisted or runtime credential and advancing the generation;
     // a new session holds the read side while validating its captured generation and committing
@@ -3665,8 +3667,10 @@ impl Config {
 
     /// R-P1: the live CPace PRS — the memory-hard Argon2id hash (fixed salt)
     /// (base64), NOT the plaintext. Empty when no credential is stored — the handshake
-    /// then has no shared secret and fails closed. Read fresh on every connection (no
-    /// caching), so a `--password` change (R-D2) takes effect on the next handshake.
+    /// then has no shared secret and fails closed. Read from this process's memory on every
+    /// connection: the stored credential, or the runtime replica of a service-owned one. A
+    /// replica follows a `--password` change (R-D2) before the change is reported as applied; a
+    /// leased replica (macOS) counts as `Empty` once its lease has ended.
     /// The CPace layer applies NFC and the non-empty check (R-P1/R-S9); on this ASCII
     /// base64 string the NFC pass is a harmless no-op.
     pub fn read_permanent_password_prs() -> PermanentPasswordPrsRead {
@@ -3675,6 +3679,9 @@ impl Config {
     }
 
     fn read_permanent_password_prs_unlocked() -> PermanentPasswordPrsRead {
+        if Self::runtime_permanent_password_lease_has_ended() {
+            return PermanentPasswordPrsRead::Empty;
+        }
         if let Some(prs) = RUNTIME_PERMANENT_PASSWORD_PRS.read().unwrap().as_ref() {
             return if prs.is_empty() {
                 PermanentPasswordPrsRead::Empty
@@ -3701,15 +3708,16 @@ impl Config {
         }
     }
 
-    /// Runs `authorize` only if `generation` is still current. The generation read lock remains
-    /// held through the synchronous callback, making the callback's authorization transition and
-    /// credential publication mutually exclusive.
+    /// Runs `authorize` only if `generation` is still current and the credential's lease, if it
+    /// has one, has not ended. The generation read lock remains held through the synchronous
+    /// callback, making the callback's authorization transition and credential publication
+    /// mutually exclusive.
     pub fn with_current_permanent_password_generation<T>(
         generation: u64,
         authorize: impl FnOnce() -> T,
     ) -> Option<T> {
         let current = PERMANENT_PASSWORD_CREDENTIAL_GENERATION.read().unwrap();
-        if *current != generation {
+        if *current != generation || Self::runtime_permanent_password_lease_has_ended() {
             return None;
         }
         Some(authorize())
@@ -3750,6 +3758,22 @@ impl Config {
         *runtime_prs = Some(prs.to_owned());
         advance_permanent_password_credential_generation(&mut generation);
         Ok(true)
+    }
+
+    /// Make the runtime PRS a lease that ends at `end`, or move the end of its lease.
+    ///
+    /// After the end this process has no credential: reads are `Empty`, no captured generation
+    /// authorizes, and the user's own stored credential does not stand in. A caller that extends
+    /// the lease has already installed the PRS the extension is for.
+    pub fn set_runtime_permanent_password_lease_end(end: Instant) {
+        *RUNTIME_PERMANENT_PASSWORD_LEASE_END.write().unwrap() = Some(end);
+    }
+
+    fn runtime_permanent_password_lease_has_ended() -> bool {
+        RUNTIME_PERMANENT_PASSWORD_LEASE_END
+            .read()
+            .unwrap()
+            .is_some_and(|end| Instant::now() >= end)
     }
 
     fn permanent_password_prs_from_storage(storage: &str, salt: &str) -> Result<String> {

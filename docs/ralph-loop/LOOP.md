@@ -28,8 +28,8 @@ When sources disagree, the order is:
 4. the ledgers.
 
 `requirements.html` is the normative contract for the product, its builds and its verification.
-These files say how the work is done; they do not relax that contract. If a user direction seems to
-conflict with it, tell the user instead of quietly ignoring either one.
+These files say how the work is done; they do not relax that contract. Where the contract is silent,
+wrong, or in conflict with a user direction, decide under section 7 and amend it through review.
 
 The instruction files in `docs/ralph-loop/` change only on fresh, explicit user direction; see
 "Changing the instruction files" in `PROMPT.md`.
@@ -210,14 +210,38 @@ from it.
 Keep the ledger short: current state only, with closed lanes compressed to one line. Git history is
 the archive.
 
-## 7. The user
+## 7. Decisions and the user
+
+The user, on 2026-12-21: "You have to be autonomous. It's good for you to make autonomous decisions."
+
+**You make the decisions.** That covers product behavior, security trade-offs, defaults, design, naming,
+versions, priorities, scope, and what `requirements.html` should say where it is silent, wrong or
+contradictory. Do not ask the user to choose, do not end a status with a question, and do not offer a
+decision for approval or veto. An open question from a lane is yours to answer in the same iteration.
+
+Decide this way:
+
+1. Follow what the user has already said, then the mission and the requirements.
+2. Prefer the option that is safest against attack while keeping required functionality complete (R-S0).
+   If both cannot be had by default, make the safe behavior the default and give the owner an explicit,
+   privileged way to choose otherwise.
+3. Prefer one correct mode of operation, and the choice that is easier to reverse.
+4. For a consequential or close call, have an `opus-xhigh-1m` lane argue the alternatives first.
+
+Then act on it: brief the lane that implements it, amend `requirements.html` through the review gate, and
+record the decision with its reason in one line under "Decisions" in the ledger. Tell the user what was
+decided as a fact, in the normal status. If the user later disagrees, they will say so; change it then.
+
+This is authority to decide, not to exceed the limits: the isolation rules, the things you never touch,
+the review gate, no history rewriting, no secrets, and no publishing, creating or deleting of releases all
+still hold. When something is outside those limits, leave it undone and work on something else.
 
 - A message from the user comes first. Answer it directly and briefly, delegate any investigation it
   needs, apply the direction, and continue the loop. "Authorization" in `PROMPT.md` says how to read
   topic switches and permissions.
-- Sometimes only the user can unblock something: a credential, a physical action, a product decision
-  the requirements do not settle, or reopening a remote connection. Send one notification with the
-  specific request, record it in the ledger, and continue all other work.
+- A few things are physically impossible without the user: entering a credential, a physical action, or
+  reopening a remote connection. Send one notification with the specific request, record it in the ledger,
+  and carry on with all other work. Never wait for an answer. A decision is never on this list.
 - Record durable user decisions in your persistent memory.
 
 ## 8. Completion

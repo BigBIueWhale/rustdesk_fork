@@ -39,10 +39,14 @@ still holds the run's lock, and a VM whose monitor or supervisor dies is stopped
 The launchers take the machine's RAM-heavy slot (`locks/heavy.lock` on the SSD)
 themselves and wait up to six hours for the job that holds it. **Do not hold that
 lock around a launcher**: it cannot get a slot that its own caller holds, so it
-refuses at once. Exit status 75 means that the slot, RAM or disk was not available
-and nothing was tested; any other failure is a real one. Run anything that may
-queue detached, and leave the worktree unchanged until it ends: the commit is fixed
-before the wait, and later changes make the run fail.
+refuses at once with status 2, as for other wrong usage; do not retry that. Status 75
+means that the slot, RAM or disk was not available, so a retry may succeed. Nothing
+was tested in either case; any other failure is a real one.
+
+Run anything that may queue detached. The source is checked before the wait and
+again as soon as the slot is taken, and the run refuses if it changed in between.
+Leave the worktree unchanged until the run ends: every run compares its harness
+files again at the end, and some workloads compare the whole tree.
 
 Follow [AGENTS.md](../AGENTS.md) before launching a VM. Separate media and Windows
 VM paths require equivalent storage admission, limits, isolation and joined

@@ -36,6 +36,8 @@ OVERLAY_RATE = 128 * 1024 ** 2
 SLOT_WAIT_SECONDS = 6 * 3600
 # EX_TEMPFAIL: resources are taken or short, nothing was tested, and a retry may succeed.
 NOT_ADMITTED = 75
+# As for other wrong usage: nothing was tested, and a retry cannot succeed.
+WRONG_USAGE = 2
 
 # The only definition of where VM storage lives; the shell reads it through `locate`.
 STORAGE_MOUNT = Path('/media/user/EDK8')
@@ -160,7 +162,11 @@ def storage_limits(profile, memory_mib):
 
 
 class NotAdmitted(ValueError):
-    pass
+    status = NOT_ADMITTED
+
+
+class CalledWithSlot(NotAdmitted):
+    status = WRONG_USAGE
 
 
 def require(condition, message):
@@ -193,13 +199,20 @@ def holds_lock(pid, path):
     """Whether a process has the open file that owns the exclusive lock on `path`."""
     target = os.stat(path, follow_symlinks=False)
     lock = f'{os.major(target.st_dev):02x}:{os.minor(target.st_dev):02x}:{target.st_ino}'
+    gone = (FileNotFoundError, PermissionError, ProcessLookupError)
     try:
-        for entry in os.scandir(f'/proc/{pid}/fdinfo'):
-            for line in Path(entry.path).read_text().splitlines():
-                if line.startswith('lock:') and 'FLOCK' in line and lock in line.split():
-                    return True
-    except (FileNotFoundError, PermissionError, ProcessLookupError):
-        pass
+        descriptors = os.listdir(f'/proc/{pid}/fdinfo')
+    except gone:
+        return False
+    for descriptor in descriptors:
+        try:
+            lines = Path(f'/proc/{pid}/fdinfo/{descriptor}').read_text().splitlines()
+        except gone:
+            # This descriptor closed during the scan; the others still count.
+            continue
+        if any(line.startswith('lock:') and 'FLOCK' in line and lock in line.split()
+               for line in lines):
+            return True
     return False
 
 
@@ -362,9 +375,10 @@ def hold(descriptor, path, refusal, busy=None):
 
 def wait_for_slot(descriptor):
     # Whoever started this command and holds the slot is waiting for us: never wait back.
-    admit_only(not any(holds_lock(pid, HEAVY_SLOT) for pid in ancestors()),
-               f'VM refused: a caller of this command holds the RAM-heavy slot {HEAVY_SLOT}. '
-               'The launcher takes the slot itself; run it without holding that lock')
+    if any(holds_lock(pid, HEAVY_SLOT) for pid in ancestors()):
+        raise CalledWithSlot(
+            f'VM refused: a caller of this command holds the RAM-heavy slot {HEAVY_SLOT}. '
+            'The launcher takes the slot itself; run it without holding that lock')
     print(f'waiting up to {SLOT_WAIT_SECONDS // 60} minutes for the RAM-heavy slot {HEAVY_SLOT}',
           file=sys.stderr, flush=True)
 
@@ -885,4 +899,4 @@ if __name__ == '__main__':
         main()
     except NotAdmitted as refusal:
         print(refusal, file=sys.stderr)
-        sys.exit(NOT_ADMITTED)
+        sys.exit(refusal.status)

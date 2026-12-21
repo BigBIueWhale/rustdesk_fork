@@ -642,18 +642,38 @@ done
 [ -d "$INPUT_ROOT" ] && [ ! -L "$INPUT_ROOT" ] \
     && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$INPUT_ROOT")" = "$HOST_UID:$HOST_GID:700" ] \
     || fail 'authenticated VM inputs are absent; run scripts/online-fetch.sh --verifier-vm-inputs'
-[ "$(git_closed -C "$REPO_ROOT" symbolic-ref --quiet HEAD)" = refs/heads/master ] \
-    || fail 'online acquisition requires the one checked-out master authority'
-SOURCE_COMMIT="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{commit}')" \
-    || fail 'cannot resolve the acquisition source commit'
-SOURCE_TREE="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{tree}')" \
-    || fail 'cannot resolve the acquisition source tree'
-[ "$SOURCE_COMMIT" = "$(git_closed -C "$REPO_ROOT" rev-parse --verify refs/heads/master)" ] \
-    || fail 'checked-out source differs from master'
-[ -z "$(git_closed -C "$REPO_ROOT" status --porcelain=v1 --untracked-files=all)" ] \
-    || fail 'online acquisition requires a clean source tree'
-[ -z "$(git_closed -C "$REPO_ROOT" for-each-ref --format='%(refname)' refs/replace)" ] \
-    || fail 'Git replacement refs are forbidden'
+SOURCE_COMMIT=
+SOURCE_TREE=
+admit_source() {
+    local earlier=$SOURCE_COMMIT unwatched_sources source
+    [ "$(git_closed -C "$REPO_ROOT" symbolic-ref --quiet HEAD)" = refs/heads/master ] \
+        || fail 'online acquisition requires the one checked-out master authority'
+    SOURCE_COMMIT="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{commit}')" \
+        || fail 'cannot resolve the acquisition source commit'
+    SOURCE_TREE="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{tree}')" \
+        || fail 'cannot resolve the acquisition source tree'
+    [ "$SOURCE_COMMIT" = "$(git_closed -C "$REPO_ROOT" rev-parse --verify refs/heads/master)" ] \
+        || fail 'checked-out source differs from master'
+    [ -z "$(git_closed -C "$REPO_ROOT" status --porcelain=v1 --untracked-files=all)" ] \
+        || fail 'online acquisition requires a clean source tree'
+    [ -z "$(git_closed -C "$REPO_ROOT" for-each-ref --format='%(refname)' refs/replace)" ] \
+        || fail 'Git replacement refs are forbidden'
+    [ "${earlier:-$SOURCE_COMMIT}" = "$SOURCE_COMMIT" ] \
+        || fail 'the source commit changed while the run waited for its slot'
+    unwatched_sources="$(git_closed -C "$REPO_ROOT" ls-files -v | /usr/bin/awk '!/^H / { print }')" \
+        || fail 'cannot inspect the source index flags'
+    [ -z "$unwatched_sources" ] || fail 'the index hides source changes from git status'
+    for source in vm-transient-storage.py vm-transient-storage.sh verify-private-tree-closure.py; do
+        [ "$(git_closed hash-object --no-filters -- "$SCRIPT_DIR/$source")" = \
+          "$(git_closed -C "$REPO_ROOT" rev-parse --verify "$SOURCE_COMMIT:scripts/$source")" ] \
+            || fail "host helper differs from its committed bytes: $source"
+    done
+}
+# Refuse a wrong source before the wait for the slot, and one that changed during it. The
+# request's own checks then run after the wait.
+admit_source
+vm_storage_preflight
+admit_source
 if [ "$REQUEST" = --maintenance-acquire-verifier-media-kernel ]; then
     candidate="$REPO_ROOT/online/candidates/verifier-media-kernel"
     [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
@@ -732,7 +752,6 @@ if [ -e "$RUN_ROOT" ] || [ -L "$RUN_ROOT" ]; then
 else
     /usr/bin/install -d -m 0700 -- "$RUN_ROOT"
 fi
-vm_storage_preflight
 reserve_verifier_run
 reserve_vm_storage
 for input in "$BASE:$SIZE_DEBIAN_SYSTEMD_SMOKE_IMAGE" \

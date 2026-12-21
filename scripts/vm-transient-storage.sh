@@ -244,9 +244,12 @@ vm_bound() {
     exec /usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" bound --parent "$$" --command "$@"
 }
 
-# Status 75 means that resources were taken or short and nothing was tested.
+# Nothing was tested when resources were taken or short (75, a retry may succeed) or when a
+# caller of the launcher holds the slot (2, as for other wrong usage: a retry cannot).
 vm_refuse() {
-    [ "$1" -ne 75 ] || { printf 'VM not admitted; nothing was tested\n' >&2; exit 75; }
+    case "$1" in
+        2|75) printf 'VM not admitted; nothing was tested\n' >&2; exit "$1" ;;
+    esac
     fail "$2"
 }
 

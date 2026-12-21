@@ -153,6 +153,10 @@ upstream history. The first accepted execution is
 `libyuv port: ok functions=14 identical_shapes=152064 overflows_before=55 overflows_after=0
 null_writes_before=4 null_writes_after=0 arch=x64`
 
+`identical_shapes` counts comparisons: 3,168 image shapes (132 widths, 8 heights, 3 paddings) for each
+of 16 calls at 3 instruction levels. `overflows_before` counts the call and mode cases that overflow in
+the unpatched source, not distinct defects.
+
 Its output is `evidence/vm-storage/libyuv-port-tests-run.HPjp1vE1Uj.serial.log` on the SSD (SHA-256
 `73a53c6bcf86fc2007b961c8b247f26eb862a7e2446489e216b16146833a5e16`). It covers the port as patched,
 compiled by that compiler for x64, on a CPU with AVX2 and without AVX-512. It does not cover NEON, any

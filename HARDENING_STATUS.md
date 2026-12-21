@@ -8202,7 +8202,8 @@ guest memory plus 1 GiB overhead and 6 GiB host headroom; disk admission is the 
 of headroom for the disk's other projects. The live monitor enforces the scratch limit, both
 headrooms, a 3 GiB limit on a published artifact and a 1 GiB limit on run diagnostics. The launchers take
 the machine-wide RAM-heavy slot themselves, wait for it up to six hours, and refuse at once when one of
-their own callers holds it. Exit status 75 means that resources were unavailable and nothing was tested.
+their own callers holds it. Exit status 75 means that resources were unavailable, and 2 that a caller holds the slot; neither tested
+anything. The source is checked before the wait and again once the slot is taken.
 
 No single process death leaves a guest without its monitor or a lock with an orphan. Every process of a
 run inherits three locks: the slot, the shared input root and the workspace root. The kernel kills the
@@ -8229,7 +8230,7 @@ Evidence from the real launcher, kept in the SSD directory `evidence/vm-storage/
   monitor, supervisor and deadline process with the guest running, then repeated TERM. QEMU was gone within
   0.07 s of the last three SIGKILLs, and after every case the slot was free within 0.85 s with no process
   left. The two killed launchers blocked the next run until the documented recovery. A slot held by the
-  caller was refused with status 75 in 0.25 s; one held by another job was waited for.
+  caller was refused in 0.25 s; one held by another job was waited for.
 - At lane commit `37bfa737`, cold boot derivation (`base-readonly.log`) and the run-admission cases
   (`run-admission.log`) passed. The native helper cases passed in `--ledger-token-count`.
 
@@ -8246,7 +8247,7 @@ The per-profile figures below that count RAM scratch are historical measurements
 reserves 16 GiB scratch with an 8 GiB overlay ceiling. The ordinary filesystem-test profile uses 6 GiB scratch and
 a 4 GiB overlay ceiling with its unchanged 6 GiB guest, for a 19 GiB admission floor. Its prepared
 inputs must occupy at most 2 GiB before launch, reserving the full overlay ceiling independently
-of monitor polling. Its VM deadline is 300 seconds; the complete existing filesystem workload,
+of monitor polling. Its VM deadline is 450 seconds plus 32 for writing the overlay to the SSD; the complete existing filesystem workload,
 5 GiB container, source/input authority and all outcome checks remain. The named Linux execution
 at `432cd6d1` below passed with this profile. The credential-dialog profile uses
 7 GiB scratch/6 GiB overlay with its unchanged 4 GiB guest, for 18 GiB admission and
@@ -8255,7 +8256,7 @@ scratch and 6,133,387,264 bytes of overlay.
 Exact source `bca72101` now passes its 54 tests and three parser controls in 292 VM seconds
 with 6,375,006,208 bytes of scratch and 6,215,176,192 bytes of overlay. The earlier partial
 formatter/compiler failures remain retained; current acceptance is the named warm-boot dialog
-transaction only. Its 120-second test/300-second VM budgets, bridge generation and complete
+transaction only. Its 120-second test budget, its VM deadline of 600 seconds plus 48 for the overlay, bridge generation and complete
 outcome checks remain. Other lanes retain their selected storage profiles.
 Other file ceilings remain 5 GiB input ISO, 256 MiB source and
 8 MiB seed. QEMU initializes shared RAM while paused; its direct supervisor

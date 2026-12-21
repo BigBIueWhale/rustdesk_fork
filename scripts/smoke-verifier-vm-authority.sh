@@ -3148,11 +3148,14 @@ done
 # release parent's detached snapshot to the commit of the release artifact.
 FOCUSED_TEST_COMMIT=
 FOCUSED_TEST_TREE=
-if [ "$MODE" != debian-systemd-lifecycle ]; then
+admit_source() {
+    local earlier=$FOCUSED_TEST_COMMIT source
     FOCUSED_TEST_COMMIT="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{commit}')" \
         || fail 'cannot resolve the source commit'
     FOCUSED_TEST_TREE="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{tree}')" \
         || fail 'cannot resolve the source tree'
+    [ "${earlier:-$FOCUSED_TEST_COMMIT}" = "$FOCUSED_TEST_COMMIT" ] \
+        || fail 'the source commit changed while the run waited for its slot'
     pushed_commit="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'refs/remotes/origin/master^{commit}')" \
         || fail 'cannot resolve pushed master'
     head_status=0
@@ -3173,6 +3176,19 @@ if [ "$MODE" != debian-systemd-lifecycle ]; then
     replacement_refs="$(git_closed -C "$REPO_ROOT" for-each-ref --format='%(refname)' refs/replace)" \
         || fail 'cannot inspect Git replacement refs'
     [ -z "$replacement_refs" ] || fail 'Git replacement refs are forbidden'
+    # These run on the host before the full harness source check.
+    for source in "$VM_STORAGE_SOURCE" "$SCRIPT_DIR/vm-transient-storage.sh" "$CLEANUP_HELPER"; do
+        verify_committed_test_source "$source"
+    done
+}
+if [ "$MODE" = debian-systemd-lifecycle ]; then
+    vm_storage_preflight
+else
+    # Refuse a wrong source before the wait for the slot, and one that changed during it.
+    # Every later check of sources and inputs then runs after the wait.
+    admit_source
+    vm_storage_preflight
+    admit_source
     source_landed=no
     ! git_closed -C "$REPO_ROOT" merge-base --is-ancestor "$FOCUSED_TEST_COMMIT" "$pushed_commit" \
         || source_landed=yes
@@ -3403,7 +3419,6 @@ if [ "$FLUTTER_APP_REPLAY" -eq 1 ]; then
     printf 'LINUX_FLUTTER_REPLAY_INPUT_CONTRACT=pass app_commit=%s provider_commit=%s files=3 equality=git-blob\n' \
         "$FLUTTER_APP_COMMIT" "$FLUTTER_REPLAY_INPUT_SOURCE"
 fi
-vm_storage_preflight
 reserve_verifier_run
 if [ "$MODE" = android-emulator-app ] || [ "$MODE" = android-peer-build ] \
    || [ "$MODE" = linux-flutter-engine-build ] || [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then

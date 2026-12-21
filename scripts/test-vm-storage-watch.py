@@ -486,7 +486,7 @@ def slot_worker(helper, base, seconds):
     try:
         subject.hold(slot, subject.HEAVY_SLOT, '', subject.wait_for_slot)
     except subject.NotAdmitted as refusal:
-        print(refusal)
+        print(refusal.status, refusal)
     else:
         print('admitted')
 
@@ -514,16 +514,17 @@ def run_lock_cases(helper):
         assert refused(hold, second, slot, 'busy') == 'busy', 'the lock ended with its helper'
         # This fixture holds the slot and calls the requester, which must not wait for it.
         answer, elapsed = request(60)
-        assert 'a caller of this command holds' in answer and elapsed < 5, (answer, elapsed)
+        assert answer.startswith('2 VM refused: a caller of this command holds'), answer
+        assert elapsed < 5, elapsed
         os.close(first)
-        for hold_seconds, wait_seconds, expected in ((1, 30, 'admitted'), (4, 1, 'did not become free')):
+        for hold_seconds, wait_seconds, expected in ((1, 30, 'admitted'), (4, 1, '75 VM refused:')):
             holder = subprocess.Popen(['/usr/bin/flock', str(slot), '/usr/bin/sleep', str(hold_seconds)])
             while not refused(hold, second, slot, 'busy'):
                 # Taken too early: give the slot back until the other job has it.
                 fcntl.flock(second, fcntl.LOCK_UN)
                 time.sleep(0.02)
             answer, _ = request(wait_seconds)
-            assert expected in answer, answer
+            assert answer.startswith(expected), answer
             holder.wait(timeout=10)
         assert not refused(hold, second, slot, 'busy'), 'a released lock was refused'
         (base / 'other').touch(mode=0o600)

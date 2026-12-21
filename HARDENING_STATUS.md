@@ -1218,10 +1218,6 @@ cleanup/profile draft is retained in stash `000d0b21d4a3d77909197fde7629ef1f7048
 it has no accepted compilation or native result.
  chat lifecycle work stays open.
 
-**Checkpoint (2026-10-28):** The new October RustSec advisory/reachability review
-remains OPEN after read-only research. No dependency update, decoder
-regression or fresh advisory scan ran.
-
 **Checkpoint (2026-10-28):** Parent-build and option-ack integration validation
 remain OPEN. Diagnostic correction `b33e9f58` is committed; no current
 parent compilation or native option-ack run followed it. Audio device-selection
@@ -1820,7 +1816,7 @@ timings and process/private/RAM cleanup.
 | Text/fonts, `5de34d94` / `9752caf6` | Removed unused `extended_text`, `google_fonts`, `extended_text_library`; the local path-label widget and terminal monospace family already replaced their consumers. Offline enforced-lock resolution, sixteen rendered path-label cases, three scoped parser controls and inventory pass. Initial failure came from selecting the open models parser controls. | `fonts-labels-9752caf6.json`; `fonts-inventory-9752caf6.json`; initial refusal: `fonts-labels-5de34d94.json` |
 | UI dependencies, `c1613852` / `8d6d8707` | Removed unused `contextmenu`, `flex_color_picker`, `after_layout`, `animations`, `flex_seed_scheme`, `dropdown_button2` and the direct HTTP declaration. Tuple/HTTP remain transitive; SQLite remains required/pinned. The first snapshot passes 61 menu/widget cases and inventory; the second passes offline enforced-lock resolution, fresh bridge generation, twelve combo-box/widget cases, three parser controls and inventory. | `ui-deps-{menu,inventory}-c1613852.json`; `dropdown-{widget,inventory}-8d6d8707.json` |
 | Candidate Flutter lock, `59b51e80` | Removed the same eleven orphaned packages without upgrading retained records. Strict offline resolution, fresh bridge generation and the complete Linux build pass as recorded in Current Verdict. Additional artifact inventory remains OPEN; SDK promotion remains OPEN. | Current Verdict's candidate-SDK evidence |
-| Unused TLS builder, `c2fafa4d` | Deleted callerless `hbb_common::verifier`, four direct declarations and exclusive `tokio-rustls` / `webpki-roots`. Pinned Cargo 1.75 retains shared `ring` through `rustls-webpki` and removes inactive `rustls` log/ring edges. Offline locked build passes nineteen controller tests; inventory matches. Android platform-verifier JNI/Gradle, direct TCP/CPace and shared dependencies remain. Dormant-code retirement does not demonstrate a live LPE. | `unused-tls-builder-e8ebc14d.json` |
+| Unused TLS builder, `c2fafa4d` | Deleted callerless `hbb_common::verifier`, four direct declarations and exclusive `tokio-rustls` / `webpki-roots`. Pinned Cargo 1.75 retains shared `ring` through `rustls-webpki` and removes inactive `rustls` log/ring edges. Offline locked build passes nineteen controller tests; inventory matches. The Android platform verifier, which it kept, has since been removed (`cdf848e5`). Dormant-code retirement does not demonstrate a live LPE. | `unused-tls-builder-e8ebc14d.json` |
 | Clipboard dependency chain, `546fa719` / `12dc3926` | Removed eight unused declarations and five exclusive records: Git `x11-clipboard` 0.8.1, `x11rb` / `x11rb-protocol` 0.12.0, `gethostname` 0.3.0, `winapi-wsapoll` 0.1.2. Active X11 listener, registry `x11-clipboard` 0.9.2 and file-copy feature remain. The runner seeds its private lock from the root lock, selects fixture/clipboard together and requires file-copy, within unchanged 1-GiB container / 2-GiB guest limits. Pinned Rust 1.75 passes 43 helper/FD, dispatcher and routing cases with unchanged executables; inventory passes after reconciling earlier Wayland-removal drift. Publication is controlled; mounted FUSE and desktop clipboard sessions were not exercised. | `clipboard-dependencies-12dc3926.json` |
 
 Earlier inventory reconciliation, WebM, Wake-on-LAN, interface, OpenSSL and ZIP
@@ -15102,8 +15098,8 @@ sandbox implementation and checker-repair history remain in Git.
   complete canonical closure, current cold/release/signed artifacts, native/device and display/session
   behavior, performance/soak and external review remain OPEN. No pin, product, scanner, freshness
   rule or broader release acceptance changed in this current-state ledger correction.
-- **R-S11dg/R-S11e-125 — Rust advisory execution authority — CURRENT NO-NIC
-  RUSTSEC SCAN PASS 2026-09-22; RELEASE EVIDENCE OPEN.** `scripts/audit.sh`
+- **R-S11dg/R-S11e-125 — Rust advisory execution authority — SNAPSHOT EXPIRED
+  2026-10-15; LAST SCAN PASS 2026-09-22; RELEASE EVIDENCE OPEN.** `scripts/audit.sh`
   refuses UID/GID zero and authenticates R-S11dh before reading repository audit
   inputs or creating scratch. Both immutable-image inspections and all three
   bounded preflight/scanner launches use only the fixed guest client,
@@ -16288,19 +16284,36 @@ sandbox implementation and checker-repair history remain in Git.
   bundle, including the Apple gate and the release-gate ledger/requirements
   wording, so future Apple-source drift fails release verification rather than passing a
   "complete/proven" milestone silently.
-- **R-R3 dependency-advisory gates** — `scripts/audit.sh` now separates image acquisition from verdict execution,
-  uses only one exact local image content ID, verifies its acquisition metadata, scanner bytes, toolchain, and exact
-  RustSec checkout, enforces an unoverrideable 90-day database-age ceiling, and runs both `cargo-audit` and
-  locked/offline `cargo-deny check advisories` nonroot with no pull/network/capabilities, read-only inputs, bounded
-  resources, strict structured finality, and a canonical-hashed Cargo vendor closure. The exact 2026-07-17 RustSec
-  snapshot and policy were reviewed on 2026-07-22; both scanner verdicts are green for the recorded lockfile, policy,
-  vendor closure, image, and snapshot, while freshness is reevaluated on every invocation. Independently archived
-  and provenance-verified image distribution plus exact R-B2/R-B10 artifacts remain open. `scripts/dart-audit.sh`
-  runs pinned offline OSV for `flutter/pubspec.lock` and requires reason-bearing future accepts. Exact no-NIC VM
-  run `run.EDeOJHBrIT` is green for the 2026-09-10 Pub snapshot, current lockfile, empty policy, and pinned audit
-  image at source commit `a82aaba`; its precise scope and remaining gaps are recorded in R-S11df. `scripts/verify.sh`
-  mutation-binds both advisory authority models; `scripts/native-codec-watch.sh` covers the vcpkg native-codec watch
-  separately.
+- **Rust dependencies (R-R3, R-S7, R-B12) — corrected in source; the downloads, both audit verdicts and every
+  Windows and Android compile are OPEN.** Both audit gates are red: the RustSec snapshot of 2026-07-17 passed its
+  90 days on 2026-10-15 and the Pub snapshot its 30 days on 2026-10-10.
+
+  | Defect | Reach | State |
+  | --- | --- | --- |
+  | zstd decodes v0.1 to v0.7 frames before it checks the window limit; v0.7 allocates up to 128 MiB | An authenticated peer, through every decoder | Fixed: the legacy decoders are not compiled |
+  | zstd 1.5.6 can output up to 64 KiB of stale heap (CVE-2026-124851) | A peer that sends files and can read them back | Needs zstd 1.6.0: follow-up commit |
+  | arboard passed CF_DIBV5 data to GDI at the offset and size that its header claims | Any program that can set the Windows clipboard; the pixels go to the peer | Fixed: decoded in safe Rust in `libs/arboard/src/dib.rs`, at most 64 MiB |
+  | clipboard-win 5.4.0 copies an HTML fragment from an unchecked start offset (upstream issue 42) | The same programs; the text goes to the peer | Needs clipboard-win 5.4.3: follow-up commit |
+
+  On an installed Windows machine the clipboard is read by the `--cm` process with the logged-on user's token from
+  `WTSQueryUserToken` (`run_connection_manager_user_helper`, `windows.cc:90`); without such a token it is not
+  started. The LocalSystem `--server` asks it over IPC and would read the clipboard itself only if
+  `is_local_system()` failed on its own token. The viewer reads in the user's own process.
+
+  The rustls verifier, which only an Android start-up call used, is gone with twelve other crates and its
+  prebuilt AAR. 52 more packages that no build enabled are gone too. `deny.toml` was rewritten against the
+  RustSec database of 2026-12-21 (`068bac9e`): matched against the follow-up's lockfile, its 38 accepts are
+  exactly the advisories that remain. Neither scanner checks Git dependencies or the crates in `libs/` that
+  replace upstream ones, so `arboard`, `protobuf` and `nokhwa-bindings-linux` need their upstreams watched.
+
+  Remaining, in this order, after the source commits land: (1) make the follow-up commit against the lockfile of
+  that moment and compute its closure pins; (2) move `online/inputs/cargo-vendor` and `cargo-vendor-config.toml`
+  aside and run `scripts/online-fetch.sh --rust-test-inputs`, which must reproduce those pins; (3) run
+  `--maintenance-discover-osv-pub-database`, commit its pins and retire the old `dart-audit-inputs/Pub-all.zip`;
+  (4) build both audit image candidates, commit the pins that they print, retire the old image archives, promote
+  the candidates and run `--rust-audit` and `--dart-audit`; (5) pin the whole input closure again. Also open:
+  removing the never-enabled `hwcodec`, `vram` and `mediacodec` features with their code, and the independently
+  archived image distribution of R-B2/R-B10. `scripts/native-codec-watch.sh` covers the vcpkg codecs.
 - **Peer-avatar remote-image egress — ✅ CLOSED 2026-07-01.** The 2026-07-01
   completion review found the sole open gap: a CPace-authenticated peer's
   `LoginRequest.avatar` (`connection.rs:1447` → CM `Client`) was rendered by

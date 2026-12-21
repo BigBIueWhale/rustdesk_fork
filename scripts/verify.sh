@@ -11669,7 +11669,6 @@ done
 # the TerminalResponse.service_id write is bounded — AND the raw unbounded clone is gone (regression guard)
 grep -q 'bound_peer_config_string(&opened.service_id)' src/client/io_loop.rs || r_s15_missing="$r_s15_missing service_id-unbounded"
 grep -qE 'set_option\(key, opened\.service_id\.clone' src/client/io_loop.rs && r_s15_missing="$r_s15_missing service_id-RAW-write-present"
-# the privacy-mode impl_key is allowlist-validated against the supported set before the insert
 # peer BackNotification::PrivacyModeState is status, not write authority: persistence requires a pending
 # local privacy-mode request recorded by the Rust I/O loop after an outbound toggle send.
 grep -q 'struct PendingPrivacyModeRequest' src/client/io_loop.rs || r_s15_missing="$r_s15_missing privacy-pending-request-missing"

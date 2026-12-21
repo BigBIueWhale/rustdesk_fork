@@ -80,7 +80,7 @@ const READY_POLL_MS: DWORD = 20;
 const STOP_DEADLINE_MS: DWORD = 2_000;
 /// A trial can fail for a passing reason, such as a session without a screen or a slow start of
 /// Windows, so it is repeated after a pause that doubles. After this many failures, about half a
-/// minute, it is repeated only when a login or a request asks: every trial puts invisible windows
+/// minute, it is repeated only when a Remote login or a request asks: every trial puts invisible windows
 /// over the screens, which a machine that cannot pass should not see for ever.
 const TRIALS_WITHOUT_REQUEST: u32 = 5;
 const FIRST_TRIAL_PAUSE: Duration = Duration::from_secs(2);

@@ -6606,8 +6606,9 @@ executable. The process is the cover: it is started to blank the screens and end
   the keyboard, Windows accepts only Ctrl+Alt+Del, so the cover always shows both ways, and the peer cannot
   block again for 15 seconds after a release.
 - *Offer.* The server advertises privacy mode only after a trial with invisible covers has succeeded on
-  that machine. After five failures in about half a minute it tries again only when a login or a request
-  asks, and those wait briefly for the result. A real cover that fails because of the band, the capture
+  that machine. After five failures in about half a minute it tries again only when the login of a Remote
+  session or a request asks, and those wait briefly for the result. Tunnels, file transfers and terminals
+  neither wait nor start a trial. A real cover that fails because of the band, the capture
   exclusion or the entry to a desktop withdraws the offer until the server restarts. Windows that share the
   cover's band, such as the On-Screen Keyboard, end the cover but do not withdraw the offer. A portable run
   never offers it.
@@ -6620,7 +6621,9 @@ of `privacy_mode.rs`, `ipc.rs`, `ui_cm_interface.rs`, `connection.rs`, `client.r
 Windows build. Nothing has been run, and installed Windows evidence for all of the above is OPEN; the audit
 lists what only a native run can settle. Known limits: a new screen is bare for up to 100 ms, Ctrl+P needs the
 user's desktop, screen readers still speak, Keyboard Filter on some Windows editions can suppress
-Ctrl+Alt+Del, and a Ctrl+P typed by the remote user is expected to end privacy mode too, as before.
+Ctrl+Alt+Del, and a Ctrl+P typed by the remote user is expected to end privacy mode too, as before. Older
+viewers of this fork ignore the answer that a request came too early: they show the dialog "Turned off" and
+leave the switch on, although privacy mode is off.
 
 **Viewer privacy-mode state and saved backend — corrected in source; no viewer has been run (R-S0, R-S15).**
 The viewer stored a host's backend name only if its own machine's list held it. That list was empty on
@@ -6628,8 +6631,10 @@ Linux, Android and iOS, so the switch showed "off" while privacy mode was on and
 viewer now checks one compile-time set of names that is the same everywhere. A host now answers a request
 that names no backend with the one it chose, instead of an empty name that the viewer replaced by
 `privacy_mode_impl_mag`. The switch is shown whenever privacy mode is on, also when the host had offered
-nothing at login, and turning it off no longer needs Display 1. A request that comes before the host knows
-its answer leaves the saved setting alone. OPEN: the Dart change has not been analyzed or run, and no real
+nothing at login, and turning it off no longer needs Display 1. The switch says "on" only after the host has
+confirmed it on this connection; until then the saved choice is asked for and not shown. A request that
+comes before the host knows its answer leaves the saved choice alone, the dialog says to reconnect, and the
+next connection asks again. OPEN: the Dart change has not been analyzed or run, and no real
 viewer has met a host.
 
 **Desktop About metadata (`199d5fd7`).** The empty custom-server metadata getter,

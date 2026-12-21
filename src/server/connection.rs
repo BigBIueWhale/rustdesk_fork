@@ -8075,7 +8075,11 @@ impl Connection {
         }
         #[cfg(target_os = "windows")]
         {
-            privacy_mode::settle_offer().await;
+            // Only a Remote session can use the offer. A tunnel, a file transfer or a terminal neither
+            // waits for a trial nor starts one.
+            if auth_conn_type == AuthConnType::Remote {
+                privacy_mode::settle_offer().await;
+            }
             platform_additions.insert(
                 "is_installed".into(),
                 json!(crate::platform::is_installed()),
@@ -11762,6 +11766,9 @@ impl Connection {
                 self.cm_auth_token.clone(),
             )
             .await;
+            // Keep this order. First take the backend's name, because a failure below ends privacy mode
+            // and the name with it. Then check the capture. Only after that may anything happen to the
+            // other viewers, because a failed check takes privacy mode back. The report comes last.
             let impl_key = privacy_mode::chosen_impl_key(impl_key);
             match turn_on_res {
                 Some(Ok(res)) => {

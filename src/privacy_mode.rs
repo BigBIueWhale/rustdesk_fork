@@ -37,7 +37,7 @@ pub const PRIVACY_MODE_IMPL_WIN_MAG: &str = "privacy_mode_impl_mag";
 pub const PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE: &str =
     "privacy_mode_impl_exclude_from_capture";
 pub const PRIVACY_MODE_IMPL_MACOS: &str = "privacy_mode_impl_macos";
-/// No host offers this backend any more; the viewer still recognizes the name.
+/// No host offers this backend any more. A viewer can still have the name saved from an older version.
 pub const PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY: &str = "privacy_mode_impl_virtual_display";
 
 /// Every name that a host of any platform can report. A viewer saves no other (R-S15), whatever
@@ -1030,8 +1030,8 @@ pub fn is_privacy_mode_requestable() -> bool {
     is_privacy_mode_supported()
 }
 
-/// Lets a login report the result of a trial that is running or due instead of a premature no. The
-/// peer learns what this server offers only once, at login.
+/// Lets a Remote login report the result of a trial that is running or due instead of a premature no.
+/// The peer learns what this server offers only once, at login.
 #[cfg(windows)]
 pub async fn settle_offer() {
     let Some(trial) = win_topmost_window::NextTrial::ask() else {
@@ -1043,14 +1043,15 @@ pub async fn settle_offer() {
     }
 }
 
-/// A request came before the server knew whether it can offer privacy mode.
+/// A request came before the server knew whether it can offer privacy mode. The login of that
+/// connection offered nothing, so its viewer shows no control: only a new login can help.
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug)]
 struct NotReadyYet;
 
 impl std::fmt::Display for NotReadyYet {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Privacy mode is not ready yet. Try again in a moment.")
+        write!(f, "Privacy mode is not ready yet. Reconnect to try again.")
     }
 }
 

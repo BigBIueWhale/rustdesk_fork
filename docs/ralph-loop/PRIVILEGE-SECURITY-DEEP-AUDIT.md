@@ -154669,10 +154669,12 @@ desktop is on the screens counts as a failed check, whatever its reason.
 **Offer.** At its start the server runs the same executable hidden, which makes it create fully transparent covers on
 both desktops, pass every check, including the exclusion from captures on the secure desktop while it is not shown, and
 end with its own exit code. A failed trial is repeated after 2, 4, 8 and 16 seconds. After the fifth failure it is
-repeated only when a login or a request asks, because every trial puts invisible topmost windows over the screens for up
-to 2.5 seconds. "Not yet known" is not a no: a login wakes a due trial and waits up to 2 seconds, and a request up to 3,
-inside its deadline of 7.5. If the answer is still open then, the request is reported as too early, with the state "off,
-no reason given", and the viewer keeps its saved choice. After the fifth failure the answer is a refusal.
+repeated only when the login of a Remote session or a request asks, because every trial puts invisible topmost windows
+over the screens for up to 2.5 seconds. "Not yet known" is not a no: such a login wakes a due trial and waits up to 2
+seconds, and a request up to 3, inside its deadline of 7.5. Tunnels, file transfers and terminals do neither. If the
+answer is still open then, the request is reported as too early, with the state "off, no reason given", and the viewer
+keeps its saved choice. That login offered nothing, so the viewer shows no control; the text says to reconnect, and the
+next connection asks again. After the fifth failure the answer is a refusal.
 
 A trial cannot see everything: the secure desktop is not on the screens while it runs. So when a real cover fails because
 of the band, the capture exclusion or the entry to a desktop, the same trial would only succeed again, and the offer stays
@@ -154693,8 +154695,11 @@ connection's token, a process of the logged-on user, tell the viewer that privac
 message, its handler and its response are deleted from `ipc.rs`, `ui_cm_interface.rs` and `connection.rs`.
 
 **The viewer.** It took an unrequested notice for no answer and changed nothing, so its switch still said "on" and a
-reconnect asked again. R-S15 forbids saving such a notice, not showing it. A flag of the session now makes the switch
-say "off" and stops the automatic request. The saved choice is unchanged, and the next successful request clears the flag.
+reconnect asked again. R-S15 forbids saving such a notice, not showing it. A flag of the session now stops the automatic
+request. The saved choice is unchanged, and the next successful request clears the flag. The answer "too early" does not
+set it. A second flag, reset with each connection, holds what the host has confirmed, and only this one moves the switch:
+before, the switch showed the saved choice from the login until the answer. Older viewers of this fork do not know the
+answer "too early"; they show "Turned off" and leave the switch on.
 The switch also failed in the other direction. A viewer on Linux, Android or iOS never stored the backend's name, because
 it compared the name with what its own machine could offer, and then showed "off" while privacy mode was on. It now uses
 one compile-time set. The toolbar shows the switch whenever privacy mode is on, whatever the host offered at login.
@@ -154706,7 +154711,8 @@ off. Its driver is not shipped and R-S16 pins that surface off. R-S11j now forbi
 
 1. A LocalSystem process with the flag gets the UIAccess band. Microsoft's UI Automation security overview says that on
    the UAC desktop, for a SYSTEM process, "setting UIAccess has no effect". That sentence is about access to other
-   windows, but it may also hold for the band there.
+   windows, but it may also hold for the band there. The proof rests on `GetWindowBand`, so its answers must be checked
+   on the oldest and the newest supported Windows build.
 2. A window on `Winlogon` lies above `consent.exe` and `LogonUI.exe`, also when the desktop appears.
 3. `Winlogon` accepts the capture exclusion while it is not on the screens. If not, every trial fails and privacy mode
    is never offered on that machine.
@@ -154733,14 +154739,15 @@ user opens. A program that already runs as the logged-on user can record the ses
 every capture. A remote Ctrl+P is expected to end the mode, because `RegisterHotKey` is not known to ignore injected
 input; R-S19a fixes this chord.
 
-**Corrections after three independent reviews.** The first version reset its count whenever a repair worked, so a window that
+**Corrections after four independent reviews.** The first version reset its count whenever a repair worked, so a window that
 kept returning was never reported. It sent the report through the connection manager with one attempt of one second,
 exempted "Disconnect", ignored most errors about the visible desktop, and called hotkeys sufficient under input blocking.
 It advertised privacy mode without a trial, kept Administrators enabled, and named covers by position alone. The second
 version offered privacy mode again a minute after the secure desktop had refused it, because its trial could not see that
 failure; it answered "no" while a trial was still running, and it called a lesser account impossible. The third could leave
 the viewer without a switch while privacy mode was on, let a person at the machine withdraw the offer, and repeated its
-trials for ever. This entry describes the corrected design.
+trials for ever. The fourth made tunnels, file transfers and terminals wait for a trial, told the user to try again where
+no control was shown, and showed the saved choice as the state. This entry describes the corrected design.
 
 **Support.** Source reasoning, the cited sources and the `winapi` 0.3.9 signatures. `rustfmt --check` parses the new and
 rewritten Rust files. A Linux compile of this slice covers only the shared files; the cover and `win_topmost_window.rs`

@@ -735,10 +735,10 @@ enum PrivacyModeResponseAdmission {
 }
 
 impl PrivacyModeResponseAdmission {
-    /// Whether the host ended privacy mode by itself: the cover was lost, or the person at the host
-    /// ended it.
-    fn shows_unrequested_end(&self, state: back_notification::PrivacyModeState) -> bool {
-        *self == Self::Ignore
+    /// Whether the host says that privacy mode is off and this may not be saved. Either the host ended
+    /// it by itself (`Ignore`), or it could not answer a request yet (`CompleteWithoutPersist`).
+    fn shows_off_without_saving(&self, state: back_notification::PrivacyModeState) -> bool {
+        matches!(self, Self::Ignore | Self::CompleteWithoutPersist)
             && matches!(
                 state,
                 back_notification::PrivacyModeState::PrvOffByPeer
@@ -856,9 +856,12 @@ impl PendingPrivacyModeRequest {
                 | back_notification::PrivacyModeState::PrvOnFailedPlugin
                 | back_notification::PrivacyModeState::PrvOnFailed,
             ) => PrivacyModeResponseAdmission::Persist(false),
-            (true, back_notification::PrivacyModeState::PrvOnByOther) => {
-                PrivacyModeResponseAdmission::CompleteWithoutPersist
-            }
+            // `PrvOffUnknown`: the request came before the host knew whether it can do this.
+            (
+                true,
+                back_notification::PrivacyModeState::PrvOnByOther
+                | back_notification::PrivacyModeState::PrvOffUnknown,
+            ) => PrivacyModeResponseAdmission::CompleteWithoutPersist,
             (
                 false,
                 back_notification::PrivacyModeState::PrvOffSucceeded
@@ -1334,6 +1337,12 @@ impl<T: InvokeUiSession> Remote<T> {
         // authenticated connection and must never be inherited by a reconnect.
         self.video_frame_receipts_negotiated = false;
         self.video_frame_receipt_tracker.reset();
+        // Privacy mode ended with the connection that had it.
+        let was_privacy_mode_on =
+            std::mem::take(&mut self.handler.lc.write().unwrap().is_privacy_mode_on);
+        if was_privacy_mode_on {
+            self.handler.update_privacy_mode();
+        }
         #[cfg(not(target_os = "ios"))]
         let mut clipboard_session = self
             .handler
@@ -2746,7 +2755,7 @@ impl<T: InvokeUiSession> Remote<T> {
         let impl_key = {
             let lc = self.handler.lc.read().unwrap();
             if lc.version < hbb_common::get_version_number("1.2.4")
-                || !lc.get_toggle_option("privacy-mode")
+                || !lc.asks_for_privacy_mode()
             {
                 return;
             }
@@ -4155,24 +4164,24 @@ impl<T: InvokeUiSession> Remote<T> {
         }
     }
 
-    /// An off notice that answers no request may not change the saved choice, but privacy mode is
-    /// off: the switch must say so, and a reconnect must not ask for it again.
-    fn note_privacy_mode_ended_by_host(&self) {
-        self.handler
-            .lc
-            .write()
-            .unwrap()
-            .privacy_mode_ended_by_host = true;
+    /// Privacy mode is off and the switch must say so, but the saved choice stays. If the host ended it
+    /// by itself, a reconnect must not ask for it again.
+    fn show_privacy_mode_off(&self, is_ended_by_host: bool) {
+        {
+            let mut lc = self.handler.lc.write().unwrap();
+            lc.is_privacy_mode_on = false;
+            lc.privacy_mode_ended_by_host |= is_ended_by_host;
+        }
         self.handler.update_privacy_mode();
     }
 
     #[inline(always)]
     fn update_privacy_mode(&mut self, impl_key: String, on: bool) {
-        self.handler
-            .lc
-            .write()
-            .unwrap()
-            .privacy_mode_ended_by_host = false;
+        {
+            let mut lc = self.handler.lc.write().unwrap();
+            lc.is_privacy_mode_on = on;
+            lc.privacy_mode_ended_by_host = false;
+        }
         let mut config = self.handler.load_config();
         config.privacy_mode.v = on;
         if on {
@@ -4216,8 +4225,8 @@ impl<T: InvokeUiSession> Remote<T> {
         impl_key: String,
     ) -> bool {
         let admission = self.privacy_mode_response_admission(state, &impl_key);
-        if admission.shows_unrequested_end(state) {
-            self.note_privacy_mode_ended_by_host();
+        if admission.shows_off_without_saving(state) {
+            self.show_privacy_mode_off(admission == PrivacyModeResponseAdmission::Ignore);
         }
         match state {
             back_notification::PrivacyModeState::PrvOnByOther => {
@@ -5665,23 +5674,38 @@ mod tests {
     fn privacy_mode_ended_by_the_host_is_shown_but_not_taken_for_an_answer() {
         use back_notification::PrivacyModeState::*;
         let ignored = PrivacyModeResponseAdmission::Ignore;
-        assert!(ignored.shows_unrequested_end(PrvOffByPeer));
-        assert!(ignored.shows_unrequested_end(PrvOffUnknown));
+        assert!(ignored.shows_off_without_saving(PrvOffByPeer));
+        assert!(ignored.shows_off_without_saving(PrvOffUnknown));
         for state in [PrvOnSucceeded, PrvOffSucceeded, PrvOffFailed, PrvOnFailed] {
-            assert!(!ignored.shows_unrequested_end(state), "{state:?}");
+            assert!(!ignored.shows_off_without_saving(state), "{state:?}");
         }
 
-        // A request to turn it on that is still open neither consumes nor hides the notice.
+        // The person at the host ended it: this is no answer to a request to turn it on.
         let now = Instant::now();
         let request = PendingPrivacyModeRequest::new_at(true, "impl-a".to_owned(), now);
-        assert!(request
-            .classify_response(PrvOffUnknown, "impl-a", now)
-            .shows_unrequested_end(PrvOffUnknown));
+        assert_eq!(
+            request.classify_response(PrvOffByPeer, "impl-a", now),
+            ignored
+        );
         // The answer to a request to turn it off is saved as before.
         let request = PendingPrivacyModeRequest::new_at(false, "impl-a".to_owned(), now);
         assert!(!request
             .classify_response(PrvOffByPeer, "impl-a", now)
-            .shows_unrequested_end(PrvOffByPeer));
+            .shows_off_without_saving(PrvOffByPeer));
+    }
+
+    #[test]
+    fn privacy_mode_request_that_came_too_early_is_answered_without_a_refusal() {
+        use back_notification::PrivacyModeState::PrvOffUnknown;
+        let now = Instant::now();
+        let request = PendingPrivacyModeRequest::new_at(true, "impl-a".to_owned(), now);
+        let admission = request.classify_response(PrvOffUnknown, "impl-a", now);
+        // Not `Persist`: the saved choice stays. Not `Ignore`: the next connection asks again.
+        assert_eq!(
+            admission,
+            PrivacyModeResponseAdmission::CompleteWithoutPersist
+        );
+        assert!(admission.shows_off_without_saving(PrvOffUnknown));
     }
 
     #[test]

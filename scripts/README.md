@@ -67,6 +67,35 @@ never writes the shared boot cache; test a changed deriver with `--base-readonly
 Create the worktree with `umask 022`, or run `chmod -R go-w` on it once: the
 launcher refuses to run from group-writable source.
 
+### Running chosen Rust tests
+
+`--named-tests` builds the test targets of one workspace package from the current commit and
+runs the tests that the filters match:
+
+```
+bash scripts/smoke-verifier-vm-authority.sh --named-tests PACKAGE TARGETS FEATURES FILTER...
+bash scripts/smoke-verifier-vm-authority.sh --named-tests rustdesk lib linux-pkg-config direct_service:: privacy_mode::tests::backend_
+bash scripts/smoke-verifier-vm-authority.sh --named-tests cpace_it test:handshake,test:responder_deadline - --all
+```
+
+- `TARGETS` is a comma-separated list of `lib`, `test:NAME` and `bin:NAME`.
+- `FEATURES` is a comma-separated list, or `-` for none. `rustdesk` and `scrap` need
+  `linux-pkg-config`. The `flutter` feature is refused, because this mode generates no Rust bridge;
+  `src/flutter*.rs` is therefore not compiled.
+- A `FILTER` is a cargo test filter: it matches every test whose name contains it. One run takes up
+  to 25. `--all` alone runs every test of the targets.
+
+The run fails if a filter matches no test that can run, if a target contributes none, if a test
+fails, or if the tests that ran are not exactly the tests that matched. The output has one
+`NAMED_TESTS_FILTER` line with the match count per filter and target, and one `NAMED_TEST=ok` or
+`NAMED_TEST=ignored` line per test. An ignored test never counts as a match. A failed build prints
+the compiler errors.
+
+It needs about 13 GiB of available RAM (a 6 GiB guest). The VM is stopped after 15 minutes; within
+that, the build may take 10 minutes and the tests of each target 2 minutes. The tests run one at a
+time as an ordinary user, with loopback as the only network and without a display, a D-Bus session or
+root. Tests that need more have their own modes.
+
 ### Interrupted runs
 
 Run diagnostics are under `vm/runs/` on the SSD, or in
@@ -122,6 +151,7 @@ the key required by the committed certificate pin. Verify artifacts using
 | [smoke-verifier-vm-authority.sh](./smoke-verifier-vm-authority.sh) | Host orchestration for the authenticated no-NIC verifier VM and its focused workload modes. |
 | [smoke-verifier-vm-authority-guest.sh](./smoke-verifier-vm-authority-guest.sh) | Guest authority setup, workload execution, evidence and owned cleanup. |
 | [vm-transient-storage.py](./vm-transient-storage.py), [vm-transient-storage.sh](./vm-transient-storage.sh) | SSD workspace location, RAM and disk admission, the RAM-heavy slot, storage limits, monitoring, retirement and crash recovery for Linux VM orchestration. |
+| [run-named-tests.py](./run-named-tests.py) | Guest side of `--named-tests`: builds the chosen test targets and checks which tests matched and ran. |
 | [vm-host-network.py](./vm-host-network.py) | Inherited host socket restrictions and listener-observation retention for offline verification. |
 | [build-release.sh](./build-release.sh) | Release transaction coordinating independent builds, artifact comparison and publication. |
 | [build-debian.sh](./build-debian.sh), [build-android.sh](./build-android.sh) | Debian x86_64 and Android aarch64 artifact recipes admitted inside the verifier VM. |

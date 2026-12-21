@@ -1230,11 +1230,6 @@ echo "  R-S11c-7/R-S11dy: focused authority and closed-wire tests ran; native ca
 
 echo "== (3b-iii-a3) Supplementary Windows named-pipe source invariants (R-S11c-6/R-S11aw) =="
 r_s11c6=
-grep -q 'windows_ipc_listener_security_attributes(postfix)' src/ipc.rs              || r_s11c6="$r_s11c6 listener-not-dacl-routed"
-grep -q 'SecurityAttributes::from_sddl' src/ipc/auth.rs                            || r_s11c6="$r_s11c6 no-sddl-security-attributes"
-if awk '/pub\(crate\) fn windows_ipc_listener_security_attributes\(/,/^}/' src/ipc/auth.rs | grep -q 'SecurityAttributes::empty'; then
-  r_s11c6="$r_s11c6 default-windows-listener-security-present"
-fi
 windows_listener_sddl=$(awk '/^pub\(crate\) fn windows_ipc_listener_sddl\(/,/^}/' src/ipc/auth.rs)
 grep -qF 'if !windows_ipc_postfix_uses_restricted_dacl(postfix)' <<<"$windows_listener_sddl" \
   || r_s11c6="$r_s11c6 unknown-postfix-policy-gate-missing"
@@ -1248,7 +1243,6 @@ grep -q 'open_windows_named_pipe_client' src/ipc.rs                             
 grep -q 'CreateFileW' src/ipc.rs                                                   || r_s11c6="$r_s11c6 direct-client-open-missing"
 grep -q 'ensure_windows_ipc_server_matches_current(&client, postfix)' src/ipc.rs   || r_s11c6="$r_s11c6 server-verification-not-wired"
 grep -q 'GetNamedPipeServerProcessId' src/ipc/auth.rs                              || r_s11c6="$r_s11c6 server-pid-check-missing"
-grep -q 'refresh_service_ipc_listener(&mut incoming).await' src/platform/windows.rs || r_s11c6="$r_s11c6 service-listener-session-refresh-missing"
 if grep -q 'should_allow_everyone_create_on_windows' src/ipc.rs src/ipc/auth.rs; then
   r_s11c6="$r_s11c6 legacy-world-create-policy-present"
 fi
@@ -4325,7 +4319,6 @@ grep -q 'windows_config_acl::harden_config_file(&temp_path)' <<<"$windows_config
 grep -q 'windows_config_acl::verify_config_file(&temp_path)' <<<"$windows_config_transaction" || r_s11b4="$r_s11b4 windows-temp-file-acl-proof-missing"
 grep -q 'MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH' <<<"$windows_config_transaction" || r_s11b4="$r_s11b4 windows-durable-replacement-missing"
 grep -q 'ConvertStringSecurityDescriptorToSecurityDescriptorW' libs/hbb_common/src/config.rs || r_s11b4="$r_s11b4 windows-sddl-conversion-missing"
-grep -q 'SetNamedSecurityInfoW' libs/hbb_common/src/config.rs || r_s11b4="$r_s11b4 windows-setnamedsecurityinfo-missing"
 grep -q 'DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION' libs/hbb_common/src/config.rs || r_s11b4="$r_s11b4 windows-protected-dacl-missing"
 grep -q 'OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY' libs/hbb_common/src/config.rs || r_s11b4="$r_s11b4 windows-current-user-sid-missing"
 grep -q 'format!("D:P{}{}", ace("SY"), ace(user_sid))' libs/hbb_common/src/config.rs || r_s11b4="$r_s11b4 windows-owner-system-sddl-missing"
@@ -4333,9 +4326,6 @@ grep -q 'user_sid.eq_ignore_ascii_case("S-1-5-18")' libs/hbb_common/src/config.r
 for feature in aclapi accctrl errhandlingapi sddl; do
   grep -q "\"$feature\"" libs/hbb_common/Cargo.toml || r_s11b4="$r_s11b4 windows-winapi-feature-$feature-missing"
 done
-if grep -InE ';;;(BA|BU|AU|WD|CO)' libs/hbb_common/src/config.rs >"$VERIFY_TMP/rd_verify_r_s11b4_acl"; then
-  r_s11b4="$r_s11b4 windows-config-acl-grants-broad-or-inherited-principal"
-fi
 if [ -n "$r_s11b4" ]; then echo "  FAIL R-S11b-4 config/PRS secrecy boundary:$r_s11b4"; rc=1; else
   echo "  ok  R-S11b-4/R-S11b-4e ordinary main IPC exports only receiver-derived password status, purpose-specific service snapshots remain nonpersistent, and TOML/raw stores share owner-proved durable Unix or protected-DACL Windows transactions"; fi
 

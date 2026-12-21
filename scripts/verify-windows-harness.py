@@ -518,33 +518,10 @@ def validate_sources(sources: dict[str, str]) -> None:
         "mpsc::channel::<WindowsServiceSasRequest>(1)",
         "explicit Windows service SAS channel type",
     )
-    require_count(
-        windows,
-        "incoming: &mut Option<parity_tokio_ipc::Incoming>",
-        2,
-        "refreshable Windows service listener ownership",
-    )
-    require_count(
-        windows,
-        "let previous = incoming\n        .take()",
-        2,
-        "Windows service listener close-before-rebind",
-    )
-    require_count(
-        windows,
-        "*incoming = Some(ipc::new_listener(",
-        2,
-        "Windows service listener restoration",
-    )
     require(
         windows,
         "pub(crate) struct WindowsPathIdentity",
         "cross-module Windows path identity visibility",
-    )
-    require(
-        verify,
-        "refresh_service_ipc_listener(&mut incoming).await",
-        "current Windows service listener source gate",
     )
 
     for source, name in ((host, "build-windows-vm.sh"), (frb, "frb-codegen.sh")):

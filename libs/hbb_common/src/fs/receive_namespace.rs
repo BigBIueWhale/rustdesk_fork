@@ -7,10 +7,11 @@
 //!
 //! * An *anchor* is such a directory: the destination itself if it qualifies, otherwise this
 //!   user's home, otherwise the destination's nearest qualifying ancestor.
-//! * The *container* is this user's private directory in the anchor. Nobody else can put a private
-//!   directory of this user at its fixed name, so finding it there proves what it is and no
-//!   separate record has to be kept, recovered or retired. Its lock excludes enrollment and
-//!   retirement from each other; an active transfer does not hold it.
+//! * The *container* is this user's private directory in the anchor. Its name is fixed, so no
+//!   separate record has to be kept, recovered or retired. An entry can be older than the anchor's
+//!   protection and may have been moved there, so the container carries a mark that only this
+//!   user can have put inside it. Its lock excludes enrollment and retirement from each other; an
+//!   active transfer does not hold it.
 //! * An *artifacts* directory in the container belongs to one destination file. It holds the lease
 //!   and, while a transfer can be resumed, the payload and its digest.
 //!
@@ -33,6 +34,7 @@ use std::{
     os::unix::{fs::MetadataExt, io::{AsRawFd, FromRawFd}},
 };
 
+const CONTAINER_MARK: &str = "rustdesk-receive-staging";
 /// In an artifacts directory outside the destination: a link to the destination directory.
 const DESTINATION_LINK: &str = "destination";
 
@@ -96,6 +98,19 @@ fn rmdir_at(parent: &File, child: &CStr) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// Removes a private directory in which only `bookkeeping` may be left. Returns whether it did.
+fn remove_spent(parent: &File, child: &CStr, directory: &File, bookkeeping: &str) -> io::Result<bool> {
+    let bookkeeping = name(bookkeeping)?;
+    let left = entries(directory)?;
+    if left.iter().any(|entry| *entry != bookkeeping) { return Ok(false); }
+    if !left.is_empty()
+        && unsafe { libc::unlinkat(directory.as_raw_fd(), bookkeeping.as_ptr(), 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    rmdir_at(parent, child)?;
+    Ok(true)
 }
 
 fn entries(directory: &File) -> io::Result<Vec<CString>> {
@@ -243,7 +258,13 @@ fn open_container(anchor: &File, create: bool) -> io::Result<Option<File>> {
             return Ok(None);
         }
         lock(&directory, libc::LOCK_EX)?;
-        if names(anchor, &container, &directory)? { return Ok(Some(directory)); }
+        if names(anchor, &container, &directory)? {
+            // While the anchor was open to others, one of them may have moved an unrelated
+            // directory of this user here. Whoever could move an empty one could also remove it.
+            let present = entries(&directory)?;
+            let ours = present.is_empty() || present.contains(&name(CONTAINER_MARK)?);
+            return Ok(if ours { Some(directory) } else { None });
+        }
         if !create { return Ok(None); }
     }
     Err(io::Error::new(io::ErrorKind::WouldBlock, "receive staging directory keeps changing"))
@@ -299,6 +320,16 @@ fn child_name(anchor: &File, destination: &File, final_name: &CStr) -> io::Resul
     name(&format!("{}-{file}", directory_key(destination)?))
 }
 
+fn mark_container(container: &File) -> io::Result<()> {
+    match open_regular_child_no_follow(container, &name(CONTAINER_MARK)?,
+        RegularFileAccess::Write, ReceiveFileCreation::CreateNew) {
+        // An artifacts directory must not become durable before the mark.
+        Ok(_) => sync_recv_directory(container),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 fn record_destination(destination: &File, artifacts: &File) -> io::Result<()> {
     let path = std::fs::read_link(format!("/proc/thread-self/fd/{}", destination.as_raw_fd()))?;
     let path = cstring_from_os_str(path.as_os_str(), "receive destination")?;
@@ -351,17 +382,10 @@ fn retire_artifacts(container: &File, child: &CStr, artifacts: &File) -> io::Res
         return sync_recv_directory(container);
     }
     require_private(artifacts)?;
-    let link = name(DESTINATION_LINK)?;
-    let left = entries(artifacts)?;
-    // Saved payloads, digests and another owner's lease remain untouched.
-    if left.iter().any(|entry| *entry != link) { return Ok(()); }
     unix_require_same_object(&unix_fstat(artifacts)?,
         &unix_fstatat_no_follow(container.as_raw_fd(), child)?, "receive file namespace")?;
-    if !left.is_empty()
-        && unsafe { libc::unlinkat(artifacts.as_raw_fd(), link.as_ptr(), 0) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    rmdir_at(container, child)?;
+    // Saved payloads, digests and another owner's lease remain untouched.
+    if !remove_spent(container, child, artifacts, DESTINATION_LINK)? { return Ok(()); }
     sync_recv_directory(container)
 }
 
@@ -432,17 +456,19 @@ fn retire_container(anchor: &File, container: &File) -> io::Result<()> {
     let container_name = container_name()?;
     // As for the artifacts: after a failed barrier the name may belong to a successor.
     if !names(anchor, &container_name, container)? { return sync_recv_directory(anchor); }
+    let mark = name(CONTAINER_MARK)?;
     for child in entries(container)? {
+        if child == mark { continue; }
         if let Err(error) = retire_abandoned(container, &child) {
             // Another transfer's leftovers stay where they are and cannot fail this one.
             log::warn!("cannot retire abandoned receive staging {}: {error}", child.to_string_lossy());
         }
     }
-    if !entries(container)?.is_empty() { return Ok(()); }
+    if entries(container)?.iter().any(|entry| *entry != mark) { return Ok(()); }
     if !is_protected(anchor)? {
         return Err(refused("receive staging remains because other users can now change its parent"));
     }
-    rmdir_at(anchor, &container_name)?;
+    if !remove_spent(anchor, &container_name, container, CONTAINER_MARK)? { return Ok(()); }
     sync_recv_directory(anchor)
 }
 
@@ -517,6 +543,7 @@ impl ReceiveNamespace {
             let child = child_name(&anchor, destination, final_name)?;
             let enrolled = (|| -> io::Result<_> {
                 sync_recv_directory(&anchor)?;
+                mark_container(&container)?;
                 let artifacts = private_child(&container, &child)?;
                 if local && !is_same(&anchor, destination)? {
                     record_destination(destination, &artifacts)?;
@@ -1160,7 +1187,7 @@ mod tests {
         // Every prefix of an enrollment that a process can leave behind is retired by the next
         // transfer. Anything that is not private to this user, unknown or resumable stays.
         for case in ["container", "artifacts", "lease", "digest", "saved", "unknown",
-            "shared", "file", "symlink"] {
+            "unrelated", "shared", "file", "symlink"] {
             let root = fixture("receive-setup");
             let container = container_in(&root);
             let outside = root.join("outside");
@@ -1181,9 +1208,11 @@ mod tests {
                 }
             }
             let artifacts = container.join("ab".repeat(32));
-            if matches!(case, "artifacts" | "lease" | "digest" | "saved" | "unknown") {
+            if matches!(case, "artifacts" | "lease" | "digest" | "saved" | "unknown" | "unrelated") {
                 std::fs::create_dir(&artifacts).unwrap();
                 set_mode(&artifacts, 0o700);
+                // The mark is durable before anything else is in the container.
+                if case != "unrelated" { private_file(&container.join(CONTAINER_MARK), b""); }
             }
             if matches!(case, "lease" | "digest" | "saved") {
                 private_file(&artifacts.join("claim.download.lock"), b"");
@@ -1207,6 +1236,8 @@ mod tests {
                 match case {
                     "saved" => assert_eq!(std::fs::read(artifacts.join("payload.download")).unwrap(), b"partial"),
                     "unknown" => assert_eq!(std::fs::read(artifacts.join("foreign")).unwrap(), b"unrelated"),
+                    // Without the mark even an empty directory in it is not taken for staging.
+                    "unrelated" => assert_eq!((count(&container), count(&artifacts)), (1, 0)),
                     "shared" => assert_eq!(count(&container), 0),
                     "file" => assert_eq!(std::fs::read(&container).unwrap(), b"unrelated"),
                     _ => assert_eq!(count(&outside), 0),

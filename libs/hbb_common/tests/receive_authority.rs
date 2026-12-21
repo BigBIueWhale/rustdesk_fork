@@ -149,7 +149,10 @@ mod linux {
         receiver.retire_current_file_state()?;
         ensure!(find_staging(base)?.is_none(), "retired receive kept its namespace");
         let container = path.parent().ok_or_else(|| anyhow!("staging container absent"))?;
-        if !container.try_exists()? { directory(container, 0o700)?; }
+        if !container.try_exists()? {
+            directory(container, 0o700)?;
+            create(&container.join("rustdesk-receive-staging"), b"", 0o600)?;
+        }
         directory(&path, 0o700)?;
         if container.parent() != Some(base) { symlink(base, path.join("destination"))?; }
         Ok(path)
@@ -661,7 +664,7 @@ mod linux {
 
     async fn inode_limited_enrollment(base: &Path, limit: u64) -> ResultType<Value> {
         use std::{ffi::CString, os::unix::{ffi::OsStrExt, io::AsRawFd}};
-        ensure!((3..=6).contains(&limit));
+        ensure!((4..=7).contains(&limit));
         fs::create_dir(base)?;
         let target = CString::new(base.as_os_str().as_bytes())?;
         let options = CString::new(format!("size=65536,nr_inodes={limit},mode=0700,huge=never"))?;
@@ -1429,7 +1432,8 @@ mod linux {
             if let Some(artifacts) = find_staging(&base)? {
                 let container = artifacts.parent().ok_or_else(|| anyhow!("staging container absent"))?;
                 fs::remove_dir_all(&artifacts)?;
-                fs::remove_dir(container)?;
+                ensure!(fs::read_dir(container)?.count() == 1, "another transfer is still staged");
+                fs::remove_dir_all(container)?;
             }
             fs::remove_dir_all(&base)?;
         }
@@ -1618,10 +1622,10 @@ mod linux {
                 "receiver death changed the published file");
             ensure!(fs::read_dir(&base)?.count() == 1, "killed receiver left staging in a shared destination");
             let left = coordination_inventory(&base)?.keys().filter(|path| !before.contains_key(*path)).count();
-            // Container, artifacts directory and destination link; the lease until it is unlinked.
+            // Container and mark, artifacts directory and destination link, lease.
             let expected = match operation {
-                "crash-retire-publish" => 4, "crash-retire-lease" => 3,
-                "crash-retire-artifacts" => 1, _ => 0,
+                "crash-retire-publish" => 5, "crash-retire-lease" => 4,
+                "crash-retire-artifacts" => 2, _ => 0,
             };
             ensure!(left == expected, "unexpected killed retirement state: {left}");
             let recovery = complete_transfer(&base).await;
@@ -1642,7 +1646,7 @@ mod linux {
         println!("RECEIVE_NATIVE_ADMISSION_SUMMARY=observed destinations=8 attempts=16 safe={} mounts=retired fixture=retired", observed["safe"]);
         ensure!(observed["safe"] == true, "read-only receive attempts retained coordination state");
         let mut safe = 0;
-        for limit in 3..=6 {
+        for limit in 4..=7 {
             let observed = inode_limited_enrollment(&root.join(format!("inode-enrollment-{limit}")), limit).await?;
             safe += usize::from(observed["safe"] == true);
             println!("RECEIVE_NATIVE_CASE={}", json!({"case":format!("inode-enrollment-{limit}"), "observed":observed}));

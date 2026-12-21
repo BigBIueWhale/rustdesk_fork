@@ -124,11 +124,6 @@ OPEN before implementation or execution. Existing Linux service evidence
 below remains valid; it does not establish SysV integration or final-package
 acceptance.
 
-**Checkpoint (2026-11-04):** Windows privacy-backend preference work is
-OPEN. The source-confirmed rejected settings write remains unresolved;
-no product correction or installed Windows result is claimed. Its detailed entry
-below retains the required authorized behavior.
-
 **Current Linux application/package checkpoint (2026-11-11).** App `6429f3cb`
 includes the sessionless credential correction. Guest Rust/Flutter compilation,
 thirteen widget/two native controls and all 73 payload hashes pass with the existing
@@ -6487,25 +6482,50 @@ scenario or actual codec switch is claimed. Complete menu rendering, native
 FFI/peer switching, device/installed/platform, R-S0/R-F5 and release acceptance
 remain OPEN.
 
-**Windows privacy-backend preference — source-confirmed functional gap; OPEN (user pivot, 2026-11-04).**
-The desktop selector appears when at least two native implementations are available
-and writes `privacy-mode-impl-key` through ordinary `mainSetOption`. At `6f03980f`,
-`MainStatusOptionKey::from_str` omits that key: `ipc::set_option` rejects it before
-opening IPC, and `MainStatusOptions::from_config` filters it from synchronized
-status. The UI's failure toast does not make the required selection functional.
-The rendered settings fixture always returns an empty implementation list, so its
-passes supply no coverage for this card. This is source evidence, not an executed
-Windows failure or a demonstrated privilege escalation.
+**Windows privacy backend — stored preference removed in source; installed Windows evidence OPEN.**
+The desktop selector wrote `privacy-mode-impl-key` through ordinary `mainSetOption`,
+which `MainStatusOptionKey::from_str` rejects before IPC. An allowlist entry would then
+have met the service-owned receiver's ordinary-option refusal, and the server read the
+key from a first-use option snapshot that nothing refreshes in its process.
+`requirements.html` requires no stored controlled-side preference. When two backends are
+offered, the non-default one is always the Amyuni virtual display, so the setting's only
+effect was to send a request naming no backend to a driver whose peer toggle R-S16 pins
+off. The authenticated Remote request can still name either offered backend; a
+service-owned write would have added privileged IPC for the unnamed case alone. Packaging
+is not a reason for the removal: the release stages no backend's native files (next entry).
+The card, its default-value FFI getter and both option reads are deleted; a value left in
+a configuration file is inert. A named backend is used exactly or refused, and an unnamed
+request gets the platform default. The Remote activation path, the advertised backends
+and the pinned privacy-mode row are unchanged.
 
-An allowlist-only change would still fail at the service-owned receiver's intentional
-ordinary-option refusal. Preserve that boundary. The correction needs explicit
-service-owned preference authority, supported-value validation, durable effective
-readback and UI pending/failure/retry behavior; it must preserve the separate
-authenticated Remote activation path. Verify authorized save/restart/use and refused
-changes on the same installed Windows artifact. Windows launcher storage acceptance
-remains an execution prerequisite; no Windows VM or product patch ran here. See the
-audit entry “2026-11-04 — controlled privacy preference authority trace”. Independent
-service-protocol, default-display-radio and open tasks remain unchanged.
+Support is source reasoning. The selection-rule unit test
+`backend_is_the_exact_supported_request_or_the_platform_default` has not run, and the
+change has not been compiled. The rendered settings fixture returns an empty backend list
+(`settings_navigation_cases.dart.inc`), so no test renders the pinned "Enable privacy
+mode" row. Installed Windows activation, refusal and restart evidence remains OPEN.
+
+**Windows privacy mode has no working backend on a clean install — R-S0 defect OPEN.**
+Both default backends, exclude-from-capture and magnifier, share
+`win_topmost_window.rs`, whose activation returns `Ok(false)` when `WindowInjection.dll`
+is not beside the executable. Nothing in `build.py`, `scripts/`, `res/msi` or
+`flutter/windows` builds or stages that DLL; the inherited workflow that built it was
+already disabled when `a2e2180b` deleted it. Turning privacy mode on therefore answers
+`PrvOnFailedPlugin` ("Please install plugins"). The virtual display needs an Amyuni driver
+that is not staged either, and cannot run before Windows 10 build 19041. The host still
+advertises these backends and reports privacy mode as supported, because neither check
+looks for the DLL or the driver. This is source evidence, not an installed Windows run.
+
+**Viewer privacy-mode state and saved backend — R-S0 defect OPEN.** There are two causes.
+The viewer stores a host's backend name only if its own `get_supported_privacy_mode_impl()`
+lists it (`src/client/io_loop.rs`). That list is empty on Linux, Android and iOS, holds
+only the macOS backend on macOS, and on Windows depends on that machine's OS version and
+installed service. Separately, for a request that names no backend the host echoes the
+empty name instead of the backend it chose, and the viewer substitutes
+`privacy_mode_impl_mag`, which may be wrong. When no name is stored, the toolbar shows
+privacy mode off while it is on and cannot turn it off, and a reconnect loses the chosen
+backend. R-S15 prescribes this viewer check and calls that machine-dependent list a
+compile-time set, so the correction must change the requirement text as well as the code.
+This is source evidence; no viewer has been run.
 
 **Desktop About metadata (`199d5fd7`).** The empty custom-server metadata getter,
 its native/web bridge methods and the About request are removed. Version, build

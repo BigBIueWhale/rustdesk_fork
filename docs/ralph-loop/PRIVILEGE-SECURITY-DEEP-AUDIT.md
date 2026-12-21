@@ -154000,6 +154000,31 @@ hosts. No owned job or source freeze remains; goal active. This audit-only appen
 preserves the prior 16,360,733-byte prefix, SHA-256
 66a57bd330cb460be4f27f3212e4bc9f2a050e2a937250e806fa7f44a3c69ecd.
 
+## 2026-12-21 — controlled privacy preference removed; supersedes the 2026-11-04 direction
+
+This supersedes the implementation direction in "2026-11-04 — controlled privacy preference
+authority trace": build a service-owned preference operation, and do not "remove the
+supported choice to call the gap fixed". Its source trace still stands, and ordinary option
+writes to a service-owned receiver stay refused.
+
+That entry took the stored preference to be a required setting. requirements.html does not
+name one. It names the key only for viewer persistence (R-S15), and R-S0 protects settings
+that the specification requires. The supported choice was not removed: an authenticated
+Remote request still names any advertised backend, which is used exactly or refused. What
+was removed is a second, stored choice that applied only to requests naming no backend.
+When two backends are offered, its one non-default value was the Amyuni virtual display,
+whose peer toggle R-S16 pins off. Serving that case under R-S11b/R-S11c would have needed a
+new administrator-authorized LocalSystem operation, durable state and readback, with no
+requirement behind them. An unnamed request now always gets the platform default, and no
+local write or leftover configuration value can change it.
+
+11e6c7e9 makes the change. Independent review accepted the code and corrected the ledger:
+driver packaging is not an argument for removal, because the default backends need
+WindowInjection.dll, which the release does not stage either. The ledger now lists that and
+the viewer's privacy-state defect as separate OPEN R-S0 items; this slice fixes neither.
+Support is source reasoning. Nothing has been compiled or run, and installed Windows
+evidence remains OPEN.
+
 ### Libyuv — called code bounded, uncalled code removed (2026-12-21)
 
 Selected blocker: R-R3 native codec. The seven faults reproduced at `05d1f560` are all in code the

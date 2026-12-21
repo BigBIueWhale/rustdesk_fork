@@ -1691,7 +1691,7 @@ reserve_verifier_run() {
     fi
     for entry in "/proc/$$/fd/$shared_descriptor"/run.*; do
         [ -e "$entry" ] || [ -L "$entry" ] || continue
-        fail "earlier verifier run remains: $INPUT_ROOT/${entry##*/}; inspect it and clear it only after its owned processes have exited"
+        fail "earlier verifier run remains: $INPUT_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/README.md describes"
     done
     acquisition_root="/proc/$$/fd/$shared_descriptor/online-fetch-runs"
     if [ -e "$acquisition_root" ] || [ -L "$acquisition_root" ]; then
@@ -1701,12 +1701,12 @@ reserve_verifier_run() {
             || fail 'acquisition-VM run-root authority differs'
         for entry in "$acquisition_root"/run.*; do
             [ -e "$entry" ] || [ -L "$entry" ] || continue
-            fail "earlier verifier run remains: $INPUT_ROOT/online-fetch-runs/${entry##*/}; inspect it and clear it only after its owned processes have exited"
+            fail "earlier verifier run remains: $INPUT_ROOT/online-fetch-runs/${entry##*/}; recover it as \"Interrupted runs\" in scripts/README.md describes"
         done
     fi
     for entry in "/proc/$$/fd/$descriptor"/run.*; do
         [ -e "$entry" ] || [ -L "$entry" ] || continue
-        fail "earlier verifier run remains: $RUN_ROOT/${entry##*/}; inspect it and clear it only after its owned processes have exited"
+        fail "earlier verifier run remains: $RUN_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/README.md describes"
     done
     allocated=$(/usr/bin/mktemp -d "/proc/$$/fd/$shared_descriptor/run.XXXXXXXXXX") \
         || fail 'cannot reserve the shared verifier-VM run marker'

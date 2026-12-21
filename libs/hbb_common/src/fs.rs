@@ -1068,7 +1068,6 @@ fn recv_sidecar_path(path: &Path, suffix: &str) -> PathBuf {
     sidecar
 }
 
-#[cfg(unix)]
 fn io_invalid_input(message: impl Into<String>) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidInput, message.into())
 }
@@ -3214,8 +3213,7 @@ fn acquire_receive_path_lock(file: &std::fs::File) -> std::io::Result<()> {
         use std::{mem::zeroed, os::windows::io::AsRawHandle};
         use winapi::um::{
             fileapi::LockFileEx,
-            minwinbase::OVERLAPPED,
-            winbase::{LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY},
+            minwinbase::{LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, OVERLAPPED},
             winnt::HANDLE,
         };
 

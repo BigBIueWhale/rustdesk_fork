@@ -154345,3 +154345,39 @@ was needed. It now returns 3010 and tells an interactive user. The Print button 
 it the only DLL action of the user interface. Uninstalling on Windows keeps the password, like `apt remove`. This is
 now documented with the command that deletes it. A `RemoveFile` row on uninstall would also run when an upgrade
 removes the old product, and would delete the password then.
+
+### Follow-up after the independent review of the installer slice (2026-12-22)
+
+**The new MSI version could break an installation of the original RustDesk (HIGH, confirmed by reasoning).** The
+fork had the UpgradeCode and 15 component codes of the original (`uuid5(OID, "RustDesk.exe")`; `App.exe` is
+`620F0F69-...` in both, compared with the original's 1.4.7 to 1.4.9 sources). Encoded as `1.4.7007`, the fork is newer
+than the original's `1.4.8`. Windows Installer costs components before `RemoveExistingProducts`, and it does not
+install a component whose key file is already present in a higher version. So it would skip our `RustDesk.exe`
+(1.4.7.65), then remove the original's (1.4.8.66), and report success without an application or service.
+
+Microsoft says that an UpgradeCode represents a related set of products, that a component must be a new one if it is
+incompatible, and that two components may share a target only if they are never installed together. Three designs:
+
+| Design | Problem |
+| --- | --- |
+| Launch condition on the installed file version | Decides by a symptom. The original at 1.4.7 or older is still replaced silently, with shared component codes. |
+| Own UpgradeCode and own component codes | The products cannot see each other. The original's MSI of any version, and `hardened.1` to `.6`, install into our folder and service unnoticed, and we lose the refusal of those downgrades. |
+| Shared UpgradeCode, own component codes, replace only our own releases (chosen) | The original's MSI from 1.5.0 on still replaces fork releases based on 1.4.x, but as a clean removal and installation. |
+
+A fork release is recognized by its ProductCode: each one records it in the registry, and `WIX_UPGRADE_DETECTED` must
+equal that value. A stale value cannot match another product. `hardened.1` to `.6` recorded nothing, but all six
+have the same code, because the version, the pinned epoch and the formula did not change between their commits.
+The version numbers alone cannot decide this: `1.5.0-hardened.1` becomes `1.5.1`, which the original also used.
+
+**Silent installation over a self-installed release (MEDIUM, confirmed).** Only a dialog checked for it, and a
+silent installation shows none. The old `RustDesk.exe` has the same file version, so it stayed, without the DLL
+restrictions of the current one. Both checks are launch conditions now. Their properties are marked secure, because
+an interactive installation searches the registry only in the user interface sequence.
+
+**systemd could delete the lease first (MEDIUM, confirmed).** `RuntimeDirectory=rustdesk` belongs to the unit, but
+the lease in it can belong to a supervisor of another manager. If the unit keeps failing on that lease, stopping it
+deletes the folder, and the check then found no file.
+
+**Side-by-side redirection (LOW, not reproduced).** The review reports that `<exe>.local` can redirect the
+Common-Controls assembly although setup has a manifest. Setup no longer names that assembly and refuses to run beside
+such a folder. Windows Installer's dialogs use the older controls as a result.

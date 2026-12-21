@@ -9066,7 +9066,7 @@ grep -qE '^NotifyAccess=main$' res/rustdesk.service || r_s11c10j="$r_s11c10j uni
 if grep -qE '^ExecStop=|pkill' res/rustdesk.service; then
   r_s11c10j="$r_s11c10j unit:legacy-execstop"
 fi
-if grep -RInE 'INITSYS|/proc/1/exe|ps -ef|grep -E|awk|sed -i|service rustdesk|systemctl|--machine=' res/DEBIAN | grep -vF -e '/bin/systemctl --system daemon-reload >/dev/null' -e 'unit_load_state=$(/bin/systemctl --system show --property=LoadState --value "$unit")' >"$VERIFY_TMP/rd_verify_r_s11c10j_pkg"; then
+if grep -RInE 'INITSYS|/proc/1/exe|ps -ef|grep -E|awk|sed -i|service rustdesk|systemctl|--machine=' res/DEBIAN | grep -vF -e '/bin/systemctl --system daemon-reload >/dev/null' -e 'unit_load_state=$(/bin/systemctl --system show --property=LoadState --value "$unit")' -e 'if [ "$(/bin/systemctl --system show --property=MainPID --value "$unit")" = 0 ]; then' >"$VERIFY_TMP/rd_verify_r_s11c10j_pkg"; then
   cat "$VERIFY_TMP/rd_verify_r_s11c10j_pkg"
   r_s11c10j="$r_s11c10j maintscript:raw-service-discovery-or-systemctl"
 fi
@@ -13739,7 +13739,7 @@ fi
 echo "== (6) .msi generator determinism (R-B2) =="
 # The WiX .msi generator (res/msi/preprocess.py) MUST emit DETERMINISTIC GUIDs + a sorted component
 # order, so a same-host same-version .msi rebuild is byte-identical (the recorded-SHA bar, R-B2). Every
-# GUID is a uuid5 of a STABLE key (ProductCode=name+release version, components=relpath, UpgradeCode/upgrade-id=
+# GUID is a uuid5 of a STABLE key (ProductCode=name+release version, components=relpath, UpgradeCode=
 # name) and the dist glob is sorted; NO uuid.uuid4() call (random per build) survives -- incl. the
 # rename-path replace_component_guids_in_wxs. Package.wxs pins the ProductCode attr (else WiX 4
 # auto-generates a fresh ProductCode each build). Guards the f2f7eb2 + line-541 determinism fixes.
@@ -13748,7 +13748,6 @@ grep -qF 'uuid.uuid4(' res/msi/preprocess.py                            && r_b2m
 grep -qF 'product_code = uuid.uuid5' res/msi/preprocess.py              || r_b2msi="$r_b2msi ProductCode-not-uuid5"
 grep -qF 'comp_guid = uuid.uuid5' res/msi/preprocess.py                 || r_b2msi="$r_b2msi component-not-uuid5"
 grep -qF 'sorted(path.glob' res/msi/preprocess.py                       || r_b2msi="$r_b2msi glob-not-sorted"
-grep -qF 'upgrade_id = uuid.uuid5' res/msi/preprocess.py                || r_b2msi="$r_b2msi upgradeid-not-uuid5"
 grep -qF 'ProductCode="$(var.ProductCode)"' res/msi/Package/Package.wxs || r_b2msi="$r_b2msi wxs-ProductCode-unpinned"
 # R-B2 (2026-07-03 InstallDate fix): NO wall-clock date may enter the .msi. The ARP InstallDate
 # MUST derive from SOURCE_DATE_EPOCH -- a wall-clock date is DATE-granular, so it

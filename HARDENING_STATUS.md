@@ -12687,7 +12687,11 @@ sandbox implementation and checker-repair history remain in Git.
   planted `msi.dll` ran as administrator before `main`. `libs/portable/build.rs` now links it with
   `/DEPENDENTLOADFLAG:0x800`, delay-loads `msi.dll`, `bcrypt.dll` and `userenv.dll`, and `main` first calls
   `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`. The first option covers every static import from
-  Windows 10 1607 on; the other two cover older versions and everything loaded later, also by Windows itself.
+  Windows 10 1607 on, the minimum in `docs/DEPLOYMENT.md`; the other two cover everything loaded later, also by
+  Windows itself. `build-windows.ps1` checks both in the linked file. Setup also has its own manifest without
+  Common-Controls 6 and refuses to run beside `rustdesk-setup.exe.local`, because Windows can take a
+  side-by-side `comctl32.dll` from there. A process of the same user that creates and hides that folder at the
+  right moments could still win this race; it could as well replace the downloaded setup itself.
   The license dialog no longer has the WiX Print button, which loaded an extension DLL into the elevated
   installer interface (`res/msi/Package/UI/MyLicenseDlg.wxs`). The installed application needs no change: its
   folder under Program Files is writable by administrators only, the runner loads `librustdesk.dll` by absolute
@@ -12719,19 +12723,32 @@ sandbox implementation and checker-repair history remain in Git.
   `FORK_VERSION`, and the MSI step requires the packaged application to report the same release.
   - *Supported by:* reasoning over the package managers' documented rules, and `scripts/test-package-identity.py`,
     which checks the order of 15 releases pairwise and against the first six. Nothing was built.
+  - *Windows identity.* The fork and the original RustDesk own the same folder, service and registry keys, but
+    shared their component codes too. Because `1.4.7007` compares as newer than the original's `1.4.8`, installing
+    the fork over it could remove the original and skip our `RustDesk.exe`, whose file version is lower, and still
+    report success. The fork now has its own component codes and replaces only its own releases, which it
+    recognizes by the ProductCode they record or by the one that `hardened.1` to `.6` share. Launch conditions,
+    which also apply to a silent installation, refuse every other RustDesk, including the installations that
+    `rustdesk-setup.exe` up to `hardened.5` made without Windows Installer. The UpgradeCode stays the original's,
+    because Windows Installer finds another product only by that code.
+  - *Outside our control:* `rustdesk-setup.exe` up to `hardened.5`, and the original's `.exe`, overwrite an
+    installed fork release without asking.
   - *Open:* Debian, Android and Windows builds; upgrade from the released `hardened.6` packages, and a refused
-    downgrade, on each platform. `rustdesk-setup.exe` up to `hardened.5` installed without Windows Installer.
-    Only the interactive setup refuses to install over that (`Package.wxs`, `UI_AnotherAppDialog`); the silent
-    one needs the same check as a launch condition.
+    downgrade, on each platform; on Windows also the refusals over the original's MSI (1.4.8 and 1.5.x) and over a
+    self-installed `hardened.5`, interactive and silent.
 
 - **Debian removal and upgrade under another service manager (R-R2/R-S11by) — source corrected; native
   acceptance OPEN.** `prerm` stopped only the supervisor of systemd or the init script, and the init script
   reports success without a pidfile. Under runit or a manual manager, removal succeeded while remote access kept
-  running. `prerm` and `preinst` now try the supervisor's own lease, `/run/rustdesk/service-supervisor.lock`,
-  after that stop, and refuse while it is held. The scripts do not kill the other supervisor: runit would restart
+  running. `prerm` and `preinst` now open the supervisor's own lease, `/run/rustdesk/service-supervisor.lock`,
+  before that stop, try it afterwards, and refuse while it is held. Stopping the systemd unit deletes the file, so
+  they do not stop a unit that has no process while another supervisor holds the lease. The scripts do not kill the other supervisor: runit would restart
   it, and it is not theirs. The kernel kills the service child when its supervisor dies, so a free lease means
   that remote access has ended. `preinst` also refuses a downgrade, and `postinst` starts the service again after
   a failed upgrade or removal, which used to leave it stopped.
+  - *Not recognized:* a supervisor from a release up to `hardened.6`, which holds no lease, and one whose lease
+    file systemd deleted earlier, when an administrator stopped the unit. `RuntimeDirectoryPreserve=yes` in
+    `res/rustdesk.service` would close the second case; the lifecycle tests expect the folder to be gone.
   - *Open:* `remove`, `purge`, upgrade, refused upgrade and refused downgrade in a VM, under systemd, SysV and
     runit.
 

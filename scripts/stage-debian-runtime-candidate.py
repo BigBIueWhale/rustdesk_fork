@@ -83,8 +83,9 @@ def main():
     if kind == 'debian-runtime':
         os.chdir('/source')
         module = runpy.run_path('/source/build.py')
-        # Only the dependency fields are read, so the version does not matter.
-        module['generate_control_file']('0', control)
+        # pins.env pins the closure across releases, with the control file as generated for this version.
+        # test-linux-debian-install.py compares every other field with the package under test.
+        module['generate_control_file']('1.4.7', control)
         fields = dict(line.split(': ', 1) for line in control.read_text().splitlines() if ': ' in line)
         require(fields['Package'] == 'rustdesk' and fields['Architecture'] == 'amd64', 'generated package identity differs')
         dependencies = fields['Depends'] + ', ' + fields['Recommends']

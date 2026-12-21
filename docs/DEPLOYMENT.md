@@ -91,8 +91,13 @@ owned process for normal stop. Do not add a separate `rustdesk --server` cleanup
 
 The package cannot stop a supervisor that runit or your own manager runs. Stop it there before you upgrade or
 remove the package, for example with `sv stop rustdesk`, and start it again after an upgrade. While it runs,
-upgrade and removal stop with a message and leave the installed version and its service as they are. After a
-removal, delete the service definition you added as well.
+upgrade and removal stop with a message and leave the installed version and its service as they are. The same
+happens if a `policy-rc.d` forbids the package to stop the service. After a removal, delete the service
+definition you added as well.
+
+The package recognizes a running supervisor by the lock on `/run/rustdesk/service-supervisor.lock`. It cannot
+recognize two cases, so stop the supervisor yourself in both: releases up to `hardened.6` hold no such lock, and
+systemd deletes the file when you stop the systemd unit while another manager runs the service.
 
 ---
 
@@ -217,6 +222,8 @@ runs after cold A==B comparison. Deployment checks do not supply that release ev
     `Remove-Item -Recurse -Force "$env:ProgramData\RustDesk"` in PowerShell as administrator. This also
     deletes everything else the service keeps there, such as recordings.
   - Android: uninstalling the app deletes it.
+- **Windows versions:** 64-bit Windows 10 version 1607 or later, or Windows 11. Flutter supports nothing older,
+  and older versions ignore the option that makes setup load its libraries from System32 only.
 - **Windows setup and restarts:** `rustdesk-setup.exe` never restarts Windows. If Windows must restart to
   finish the installation, setup says so and exits with code 3010. `--silent-install` shows nothing and only
   returns the code: 0 is success, 3010 is success with a restart needed, and any other code is a failure.

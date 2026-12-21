@@ -154289,3 +154289,59 @@ end; it can already end that server directly. The macOS `_service` and `_service
 account can delay a password change there. `src/server/connection.rs:7645`, `:7680` and `:7750` hold
 macOS-only generation reads from when a read refreshed the replica; the callback next to each now decides
 alone, so they can be deleted.
+
+## Installer integrity, package versions and removal (2026-12-21)
+
+Scope: the Windows setup, the versions of the MSI, Debian and Android packages, and the Debian maintainer
+scripts, at `4fd83dfa`. Method: reasoning over the source and vendor documentation, plus tests of the version
+arithmetic. Nothing was built or installed.
+
+**1. Windows setup loaded `msi.dll` from its own folder (HIGH, confirmed in source).** Principal: anyone who can
+put a file beside the downloaded setup, for example a web page that triggers a download, or a process of the same
+user. `windows` 0.61.1 declares `MsiInstallProductW` with `windows_link::link!("msi.dll" ...)`, a `raw-dylib`
+import, so `msi.dll` is in the import table. It is not a KnownDLL, and Windows searches the folder of the
+application before System32. `ShellExecuteExW` with `runas` starts the same file in the same folder
+(`libs/portable/src/main.rs`, `relaunch_self_for_protected_install`), so the planted DLL runs as administrator
+before `main`. It also ran in the first, unelevated process. `6b7dcc50` introduced the import when it replaced a
+System32 `msiexec` child.
+
+The imports the source can produce, before link-time elimination:
+
+| DLL | From | KnownDLL |
+| --- | --- | --- |
+| kernel32, advapi32, shell32, ole32, oleaut32, user32, ws2_32 | setup, `windows` crates, Rust std | yes |
+| ntdll | Rust std | always mapped |
+| api-ms-win-core-winrt-* | `windows-core`, `windows-result` | API set, resolved before any folder |
+| msi | setup | no |
+| bcrypt, userenv | Rust std 1.75 | no |
+
+Correction, the same as rustup's installer uses: `/DEPENDENTLOADFLAG:0x800`, `/DELAYLOAD` for the last three, and
+`SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` as the first statement of `main`. Microsoft documents
+that the linker flag is ignored before Windows 10 1607; the delay load covers those versions. The C runtime is
+static and the Rust runtime loads none of the three before `main`. The embedded manifest makes Windows ignore a
+`.local` redirection file. The installed application was checked as well and needs no change; the ledger item
+R-S11bu lists what protects it.
+
+**2. Package versions did not change between releases (HIGH for updates, confirmed).** The MSI ProductCode was a
+UUID of `RustDesk-1.4.7.28333333`, where the fourth field is the pinned build epoch in minutes. It was the same for
+all six releases, as were `Version: 1.4.7` and versionCode 2065 (65 from `pubspec.yaml` plus Flutter's 2000 for
+arm64; an earlier entry here records 2065 from a built APK). The effect is error 1638 on Windows, a package that
+`apt` may treat as already installed on Debian, and no protection from an older signed APK on Android. The new
+scheme and its limits are in `docs/VERSIONING.md`. Three traps shaped it. Windows Installer ignores a fourth
+version field, so the release counter must be in the third. Flutter adds `ABI * 1000` to the versionCode, so that
+digit stays free. The Windows runner takes its file version from `pubspec.yaml`, and lowering the build number
+there would make Windows Installer keep the old key file, so it stays at 65.
+
+**3. Debian removal left another manager's supervisor running (MEDIUM, confirmed).** `prerm` ran
+`invoke-rc.d rustdesk stop`, and `do_stop` returns success without a pidfile. An administrator who runs the shipped
+runit or manual template then removed the package while root's supervisor kept serving remote access from the
+deleted binary. The scripts now try the lease that every supervisor holds, and refuse while it is held. Two
+neighbouring defects: a failed upgrade left the service stopped, because `postinst` ignored the `abort-*` calls, and
+an upgrade under runit left the old binary running after `dpkg` reported success.
+
+**4. Smaller points.** Setup turned 3010 into 0 and suppressed the restart prompt, so nobody learned that a restart
+was needed. It now returns 3010 and tells an interactive user. The Print button in the WiX license dialog runs
+`uica.dll` through an immediate action in the installer's client, which is elevated here; the button is gone, and with
+it the only DLL action of the user interface. Uninstalling on Windows keeps the password, like `apt remove`. This is
+now documented with the command that deletes it. A `RemoveFile` row on uninstall would also run when an upgrade
+removes the old product, and would delete the password then.

@@ -12623,8 +12623,22 @@ sandbox implementation and checker-repair history remain in Git.
   staged package and only `REBOOT=ReallySuppress`. Interactive/silent invocations select
   `INSTALLUILEVEL_DEFAULT`/`INSTALLUILEVEL_NONE`; `InstallerUiLevelGuard` restores the
   exact prior level on return. The unsigned status policy accepts only 0/3010 and rejects
-  1641. There is no bootstrapper-created `msiexec` discovery/spawn/wait path; this is not
+  1641. Setup returns 3010 to its caller and tells an interactive user to restart; before, it returned 0.
+  There is no bootstrapper-created `msiexec` discovery/spawn/wait path; this is not
   a claim that Windows Installer creates no service or extension-owned action processes.
+
+  *DLL search (source corrected; the linked binary is not yet checked).* Setup runs as administrator from
+  the folder it was downloaded to, and `6b7dcc50` made it import `msi.dll`, which is not a KnownDLL, so a
+  planted `msi.dll` ran as administrator before `main`. `libs/portable/build.rs` now links it with
+  `/DEPENDENTLOADFLAG:0x800`, delay-loads `msi.dll`, `bcrypt.dll` and `userenv.dll`, and `main` first calls
+  `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`. The first option covers every static import from
+  Windows 10 1607 on; the other two cover older versions and everything loaded later, also by Windows itself.
+  The license dialog no longer has the WiX Print button, which loaded an extension DLL into the elevated
+  installer interface (`res/msi/Package/UI/MyLicenseDlg.wxs`). The installed application needs no change: its
+  folder under Program Files is writable by administrators only, the runner loads `librustdesk.dll` by absolute
+  path with `LOAD_LIBRARY_SEARCH_*` flags (`flutter/windows/runner/main.cpp`), and `platform::windows::bootstrap`
+  restricts later loads before the service or the interface starts.
+
   The focused R-S11e-20 invariants bind feature/API, property, UI restoration, child absence,
   and status policy. The historical entry at `6b7dcc50` records three passed Linux portable
   tests and a Windows-MSVC cross-target check; empty generated-input fixtures made that check
@@ -12635,9 +12649,36 @@ sandbox implementation and checker-repair history remain in Git.
   [MsiInstallProductW](https://learn.microsoft.com/en-us/windows/win32/api/msi/nf-msi-msiinstallproductw),
   [MsiSetInternalUI](https://learn.microsoft.com/en-us/windows/win32/api/msi/nf-msi-msisetinternalui),
   and [REBOOT policy](https://learn.microsoft.com/en-us/windows/win32/msi/reboot).
-  **OPEN:** current Windows interactive/silent install, repair, upgrade, uninstall,
-  reboot-required/refusal behavior, native service/action tables, exact signed artifacts,
+  **OPEN:** the import table and load configuration of the linked setup; a planted `msi.dll` beside it in a
+  Windows VM, before and after the change; current Windows interactive/silent install, repair, upgrade,
+  uninstall, reboot-required/refusal behavior, native service/action tables, exact signed artifacts,
   cold R-B2/R-B10 equality, and independent review.
+
+- **Package versions that grow with every release (R-R2/R-B2) — source corrected; builds and native upgrades
+  OPEN.** `hardened.1` to `.6` carried one version on every platform: MSI `1.4.7` with one ProductCode, which
+  Windows Installer refuses with error 1638, Debian `1.4.7`, and Android versionCode 2065. Updates did not
+  install reliably, and an older signed APK installed over a newer one. `scripts/package-identity.py` now
+  derives every package version from `FORK_VERSION`; [`docs/VERSIONING.md`](docs/VERSIONING.md#package-versions)
+  gives the forms, the upgrade and downgrade tables and their limits. `rustdesk --version`, and with it protocol
+  negotiation, is unchanged. The Debian, MSI and APK builds compare the version inside the finished package with
+  `FORK_VERSION`, and the MSI step requires the packaged application to report the same release.
+  - *Supported by:* reasoning over the package managers' documented rules, and `scripts/test-package-identity.py`,
+    which checks the order of 15 releases pairwise and against the first six. Nothing was built.
+  - *Open:* Debian, Android and Windows builds; upgrade from the released `hardened.6` packages, and a refused
+    downgrade, on each platform. `rustdesk-setup.exe` up to `hardened.5` installed without Windows Installer.
+    Only the interactive setup refuses to install over that (`Package.wxs`, `UI_AnotherAppDialog`); the silent
+    one needs the same check as a launch condition.
+
+- **Debian removal and upgrade under another service manager (R-R2/R-S11by) — source corrected; native
+  acceptance OPEN.** `prerm` stopped only the supervisor of systemd or the init script, and the init script
+  reports success without a pidfile. Under runit or a manual manager, removal succeeded while remote access kept
+  running. `prerm` and `preinst` now try the supervisor's own lease, `/run/rustdesk/service-supervisor.lock`,
+  after that stop, and refuse while it is held. The scripts do not kill the other supervisor: runit would restart
+  it, and it is not theirs. The kernel kills the service child when its supervisor dies, so a free lease means
+  that remote access has ended. `preinst` also refuses a downgrade, and `postinst` starts the service again after
+  a failed upgrade or removal, which used to leave it stopped.
+  - *Open:* `remove`, `purge`, upgrade, refused upgrade and refused downgrade in a VM, under systemd, SysV and
+    runit.
 
 - **R-S11bv/R-S11e-88 — Windows uninstall never deletes unowned certificate state — SOURCE
   IMPLEMENTED; CURRENT NATIVE MSI/UNINSTALL AND EXACT-ARTIFACT ACCEPTANCE OPEN.**

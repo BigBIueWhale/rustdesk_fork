@@ -1387,11 +1387,11 @@ impl VideoRenderer {
         }
         // Frames decoded before publication have no texture destination. Admit a
         // fresh frame through the nonblocking mailbox while holding the publication
-        // lock, so its decoder cannot outrun pointer installation. A failed request
-        // leaves the pointer unowned.
+        // lock, so its decoder cannot outrun pointer installation. A request is
+        // refused only between network rounds. The next round starts with a frame
+        // of its own, and nothing would register this texture again.
         if let Err(err) = request_frame() {
-            log::error!("pixelbuffer initial frame request failed for display {display}: {err}");
-            return false;
+            log::info!("texture for display {display} waits for the next network round: {err}");
         }
         if let Some(info) = sessions_lock.get_mut(&display) {
             info.texture_rgba_ptr = ptr;
@@ -3524,9 +3524,8 @@ pub fn session_set_size(
             width,
             height,
             || {
-                // Refused if this network round has closed, or if a newer display list has already
-                // dropped this display. The next round starts with a frame of its own, and the
-                // newer list decides the selection again.
+                // Refused only between network rounds. The next round starts with a frame of its
+                // own.
                 let requested = i32::try_from(display)
                     .map_err(|error| anyhow!(error))
                     .and_then(|display| s.refresh_video(display));
@@ -4300,7 +4299,19 @@ pub mod sessions {
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     handler.renderer.notify_pending_frame(*display)?;
                 }
+                // `refresh_video` ignores removed displays for the sake of their decoders. A view
+                // that still selects one cannot be refreshed as a whole and must learn that.
+                let announced = session
+                    .lc
+                    .read()
+                    .unwrap()
+                    .peer_info
+                    .as_ref()
+                    .map(|peer_info| peer_info.displays.len());
                 for display in &handler.displays {
+                    if announced.map_or(false, |announced| *display >= announced.max(1)) {
+                        bail!("viewer video refresh display {display} is not announced");
+                    }
                     let display = i32::try_from(*display)
                         .map_err(|_| anyhow!("viewer video refresh display is invalid"))?;
                     session.refresh_video(display)?;
@@ -6612,7 +6623,7 @@ mod mobile_session_lifecycle_tests {
     }
 
     #[test]
-    fn pixelbuffer_publication_refuses_a_closed_round_without_retaining_the_pointer() {
+    fn pixelbuffer_publication_in_a_closed_round_is_kept_for_the_next_round() {
         let _guard = TEST_LOCK.lock().unwrap();
         sessions::clear_for_test();
         let session_id = SessionID::new_v4();
@@ -6664,21 +6675,25 @@ mod mobile_session_lifecycle_tests {
                     Some(true)
                 );
             }
-            assert!(!session_register_pixelbuffer_texture(
+            // Nothing registers this texture again after a reconnect.
+            assert!(session_register_pixelbuffer_texture(
                 session_id, owner, 0, 84, true
             ));
-            let handlers = session.session_handlers.read().unwrap();
-            let renderer = &handlers.get(&session_id).unwrap().renderer;
-            let displays = renderer.map_display_sessions.read().unwrap();
-            match size {
-                None => assert!(displays.is_empty()),
-                Some(size) => {
-                    let display = displays.get(&0).unwrap();
-                    assert_eq!(display.texture_rgba_ptr, 0);
-                    assert_eq!(display.size, size);
-                }
+            {
+                let handlers = session.session_handlers.read().unwrap();
+                let renderer = &handlers.get(&session_id).unwrap().renderer;
+                let displays = renderer.map_display_sessions.read().unwrap();
+                let display = displays.get(&0).unwrap();
+                assert_eq!(display.texture_rgba_ptr, 84);
+                assert_eq!(display.size, size.unwrap_or_default());
+                // The next round's first frame is announced.
+                assert!(!display.render_notified);
             }
+            assert!(session_register_pixelbuffer_texture(
+                session_id, owner, 0, 84, false
+            ));
         }
+
         sessions::clear_for_test();
     }
 
@@ -6786,38 +6801,6 @@ mod mobile_session_lifecycle_tests {
         handler.change_renderer("");
         assert_eq!(handler.take_latest_rgba(&session_id, 4, publication), None);
         assert!(!notified());
-    }
-
-    #[test]
-    fn refresh_requests_follow_the_current_display_list() {
-        let session = initialized_test_session("refresh-inventory", ConnType::DEFAULT_CONN);
-        let (sender, receiver) = viewer_video_refresh_channel();
-        *session.video_refresh_sender.write().unwrap() = Some(sender);
-        session.lc.write().unwrap().version = hbb_common::get_version_number("1.4.7");
-        let announce = |count: usize| {
-            let mut peer_info = PeerInfo::new();
-            peer_info.displays = (0..count).map(|_| DisplayInfo::new()).collect();
-            session.lc.write().unwrap().peer_info = Some(peer_info);
-        };
-
-        announce(2);
-        assert!(session.refresh_video(2).is_err());
-        announce(3);
-        session
-            .refresh_video(2)
-            .expect("an added display may request a frame");
-        assert_eq!(
-            receiver.try_recv(),
-            Some(ViewerVideoRefreshRequest::Display(2))
-        );
-
-        // Incoming video for display zero is accepted without a list, so its decoder must be able
-        // to recover without one.
-        announce(0);
-        session
-            .refresh_video(0)
-            .expect("display zero stays valid without a list");
-        assert!(session.refresh_video(1).is_err());
     }
 
     #[test]

@@ -3389,54 +3389,6 @@ Future<List<Rect>> getScreenRectList() async {
       : await getScreenListNotWayland();
 }
 
-Future<bool> selectRemoteDisplays(
-    FFI ffi, SessionID expectedSessionId, List<int> displays,
-    {required int expectedTopologyRevision}) async {
-  final expectedClientOwnerId = ffi.clientOwnerId;
-  bool isCurrent() => ffi.isCurrentSessionOwner(
-      expectedSessionId, expectedClientOwnerId) &&
-      ffi.ffiModel.isCurrentDisplayTopology(
-          expectedSessionId, expectedTopologyRevision);
-  if (!isCurrent()) return false;
-  if (displays.any(
-      (display) => display < -0x80000000 || display > 0x7fffffff)) {
-    if (ffi.isCurrentSessionOwner(
-        expectedSessionId, expectedClientOwnerId)) {
-      ffi.ffiModel.handleMsgBox({
-        'type': 'error',
-        'title': 'Connection Error',
-        'text': 'Display selection is outside the supported protocol range',
-        'link': '',
-        'hasRetry': 'false',
-      }, expectedSessionId, ffi.id);
-    }
-    return false;
-  }
-  final requestedDisplays = Int32List.fromList(displays);
-  // The caller owns the ordered session-state lane through the UI commit.
-  try {
-    await bind.sessionSwitchDisplay(
-      sessionId: expectedSessionId,
-      clientOwnerId: expectedClientOwnerId,
-      value: requestedDisplays,
-    );
-  } catch (error) {
-    if (ffi.isCurrentSessionOwner(
-        expectedSessionId, expectedClientOwnerId)) {
-      debugPrint('Display selection failed: $error');
-      ffi.ffiModel.handleMsgBox({
-        'type': 'error',
-        'title': 'Connection Error',
-        'text': 'Display selection failed: $error',
-        'link': '',
-        'hasRetry': 'false',
-      }, expectedSessionId, ffi.id);
-    }
-    return false;
-  }
-  return isCurrent();
-}
-
 Future<bool> openMonitorInTheSameTab(int i, FFI ffi, PeerInfo pi,
     {bool updateCursorPos = true}) async {
   final displays = i == kAllDisplayValue

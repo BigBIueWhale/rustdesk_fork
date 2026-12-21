@@ -8434,13 +8434,13 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = cm-r
 elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = android-client-drain ]; then
     mapfile -t android_client_drain_artifacts < <(
         /usr/bin/tr -d '\r' <"$SERIAL_LOG" | /usr/bin/grep -oE \
-            'ANDROID_CLIENT_DRAIN_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=2 groups=2 unchanged=before-between-after execution_seconds=[0-9]+$'
+            'ANDROID_CLIENT_DRAIN_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=55 groups=4 unchanged=before-between-after execution_seconds=[0-9]+$'
     )
     [ "${#android_client_drain_artifacts[@]}" -eq 1 ] \
         && [ "$(/usr/bin/grep -Fc 'ANDROID_CLIENT_DRAIN_ARTIFACT=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'Android client drain artifact receipt differs'
     require_exact_fixed_receipt \
-        "ANDROID_CLIENT_DRAIN_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=2 target=linux-x86_64 scope=production-owner-transitions-with-blocked-worker-fixtures android=unexecuted rust=1.75.0 features=linux-pkg-config,flutter vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
+        "ANDROID_CLIENT_DRAIN_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=55 target=linux-x86_64 scope=production-owner-transitions-and-viewer-display-state android=unexecuted rust=1.75.0 features=linux-pkg-config,flutter vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
         'Android client drain parent compilation and native component result'
     [ "$(/usr/bin/grep -Ec 'ANDROID_CLIENT_DRAIN_BRIDGE=pass rust_sha256=[0-9a-f]{64} io_sha256=[0-9a-f]{64} unchanged=before-after' "$SERIAL_LOG")" -eq 1 ] \
         && [ "$(/usr/bin/grep -Fc 'ANDROID_CLIENT_DRAIN_BRIDGE=' "$SERIAL_LOG")" -eq 1 ] \
@@ -10256,7 +10256,7 @@ else
             'focused Flutter terminal output/lifetime receipt'
     else
         require_exact_fixed_receipt \
-            "FLUTTER_MODEL_TESTS_VM=pass commit=$FLUTTER_SOURCE_COMMIT tree=$FLUTTER_SOURCE_TREE suites=26 tests=$FLUTTER_MODEL_TEST_COUNT flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=$LLVM_VERSION frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN cargo_vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 pub_cache=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE builder_index=$DEB_BUILDER_IMAGE_ID builder_runtime=$DEB_BUILDER_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none root=readonly caps=none nnp=on apparmor=docker-default evidence=generated-bridge-model-tests cleanup=joined" \
+            "FLUTTER_MODEL_TESTS_VM=pass commit=$FLUTTER_SOURCE_COMMIT tree=$FLUTTER_SOURCE_TREE suites=28 tests=$FLUTTER_MODEL_TEST_COUNT flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=$LLVM_VERSION frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN cargo_vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 pub_cache=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE builder_index=$DEB_BUILDER_IMAGE_ID builder_runtime=$DEB_BUILDER_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none root=readonly caps=none nnp=on apparmor=docker-default evidence=generated-bridge-model-tests cleanup=joined" \
             'focused Flutter model-test receipt'
     fi
     require_exact_fixed_receipt \
@@ -11008,8 +11008,8 @@ elif [ "$MODE" = android-rust-lifecycle-tests ]; then
             "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
     elif [ "$RUST_TEST_PROFILE" = android-client-drain ]; then
         printf '%s\n' "${android_client_drain_artifacts[@]}"
-        /usr/bin/grep -oE 'test flutter::mobile_session_lifecycle_tests::android_lifecycle_[a-z_]+ \.\.\. ok' "$SERIAL_LOG"
-        printf 'ANDROID_CLIENT_DRAIN_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=2 target=linux-x86_64 scope=production-owner-transitions-with-blocked-worker-fixtures android=unexecuted network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
+        /usr/bin/grep -oE 'test (flutter::mobile_session_lifecycle_tests|client::io_loop::display_list_tests)::[a-z0-9_]+ \.\.\. ok' "$SERIAL_LOG"
+        printf 'ANDROID_CLIENT_DRAIN_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=55 target=linux-x86_64 scope=production-owner-transitions-and-viewer-display-state android=unexecuted network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
             "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
     elif [ "$RUST_TEST_PROFILE" = local-file-listing ]; then
         printf '%s\n' "${local_file_listing_artifacts[@]}"

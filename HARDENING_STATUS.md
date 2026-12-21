@@ -8889,9 +8889,11 @@ every viewer whenever another one joins, including a reconnect that overlaps its
   viewer joins during changing content; native presentation on each platform; and all R-F5 evidence.
 - `flutter/test/rgba_presenter_test.dart` holds two conversions, publishes a third frame, delivers one
   topology event and expects the third and fourth frames. `flutter/test/display_view_test.dart` covers
-  display hotplug, bursts of display lists and the follow options. No launcher selects either yet.
-- **OPEN, adjacent:** a frame of a removed display that is still in flight ends the viewer session as
-  out of range, and a texture whose registration meets a closed round is never retried after reconnect.
+  display hotplug, bursts of display lists and the follow options. Both run in
+  `--flutter-model-tests`; the Rust side, including display lists and late frames through the viewer's
+  message handler, runs in `--android-client-drain-tests`.
+- **OPEN, adjacent (host side):** a selection or refresh that is on its way while the host loses a
+  display names a display the host no longer has, and the host closes the connection.
 
 **Long-session observer prerequisite (`667bf62f`, `76cd9218`).** Live publication
 lookup reads a fixed 512-KiB window; shutdown streams the complete history and

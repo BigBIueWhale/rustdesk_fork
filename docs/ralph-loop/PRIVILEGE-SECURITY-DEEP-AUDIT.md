@@ -154324,12 +154324,18 @@ Selected blocker: R-F5 and "Android intermittent presentation remains OPEN". Cod
 - The follow guard checked only the window option, although the host sends the same message for the
   cursor. Either option now admits it.
 - `refresh_video` checked the login inventory, so an added display could not request its first frame and
-  its texture was refused for good. The inventory now follows each display list, and the decoders of
-  removed displays retire with it; a decoder that may no longer request a frame would end the session.
+  its texture was refused for good. The inventory now follows each display list.
 - A selection overtaken by a newer list or a closed round raised an error box that also cancelled the
   automatic reconnect. It now changes nothing and leaves the decision to the event that follows.
 - The failure limit counted frames instead of answers. Frames now carry the number of requests made when
   they were decoded, and only a frame decoded after the latest request can count against it.
+
+**Defect of the second version, found by its review and corrected**
+
+- HIGH, hostile host, availability of every session in the viewer process. The second version retired the
+  decoder of each removed display. The cap of 16 counted only live decoders, so a host that added and
+  removed displays quickly could queue more unfinished decoders than the reaper accepts, and the reaper
+  aborts the process when its queue of 256 is full. Display lists no longer retire decoders.
 
 **Ownership model, software path.** The native mailbox owns bytes until a take. A take copies them out and
 consumes the token under one lock, so there is no borrowed pointer, second take or second release. The
@@ -154372,16 +154378,38 @@ its selection was admitted.
   with a key frame, and the first texture announcement is re-opened after the event. A renderer change
   works the same way.
 
-Bounds: two running and one waiting operation per display and three conversions per isolate, as before.
-Requests are coalesced by the existing 16-display mailbox. No timer, poll, forced reconnect or topology
-re-arm was added.
+**Bounds**
+
+- Dart: two running and one waiting operation per display and three conversions per isolate, as before.
+- Requests: coalesced by the existing 16-display mailbox.
+- Decoder threads: `new_video_thread` is the only place that inserts into `video_threads`, and it runs only
+  when the display has no entry. A frame gets there only if its display was announced on this connection,
+  and a list is cut to 16 displays, so a connection creates at most 16 decoders in its whole life. They
+  leave the map only in `shutdown_workers`, which joins them before the round ends, so a reconnect does
+  not add to them. Nothing a host sends reaches the reaper before that. Each ending session then hands it
+  one request for all of its workers, or one per worker if its owner is dropped instead. The number of
+  sessions is the user's choice, and the total is linear in it.
+- Decoder memory: per decoder at most eight queued compressed frames and one being decoded, each at most
+  24 MiB, one decoded picture of at most 160 MiB, and libvpx's reference frames of the same picture size.
+  Per single-image view, three picture buffers. Sixteen decoders are the same ceiling that a host reaches
+  by announcing sixteen displays and keeping them. It is high, it is not new, and list changes no longer
+  add to it. An idle decoder of a removed display keeps its buffers until the session ends.
+- No timer, poll, forced reconnect or topology re-arm was added.
+
+**Removed displays.** A frame can arrive after the list that removed its display. It is acknowledged, so the
+host's other video goes on. An existing decoder still takes it, because the display may return in the middle
+of its sequence; otherwise it is dropped. A display that this connection never announced still ends the
+session. A decoder of a removed display may ask for a frame without failing, but nothing is sent, because
+the host closes the connection on a request for a display it does not have. The display is selected again
+before it is shown again, and that requests a frame.
+
+**Textures between rounds.** A texture registered while no round is open is accepted. The next round starts
+with a frame of its own, and nothing would have registered the texture again.
 
 **Limits**
 
-- A texture registration that meets a closed round is refused, and nothing retries it after reconnect. A
-  test from `72b52022` asserts that refusal. That display stays blank until its view is rebuilt. OPEN.
-- After a display is removed, one of its frames that is still in flight fails the viewer's display gate
-  and ends the session visibly. OPEN, outside this slice.
+- A selection or refresh that is on its way while the host loses a display is refused by the host, which
+  closes the connection (`validate_peer_display_index` in `connection.rs`). OPEN, outside this slice.
 - A reconnect that finds fewer displays than the native selection fails visibly, as R-S11gt requires.
 - One frame that is just leaving the decoder when a request is made can count as its answer.
 - The view does not return to all displays by itself after only one was left.

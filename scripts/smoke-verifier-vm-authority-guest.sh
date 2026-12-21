@@ -5689,12 +5689,21 @@ run_focused_rust_tests() {
             memory_bytes=5368709120
             source_fingerprints=(
                 Cargo.lock Cargo.toml src/lib.rs src/flutter.rs src/flutter_ffi.rs
-                src/ui_session_interface.rs
+                src/ui_session_interface.rs src/client.rs src/client/io_loop.rs
+                src/client/io_loop/display_list_tests.rs
                 scripts/run-android-client-drain-tests.sh scripts/linux-parent-test-build.sh
             )
             required_tests=(
                 flutter::mobile_session_lifecycle_tests::android_lifecycle_retirement_is_nonblocking_and_replacement_waits_for_exact_drain
                 flutter::mobile_session_lifecycle_tests::android_lifecycle_transition_does_not_wait_for_mobile_replacement_drain
+                flutter::mobile_session_lifecycle_tests::rgba_take_returns_the_newest_pixels_with_their_own_description
+                flutter::mobile_session_lifecycle_tests::the_renderer_follows_the_admitted_selection_in_both_directions
+                flutter::mobile_session_lifecycle_tests::a_connection_round_or_renderer_change_retires_every_predecessor_frame
+                flutter::mobile_session_lifecycle_tests::a_changed_renderer_size_requests_exactly_one_frame
+                flutter::mobile_session_lifecycle_tests::pixelbuffer_publication_in_a_closed_round_is_kept_for_the_next_round
+                client::io_loop::display_list_tests::a_display_list_decides_which_displays_may_request_a_frame
+                client::io_loop::display_list_tests::adding_and_removing_displays_reuses_the_same_decoders
+                client::io_loop::display_list_tests::a_late_frame_of_a_removed_display_is_acknowledged
             )
         elif [ "$RUST_TEST_PROFILE" = local-file-listing ]; then
             container_name=rustdesk-local-file-listing-tests
@@ -8601,8 +8610,8 @@ PY
             && [ "$(grep -Fc 'CM_READ_TICK_ARTIFACT=' "$output")" -eq 1 ] \
             || fail 'CM read tick artifact receipt differs'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = android-client-drain ]; then
-        [ "${#result_lines[@]}" -eq 2 ] || fail 'Android client drain summary count differs'
-        [ "$(grep -Ec '^ANDROID_CLIENT_DRAIN_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=2 groups=2 unchanged=before-between-after execution_seconds=[0-9]+$' "$output")" -eq 1 ] \
+        [ "${#result_lines[@]}" -eq 4 ] || fail 'Android client drain summary count differs'
+        [ "$(grep -Ec '^ANDROID_CLIENT_DRAIN_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=55 groups=4 unchanged=before-between-after execution_seconds=[0-9]+$' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'ANDROID_CLIENT_DRAIN_ARTIFACT=' "$output")" -eq 1 ] \
             || fail 'Android client drain artifact receipt differs'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = local-file-listing ]; then
@@ -9542,9 +9551,9 @@ PY
             printf 'CM_READ_TICK_VM=pass commit=%s tree=%s tests=2 target=linux-x86_64 scope=production-cm-single-job-read-tick-and-native-unix-responses installed=unexecuted rust=1.75.0 features=linux-pkg-config,flutter vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = android-client-drain ]; then
-            grep -E '^test flutter::mobile_session_lifecycle_tests::android_lifecycle_.* \.\.\. ok$|^ANDROID_CLIENT_DRAIN_(ARTIFACT|BUILD)=' "$output"
-            [ "$tests_passed" -eq 2 ] || fail 'Android client drain total differs'
-            printf 'ANDROID_CLIENT_DRAIN_VM=pass commit=%s tree=%s tests=2 target=linux-x86_64 scope=production-owner-transitions-with-blocked-worker-fixtures android=unexecuted rust=1.75.0 features=linux-pkg-config,flutter vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
+            grep -E '^test (flutter::mobile_session_lifecycle_tests|client::io_loop::display_list_tests)::.* \.\.\. ok$|^ANDROID_CLIENT_DRAIN_(ARTIFACT|BUILD)=' "$output"
+            [ "$tests_passed" -eq 55 ] || fail 'Android client drain total differs'
+            printf 'ANDROID_CLIENT_DRAIN_VM=pass commit=%s tree=%s tests=55 target=linux-x86_64 scope=production-owner-transitions-and-viewer-display-state android=unexecuted rust=1.75.0 features=linux-pkg-config,flutter vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = local-file-listing ]; then
             grep -E '^LOCAL_FILE_LISTING_(ARTIFACT|BUILD|DART|DART_CASE)=' "$output"
@@ -12950,7 +12959,7 @@ run_flutter_model_tests() {
              "$(( ${#model_test_count} + 1 ))" ] \
         || fail 'focused Flutter model-test count is malformed'
     if [ "$FLUTTER_TEST_PROFILE" = models ]; then
-        expected_result="suites=26 tests=$model_test_count"
+        expected_result="suites=28 tests=$model_test_count"
     fi
     chown -R 1000:1000 "$source_root" "$work_root"
     chmod 0700 "$work_root"
@@ -13359,6 +13368,8 @@ run_flutter_model_tests() {
                         test/permanent_password_dialog_lifecycle_test.dart
                         test/reconnect_schedule_authority_test.dart
                         test/rgba_publication_order_test.dart
+                        test/rgba_presenter_test.dart
+                        test/display_view_test.dart
                     )
                 fi
                 for format_path in "${format_paths[@]}"; do
@@ -13659,6 +13670,8 @@ run_flutter_model_tests() {
                         test/presentation_recovery_test.dart
                         test/reconnect_schedule_authority_test.dart
                         test/rgba_publication_order_test.dart
+                        test/rgba_presenter_test.dart
+                        test/display_view_test.dart
                         test/owned_image_paint_test.dart
                         test/blockable_overlay_test.dart
                         test/custom_cursor_registry_test.dart
@@ -13669,7 +13682,7 @@ run_flutter_model_tests() {
                         test/terminal_output_decoder_test.dart
                         test/terminal_model_lifecycle_test.dart
                     )
-                    [ "${#tests[@]}" -eq 26 ]
+                    [ "${#tests[@]}" -eq 28 ]
                     test_budget=900s
                 fi
                 test_name_filter=()
@@ -14601,7 +14614,7 @@ run_flutter_model_tests() {
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
             "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     else
-        printf 'FLUTTER_MODEL_TESTS_VM=pass commit=%s tree=%s suites=26 tests=%s flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' rust=1.75.0 llvm=15.0.6 frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none root=readonly caps=none nnp=on apparmor=docker-default evidence=generated-bridge-model-tests cleanup=joined\n' \
+        printf 'FLUTTER_MODEL_TESTS_VM=pass commit=%s tree=%s suites=28 tests=%s flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' rust=1.75.0 llvm=15.0.6 frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none root=readonly caps=none nnp=on apparmor=docker-default evidence=generated-bridge-model-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" "$model_test_count" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" \
             "$SHA256_CARGO_VENDOR_CLOSURE_V1" \

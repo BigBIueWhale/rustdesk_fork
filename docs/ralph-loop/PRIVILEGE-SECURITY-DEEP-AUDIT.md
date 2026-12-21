@@ -154025,7 +154025,7 @@ the viewer's privacy-state defect as separate OPEN R-S0 items; this slice fixes 
 Support is source reasoning. Nothing has been compiled or run, and installed Windows
 evidence remains OPEN.
 
-### Pre-key admission — unauthenticated peers, credential IPC and slot ownership
+## 2026-12-21 — pre-key admission: unauthenticated peers, credential IPC and slot ownership
 
 Source audit and correction, from base `00daa34f`. Evidence is reasoning over the source; nothing in
 this entry was compiled or run. Line numbers refer to the base commit.

@@ -301,7 +301,7 @@ fn blocked_recording_write_preserves_capture_progress() {
                 controller.reset();
                 assert_eq!(handle_one_frame(0, service, &controller, EncodeInput::YUV(&yuv),
                     index * 250, &mut encoder, &mut recorder, &mut failures, &mut first,
-                    64, 48, &mut None).unwrap(), ControlFlow::Continue(true));
+                    64, 48, true, &mut None).unwrap(), ControlFlow::Continue(true));
                 if recorder.is_none() && retired_at.is_none() { retired_at = Some(index); }
                 if index < 11 && !advance_rx.recv().unwrap_or(false) { break; }
             }

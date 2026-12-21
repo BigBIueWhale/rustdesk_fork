@@ -36,6 +36,8 @@ mod latency_probe;
 use latency_probe::LatencyProbe;
 #[cfg(all(test, target_os = "linux"))]
 mod idle_timeout_tests;
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod session_type_tests;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod resolution_work;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -6577,43 +6579,43 @@ mod session_admission_tests {
         assert!(next.is_some());
         assert!(raii::ConnectionID::reserve(101).is_none());
     }
+}
 
-    #[test]
-    fn only_remote_and_view_camera_sessions_influence_shared_video() {
-        assert!(AuthConnType::Remote.watches_video());
-        assert!(AuthConnType::ViewCamera.watches_video());
-        assert!(!AuthConnType::FileTransfer.watches_video());
-        assert!(!AuthConnType::Terminal.watches_video());
-        assert!(!AuthConnType::PortForward.watches_video());
-    }
+/// What the run loop of a connection receives on.
+struct ConnectionMailboxes {
+    tx_from_cm_holder: crate::ui_cm_interface::CmEgressSender,
+    rx_from_cm: crate::ui_cm_interface::CmEgressReceiver,
+    rx: ControlEgressReceiver,
+    rx_video: VideoEgressReceiver,
+    rx_audio: AudioEgressReceiver,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    rx_to_cm: mpsc::Receiver<ipc::Data>,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    cm_terminal_rx: oneshot::Receiver<crate::ui_cm_interface::CmConnectionTerminal>,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    tx_from_cm: crate::ui_cm_interface::CmEgressSender,
 }
 
 impl Connection {
-    pub async fn start(
-        addr: SocketAddr,
+    fn new(
         stream: super::Stream,
         id: i32,
         server: super::ServerPtrWeak,
         control_permissions: Option<ControlPermissions>,
         credential_generation: u64,
         android_generation: Option<u64>,
-        cancellation: hbb_common::tokio_util::sync::CancellationToken,
-    ) {
-        // Android is not supported yet, so we always set control_permissions to None.
-        #[cfg(target_os = "android")]
-        let control_permissions = None;
-        let session_place = raii::ConnectionID::reserve(id);
-        let _raii_control_permissions_id =
-            raii::ControlPermissionsID::new(id, &control_permissions);
+    ) -> (Self, ConnectionMailboxes) {
+        #[cfg(not(target_os = "android"))]
+        let _ = android_generation;
         // R-T15c: no legacy `Hash` challenge is constructed/sent -- CPace is the sole authenticator.
-        let (tx_from_cm_holder, mut rx_from_cm) = crate::ui_cm_interface::cm_egress_channel();
+        let (tx_from_cm_holder, rx_from_cm) = crate::ui_cm_interface::cm_egress_channel();
         // holding tx_from_cm_holder to avoid cpu burning of rx_from_cm.recv when all sender closed
         let tx_from_cm = tx_from_cm_holder.clone();
         let (tx_to_cm, rx_to_cm) = mpsc::channel::<ipc::Data>(CM_COMMAND_QUEUE_CAPACITY);
         let (cm_terminal, cm_terminal_rx) = oneshot::channel();
-        let (tx, mut rx) = control_egress_channel();
+        let (tx, rx) = control_egress_channel();
         let (tx_video, rx_video) = video_egress_channel();
-        let (tx_audio, mut rx_audio) = audio_egress_channel();
+        let (tx_audio, rx_audio) = audio_egress_channel();
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let (tx_input, rx_input) = std_mpsc::sync_channel(INPUT_QUEUE_CAPACITY);
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -6640,7 +6642,7 @@ impl Connection {
         let headless_cm = linux_headless_handle.is_headless;
 
         let cm_auth_token = crate::encode64(hbb_common::rand::random::<[u8; 32]>());
-        let mut conn = Self {
+        let conn = Self {
             inner: ConnInner::with_audio(id, Some(tx), Some(tx_video), Some(tx_audio)),
             display_idx: *display_service::PRIMARY_DISPLAY_IDX,
             stream,
@@ -6756,6 +6758,61 @@ impl Connection {
             terminal_service_lease: None,
             display_control_reject_log: Default::default(),
         };
+        let mailboxes = ConnectionMailboxes {
+            tx_from_cm_holder,
+            rx_from_cm,
+            rx,
+            rx_video,
+            rx_audio,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            rx_to_cm,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            cm_terminal_rx,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            tx_from_cm,
+        };
+        (conn, mailboxes)
+    }
+
+    pub async fn start(
+        addr: SocketAddr,
+        stream: super::Stream,
+        id: i32,
+        server: super::ServerPtrWeak,
+        control_permissions: Option<ControlPermissions>,
+        credential_generation: u64,
+        android_generation: Option<u64>,
+        cancellation: hbb_common::tokio_util::sync::CancellationToken,
+    ) {
+        // Android is not supported yet, so we always set control_permissions to None.
+        #[cfg(target_os = "android")]
+        let control_permissions = None;
+        let session_place = raii::ConnectionID::reserve(id);
+        let _raii_control_permissions_id =
+            raii::ControlPermissionsID::new(id, &control_permissions);
+        let (conn, mailboxes) = Self::new(
+            stream,
+            id,
+            server,
+            control_permissions,
+            credential_generation,
+            android_generation,
+        );
+        let ConnectionMailboxes {
+            tx_from_cm_holder: _tx_from_cm_holder,
+            mut rx_from_cm,
+            mut rx,
+            rx_video,
+            mut rx_audio,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            rx_to_cm,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            cm_terminal_rx,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            tx_from_cm,
+        } = mailboxes;
+        // The connection is dropped before the mailboxes that its services still send to.
+        let mut conn = conn;
         let mut rx_video = rx_video.with_connection_owner(id);
         let addr = hbb_common::try_into_v4(addr);
         if !conn.on_open(addr, session_place.is_some()).await {
@@ -7297,6 +7354,7 @@ impl Connection {
                         }
                     }
                     raii::AuthedConnID::check_wake_lock_on_setting_changed();
+                    conn.explain_missing_picture().await;
                     if let Some((instant, minute)) = conn.auto_disconnect_timer.as_ref() {
                         if instant.elapsed().as_secs() > u64::from(*minute) * 60 {
                             conn.send_close_reason_no_retry("Connection failed due to inactivity").await;
@@ -7746,13 +7804,9 @@ impl Connection {
         true
     }
 
-    // Returns the action that may run only after the CM login has been queued. `None`
-    // closes the connection. A no-action result does not necessarily mean authorization
-    // succeeded (a pending terminal login can keep the stream alive while unauthorized).
+    // Authorizes the connection and returns the action that may run only after the CM login has
+    // been queued. `None` closes the connection.
     async fn send_logon_response_and_keep_alive(&mut self) -> Option<CmLoginFollowup> {
-        if self.authorized {
-            return Some(CmLoginFollowup::NoAction);
-        }
         #[cfg(target_os = "macos")]
         if super::effective_permanent_password_credential_snapshot()
             .await
@@ -8268,8 +8322,8 @@ impl Connection {
         let mut cm_login_followup = CmLoginFollowup::NoAction;
         if let Some((dir, show_hidden)) = self.file_transfer.clone() {
             // R-S19 (CVE-2026-58056 / CWE-863, Appendix C #24): capability confinement for FileTransfer
-            // (keyboard / block_input / privacy_mode / restart / audio cleared; clipboard + file kept
-            // for the file-clipboard / CLIPRDR + file transfer) is now done structurally in
+            // (keyboard / block_input / privacy_mode / restart / audio / clipboard cleared; file kept
+            // for the file transfer) is now done structurally in
             // confine_capabilities_to_conn_type above — BEFORE update_options, which closes the
             // login-time ordering window the old in-branch clears left open (a peer's
             // LoginRequest.option{block_input:Yes} fired once before the clear landed). This branch
@@ -9585,10 +9639,8 @@ impl Connection {
                     self.update_auto_disconnect_timer();
                 }
                 Some(message::Union::Clipboard(cb)) => {
-                    // R-S19: host clipboard-TEXT write is Remote-only. self.clipboard is kept for
-                    // FileTransfer (the file-clipboard/CLIPRDR is a separate arm gated on
-                    // can_sub_file_clipboard_service), so this AuthConnType check is what confines the
-                    // text sink without breaking the file-clipboard.
+                    // R-S19: the host clipboard is Remote-only. Only a Remote session keeps
+                    // self.clipboard, and this sink also checks the type itself.
                     if self.clipboard && self.is_authed_remote_conn() {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         self.clipboard_writes
@@ -10765,6 +10817,22 @@ impl Connection {
             .and_then(raii::AuthedConnID::video_peer_mut)
     }
 
+    /// Tells a viewer once that no codec is left for it, so that it does not wait for a picture.
+    async fn explain_missing_picture(&mut self) {
+        if !self.video_peer_mut().map_or(false, VideoPeer::lost_its_codec) {
+            return;
+        }
+        let mut msg_out = Message::new();
+        msg_out.set_message_box(MessageBox {
+            msgtype: "nook-nocancel-hasclose".to_owned(),
+            title: "No picture".to_owned(),
+            text: "The remote computer is not sending video in a format that this device can decode."
+                .to_owned(),
+            ..Default::default()
+        });
+        self.send(msg_out).await;
+    }
+
     fn video_server(&self) -> Option<Arc<RwLock<Server>>> {
         let server = self.server.upgrade();
         if server.is_none() {
@@ -11475,7 +11543,7 @@ impl Connection {
                 self.enable_file_transfer = q == BoolOption::Yes;
                 #[cfg(target_os = "windows")]
                 self.send_to_cm(ipc::Data::ClipboardFileEnabled(
-                    self.file_transfer_enabled(),
+                    self.clipboard && self.file_transfer_enabled(),
                 ))
                 .await;
                 #[cfg(feature = "unix-file-copy-paste")]
@@ -13090,16 +13158,17 @@ impl Connection {
     // legitimately needs. This is the single source of truth that replaces the ad-hoc, incomplete
     // per-login-branch clears. Verified retained-capability set (all-platform research):
     //   ViewCamera KEEPS audio  -> voice calls (handle_voice_call / is_authed_view_camera_conn sub).
-    //   FileTransfer KEEPS clipboard + file -> the file-clipboard (CLIPRDR) and file transfer itself.
+    //   FileTransfer KEEPS file -> file transfer itself. The clipboard, text and files, is Remote-only.
     // Clearing self.audio for FileTransfer/Terminal also closes the outbound host-audio-capture path,
     // because the update_options audio_service subscribe reads audio_enabled() (= self.audio && ...).
     fn confine_capabilities_to_conn_type(&mut self, conn_type: AuthConnType) {
         match conn_type {
             // The sovereign owner's single access-mode=full session (R-S16/§2): full control.
             AuthConnType::Remote => {}
-            // File transfer: keeps clipboard (file-clipboard/CLIPRDR) + file; loses desktop input,
-            // block-input, privacy, restart, session-recording, and host-audio capture.
+            // File transfer: keeps file; loses desktop input, block-input, privacy, restart,
+            // session-recording, host-audio capture, and the clipboard.
             AuthConnType::FileTransfer => {
+                self.clipboard = false;
                 self.keyboard = false;
                 self.block_input = false;
                 self.privacy_mode = false;

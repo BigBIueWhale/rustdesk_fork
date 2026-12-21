@@ -154310,17 +154310,20 @@ Correction. Access is now a value and not a connection ID. `AuthConnType::watche
 authorization, whether the session gets a `VideoPeer`, which holds a codec lease and the QoS entry. No
 function changes the codec declarations without that lease, so close, error, cancellation and failed login
 need no cleanup of their own: each drops the connection and with it the lease. Negotiation takes the peers
-in the order of their latest declaration and leaves out one that shares no codec with those before it.
-Hence:
+in the order in which each last changed what it can decode, and leaves out one that shares no codec with
+those before it. A viewer that is left out is shown a message. Hence:
 
 - the result is unknown exactly when no live viewer decodes any codec this host encodes, because the first
-  viewer that does is always served; `run` then returns the error instead of forcing VP9;
+  viewer that does is always served; VP9 is then encoded only for an incoming recording and is sent to
+  nobody;
 - a new declaration can narrow the choice of the viewers before it, but cannot take their last codec.
 
 One encoder cannot serve viewers that share no codec, so the later one gets no video. If three viewers are
-pairwise incompatible, the departure of one can still change which of the others is served. A codec that
-`set_fallback` stores while another thread negotiates can also replace the newer result until the next
-negotiation. Both exist only with viewers whose VP8 or VP9 decoder failed to start.
+pairwise incompatible, the departure of one can still change which of the others is served. That needs
+viewers whose VP8 or VP9 decoder failed to start. `set_fallback` stored the codec of a new encoder
+unconditionally, so it could replace a negotiation that had finished since the codec was read, and nothing
+corrected it until the next one. It now stores only if the codec it read still stands; otherwise the capture
+loop sees the difference and starts over.
 
 **2. Failed GDI fallback (confirmed).** `set_gdi` reports failure (`dxgi/mod.rs:318`), and the loop ignored
 it and continued without waiting (`video_service.rs:1522-1526`). It repeated a display enumeration and a log
@@ -154359,18 +154362,19 @@ login therefore authorizes the connection or ends it, and the session type is se
 disabled, and sent announcements to a session that had disabled its clipboard. It now uses
 `can_sub_file_clipboard_service`, the gate for the opposite direction. On Windows, FileTransfer messages
 reached the clipboard broker although its answers went to Remote sessions only (`connection.rs:6878`), so a
-paste of what such a peer offered could never complete. That sink is now Remote-only. Viewers register a
-file-clipboard route only for Remote sessions (`io_loop.rs:1390`). Announcing files in one call, and
-deleting the two remaining `Files` arms, depend on the shared clipboard change under review and are left
-out.
+paste of what such a peer offered could never complete. A FileTransfer session now has no clipboard
+authority on any platform, and R-S19(c) says so: viewers register a file-clipboard route only for Remote
+sessions (`io_loop.rs:1390`), so nothing used it. Announcing files in one call, and deleting the two
+remaining `Files` arms, depend on the shared clipboard change under review and are left out.
 
-**7. Reported, not changed.** The specification does not decide these; `HARDENING_STATUS.md` lists them. A
+**7. Reported, not changed.** These belong to a separate slice; `HARDENING_STATUS.md` lists them. A
 voice call switches the one shared input for all subscribers (`audio_service.rs:323-338`). Privacy mode only
 notifies the other sessions (`video_service.rs:1792-1807`). The macOS agent also loads at the login window
 (`agent.plist:10-15`), where Apple documents agents as running as root (TN2083, execution context summary);
 `select_terminal_launch_authority` gives the process owner's shell there (`connection.rs:10561`).
 
-**Session types.** What each type could do before remains, except where a defect is named above.
+**Session types.** What each type could do before remains, except for the FileTransfer clipboard and the
+defects named above.
 
 | Type | Shared video | Effect on other sessions |
 | --- | --- | --- |

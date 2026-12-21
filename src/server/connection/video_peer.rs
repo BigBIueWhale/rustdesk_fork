@@ -80,6 +80,7 @@ pub(super) struct VideoPeer {
     wanted_decoding: Option<SupportedDecoding>,
     wanted_recording: bool,
     restarts: RestartBudget,
+    was_served: bool,
 }
 
 impl VideoPeer {
@@ -91,6 +92,7 @@ impl VideoPeer {
             wanted_decoding: decoding,
             wanted_recording: false,
             restarts: RestartBudget::default(),
+            was_served: true,
         }
     }
 
@@ -120,6 +122,12 @@ impl VideoPeer {
                 self.declare_wanted_decoding();
             }
         }
+    }
+
+    /// Whether negotiation has left the viewer without a codec since the last call.
+    pub(super) fn lost_its_codec(&mut self) -> bool {
+        let served = self.decoding.is_served();
+        std::mem::replace(&mut self.was_served, served) && !served
     }
 
     /// Notes whether the viewer is recording.
@@ -175,6 +183,7 @@ impl Drop for VideoPeer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server::video_service::SHARED_VIDEO_TEST;
     use scrap::{codec::Encoder, CodecFormat};
 
     #[test]
@@ -214,6 +223,7 @@ mod tests {
 
     #[test]
     fn a_peer_changes_the_shared_codec_at_a_bounded_rate_and_only_while_it_lives() {
+        let _turn = SHARED_VIDEO_TEST.lock().unwrap();
         let options = |ability_vp8, ability_vp9| OptionMessage {
             supported_decoding: Some(SupportedDecoding {
                 ability_vp8,

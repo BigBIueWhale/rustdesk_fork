@@ -3210,7 +3210,7 @@ host mutation, including physical resolution changes, only for `Remote`; capture
 per-video QoS feedback are admitted only for the appropriate `Remote` or `ViewCamera` source. Sink checks separately
 confine clipboard text, audio and voice-call state,
 cursor/window capture, whiteboard, Windows session behavior, and file clipboard. `FileTransfer` retains only
-its connection-owned filesystem and file-clipboard authority. This is the required structural disposition
+its connection-owned filesystem authority. This is the required structural disposition
 for CVE-2026-58056 and the broader R-S19 class; the §2 trusted-password-holder model does not remove this
 defense-in-depth requirement.
 
@@ -3244,20 +3244,28 @@ acceptance OPEN.** The codec choice, rate control and refresh that all viewers s
 through a `VideoPeer` (`src/server/connection/video_peer.rs`). `Remote` and `ViewCamera` sessions get one
 at authorization, other types never do, and dropping it retires everything the session registered. A viewer
 that shares no codec with the viewers before it is left out instead of leaving all of them without one, and
-no video is encoded while no viewer can decode any. A refresh reaches only the displays its session is
-watching; peer refreshes, codec changes and recording changes are granted at most every 500 ms, and the last
-one is kept. A failed GDI fallback returns the capture error, so the service backs off instead of spinning.
-A keyed session counts toward the 16-session cap before it logs in and has 30 seconds to do so; a second
-login ends it. Local file-clipboard messages leave through the gate that admits the peer's. **Still
-required:** Linux, Windows, macOS and Android compiles; the focused tests; all five session types alone and
-together against real peers; and, on Windows, unplugging the last monitor. **Open defects of this area:**
+it is told so. While no viewer can decode anything, video is encoded only for an incoming recording. A
+refresh reaches only the displays its session is watching; peer refreshes, codec changes and recording
+changes are granted at most every 500 ms, and the last one is kept. A failed GDI fallback returns the
+capture error, so the service backs off instead of spinning. A keyed session counts toward the 16-session
+cap before it logs in and has 30 seconds to do so; a second login ends it. The host clipboard, text and
+files, belongs to `Remote` sessions only on every platform, and local file-clipboard messages leave through
+the gate that admits the peer's. **Still required:** Linux, Windows, macOS and Android compiles; the focused
+tests; all five session types alone and together against real peers; and, on Windows, unplugging the last
+monitor. **Open defects of this area:**
 
 - A viewer that falls behind makes the server restart the shared capture (`VideoEgressItem::RefreshRequired`),
   at most once per frame it receives, and so does one that drops and renews its subscription. A second,
   slower viewer therefore disturbs the first, and a hostile one can do so on purpose. The remedy is a
   key-frame request to the running encoder, not a slower restart.
-- R-S19(c) grants `FileTransfer` the file clipboard. No fork viewer uses it, Windows no longer accepts it,
-  and Linux and macOS still do. The specification should say whether it exists.
+- A dead connection keeps one of the 16 places. A session holds it for its 30-second silence limit and its
+  cleanup. A tunnel holds it until TCP keepalive fails after about 60 seconds, or, with data in flight, until
+  retransmission gives up, which takes minutes. At the cap the owner's reconnect gets the login error "Too
+  many active sessions", and the viewer retries only connection errors (`check_if_retry`). R-F5 requires
+  recovery without a manual reconnect.
+- A dead `Remote` or `ViewCamera` session limits every viewer to 2 frames per second from the third second
+  until its 30-second timeout, because one overdue latency probe caps the shared rate
+  (`VideoQoS::adjust_fps`). R-F5.
 - During an accepted voice call every `Remote` session with audio enabled receives the microphone, because
   all of them share one input. The specification does not say who may hear it.
 - A `Remote` session that joined before another one turned privacy mode on is told to leave. A fork viewer

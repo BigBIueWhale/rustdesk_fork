@@ -11912,16 +11912,13 @@ grep -qE '^LimitNOFILE=8192$'   res/rustdesk.service            || r_t1_missing=
 grep -qE '^Restart=on-failure$' res/rustdesk.service            || r_t1_missing="$r_t1_missing service:Restart"
 grep -qE '^RestartSec=[0-9]+$'  res/rustdesk.service            || r_t1_missing="$r_t1_missing service:RestartSec"
 # R-T1(a) self-enforced in the BINARY (launcher-independent — the new MUST; the unit ceilings above are
-# now the REDUNDANT outer RSS/task bound): the --server self-applies RLIMIT_NOFILE at startup and rejects
-# past a hard global concurrent-authorized-session cap (MAX_AUTHED_SESSIONS) at on_open, so the §20
-# fd/session blast-radius bound holds under supervisord / a bare container too, not only the cgroup.
+# now the REDUNDANT outer RSS/task bound): the --server self-applies RLIMIT_NOFILE at startup, so the §20
+# fd bound holds under supervisord / a bare container too, not only the cgroup.
 # These structural checks supplement the real kernel resource-limit cohort.
 grep -qF 'fn enforce_fd_ceiling() -> io::Result<libc::rlimit>' src/direct_service/resource_limits.rs || r_t1_missing="$r_t1_missing self:fallible-rlimit"
 grep -qF 'getrlimit(libc::RLIMIT_NOFILE' src/direct_service/resource_limits.rs || r_t1_missing="$r_t1_missing self:rlimit-query"
 grep -qF 'setrlimit(libc::RLIMIT_NOFILE' src/direct_service/resource_limits.rs || r_t1_missing="$r_t1_missing self:rlimit-apply"
 grep -qF 'match resource_limits::enforce_fd_ceiling()' src/direct_service.rs || r_t1_missing="$r_t1_missing self:rlimit-checked-at-entry"
-grep -q 'const MAX_AUTHED_SESSIONS' src/server/connection.rs                 || r_t1_missing="$r_t1_missing self:session-cap-const"
-grep -q 'authenticated_connection_reservation_count() >= MAX_AUTHED_SESSIONS' src/server/connection.rs || r_t1_missing="$r_t1_missing self:session-cap-check"
 # R-D3a: the unit MUST NOT actively set NoNewPrivileges — it would break the owner's sudo in the
 # pinned-ON full-access terminal (R-F1) and the --service sudo -u drop. The launcher provides the
 # privilege sandbox WITHOUT this owner-breaking knob; the binary never self-applies one. (A comment

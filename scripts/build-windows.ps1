@@ -60,6 +60,8 @@ $LIBVPX_SOURCE_REF = 'v1.15.2'
 $LIBVPX_SOURCE_SHA512 = '824fe8719e4115ec359ae0642f5e1cea051d458f09eb8c24d60858cf082f66e411215e23228173ab154044bafbdfbb2d93b589bb726f55b233939b91f928aae0'
 $LIBVPX_FIX_COMMIT = 'd5f35ac8d93cba7f7a3f7ddb8f9dc8bd28f785e1'
 $LIBVPX_PATCH_SHA512 = '2980e0504e207047d55e6c98dcc55c2a3c06315b4ec04d59c42d786657e03ba0e1c73a0718ac6635990aac25fc642b204a1d56e13501ce2bd9625996ad0310d8'
+$LIBYUV_COMMIT = '0faf8dd0e004520a61a603a4d2996d5ecc80dc3f'
+$LIBYUV_SHA512 = 'be6b343ab6c62e8f2d1571fedf25f5facbf7cd7fe8e1cc4949dab7549ad15f962c91ea43bf567785e54382d7689514f6b66d61bd56b3f38ba54ef51c5fd0da9b'
 
 function Die($msg) { Write-Error "[harness:FATAL] $msg"; exit 1 }
 function Assert-Version($expect, $actual, $what) {
@@ -942,9 +944,11 @@ function Build {
     $vpxSource = Join-Path $vpxMedia "libvpx-$LIBVPX_SOURCE_REF.tar.gz"
     $vpxPatch = Join-Path $vpxMedia "libvpx-$LIBVPX_FIX_COMMIT.patch"
     $vpxKeyFile = Join-Path $vpxMedia 'libvpx-native-key.txt'
-    foreach ($required in @($vpxSource, $vpxPatch, $vpxKeyFile)) {
-        if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { Die "offline libvpx input missing: $required" }
+    $yuvSource = Join-Path $vpxMedia "libyuv-$LIBYUV_COMMIT.tar.gz"
+    foreach ($required in @($vpxSource, $vpxPatch, $vpxKeyFile, $yuvSource)) {
+        if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { Die "offline codec input missing: $required" }
     }
+    if ((Get-FileHash -LiteralPath $yuvSource -Algorithm SHA512).Hash.ToLowerInvariant() -ne $LIBYUV_SHA512) { Die 'offline libyuv source SHA512 mismatch' }
     if ((Get-FileHash -LiteralPath $vpxSource -Algorithm SHA512).Hash.ToLowerInvariant() -ne $LIBVPX_SOURCE_SHA512) { Die 'offline libvpx source SHA512 mismatch' }
     if ((Get-FileHash -LiteralPath $vpxPatch -Algorithm SHA512).Hash.ToLowerInvariant() -ne $LIBVPX_PATCH_SHA512) { Die 'offline libvpx security patch SHA512 mismatch' }
     $expectedVpxKey = (Get-Content -LiteralPath $vpxKeyFile -Raw).Trim()
@@ -957,6 +961,7 @@ function Build {
     New-Item -ItemType Directory -Path $vpxDistfiles | Out-Null
     Copy-Item -LiteralPath $vpxSource -Destination $vpxDistfiles
     Copy-Item -LiteralPath $vpxPatch -Destination $vpxDistfiles
+    Copy-Item -LiteralPath $yuvSource -Destination $vpxDistfiles
     $env:RUSTDESK_VCPKG_DISTFILES_DIR = $vpxDistfiles
     $env:VCPKG_KEEP_ENV_VARS = 'RUSTDESK_VCPKG_DISTFILES_DIR'
     $env:VCPKG_BINARY_SOURCES = 'clear'
@@ -966,6 +971,8 @@ function Build {
     New-Item -ItemType Directory -Path $env:VCPKG_DOWNLOADS | Out-Null
     Copy-Item -LiteralPath $vpxSource -Destination (Join-Path $env:VCPKG_DOWNLOADS (Split-Path -Leaf $vpxSource))
     Copy-Item -LiteralPath $vpxPatch -Destination (Join-Path $env:VCPKG_DOWNLOADS (Split-Path -Leaf $vpxPatch))
+    # Origins are blocked, so the cached name must be the FILENAME that the libyuv port requests.
+    Copy-Item -LiteralPath $yuvSource -Destination (Join-Path $env:VCPKG_DOWNLOADS "libyuv-$($LIBYUV_COMMIT.Substring(0, 8)).tar.gz")
     $vpxToolManifest = Join-Path $SRC 'res\vcpkg\libvpx\windows-tools.sha512'
     $vpxToolMedia = Join-Path $vpxMedia 'windows-tools'
     $toolEntries = Get-Content -LiteralPath $vpxToolManifest | Where-Object { $_ -notmatch '^\s*$' }
@@ -1020,6 +1027,44 @@ function Build {
     }
     Set-Content -LiteralPath $vpxInstalledKey -Value $expectedVpxKey -Encoding ASCII -NoNewline
     if ((Get-Content -LiteralPath $vpxInstalledKey -Raw).Trim() -ne $expectedVpxKey) { Die 'installed libvpx native key does not match the verified overlay/source key' }
+
+    # The golden image compiled libyuv from the port it was provisioned with. Rebuild it from this source.
+    $yuvLib = 'C:\vcpkg\installed\x64-windows-static\lib\yuv.lib'
+    $yuvAbi = 'C:\vcpkg\installed\x64-windows-static\share\libyuv\vcpkg_abi_info.txt'
+    Write-Host "[harness] rebuilding libyuv 1857#1 from verified offline source + overlay patches"
+    & 'C:\vcpkg\vcpkg.exe' remove --recurse 'libyuv:x64-windows-static' --classic
+    if ($LASTEXITCODE -ne 0) { Die "vcpkg remove stale libyuv failed ($LASTEXITCODE)" }
+    foreach ($stale in @(
+        'C:\vcpkg\buildtrees\libyuv',
+        'C:\vcpkg\packages\libyuv_x64-windows-static',
+        'C:\vcpkg\installed\x64-windows-static\include\libyuv',
+        'C:\vcpkg\installed\x64-windows-static\include\libyuv.h',
+        'C:\vcpkg\installed\x64-windows-static\lib\yuv.lib',
+        'C:\vcpkg\installed\x64-windows-static\debug\lib\yuvd.lib',
+        'C:\vcpkg\installed\x64-windows-static\share\libyuv'
+    )) {
+        if (Test-Path -LiteralPath $stale) {
+            Remove-Item -LiteralPath $stale -Recurse -Force
+        }
+    }
+    if ((Test-Path -LiteralPath $yuvLib -PathType Leaf) -or
+        (Test-Path -LiteralPath $yuvAbi -PathType Leaf)) {
+        Die 'stale compiled libyuv bytes remain after mandatory removal'
+    }
+    # The port compiles with clang-cl. vcpkg searches LLVMInstallDir before every other source, but
+    # clears it from the build environment unless it is named here.
+    foreach ($compiler in @('C:\Program Files\LLVM\bin\clang.exe', 'C:\Program Files\LLVM\bin\clang-cl.exe')) {
+        [void](Get-OrdinaryPathItem $compiler $true)
+    }
+    $env:LLVMInstallDir = 'C:\Program Files\LLVM'
+    $env:VCPKG_KEEP_ENV_VARS = 'RUSTDESK_VCPKG_DISTFILES_DIR;LLVMInstallDir'
+    & 'C:\vcpkg\vcpkg.exe' install "--overlay-ports=$SRC\res\vcpkg" --triplet x64-windows-static libyuv --classic
+    if ($LASTEXITCODE -ne 0) { Die "offline vcpkg libyuv rebuild failed ($LASTEXITCODE)" }
+    if (-not (Test-Path -LiteralPath $yuvLib -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $yuvAbi -PathType Leaf)) {
+        Die 'vcpkg reported success without a rebuilt libyuv library and ABI metadata'
+    }
+    Remove-Item -LiteralPath Env:LLVMInstallDir
 
     $olefileWheel = Join-Path $offline 'python-wheels\olefile-0.47-py2.py3-none-any.whl'
     if (-not (Test-Path -LiteralPath $olefileWheel -PathType Leaf)) { Die "offline olefile wheel missing: $olefileWheel" }

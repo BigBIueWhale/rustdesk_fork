@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Execute production maintainer scripts with real dpkg in the disposable VM."""
+import fcntl
 import hashlib
 import json
 import os
@@ -90,6 +91,7 @@ def package(work, version, sources, prerm):
     write(stage / 'usr/lib/systemd/system/rustdesk.service',
           b'[Unit]\nDescription=Disposable maintainer fixture\n'
           b'[Service]\nType=oneshot\nExecStart=/bin/true\nRemainAfterExit=yes\n'
+          b'RuntimeDirectory=rustdesk\nRuntimeDirectoryMode=0700\n'
           b'[Install]\nWantedBy=multi-user.target\n')
     for directory in [stage, *(p for p in stage.rglob('*') if p.is_dir())]:
         directory.chmod(0o755)

@@ -145,11 +145,23 @@ Every caller in a selected build now acts on the result. Previously `GoogleImage
 Windows callers discarded it and presented an unconverted frame as success.
 
 **Support.** The proof, call map and kernel comparison above are reasoning over the source and
-upstream history. There is no accepted execution evidence. Exploratory runs during development
-used this host's Docker daemon, which R-S11dh forbids, with an unpinned image and GCC 14 instead
-of the shipping GCC 8, and no output of the final `scripts/test-libyuv-port.py` was kept. The
-accepted run belongs in the verifier VM with the pinned builder image. NEON, AVX-512, Windows and
-application behavior also remain unexecuted.
+upstream history. The first accepted execution is
+`scripts/smoke-verifier-vm-authority.sh --libyuv-port-tests` at commit `37bfa737`, which runs
+`scripts/test-libyuv-port.py` in the no-NIC verifier VM with the pinned builder image and its
+`g++-8 (Ubuntu 8.4.0-1ubuntu1~18.04) 8.4.0`:
+
+`libyuv port: ok functions=14 identical_shapes=152064 overflows_before=55 overflows_after=0
+null_writes_before=4 null_writes_after=0 arch=x64`
+
+`identical_shapes` counts comparisons: 3,168 image shapes (132 widths, 8 heights, 3 paddings) for each
+of 16 calls at 3 instruction levels. `overflows_before` counts the call and mode cases that overflow in
+the unpatched source, not distinct defects.
+
+Its output is `evidence/vm-storage/libyuv-port-tests-run.HPjp1vE1Uj.serial.log` on the SSD (SHA-256
+`73a53c6bcf86fc2007b961c8b247f26eb862a7e2446489e216b16146833a5e16`). It covers the port as patched,
+compiled by that compiler for x64, on a CPU with AVX2 and without AVX-512. It does not cover NEON, any
+AVX-512 kernel, Windows, the application, or any library that ships: the native trees still have to
+be rebuilt.
 
 **Which builds get the patches.**
 

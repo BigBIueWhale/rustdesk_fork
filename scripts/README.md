@@ -16,15 +16,75 @@ their guest authority before execution and have no host-Docker fallback.
 The Linux VM launchers use the shared
 [transient-storage helpers](./vm-transient-storage.sh). Writable overlays,
 provisioning images, source archives, input/seed media and tool temporary files
-belong in the bounded, identity-checked RAM workspace. Admission accounts for
-guest RAM, scratch and host headroom before bulk files are created. Insufficient
-resources refuse without disk scratch. The shared lock, hard file ceilings and
-live monitor remain active through exact process joins and workspace retirement.
+belong in one private, bounded, identity-checked workspace on the SSD.
+[vm-transient-storage.py](./vm-transient-storage.py) alone defines where that is.
+It refuses when the SSD itself is not mounted and never uses another filesystem.
+
+Before bulk files are created, admission checks two resources separately:
+
+- RAM: guest memory, 1 GiB for QEMU and its helpers, and 6 GiB of headroom for
+  the machine's other workloads. Scratch costs no RAM.
+- Disk: the workload's scratch limit and 64 GiB of headroom for the other
+  projects on the SSD.
+
+Insufficient resources refuse. The shared lock, hard file ceilings and live
+monitor remain active through exact process joins and workspace retirement. The
+monitor also bounds what a verification guest can write through its shares: 3 GiB
+for a published artifact and 1 GiB for the run diagnostics.
+
+No process of a run outlives its launcher. The kernel kills the VM, its exporters
+and the capture processes when the launcher dies, the monitor kills whatever else
+still holds the run's lock, and a VM whose monitor or supervisor dies is stopped.
+
+The launchers take the machine's RAM-heavy slot (`locks/heavy.lock` on the SSD)
+themselves and wait up to six hours for the job that holds it. **Do not hold that
+lock around a launcher**: it cannot get a slot that its own caller holds, so it
+refuses at once with status 2, as for other wrong usage; do not retry that. Status 75
+means that the slot, RAM or disk was not available, so a retry may succeed. Nothing
+was tested in either case; any other failure is a real one.
+
+Run anything that may queue detached. The source is checked before the wait and
+again as soon as the slot is taken, and the run refuses if it changed in between.
+Leave the worktree unchanged until the run ends: every run compares its harness
+files again at the end, and some workloads compare the whole tree.
 
 Follow [AGENTS.md](../AGENTS.md) before launching a VM. Separate media and Windows
 VM paths require equivalent storage admission, limits, isolation and joined
 cleanup before execution. Existing names, PID files or directory prefixes do
 not authorize adopting or deleting leftovers.
+
+### Running a commit before it lands
+
+The main checkout runs only pushed master. A detached lane worktree runs its own
+clean commit, landed or not, through the same command. The launcher reads the
+ignored inputs (`online/`, `.harness-state/`) from the main checkout, and
+`VERIFIER_VM_SOURCE=admitted` in its output records the exact commit, the tree and
+whether the commit has landed. Builds publish to `vm/artifacts/<kind>/<commit>/`
+on the SSD; replay workloads read that cache and accept only artifacts of landed
+commits. The Dart and Rust audits and release builds require pushed master. A lane
+never writes the shared boot cache; test a changed deriver with `--base-readonly-test`.
+
+Create the worktree with `umask 022`, or run `chmod -R go-w` on it once: the
+launcher refuses to run from group-writable source.
+
+### Interrupted runs
+
+Run diagnostics are under `vm/runs/` on the SSD, or in
+`.harness-state/verifier-vm/online-fetch-runs/` for the acquisition launcher. When a
+run fails but all of its processes and its workspace are gone, its diagnostics are
+kept as `failed.*` and the next run can start; the newest sixteen are kept.
+
+When a launcher is killed, the machine reboots, or cleanup is uncertain, the
+workspace (`vm/workspaces/run.*`), the diagnostics (`run.*` in the directory above)
+and, for the verifier launcher, an empty marker of the same name in
+`.harness-state/verifier-vm/` remain, and every new run refuses. Then:
+
+1. Run `python3 -I -S scripts/vm-transient-storage.py reconcile`. It deletes the
+   workspace only when it can take the workspace lock. Every process of a run
+   inherits that lock, so holding it proves that none is left, in this boot or an
+   earlier one. If it refuses, a process of the run is still alive.
+2. Move the diagnostics `run.*` to `evidence/`, and remove the marker with `rmdir`.
+   If the run was a build, also move its unfinished `vm/artifacts/<kind>/<commit>/`.
 
 ## Inputs and run order
 
@@ -61,7 +121,7 @@ the key required by the committed certificate pin. Verify artifacts using
 | [online-fetch.sh](./online-fetch.sh), [online-fetch-vm.sh](./online-fetch-vm.sh) | Bootstrap authentication and guest-only acquisition into the canonical offline inputs. |
 | [smoke-verifier-vm-authority.sh](./smoke-verifier-vm-authority.sh) | Host orchestration for the authenticated no-NIC verifier VM and its focused workload modes. |
 | [smoke-verifier-vm-authority-guest.sh](./smoke-verifier-vm-authority-guest.sh) | Guest authority setup, workload execution, evidence and owned cleanup. |
-| [vm-transient-storage.py](./vm-transient-storage.py), [vm-transient-storage.sh](./vm-transient-storage.sh) | Shared RAM admission, storage limits, monitoring and retirement for Linux VM orchestration. |
+| [vm-transient-storage.py](./vm-transient-storage.py), [vm-transient-storage.sh](./vm-transient-storage.sh) | SSD workspace location, RAM and disk admission, the RAM-heavy slot, storage limits, monitoring, retirement and crash recovery for Linux VM orchestration. |
 | [vm-host-network.py](./vm-host-network.py) | Inherited host socket restrictions and listener-observation retention for offline verification. |
 | [build-release.sh](./build-release.sh) | Release transaction coordinating independent builds, artifact comparison and publication. |
 | [build-debian.sh](./build-debian.sh), [build-android.sh](./build-android.sh) | Debian x86_64 and Android aarch64 artifact recipes admitted inside the verifier VM. |

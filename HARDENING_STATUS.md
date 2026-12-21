@@ -14,10 +14,10 @@ universal model count. Reproduce it with
 `/bin/bash scripts/smoke-verifier-vm-authority.sh --ledger-token-count`.
 Add `--requirements` to count the sealed `requirements.html` in the same VM with
 the same method, controls and round trip; each result binds its own complete input.
-Its storage profile admits the unchanged 2 GiB guest, 4 GiB RAM scratch,
-6 GiB host headroom and 1 GiB overhead. QEMU has a 1 GiB hard file ceiling;
+Its storage profile admits the unchanged 2 GiB guest with 6 GiB host headroom and
+1 GiB overhead, and 4 GiB of SSD scratch. QEMU has a 1 GiB hard file ceiling;
 prepared inputs must leave that capacity free. Memory/storage monitoring and
-joined retirement remain mandatory; the profile has no disk-scratch fallback.
+joined retirement remain mandatory; no other filesystem may hold the scratch.
 The first admitted count at source `6b331fd1` was **272,407 tokens** / 1,202,445 bytes,
 within the approximate 400,000-token budget. Exact input identity, method, environment,
 controls and raw evidence are in `.harness-state/verifier-vm/ledger-token-count-6b331fd1.json`.
@@ -8163,10 +8163,36 @@ remain OPEN; this acceptance covers new runs of the offline Linux verifier.
 
 **VM transient storage (R-S11cj/R-S11dh): the observed Linux VM disk-churn path is corrected.**
 Verification and acquisition use the shared ordinary-user, identity-checked private workspace on the
-existing `/dev/shm` for overlays, input/seed media, source archives and tool temporary files. Admission
-reserves scratch, guest RAM, 6 GiB host headroom and 1 GiB overhead before VM reservation;
-insufficient resources refuse without disk scratch. The standard profile reserves 16 GiB scratch
-with an 8 GiB overlay ceiling. The ordinary filesystem-test profile uses 6 GiB scratch and
+SSD for overlays, input/seed media, source archives and tool temporary files. The storage helper alone
+names its location and refuses unless that ext4 `nosuid,nodev` disk is itself mounted. RAM admission is
+guest memory plus 1 GiB overhead and 6 GiB host headroom; disk admission is the scratch limit plus 64 GiB
+of headroom for the disk's other projects. The live monitor enforces the scratch limit and both
+headrooms. The launchers take the machine-wide RAM-heavy slot themselves and refuse instead of waiting.
+
+The workspace survives a crash or reboot, so it is itself a durable marker. Every child of a launcher
+inherits the slot, run-root and workspace-root locks. A leftover workspace blocks new runs, and
+`reconcile` deletes it only while holding the workspace-root lock, which proves that no process of its run
+is left. A failed run whose cleanup is complete keeps its diagnostics without blocking the next run;
+uncertain cleanup still blocks.
+
+A detached lane worktree runs its own exact clean commit before it lands. Every run prints the commit,
+the tree and whether the commit has landed. The main checkout runs only pushed master, as do the audits;
+the release lifecycle keeps its detached release-snapshot rule.
+
+Evidence (2 GiB guests, lane commits `28be74b1` and `5ab5f57d`, unlanded): the token-count workload with
+its native storage cases passed from the SSD in 36 seconds, and cold boot derivation passed in 47 with a
+2,417,221,632-byte scratch peak. During a run QEMU held all three locks; a second launcher and one wrapped
+in `flock` were refused at once. After SIGKILL of a launcher, new runs and `reconcile` were refused while
+its VM lived and new runs until recovery; the documented recovery then admitted the next run. The
+run-admission cases passed through `--linux-flutter-artifact-tests`. No run left a non-loopback listener.
+Not executed: a compile workload from a lane, a real reboot, and the acquisition launcher on the SSD.
+The default authority workload stops before its admission cases because
+`verify-flutter-peer-presentation.py` requires `--connect 127.0.0.1`, which the committed stage script
+does not contain; that failure predates this change and is **OPEN**.
+
+The per-profile figures below that count RAM scratch are historical measurements of the earlier
+`/dev/shm` workspace; their scratch and overlay limits still apply, now on the SSD. The standard profile
+reserves 16 GiB scratch with an 8 GiB overlay ceiling. The ordinary filesystem-test profile uses 6 GiB scratch and
 a 4 GiB overlay ceiling with its unchanged 6 GiB guest, for a 19 GiB admission floor. Its prepared
 inputs must occupy at most 2 GiB before launch, reserving the full overlay ceiling independently
 of monitor polling. Its VM deadline is 300 seconds; the complete existing filesystem workload,
@@ -8389,13 +8415,12 @@ the prior full section is archived in Git at `facf345b`:
 The standalone `scripts/smoke-verifier-media.py` disk-scratch launcher is absent. The shared
 `smoke-verifier-vm-authority.sh --media-kernel-tests` profile now admits the kernel/V4L2 fixture with
 2 GiB guest RAM, 4 GiB scratch and a 3 GiB hard overlay ceiling. One QEMU process performs a guest-local
-kexec handoff; all writable boot assets remain in its RAM-backed overlay, without host raw/partition
+kexec handoff; all writable boot assets remain in its overlay, without host raw/partition
 extraction. Its accepted normal lifecycle is recorded under ViewCamera below. Supplier compilation,
 other media workloads, Windows storage/graphical/installed/release behavior, complete acquisition/
 bootstrap closure, full release and other-platform storage acceptance remain OPEN. `AGENTS.md` forbids
-other VM launchers until equivalent admission, limits, isolation and joined cleanup exist; no disk
-fallback or override is supplied. Tmpfs is swappable: no host swap/mount change or
-zero-system-I/O claim is made. Design sources: [Linux tmpfs](https://docs.kernel.org/filesystems/tmpfs.html),
+other VM launchers until equivalent admission, limits, isolation and joined cleanup exist; no fallback
+to another filesystem or override is supplied. Design sources: [flock(2)](https://man7.org/linux/man-pages/man2/flock.2.html),
 [QEMU disk images](https://www.qemu.org/docs/master/system/images.html), and
 [QMP](https://www.qemu.org/docs/master/interop/qmp-spec.html).
 

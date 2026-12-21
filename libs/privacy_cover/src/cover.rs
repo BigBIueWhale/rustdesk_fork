@@ -54,8 +54,8 @@ const ESCAPE_ID: c_int = 0x5250;
 const WDA_EXCLUDEFROMCAPTURE: DWORD = 0x11;
 
 const TICK_MS: UINT = 100;
-/// The cover gives up when it did not hold every screen for two seconds, or for a fifth of a longer
-/// time.
+/// The cover gives up when it lost a screen for two seconds, for more than a fifth of a longer time,
+/// or ten separate times within a minute.
 const FAILED_CHECKS: u32 = 20;
 /// Shorter than the time the server waits, so that the server learns the reason.
 const START_DEADLINE: Duration = Duration::from_millis(2_500);
@@ -104,6 +104,28 @@ struct CoveredDesktop {
 enum Work {
     Check,
     ScreensChanged,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum DesktopKind {
+    /// The logged-on user's own, the only one where Ctrl+P works.
+    User,
+    /// UAC prompts, the lock screen and the Ctrl+Alt+Del screen.
+    Secure,
+    /// Of another program, covered only while it is on the screens.
+    Visited,
+}
+
+impl DesktopKind {
+    /// Names a fault after the desktop where it happened, so that the server can tell a machine that
+    /// does not allow the cover from a program that does not.
+    fn reason(self, fault: CoverExit) -> CoverExit {
+        match (self, fault) {
+            (Self::Visited, _) => CoverExit::VisitedDesktopFailed,
+            (Self::Secure, CoverExit::Overlaid) => CoverExit::SecureDesktopLost,
+            _ => fault,
+        }
+    }
 }
 
 /// Every end of this process shows the screens again, so an end is always a safe answer to a
@@ -189,7 +211,7 @@ fn watch(mut desktops: Vec<CoveredDesktop>, opacity: u8) -> ! {
         // An unknown desktop may be an uncovered one, whatever the reason for the error is.
         let input = input_desktop();
         if unknown_desktop.exhausted_after(input.is_ok()) {
-            end(CoverExit::DesktopUnavailable);
+            end(CoverExit::DesktopUnknown);
         }
         if let Ok(input) = input {
             let is_covered = desktops
@@ -229,15 +251,20 @@ fn cover_desktop(
     mut covered: Option<mpsc::Sender<()>>,
     checks: &AtomicU32,
 ) {
-    let is_standing = covered.is_some();
+    let kind = if covered.is_none() {
+        DesktopKind::Visited
+    } else if same_desktop(desktop, STANDING_DESKTOPS[0]) {
+        DesktopKind::User
+    } else {
+        DesktopKind::Secure
+    };
     if !enter_desktop(desktop) {
-        if !is_standing && !may_be_on_screens(desktop) {
+        if kind == DesktopKind::Visited && !may_be_on_screens(desktop) {
             return;
         }
-        end(CoverExit::DesktopUnavailable);
+        end(kind.reason(CoverExit::DesktopUnavailable));
     }
-    let is_user_desktop = same_desktop(desktop, STANDING_DESKTOPS[0]);
-    ESCAPE_WORKS_HERE.with(|works| works.set(is_user_desktop));
+    ESCAPE_WORKS_HERE.with(|works| works.set(kind == DesktopKind::User));
     if unsafe { SetTimer(null_mut(), 0, TICK_MS, None) } == 0 {
         end(CoverExit::StartFailed);
     }
@@ -248,24 +275,27 @@ fn cover_desktop(
     let mut fault_since_last_check = None;
     loop {
         let is_visible = may_be_on_screens(desktop);
-        let now = hold_screens(&mut covers, is_user_desktop, is_visible, opacity);
+        // Until the first success everything counts, because it must be proved before it is needed.
+        // Later, what happens on a desktop that is not on the screens cannot be seen.
+        let counts = is_visible || covered.is_some();
+        let mut hold = || hold_screens(&mut covers, kind, is_visible, counts, opacity);
+        let now = hold();
         let held = fault_since_last_check.take().map_or(now, Err);
-        if held.is_ok() && !covers.is_empty() {
+        if tally.exhausted_after(held.is_ok() || !counts) {
+            end(kind.reason(held.err().unwrap_or(CoverExit::Overlaid)));
+        }
+        checks.fetch_add(1, Ordering::Relaxed);
+        if first_thread.is_silent_after(FIRST_THREAD_CHECKS.load(Ordering::Relaxed)) {
+            end(CoverExit::Unresponsive);
+        }
+        if held == Ok(true) {
             if let Some(covered) = covered.take() {
                 if covered.send(()).is_err() {
                     end(CoverExit::StartFailed);
                 }
             }
         }
-        // What happens on a desktop that is not on the screens cannot be seen.
-        if tally.exhausted_after(held.is_ok() || !is_visible) {
-            end(held.err().unwrap_or(CoverExit::Overlaid));
-        }
-        checks.fetch_add(1, Ordering::Relaxed);
-        if first_thread.is_silent_after(FIRST_THREAD_CHECKS.load(Ordering::Relaxed)) {
-            end(CoverExit::Unresponsive);
-        }
-        if !is_standing && !is_visible {
+        if kind == DesktopKind::Visited && !is_visible {
             for cover in covers {
                 unsafe { DestroyWindow(cover.window) };
             }
@@ -273,8 +303,7 @@ fn cover_desktop(
         }
         while let Work::ScreensChanged = next_work() {
             // This repairs at once, and the next check counts what it found.
-            let found = hold_screens(&mut covers, is_user_desktop, is_visible, opacity);
-            fault_since_last_check = found.err().or(fault_since_last_check);
+            fault_since_last_check = hold().err().or(fault_since_last_check);
         }
     }
 }
@@ -327,42 +356,46 @@ fn may_be_on_screens(desktop: &str) -> bool {
     input_desktop().map_or(true, |input| same_desktop(&input, desktop))
 }
 
-/// Brings the covers in line with the screens and puts each back on top. An error says what was
-/// wrong before that.
+/// Brings the covers in line with the screens and puts each back on top. Returns whether there is a
+/// screen at all, or what was wrong before that.
 fn hold_screens(
     covers: &mut Vec<Cover>,
-    is_user_desktop: bool,
+    kind: DesktopKind,
     is_visible: bool,
+    must_be_excluded: bool,
     opacity: u8,
-) -> Result<(), CoverExit> {
+) -> Result<bool, CoverExit> {
     let screens = screens().ok_or(CoverExit::WindowFailed)?;
     let covered: Vec<Rect> = covers.iter().map(|cover| cover.screen).collect();
     let change = reconcile(&covered, &screens);
-    // New covers go up before old ones come down, so a changed layout is not bare in between.
+    // Every screen gets its turn, whatever happens to the others.
+    let mut fault = None;
     for screen in change.missing {
-        covers.push(create_cover(screen, is_user_desktop, opacity));
-    }
-    covers.retain(|cover| {
-        let stale = change.stale.contains(&cover.screen);
-        if stale {
-            unsafe { DestroyWindow(cover.window) };
+        match create_cover(screen, kind, opacity) {
+            Ok(cover) => covers.push(cover),
+            Err(reason) => fault = Some(reason),
         }
-        !stale
-    });
-    // Every cover gets its turn, whatever happens to the others.
-    let mut result = Ok(());
-    for cover in covers {
+    }
+    // Old covers come down only after all new ones are up, so a changed layout is not bare.
+    if fault.is_none() {
+        covers.retain(|cover| {
+            let stale = change.stale.contains(&cover.screen);
+            if stale {
+                unsafe { DestroyWindow(cover.window) };
+            }
+            !stale
+        });
+    }
+    for cover in covers.iter_mut() {
         if !hold(cover, is_visible) {
-            result = Err(CoverExit::Overlaid);
+            fault = fault.or(Some(CoverExit::Overlaid));
         }
-        // Windows may refuse this for a desktop that is not on the screens. A cover that is captured
-        // hides too much from the remote user, but it shows nothing at the machine.
         cover.excluded = cover.excluded || exclude_from_capture(cover.window);
-        if is_visible && !cover.excluded {
-            result = result.and(Err(CoverExit::CaptureExclusionFailed));
+        if must_be_excluded && !cover.excluded {
+            fault = fault.or(Some(CoverExit::CaptureExclusionFailed));
         }
     }
-    result
+    fault.map_or(Ok(!covers.is_empty()), Err)
 }
 
 fn screens() -> Option<Vec<Rect>> {
@@ -394,14 +427,14 @@ fn screens() -> Option<Vec<Rect>> {
     (complete != FALSE).then_some(screens)
 }
 
-fn create_cover(screen: Rect, is_user_desktop: bool, opacity: u8) -> Cover {
+fn create_cover(screen: Rect, kind: DesktopKind, opacity: u8) -> Result<Cover, CoverExit> {
     let (width, height) = (screen.right - screen.left, screen.bottom - screen.top);
     let class = wide(COVER_CLASS);
     let title = wide(&cover_title(screen.left, screen.top, width, height));
-    unsafe {
-        // Layered and transparent: whatever its opacity, the cover is absent for the mouse, so remote
-        // input reaches the window below it.
-        let window = CreateWindowExW(
+    // Layered and transparent: whatever its opacity, the cover is absent for the mouse, so remote
+    // input reaches the window below it.
+    let window = unsafe {
+        CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT,
             class.as_ptr(),
             title.as_ptr(),
@@ -414,38 +447,59 @@ fn create_cover(screen: Rect, is_user_desktop: bool, opacity: u8) -> Cover {
             null_mut(),
             instance(),
             null_mut(),
-        );
-        if window.is_null() || SetLayeredWindowAttributes(window, 0, opacity, LWA_ALPHA) == FALSE {
-            end(CoverExit::WindowFailed);
+        )
+    };
+    if window.is_null() {
+        return Err(CoverExit::WindowFailed);
+    }
+    match show_cover(window, &screen, kind, opacity) {
+        Ok(excluded) => Ok(Cover {
+            window,
+            screen,
+            excluded,
+        }),
+        Err(fault) => {
+            unsafe { DestroyWindow(window) };
+            Err(fault)
         }
-        // Peeking at the desktop would otherwise turn the cover into glass.
-        if is_user_desktop {
-            let excluded: BOOL = TRUE;
-            if DwmSetWindowAttribute(
+    }
+}
+
+/// Returns whether captured pictures leave the window out.
+fn show_cover(
+    window: HWND,
+    screen: &Rect,
+    kind: DesktopKind,
+    opacity: u8,
+) -> Result<bool, CoverExit> {
+    if unsafe { SetLayeredWindowAttributes(window, 0, opacity, LWA_ALPHA) } == FALSE {
+        return Err(CoverExit::WindowFailed);
+    }
+    // Peeking at the desktop would otherwise turn the cover into glass.
+    if kind == DesktopKind::User {
+        let excluded: BOOL = TRUE;
+        let result = unsafe {
+            DwmSetWindowAttribute(
                 window,
                 DWMWA_EXCLUDED_FROM_PEEK,
                 &excluded as *const BOOL as _,
                 mem::size_of::<BOOL>() as DWORD,
-            ) < S_OK
-            {
-                end(CoverExit::WindowFailed);
-            }
-        }
-        // Before it is shown, so that no captured picture contains the cover.
-        let excluded = exclude_from_capture(window);
-        if !raise(window, &screen) {
-            end(CoverExit::WindowFailed);
-        }
-        if !is_in_highest_band(window) {
-            end(CoverExit::BandUnavailable);
-        }
-        UpdateWindow(window);
-        Cover {
-            window,
-            screen,
-            excluded,
+            )
+        };
+        if result < S_OK {
+            return Err(CoverExit::WindowFailed);
         }
     }
+    // Before it is shown, so that no captured picture contains the cover.
+    let excluded = exclude_from_capture(window);
+    if !raise(window, screen) {
+        return Err(CoverExit::WindowFailed);
+    }
+    if !is_in_highest_band(window) {
+        return Err(CoverExit::BandUnavailable);
+    }
+    unsafe { UpdateWindow(window) };
+    Ok(excluded)
 }
 
 /// Older versions of Windows have no such setting. There, the server leaves the window out when it
@@ -596,22 +650,19 @@ unsafe extern "system" fn cover_proc(
 }
 
 unsafe fn paint(window: HWND) {
+    let way_out = if ESCAPE_WORKS_HERE.with(Cell::get) {
+        "Press Ctrl+P to show this screen"
+    } else {
+        "Press Esc or sign in, then press Ctrl+P to show this screen"
+    };
     // The remote user can block the keyboard. Windows lifts that block only for Ctrl+Alt+Del, so the
     // cover always names the keys that work then.
-    let lines: &[&str] = if ESCAPE_WORKS_HERE.with(Cell::get) {
-        &[
-            "Privacy mode",
-            "This computer is being controlled remotely",
-            "Press Ctrl+P to show this screen",
-            "No response? Press Ctrl+Alt+Del, then Esc, then Ctrl+P",
-        ]
-    } else {
-        &[
-            "Privacy mode",
-            "This computer is being controlled remotely",
-            "Press Esc or sign in, then press Ctrl+P to show this screen",
-        ]
-    };
+    let lines = [
+        "Privacy mode",
+        "This computer is being controlled remotely",
+        way_out,
+        "No response? Press Ctrl+Alt+Del, then Esc, then Ctrl+P",
+    ];
 
     let mut paint: PAINTSTRUCT = mem::zeroed();
     let context = BeginPaint(window, &mut paint);

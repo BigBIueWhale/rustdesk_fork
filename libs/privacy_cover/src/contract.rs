@@ -27,6 +27,7 @@ pub enum CoverExit {
     EscapeUnavailable = 0x5250_0003,
     NotAuthorized = 0x5250_0004,
     StartFailed = 0x5250_0005,
+    /// The user's own or the secure desktop could not be entered.
     DesktopUnavailable = 0x5250_0006,
     WindowFailed = 0x5250_0007,
     CaptureExclusionFailed = 0x5250_0008,
@@ -35,10 +36,14 @@ pub enum CoverExit {
     Unresponsive = 0x5250_000B,
     /// A trial with invisible covers succeeded.
     Probed = 0x5250_000C,
+    SecureDesktopLost = 0x5250_000D,
+    /// The desktop of another program, such as a password manager.
+    VisitedDesktopFailed = 0x5250_000E,
+    DesktopUnknown = 0x5250_000F,
 }
 
 impl CoverExit {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 15] = [
         Self::Stopped,
         Self::EscapePressed,
         Self::EscapeUnavailable,
@@ -51,6 +56,9 @@ impl CoverExit {
         Self::Overlaid,
         Self::Unresponsive,
         Self::Probed,
+        Self::SecureDesktopLost,
+        Self::VisitedDesktopFailed,
+        Self::DesktopUnknown,
     ];
 
     pub fn code(self) -> u32 {
@@ -61,15 +69,16 @@ impl CoverExit {
         Self::ALL.into_iter().find(|exit| exit.code() == code)
     }
 
-    /// Whether the reason lies in this machine, so that another attempt would fail in the same way.
-    pub fn shows_incapability(self) -> bool {
+    /// Whether a real cover that ends for this reason shows that this machine does not allow what a
+    /// trial seemed to prove. What another program's desktop refuses says nothing about the machine.
+    pub fn withdraws_offer(self) -> bool {
         matches!(
             self,
             Self::NotAuthorized
                 | Self::DesktopUnavailable
-                | Self::WindowFailed
                 | Self::CaptureExclusionFailed
                 | Self::BandUnavailable
+                | Self::SecureDesktopLost
         )
     }
 
@@ -90,6 +99,11 @@ impl CoverExit {
             Self::Overlaid => "other windows kept appearing above the cover",
             Self::Unresponsive => "a part of the cover stopped responding",
             Self::Probed => "it was only a trial",
+            Self::SecureDesktopLost => {
+                "other windows kept appearing above the cover on the secure desktop"
+            }
+            Self::VisitedDesktopFailed => "the desktop of another program could not be covered",
+            Self::DesktopUnknown => "Windows did not say which desktop is on the screens",
         }
     }
 }
@@ -104,6 +118,27 @@ mod tests {
         assert_eq!(title, "RustDeskPrivacyCover -1280,0 1280x1024");
         assert_ne!(title, cover_title(-1280, 0, 1280, 800));
         assert_ne!(title, cover_title(0, 0, 1280, 1024));
+    }
+
+    #[test]
+    fn only_a_failure_of_the_machine_withdraws_the_offer() {
+        for exit in [
+            CoverExit::CaptureExclusionFailed,
+            CoverExit::BandUnavailable,
+            CoverExit::DesktopUnavailable,
+            CoverExit::SecureDesktopLost,
+        ] {
+            assert!(exit.withdraws_offer(), "{exit:?}");
+        }
+        for exit in [
+            CoverExit::Stopped,
+            CoverExit::EscapePressed,
+            CoverExit::EscapeUnavailable,
+            CoverExit::Overlaid,
+            CoverExit::VisitedDesktopFailed,
+        ] {
+            assert!(!exit.withdraws_offer(), "{exit:?}");
+        }
     }
 
     #[test]

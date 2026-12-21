@@ -65,22 +65,30 @@ pub fn reconcile(covered: &[Rect], screens: &[Rect]) -> Change {
 }
 
 /// Judges repeated checks. A failure counts four times as much as a success, so a window that comes
-/// back again and again is noticed although the cover wins in between, while a rare failure is
-/// forgotten.
+/// back again and again is noticed although the cover wins in between. Separate losses are counted
+/// as well, because each of them shows something, however rare they are among many checks.
 pub struct Tally {
     score: u32,
     limit: u32,
+    is_failing: bool,
+    /// Checks since each recent loss began, oldest first.
+    ages_of_losses: Vec<u32>,
 }
 
 impl Tally {
     const FAILURE: u32 = 4;
     const SUCCESS: u32 = 1;
+    const MOST_LOSSES: usize = 10;
+    /// One minute at ten checks a second.
+    const LOSSES_COUNT_FOR: u32 = 600;
 
     /// Is exhausted by this many failures in a row.
     pub fn new(failures_in_a_row: u32) -> Self {
         Self {
             score: 0,
             limit: failures_in_a_row.saturating_mul(Self::FAILURE),
+            is_failing: false,
+            ages_of_losses: Vec::new(),
         }
     }
 
@@ -91,7 +99,16 @@ impl Tally {
         } else {
             self.score.saturating_add(Self::FAILURE).min(self.limit)
         };
-        self.score >= self.limit
+        for age in &mut self.ages_of_losses {
+            *age += 1;
+        }
+        self.ages_of_losses
+            .retain(|age| *age < Self::LOSSES_COUNT_FOR);
+        if !succeeded && !self.is_failing {
+            self.ages_of_losses.push(0);
+        }
+        self.is_failing = !succeeded;
+        self.score >= self.limit || self.ages_of_losses.len() >= Self::MOST_LOSSES
     }
 }
 
@@ -216,14 +233,35 @@ mod tests {
 
     #[test]
     fn a_window_that_keeps_coming_back_is_reported_although_the_cover_wins_in_between() {
-        let every_second = exhausted_at(Tally::new(20), |check| check % 2 == 0);
-        assert!(every_second.unwrap() <= 60, "{every_second:?}");
-        assert!(exhausted_at(Tally::new(20), |check| check % 4 != 0).is_some());
+        // Two failures, two successes, and so on: too often lost before ten separate losses.
+        let half_of_the_time = exhausted_at(Tally::new(5), |check| check % 4 < 2);
+        assert!(half_of_the_time.unwrap() < 36, "{half_of_the_time:?}");
+        // Every second check: the tenth separate loss.
+        assert_eq!(
+            exhausted_at(Tally::new(20), |check| check % 2 == 0),
+            Some(19)
+        );
     }
 
     #[test]
-    fn a_rare_failure_is_forgotten() {
-        assert_eq!(exhausted_at(Tally::new(20), |check| check % 10 != 0), None);
+    fn the_tenth_separate_loss_within_a_minute_is_reported() {
+        // One short loss every five seconds, and one every minute and a half.
+        assert_eq!(
+            exhausted_at(Tally::new(20), |check| check % 50 != 1),
+            Some(451)
+        );
+        let mut tally = Tally::new(20);
+        assert!((1..=20_000).all(|check: u32| !tally.exhausted_after(check % 900 != 1)));
+    }
+
+    #[test]
+    fn one_long_loss_is_one_loss() {
+        let mut tally = Tally::new(20);
+        for _ in 0..19 {
+            assert!(!tally.exhausted_after(false));
+        }
+        assert!(!tally.exhausted_after(true));
+        assert_eq!(tally.ages_of_losses.len(), 1);
     }
 
     #[test]

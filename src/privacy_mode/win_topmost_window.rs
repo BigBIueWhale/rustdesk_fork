@@ -30,7 +30,7 @@ use std::{
     ptr::{null, null_mut},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Mutex,
+        Condvar, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -78,8 +78,10 @@ pub(super) mod contract;
 const READY_DEADLINE: Duration = Duration::from_millis(4_000);
 const READY_POLL_MS: DWORD = 20;
 const STOP_DEADLINE_MS: DWORD = 2_000;
-/// A trial can fail for a passing reason, such as a session without a screen.
-const RETRY_FAILED_TRIAL_AFTER: Duration = Duration::from_secs(60);
+/// A trial can fail for a passing reason, such as a session without a screen or a slow start of
+/// Windows, so it is repeated after a pause that doubles up to the longest one.
+const FIRST_TRIAL_PAUSE: Duration = Duration::from_secs(2);
+const LONGEST_TRIAL_PAUSE: Duration = Duration::from_secs(60);
 
 // `winapi` does not define these.
 const PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY: usize = 0x0002_0007;
@@ -96,14 +98,30 @@ static ACTIVE_COVER: Mutex<Option<ActiveCover>> = Mutex::new(None);
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 /// Whether this machine lets the cover do its work, as far as this server has seen.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Capability {
     Untried,
+    /// A trial is running.
     Trying,
+    /// No trial has succeeded yet. The next one follows after a pause.
+    Failing,
     Works,
-    FailedAt(Instant),
+    /// A real cover failed where every trial had succeeded, so a trial proves nothing here. This
+    /// lasts until the server restarts.
+    Withdrawn,
 }
 
-static CAPABILITY: Mutex<Capability> = Mutex::new(Capability::Untried);
+struct Trials {
+    capability: Capability,
+    /// Someone waits for the answer, so the pause before the next trial ends at once.
+    is_wanted: bool,
+}
+
+static TRIALS: Mutex<Trials> = Mutex::new(Trials {
+    capability: Capability::Untried,
+    is_wanted: false,
+});
+static TRIALS_CHANGED: Condvar = Condvar::new();
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Purpose {
@@ -207,7 +225,7 @@ impl CoverProcess {
         loop {
             let ready = has_ready_window(first_thread_id, self.process_id);
             if !self.is_running(READY_POLL_MS)? {
-                note_reason(exit_reason(&self.process));
+                withdraw_offer_for(exit_reason(&self.process));
                 bail!(
                     "The privacy cover did not start: {}",
                     self.end_description()
@@ -269,7 +287,7 @@ impl CoverProcess {
                     );
                 }
                 let reason = exit_reason(&process);
-                note_reason(reason);
+                withdraw_offer_for(reason);
                 let state = match reason {
                     Some(CoverExit::Stopped) => return,
                     Some(CoverExit::EscapePressed) => PrivacyModeState::OffByPeer,
@@ -401,48 +419,90 @@ impl PrivacyMode for PrivacyModeImpl {
     }
 }
 
-/// Whether this process has shown that it can cover the screens. A portable run, or any other server
-/// that the installed service did not start, has neither the token for the highest window band nor
-/// access to the secure desktop, where UAC prompts and the lock screen appear.
-///
-/// This never waits. The first question starts the trial, and until it has succeeded the answer is no.
+/// Whether this process can cover the screens at all. A portable run, or any other server that the
+/// installed service did not start, has neither the token for the highest window band nor access to
+/// the secure desktop, where UAC prompts and the lock screen appear.
+fn has_authority() -> bool {
+    crate::common::is_service_owned_server_process() && is_root()
+}
+
+/// Whether a trial has shown that this machine lets the cover do its work. This never waits.
 pub(super) fn is_available() -> bool {
-    if !crate::common::is_service_owned_server_process() || !is_root() {
-        return false;
+    TRIALS.lock().unwrap().capability == Capability::Works
+}
+
+/// Whether the answer of `is_available` can still become yes.
+pub(super) fn is_undecided() -> bool {
+    matches!(
+        TRIALS.lock().unwrap().capability,
+        Capability::Trying | Capability::Failing
+    )
+}
+
+pub(super) fn is_trial_running() -> bool {
+    TRIALS.lock().unwrap().capability == Capability::Trying
+}
+
+/// Lets an explicit request have the answer of a trial that is running or due.
+pub(super) fn wait_until_decided(limit: Duration) {
+    let mut trials = TRIALS.lock().unwrap();
+    let is_undecided =
+        |trials: &mut Trials| matches!(trials.capability, Capability::Trying | Capability::Failing);
+    if is_undecided(&mut *trials) {
+        trials.is_wanted = true;
+        TRIALS_CHANGED.notify_all();
+        let _ = TRIALS_CHANGED.wait_timeout_while(trials, limit, is_undecided);
     }
-    let mut capability = CAPABILITY.lock().unwrap();
-    match *capability {
-        Capability::Works => return true,
-        Capability::Trying => return false,
-        Capability::FailedAt(time) if time.elapsed() < RETRY_FAILED_TRIAL_AFTER => return false,
-        Capability::FailedAt(_) | Capability::Untried => {}
+}
+
+/// Repeats the trial in the background until the first success.
+pub(super) fn start_trials() {
+    let mut trials = TRIALS.lock().unwrap();
+    if trials.capability != Capability::Untried || !has_authority() {
+        return;
     }
-    let trial = std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("rustdesk-privacy-trial".to_owned())
-        .spawn(|| {
-            let result = CoverProcess::try_out();
-            if let Err(error) = &result {
-                log::warn!("Privacy mode is not offered, because its trial failed: {error}");
-            }
-            *CAPABILITY.lock().unwrap() = match result {
-                Ok(()) => Capability::Works,
-                Err(_) => Capability::FailedAt(Instant::now()),
-            };
-        });
-    *capability = match trial {
-        Ok(_) => Capability::Trying,
-        Err(error) => {
-            log::error!("Failed to start the trial of the privacy cover: {error}");
-            Capability::FailedAt(Instant::now())
+        .spawn(run_trials);
+    match thread {
+        Ok(_) => trials.capability = Capability::Trying,
+        Err(error) => log::error!("Failed to start the trial of the privacy cover: {error}"),
+    }
+}
+
+fn run_trials() {
+    let mut pause = FIRST_TRIAL_PAUSE;
+    let mut last_failure = String::new();
+    loop {
+        let result = CoverProcess::try_out();
+        let mut trials = TRIALS.lock().unwrap();
+        trials.capability = match &result {
+            Ok(()) => Capability::Works,
+            Err(_) => Capability::Failing,
+        };
+        TRIALS_CHANGED.notify_all();
+        let Err(error) = result else {
+            return;
+        };
+        let failure = error.to_string();
+        if failure != last_failure {
+            log::warn!("Privacy mode is not offered, because its trial failed: {failure}");
+            last_failure = failure;
         }
-    };
-    false
+        let (mut trials, _) = TRIALS_CHANGED
+            .wait_timeout_while(trials, pause, |trials| !trials.is_wanted)
+            .unwrap();
+        trials.is_wanted = false;
+        trials.capability = Capability::Trying;
+        pause = (pause * 2).min(LONGEST_TRIAL_PAUSE);
+    }
 }
 
 /// Withdraws the offer when a real cover shows that this machine does not allow it after all.
-fn note_reason(reason: Option<CoverExit>) {
-    if reason.map_or(false, CoverExit::shows_incapability) {
-        *CAPABILITY.lock().unwrap() = Capability::FailedAt(Instant::now());
+fn withdraw_offer_for(reason: Option<CoverExit>) {
+    if reason.map_or(false, CoverExit::withdraws_offer) {
+        TRIALS.lock().unwrap().capability = Capability::Withdrawn;
+        TRIALS_CHANGED.notify_all();
     }
 }
 
@@ -487,8 +547,8 @@ fn cover_executable() -> ResultType<PathBuf> {
 /// Administrators and with the UIAccess flag.
 ///
 /// The account stays LocalSystem. The window station and the desktops admit only that account,
-/// Administrators and the logon of the present user, and no lesser account could cover the sign-in
-/// screen.
+/// Administrators and the logon of the present user. `LogonUserExExW` could give a lesser account
+/// that logon's group, but reaching the secure desktop from it is neither documented nor tried.
 fn cover_token() -> ResultType<OwnedHandle> {
     let mut system = well_known_sid(WinLocalSystemSid)?;
     let mut administrators = well_known_sid(WinBuiltinAdministratorsSid)?;

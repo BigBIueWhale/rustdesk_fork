@@ -1440,6 +1440,9 @@ pub struct LoginConfigHandler {
     pub connect_password: String,
     pub remember: bool,
     config: PeerConfig,
+    /// The host said that privacy mode ended without a request from here. This changes what the
+    /// session shows and asks for, and never the saved choice (R-S15).
+    privacy_mode_ended_by_host: bool,
     pub(crate) view_mode_revision: u64,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     clipboard_permission_revision: crate::clipboard::ViewerClipboardPermissionRevision,
@@ -1534,6 +1537,7 @@ impl LoginConfigHandler {
         self.supported_encoding = Default::default();
         self.received = false;
         self.selected_windows_session_id = None;
+        self.privacy_mode_ended_by_host = false;
         self.record_state = recording::RecordingStatus::Stopped;
         self.record_permission = true;
     }
@@ -2102,7 +2106,7 @@ impl LoginConfigHandler {
         } else if name == keys::OPTION_TERMINAL_PERSISTENT {
             self.config.terminal_persistent.v
         } else if name == "privacy-mode" {
-            self.config.privacy_mode.v
+            self.config.privacy_mode.v && !self.privacy_mode_ended_by_host
         } else if name == keys::OPTION_ENABLE_FILE_COPY_PASTE {
             self.config.enable_file_copy_paste.v
         } else if name == "disable-audio" {

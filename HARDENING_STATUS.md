@@ -6594,21 +6594,26 @@ executable. The process is the cover: it is started to blank the screens and end
   one process, and extension points are off.
 - *Reach.* It covers every screen on the user's desktop and on the secure desktop (UAC, lock screen,
   Ctrl+Alt+Del) before it reports ready, follows screen changes, and covers other desktops when they
-  appear. It checks its place ten times a second and ends when it was not in place for two seconds, or for
-  more than a fifth of a longer time. It also ends when one of its threads hangs.
-- *Report.* The server tells the owning connection directly over that connection's control channel. This
-  needs one registration in `src/server.rs`. **OPEN until it lands:** without it privacy mode is not offered.
+  appear. It checks its place ten times a second and ends when it was not in place for two seconds, for
+  more than a fifth of a longer time, or ten separate times within a minute. It also ends when one of its
+  threads hangs.
+- *Report.* The server tells the owning connection directly over that connection's control channel. The old
+  path through the connection manager, a process of the logged-on user, is deleted. The viewer then shows
+  privacy mode as off and does not ask for it again in that session; the saved choice stays (R-S15).
 - *Way out.* Ctrl+P is handled in the cover, so it works while the server hangs. If the remote user blocks
-  the keyboard, Windows accepts only Ctrl+Alt+Del, so the cover always shows both ways.
+  the keyboard, Windows accepts only Ctrl+Alt+Del, so the cover always shows both ways, and the peer cannot
+  block again for 15 seconds after a release.
 - *Offer.* The server advertises privacy mode only after a trial with invisible covers has succeeded on
-  that machine, and withdraws it when a real cover shows otherwise. A portable run never offers it.
+  that machine. It repeats a failed trial until the first success, and logins and requests wait briefly for
+  a running one. A real cover that fails because of the band, the capture exclusion or the secure desktop
+  withdraws the offer until the server restarts. A portable run never offers it.
 - *Virtual display.* This backend is deleted. Its driver is not shipped, R-S16 pins that driver off, and
   a crash left the physical screens detached.
 
 Nothing has been compiled or run. Installed Windows evidence for all of the above is OPEN; the audit lists
 what only a native run can settle. Known limits: a new screen is bare for up to 100 ms, Ctrl+P needs the
-user's desktop, screen readers still speak, and a Ctrl+P typed by the remote user is expected to end
-privacy mode too, as before.
+user's desktop, screen readers still speak, Keyboard Filter on some Windows editions can suppress
+Ctrl+Alt+Del, and a Ctrl+P typed by the remote user is expected to end privacy mode too, as before.
 
 **Viewer privacy-mode state and saved backend — R-S0 defect OPEN.** There are two causes.
 The viewer stores a host's backend name only if its own `get_supported_privacy_mode_impl()`
@@ -21050,31 +21055,25 @@ independent reproduction; and external review.
 ### R-S11it/R-S11e-283 — terminal CM stream and route-setup ownership
 
 **PRE-LOGIN SOURCE DEFECT CORRECTED; PORTABLE ROUTE-COLLISION CONTROL PASSES;
-SIX WINDOWS RUNNER TESTS AND EXACT INSTALLED CM/ROUTE EVIDENCE REMAIN OPEN.** Review
+FIVE WINDOWS RUNNER TESTS AND EXACT INSTALLED CM/ROUTE EVIDENCE REMAIN OPEN.** Review
 disproved the former source-closure claim: before Login, `PrivacyModeState`,
 `FileTransferLog`, and `ClipboardFileEnabled` could mutate UI state, and Windows
 `ClipboardFile` could stop the global clipboard context before its late `conn_id` check.
 The inherited unused `ClickTime` request/response and its process-global replica are now
 deleted end to end instead of being retained behind an ownership guard. The first correction
-also incorrectly treated the legitimate
-Windows privacy teardown callback as an ordinary pre-Login client effect and therefore
-made that callback unreachable. The runner now distinguishes one activated client stream
+had a Windows privacy callback on this path; it is deleted, because the server now tells the
+owner of privacy mode directly (R-S11v). The runner distinguishes one activated client stream
 from independently authorized one-shot actions. Before activation it accepts only Login,
-close/disconnect, Windows' server-validated non-file clipboard read, and the typed Windows
-privacy callback. The callback carries the originating connection's CM token, fixes its
-connection type to Remote at the receiver, repeats live connection validation, then under
-the registry lock requires the same token on the exact current owner before it publishes
-only the response form and terminates its auxiliary stream. The old bare-ID callback and
-broadcast helper are absent. Response-only clipboard and privacy messages are terminal.
+close/disconnect and Windows' server-validated non-file clipboard read. Response-only
+clipboard messages are terminal.
 Production `ipc_task` still invokes the
 same whole-stream runner exactly once and binds its private validation seam to
 `validate_cm_connection_authority`; there is no retry or alternate authority path.
 
-Six Windows Rust tests drive that runner through the real framed `ConnectionTmpl`
+Five Windows Rust tests drive that runner through the real framed `ConnectionTmpl`
 transport with an in-memory duplex endpoint. They cover inert pre-Login refusal,
 malformed framing, first-Login activation and repeated-Login finality, route collision,
-readiness-send failure, a token-validated one-shot privacy callback delivered to the exact
-activated owner without auxiliary client admission, no client commit on refusal, and
+readiness-send failure, no client commit on refusal, and
 observation that exact client removal occurs while the route remains occupied. A
 clipboard-crate regression drives the real controlled-route registry with test-only mint
 accounting and proves a

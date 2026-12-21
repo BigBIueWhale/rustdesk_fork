@@ -4,7 +4,6 @@ use crate::display_service;
 use hbb_common::message_proto::{back_notification, Message};
 use hbb_common::tokio;
 use hbb_common::{anyhow::anyhow, bail, lazy_static, log, tokio::sync::oneshot, ResultType};
-use serde_derive::{Deserialize, Serialize};
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -28,6 +27,11 @@ pub const TURN_OFF_OTHER_OWNER: &'static str =
     "Failed to turn off privacy mode that belongs to another connection.";
 
 const PRIVACY_ACTIVATION_RESPONSE_DEADLINE: Duration = Duration::from_millis(7_500);
+/// Leaves enough of the response deadline for the start of the cover itself.
+#[cfg(windows)]
+const REQUEST_WAITS_FOR_TRIAL: Duration = Duration::from_millis(3_000);
+#[cfg(windows)]
+const LOGIN_WAITS_FOR_TRIAL: Duration = Duration::from_millis(2_000);
 
 pub const PRIVACY_MODE_IMPL_WIN_MAG: &str = "privacy_mode_impl_mag";
 pub const PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE: &str =
@@ -35,10 +39,9 @@ pub const PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE: &str =
 /// No host offers this backend any more; the viewer still recognizes the name.
 pub const PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY: &str = "privacy_mode_impl_virtual_display";
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(tag = "t", content = "c")]
+/// Why privacy mode ended without a request from its owner.
+#[derive(Clone, Copy, Debug)]
 pub enum PrivacyModeState {
-    OffSucceeded,
     OffByPeer,
     OffUnknown,
 }
@@ -724,6 +727,9 @@ fn turn_on_privacy_sync(
     impl_key: &str,
     owner: PrivacyModeConnectionOwner,
 ) -> Option<ResultType<bool>> {
+    // Before the lock, so that nobody else waits for a trial.
+    #[cfg(windows)]
+    win_topmost_window::wait_until_decided(REQUEST_WAITS_FOR_TRIAL);
     let result = turn_on_privacy_sync_inner(impl_key, owner);
     let privacy_mode = PRIVACY_MODE.lock().unwrap();
     publish_privacy_owner(
@@ -887,7 +893,7 @@ pub fn set_connection_notices(
     if CONNECTION_NOTICES.set(notices).is_err() {
         log::error!("The server registered its privacy notices more than once");
     }
-    win_topmost_window::is_available();
+    win_topmost_window::start_trials();
 }
 
 #[cfg(windows)]
@@ -901,7 +907,6 @@ fn can_notify_connection(conn_id: i32) -> bool {
 #[cfg(windows)]
 fn notify_connection(conn_id: i32, state: PrivacyModeState, impl_key: &str) {
     let state = match state {
-        PrivacyModeState::OffSucceeded => back_notification::PrivacyModeState::PrvOffSucceeded,
         PrivacyModeState::OffByPeer => back_notification::PrivacyModeState::PrvOffByPeer,
         PrivacyModeState::OffUnknown => back_notification::PrivacyModeState::PrvOffUnknown,
     };
@@ -995,13 +1000,37 @@ pub fn check_privacy_mode_err(
 /// always be able to turn it off.
 #[inline]
 pub fn is_privacy_mode_supported() -> bool {
-    let is_active = PRIVACY_OWNER_LIFECYCLE
+    has_active_owner() || !get_supported_privacy_mode_impl().is_empty()
+}
+
+/// Whether a request to turn privacy mode on is worth trying. "Not yet known" is not a no: the
+/// request itself waits for the answer.
+pub fn is_privacy_mode_requestable() -> bool {
+    #[cfg(windows)]
+    if win_topmost_window::is_undecided() {
+        return true;
+    }
+    is_privacy_mode_supported()
+}
+
+/// Lets a login that meets a running trial report its result instead of a premature no. The peer
+/// learns what this server offers only once, at login.
+#[cfg(windows)]
+pub async fn wait_for_running_trial() {
+    let deadline = tokio::time::Instant::now() + LOGIN_WAITS_FOR_TRIAL;
+    while win_topmost_window::is_trial_running() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Unlike `is_in_privacy_mode`, this never waits for a privacy mode that is just turned on or off.
+pub fn has_active_owner() -> bool {
+    PRIVACY_OWNER_LIFECYCLE
         .state
         .lock()
         .unwrap()
         .active
-        .is_some();
-    is_active || !get_supported_privacy_mode_impl().is_empty()
+        .is_some()
 }
 
 #[inline]

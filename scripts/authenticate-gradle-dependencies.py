@@ -219,7 +219,9 @@ def authenticate(work, group, name, version, source):
         operator, mirror = MIRRORS[base]
         copy = fetch(f"{mirror}/{path}", FILE_LIMIT)
         if copy is not None and hashlib.sha256(copy).hexdigest() == sha256:
-            return sha256, "mirror", f"{digest}, same bytes at {operator}'s mirror" + (f", {unsigned}" if unsigned else "")
+            # The publisher names no SHA-256 for some files: then this one is ours, of bytes that two sources agree on.
+            agreed = "same bytes" if digest.endswith("SHA-256") else "SHA-256 of identical bytes there and"
+            return sha256, "mirror", f"{digest}, {agreed} at {operator}'s mirror" + (f", {unsigned}" if unsigned else "")
         refusals.append(f"{digest} matches, but neither a signature nor {operator}'s mirror confirms the file")
     return sha256, None, "; ".join(refusals) or "no repository publishes a digest or a verifiable signature"
 

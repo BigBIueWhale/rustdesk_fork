@@ -19,17 +19,17 @@
       </component>
       <component group="androidx.annotation" name="annotation" version="1.0.0">
          <artifact name="annotation-1.0.0.pom">
-            <sha256 value="a179c12db43d9c0300c9db63f4811db496504be5401b951d422b78490ad1e5b4" origin="Google Maven SHA-1, same bytes at Aliyun's mirror"/>
+            <sha256 value="a179c12db43d9c0300c9db63f4811db496504be5401b951d422b78490ad1e5b4" origin="Google Maven SHA-1, SHA-256 of identical bytes there and at Aliyun's mirror"/>
          </artifact>
       </component>
       <component group="androidx.annotation" name="annotation" version="1.0.2">
          <artifact name="annotation-1.0.2.pom">
-            <sha256 value="5c868549925a588e117a185ead865807ad8822676e0d7c804c2747d8dd5866f9" origin="Google Maven SHA-1, same bytes at Aliyun's mirror"/>
+            <sha256 value="5c868549925a588e117a185ead865807ad8822676e0d7c804c2747d8dd5866f9" origin="Google Maven SHA-1, SHA-256 of identical bytes there and at Aliyun's mirror"/>
          </artifact>
       </component>
       <component group="androidx.annotation" name="annotation" version="1.1.0">
          <artifact name="annotation-1.1.0.pom">
-            <sha256 value="2e9372ba7780ef44952adbf86b66e1f08682c1e5277c926185f6564a13799efe" origin="Google Maven SHA-1, same bytes at Aliyun's mirror"/>
+            <sha256 value="2e9372ba7780ef44952adbf86b66e1f08682c1e5277c926185f6564a13799efe" origin="Google Maven SHA-1, SHA-256 of identical bytes there and at Aliyun's mirror"/>
          </artifact>
       </component>
       <component group="androidx.annotation" name="annotation" version="1.3.0">
@@ -115,7 +115,7 @@
       </component>
       <component group="androidx.arch.core" name="core-common" version="2.1.0">
          <artifact name="core-common-2.1.0.pom">
-            <sha256 value="83bbb3960eaabc600ac366c94cb59414e441532a1d6aa9388b0b8bfface5cf01" origin="Google Maven SHA-1, same bytes at Aliyun's mirror"/>
+            <sha256 value="83bbb3960eaabc600ac366c94cb59414e441532a1d6aa9388b0b8bfface5cf01" origin="Google Maven SHA-1, SHA-256 of identical bytes there and at Aliyun's mirror"/>
          </artifact>
       </component>
       <component group="androidx.arch.core" name="core-common" version="2.2.0">
@@ -153,15 +153,15 @@
       </component>
       <component group="androidx.collection" name="collection" version="1.0.0">
          <artifact name="collection-1.0.0.pom">
-            <sha256 value="a7913a5275ad68e555d2612ebe8c14c367b153e14ca48a1872a64899020e54ef" origin="Google Maven SHA-1, same bytes at Aliyun's mirror"/>
+            <sha256 value="a7913a5275ad68e555d2612ebe8c14c367b153e14ca48a1872a64899020e54ef" origin="Google Maven SHA-1, SHA-256 of identical bytes there and at Aliyun's mirror"/>
          </artifact>
       </component>
       <component group="androidx.collection" name="collection" version="1.1.0">
          <artifact name="collection-1.1.0.jar">
-            <sha256 value="632a0e5407461de774409352940e292a291037724207a787820c77daf7d33b72" origin="Google Maven SHA-1, same bytes at Aliyun's mirror"/>
+            <sha256 value="632a0e5407461de774409352940e292a291037724207a787820c77daf7d33b72" origin="Google Maven SHA-1, SHA-256 of identical bytes there and at Aliyun's mirror"/>
          </artifact>
          <artifact name="collection-1.1.0.pom">
-            <sha256 value="67e9066ca4acfdc6e3cc508293c31ba0398057ff118e4f70b1e1813c9a3456d1" origin="Google Maven SHA-1, same bytes at Aliyun's mirror"/>
+            <sha256 value="67e9066ca4acfdc6e3cc508293c31ba0398057ff118e4f70b1e1813c9a3456d1" origin="Google Maven SHA-1, SHA-256 of identical bytes there and at Aliyun's mirror"/>
          </artifact>
       </component>
       <component group="androidx.collection" name="collection" version="1.2.0">
@@ -177,7 +177,7 @@
       </component>
       <component group="androidx.concurrent" name="concurrent-futures" version="1.0.0">
          <artifact name="concurrent-futures-1.0.0.pom">
-            <sha256 value="4505b9a5e30a9418b59a9ad6702c3e4193aea6e691a3d03cf220c7640ad083e2" origin="Google Maven SHA-1, same bytes at Aliyun's mirror"/>
+            <sha256 value="4505b9a5e30a9418b59a9ad6702c3e4193aea6e691a3d03cf220c7640ad083e2" origin="Google Maven SHA-1, SHA-256 of identical bytes there and at Aliyun's mirror"/>
          </artifact>
       </component>
       <component group="androidx.concurrent" name="concurrent-futures" version="1.1.0">
@@ -193,7 +193,7 @@
       </component>
       <component group="androidx.core" name="core" version="1.0.2">
          <artifact name="core-1.0.2.pom">
-            <sha256 value="b74b0f048eccd6a1e7d91679d4750e218c46e9031f1e306ba2a244a137198e46" origin="Google Maven SHA-1, same bytes at Aliyun's mirror"/>
+            <sha256 value="b74b0f048eccd6a1e7d91679d4750e218c46e9031f1e306ba2a244a137198e46" origin="Google Maven SHA-1, SHA-256 of identical bytes there and at Aliyun's mirror"/>
          </artifact>
       </component>
       <component group="androidx.core" name="core" version="1.13.1">
@@ -228,15 +228,15 @@
       </component>
       <component group="androidx.core" name="core-ktx" version="1.2.0">
          <artifact name="core-ktx-1.2.0.pom">
-            <sha256 value="29eaddba4e6a35e68a128e594ebae3b72ef7e767f1b273ef93dc2ed019ff97f6" origin="Google Maven SHA-1, same bytes at Aliyun's mirror"/>
+            <sha256 value="29eaddba4e6a35e68a128e594ebae3b72ef7e767f1b273ef93dc2ed019ff97f6" origin="Google Maven SHA-1, SHA-256 of identical bytes there and at Aliyun's mirror"/>
          </artifact>
       </component>
       <component group="androidx.customview" name="customview" version="1.0.0">
          <artifact name="customview-1.0.0.aar">
-            <sha256 value="20e5b8f6526a34595a604f56718da81167c0b40a7a94a57daa355663f2594df2" origin="Google Maven SHA-1, same bytes at Aliyun's mirror"/>
+            <sha256 value="20e5b8f6526a34595a604f56718da81167c0b40a7a94a57daa355663f2594df2" origin="Google Maven SHA-1, SHA-256 of identical bytes there and at Aliyun's mirror"/>
          </artifact>
          <artifact name="customview-1.0.0.pom">
-            <sha256 value="ce9e47b87184f5bd5e139e9becd5b26476d42d78c31bf2fdedc37acb41b9ad49" origin="Google Maven SHA-1, same bytes at Aliyun's mirror"/>
+            <sha256 value="ce9e47b87184f5bd5e139e9becd5b26476d42d78c31bf2fdedc37acb41b9ad49" origin="Google Maven SHA-1, SHA-256 of identical bytes there and at Aliyun's mirror"/>
          </artifact>
       </component>
       <component group="androidx.databinding" name="databinding-common" version="7.2.1">
@@ -391,15 +391,15 @@
       </component>
       <component group="androidx.interpolator" name="interpolator" version="1.0.0">
          <artifact name="interpolator-1.0.0.aar">
-            <sha256 value="33193135a64fe21fa2c35eec6688f1a76e512606c0fc83dc1b689e37add7732a" origin="Google Maven SHA-1, same bytes at Aliyun's mirror"/>
+            <sha256 value="33193135a64fe21fa2c35eec6688f1a76e512606c0fc83dc1b689e37add7732a" origin="Google Maven SHA-1, SHA-256 of identical bytes there and at Aliyun's mirror"/>
          </artifact>
          <artifact name="interpolator-1.0.0.pom">
-            <sha256 value="0ddc07cc39699f48ecd9ec894b5830c0f09e22e82959294edf37217224c88b7b" origin="Google Maven SHA-1, same bytes at Aliyun's mirror"/>
+            <sha256 value="0ddc07cc39699f48ecd9ec894b5830c0f09e22e82959294edf37217224c88b7b" origin="Google Maven SHA-1, SHA-256 of identical bytes there and at Aliyun's mirror"/>
          </artifact>
       </component>
       <component group="androidx.lifecycle" name="lifecycle-common" version="2.1.0">
          <artifact name="lifecycle-common-2.1.0.pom">
-            <sha256 value="692c2a60437a95220c8fbb6e8943196f255f535d1a7c58714e6c46530782f276" origin="Google Maven SHA-1, same bytes at Aliyun's mirror"/>
+            <sha256 value="692c2a60437a95220c8fbb6e8943196f255f535d1a7c58714e6c46530782f276" origin="Google Maven SHA-1, SHA-256 of identical bytes there and at Aliyun's mirror"/>
          </artifact>
       </component>
       <component group="androidx.lifecycle" name="lifecycle-common" version="2.7.0">
@@ -470,7 +470,7 @@
       </component>
       <component group="androidx.lifecycle" name="lifecycle-runtime" version="2.1.0">
          <artifact name="lifecycle-runtime-2.1.0.pom">
-            <sha256 value="af8dcf02db2d79bcd4b53d6be8dbf37d79a32b38a1dfcaebbbd8766e0d959fcb" origin="Google Maven SHA-1, same bytes at Aliyun's mirror"/>
+            <sha256 value="af8dcf02db2d79bcd4b53d6be8dbf37d79a32b38a1dfcaebbbd8766e0d959fcb" origin="Google Maven SHA-1, SHA-256 of identical bytes there and at Aliyun's mirror"/>
          </artifact>
       </component>
       <component group="androidx.lifecycle" name="lifecycle-runtime" version="2.6.2">
@@ -516,10 +516,10 @@
       </component>
       <component group="androidx.loader" name="loader" version="1.0.0">
          <artifact name="loader-1.0.0.aar">
-            <sha256 value="11f735cb3b55c458d470bed9e25254375b518b4b1bad6926783a7026db0f5025" origin="Google Maven SHA-1, same bytes at Aliyun's mirror"/>
+            <sha256 value="11f735cb3b55c458d470bed9e25254375b518b4b1bad6926783a7026db0f5025" origin="Google Maven SHA-1, SHA-256 of identical bytes there and at Aliyun's mirror"/>
          </artifact>
          <artifact name="loader-1.0.0.pom">
-            <sha256 value="c978d550808b47434aa49a63164110a50b55b0bcc6160a93a2e37d5110df8c5e" origin="Google Maven SHA-1, same bytes at Aliyun's mirror"/>
+            <sha256 value="c978d550808b47434aa49a63164110a50b55b0bcc6160a93a2e37d5110df8c5e" origin="Google Maven SHA-1, SHA-256 of identical bytes there and at Aliyun's mirror"/>
          </artifact>
       </component>
       <component group="androidx.media" name="media" version="1.6.0">
@@ -708,23 +708,23 @@
       </component>
       <component group="androidx.versionedparcelable" name="versionedparcelable" version="1.0.0">
          <artifact name="versionedparcelable-1.0.0.pom">
-            <sha256 value="47ee7c5543239a651f8fb81310cadeeaab8e38a2d844d7bb92dd086e4ffbb320" origin="Google Maven SHA-1, same bytes at Aliyun's mirror"/>
+            <sha256 value="47ee7c5543239a651f8fb81310cadeeaab8e38a2d844d7bb92dd086e4ffbb320" origin="Google Maven SHA-1, SHA-256 of identical bytes there and at Aliyun's mirror"/>
          </artifact>
       </component>
       <component group="androidx.versionedparcelable" name="versionedparcelable" version="1.1.1">
          <artifact name="versionedparcelable-1.1.1.aar">
-            <sha256 value="57e8d93260d18d5b9007c9eed3c64ad159de90c8609ebfc74a347cbd514535a4" origin="Google Maven SHA-1, same bytes at Aliyun's mirror"/>
+            <sha256 value="57e8d93260d18d5b9007c9eed3c64ad159de90c8609ebfc74a347cbd514535a4" origin="Google Maven SHA-1, SHA-256 of identical bytes there and at Aliyun's mirror"/>
          </artifact>
          <artifact name="versionedparcelable-1.1.1.pom">
-            <sha256 value="5f51e65873ca612de3838fa90d2ee95b8d040efd31b9c390a19bf94d615cdb2f" origin="Google Maven SHA-1, same bytes at Aliyun's mirror"/>
+            <sha256 value="5f51e65873ca612de3838fa90d2ee95b8d040efd31b9c390a19bf94d615cdb2f" origin="Google Maven SHA-1, SHA-256 of identical bytes there and at Aliyun's mirror"/>
          </artifact>
       </component>
       <component group="androidx.viewpager" name="viewpager" version="1.0.0">
          <artifact name="viewpager-1.0.0.aar">
-            <sha256 value="147af4e14a1984010d8f155e5e19d781f03c1d70dfed02a8e0d18428b8fc8682" origin="Google Maven SHA-1, same bytes at Aliyun's mirror"/>
+            <sha256 value="147af4e14a1984010d8f155e5e19d781f03c1d70dfed02a8e0d18428b8fc8682" origin="Google Maven SHA-1, SHA-256 of identical bytes there and at Aliyun's mirror"/>
          </artifact>
          <artifact name="viewpager-1.0.0.pom">
-            <sha256 value="1f72f836339d03c6eb013f65075e76ca87075a577578eb4f95f74a3a5d253128" origin="Google Maven SHA-1, same bytes at Aliyun's mirror"/>
+            <sha256 value="1f72f836339d03c6eb013f65075e76ca87075a577578eb4f95f74a3a5d253128" origin="Google Maven SHA-1, SHA-256 of identical bytes there and at Aliyun's mirror"/>
          </artifact>
       </component>
       <component group="androidx.window" name="window" version="1.2.0">
@@ -2561,10 +2561,10 @@
       </component>
       <component group="com.android.tools.build" name="transform-api" version="2.0.0-deprecated-use-gradle-api">
          <artifact name="transform-api-2.0.0-deprecated-use-gradle-api.jar">
-            <sha256 value="4de4a3d05e1c534c2db9e4588bf34082bb2bd232d8abb9727c430290ce225740" origin="Google Maven SHA-1, same bytes at Aliyun's mirror"/>
+            <sha256 value="4de4a3d05e1c534c2db9e4588bf34082bb2bd232d8abb9727c430290ce225740" origin="Google Maven SHA-1, SHA-256 of identical bytes there and at Aliyun's mirror"/>
          </artifact>
          <artifact name="transform-api-2.0.0-deprecated-use-gradle-api.pom">
-            <sha256 value="7c62f3856e8abca1d79257925f26c12668693f5d95904056bbac88605cfd8575" origin="Google Maven SHA-1, same bytes at Aliyun's mirror"/>
+            <sha256 value="7c62f3856e8abca1d79257925f26c12668693f5d95904056bbac88605cfd8575" origin="Google Maven SHA-1, SHA-256 of identical bytes there and at Aliyun's mirror"/>
          </artifact>
       </component>
       <component group="com.android.tools.build.jetifier" name="jetifier-core" version="1.0.0-beta09">
@@ -3522,13 +3522,13 @@
       </component>
       <component group="com.github.getActivity" name="XXPermissions" version="18.5">
          <artifact name="XXPermissions-18.5.aar">
-            <sha256 value="9fa58a47c7362e467a475d716bbd4111dc23d6c50fffffc478c11b74bbe881f5" origin="JitPack SHA-1, same bytes at Tencent's mirror"/>
+            <sha256 value="9fa58a47c7362e467a475d716bbd4111dc23d6c50fffffc478c11b74bbe881f5" origin="JitPack SHA-1, SHA-256 of identical bytes there and at Tencent's mirror"/>
          </artifact>
          <artifact name="XXPermissions-18.5.module">
-            <sha256 value="eeb4e1f830692dc7ba080342d1cae27d5358235b1590f26e49eb653783e44a24" origin="JitPack SHA-1, same bytes at Tencent's mirror"/>
+            <sha256 value="eeb4e1f830692dc7ba080342d1cae27d5358235b1590f26e49eb653783e44a24" origin="JitPack SHA-1, SHA-256 of identical bytes there and at Tencent's mirror"/>
          </artifact>
          <artifact name="XXPermissions-18.5.pom">
-            <sha256 value="a8d26a9c926711ee49b48b37199befc3c566b7b6fe78273718d31e7027e60e18" origin="JitPack SHA-1, same bytes at Tencent's mirror"/>
+            <sha256 value="a8d26a9c926711ee49b48b37199befc3c566b7b6fe78273718d31e7027e60e18" origin="JitPack SHA-1, SHA-256 of identical bytes there and at Tencent's mirror"/>
          </artifact>
       </component>
       <component group="com.github.gundy" name="semver4j" version="0.16.4">
@@ -3541,7 +3541,7 @@
       </component>
       <component group="com.google" name="google" version="1">
          <artifact name="google-1.pom">
-            <sha256 value="cd6db17a11a31ede794ccbd1df0e4d9750f640234731f21cff885a9997277e81" origin="Maven Central SHA-1, same bytes at Google's mirror"/>
+            <sha256 value="cd6db17a11a31ede794ccbd1df0e4d9750f640234731f21cff885a9997277e81" origin="Maven Central SHA-1, SHA-256 of identical bytes there and at Google's mirror"/>
          </artifact>
       </component>
       <component group="com.google.android" name="annotations" version="4.1.1.4">
@@ -3919,7 +3919,7 @@
       </component>
       <component group="com.google.protobuf" name="com.google.protobuf.gradle.plugin" version="0.9.4">
          <artifact name="com.google.protobuf.gradle.plugin-0.9.4.pom">
-            <sha256 value="4b03ee00dc5e3d4bbf755b26ee4d6ace2ab00c08315d3b28248910137b080edc" origin="Gradle plugin portal SHA-1, same bytes at Aliyun's mirror"/>
+            <sha256 value="4b03ee00dc5e3d4bbf755b26ee4d6ace2ab00c08315d3b28248910137b080edc" origin="Gradle plugin portal SHA-1, SHA-256 of identical bytes there and at Aliyun's mirror"/>
          </artifact>
       </component>
       <component group="com.google.protobuf" name="protobuf-bom" version="3.10.0">
@@ -4086,10 +4086,10 @@
       </component>
       <component group="com.googlecode.json-simple" name="json-simple" version="1.1">
          <artifact name="json-simple-1.1.jar">
-            <sha256 value="2d9484f4c649f708f47f9a479465fc729770ee65617dca3011836602264f6439" origin="Maven Central SHA-1, same bytes at Google's mirror"/>
+            <sha256 value="2d9484f4c649f708f47f9a479465fc729770ee65617dca3011836602264f6439" origin="Maven Central SHA-1, SHA-256 of identical bytes there and at Google's mirror"/>
          </artifact>
          <artifact name="json-simple-1.1.pom">
-            <sha256 value="47a89be0fa0fedd476db5fd2c83487654d2a119c391f83a142be876667cf7dab" origin="Maven Central SHA-1, same bytes at Google's mirror"/>
+            <sha256 value="47a89be0fa0fedd476db5fd2c83487654d2a119c391f83a142be876667cf7dab" origin="Maven Central SHA-1, SHA-256 of identical bytes there and at Google's mirror"/>
          </artifact>
       </component>
       <component group="com.googlecode.juniversalchardet" name="juniversalchardet" version="1.0.3">
@@ -4890,10 +4890,10 @@
       </component>
       <component group="javax.inject" name="javax.inject" version="1">
          <artifact name="javax.inject-1.jar">
-            <sha256 value="91c77044a50c481636c32d916fd89c9118a72195390452c81065080f957de7ff" origin="Maven Central SHA-1, same bytes at Google's mirror"/>
+            <sha256 value="91c77044a50c481636c32d916fd89c9118a72195390452c81065080f957de7ff" origin="Maven Central SHA-1, SHA-256 of identical bytes there and at Google's mirror"/>
          </artifact>
          <artifact name="javax.inject-1.pom">
-            <sha256 value="943e12b100627804638fa285805a0ab788a680266531e650921ebfe4621a8bfa" origin="Maven Central SHA-1, same bytes at Google's mirror"/>
+            <sha256 value="943e12b100627804638fa285805a0ab788a680266531e650921ebfe4621a8bfa" origin="Maven Central SHA-1, SHA-256 of identical bytes there and at Google's mirror"/>
          </artifact>
       </component>
       <component group="kr.motd.maven" name="os-maven-plugin" version="1.7.1">
@@ -4906,7 +4906,7 @@
       </component>
       <component group="net.java" name="jvnet-parent" version="1">
          <artifact name="jvnet-parent-1.pom">
-            <sha256 value="281440811268e65d9e266b3cc898297e214e04f09740d0386ceeb4a8923d63bf" origin="Maven Central SHA-1, same bytes at Google's mirror, no usable signing key: 0374CF2E8DD1BDFD (revoked)"/>
+            <sha256 value="281440811268e65d9e266b3cc898297e214e04f09740d0386ceeb4a8923d63bf" origin="Maven Central SHA-1, SHA-256 of identical bytes there and at Google's mirror, no usable signing key: 0374CF2E8DD1BDFD (revoked)"/>
          </artifact>
       </component>
       <component group="net.java" name="jvnet-parent" version="3">
@@ -4940,10 +4940,10 @@
       </component>
       <component group="net.sf.kxml" name="kxml2" version="2.3.0">
          <artifact name="kxml2-2.3.0.jar">
-            <sha256 value="f264dd9f79a1fde10ce5ecc53221eff24be4c9331c830b7d52f2f08a7b633de2" origin="Maven Central SHA-1, same bytes at Google's mirror"/>
+            <sha256 value="f264dd9f79a1fde10ce5ecc53221eff24be4c9331c830b7d52f2f08a7b633de2" origin="Maven Central SHA-1, SHA-256 of identical bytes there and at Google's mirror"/>
          </artifact>
          <artifact name="kxml2-2.3.0.pom">
-            <sha256 value="31ce606f4e9518936299bb0d27c978fa61e185fd1de7c9874fe959a53e34a685" origin="Maven Central SHA-1, same bytes at Google's mirror"/>
+            <sha256 value="31ce606f4e9518936299bb0d27c978fa61e185fd1de7c9874fe959a53e34a685" origin="Maven Central SHA-1, SHA-256 of identical bytes there and at Google's mirror"/>
          </artifact>
       </component>
       <component group="org.apache" name="apache" version="13">
@@ -6918,12 +6918,12 @@
       </component>
       <component group="org.ow2" name="ow2" version="1.5">
          <artifact name="ow2-1.5.pom">
-            <sha256 value="0f8a1b116e760b8fe6389c51b84e4b07a70fc11082d4f936e453b583dd50b43b" origin="Maven Central SHA-1, same bytes at Google's mirror"/>
+            <sha256 value="0f8a1b116e760b8fe6389c51b84e4b07a70fc11082d4f936e453b583dd50b43b" origin="Maven Central SHA-1, SHA-256 of identical bytes there and at Google's mirror"/>
          </artifact>
       </component>
       <component group="org.ow2" name="ow2" version="1.5.1">
          <artifact name="ow2-1.5.1.pom">
-            <sha256 value="321ddbb7ee6fe4f53dea6b4cd6db74154d6bfa42391c1f763b361b9f485acf05" origin="Maven Central SHA-1, same bytes at Google's mirror, no usable signing key: 10F3C7A02ECA55E502BADCF3991EFB94DB91127D 991EFB94DB91127D"/>
+            <sha256 value="321ddbb7ee6fe4f53dea6b4cd6db74154d6bfa42391c1f763b361b9f485acf05" origin="Maven Central SHA-1, SHA-256 of identical bytes there and at Google's mirror, no usable signing key: 10F3C7A02ECA55E502BADCF3991EFB94DB91127D 991EFB94DB91127D"/>
          </artifact>
       </component>
       <component group="org.ow2.asm" name="asm" version="9.1">
@@ -7061,7 +7061,7 @@
       </component>
       <component group="org.sonatype.oss" name="oss-parent" version="7">
          <artifact name="oss-parent-7.pom">
-            <sha256 value="b51f8867c92b6a722499557fc3a1fdea77bdf9ef574722fe90ce436a29559454" origin="Maven Central SHA-1, same bytes at Google's mirror"/>
+            <sha256 value="b51f8867c92b6a722499557fc3a1fdea77bdf9ef574722fe90ce436a29559454" origin="Maven Central SHA-1, SHA-256 of identical bytes there and at Google's mirror"/>
          </artifact>
       </component>
       <component group="org.sonatype.oss" name="oss-parent" version="9">

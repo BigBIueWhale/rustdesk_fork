@@ -12300,7 +12300,8 @@ sandbox implementation and checker-repair history remain in Git.
   which until now had been trusted on first use. For 1,227 files the publisher's signature verifies (81 keys, first
   pinned here); for 556 the publisher's digest matches and a mirror of another operator serves the same bytes; one
   is a vendored crate file that `Cargo.lock` authenticates. No staged file differed. Fifteen altered files were
-  all refused. Weakest records: 40 files have only a SHA-1 from their publisher, and `XXPermissions` is built by
+  all refused. Weakest records: for 40 files the publisher gives only a SHA-1, so their SHA-256 is that of identical
+  bytes from two independently run sources, and `XXPermissions` is built by
   JitPack, not by its author.
   - `flutter/android/build.gradle` uses Maven Central instead of `jcenter()`, and JitPack may serve only
     `com.github.getActivity:XXPermissions`. No locked plugin declares either repository. The unused
@@ -12308,6 +12309,29 @@ sandbox implementation and checker-repair history remain in Git.
   - *Open.* No mode reaches Gradle today, so neither the file nor the repository filter has run. The entries
     belong to Gradle 8.7, AGP 8.5.2 and Kotlin 2.0.21. The change to the current Flutter SDK brings other
     versions, must regenerate the file, and must add Flutter's own engine artifacts, which it leaves out.
+
+- **One Flutter version for every platform — 3.47.9; acquisition prepared, switch OPEN.** Debian, Android,
+  Windows, `dart-verify.sh`, `frb-codegen.sh` and the Android Rust check still select 3.24.5, which cannot resolve
+  `flutter/pubspec.lock`; model tests, bridge profiles and the Linux app use 3.47.5. 3.47.9 adds the Windows
+  timer-thread hang fix and newer BoringSSL. Its tools lock equals that of 3.47.5, no `pubspec` changed, and
+  nothing that `res/flutter/linux-accessibility-retirement.patch` touches changed.
+  - *Acquisition, not run yet* (`NEXT_FLUTTER_*` pins). All three run from the main checkout, which must not move
+    meanwhile: `--maintenance-stage-next-flutter` (both SDKs, 3.5 GB; 9 GiB of host memory),
+    `--maintenance-discover-gradle-dependencies` (needs the first and `online/candidates/flutter-plugin-migration`;
+    13 GiB) and `--maintenance-stage-next-engine-sources` (needs the first; 8 GB, 11 GiB).
+  - *Engine.* `--linux-flutter-engine-build` runs from any landed commit. The 3.47.5 build took 724 seconds on
+    another machine with a 16 GiB guest and four jobs, which needs 23 GiB of free host memory and up to 16 GiB of
+    scratch on the SSD. A build with less memory has not been tried.
+  - *Android.* Gradle 8.14.7, AGP 8.11.1, Kotlin 2.2.21, Build Tools 35.0.0. The application keeps compile SDK 34:
+    `package_info_plus` 4.2.0 does not compile against 35, and no library of the new embedding needs more. Each
+    plugin keeps the level it declares; `sqflite_android` and `file_selector_android` need platform 36. Target
+    SDK 33 stays, which AGP 8.11.1's lint accepts, so no runtime behaviour changes with it. The pinned NDK must
+    appear inside the SDK directory, or Flutter configures a CMake build to download one.
+  - *Same landing as the switch.* Delete the 3.24.5 and 3.47.5 pins and modes and the stock-Flutter peer mode;
+    regenerate `verification-metadata.xml`; give every builder the private writable Pub root; turn off Flutter's
+    own deep linking, which is on by default since 3.27, in the Android manifest and the iOS `Info.plist`.
+  - *`XXPermissions`.* The app makes three calls to it for four permissions. From API 30 the platform offers all of
+    them directly, so replacing it removes JitPack instead of trusting it.
 
 - **Linux wallpaper restoration — OPEN; corrected in source; unit tests pass on Linux; no native evidence yet.**
   The pinned wallpaper.rs saved the first Xfce `last-image` and wrote it to every monitor and

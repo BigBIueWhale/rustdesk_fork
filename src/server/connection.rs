@@ -7867,7 +7867,7 @@ impl Connection {
         if Config::with_current_permanent_password_generation(self.credential_generation, || ())
             .is_none()
         {
-            self.send_login_error("Permanent password changed during authorization")
+            self.send_login_error(host_end::PASSWORD_CHANGED_DURING_LOGIN)
                 .await;
             return None;
         }
@@ -7892,7 +7892,7 @@ impl Connection {
         if Config::with_current_permanent_password_generation(self.credential_generation, || ())
             .is_none()
         {
-            self.send_login_error("Permanent password changed during authorization")
+            self.send_login_error(host_end::PASSWORD_CHANGED_DURING_LOGIN)
                 .await;
             return None;
         }
@@ -7972,7 +7972,7 @@ impl Connection {
                 self.authorized = false;
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 self.stop_input_worker().await;
-                self.send_login_error("Permanent password changed during authorization")
+                self.send_login_error(host_end::PASSWORD_CHANGED_DURING_LOGIN)
                     .await;
                 return None;
             }

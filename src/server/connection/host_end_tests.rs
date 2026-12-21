@@ -1,5 +1,6 @@
 use super::host_end::{
-    end_other_screen_viewers, HostEnd, HostEndWatch, PASSWORD_CHANGED, PRIVACY_MODE_IS_ON,
+    end_other_screen_viewers, HostEnd, HostEndWatch, PASSWORD_CHANGED,
+    PASSWORD_CHANGED_DURING_LOGIN, PRIVACY_MODE_IS_ON,
 };
 use super::session_type_tests::{connection, next_message};
 use super::*;
@@ -80,9 +81,10 @@ async fn a_new_password_ends_exactly_the_sessions_of_the_former_one() {
 
     put_in_force(2);
     let (_current_viewer, current) = serve(5_100_003, true).await;
-    let text = PASSWORD_CHANGED.to_owned();
-    assert_eq!(farewell(&mut viewer).await, (text.clone(), false));
-    assert_eq!(farewell(&mut newcomer).await, (text, true));
+    let ended = (PASSWORD_CHANGED.to_owned(), false);
+    let refused = (PASSWORD_CHANGED_DURING_LOGIN.to_owned(), true);
+    assert_eq!(farewell(&mut viewer).await, ended);
+    assert_eq!(farewell(&mut newcomer).await, refused);
     drop((viewer, newcomer));
     assert!(is_over(old).await && is_over(authorizing).await);
     assert!(!current.is_finished());

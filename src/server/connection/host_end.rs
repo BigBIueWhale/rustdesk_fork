@@ -13,6 +13,8 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 /// (`client::check_if_retry`).
 pub(super) const PASSWORD_CHANGED: &str = "The password of the remote computer was changed. \
      Connecting with the former password is not allowed.";
+pub(super) const PASSWORD_CHANGED_DURING_LOGIN: &str =
+    "Permanent password changed during authorization";
 pub(super) const PRIVACY_MODE_IS_ON: &str = "Someone turns on privacy mode, exit";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -115,7 +117,7 @@ impl Connection {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         drop(self.terminal_service_lease.take());
         let (reason, login_error, lock_screen) = match end {
-            HostEnd::PasswordChanged => ("password changed", PASSWORD_CHANGED, true),
+            HostEnd::PasswordChanged => ("password changed", PASSWORD_CHANGED_DURING_LOGIN, true),
             // Locking the screen would lock out the viewer that turned privacy mode on.
             HostEnd::PrivacyMode => ("privacy mode of another viewer", PRIVACY_MODE_IS_ON, false),
         };

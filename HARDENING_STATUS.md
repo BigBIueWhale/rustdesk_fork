@@ -5055,6 +5055,17 @@ baseline proves MediaProjection readiness survives two task removals/reopens and
 it does not drive connection-owned raw frames, projection/service replacement, stale callbacks, reconnect,
 actual presentation, or bounded-resource behavior. R-S11em owns the complete contract.
 
+The raw-video slot holds the current screen rather than one delivery of it (R-F5). `ImageReader` reports only
+changes, so the former 100 ms age limit and single-use read lost the last change after a slow round, and left a
+refresh, key-frame request or new viewer without a picture until the screen changed again. The slot now keeps the
+newest frame, with its pixel size and a sequence number, while capture is enabled for that exact generation. Each
+capturer keeps its own position and accepts only frames of its own size. Disable, pipeline restart and generation
+retirement release the retained frame, and a capturer releases its copy at its next poll; released memory is not
+overwritten. Audio keeps its single-use slot and one-second limit. Support is source reasoning only: the four slot
+tests and the Android target have not been compiled or run with this change. A device must still show the first frame
+of a new or reattached virtual display, and refresh, late join, slow-link last change, rotation and projection stop
+on a static screen.
+
 **R-S11en/R-S11e-175 exact MainService status and explicit-stop lifecycle ownership — SOURCE IMPLEMENTED;
 TARGET/PACKAGE/DEVICE EVIDENCE OPEN.** One private serialized status owner publishes only the exact active
 service generation and MediaProjection readiness. Current begin is idempotent, replacement resets
@@ -17357,12 +17368,13 @@ a successor; active failure wakes the worker without another packet.
 `OwnedMediaThread` and the bounded completion pool retain close/join authority.
 Controlled playback keeps accepted-call input authority and its separate format.
 
-Android `FrameRaw` consumer handoff swaps the owned frame and returns cleared
-destination storage for reuse. Ingress still copies JNI bytes synchronously.
-Reservation before borrowing/copying preserves pending bytes, allocation, original
-freshness and generation on refusal; expired frames remain expired and later
-successful publication recovers. Existing enable/comparison/timeout/generation
-guards remain.
+Android `FrameRaw`, which now carries audio only, swaps the owned frame at
+consumer handoff and returns cleared destination storage for reuse. Ingress
+still copies JNI bytes synchronously. Reservation before borrowing/copying
+preserves pending bytes, allocation and original freshness on refusal; expired
+frames remain expired and later
+successful publication recovers. Existing enable/comparison/timeout guards
+remain. Video uses the generation-owned slot described under R-S11em.
 
 | Surface / named source | Accepted observation and material limit | Retained capsule |
 | --- | --- | --- |

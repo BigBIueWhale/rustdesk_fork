@@ -13,20 +13,20 @@ use jni::errors::{Error as JniError, Result as JniResult};
 use lazy_static::lazy_static;
 use serde::Deserialize;
 use std::convert::TryFrom;
+use std::io;
 use std::os::raw::c_void;
 use std::sync::{Mutex, RwLock};
 use std::time::Duration;
 
-use super::frame_raw::{FrameRaw, GenerationOwnedFrameRaw};
-use super::frame_raw_generation::GenerationOwnedScreenSize;
+use super::frame_raw::FrameRaw;
+use super::frame_raw_generation::{GenerationOwnedScreenSize, GenerationOwnedVideoFrame};
 use super::main_service_generation::MainServiceGenerationState;
 
 lazy_static! {
     static ref JVM: RwLock<Option<JavaVM>> = RwLock::new(None);
     static ref MAIN_SERVICE_CTX: RwLock<Option<MainServiceContext>> = RwLock::new(None); // MainService -> video service / audio service / info
     static ref APPLICATION_CONTEXT: RwLock<Option<GlobalRef>> = RwLock::new(None);
-    static ref VIDEO_RAW: Mutex<GenerationOwnedFrameRaw> =
-        Mutex::new(GenerationOwnedFrameRaw::new("video", MAX_VIDEO_FRAME_TIMEOUT));
+    static ref VIDEO_RAW: Mutex<GenerationOwnedVideoFrame> = Default::default();
     static ref SCREEN_SIZE: Mutex<GenerationOwnedScreenSize> =
         Mutex::new(GenerationOwnedScreenSize::default());
     static ref AUDIO_RAW: Mutex<FrameRaw> = Mutex::new(FrameRaw::new("audio", MAX_AUDIO_FRAME_TIMEOUT));
@@ -37,7 +37,6 @@ lazy_static! {
     static ref CLIPBOARDS_CLIENT: Mutex<Option<MultiClipboards>> = Mutex::new(None);
 }
 
-const MAX_VIDEO_FRAME_TIMEOUT: Duration = Duration::from_millis(100);
 const MAX_AUDIO_FRAME_TIMEOUT: Duration = Duration::from_millis(1000);
 const MAX_ANDROID_VIDEO_RAW_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ANDROID_AUDIO_RAW_BYTES: usize = 4 * 1024 * 1024;
@@ -51,8 +50,15 @@ struct MainServiceContext {
     owner: GlobalRef,
 }
 
-pub fn get_video_raw(generation: u64, dst: &mut Vec<u8>, last: &mut Vec<u8>) -> Option<()> {
-    VIDEO_RAW.lock().ok()?.take(generation, dst, last)
+/// Copies the current screen into `dst`, the caller's previously received frame, if it is `size`
+/// pixels large and differs from that frame. `seen` is the caller's position and starts at zero.
+pub fn get_video_raw(
+    generation: u64,
+    size: (u16, u16),
+    seen: &mut u64,
+    dst: &mut Vec<u8>,
+) -> io::Result<()> {
+    VIDEO_RAW.lock().unwrap().read(generation, size, seen, dst)
 }
 
 pub fn is_video_raw_enabled_for_generation(generation: u64) -> bool {
@@ -93,15 +99,28 @@ pub extern "system" fn Java_ffi_FFI_onVideoFrameUpdate(
         return;
     };
     let jb = JByteBuffer::from(buffer);
-    if let Ok(data) = env.get_direct_buffer_address(&jb) {
-        if let Ok(len) = env.get_direct_buffer_capacity(&jb) {
-            VIDEO_RAW.lock().unwrap().update_from_jni_buffer(
-                generation,
-                data,
-                len,
-                MAX_ANDROID_VIDEO_RAW_BYTES,
-            );
-        }
+    let (Ok(data), Ok(len)) = (
+        env.get_direct_buffer_address(&jb),
+        env.get_direct_buffer_capacity(&jb),
+    ) else {
+        log::warn!("dropping an Android video frame without a direct buffer");
+        return;
+    };
+    // MainService publishes this size before it creates an ImageReader of that size, and its
+    // monitor keeps both from changing during this call.
+    let Some((width, height, _)) = screen_size_for_generation(generation) else {
+        log::warn!("dropping an Android video frame without a current screen size");
+        return;
+    };
+    // The caller keeps the image that owns this buffer open until this function returns.
+    let pixels = unsafe { std::slice::from_raw_parts(data, len) };
+    if let Err(refusal) = VIDEO_RAW.lock().unwrap().publish(
+        generation,
+        (width, height),
+        pixels,
+        MAX_ANDROID_VIDEO_RAW_BYTES,
+    ) {
+        log::warn!("dropping a {len}-byte Android video frame for {width}x{height}: {refusal:?}");
     }
 }
 

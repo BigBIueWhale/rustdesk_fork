@@ -154024,3 +154024,65 @@ WindowInjection.dll, which the release does not stage either. The ledger now lis
 the viewer's privacy-state defect as separate OPEN R-S0 items; this slice fixes neither.
 Support is source reasoning. Nothing has been compiled or run, and installed Windows
 evidence remains OPEN.
+
+## 2026-12-21 — Android raw-video slot holds the current screen (R-F5, R-S11em)
+
+**Defect, confirmed by reasoning.** `FrameRaw::take` deleted a video frame produced more than 100 ms before the
+poll, and a successful read emptied the slot. `ImageReader` calls back only for a new image, and a virtual display
+composes one only when the screen changes. On a screen that has stopped changing, the deleted frame was therefore
+the only copy of what it shows. Two effects followed for every viewer platform:
+
+- The capture loop waits for the previous frame's receipt and then for its frame interval
+  (`src/server/video_service.rs:1538-1569`). A last change that landed during a longer wait was deleted at the next
+  poll. Any rate below 10 fps is enough.
+- A refresh ends `run()` (`:1252-1265`) and the next run builds a new `Capturer`. A viewer that joins others reaches
+  the same path: `display_service.rs:254-262` resends the displays, and the connection task answers its own `PeerInfo`
+  with a refresh (`connection.rs:7132-7134`). The first frame that new capturer took was also thrown away when
+  `handle_one_frame` broke off to admit the new subscriber (`video_service.rs:1838-1849`). No key frame, and no
+  pending screenshot, could be produced until the screen changed.
+
+**Ownership now.** `GenerationOwnedVideoFrame` (`libs/scrap/src/android/frame_raw_generation.rs`) keeps the newest
+frame, its pixel size and a sequence number. Reading copies and does not consume.
+
+- *Refresh, new viewer, several capturers.* Each `Capturer` owns a position that starts at zero and the last frame it
+  received. A new one gets the current screen at its first poll. An existing one gets each change once, and equal
+  pixels not at all. One capturer cannot take a frame from another.
+- *Memory.* One retained frame of at most 64 MiB, plus one copy per capturer. The former path held three buffers for
+  one capturer. Frames of one capture have one size, so the first allocation is reused and later frames cannot fail
+  to allocate. A failed copy to a capturer is an error and does not count as seen.
+- *ImageReader buffers.* Kotlin holds the `MainService` monitor across the reader check, `acquireLatestImage`, the
+  JNI copy and `Image.close` (`MainService.kt:1040-1055`), and teardown closes the reader under the same monitor. The
+  slot owns its bytes, so no `Image` stays open and the reader's four buffers always return to the producer.
+- *Stride.* AOSP 7, 10, 12, 14 and 15 (`android_media_Utils.cpp`, `HAL_PIXEL_FORMAT_RGBA_8888`) report a pixel stride of
+  4 and a plane of exactly `stride * height * 4` bytes, so the capturer's `len / height` is the row stride, padding
+  included. Admission refuses a plane that is not a whole number of rows or whose rows are shorter than the width.
+- *Rotation, size and scale.* `updateScreenInfo` publishes the new size, then stops and restarts the pipeline, all
+  under the monitor (`MainService.kt:857-917`). The size a callback reads from `SCREEN_SIZE` is therefore the size its
+  reader was created with. The frame carries that size and only a capturer of the same size receives it. Before, a
+  portrait capturer could take and encode a landscape buffer, or the reverse, until the display check ran up to one
+  second later. A size mismatch does not count as seen.
+- *Stop and generations.* Disable, enable, begin and exact retirement all drop the retained frame, and publication and
+  reading both require the exact active generation with capture enabled. `onMediaProjectionStopped` and every other
+  stop path run `stopCapturePipeline`, which disables first (`MainService.kt:1125-1132`). The sequence never restarts,
+  so a capturer that outlives a restart cannot mistake the first new frame for an old one. A capturer drops its own
+  copy at its first poll after capture stops. Memory is released, not overwritten; YUV and encoder buffers hold the same
+  content and are not overwritten either. The frame is retained only while a controlled connection requires capture.
+- *Contention.* Publication holds the slot lock for one copy. A read that finds a new frame holds it for one comparison
+  and one copy; other reads are constant time. These are the same costs as before. Encoding uses the capturer's own
+  copy without the lock. No code takes another lock while holding this one, so it adds no lock order. The callback
+  thread runs at background priority, so a preempted copy can still delay one encoder poll, as before.
+
+Audio used `FrameRaw` directly and still does: a late sample is worthless, so single use and the one-second limit are
+right there. `GenerationOwnedFrameRaw` had no other user and is deleted. No change in `src/server/` is needed.
+
+**Other capture backends.** None shares the defect. X11 reads the whole screen at every poll and a new capturer has an
+empty comparison cache (`x11/capturer.rs`). GDI does the same. The magnifier requests an image at every poll and
+returns an error without one. DXGI may report no first image on a static desktop, and the loop then changes to GDI at
+the fourth empty poll (`video_service.rs:1452-1459`), so a refresh is answered a few intervals late and that run stays
+on GDI. macOS keeps the newest `CGDisplayStream` frame with no age
+limit (`common/quartz.rs`); that a new stream delivers a first frame on a static screen is assumed, not verified.
+
+**Limits.** Source reasoning only. Nothing was compiled or run. A stop by the system erases the frame when `onStop`
+reaches the service, not at the instant of the stop. While the device's display is off, the slot still holds the last
+composed screen. Device evidence for all cases above remains OPEN. `scripts/test-audio-mailbox.rs`, its pinned counts and
+two `verify.sh` string checks name the deleted type and have to change together with this slice.

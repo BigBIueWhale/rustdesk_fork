@@ -38,7 +38,7 @@ derives all of them from `FORK_VERSION`, and nothing else sets one. For `<major>
 |---|---|---|
 | Debian `Version` | the fork release itself, `1.4.7-hardened.7` | `hardened.7` is the Debian revision. A version with a revision [sorts after](https://manpages.debian.org/bookworm/dpkg-dev/deb-version.7.en.html) the same version without one, and numbers inside it compare as numbers. |
 | MSI `ProductVersion` | `<major>.<minor>.<patch × 1000 + N>`, `1.4.7007` | Windows Installer [compares only the first three fields](https://learn.microsoft.com/en-us/windows/win32/msi/productversion), with maxima 255, 255 and 65535. |
-| MSI `ProductCode` | a UUID of the name and `ProductVersion` | A major upgrade [needs a new code](https://learn.microsoft.com/en-us/windows/win32/msi/major-upgrades). With the old one, Windows Installer stops with error 1638. The `UpgradeCode` never changes. |
+| MSI `ProductCode` | a UUID of the name and `ProductVersion` | A major upgrade [needs a new code](https://learn.microsoft.com/en-us/windows/win32/msi/major-upgrades). With the old one, Windows Installer stops with error 1638. |
 | Android `versionCode` | the digits `M mm pp A NNN`: major, minor, patch, ABI, N; `104072007` for arm64 | Android allows [at most 2100000000](https://developer.android.com/studio/publish/versioning). Flutter adds the ABI digit to each split APK, 2 for arm64 and 4 for x86_64. `versionName` is the fork release. |
 
 These forms hold up to major 20, minor 99, patch 64 and N 999. The packaging scripts refuse a larger
@@ -62,21 +62,43 @@ another. Every later release replaces every earlier one:
 
 `scripts/test-package-identity.py` checks this order for many more pairs, under each platform's own rules.
 
-One Windows case needs a manual step. Up to `hardened.5`, `rustdesk-setup.exe` copied the application itself
-instead of installing the MSI, so Windows Installer does not know that installation. The interactive setup
-detects it and asks you to uninstall it first. `--silent-install` does not detect it, so uninstall it before a
-silent installation.
+### The original RustDesk on Windows
+
+The fork installs to the same folder, service and registry keys as the original RustDesk, so a computer can
+have only one of them. Windows Installer finds another product
+[only by its `UpgradeCode`](https://learn.microsoft.com/en-us/windows/win32/msi/upgradecode), so the fork keeps the
+original's `UpgradeCode`. With its own, neither product would notice the other, and each could be installed over
+the other's files. The fork has its own component codes, because its files are
+[not compatible](https://learn.microsoft.com/en-us/windows/win32/msi/organizing-applications-into-components) with
+the original's.
+
+| Installed | Installing the fork |
+|---|---|
+| a release of the fork, from its MSI or from `rustdesk-setup.exe` of `hardened.6` or later | replaces it |
+| the original RustDesk, any version, from its MSI | refused: "The original RustDesk is installed" or, if its version number is higher, "A newer RustDesk is already installed" |
+| the original RustDesk from its `.exe`, or the fork from `rustdesk-setup.exe` of `hardened.5` or earlier | refused: "was not installed by Windows Installer" |
+
+Each release records its `ProductCode` in the registry, and the next release replaces only the product with that
+code, or the one code that `hardened.1` to `.6` share. `rustdesk-setup.exe` and the MSI refuse with a message, or
+with a failure code in a silent installation. Uninstall the other RustDesk first.
+
+The other direction is not in the fork's hands. The original's MSI refuses to install over a fork release with a
+higher version number, and otherwise replaces it as if it were an update. The original's `.exe` copies its files
+over the fork without asking. Uninstall the fork before you install the original.
 
 ### Downgrades
 
 | Platform | Installing an older release over a newer one |
 |---|---|
 | Debian | `apt` asks first, and refuses with `-y` unless `--allow-downgrades` is given. From `hardened.7` on, the package itself refuses in its `preinst` script, and the installed release starts again. The packages up to `hardened.6` have no such check: `dpkg -i` only warns, and `apt` installs them if you confirm. |
-| Windows | Refused with "A newer version of RustDesk is already installed", for the packages up to `hardened.6` as well. |
+| Windows | Refused by every MSI, and by `rustdesk-setup.exe` from `hardened.6` on, because a newer RustDesk is installed. **`rustdesk-setup.exe` of `hardened.1` to `.5` does not use Windows Installer. It overwrites a newer release without asking.** Do not run those files again; if it happened, uninstall RustDesk and install the current release. |
 | Android | Refused by the system, for the packages up to `hardened.6` as well. |
 
-To go back on purpose, remove the installed release first. Removing keeps the host password on Debian and
+To go back on purpose, uninstall the installed release first. Removing keeps the host password on Debian and
 Windows ([deployment guide](DEPLOYMENT.md#operational-notes)); on Android it deletes all app data.
+
+Windows lists the fork once under installed apps, with the fork release as its version. The MSI hides the entry
+that Windows Installer would add with `ProductVersion`.
 
 Two builds that share one `FORK_VERSION` are the same release to every package manager. On Windows the
 second one stops with error 1638, so uninstall the first when you test unreleased builds.

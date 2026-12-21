@@ -180,6 +180,10 @@ def gen_pre_vars(args, dist_dir):
         # WiX 4 generates a random one when <Package> omits it, which breaks reproducible builds
         # (R-B2). g_version is unique to the fork release, so this code is too, and a rebuild repeats it.
         product_code = uuid.uuid5(uuid.NAMESPACE_OID, app_name + "-" + g_version + ".msi")
+        # hardened.1 to .6 all had this version, so they all have this code (see Package.wxs).
+        first_releases_product_code = uuid.uuid5(
+            uuid.NAMESPACE_OID, app_name + "-1.4.7.28333333.msi"
+        )
 
         indent = g_indent_unit * 1
         to_insert_lines = [
@@ -196,6 +200,7 @@ def gen_pre_vars(args, dist_dir):
             f"{indent}<!-- The UpgradeCode must be consistent for each product. ! -->\n"
             f'{indent}<?define UpgradeCode = "{upgrade_code}" ?>\n',
             f'{indent}<?define ProductCode = "{product_code}" ?>\n',
+            f'{indent}<?define FirstReleasesProductCode = "{first_releases_product_code}" ?>\n',
         ]
 
         for i, line in enumerate(to_insert_lines):
@@ -216,35 +221,6 @@ def replace_app_name_in_langs(app_name):
             lines[i] = line.replace("RustDesk", app_name)
         with open(file_path, "w", encoding="utf-8") as f:
             f.writelines(lines)
-
-def gen_upgrade_info():
-    def func(lines, index_start):
-        indent = g_indent_unit * 3
-
-        vs = g_version.split(".")
-        major = vs[0]
-        # <Upgrade Id> must be THIS product's UpgradeCode for the major-upgrade search to detect
-        # older installs (and so RemoveExistingProducts can replace them). Upstream's uuid4()
-        # searched a *random* code -> it matched nothing (silently broken upgrades) AND randomized
-        # the .msi every build. Reuse the deterministic UpgradeCode (== gen_pre_vars): correct + R-B2.
-        upgrade_id = uuid.uuid5(uuid.NAMESPACE_OID, app_name + ".exe")
-        to_insert_lines = [
-            f'{indent}<Upgrade Id="{upgrade_id}">\n',
-            f'{indent}{g_indent_unit}<UpgradeVersion Property="OLD_VERSION_FOUND" Minimum="{major}.0.0" Maximum="{g_version}" IncludeMinimum="yes" IncludeMaximum="yes" OnlyDetect="no" IgnoreRemoveFailure="yes" MigrateFeatures="yes" />\n',
-            f"{indent}</Upgrade>\n",
-        ]
-
-        for i, line in enumerate(to_insert_lines):
-            lines.insert(index_start + i + 1, line)
-        return lines
-
-    return gen_content_between_tags(
-        "Package/Fragments/Upgrades.wxs",
-        "<!--$UpgradeStart$-->",
-        "<!--$UpgradeEnd$-->",
-        func,
-    )
-
 
 def gen_custom_dialog_bitmaps():
     def func(lines, index_start):
@@ -411,11 +387,24 @@ def gen_custom_ARPSYSTEMCOMPONENT_True(args, dist_dir):
             lines.insert(index_start + i + 1, line)
         return lines
 
+    # The entry written above shows the fork release. Hide the one that Windows Installer adds, which
+    # would list RustDesk a second time with ProductVersion.
+    def hide_installer_entry(lines, index_start):
+        lines.insert(
+            index_start + 1,
+            f'{g_indent_unit * 2}<Property Id="ARPSYSTEMCOMPONENT" Value="1" />\n',
+        )
+
     return gen_content_between_tags(
         "Package/Components/Regs.wxs",
         "<!--$ArpStart$-->",
         "<!--$ArpEnd$-->",
         func,
+    ) and gen_content_between_tags(
+        "Package/Fragments/AddRemoveProperties.wxs",
+        "<!--$ArpStart$-->",
+        "<!--$ArpEnd$-->",
+        hide_installer_entry,
     )
 
 
@@ -557,9 +546,6 @@ if __name__ == "__main__":
 
     if app_name != "RustDesk":
         replace_component_guids_in_wxs()
-
-    if not gen_upgrade_info():
-        sys.exit(-1)
 
     if not gen_custom_ARPSYSTEMCOMPONENT(args, dist_dir):
         sys.exit(-1)

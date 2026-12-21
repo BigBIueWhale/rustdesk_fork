@@ -2931,6 +2931,18 @@ fn validate_key_input(event: &KeyEvent) -> ResultType<usize> {
     if !structurally_valid {
         bail!("keyboard input mode and payload are inconsistent");
     }
+    // Legacy mode sends characters. Map and Translate send the codes of physical keys.
+    if let (
+        KeyboardMode::Legacy,
+        Some(key_event::Union::Chr(code) | key_event::Union::Unicode(code)),
+    ) = (mode, &event.union)
+    {
+        if char::from_u32(*code).is_none() {
+            bail!("keyboard input is not a Unicode character");
+        }
+    }
+    #[cfg(target_os = "android")]
+    validate_android_physical_key(mode, event)?;
     if let Some(key_event::Union::Win2winHotkey(code)) = &event.union {
         if event.press
             || (event.down && code & 0x0000_FFFF == 0)
@@ -2946,6 +2958,22 @@ fn validate_key_input(event: &KeyEvent) -> ResultType<usize> {
         bail!("keyboard sequence exceeds its structural limit");
     }
     validate_input_size(protobuf_input_size(event)?)
+}
+
+/// Android key codes are small positive numbers. On the desktops `validate_owned_key_event` checks
+/// the codes of physical keys.
+#[cfg(any(target_os = "android", test))]
+fn validate_android_physical_key(mode: KeyboardMode, event: &KeyEvent) -> ResultType<()> {
+    if let (
+        KeyboardMode::Map | KeyboardMode::Translate,
+        Some(key_event::Union::Chr(code)),
+    ) = (mode, &event.union)
+    {
+        if *code > u32::from(u16::MAX) {
+            bail!("physical key exceeds the Android key code range");
+        }
+    }
+    Ok(())
 }
 
 fn validate_pointer_input(event: &PointerDeviceEvent) -> ResultType<usize> {
@@ -4055,6 +4083,37 @@ mod desktop_input_queue_tests {
             INPUT_EVENT_MAX_BYTES
         );
         assert!(validate_input_size(INPUT_EVENT_MAX_BYTES + 1).is_err());
+    }
+
+    #[test]
+    fn key_validation_admits_only_unicode_characters_in_legacy_mode() {
+        let key = |mode: KeyboardMode, union| {
+            let mut event = KeyEvent::new();
+            event.mode = mode.into();
+            event.union = Some(union);
+            event
+        };
+        for union in [key_event::Union::Chr, key_event::Union::Unicode] {
+            for code in ['a' as u32, 0xd7ff, 0xe000, 0x1f600, 0x10_ffff] {
+                assert!(validate_key_input(&key(KeyboardMode::Legacy, union(code))).is_ok());
+            }
+            for code in [0xd800, 0xdfff, 0x11_0000, u32::MAX] {
+                assert!(validate_key_input(&key(KeyboardMode::Legacy, union(code))).is_err());
+            }
+        }
+        // A physical key has no character, so its code may be one that is not a character.
+        for mode in [KeyboardMode::Map, KeyboardMode::Translate] {
+            let accepted = |code| {
+                let event = key(mode, key_event::Union::Chr(code));
+                assert!(validate_key_input(&event).is_ok());
+                validate_android_physical_key(mode, &event).is_ok()
+            };
+            assert!(accepted(0));
+            assert!(accepted(0xd800));
+            assert!(accepted(0xffff));
+            assert!(!accepted(0x1_0000));
+            assert!(!accepted(u32::MAX));
+        }
     }
 
     #[test]
@@ -9488,15 +9547,10 @@ impl Connection {
                         }
                         (
                             Some(key_event::Union::Chr(code)),
-                            Ok(mode @ (KeyboardMode::Map | KeyboardMode::Translate)),
+                            Ok(KeyboardMode::Map | KeyboardMode::Translate),
                         ) => {
-                            let code = if mode == KeyboardMode::Translate {
-                                code & 0x0000_FFFF
-                            } else {
-                                *code
-                            };
                             // Android KeyEvent keycodes, independent of the viewer platform.
-                            match code {
+                            match *code {
                                 57 => Some(ControlKey::Alt),
                                 58 => Some(ControlKey::RAlt),
                                 59 => Some(ControlKey::Shift),

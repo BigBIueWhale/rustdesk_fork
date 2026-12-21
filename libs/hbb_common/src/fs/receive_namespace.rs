@@ -1609,7 +1609,7 @@ mod tests {
         receive(&right.join("next"), b"next");
         assert_eq!((hidden(&right).len(), count(&right)), (0, 2));
         assert_eq!(count(&similar), usize::from(handles));
-        println!("RECEIVE_PAYLOAD_IDENTITY=observed handles={handles} similar_directory=harmless leftover=retired");
+        println!("RECEIVE_GENERATION_RETIREMENT=observed layout=similar-directory handles={handles} foreign_record=preserved leftover=retired");
     }
 
     #[test]

@@ -19208,14 +19208,15 @@ states are deleted.
 | --- | --- | --- |
 | Protected, or sticky and owned by root or the receiver, including set-group-ID | container in the destination | same container |
 | Writable by others, or owned by a third user | container in the user's home if on the same mount, otherwise in the nearest protected ancestor on that mount | same container |
-| The same, but no anchor on that mount (a shared mount root, or a home that is its own mount, seen by root); every NFS directory | random name in the destination itself | container in the home |
+| The same, but no anchor on that mount (a shared mount root, or a home that is its own mount, seen by root); every NFS directory | random name in the destination itself | container in the home, or in `/var/tmp` if the home cannot hold one |
 | Files there are not private to the receiving user (FAT, exFAT and NTFS mounts as usually mounted; NFS with squashed root) | refused before the first byte | none |
 
 New files, replacement, and resume after process death work in the first three rows. The
 third row resumes only where the filesystem has file handles; otherwise it starts over. A
-receive also needs one anchor on a filesystem that really removes open files. Without one, for
-example with the home on NFS and a shared destination elsewhere, it is refused and the message
-names the remedy. In the second row the destination's own filesystem creates the payload, so it
+receive also needs one anchor on a filesystem that really removes open files. `/var/tmp` is the last
+one offered, for users whose home is on NFS or writable by others. Another local user can take all
+eight names there; then, and where `/var/tmp` does not qualify either, the receive is refused and
+the message names the remedy. In the second row the destination's own filesystem creates the payload, so it
 takes the group, ACL, label and quota that belong there.
 
 *Why the third row gives nobody anything new.* An exchange of the staged name needs the
@@ -19232,12 +19233,31 @@ removes its staged name after an identity check; an object exchanged in that las
 that its mover could have removed. A mandatory access policy that allows a user to rename but not
 to remove a file could tell the two apart; none was examined.
 
+*Telling destinations apart.* In the third row the record and the payload are on different
+filesystems. The record is found through the destination directory's own file handle and the
+filesystem's identifier. NFS reports no identifier, but its handles contain the server's. FUSE has
+neither, so the device number is added and a resume ends with the mount at the latest. XFS, F2FS and
+others report their device number, which can change or pass to another filesystem after a restart;
+then the transfer starts over. Two directories can therefore still look the same. This must not cost
+anything, so a record is dropped only when its payload was found and removed, when this process
+itself had the payload there, or when the filesystem's identifier is its own and the handles are
+real. Otherwise a missing payload leaves the record; a new transfer of the same file moves it aside.
+A payload's name is random, so it is recognized in its directory under any key, and the next
+completed transfer into that directory whose record is kept in the same place removes it if it
+cannot be resumed. Known costs: such a small record stays for good if somebody deletes the hidden
+payload by hand, or if the filesystem never returns; two cloned filesystems with one UUID count as
+the same; and `systemd-tmpfiles` may remove records in `/var/tmp` after thirty days, which leaves the
+payload.
+
 *Peers.* A peer has the receiving user's full file authority and could otherwise name a file in
 a container and rename it over another transfer's payload. Every path that a peer or a user
 selects, on every platform, is refused if a component begins with `.rustdesk-receive-`, ignoring
-case and characters that case-insensitive filesystems ignore. Listings leave such names out.
-Removing a directory that holds nothing else therefore discards what a dead receiver saved in it,
-and is refused while a transfer into it is active.
+case, ligatures and the characters that Unicode calls default ignorable. Listings leave such names
+out. Removing a directory that holds nothing else therefore discards everything in this user's
+containers in it and every partial saved for it, after checking that none has a live lease. If a
+transfer is active there, or if another user's entry has such a name, the removal fails and the error
+says that unfinished files block it. A directory whose staging lies elsewhere and is not in it can be
+removed during a transfer, which then fails.
 
 *Failure and process death.* A failed block, digest or rename leaves the prior final file and
 retires the transfer's own artifacts; retirement writes no data, so it also works on a full
@@ -19262,17 +19282,17 @@ show the containers; remove them by hand.
 and `fs/nfs/dir.c`. The unit tests and the native driver in
 `libs/hbb_common/tests/receive_authority.rs` cover the new layout with unchanged test names and
 counts (45 cases, 22 actors): shared, sticky, set-group-ID, foreign-owned and unprotected
-mount-root destinations, the last also for an ordinary user, with a killed and resumed receiver
-and an exchange at the publishing rename; peer paths into a container, occupied names, and a
-redirected destination path. Nothing here has been compiled or run. NFS, a mount with file
-handles missing, and kernels before 5.6 have no test. Runs `v1Yicpqclj`, `MQFP7oQdzo`,
+mount-root destinations, the last also for an ordinary user with and without a usable home, with a
+killed and resumed receiver and an exchange at the publishing rename; peer paths into a container,
+occupied names, a leftover probe, a redirected destination path, removal of directories with
+staging, and a simulated directory that looks like the destination. Nothing here has been compiled
+or run. Without any test are: NFS, FUSE, XFS and a changed device number; overlayfs and other
+filesystems without file handles, except where a container runtime refuses them; case-insensitive
+directories; project quotas, whose renames fail between directories; all eight names occupied; two
+receivers of different users; and kernels before 5.6. Runs `v1Yicpqclj`, `MQFP7oQdzo`,
 `IG2hPib9Me`, `zrWxyYlVEj`, `W9z03m71BV` and the primitive experiments `O0tIK6FXlb`,
 `ewqpXFgR8j`, `krOdmzaMOJ` and `yvY8C7QqzY` exercised the deleted layout or bare system calls.
 They motivate this design and do not accept it; the audit retains their receipts.
-
-*Caller that must change with this.* `cm_receive_artifacts_present` in `examples/probe_client.rs`
-finds staging in directory replies, which no longer show it. It has to read the directory itself,
-or the file-receive-caller lane reports missing staging.
 
 *OPEN.* Next is the `--file-metadata-tests` lane, then the viewer-resume, file-receive-caller and
 installed-receiver lanes. After that: installed root-service and authenticated-peer runs, NFS

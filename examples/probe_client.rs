@@ -108,13 +108,9 @@ fn cm_receive_artifacts_present(dir: &hbb_common::message_proto::FileDirectory, 
     digest.update(b"rustdesk.receive.file.v1\0");
     digest.update(leaf.as_bytes());
     let child = format!("{:x}", digest.finalize());
+    let Some(containers) = cm_receive_containers(dir) else { return false; };
     let mut found = 0;
-    for entry in &dir.entries {
-        let Some(suffix) = entry.name.strip_prefix(".rustdesk-receive-") else { continue; };
-        if suffix.len() != 32 || !suffix.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return false;
-        }
-        let container = std::path::Path::new(CM_POSTLOGIN_CREATE_PATH).join(&entry.name);
+    for container in containers {
         let path = container.join(&child);
         if !std::fs::symlink_metadata(&container).map(|meta| meta.is_dir()).unwrap_or(false) {
             return false;
@@ -130,6 +126,26 @@ fn cm_receive_artifacts_present(dir: &hbb_common::message_proto::FileDirectory, 
         found += 1;
     }
     found == 1
+}
+
+/// The staging in the replay directory. Directory replies must leave it out, so only the disk can
+/// show it. `None` means that a reply or a name is wrong.
+fn cm_receive_containers(dir: &hbb_common::message_proto::FileDirectory) -> Option<Vec<std::path::PathBuf>> {
+    const PREFIX: &str = ".rustdesk-receive-";
+    if dir.entries.iter().any(|entry| entry.name.starts_with(PREFIX)) {
+        return None;
+    }
+    let mut containers = Vec::new();
+    for entry in std::fs::read_dir(CM_POSTLOGIN_CREATE_PATH).ok()? {
+        let entry = entry.ok()?;
+        let name = entry.file_name();
+        let Some(suffix) = name.to_str()?.strip_prefix(PREFIX) else { continue; };
+        if suffix.len() != 32 || !suffix.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        containers.push(entry.path());
+    }
+    Some(containers)
 }
 
 struct ProbePassword(Vec<u8>);
@@ -1271,7 +1287,7 @@ async fn probe_cm_same_peer_successor(stream: &mut FramedStream, report: &mut St
                     if dir.path == CM_POSTLOGIN_CREATE_PATH =>
                 {
                     if dir.entries.iter().any(|entry| entry.name == "contended.txt")
-                        && !dir.entries.iter().any(|entry| entry.name.starts_with(".rustdesk-receive-"))
+                        && cm_receive_containers(&dir).is_some_and(|containers| containers.is_empty())
                     {
                         report.push_str("[FT-SAME-PEER-SUCCESSOR-DIR after_predecessor=true committed=true] ");
                         return true;

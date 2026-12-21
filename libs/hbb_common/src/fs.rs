@@ -901,16 +901,19 @@ fn is_compressed_file(name: &str) -> bool {
 fn is_reserved_name(name: &std::ffi::OsStr) -> bool {
     let name = name.to_string_lossy();
     let mut letters = name.chars().filter_map(|letter| match letter {
-        // A filesystem that ignores case compares these as equal ...
-        '\u{17f}' => Some('s'),
-        '\u{212a}' => Some('k'),
-        // ... and some leave these out of the comparison altogether.
+        // A filesystem that ignores case can compare these as equal ...
+        '\u{130}' | '\u{131}' => Some(('i', None)),
+        '\u{17f}' => Some(('s', None)),
+        '\u{212a}' => Some(('k', None)),
+        '\u{fb05}' | '\u{fb06}' => Some(('s', Some('t'))),
+        // ... and leave out what Unicode calls default ignorable.
         '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
         | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
         | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
-        | '\u{ffa0}' | '\u{fff0}'..='\u{fff8}' | '\u{e0000}'..='\u{e0fff}' => None,
-        letter => Some(letter.to_ascii_lowercase()),
-    });
+        | '\u{ffa0}' | '\u{fff0}'..='\u{fff8}' | '\u{1bca0}'..='\u{1bca3}'
+        | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}' => None,
+        letter => Some((letter.to_ascii_lowercase(), None)),
+    }).flat_map(|(first, second)| std::iter::once(first).chain(second));
     RESERVED_NAME_PREFIX.chars().all(|expected| letters.next() == Some(expected))
 }
 
@@ -1570,7 +1573,15 @@ fn unix_remove_directory_handle(
             if error.raw_os_error() == Some(crate::libc::ENOTEMPTY)
                 && holds_only_reserved_names(directory)? =>
         {
-            receive_namespace::discard(directory).and_then(|()| remove())
+            receive_namespace::discard(directory).and_then(|()| remove()).map_err(|error| {
+                std::io::Error::new(
+                    error.kind(),
+                    format!(
+                        "this directory may look empty, but unfinished received files, which \
+                         listings leave out, block its removal: {error}"
+                    ),
+                )
+            })
         }
         result => result,
     };
@@ -3227,7 +3238,10 @@ fn finish_recv_write_at(
     ensure_recv_child_matches_open_file(destination, &final_name, download_file).map_err(|error| {
         std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
-            format!("another process exchanged the received file while it was being saved: {error}"),
+            format!(
+                "another process exchanged the received file while it was being saved; it was not \
+                 saved, and the previous file may be gone: {error}"
+            ),
         )
     })?;
     *published = true;

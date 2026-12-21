@@ -91,7 +91,7 @@ mod linux {
         let home = hbb_common::platform::linux::get_effective_home_dir_trusted()
             .ok_or_else(|| anyhow!("native receiver home absent"))?;
         let mut paths: Vec<PathBuf> = Vec::new();
-        for anchor in base.ancestors().chain(std::iter::once(home.as_path())) {
+        for anchor in base.ancestors().chain([home.as_path(), Path::new("/var/tmp")]) {
             for index in 0..8 {
                 let container = anchor.join(format!(".rustdesk-receive-{index:08x}{:024x}", 0));
                 if !paths.contains(&container) { paths.push(container); }
@@ -550,6 +550,12 @@ mod linux {
     async fn unprotected_transfers(base: &Path) -> ResultType<Value> {
         use std::os::unix::io::AsRawFd;
         const PAGE: usize = 4096;
+        // The record of the transfer belongs in the home, or else in the only other place for it.
+        let home = hbb_common::platform::linux::get_effective_home_dir_trusted()
+            .ok_or_else(|| anyhow!("receiver home absent"))?;
+        let record = if fs::metadata(&home)?.mode() & 0o022 == 0 { home.as_path() } else { Path::new("/var/tmp") };
+        let container = record.join(format!(".rustdesk-receive-{:032x}", unsafe { libc::geteuid() }));
+        ensure!(!container.try_exists()?);
         let root = fs::File::open(base)?;
         let free = || -> ResultType<(u64, u64)> {
             let mut space: libc::statvfs = unsafe { std::mem::zeroed() };
@@ -567,6 +573,7 @@ mod linux {
         receiver.confirm_with_offset(0, 0).await?;
         write(&mut receiver, &vec![b'a'; PAGE]).await?;
         ensure!(fs::metadata(unprotected_payload(base)?)?.len() == PAGE as u64);
+        ensure!(container.is_dir(), "the record of the transfer is not in {}", record.display());
         let filler_path = base.join("space-filler");
         let mut filler = OpenOptions::new().write(true).create_new(true)
             .mode(0o600).open(&filler_path)?;
@@ -588,7 +595,8 @@ mod linux {
             complete_transfer(base).await?;
             ensure!(raw_names(base)? == ["incoming.bin"]);
         }
-        Ok(json!({"error":"ENOSPC", "counters_unchanged":true, "space_and_inodes_restored":true,
+        ensure!(!container.try_exists()?, "receive kept coordination");
+        Ok(json!({"record_in":record, "error":"ENOSPC", "counters_unchanged":true, "space_and_inodes_restored":true,
             "new_file":"exact", "replaced_file":"exact", "raw_listing":"final-only"}))
     }
 
@@ -618,40 +626,47 @@ mod linux {
             directory(&home, 0o700)?;
             chown(&home, Some(ACTOR_UID), Some(ACTOR_UID))?;
             let accounts = fixtures.join("ordinary-passwd");
-            let mut lines = fs::read("/etc/passwd")?;
-            lines.extend(format!("ordinary:x:{ACTOR_UID}:{ACTOR_UID}::{}:/usr/sbin/nologin\n",
-                home.display()).into_bytes());
+            let mut lines = format!("ordinary:x:{ACTOR_UID}:{ACTOR_UID}::{}:/usr/sbin/nologin\n",
+                home.display()).into_bytes();
+            lines.extend(fs::read("/etc/passwd")?);
             fs::write(&accounts, lines)?;
             fs::set_permissions(&accounts, fs::Permissions::from_mode(0o644))?;
             let source = CString::new(accounts.as_os_str().as_bytes())?;
-            let mut command = std::process::Command::new(std::env::current_exe()?);
-            command.arg("ordinary-receiver").arg(base).stdin(Stdio::null())
-                .stdout(Stdio::piped()).stderr(Stdio::piped());
-            unsafe {
-                command.pre_exec(move || {
-                    let none = std::ptr::null::<libc::c_char>();
-                    if libc::unshare(libc::CLONE_NEWNS) != 0
-                        || libc::mount(none, b"/\0".as_ptr().cast(), none,
-                            libc::MS_REC | libc::MS_PRIVATE, std::ptr::null()) != 0
-                        || libc::mount(source.as_ptr(), b"/etc/passwd\0".as_ptr().cast(), none,
-                            libc::MS_BIND, std::ptr::null()) != 0
-                        || libc::setgroups(0, std::ptr::null()) != 0
-                        || libc::setresgid(ACTOR_UID, ACTOR_UID, ACTOR_UID) != 0
-                        || libc::setresuid(ACTOR_UID, ACTOR_UID, ACTOR_UID) != 0
-                        || libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
+            let mut ordinary = Vec::new();
+            // The second time others can write to that home, so it cannot hold the record.
+            for mode in [0o700, 0o777] {
+                fs::set_permissions(&home, fs::Permissions::from_mode(mode))?;
+                let source = source.clone();
+                let mut command = std::process::Command::new(std::env::current_exe()?);
+                command.arg("ordinary-receiver").arg(base).stdin(Stdio::null())
+                    .stdout(Stdio::piped()).stderr(Stdio::piped());
+                unsafe {
+                    command.pre_exec(move || {
+                        let none = std::ptr::null::<libc::c_char>();
+                        if libc::unshare(libc::CLONE_NEWNS) != 0
+                            || libc::mount(none, b"/\0".as_ptr().cast(), none,
+                                libc::MS_REC | libc::MS_PRIVATE, std::ptr::null()) != 0
+                            || libc::mount(source.as_ptr(), b"/etc/passwd\0".as_ptr().cast(), none,
+                                libc::MS_BIND, std::ptr::null()) != 0
+                            || libc::setgroups(0, std::ptr::null()) != 0
+                            || libc::setresgid(ACTOR_UID, ACTOR_UID, ACTOR_UID) != 0
+                            || libc::setresuid(ACTOR_UID, ACTOR_UID, ACTOR_UID) != 0
+                            || libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                            return Err(io::Error::last_os_error());
+                        }
+                        Ok(())
+                    });
+                }
+                let output = tokio::time::timeout(Duration::from_secs(10),
+                    tokio::process::Command::from(command).kill_on_drop(true).output()).await??;
+                ensure!(output.status.success() && output.stdout.len() <= 16384, "ordinary receiver failed: {}",
+                    String::from_utf8_lossy(&output.stderr));
+                ordinary.push(hbb_common::serde_json::from_str::<Value>(std::str::from_utf8(&output.stdout)?
+                    .trim_end().strip_prefix("RECEIVE_NATIVE_ORDINARY=")
+                    .ok_or_else(|| anyhow!("ordinary receiver report absent"))?)?);
+                ensure!(fs::metadata(base.join("incoming.bin"))?.uid() == ACTOR_UID);
+                fs::remove_file(base.join("incoming.bin"))?;
             }
-            let output = tokio::time::timeout(Duration::from_secs(10),
-                tokio::process::Command::from(command).kill_on_drop(true).output()).await??;
-            ensure!(output.status.success() && output.stdout.len() <= 16384, "ordinary receiver failed: {}",
-                String::from_utf8_lossy(&output.stderr));
-            let ordinary: Value = hbb_common::serde_json::from_str(std::str::from_utf8(&output.stdout)?
-                .trim_end().strip_prefix("RECEIVE_NATIVE_ORDINARY=")
-                .ok_or_else(|| anyhow!("ordinary receiver report absent"))?)?;
-            ensure!(fs::metadata(base.join("incoming.bin"))?.uid() == ACTOR_UID);
             fs::remove_file(&accounts)?;
             fs::remove_dir(&home)?;
 

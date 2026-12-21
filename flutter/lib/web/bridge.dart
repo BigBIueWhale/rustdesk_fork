@@ -1652,10 +1652,6 @@ class RustdeskImpl {
     return false;
   }
 
-  String mainDefaultPrivacyModeImpl({dynamic hint}) {
-    throw UnimplementedError("mainDefaultPrivacyModeImpl");
-  }
-
   String mainSupportedPrivacyModeImpls({dynamic hint}) {
     return '[]';
   }

@@ -31,6 +31,11 @@ pub use confirmation::{Completion as FileConfirmationCompletion, FileConfirmatio
 mod receive_namespace;
 use file_block::SIZE as FILE_TRANSFER_BLOCK_SIZE;
 
+/// Receive staging stands beside the files it is for, under names that begin like this. No path that
+/// a peer or a user selects may use such a name, and no listing shows one: whoever could name a
+/// file in there could exchange the unfinished file of another transfer.
+const RESERVED_NAME_PREFIX: &str = ".rustdesk-receive-";
+
 static NEXT_JOB_ID: AtomicI32 = AtomicI32::new(1);
 
 pub const DEFAULT_FILE_TRANSFER_MAX_FILES: usize = 10_000;
@@ -219,6 +224,7 @@ pub fn read_dir_with_budget(
     include_hidden: bool,
     budget: FileEnumerationBudget,
 ) -> ResultType<FileDirectory> {
+    refuse_reserved_names(path)?;
     let mut usage = FileEnumerationUsage::default();
     let directory_path = path
         .to_str()
@@ -416,6 +422,9 @@ fn read_directory_listing(
                 .ok_or_else(|| anyhow!("relative file path is not valid UTF-8"))?,
             budget,
         )?;
+        if is_reserved_name(&file_name) {
+            continue;
+        }
         let mut is_hidden = false;
         // Linux/Android DirEntry retains its parent for this no-follow lookup.
         #[cfg(unix)]
@@ -595,6 +604,7 @@ pub fn get_recursive_files_with_budget(
     include_hidden: bool,
     budget: FileEnumerationBudget,
 ) -> ResultType<Vec<FileEntry>> {
+    refuse_reserved_names(&get_path(path))?;
     let mut usage = FileEnumerationUsage::default();
     read_dir_recursive_with_budget(
         &get_path(path),
@@ -719,6 +729,7 @@ pub fn get_empty_dirs_recursive_with_budget(
     include_hidden: bool,
     budget: FileEnumerationBudget,
 ) -> ResultType<Vec<FileDirectory>> {
+    refuse_reserved_names(&get_path(path))?;
     let mut usage = FileEnumerationUsage::default();
     read_empty_dirs_recursive_with_budget(
         &get_path(path),
@@ -887,9 +898,44 @@ fn is_compressed_file(name: &str) -> bool {
     compressed_exts.contains(&ext)
 }
 
+fn is_reserved_name(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy();
+    let mut letters = name.chars().filter_map(|letter| match letter {
+        // A filesystem that ignores case compares these as equal ...
+        '\u{17f}' => Some('s'),
+        '\u{212a}' => Some('k'),
+        // ... and some leave these out of the comparison altogether.
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
+        | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+        | '\u{ffa0}' | '\u{fff0}'..='\u{fff8}' | '\u{e0000}'..='\u{e0fff}' => None,
+        letter => Some(letter.to_ascii_lowercase()),
+    });
+    RESERVED_NAME_PREFIX.chars().all(|expected| letters.next() == Some(expected))
+}
+
+fn reserved_name_error() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        format!("names that begin with \"{RESERVED_NAME_PREFIX}\" are reserved for unfinished files"),
+    )
+}
+
+fn refuse_reserved_names(path: &Path) -> std::io::Result<()> {
+    let reserved = path.components().any(|component| match component {
+        std::path::Component::Normal(name) => is_reserved_name(name),
+        _ => false,
+    });
+    if reserved { Err(reserved_name_error()) } else { Ok(()) }
+}
+
 pub fn validate_file_name_no_traversal(name: &str) -> ResultType<()> {
     if name.bytes().any(|b| b == 0) {
         bail!("file name contains null bytes");
+    }
+    // Both separators, on every system: the name may have been made for the other computer.
+    if name.split(['/', '\\']).any(|part| is_reserved_name(std::ffi::OsStr::new(part))) {
+        return Err(reserved_name_error().into());
     }
     let has_traversal = name
         .split(|c: char| c == '/' || (cfg!(windows) && c == '\\'))
@@ -982,6 +1028,7 @@ pub fn validate_transfer_file_list(
     }
     validate_transfer_file_names(files)?;
     if let Some(base) = base {
+        refuse_reserved_names(base)?;
         for file in files {
             validate_no_symlink_components(base, &file.name)?;
         }
@@ -1097,6 +1144,7 @@ fn cstring_file_name(path: &Path) -> std::io::Result<std::ffi::CString> {
 fn unix_mutation_entry_name(path: &Path) -> std::io::Result<(std::ffi::CString, bool)> {
     use std::os::unix::ffi::OsStrExt;
 
+    refuse_reserved_names(path)?;
     let name = cstring_file_name(path)?;
     let bytes = path.as_os_str().as_bytes();
     let end = bytes.iter().rposition(|byte| *byte != b'/').map_or(0, |index| index + 1);
@@ -1123,6 +1171,9 @@ fn open_parent_dir_no_follow(
         match component {
             std::path::Component::RootDir | std::path::Component::CurDir => {}
             std::path::Component::Normal(name) => {
+                if is_reserved_name(name) {
+                    return Err(reserved_name_error());
+                }
                 cstring_from_os_str(name, "filesystem parent")?;
                 remaining += 1;
             }
@@ -1455,6 +1506,14 @@ fn unix_remove_directory_handle(
     state.enter_directory(depth)?;
     if recursive {
         for child_name in unix_directory_entry_names(directory, state)? {
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::unix::ffi::OsStrExt;
+                // Receive staging is not an ordinary tree. It is discarded below.
+                if is_reserved_name(std::ffi::OsStr::from_bytes(child_name.to_bytes())) {
+                    continue;
+                }
+            }
             let child = unix_fstatat_no_follow(directory.as_raw_fd(), &child_name)?;
             match unix_file_type(&child) {
                 kind if kind == crate::libc::S_IFDIR as crate::libc::mode_t => {
@@ -1496,10 +1555,38 @@ fn unix_remove_directory_handle(
     // before it, and verify absence immediately afterward. A concurrent writer that can already
     // mutate this exact parent can still exchange the name between the proof and unlinkat, but it
     // cannot redirect this operation through a replacement symlink or another parent pathname.
-    if unsafe { crate::libc::unlinkat(parent_fd, name.as_ptr(), crate::libc::AT_REMOVEDIR) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
+    let remove = || {
+        if unsafe { crate::libc::unlinkat(parent_fd, name.as_ptr(), crate::libc::AT_REMOVEDIR) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    let removed = remove();
+    // The listing that was shown for this directory leaves staging out. If that is all that is
+    // left, removing the directory includes what a dead receiver saved for a later resume.
+    #[cfg(target_os = "linux")]
+    let removed = match removed {
+        Err(error)
+            if error.raw_os_error() == Some(crate::libc::ENOTEMPTY)
+                && holds_only_reserved_names(directory)? =>
+        {
+            receive_namespace::discard(directory).and_then(|()| remove())
+        }
+        result => result,
+    };
+    removed?;
     unix_finish_removal(parent_fd, name, "empty-directory target")
+}
+
+#[cfg(target_os = "linux")]
+fn holds_only_reserved_names(directory: &std::fs::File) -> std::io::Result<bool> {
+    use std::os::unix::{ffi::OsStrExt, io::AsRawFd};
+
+    // Reopened, because an earlier enumeration may have used up the shared offset.
+    let current = cstring_from_os_str(std::ffi::OsStr::new("."), "directory")?;
+    let scan = unix_open_directory_at_no_follow(directory.as_raw_fd(), &current, None)?;
+    let names = unix_directory_entry_names(&scan, &mut EmptyDirectoryRemovalState::default())?;
+    Ok(names.iter().all(|name| is_reserved_name(std::ffi::OsStr::from_bytes(name.to_bytes()))))
 }
 
 #[cfg(unix)]
@@ -2061,6 +2148,9 @@ mod nt_nofollow {
 
     /// A `Normal` path component -> UTF-16, rejecting NUL / separators / drive-colon.
     fn component_wide(os: &OsStr) -> io::Result<Vec<u16>> {
+        if super::is_reserved_name(os) {
+            return Err(super::reserved_name_error());
+        }
         let w: Vec<u16> = os.encode_wide().collect();
         validate_component_wide(&w)?;
         Ok(w)
@@ -2992,9 +3082,11 @@ fn remove_recv_child_at(
         Err(error) => return Err(error),
     }
     unlink_recv_child_no_follow(parent.as_raw_fd(), name)?;
-    if fstatat_regular_no_follow(parent.as_raw_fd(), name)?.is_some()
-        || file.metadata()?.nlink() != 0
-    {
+    let still_linked = file.metadata()?.nlink() != 0;
+    // NFS keeps an open file under another name until it is closed. That is no other link.
+    #[cfg(target_os = "linux")]
+    let still_linked = still_linked && receive_namespace::unlinks_open_files(parent)?;
+    if still_linked || fstatat_regular_no_follow(parent.as_raw_fd(), name)?.is_some() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             "receive artifact removal is uncertain because its name or retained object is still linked",
@@ -3037,8 +3129,11 @@ fn remove_receive_artifacts_and_sync_parent(
     let mut first_error = None;
     for (path, file) in artifacts {
         #[cfg(unix)]
-        let result = lease.child_name(path)
-            .and_then(|name| remove_recv_child_at(&lease.parent, &name, file));
+        let result = lease.artifact_at(path).and_then(|(parent, name)| {
+            remove_recv_child_at(parent, &name, file)?;
+            // The payload may be named in the destination instead.
+            if std::ptr::eq(parent, &lease.parent) { Ok(()) } else { sync_recv_directory(parent) }
+        });
         #[cfg(not(unix))]
         let result = remove_open_recv_file_no_follow(path, file);
         if let Err(error) = result {
@@ -3103,7 +3198,7 @@ fn finish_recv_write_at(
     lease: &ReceivePathLease,
     path: &Path,
     download_file: &std::fs::File,
-    digest_file: Option<&std::fs::File>,
+    digest_file: &std::fs::File,
     modified_time: u64,
     published: &mut bool,
 ) -> std::io::Result<()> {
@@ -3112,39 +3207,31 @@ fn finish_recv_write_at(
         return Err(io_invalid_input("receive generation is already published"));
     }
     let mtime = checked_file_mtime(modified_time)?;
-    let parent = &lease.parent;
+    let destination = lease.destination_parent();
     let final_name = cstring_file_name(path)?;
-    let download_name = lease.child_name(&recv_sidecar_path(path, ".download"))?;
-    if digest_file.is_some() {
-        ensure_recv_child_matches_open_file(parent, &download_name, download_file)?;
-    }
+    let (payload_parent, download_name) = lease.artifact_at(&recv_sidecar_path(path, ".download"))?;
+    let (digest_parent, digest_name) = lease.artifact_at(&recv_sidecar_path(path, ".digest"))?;
+    ensure_recv_child_matches_open_file(payload_parent, &download_name, download_file)?;
     filetime::set_file_handle_times(download_file, None, Some(mtime))?;
     sync_recv_regular_file(download_file)?;
-    match digest_file {
-        Some(digest_file) => {
-            let digest_name = lease.child_name(&recv_sidecar_path(path, ".digest"))?;
-            remove_recv_child_at(parent, &digest_name, digest_file)?;
-            if unsafe {
-                crate::libc::renameat(
-                    parent.as_raw_fd(), download_name.as_ptr(),
-                    lease.destination_parent().as_raw_fd(), final_name.as_ptr(),
-                )
-            } != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-        }
-        #[cfg(target_os = "linux")]
-        None => lease.namespace.publish_unnamed(download_file, &final_name)?,
-        #[cfg(not(target_os = "linux"))]
-        None => return Err(io_invalid_input("receive generation has no resume digest")),
+    remove_recv_child_at(digest_parent, &digest_name, digest_file)?;
+    if unsafe {
+        crate::libc::renameat(
+            payload_parent.as_raw_fd(), download_name.as_ptr(),
+            destination.as_raw_fd(), final_name.as_ptr(),
+        )
+    } != 0 {
+        return Err(std::io::Error::last_os_error());
     }
+    // The rename moved whatever had the staged name at that moment. Only the received object counts.
+    ensure_recv_child_matches_open_file(destination, &final_name, download_file).map_err(|error| {
+        std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("another process exchanged the received file while it was being saved: {error}"),
+        )
+    })?;
     *published = true;
     lease.sync_publication_directories().map_err(visible_receive_commit_durability_error)?;
-    #[cfg(target_os = "linux")]
-    if digest_file.is_none() {
-        // Unlike a rename, naming the inode changed the inode itself.
-        sync_recv_regular_file(download_file).map_err(visible_receive_commit_durability_error)?;
-    }
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     sync_recv_regular_file(download_file).map_err(visible_receive_commit_durability_error)?;
     Ok(())
@@ -3341,6 +3428,7 @@ struct ReceivePathLease {
 
 impl ReceivePathLease {
     fn acquire(final_path: &Path, create_parent: bool) -> std::io::Result<Self> {
+        refuse_reserved_names(final_path)?;
         #[cfg(unix)]
         let path = recv_sidecar_path(final_path, ".download.lock");
         #[cfg(unix)]
@@ -3421,7 +3509,7 @@ impl ReceivePathLease {
         let prepared = (|| -> std::io::Result<()> {
             #[cfg(unix)]
             ensure_recv_child_matches_open_file(&lease.parent,
-                &lease.child_name(&lease.path)?, &lease.file)?;
+                &lease.artifact_at(&lease.path)?.1, &lease.file)?;
             #[cfg(windows)]
             ensure_recv_path_matches_open_file(&lease.path, &lease.file)?;
             sync_recv_regular_file(&lease.file)?;
@@ -3448,8 +3536,9 @@ impl ReceivePathLease {
         Ok(lease)
     }
 
+    /// The directory and the name of a lease, payload or digest.
     #[cfg(unix)]
-    fn child_name(&self, path: &Path) -> std::io::Result<std::ffi::CString> {
+    fn artifact_at(&self, path: &Path) -> std::io::Result<(&std::fs::File, std::ffi::CString)> {
         if path.parent() != self.path.parent() {
             return Err(io_invalid_input("receive artifact belongs to a different parent"));
         }
@@ -3463,10 +3552,21 @@ impl ReceivePathLease {
             let suffix = child.as_bytes().strip_prefix(base)
                 .and_then(|bytes| std::str::from_utf8(bytes).ok())
                 .ok_or_else(|| io_invalid_input("receive artifact belongs to a different destination"))?;
-            receive_namespace::ReceiveNamespace::artifact_name(suffix)
+            if suffix == ".download" {
+                return self.namespace.payload_at();
+            }
+            Ok((&self.parent, receive_namespace::ReceiveNamespace::artifact_name(suffix)?))
         }
         #[cfg(not(target_os = "linux"))]
-        cstring_file_name(path)
+        Ok((&self.parent, cstring_file_name(path)?))
+    }
+
+    /// Remembers which file a dead receiver would leave without a digest.
+    #[cfg(target_os = "linux")]
+    fn record_payload(&self, payload: &std::fs::File) -> std::io::Result<()> {
+        use std::os::unix::fs::{FileExt, MetadataExt};
+        self.file.set_len(0)?;
+        self.file.write_all_at(payload.metadata()?.ino().to_string().as_bytes(), 0)
     }
 
     #[cfg(unix)]
@@ -3502,13 +3602,19 @@ impl ReceivePathLease {
         // Resume content verification reads the exact owned payload before admitting writes.
         #[cfg(unix)]
         {
-            let name = self.child_name(path)?;
+            #[cfg(target_os = "linux")]
+            if matches!((artifact, creation), (ReceiveOwnedArtifact::Payload, ReceiveFileCreation::Existing)) {
+                if let Some(payload) = self.namespace.open_payload_in_destination()? {
+                    return Ok(payload);
+                }
+            }
+            let (parent, name) = self.artifact_at(path)?;
             let access = RegularFileAccess::ReadWrite;
-            let file = open_regular_child_no_follow(&self.parent, &name, access, creation)?;
+            let file = open_regular_child_no_follow(parent, &name, access, creation)?;
             if let Err(error) = artifact.validate(&file) {
                 if matches!(creation, ReceiveFileCreation::CreateNew) {
-                    let cleanup = remove_recv_child_at(&self.parent, &name, &file)
-                        .and_then(|()| sync_recv_directory(&self.parent));
+                    let cleanup = remove_recv_child_at(parent, &name, &file)
+                        .and_then(|()| sync_recv_directory(parent));
                     if let Err(cleanup_error) = cleanup {
                         return Err(std::io::Error::new(error.kind(), format!(
                             "{error}; newly created receive artifact cleanup failed: {cleanup_error}"
@@ -3525,18 +3631,19 @@ impl ReceivePathLease {
         }
     }
 
-    /// The flag tells whether the payload has a name, and so needs a resume digest beside it.
-    fn create_payload(&self, final_path: &Path) -> std::io::Result<(std::fs::File, bool)> {
+    fn create_payload(&self, final_path: &Path) -> std::io::Result<std::fs::File> {
         #[cfg(target_os = "linux")]
-        if let Some(created) = self.namespace.create_payload(&cstring_file_name(final_path)?)? {
-            return Ok(created);
+        let created = self.namespace.create_payload()?;
+        #[cfg(not(target_os = "linux"))]
+        let created = None;
+        match created {
+            Some(payload) => Ok(payload),
+            None => self.open_receive_file(
+                &recv_sidecar_path(final_path, ".download"),
+                ReceiveFileCreation::CreateNew,
+                ReceiveOwnedArtifact::Payload,
+            ),
         }
-        self.open_receive_file(
-            &recv_sidecar_path(final_path, ".download"),
-            ReceiveFileCreation::CreateNew,
-            ReceiveOwnedArtifact::Payload,
-        )
-        .map(|file| (file, true))
     }
 
     fn open_inspection_file(
@@ -3544,13 +3651,19 @@ impl ReceivePathLease {
         path: &Path,
         artifact: Option<ReceiveOwnedArtifact>,
     ) -> std::io::Result<std::fs::File> {
+        #[cfg(target_os = "linux")]
+        if matches!(artifact, Some(ReceiveOwnedArtifact::Payload)) {
+            if let Some(payload) = self.namespace.open_payload_in_destination()? {
+                return Ok(payload);
+            }
+        }
         #[cfg(unix)]
         let file = {
             if path.parent() != self.path.parent() {
                 return Err(io_invalid_input("receive inspection belongs to a different parent"));
             }
             let (parent, name) = if artifact.is_some() {
-                (&self.parent, self.child_name(path)?)
+                self.artifact_at(path)?
             } else {
                 (self.destination_parent(), cstring_file_name(path)?)
             };
@@ -3626,8 +3739,7 @@ fn validate_resume_file_length(available: u64, expected_size: u64) -> ResultType
 struct ReceiveWriteClaim {
     final_path: PathBuf,
     download_file: std::fs::File,
-    // Absent only for a Linux payload without a name, which cannot outlive this claim.
-    digest_file: Option<std::fs::File>,
+    digest_file: std::fs::File,
     published: bool,
     cleanup_on_drop: ReceiveClaimCleanup,
     _lease: ReceivePathLease,
@@ -3691,6 +3803,7 @@ impl ReceiveWriteClaim {
             (None, None) => Ok(()),
         }?;
         drop((payload, resume));
+        lease.namespace.forget_payload()?;
         Self::create_in_lease(final_path, digest, lease)
     }
 
@@ -3710,9 +3823,9 @@ impl ReceiveWriteClaim {
         let digest_artifact = ReceiveOwnedArtifact::Payload;
         #[cfg(not(target_os = "linux"))]
         let digest_artifact = ReceiveOwnedArtifact::Digest;
-        let (download_file, named) =
+        let download_file =
             match lease.create_payload(&final_path) {
-                Ok(created) => created,
+                Ok(file) => file,
                 Err(err) => {
                     if let Err(cleanup_err) = lease.retire() {
                         return Err(anyhow!(
@@ -3722,27 +3835,6 @@ impl ReceiveWriteClaim {
                     return Err(err.into());
                 }
             };
-        if !named {
-            return match download_file.try_clone() {
-                Ok(stream_file) => Ok((
-                    stream_file,
-                    Self {
-                        final_path,
-                        download_file,
-                        digest_file: None,
-                        published: false,
-                        cleanup_on_drop: ReceiveClaimCleanup::Artifacts,
-                        _lease: lease,
-                    },
-                )),
-                Err(err) => match lease.retire() {
-                    Ok(()) => Err(err.into()),
-                    Err(cleanup_err) => Err(anyhow!(
-                        "{err}; partial receive setup cleanup failed: {cleanup_err}"
-                    )),
-                },
-            };
-        }
         let mut digest_file =
             match lease.open_receive_file(&digest_path, ReceiveFileCreation::CreateNew, digest_artifact) {
                 Ok(file) => file,
@@ -3763,6 +3855,8 @@ impl ReceiveWriteClaim {
                 }
             };
         let prepared = (|| -> ResultType<_> {
+            #[cfg(target_os = "linux")]
+            lease.record_payload(&download_file)?;
             sync_recv_regular_file(&download_file)?;
             digest_file.write_all(json!(digest).to_string().as_bytes())?;
             sync_recv_regular_file(&digest_file)?;
@@ -3770,9 +3864,9 @@ impl ReceiveWriteClaim {
             {
                 // A published digest always contains complete, synchronized metadata.
                 // Track its actual name immediately after rename for exact error cleanup.
-                let temporary = lease.child_name(&digest_path)?;
+                let (_, temporary) = lease.artifact_at(&digest_path)?;
                 let published_path = recv_sidecar_path(&final_path, ".digest");
-                let published = lease.child_name(&published_path)?;
+                let (_, published) = lease.artifact_at(&published_path)?;
                 ensure_recv_child_matches_open_file(&lease.parent, &temporary, &digest_file)?;
                 unix_rename_no_replace(&lease.parent, &temporary, &published)?;
                 digest_path = published_path;
@@ -3812,7 +3906,7 @@ impl ReceiveWriteClaim {
             Self {
                 final_path,
                 download_file,
-                digest_file: Some(digest_file),
+                digest_file,
                 published: false,
                 cleanup_on_drop: ReceiveClaimCleanup::Artifacts,
                 _lease: lease,
@@ -3854,6 +3948,8 @@ impl ReceiveWriteClaim {
                     available
                 );
             }
+            #[cfg(target_os = "linux")]
+            lease.record_payload(&download_file)?;
             let mut stream_file = download_file.try_clone()?;
             stream_file.seek(std::io::SeekFrom::Start(offset))?;
             Ok((download_file, digest_file, stream_file))
@@ -3864,7 +3960,7 @@ impl ReceiveWriteClaim {
                 Self {
                     final_path,
                     download_file,
-                    digest_file: Some(digest_file),
+                    digest_file,
                     published: false,
                     cleanup_on_drop: ReceiveClaimCleanup::Lease,
                     _lease: lease,
@@ -3880,16 +3976,8 @@ impl ReceiveWriteClaim {
     }
 
     fn finish(&mut self, expected_size: u64, modified_time: u64) -> std::io::Result<()> {
-        match &self.digest_file {
-            Some(digest_file) => {
-                ReceiveOwnedArtifact::Payload.validate(&self.download_file)?;
-                ReceiveOwnedArtifact::Digest.validate(digest_file)?;
-            }
-            #[cfg(target_os = "linux")]
-            None => receive_namespace::validate_unnamed_payload(&self.download_file)?,
-            #[cfg(not(target_os = "linux"))]
-            None => return Err(io_invalid_input("receive generation has no resume digest")),
-        }
+        ReceiveOwnedArtifact::Payload.validate(&self.download_file)?;
+        ReceiveOwnedArtifact::Digest.validate(&self.digest_file)?;
         let actual_size = self.download_file.metadata()?.len();
         if actual_size != expected_size {
             return Err(io_invalid_input(format!(
@@ -3901,21 +3989,18 @@ impl ReceiveWriteClaim {
             &self._lease,
             &self.final_path,
             &self.download_file,
-            self.digest_file.as_ref(),
+            &self.digest_file,
             modified_time,
             &mut self.published,
         );
         #[cfg(not(unix))]
-        let result = match &self.digest_file {
-            Some(digest_file) => finish_recv_write_no_follow(
-                &self.final_path,
-                &self.download_file,
-                digest_file,
-                modified_time,
-                &mut self.published,
-            ),
-            None => Err(io_invalid_input("receive generation has no resume digest")),
-        };
+        let result = finish_recv_write_no_follow(
+            &self.final_path,
+            &self.download_file,
+            &self.digest_file,
+            modified_time,
+            &mut self.published,
+        );
         if result.is_ok() {
             self._lease.retire()?;
             self.cleanup_on_drop = ReceiveClaimCleanup::None;
@@ -3946,17 +4031,13 @@ impl ReceiveWriteClaim {
 
         let digest_path = recv_sidecar_path(&self.final_path, ".digest");
         let download_path = recv_sidecar_path(&self.final_path, ".download");
-        match &self.digest_file {
-            Some(digest_file) => remove_receive_artifacts_and_sync_parent(
-                &self._lease,
-                &[
-                    (&digest_path, digest_file),
-                    (&download_path, &self.download_file),
-                ],
-            )?,
-            // The payload has no name to remove and ends with its last descriptor.
-            None => {}
-        }
+        remove_receive_artifacts_and_sync_parent(
+            &self._lease,
+            &[
+                (&digest_path, &self.digest_file),
+                (&download_path, &self.download_file),
+            ],
+        )?;
         self._lease.retire()?;
         Ok(())
     }
@@ -5459,6 +5540,7 @@ pub fn inspect_write_destination<P: AsRef<Path>>(
     digest: &FileTransferDigest,
 ) -> ResultType<DigestCheckResult> {
     let path = file_path.as_ref();
+    refuse_reserved_names(path)?;
     #[cfg(target_os = "linux")]
     let mut lease = {
         let parent = match open_parent_dir_no_follow(path.parent().unwrap_or_else(|| Path::new(".")), false) {
@@ -6508,6 +6590,12 @@ mod tests {
         claim.finish(5, 31).unwrap();
         assert_eq!(std::fs::read(path).unwrap(), b"exact");
         println!("RECEIVE_NAMESPACE_NAME=pass length={limit} native_bytes=exact publication=exact");
+    }
+
+    /// Production code refuses every path into the staging.
+    #[cfg(unix)]
+    fn open_staged_fixture(path: &Path) -> std::fs::File {
+        std::fs::OpenOptions::new().read(true).write(true).open(path).unwrap()
     }
 
     fn write_receive_partial_fixture<P: AsRef<Path>, C: AsRef<[u8]>>(
@@ -9182,27 +9270,12 @@ mod tests {
         std::fs::write(&download_path, b"payload").expect("write download");
         std::fs::write(&digest_path, b"{}").expect("write digest");
         std::os::unix::fs::symlink(&secret, &final_path).expect("create symlink final");
-        let download_file =
-            open_recv_file_no_follow_std(
-                &download_path,
-                false,
-                ReceiveFileCreation::Existing,
-                false,
-                false,
-            )
-            .expect("open exact download");
-        let digest_file = open_recv_file_no_follow_std(
-            &digest_path,
-            false,
-            ReceiveFileCreation::Existing,
-            false,
-            false,
-        )
-        .expect("open exact digest");
+        let download_file = open_staged_fixture(&download_path);
+        let digest_file = open_staged_fixture(&digest_path);
 
         let mut published = false;
         let mut lease = ReceivePathLease::acquire(&final_path, false).expect("retain receive claim");
-        finish_recv_write_at(&lease, &final_path, &download_file, Some(&digest_file), 1, &mut published)
+        finish_recv_write_at(&lease, &final_path, &download_file, &digest_file, 1, &mut published)
             .expect("finish receive write");
         lease.retire().expect("retire receive claim");
         assert!(published);
@@ -9231,23 +9304,8 @@ mod tests {
         let digest_path = receive_fixture_path(&final_path, ".digest");
         std::fs::write(&download_path, b"durable-payload").expect("write download");
         std::fs::write(&digest_path, b"{}").expect("write digest");
-        let download_file =
-            open_recv_file_no_follow_std(
-                &download_path,
-                false,
-                ReceiveFileCreation::Existing,
-                false,
-                false,
-            )
-            .expect("open exact download");
-        let digest_file = open_recv_file_no_follow_std(
-            &digest_path,
-            false,
-            ReceiveFileCreation::Existing,
-            false,
-            false,
-        )
-        .expect("open exact digest");
+        let download_file = open_staged_fixture(&download_path);
+        let digest_file = open_staged_fixture(&digest_path);
 
         let mut published = false;
         let mut lease = ReceivePathLease::acquire(&final_path, false).expect("retain receive claim");
@@ -9255,7 +9313,7 @@ mod tests {
             &lease,
             &final_path,
             &download_file,
-            Some(&digest_file),
+            &digest_file,
             1_600_000_000,
             &mut published,
         );

@@ -19057,8 +19057,8 @@ replacement, ACL/non-local filesystems, other platforms, R-S0/R-F5 and release
 acceptance remain OPEN. The native cases provide controls for that next correction;
 they do not establish immunity to the remaining namespace race.
 
-**Receive staging layout — SOURCE CORRECTED (`b7ef4445`, `d102b2c2`); NOT COMPILED OR EXECUTED;
-independent review, native run, installed and platform acceptance OPEN/STOP-SHIP.**
+**Receive staging layout — SOURCE CORRECTED AND REVISED AFTER REVIEW; NOT COMPILED OR EXECUTED;
+native run, installed and platform acceptance OPEN/STOP-SHIP.**
 The previous Linux layout kept a private container in every destination directory and
 its identity in a coordinator under the user's home. Read at `eeb1e377`, it still had
 these defects:
@@ -19074,67 +19074,91 @@ these defects:
 - *Coupling.* One lock per user covered enrollment and retirement for all destinations,
   including their directory syncs, so one stalled filesystem blocked every other receive.
   A missing or group-writable home refused all receives.
+- *NFS.* It gives an open file another name instead of removing it, which the removal check
+  read as a second link. Every receive failed after the whole file had arrived.
 
-**Model.** Linux renames and removes by name, never by descriptor. So apart from the final
-file name, every name the receiver creates, renames from or removes is now in a directory
-that only the receiving user and root can change (an *anchor*: owned by either, and neither
-group- nor other-writable unless sticky; the group bits include the POSIX ACL mask). The
-container has a fixed per-user name in the anchor and is its own record. A mark that only
-this user can have written inside it excludes directories that were moved to that name
-before the anchor was protected. The coordinator, directory records, identity markers,
-retirement intents, generation locks and their recovery states are deleted.
+**Model.** Linux renames and removes by name, never by descriptor, and `mkdir` does not
+return what it created. So a receiver only creates, trusts and removes *directories* in an
+*anchor*: a directory owned by root or the receiving user and neither group- nor
+other-writable unless sticky; the group bits include the POSIX ACL mask. This user's
+container has one of eight fixed names there and is its own record. A mark that only this
+user can have written inside it excludes directories that were moved to such a name before
+the anchor was protected. *Files* are created with `O_EXCL`, which returns the created object,
+so a file may also be named where another user can exchange it, if that is noticed. The
+coordinator, directory records, retirement intents, generation locks and their recovery
+states are deleted.
 
-| Destination directory | Staging | Replace | Resume after process death |
-| --- | --- | --- | --- |
-| Protected, or sticky and owned by root or the receiver, including set-group-ID | in the destination | yes | yes |
-| Writable by others, or owned by a third user | the user's home if on the same mount, otherwise the nearest protected ancestor on that mount | yes | yes |
-| The same, but no anchor on that mount (for example a shared mount root) | unnamed file; only the lease is kept, in the home | refused before the first byte | no; the next transfer starts over |
-| No private directories and no unnamed files (for example FAT with its usual masks) | none | refused | refused |
+| Destination directory | Payload while it arrives | Lease and resume record |
+| --- | --- | --- |
+| Protected, or sticky and owned by root or the receiver, including set-group-ID | container in the destination | same container |
+| Writable by others, or owned by a third user | container in the user's home if on the same mount, otherwise in the nearest protected ancestor on that mount | same container |
+| The same, but no anchor on that mount (a shared mount root, or a home that is its own mount, seen by root); every NFS directory | random name in the destination itself | container in the home |
+| Files there are not private to the receiving user (FAT, exFAT and NTFS mounts as usually mounted; NFS with squashed root) | refused before the first byte | none |
 
-The payload of the second and third row is created unnamed in the destination's own
-filesystem, so it takes the group, ACL, label and quota that belong there. A filesystem
-without unnamed files creates it in the container if both share a mount.
+New files, replacement, and resume after process death work in the first three rows. The
+third row resumes only where the filesystem has file handles; otherwise it starts over. A
+receive also needs one anchor on a filesystem that really removes open files. Without one, for
+example with the home on NFS and a shared destination elsewhere, it is refused and the message
+names the remedy. In the second row the destination's own filesystem creates the payload, so it
+takes the group, ACL, label and quota that belong there.
 
-*Why the third row refuses replacement.* `linkat` can give an open file a name that does not
-exist, and no other user can redirect that. Replacing needs `rename`, whose source is a name.
-Without an anchor on the mount every possible source stands in a directory that another user
-can change: a second file name can be exchanged before the rename, and a private directory
-cannot be created with proof of what was opened or removed without risking another object.
-The refusal names the remedy, which is to remove or rename the existing file first. A rename
-followed by a check would keep the function, but would let the other user's object replace the
-old file under the receiver's authority before the check could report it.
+*Why the third row gives nobody anything new.* An exchange of the staged name needs the
+permission to move or remove that entry. In a directory that is not sticky this is write and
+search permission on the directory (`may_delete` in Linux 6.1 `fs/namei.c`, used alike for
+`rename`, `unlink` and the replaced target). Whoever has it can also rename any file that they
+could put at the staged name over the final name, with the same checks on the same directory. In
+a sticky directory only its owner and root can move the receiver's staged file, and both may
+replace the final name as well. A sticky directory owned by root or the receiver is an anchor
+and falls under the first row. What remains is to tell the truth: after every rename, in all
+rows, the final name must be the received inode, or the transfer reports failure. The previous
+file can then be gone, by an act that was open to the other user anyway. A failed transfer
+removes its staged name after an identity check; an object exchanged in that last moment is one
+that its mover could have removed. A mandatory access policy that allows a user to rename but not
+to remove a file could tell the two apart; none was examined.
 
-*Failure and process death.* A failed block, digest, rename or link leaves the prior final
-file and retires the transfer's own artifacts; retirement writes no data, so it also works on
-a full filesystem. A killed receiver leaves at most its container, mark, artifacts directory,
+*Peers.* A peer has the receiving user's full file authority and could otherwise name a file in
+a container and rename it over another transfer's payload. Every path that a peer or a user
+selects, on every platform, is refused if a component begins with `.rustdesk-receive-`, ignoring
+case and characters that case-insensitive filesystems ignore. Listings leave such names out.
+Removing a directory that holds nothing else therefore discards what a dead receiver saved in it,
+and is refused while a transfer into it is active.
+
+*Failure and process death.* A failed block, digest or rename leaves the prior final file and
+retires the transfer's own artifacts; retirement writes no data, so it also works on a full
+filesystem. A killed receiver leaves at most its container, mark, artifacts directory, records,
 lease and saved pair. The next transfer that uses the same container retires what has no live
-lease and no saved artifact. A saved partial stays until the same file is received again. If it
-is staged outside its destination, it also ends when that directory is gone; renaming the
-directory therefore loses the resume. Death between digest removal and publication leaves a
-payload that cannot be resumed and is discarded by the next receive of that file.
+lease and can never be resumed, including a payload without its digest if the lease records it as
+the receiver's own. A saved partial stays until the same file is received again or its directory
+is removed or known to be gone. The recorded path is resolved without links and without leaving
+the container's mount, because a planted link to a dead network mount could otherwise block every
+later receive of that user. Kernels before 5.6 cannot do this, and there such a partial stays.
+Records of a third-row transfer are only judged when the same destination directory is used again.
 
 *Concurrency.* Two receivers of one user are excluded by the per-file lease, unless the
 directory's permissions change between their admissions. Receivers of different users do not
-exclude each other. In both cases publication is one atomic rename or link of a complete file.
+exclude each other. In both cases publication is one atomic rename of a complete file.
 
-*Evidence.* This rests on reasoning over the source and the Linux 6.1 `fs/namei.c`. The unit
-tests and the native driver in `libs/hbb_common/tests/receive_authority.rs` were moved to the
-new layout with unchanged counts (45 cases, 22 actors); they now cover shared, sticky,
-set-group-ID, foreign-owned and unprotected mount-root destinations. Neither has been compiled
-or run. Runs `v1Yicpqclj`, `MQFP7oQdzo`, `IG2hPib9Me`, `zrWxyYlVEj`, `W9z03m71BV` and the
-primitive experiments `O0tIK6FXlb`, `ewqpXFgR8j`, `krOdmzaMOJ` and `yvY8C7QqzY` exercised the
-deleted layout or bare system calls. They motivate this design and do not accept it; the audit
-retains their receipts.
+*Upgrade.* Containers and coordinators of earlier development builds (`.rustdesk-receive-` with
+other suffixes, and `~/.rustdesk-receive`) are neither adopted nor removed. Listings no longer
+show the containers; remove them by hand.
 
-*OPEN.* Next is the `--file-metadata-tests` lane on the landed commit, together with the two
-fixtures that still expect the old layout (`src/client/io_loop/file_resume_tests.rs` and
-`scripts/test-linux-service-receiver-native.py`). After that: installed root-service and
-authenticated-peer runs, NFSv4-style ACLs and other non-local filesystems, physical power loss,
-actual synchronization failure at admission, and macOS, Android and Windows, whose layouts are
-unchanged. R-S8 requires staged payloads to have no group or other permission bits, which refuses
-every filesystem that cannot store modes; whether such removable media must be supported is an
-open requirement decision. R-S8 also says "single-link", which an unnamed payload meets only in
-the sense of having no other name.
+*Evidence.* This rests on reasoning over the source and Linux 6.1 `fs/namei.c`, `fs/fhandle.c`
+and `fs/nfs/dir.c`. The unit tests and the native driver in
+`libs/hbb_common/tests/receive_authority.rs` cover the new layout with unchanged test names and
+counts (45 cases, 22 actors): shared, sticky, set-group-ID, foreign-owned and unprotected
+mount-root destinations, the last also for an ordinary user, with a killed and resumed receiver
+and an exchange at the publishing rename; peer paths into a container, occupied names, and a
+redirected destination path. Nothing here has been compiled or run. NFS, a mount with file
+handles missing, and kernels before 5.6 have no test. Runs `v1Yicpqclj`, `MQFP7oQdzo`,
+`IG2hPib9Me`, `zrWxyYlVEj`, `W9z03m71BV` and the primitive experiments `O0tIK6FXlb`,
+`ewqpXFgR8j`, `krOdmzaMOJ` and `yvY8C7QqzY` exercised the deleted layout or bare system calls.
+They motivate this design and do not accept it; the audit retains their receipts.
+
+*OPEN.* Next is the `--file-metadata-tests` lane, then the viewer-resume, file-receive-caller and
+installed-receiver lanes. After that: installed root-service and authenticated-peer runs, NFS
+execution, NFSv4-style ACLs and other non-local filesystems, physical power loss, actual
+synchronization failure at admission, and macOS, Android and Windows, whose layouts are unchanged
+apart from the reserved names and the check after the rename on macOS and Android.
 
 **Explicit fresh receive (`df25069a` / `ddab13c9`) — Linux library accepted; application OPEN.**
 At unchanged-product baseline `8eca613c`, all eight saved-partial cases fail with

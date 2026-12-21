@@ -1897,8 +1897,12 @@ def keyed(value, phase, record, probe_sha):
 def installed_file_transfer(value, record, probe_sha):
     home = Path(pwd.getpwuid(4001).pw_dir)
     destination = home / "allowed-after-login"
+
+    def staging_entries():
+        return sorted(name for name in os.listdir(home) if name.startswith(".rustdesk-receive"))
+
     if home != Path("/tmp/rd-cm-file-replay") or any(
-            os.path.lexists(p) for p in (destination, home / "blocked-before-login", home / ".rustdesk-receive")):
+            os.path.lexists(p) for p in (destination, home / "blocked-before-login")) or staging_entries():
         raise RuntimeError("installed file fixture is not fresh")
     before = credential()
     listener = direct_listener(record)
@@ -1922,26 +1926,21 @@ def installed_file_transfer(value, record, probe_sha):
 
     def completed_files(expected):
         deadline = time.monotonic() + 5
-        # Owner-loss cleanup is asynchronous; observe the whole destination and
-        # coordinator, including hidden entries, before admitting the successor.
+        # Owner-loss cleanup is asynchronous; observe the whole destination and the
+        # user's home, including hidden entries, before admitting the successor.
         while True:
             names = set(os.listdir(destination))
-            coordinator = home / ".rustdesk-receive"
-            if names == set(expected) and coordinator.is_dir() and not os.listdir(coordinator):
+            if names == set(expected) and not staging_entries():
                 break
             if time.monotonic() >= deadline:
                 raise RuntimeError(f"installed receive retained unexpected entries: {sorted(names)}")
             time.sleep(0.05)
         directory = destination.lstat()
-        coordinator_metadata = coordinator.lstat()
         print("LINUX_RECEIVER_FILE_DIRECTORY_OBSERVED=" + json.dumps(
             {"uid": directory.st_uid, "gid": directory.st_gid, "mode": oct(stat.S_IMODE(directory.st_mode)),
              "prelogin_exists": os.path.lexists(home / "blocked-before-login")}, sort_keys=True), flush=True)
         if (not stat.S_ISDIR(directory.st_mode)
                 or (directory.st_uid, directory.st_gid, stat.S_IMODE(directory.st_mode)) != (4001, 4001, 0o755)
-                or not stat.S_ISDIR(coordinator_metadata.st_mode)
-                or (coordinator_metadata.st_uid, coordinator_metadata.st_gid,
-                    stat.S_IMODE(coordinator_metadata.st_mode)) != (4001, 4001, 0o700)
                 or os.path.lexists(home / "blocked-before-login")):
             raise RuntimeError("installed receive directory principal or pre-login refusal differs")
         observations = []
@@ -2043,7 +2042,7 @@ def installed_file_transfer(value, record, probe_sha):
                 or source_snapshot() != sources_before
                 or set(os.listdir(sources)) != {"a.jpg", "b.jpg"}
                 or set(os.listdir(destination)) != set(payloads) | {"unreadable-source.txt", "readable-source.jpg"}
-                or os.listdir(home / ".rustdesk-receive")):
+                or staging_entries()):
             raise RuntimeError("installed download refusal, recovery or source preservation differs")
         print("LINUX_RECEIVER_FILE_SOURCE_OBSERVED=" + json.dumps(
             {"sources": sources_before, "after_matches_before": True}, sort_keys=True), flush=True)

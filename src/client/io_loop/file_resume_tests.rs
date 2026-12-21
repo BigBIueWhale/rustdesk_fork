@@ -125,36 +125,17 @@ fn receiver(fixture: &Fixture, size: u64) -> fs::TransferJob {
 async fn stage_partial(fixture: &Fixture, offset: u64, size: u64) -> PathBuf {
     use hbb_common::sha2::{Digest, Sha256};
 
-    // Establish retained staging in a shared fixture parent, then protect the
-    // parent again before seeding the saved bytes tested by the callers below.
-    use std::os::unix::fs::PermissionsExt;
-    let permissions = std::fs::metadata(&fixture.0).unwrap().permissions();
-    std::fs::set_permissions(&fixture.0, std::fs::Permissions::from_mode(0o777)).unwrap();
-    let mut job = receiver(fixture, size);
-    let prepared = async {
-        job.inspect_receive_digest(&FileTransferDigest {
-            id: 371, file_num: 0, file_size: size, last_modified: 19,
-            ..Default::default()
-        }, false).await?;
-        job.confirm_with_offset(0, 0).await?;
-        job.retire_current_file_state()
-    }.await;
-    std::fs::set_permissions(&fixture.0, permissions).unwrap();
-    prepared.unwrap();
-    let directories: Vec<_> = std::fs::read_dir(&fixture.0).unwrap()
-        .map(|entry| entry.unwrap())
-        .filter(|entry| entry.file_name().as_encoded_bytes().starts_with(b".rustdesk-receive-"))
-        .map(|entry| entry.path()).collect();
-    assert_eq!(directories.len(), 1);
-    let metadata = std::fs::symlink_metadata(&directories[0]).unwrap();
-    assert!(metadata.is_dir());
-    assert_eq!((metadata.uid(), metadata.mode() & 0o7777),
-        (unsafe { libc::geteuid() }, 0o700));
+    // Leave what a killed receiver leaves in a destination that only its user can change.
+    let private = |path: &std::path::Path| std::fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+    let container = fixture.0.join(format!(".rustdesk-receive-{:032x}", unsafe { libc::geteuid() }));
+    private(&container);
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
+        .open(container.join("identity")).unwrap();
     let mut hash = Sha256::new();
     hash.update(b"rustdesk.receive.file.v1\0");
     hash.update(b"incoming");
-    let artifacts = directories[0].join(format!("{:x}", hash.finalize()));
-    std::fs::DirBuilder::new().mode(0o700).create(&artifacts).unwrap();
+    let artifacts = container.join(format!("{:x}", hash.finalize()));
+    private(&artifacts);
     let payload = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
         .open(artifacts.join("payload.download")).unwrap();
     payload.set_len(offset).unwrap();

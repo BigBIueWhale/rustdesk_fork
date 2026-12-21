@@ -27,11 +27,11 @@ pins = dict(re.findall(r'^([A-Z0-9_]+)="([^"]*)"', Path("scripts/pins.env").read
 manifest = json.loads(Path("vcpkg.json").read_text())
 ledger = Path("docs/NATIVE-CODEC-WATCH.md").read_text()
 overlay = Path("res/vcpkg")
-# Port: version, source SHA-512 and captured archive. libyuv is pinned by commit and captured separately.
+# Port: version, source SHA-512 and captured archive. libyuv is pinned by commit.
 ports = {
     "libsodium": (pins["LIBSODIUM_VERSION"], pins["SHA512_LIBSODIUM_SOURCE"], f"libsodium-{pins['LIBSODIUM_VERSION']}.tar.gz"),
     "libvpx": (pins["LIBVPX_SOURCE_REF"].removeprefix("v"), pins["SHA512_LIBVPX_SOURCE"], f"libvpx-{pins['LIBVPX_SOURCE_REF']}.tar.gz"),
-    "libyuv": (None, pins["SHA512_LIBYUV"], None),
+    "libyuv": (None, pins["SHA512_LIBYUV"], f"libyuv-{pins['LIBYUV_COMMIT']}.tar.gz"),
     "opus": (pins["OPUS_VERSION"], pins["SHA512_OPUS_SOURCE"], f"opus-v{pins['OPUS_VERSION']}.tar.gz"),
 }
 
@@ -47,7 +47,9 @@ for line in (overlay / "libvpx/fixed-archive-acquisition-v1.txt").read_text().sp
     name = line.split("|")[0]
     if not name.startswith("vcpkg-distfiles/windows-tools/"):
         archives[name.removeprefix("vcpkg-distfiles/")] = line
-expect(set(archives) == {archive for _, _, archive in ports.values() if archive}, "the acquisition list names other sources than the pins")
+# online-fetch.sh captures libyuv from its Git commit, not from this list.
+expect(set(archives) == {archive for name, (_, _, archive) in ports.items() if name != "libyuv"},
+       "the acquisition list names other sources than the pins")
 for path, pin in (("fixed-archive-acquisition-v1.txt", "SHA256_VCPKG_FIXED_ARCHIVE_ACQUISITION"),
                   ("windows-tools.sha512", "SHA256_LIBVPX_WINDOWS_TOOLS_MANIFEST")):
     expect(hashlib.sha256((overlay / "libvpx" / path).read_bytes()).hexdigest() == pins[pin], f"{path} differs from {pin}")
@@ -59,14 +61,12 @@ for name, (version, digest, archive) in ports.items():
     expect(set(re.findall(r"SHA512 ([0-9a-f]{128})", recipe)) == {digest}, f"the {name} port has another source digest than its pin")
     expect(set(re.findall(r"\S+\.patch\b", recipe)) == {path.name for path in (overlay / name).glob("*.patch")},
            f"the {name} port does not apply exactly the patches it holds")
-    if archive:
-        expect(not re.search(r"vcpkg_from_|https?://", recipe), f"the {name} port can fetch its source from the network")
+    expect(archive in recipe.replace("${VERSION}", port["version"]), f"the {name} port reads another archive than its pin")
+    expect(not re.search(r"vcpkg_from_|URLS\s+\"?https?://", recipe), f"the {name} port can fetch its source from the network")
     expect(f"{name} version: {port['version']}" in ledger, f"the ledger names another {name} version")
     expect(f"{name} port-version: {port.get('port-version', 0)}" in ledger, f"the ledger names another {name} port version")
     expect(f"{name} SHA512: {digest}" in ledger, f"the ledger names another {name} source digest")
-recipe = (overlay / "libyuv/portfile.cmake").read_text()
-expect(f"REF {pins['LIBYUV_COMMIT']}" in recipe and f"LIBYUV_COMMIT: {pins['LIBYUV_COMMIT']}" in ledger,
-       "the libyuv port or the ledger names another commit than the pin")
+expect(f"LIBYUV_COMMIT: {pins['LIBYUV_COMMIT']}" in ledger, "the ledger names another libyuv commit than the pin")
 expect(not re.search(r"\b(PENDING|TODO|TBD|OPEN ADVISORY)\b", ledger), "the ledger holds an open advisory or unfinished entry")
 
 for problem in problems:

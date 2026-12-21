@@ -90,8 +90,8 @@ def main():
     config = ["--config", str(config_path)]
     inputs = {name: (repo / name).read_bytes() for name in INPUTS}
     packages = tomllib.loads(inputs["Cargo.lock"].decode("utf-8"))["package"]
-    records = {(p["name"], p["version"], p["source"]): p
-               for p in packages if "source" in p}
+    # A package that the root manifest patches to a path in this repository has no source.
+    records = {(p["name"], p["version"], p.get("source", "")): p for p in packages}
     connection = inputs["src/server/connection.rs"].decode("utf-8")
     tunnel_method = between(connection, "    async fn try_port_forward_loop(",
                             "    fn permission(\n")
@@ -590,6 +590,9 @@ def main():
             f'uuid = {{ version = "={version("uuid")}", features = ["v4"] }}\n'
             '[build-dependencies]\n'
             f'protobuf-codegen = "={version("protobuf-codegen")}"\n'
+            '[patch.crates-io]\n'
+            f'libsodium-sys = {{ path = "{repo}/libs/libsodium-sys" }}\n'
+            f'protobuf = {{ path = "{repo}/libs/protobuf" }}\n'
             '[[test]]\nname = "control_egress"\n'
             f'path = "{repo}/scripts/test-control-egress.rs"\n')
         (fixture / "Cargo.lock").write_bytes(inputs["Cargo.lock"])

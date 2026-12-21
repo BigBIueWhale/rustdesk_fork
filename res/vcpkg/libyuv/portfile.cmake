@@ -1,12 +1,8 @@
 vcpkg_check_linkage(ONLY_STATIC_LIBRARY)
 
-# R-B12(a): pin the libyuv source by SHA512 of a deterministic capture, not a bare git REF
-# (gitiles `+archive` is NON-reproducible; R-R1 forbids vendoring). online-fetch.sh's
-# stage_vcpkg_distfiles writes a reproducible `git archive | gzip -n` of the pinned commit into
-# ./online and this consumes it, SHA512-verified (scripts/pins.env: SHA512_LIBYUV); the full git
-# commit SHA-1 is the upstream content anchor. The Windows golden carries the same capture in its
-# RUSTDESK_VCPKG_DISTFILES_DIR; ordinary source builds retain the legacy /online location and the
-# git-SHA-1 fallback.
+# R-B12(a): googlesource builds a different archive of the same commit on every request. online-fetch.sh therefore
+# captures the pinned commit once, and this port accepts only that capture. Windows media hold it next to the other
+# source archives; the Linux and Android builders mount it at /online.
 set(_libyuv_archive_name "libyuv-0faf8dd0e004520a61a603a4d2996d5ecc80dc3f.tar.gz")
 set(_libyuv_archive "")
 set(_libyuv_distfiles_native "$ENV{RUSTDESK_VCPKG_DISTFILES_DIR}")
@@ -20,37 +16,27 @@ endif()
 if(_libyuv_archive STREQUAL "" AND EXISTS "/online/${_libyuv_archive_name}")
     set(_libyuv_archive "/online/${_libyuv_archive_name}")
 endif()
-if(NOT _libyuv_archive STREQUAL "")
-    if(CMAKE_HOST_WIN32)
-        set(_libyuv_file_url "file:///")
-    else()
-        set(_libyuv_file_url "file://")
-    endif()
-    vcpkg_download_distfile(_libyuv_tgz
-        URLS "${_libyuv_file_url}${_libyuv_archive}"
-        FILENAME "${_libyuv_archive_name}"
-        SHA512 be6b343ab6c62e8f2d1571fedf25f5facbf7cd7fe8e1cc4949dab7549ad15f962c91ea43bf567785e54382d7689514f6b66d61bd56b3f38ba54ef51c5fd0da9b
-    )
-    vcpkg_extract_source_archive(SOURCE_PATH
-        ARCHIVE "${_libyuv_tgz}"
-        NO_REMOVE_ONE_LEVEL
-        PATCHES
-            fix-cmakelists.patch
-            0001-remove-uncalled-code.patch
-            0002-bound-called-conversions.patch
-    )
-else()
-    vcpkg_from_git(
-        OUT_SOURCE_PATH SOURCE_PATH
-        URL https://chromium.googlesource.com/libyuv/libyuv
-        REF 0faf8dd0e004520a61a603a4d2996d5ecc80dc3f
-        # Check https://chromium.googlesource.com/libyuv/libyuv/+/refs/heads/main/include/libyuv/version.h for a version!
-        PATCHES
-            fix-cmakelists.patch
-            0001-remove-uncalled-code.patch
-            0002-bound-called-conversions.patch
-    )
+if(_libyuv_archive STREQUAL "")
+    message(FATAL_ERROR "The pinned source capture ${_libyuv_archive_name} is missing")
 endif()
+if(CMAKE_HOST_WIN32)
+    set(_libyuv_file_url "file:///")
+else()
+    set(_libyuv_file_url "file://")
+endif()
+vcpkg_download_distfile(_libyuv_tgz
+    URLS "${_libyuv_file_url}${_libyuv_archive}"
+    FILENAME "${_libyuv_archive_name}"
+    SHA512 be6b343ab6c62e8f2d1571fedf25f5facbf7cd7fe8e1cc4949dab7549ad15f962c91ea43bf567785e54382d7689514f6b66d61bd56b3f38ba54ef51c5fd0da9b
+)
+vcpkg_extract_source_archive(SOURCE_PATH
+    ARCHIVE "${_libyuv_tgz}"
+    NO_REMOVE_ONE_LEVEL
+    PATCHES
+        fix-cmakelists.patch
+        0001-remove-uncalled-code.patch
+        0002-bound-called-conversions.patch
+)
 
 vcpkg_cmake_get_vars(cmake_vars_file)
 include("${cmake_vars_file}")

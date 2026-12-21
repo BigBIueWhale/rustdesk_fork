@@ -12190,8 +12190,9 @@ All four native libraries now come from ports in `res/vcpkg` and pinned captures
 - libsodium 1.0.22 is new. Until now, the Windows build linked a prebuilt libsodium 1.0.18 that came inside a crate, and
   the other targets built that crate's own copy. `libs/libsodium-sys` replaces the crate, contains no library, and stops
   a build that lacks ours. The development and Apple conformance images still use their system's libsodium and select
-  it with `SODIUM_USE_PKG_CONFIG`.
-- opus stays at 1.5.2 and libyuv at 1857. Windows now rebuilds opus too, instead of taking it from the golden image.
+  it with `SODIUM_USE_PKG_CONFIG`, which a release build refuses.
+- opus stays at 1.5.2 and libyuv at 1857. Windows now rebuilds opus too, instead of taking it from the golden image, and
+  the libyuv port no longer falls back to the network.
 - libjpeg-turbo, cpu-features and the vcpkg oboe port are gone. Nothing used the first two. The Android build linked the
   third next to the complete oboe 1.8.1 that `oboe-sys` compiles itself, so audio now uses only that one.
 
@@ -12205,14 +12206,26 @@ Until then no Debian, Android or Flutter Linux build works, because the cached t
 symbol check that the application links the new code, and run a Windows build. The new libvpx changes encoded bytes and rate
 control, so check picture quality and latency natively.
 
-**libsodium runs without `sodium_init()` — OPEN.** No Rust code calls `sodiumoxide::init()`. Two consequences follow in both
-the old and the new version. libsodium keeps its default implementations and never selects the faster ones for the CPU. And
-the first use of its random numbers is not guarded against another thread: on arm64, a second thread could see the source marked
-ready before its file descriptor is, and libsodium would then abort. It cannot produce weak random numbers this way.
-No single call covers every process: the library alone has about 25 FFI and JNI entry points that any thread may enter first,
-next to two binaries, the examples and the unit tests. A static constructor would run under the Windows loader lock. The fix
-is to stop re-exporting `sodiumoxide` from `hbb_common` and to offer the few operations the fork uses from one module that
-initializes the library first.
+**libsodium is initialized before use — SOURCE CHANGED; arm64, Windows and AVX-512 results OPEN.** Nothing called
+`sodium_init()`. So libsodium kept its default implementations, and the first use of its random numbers was not guarded
+against another thread. Password derivation is such a use, because Argon2 fills its output with random bytes first. On arm64,
+a second thread could have seen the generator marked ready before its file descriptor was, and libsodium would then have
+aborted. It could not produce weak random numbers this way.
+
+All calls go through `libs/libsodium-sys`, and each of its 603 functions now runs the initialization once per process before
+anything else. The bare functions are declared only inside those, so no binary, FFI entry, thread or test can go around it, and
+a failed initialization stops the call. [The codec watch](docs/NATIVE-CODEC-WATCH.md) lists the implementations that this
+selects. `libs/libsodium-sys/tests/vectors.rs` compares both sets with fixed results from independent implementations, and
+`libs/config_it/tests/prs_derivation.rs` does the same for the production password derivation. `verify.sh` runs them with
+Debian's libsodium and `dart-verify.sh` with the pinned one.
+
+**A hostile host can make the viewer allocate very large frames — OPEN, follow-up.** The viewer limits the compressed
+bytes, but not the frame size that they announce. `GoogleImage::to` refuses more than 160 MiB of converted pixels, which is after
+libvpx has allocated its own buffers. A VP9 frame can announce 65536x65536 pixels: about 6 GiB for one buffer, of up to twelve.
+Proposed: refuse before decoding what the conversion refuses anyway, 41,943,040 pixels. A 7680x4320 display (33.2 million) and
+three 4K monitors joined into one surface (11520x2160, 24.9 million) fit. 10240x4320 (44.2 million) does not, and is not shown
+today either. `vpx_codec_peek_stream_info` gives the size of VP8 frames and VP9 key frames, but a VP9 inter frame can also change
+it. That case needs libvpx's own `--size-limit`, together with upstream `ac888d610` for VP8.
 
 **R-R3 libyuv arithmetic finding — SOURCE CORRECTED; release libraries and artifacts OPEN.**
 The port in `res/vcpkg/libyuv` now carries two in-tree patches on the unchanged 1857 pin.
@@ -14512,13 +14525,13 @@ sandbox implementation and checker-repair history remain in Git.
   native/device/product behavior, independent reproduction and R-V3 review remain open.
   This acquisition is not a product correction, display-delay fix, installed-service proof
   or release build.
-- **R-S11ct/R-S11e-112 — fixed libvpx and Windows-tool acquisition — SOURCE IMPLEMENTED;
+- **R-S11ct/R-S11e-112 — fixed native-source and Windows-tool acquisition — SOURCE IMPLEMENTED;
   CURRENT ACQUISITION-VM COLD ACCEPTANCE OPEN.** The guest entry selects one source-defined
   profile; `load_vcpkg_fixed_archive_manifest` authenticates the tracked acquisition manifest
-  before and after parsing, requires exactly one source plus 32 unique canonical tool names,
+  before and after parsing, requires exactly three sources plus 32 unique canonical tool names,
   and cross-checks the independently pinned SHA-512 consumer manifest before network use.
-  The 33-record acquisition manifest remains SHA-256
-  `c90310083a22b9da7cebb9412275f3a551dd03f146fcf7f25fed84ab633b5a8f`;
+  The 35-record acquisition manifest has SHA-256
+  `957f9b4bc5f4c010e6e3f31f4bb6e0d0cd2cbc565562c4f1ec3e7a0844e6a0cf`;
   MSYS2 uses the direct `repo.msys2.org` endpoint. The shared transaction preserves exact
   manifest/helper/image identity, private same-filesystem state/output, immutable numeric-nonroot
   three-mount producer, bounded HTTPS delivery, independent coordinator verdict, 0400 sealing,
@@ -14526,13 +14539,13 @@ sandbox implementation and checker-repair history remain in Git.
   is guest-only under R-S11cj. Other named profiles have their own source-selected pinned inputs;
   the parser's supported cardinality/path grammar is not independent acquisition authority.
 
-  Historical disposable evidence downloaded all 33 records (181,392,489 bytes), independently
-  verified/published them and matched every downstream SHA-512. That host-container topology
+  Historical disposable evidence downloaded all 33 records of the earlier manifest (181,392,489 bytes),
+  independently verified/published them and matched every downstream SHA-512. That host-container topology
   predates R-S11cj and is not current acquisition-VM acceptance. Historical cache inspections,
   transaction fixtures, mutation checks, the refused `~`-name attempt and their provenance remain
   in Git/audit; no input was changed by this documentation slice.
-  **OPEN:** current cold 33-record acquisition and redirect/response coverage in the required VM,
-  complete canonical inputs/provenance, committed patch/native-key, Cargo vendoring, Windows
+  **OPEN:** current cold 35-record acquisition and redirect/response coverage in the required VM,
+  complete canonical inputs/provenance, Cargo vendoring, Windows
   Flutter/Pub/WiX and maintenance-producer acceptance,
   stable signing/golden/operator assets, exact R-B2/R-B10 artifacts, native/device/performance/
   resource/soak behavior, independent reproduction and R-V3 external review.

@@ -1777,7 +1777,7 @@ vendor_cargo() {
 # descriptor-relative no-clobber publication. The admitted manifests are the
 # fourteen toolchain/installer archives, the exact seven-archive Android build
 # projection, the two Dart-audit rebuild inputs, the vcpkg/Xvfb/AT-SPI full-peer
-# projection, six signed WiX packages, 33 vcpkg source/tool distfiles, and the
+# projection, six signed WiX packages, 35 vcpkg source/tool distfiles, and the
 # one dated Debian systemd image.
 load_flutter_peer_fixed_archive_manifest() {
     local name size digest url extra host manifest_sha256 count=0

@@ -674,7 +674,7 @@ RUN=(verifier_vm_docker run --rm --pull=never --network=none --read-only
   /bin/bash --noprofile --norc /work/scripts/verify-container-command.sh)
 
 echo "== (1-3) KAT + handshake + policy funnel + R-A4 surface + R-S7 frame/decompress (pinned 1.75) =="
-"${RUN[@]}" cargo test -p pake -p cpace_it -p config_it -p surface_it -p compress_it --color never
+"${RUN[@]}" cargo test -p pake -p cpace_it -p config_it -p surface_it -p compress_it -p libsodium-sys --color never
 
 echo "== (3b) IPC parent-dir unit tests (R-S11a) =="
 "${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::ipc_fs::tests --color never
@@ -14037,35 +14037,6 @@ grep -q 'RUSTDESK_CANARY_OFFLINE=1' scripts/build-android.sh                || r
 grep -q "RUSTDESK_CANARY_OFFLINE = '1'" scripts/build-windows.ps1          || r_b10="$r_b10 windows-not-armed"
 if [ -n "$r_b10" ]; then echo "  FAIL R-B10 offline-build canary:$r_b10"; rc=1; else
   echo "  ok  R-B10 offline-build network canary present (build.rs, env-gated) + armed in every offline compile stage (debian/android/windows) — a reachable network during an --network=none build fails the compile"; fi
-
-# (6d) R-B12(a): the libyuv vcpkg overlay distfile is SHA512-pinned, not fetched by a bare
-# git REF. gitiles `+archive` is empirically non-reproducible (so a URL SHA-pin is impossible) and
-# R-R1 forbids vendoring — so online-fetch's stage_vcpkg_distfiles captures a REPRODUCIBLE
-# `git archive | gzip -n` of the pinned commit into ./online and the portfile consumes it
-# SHA512-verified (file://), with vcpkg_from_git retained only as the ordinary capture-less fallback.
-# Windows golden provisioning carries this exact capture through RUSTDESK_VCPKG_DISTFILES_DIR. Assert
-# the portfile carries a 128-hex SHA512 (the captured pin) AND a 40-hex commit REF (the fallback
-# anchor), the SHA512 equals the non-sentinel pins.env value, and the capture stage is defined+wired.
-echo "== (6d) R-B12(a) libyuv vcpkg distfile SHA512 pinning =="
-r_b12a=
-pf="res/vcpkg/libyuv/portfile.cmake"
-grep -qE 'vcpkg_download_distfile' "$pf" || r_b12a="$r_b12a libyuv-no-download_distfile"
-grep -qE 'SHA512 [0-9a-f]{128}' "$pf"    || r_b12a="$r_b12a libyuv-no-sha512"
-grep -qE 'REF [0-9a-f]{40}' "$pf"         || r_b12a="$r_b12a libyuv-no-full-commit-fallback"
-for var in SHA512_LIBYUV; do
-  val=$(grep -E "^$var=" scripts/pins.env | sed -E 's/^[^"]*"([^"]*)".*/\1/')
-  case "$val" in
-    ""|*PENDING*|*__*) r_b12a="$r_b12a $var-unset-or-sentinel" ;;
-    *) grep -qE "SHA512 $val" "$pf" || r_b12a="$r_b12a $var-not-in-portfile" ;;
-  esac
-done
-grep -qE '^stage_vcpkg_distfiles\(\)' scripts/online-fetch.sh        || r_b12a="$r_b12a capture-stage-undefined"
-grep -qE '^[[:space:]]*stage_vcpkg_distfiles$' scripts/online-fetch.sh || r_b12a="$r_b12a capture-stage-not-wired"
-if [ -n "$r_b12a" ]; then
-  echo "  FAIL R-B12(a): libyuv distfile pinning incomplete:$r_b12a"; rc=1
-else
-  echo "  ok  R-B12(a) libyuv vcpkg distfile SHA512-pinned via ./online capture + full-commit fallback + stage wired"
-fi
 
 echo "== (7) remote-configuration UI blocking excised (R-S16(d)/R-G1/R-D2) =="
 if verify_scan_capture "$VERIFY_TMP/remote_config_blockers" -rInE --include='*.rs' --include='*.dart' \

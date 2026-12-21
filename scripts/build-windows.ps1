@@ -1065,6 +1065,9 @@ if /I "%~1"=="build" (
     # build, the canary panics rather than risk a leaked compile-time fetch breaking R-B2 reproducibility.
     $env:RUSTDESK_CANARY_OFFLINE = '1'
 
+    # Only the development images may link their system libsodium (libs/libsodium-sys).
+    if (Test-Path Env:SODIUM_USE_PKG_CONFIG) { Die 'a release build must link the pinned libsodium' }
+
     # Authoritative native-Windows runtime gate for the terminal-focused Rust library suite. Use the
     # same pinned cargo, offline vendor map, lockfile, and flutter feature set as the artifact build;
     # the broad terminal_ filter includes both terminal_helper and terminal_service tests.

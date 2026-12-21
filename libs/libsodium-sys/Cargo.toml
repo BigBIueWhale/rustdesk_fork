@@ -1,8 +1,10 @@
 # Replaces the crates.io crate of the same name and version (see [patch.crates-io] in the root manifest).
 # That crate falls back to a libsodium 1.0.18 that it contains, on Windows a prebuilt binary. This one keeps
-# its bindings unchanged and links only the libsodium built from res/vcpkg/libsodium. The bindings describe
-# 1.0.18. Their constants, types and C signatures are the same in 1.0.22, except the library's own version
-# numbers and the descriptive string crypto_pwhash_PRIMITIVE. Repeat that comparison for another version.
+# its bindings and links only the libsodium built from res/vcpkg/libsodium. In src/sodium_bindings.rs, the
+# 603 blocks that declare a function start with `initialized! {` instead of `extern "C" {` (see src/lib.rs).
+# Nothing else in that file differs from the crate. It describes 1.0.18. The constants, types and C signatures
+# are the same in 1.0.22, except the library's own version numbers and the descriptive string
+# crypto_pwhash_PRIMITIVE. Repeat that comparison for another version.
 [package]
 name = "libsodium-sys"
 version = "0.2.7"

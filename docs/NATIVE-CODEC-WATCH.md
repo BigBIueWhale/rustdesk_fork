@@ -36,7 +36,8 @@ Watch sources: jedisct1/libsodium releases and `stable` branch, NVD/CVE, OSV, di
 libsodium 1.0.18 from its own copy, and on Windows linked a prebuilt binary that it contained.
 
 **What the fork calls**, through sodiumoxide: `crypto_secretbox` (XSalsa20-Poly1305), Argon2id key
-derivation, HMAC-SHA-256, SHA-256, base64, `randombytes`, `sodium_memcmp` and `sodium_memzero`.
+derivation, `crypto_sign_open` (Ed25519, for the signed custom client configuration), HMAC-SHA-256, SHA-256, base64,
+`randombytes`, `sodium_memcmp` and `sodium_memzero`.
 SHA-512, HKDF and ristretto255 come from Rust crates. The sources of those functions were compared
 between 1.0.18 and 1.0.22: the results are the same, so the wire format and stored credentials do not
 change. On arm64, 1.0.22 fills the Argon2id memory with a NEON implementation of the same function.
@@ -50,7 +51,18 @@ The Linux port runs libsodium's own test suite on the library it has just built.
 builders cannot run it. Android ports are built for the API level that the application links against
 (`ANDROID_NDK_API`). At vcpkg's own level, libsodium would import `getrandom`, which that level lacks.
 
-Nothing calls `sodium_init()`. See HARDENING_STATUS.md.
+**Initialization.** `libs/libsodium-sys` runs `sodium_init()` once before the first call. Before 2026-12-22 nothing did, and
+libsodium kept its defaults. Of the functions above, the choice affects three:
+
+| Function | Default | Selected on x64 | Selected on arm64 |
+| --- | --- | --- | --- |
+| Argon2id | Portable C; NEON on arm64 | AVX-512F, AVX2 or SSSE3 | NEON, unchanged |
+| Poly1305 | Portable C | SSE2; portable C on Windows | Portable C, unchanged |
+| Salsa20 | SSE2 assembly on Linux and Android x64; portable C elsewhere | AVX2, else SSE2 | Portable C, unchanged |
+
+All of them were already in 1.0.18, except the NEON one. `libs/libsodium-sys/tests/vectors.rs` checks that defaults and
+selected implementations give the same fixed results. A run covers only the CPU it runs on, so arm64, Windows and the AVX-512F
+Argon2 remain open.
 
 Package: libvpx
 Status: OPEN ADVISORY
@@ -74,11 +86,15 @@ upstream fixes, each named in its patch:
 | `0007-vp9-decoder-reference-counts.patch` | `9f57624e` | A VP9 decode error released a frame buffer that was still in use |
 | `0008-vp9-encoder-reused-partition-mv.patch` | `61cd1343` | The encoder could read past its motion vector cost table at the speed that `vpxcodec.rs` sets (7) |
 
-Upstream's other commits up to `98963ebe` were reviewed by title, and by content where they change the decoder.
-They concern fragment input, postprocessing, reference controls, SVC, resizing, high bit depth, odd external image
-sizes or two-pass encoding, which the fork does not use, or they are optimizations. `a6d2b2afa` corrects a stride in
-the encoder's 4x4 intra search. Source and reconstruction buffers have the same width and border here, so their
-strides are equal and the mistake has no effect.
+Of upstream's later commits up to `98963ebe`, those that change the decoder were read in full and the others by title.
+Most are optimizations, or concern postprocessing, reference controls, fragment input, SVC, high bit depth, odd external
+image sizes or two-pass encoding, which the fork does not use. Three others were left out for a reason:
+
+- `7e000a41a` clears stale block pointers after an encoder gets smaller. The fork never changes the size of a running encoder.
+- `a6d2b2afa` corrects a stride in the encoder's 4x4 intra search. Source and reconstruction buffers have the same width and
+  border here, so their strides are equal.
+- `ac888d610` rejects VP8 frames above a configured size limit. The fork does not configure one yet. See the follow-up on frame
+  sizes in HARDENING_STATUS.md.
 
 **Encoder output changes.** The API that `libs/scrap` uses is the same, but encoded bytes and rate control are
 not. After a moderate scene change, one-pass CBR now raises the quantizer halfway to its maximum instead of all
@@ -217,7 +233,10 @@ trackers.
 - `linux-pkg-config` builds use Debian's packages instead (`scripts/Dockerfile.devcheck`), and that image sets
   `SODIUM_USE_PKG_CONFIG` to say so for libsodium. No result from one says anything about these ports.
 
-**Remaining.** The trees in `online/` predate this set. Rebuild all three, pin their digests and
+**Remaining.** The trees in `online/` predate this set. Record their digests and move all three out of `online/`, to
+`evidence/old-native-libraries/` on the SSD, together with three inputs of the old libvpx port that nothing reads any more:
+`libvpx-v1.15.2.tar.gz`, `libvpx-d5f35ac8d93cba7f7a3f7ddb8f9dc8bd28f785e1.patch` and `libvpx-native-key.txt` in
+`online/inputs/vcpkg-distfiles/`. The digest of the complete inputs would otherwise cover them. Rebuild the trees, pin their digests and
 `SHA256_ONLINE_CLOSURE_V1` in `pins.env`, clear the two open entries above, and run a Windows build.
 
 ## Release Rule

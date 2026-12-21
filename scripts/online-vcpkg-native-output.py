@@ -1918,7 +1918,7 @@ def run_self_test() -> None:
                 "vcpkg native output",
             )
             changed = promote(online, staging, "x64-linux")
-            header = changed / "include" / "jconfig.h"
+            header = changed / "include" / "libyuv.h"
             header.chmod(0o600)
             header.write_bytes(b"/* changed but still semantically admitted */\n")
             header.chmod(0o400)
@@ -2137,9 +2137,9 @@ def run_self_test() -> None:
                 fail("self-test did not preserve an occupied vcpkg native destination")
 
             online, staging = fixture(root / "symlink", "x64-linux")
-            header = staging / "output" / "include" / "jconfig.h"
+            header = staging / "output" / "include" / "libyuv.h"
             header.unlink()
-            header.symlink_to("jerror.h")
+            header.symlink_to("libyuv/version.h")
             expect_failure(
                 lambda: verify_staged(
                     online,
@@ -2236,7 +2236,7 @@ def run_self_test() -> None:
 
             if hasattr(os, "setxattr"):
                 online, staging = fixture(root / "xattr", "x64-linux")
-                target = staging / "output" / "include" / "jconfig.h"
+                target = staging / "output" / "include" / "libyuv.h"
                 try:
                     os.setxattr(target, "user.rustdesk-test", b"1")
                 except OSError:

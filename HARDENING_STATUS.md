@@ -13337,8 +13337,8 @@ sandbox implementation and checker-repair history remain in Git.
   an acquisition. It now refuses a run only when one of the run's own processes has a listening TCP or a bound
   UDP socket on any address, or cannot be read: before QEMU starts, about every two seconds while it runs, and
   after it ends. Own means a descendant of the launcher or a holder of its inherited exclusive run lock. Limits:
-  a socket that opens and closes between two samples, one that is only in transit in a message, and an orphan
-  that has also closed the lock stay unseen. QEMU itself has no kernel rule against listening. The verifier
+  a socket that opens and closes between two samples, one that is only in transit in a message, an orphan that
+  has also closed the lock, and an orphan whose `/proc` entry cannot be read stay unseen. QEMU itself has no kernel rule against listening. The verifier
   launcher needs no such check, because seccomp denies IP sockets to its whole process tree. New non-loopback
   listeners of other programs are printed as a note. `smoke-flutter-presentation-windows.sh`, which is not
   admitted to run, still fails on any new non-loopback TCP listener of the host.

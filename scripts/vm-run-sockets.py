@@ -52,7 +52,8 @@ def is_live(pid, start):
         fields = process_fields(pid)
     except GONE:
         return False
-    return fields[0] not in ('Z', 'X') and int(fields[19]) == start
+    # An exiting process (PF_EXITING) loses its descriptors and namespaces before it becomes a zombie.
+    return fields[0] not in ('Z', 'X') and not int(fields[6]) & 4 and int(fields[19]) == start
 
 
 def owns_lock(pid, path, name):

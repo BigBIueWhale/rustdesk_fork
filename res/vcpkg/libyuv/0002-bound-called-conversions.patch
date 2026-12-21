@@ -1,0 +1,542 @@
+Make the libyuv functions this fork calls safe for every int argument.
+
+For valid buffers and strides other than INT_MIN, no expression below overflows:
+
+- 1 <= width <= INT_MAX / 4, so width * 4 and the n * BPP (BPP <= 4) offsets in
+  the row_any.cc wrappers fit int. RGB565ToI420 also rounds width * 4 up by 31.
+- height is never INT_MIN, so negating it is defined.
+- Rows are coalesced only while width * height, computed in 64 bits, keeps the
+  same bound. CopyPlane counts bytes, so its bound is INT_MAX.
+- Every stride product is computed in ptrdiff_t: |a * b| <= 2^62 for int a, b.
+- halfwidth and half_height round up without adding 1 to INT_MAX.
+
+A failed row allocation returns 1 instead of writing through NULL. The three
+SSSE3 chroma kernels declare the xmm3-xmm5 registers they overwrite; current
+compilers emit the same code, but inlining could have corrupted a live value.
+
+Related upstream commits: 31e1d6f8, def473f5, 61354d26, 4ac0a3ae, c98edcc8,
+62fffa9e, 45258a40, 666b4ee5. Not from upstream as of a8bf30eb: the INT_MAX / 4
+coalescing bound, the halfwidth rounding (its NV12 path still adds 1), and the
+half_height rounding (it later replaced that function).
+
+diff --git a/source/convert.cc b/source/convert.cc
+index 273d70b..68c1e1a 100644
+--- a/source/convert.cc
++++ b/source/convert.cc
+@@ -10,6 +10,8 @@
+ 
+ #include "libyuv/convert.h"
+ 
++#include <limits.h>
++
+ #include "libyuv/basic_types.h"
+ #include "libyuv/cpu_id.h"
+ #include "libyuv/planar_functions.h"
+@@ -1228,13 +1230,14 @@ int ARGBToI420(const uint8_t* src_argb,
+       ARGBToUVRow_C;
+   void (*ARGBToYRow)(const uint8_t* src_argb, uint8_t* dst_y, int width) =
+       ARGBToYRow_C;
+-  if (!src_argb || !dst_y || !dst_u || !dst_v || width <= 0 || height == 0) {
++  if (!src_argb || !dst_y || !dst_u || !dst_v || width <= 0 ||
++      width > INT_MAX / 4 || height == 0 || height == INT_MIN) {
+     return -1;
+   }
+   // Negative height means invert the image.
+   if (height < 0) {
+     height = -height;
+-    src_argb = src_argb + (height - 1) * src_stride_argb;
++    src_argb = src_argb + (height - 1) * (ptrdiff_t)src_stride_argb;
+     src_stride_argb = -src_stride_argb;
+   }
+ #if defined(HAS_ARGBTOYROW_NEON)
+@@ -1312,8 +1315,8 @@ int ARGBToI420(const uint8_t* src_argb,
+     ARGBToUVRow(src_argb, src_stride_argb, dst_u, dst_v, width);
+     ARGBToYRow(src_argb, dst_y, width);
+     ARGBToYRow(src_argb + src_stride_argb, dst_y + dst_stride_y, width);
+-    src_argb += src_stride_argb * 2;
+-    dst_y += dst_stride_y * 2;
++    src_argb += (ptrdiff_t)src_stride_argb * 2;
++    dst_y += (ptrdiff_t)dst_stride_y * 2;
+     dst_u += dst_stride_u;
+     dst_v += dst_stride_v;
+   }
+@@ -1456,13 +1459,14 @@ int ABGRToI420(const uint8_t* src_abgr,
+       ABGRToUVRow_C;
+   void (*ABGRToYRow)(const uint8_t* src_abgr, uint8_t* dst_y, int width) =
+       ABGRToYRow_C;
+-  if (!src_abgr || !dst_y || !dst_u || !dst_v || width <= 0 || height == 0) {
++  if (!src_abgr || !dst_y || !dst_u || !dst_v || width <= 0 ||
++      width > INT_MAX / 4 || height == 0 || height == INT_MIN) {
+     return -1;
+   }
+   // Negative height means invert the image.
+   if (height < 0) {
+     height = -height;
+-    src_abgr = src_abgr + (height - 1) * src_stride_abgr;
++    src_abgr = src_abgr + (height - 1) * (ptrdiff_t)src_stride_abgr;
+     src_stride_abgr = -src_stride_abgr;
+   }
+ #if defined(HAS_ABGRTOYROW_SSSE3)
+@@ -1538,8 +1542,8 @@ int ABGRToI420(const uint8_t* src_abgr,
+     ABGRToUVRow(src_abgr, src_stride_abgr, dst_u, dst_v, width);
+     ABGRToYRow(src_abgr, dst_y, width);
+     ABGRToYRow(src_abgr + src_stride_abgr, dst_y + dst_stride_y, width);
+-    src_abgr += src_stride_abgr * 2;
+-    dst_y += dst_stride_y * 2;
++    src_abgr += (ptrdiff_t)src_stride_abgr * 2;
++    dst_y += (ptrdiff_t)dst_stride_y * 2;
+     dst_u += dst_stride_u;
+     dst_v += dst_stride_v;
+   }
+@@ -2332,13 +2336,14 @@ int RGB565ToI420(const uint8_t* src_rgb565,
+   void (*ARGBToYRow)(const uint8_t* src_argb, uint8_t* dst_y, int width) =
+       ARGBToYRow_C;
+ #endif
+-  if (!src_rgb565 || !dst_y || !dst_u || !dst_v || width <= 0 || height == 0) {
++  if (!src_rgb565 || !dst_y || !dst_u || !dst_v || width <= 0 ||
++      width > (INT_MAX - 31) / 4 || height == 0 || height == INT_MIN) {
+     return -1;
+   }
+   // Negative height means invert the image.
+   if (height < 0) {
+     height = -height;
+-    src_rgb565 = src_rgb565 + (height - 1) * src_stride_rgb565;
++    src_rgb565 = src_rgb565 + (height - 1) * (ptrdiff_t)src_stride_rgb565;
+     src_stride_rgb565 = -src_stride_rgb565;
+   }
+ 
+@@ -2443,7 +2448,10 @@ int RGB565ToI420(const uint8_t* src_rgb565,
+       defined(HAS_RGB565TOYROW_LSX) || defined(HAS_RGB565TOYROW_LASX))
+     // Allocate 2 rows of ARGB.
+     const int row_size = (width * 4 + 31) & ~31;
+-    align_buffer_64(row, row_size * 2);
++    align_buffer_64(row, (ptrdiff_t)row_size * 2);
++    if (!row) {
++      return 1;
++    }
+ #endif
+     for (y = 0; y < height - 1; y += 2) {
+ #if (defined(HAS_RGB565TOYROW_NEON) || defined(HAS_RGB565TOYROW_MSA) || \
+@@ -2458,8 +2466,8 @@ int RGB565ToI420(const uint8_t* src_rgb565,
+       ARGBToYRow(row, dst_y, width);
+       ARGBToYRow(row + row_size, dst_y + dst_stride_y, width);
+ #endif
+-      src_rgb565 += src_stride_rgb565 * 2;
+-      dst_y += dst_stride_y * 2;
++      src_rgb565 += (ptrdiff_t)src_stride_rgb565 * 2;
++      dst_y += (ptrdiff_t)dst_stride_y * 2;
+       dst_u += dst_stride_u;
+       dst_v += dst_stride_v;
+     }
+diff --git a/source/convert_argb.cc b/source/convert_argb.cc
+index 64425c5..2113801 100644
+--- a/source/convert_argb.cc
++++ b/source/convert_argb.cc
+@@ -11,6 +11,7 @@
+ #include "libyuv/convert_argb.h"
+ 
+ #include <assert.h>
++#include <limits.h>
+ 
+ #include "libyuv/convert_from_argb.h"
+ #include "libyuv/cpu_id.h"
+@@ -36,13 +37,14 @@ int ARGBCopy(const uint8_t* src_argb,
+              int dst_stride_argb,
+              int width,
+              int height) {
+-  if (!src_argb || !dst_argb || width <= 0 || height == 0) {
++  if (!src_argb || !dst_argb || width <= 0 ||
++      width > INT_MAX / 4 || height == 0 || height == INT_MIN) {
+     return -1;
+   }
+   // Negative height means invert the image.
+   if (height < 0) {
+     height = -height;
+-    src_argb = src_argb + (height - 1) * src_stride_argb;
++    src_argb = src_argb + (height - 1) * (ptrdiff_t)src_stride_argb;
+     src_stride_argb = -src_stride_argb;
+   }
+ 
+@@ -70,13 +72,14 @@ int I420ToARGBMatrix(const uint8_t* src_y,
+                         const struct YuvConstants* yuvconstants, int width) =
+       I422ToARGBRow_C;
+   assert(yuvconstants);
+-  if (!src_y || !src_u || !src_v || !dst_argb || width <= 0 || height == 0) {
++  if (!src_y || !src_u || !src_v || !dst_argb || width <= 0 ||
++      width > INT_MAX / 4 || height == 0 || height == INT_MIN) {
+     return -1;
+   }
+   // Negative height means invert the image.
+   if (height < 0) {
+     height = -height;
+-    dst_argb = dst_argb + (height - 1) * dst_stride_argb;
++    dst_argb = dst_argb + (height - 1) * (ptrdiff_t)dst_stride_argb;
+     dst_stride_argb = -dst_stride_argb;
+   }
+ #if defined(HAS_I422TOARGBROW_SSSE3)
+@@ -543,18 +546,20 @@ int I444ToARGBMatrix(const uint8_t* src_y,
+                         const struct YuvConstants* yuvconstants, int width) =
+       I444ToARGBRow_C;
+   assert(yuvconstants);
+-  if (!src_y || !src_u || !src_v || !dst_argb || width <= 0 || height == 0) {
++  if (!src_y || !src_u || !src_v || !dst_argb || width <= 0 ||
++      width > INT_MAX / 4 || height == 0 || height == INT_MIN) {
+     return -1;
+   }
+   // Negative height means invert the image.
+   if (height < 0) {
+     height = -height;
+-    dst_argb = dst_argb + (height - 1) * dst_stride_argb;
++    dst_argb = dst_argb + (height - 1) * (ptrdiff_t)dst_stride_argb;
+     dst_stride_argb = -dst_stride_argb;
+   }
+   // Coalesce rows.
+   if (src_stride_y == width && src_stride_u == width && src_stride_v == width &&
+-      dst_stride_argb == width * 4) {
++      dst_stride_argb == width * 4 &&
++      (int64_t)width * height <= INT_MAX / 4) {
+     width *= height;
+     height = 1;
+     src_stride_y = src_stride_u = src_stride_v = dst_stride_argb = 0;
+@@ -3195,17 +3200,19 @@ int RGB565ToARGB(const uint8_t* src_rgb565,
+   int y;
+   void (*RGB565ToARGBRow)(const uint8_t* src_rgb565, uint8_t* dst_argb,
+                           int width) = RGB565ToARGBRow_C;
+-  if (!src_rgb565 || !dst_argb || width <= 0 || height == 0) {
++  if (!src_rgb565 || !dst_argb || width <= 0 ||
++      width > INT_MAX / 4 || height == 0 || height == INT_MIN) {
+     return -1;
+   }
+   // Negative height means invert the image.
+   if (height < 0) {
+     height = -height;
+-    src_rgb565 = src_rgb565 + (height - 1) * src_stride_rgb565;
++    src_rgb565 = src_rgb565 + (height - 1) * (ptrdiff_t)src_stride_rgb565;
+     src_stride_rgb565 = -src_stride_rgb565;
+   }
+   // Coalesce rows.
+-  if (src_stride_rgb565 == width * 2 && dst_stride_argb == width * 4) {
++  if (src_stride_rgb565 == width * 2 && dst_stride_argb == width * 4 &&
++      (int64_t)width * height <= INT_MAX / 4) {
+     width *= height;
+     height = 1;
+     src_stride_rgb565 = dst_stride_argb = 0;
+diff --git a/source/convert_from_argb.cc b/source/convert_from_argb.cc
+index f7eab0c..c2f1e94 100644
+--- a/source/convert_from_argb.cc
++++ b/source/convert_from_argb.cc
+@@ -10,6 +10,8 @@
+ 
+ #include "libyuv/convert_from_argb.h"
+ 
++#include <limits.h>
++
+ #include "libyuv/basic_types.h"
+ #include "libyuv/cpu_id.h"
+ #include "libyuv/planar_functions.h"
+@@ -37,17 +39,19 @@ int ARGBToI444(const uint8_t* src_argb,
+       ARGBToYRow_C;
+   void (*ARGBToUV444Row)(const uint8_t* src_argb, uint8_t* dst_u,
+                          uint8_t* dst_v, int width) = ARGBToUV444Row_C;
+-  if (!src_argb || !dst_y || !dst_u || !dst_v || width <= 0 || height == 0) {
++  if (!src_argb || !dst_y || !dst_u || !dst_v || width <= 0 ||
++      width > INT_MAX / 4 || height == 0 || height == INT_MIN) {
+     return -1;
+   }
+   if (height < 0) {
+     height = -height;
+-    src_argb = src_argb + (height - 1) * src_stride_argb;
++    src_argb = src_argb + (height - 1) * (ptrdiff_t)src_stride_argb;
+     src_stride_argb = -src_stride_argb;
+   }
+   // Coalesce rows.
+   if (src_stride_argb == width * 4 && dst_stride_y == width &&
+-      dst_stride_u == width && dst_stride_v == width) {
++      dst_stride_u == width && dst_stride_v == width &&
++      (int64_t)width * height <= INT_MAX / 4) {
+     width *= height;
+     height = 1;
+     src_stride_argb = dst_stride_y = dst_stride_u = dst_stride_v = 0;
+@@ -263,7 +267,7 @@ int ARGBToNV12(const uint8_t* src_argb,
+                int width,
+                int height) {
+   int y;
+-  int halfwidth = (width + 1) >> 1;
++  int halfwidth = (width >> 1) + (width & 1);
+   void (*ARGBToUVRow)(const uint8_t* src_argb0, int src_stride_argb,
+                       uint8_t* dst_u, uint8_t* dst_v, int width) =
+       ARGBToUVRow_C;
+@@ -271,13 +275,14 @@ int ARGBToNV12(const uint8_t* src_argb,
+       ARGBToYRow_C;
+   void (*MergeUVRow_)(const uint8_t* src_u, const uint8_t* src_v,
+                       uint8_t* dst_uv, int width) = MergeUVRow_C;
+-  if (!src_argb || !dst_y || !dst_uv || width <= 0 || height == 0) {
++  if (!src_argb || !dst_y || !dst_uv || width <= 0 ||
++      width > INT_MAX / 4 || height == 0 || height == INT_MIN) {
+     return -1;
+   }
+   // Negative height means invert the image.
+   if (height < 0) {
+     height = -height;
+-    src_argb = src_argb + (height - 1) * src_stride_argb;
++    src_argb = src_argb + (height - 1) * (ptrdiff_t)src_stride_argb;
+     src_stride_argb = -src_stride_argb;
+   }
+ #if defined(HAS_ARGBTOYROW_NEON)
+@@ -393,6 +398,9 @@ int ARGBToNV12(const uint8_t* src_argb,
+   {
+     // Allocate a rows of uv.
+     align_buffer_64(row_u, ((halfwidth + 31) & ~31) * 2);
++    if (!row_u) {
++      return 1;
++    }
+     uint8_t* row_v = row_u + ((halfwidth + 31) & ~31);
+ 
+     for (y = 0; y < height - 1; y += 2) {
+@@ -400,8 +408,8 @@ int ARGBToNV12(const uint8_t* src_argb,
+       MergeUVRow_(row_u, row_v, dst_uv, halfwidth);
+       ARGBToYRow(src_argb, dst_y, width);
+       ARGBToYRow(src_argb + src_stride_argb, dst_y + dst_stride_y, width);
+-      src_argb += src_stride_argb * 2;
+-      dst_y += dst_stride_y * 2;
++      src_argb += (ptrdiff_t)src_stride_argb * 2;
++      dst_y += (ptrdiff_t)dst_stride_y * 2;
+       dst_uv += dst_stride_uv;
+     }
+     if (height & 1) {
+@@ -586,7 +594,7 @@ int ABGRToNV12(const uint8_t* src_abgr,
+                int width,
+                int height) {
+   int y;
+-  int halfwidth = (width + 1) >> 1;
++  int halfwidth = (width >> 1) + (width & 1);
+   void (*ABGRToUVRow)(const uint8_t* src_abgr0, int src_stride_abgr,
+                       uint8_t* dst_u, uint8_t* dst_v, int width) =
+       ABGRToUVRow_C;
+@@ -594,13 +602,14 @@ int ABGRToNV12(const uint8_t* src_abgr,
+       ABGRToYRow_C;
+   void (*MergeUVRow_)(const uint8_t* src_u, const uint8_t* src_v,
+                       uint8_t* dst_uv, int width) = MergeUVRow_C;
+-  if (!src_abgr || !dst_y || !dst_uv || width <= 0 || height == 0) {
++  if (!src_abgr || !dst_y || !dst_uv || width <= 0 ||
++      width > INT_MAX / 4 || height == 0 || height == INT_MIN) {
+     return -1;
+   }
+   // Negative height means invert the image.
+   if (height < 0) {
+     height = -height;
+-    src_abgr = src_abgr + (height - 1) * src_stride_abgr;
++    src_abgr = src_abgr + (height - 1) * (ptrdiff_t)src_stride_abgr;
+     src_stride_abgr = -src_stride_abgr;
+   }
+ #if defined(HAS_ABGRTOYROW_SSSE3)
+@@ -706,6 +715,9 @@ int ABGRToNV12(const uint8_t* src_abgr,
+   {
+     // Allocate a rows of uv.
+     align_buffer_64(row_u, ((halfwidth + 31) & ~31) * 2);
++    if (!row_u) {
++      return 1;
++    }
+     uint8_t* row_v = row_u + ((halfwidth + 31) & ~31);
+ 
+     for (y = 0; y < height - 1; y += 2) {
+@@ -713,8 +725,8 @@ int ABGRToNV12(const uint8_t* src_abgr,
+       MergeUVRow_(row_u, row_v, dst_uv, halfwidth);
+       ABGRToYRow(src_abgr, dst_y, width);
+       ABGRToYRow(src_abgr + src_stride_abgr, dst_y + dst_stride_y, width);
+-      src_abgr += src_stride_abgr * 2;
+-      dst_y += dst_stride_y * 2;
++      src_abgr += (ptrdiff_t)src_stride_abgr * 2;
++      dst_y += (ptrdiff_t)dst_stride_y * 2;
+       dst_uv += dst_stride_uv;
+     }
+     if (height & 1) {
+diff --git a/source/planar_functions.cc b/source/planar_functions.cc
+index e08a44f..6ffb30c 100644
+--- a/source/planar_functions.cc
++++ b/source/planar_functions.cc
+@@ -11,6 +11,7 @@
+ #include "libyuv/planar_functions.h"
+ 
+ #include <assert.h>
++#include <limits.h>
+ #include <string.h>  // for memset()
+ 
+ #include "libyuv/cpu_id.h"
+@@ -35,17 +36,18 @@ void CopyPlane(const uint8_t* src_y,
+                int height) {
+   int y;
+   void (*CopyRow)(const uint8_t* src, uint8_t* dst, int width) = CopyRow_C;
+-  if (width <= 0 || height == 0) {
++  if (width <= 0 || height == 0 || height == INT_MIN) {
+     return;
+   }
+   // Negative height means invert the image.
+   if (height < 0) {
+     height = -height;
+-    dst_y = dst_y + (height - 1) * dst_stride_y;
++    dst_y = dst_y + (height - 1) * (ptrdiff_t)dst_stride_y;
+     dst_stride_y = -dst_stride_y;
+   }
+   // Coalesce rows.
+-  if (src_stride_y == width && dst_stride_y == width) {
++  if (src_stride_y == width && dst_stride_y == width &&
++      (int64_t)width * height <= INT_MAX) {
+     width *= height;
+     height = 1;
+     src_stride_y = dst_stride_y = 0;
+@@ -2561,13 +2563,14 @@ int ARGBMirror(const uint8_t* src_argb,
+   int y;
+   void (*ARGBMirrorRow)(const uint8_t* src, uint8_t* dst, int width) =
+       ARGBMirrorRow_C;
+-  if (!src_argb || !dst_argb || width <= 0 || height == 0) {
++  if (!src_argb || !dst_argb || width <= 0 ||
++      width > INT_MAX / 4 || height == 0 || height == INT_MIN) {
+     return -1;
+   }
+   // Negative height means invert the image.
+   if (height < 0) {
+     height = -height;
+-    src_argb = src_argb + (height - 1) * src_stride_argb;
++    src_argb = src_argb + (height - 1) * (ptrdiff_t)src_stride_argb;
+     src_stride_argb = -src_stride_argb;
+   }
+ #if defined(HAS_ARGBMIRRORROW_NEON)
+@@ -4342,17 +4345,19 @@ int ARGBShuffle(const uint8_t* src_bgra,
+   int y;
+   void (*ARGBShuffleRow)(const uint8_t* src_bgra, uint8_t* dst_argb,
+                          const uint8_t* shuffler, int width) = ARGBShuffleRow_C;
+-  if (!src_bgra || !dst_argb || width <= 0 || height == 0) {
++  if (!src_bgra || !dst_argb || width <= 0 ||
++      width > INT_MAX / 4 || height == 0 || height == INT_MIN) {
+     return -1;
+   }
+   // Negative height means invert the image.
+   if (height < 0) {
+     height = -height;
+-    src_bgra = src_bgra + (height - 1) * src_stride_bgra;
++    src_bgra = src_bgra + (height - 1) * (ptrdiff_t)src_stride_bgra;
+     src_stride_bgra = -src_stride_bgra;
+   }
+   // Coalesce rows.
+-  if (src_stride_bgra == width * 4 && dst_stride_argb == width * 4) {
++  if (src_stride_bgra == width * 4 && dst_stride_argb == width * 4 &&
++      (int64_t)width * height <= INT_MAX / 4) {
+     width *= height;
+     height = 1;
+     src_stride_bgra = dst_stride_argb = 0;
+diff --git a/source/rotate_argb.cc b/source/rotate_argb.cc
+index 2822621..01b6879 100644
+--- a/source/rotate_argb.cc
++++ b/source/rotate_argb.cc
+@@ -10,6 +10,8 @@
+ 
+ #include "libyuv/rotate_argb.h"
+ 
++#include <limits.h>
++
+ #include "libyuv/convert.h"
+ #include "libyuv/cpu_id.h"
+ #include "libyuv/planar_functions.h"
+@@ -87,7 +89,7 @@ static int ARGBRotate90(const uint8_t* src_argb,
+   // Rotate by 90 is a ARGBTranspose with the source read
+   // from bottom to top. So set the source pointer to the end
+   // of the buffer and flip the sign of the source stride.
+-  src_argb += src_stride_argb * (height - 1);
++  src_argb += (ptrdiff_t)src_stride_argb * (height - 1);
+   src_stride_argb = -src_stride_argb;
+   return ARGBTranspose(src_argb, src_stride_argb, dst_argb, dst_stride_argb,
+                        width, height);
+@@ -102,7 +104,7 @@ static int ARGBRotate270(const uint8_t* src_argb,
+   // Rotate by 270 is a ARGBTranspose with the destination written
+   // from bottom to top. So set the destination pointer to the end
+   // of the buffer and flip the sign of the destination stride.
+-  dst_argb += dst_stride_argb * (width - 1);
++  dst_argb += (ptrdiff_t)dst_stride_argb * (width - 1);
+   dst_stride_argb = -dst_stride_argb;
+   return ARGBTranspose(src_argb, src_stride_argb, dst_argb, dst_stride_argb,
+                        width, height);
+@@ -115,10 +117,13 @@ static int ARGBRotate180(const uint8_t* src_argb,
+                          int width,
+                          int height) {
+   // Swap first and last row and mirror the content. Uses a temporary row.
+-  align_buffer_64(row, width * 4);
+-  const uint8_t* src_bot = src_argb + src_stride_argb * (height - 1);
+-  uint8_t* dst_bot = dst_argb + dst_stride_argb * (height - 1);
+-  int half_height = (height + 1) >> 1;
++  align_buffer_64(row, (ptrdiff_t)width * 4);
++  if (!row) {
++    return 1;
++  }
++  const uint8_t* src_bot = src_argb + (ptrdiff_t)src_stride_argb * (height - 1);
++  uint8_t* dst_bot = dst_argb + (ptrdiff_t)dst_stride_argb * (height - 1);
++  int half_height = (height >> 1) + (height & 1);
+   int y;
+   void (*ARGBMirrorRow)(const uint8_t* src_argb, uint8_t* dst_argb, int width) =
+       ARGBMirrorRow_C;
+@@ -207,14 +212,15 @@ int ARGBRotate(const uint8_t* src_argb,
+                int width,
+                int height,
+                enum RotationMode mode) {
+-  if (!src_argb || width <= 0 || height == 0 || !dst_argb) {
++  if (!src_argb || width <= 0 || width > INT_MAX / 4 || height == 0 ||
++      height == INT_MIN || !dst_argb) {
+     return -1;
+   }
+ 
+   // Negative height means invert the image.
+   if (height < 0) {
+     height = -height;
+-    src_argb = src_argb + (height - 1) * src_stride_argb;
++    src_argb = src_argb + (height - 1) * (ptrdiff_t)src_stride_argb;
+     src_stride_argb = -src_stride_argb;
+   }
+ 
+diff --git a/source/row_gcc.cc b/source/row_gcc.cc
+index 3701eb3..96ce063 100644
+--- a/source/row_gcc.cc
++++ b/source/row_gcc.cc
+@@ -1613,7 +1613,8 @@ void ARGBToUVRow_SSSE3(const uint8_t* src_argb,
+         "m"(kARGBToV),                     // %5
+         "m"(kARGBToU),                     // %6
+         "m"(kAddUV128)                     // %7
+-      : "memory", "cc", "xmm0", "xmm1", "xmm2", "xmm6", "xmm7");
++      : "memory", "cc", "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6",
++        "xmm7");
+ }
+ #endif  // HAS_ARGBTOUVROW_SSSE3
+ 
+@@ -2066,7 +2067,7 @@ void ARGBToUV444Row_SSSE3(const uint8_t* src_argb,
+       : "m"(kARGBToV),   // %4
+         "m"(kARGBToU),   // %5
+         "m"(kAddUV128)   // %6
+-      : "memory", "cc", "xmm0", "xmm1", "xmm2", "xmm6");
++      : "memory", "cc", "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6");
+ }
+ #endif  // HAS_ARGBTOUV444ROW_SSSE3
+ 
+@@ -2244,7 +2245,8 @@ void ABGRToUVRow_SSSE3(const uint8_t* src_abgr,
+         "m"(kABGRToV),                     // %5
+         "m"(kABGRToU),                     // %6
+         "m"(kAddUV128)                     // %7
+-      : "memory", "cc", "xmm0", "xmm1", "xmm2", "xmm6", "xmm7");
++      : "memory", "cc", "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6",
++        "xmm7");
+ }
+ 
+ void RGBAToUVRow_SSSE3(const uint8_t* src_rgba,
+diff --git a/source/scale_any.cc b/source/scale_any.cc
+index 317041f..afdec19 100644
+--- a/source/scale_any.cc
++++ b/source/scale_any.cc
+@@ -464,8 +464,8 @@ SDANY(ScaleARGBRowDown2Box_Any_LSX,
+     if (n > 0) {                                                            \
+       SCALEROWDOWN_SIMD(src_ptr, src_stride, src_stepx, dst_ptr, n);        \
+     }                                                                       \
+-    SCALEROWDOWN_C(src_ptr + (n * src_stepx) * BPP, src_stride, src_stepx,  \
+-                   dst_ptr + n * BPP, r);                                   \
++    SCALEROWDOWN_C(src_ptr + ((ptrdiff_t)n * src_stepx) * BPP, src_stride,  \
++                   src_stepx, dst_ptr + (ptrdiff_t)n * BPP, r);             \
+   }
+ 
+ #ifdef HAS_SCALEARGBROWDOWNEVEN_SSE2

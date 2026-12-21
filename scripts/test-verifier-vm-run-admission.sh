@@ -332,16 +332,27 @@ finally:
     rename(original_name)
 PY
 
+# The acquisition launcher keeps its runs inside the shared input root; the verifier launcher
+# keeps them elsewhere and pairs each run with a marker in that root.
+shared_root() {
+    case "$function_file" in
+        *online-fetch-vm.function.sh) printf '%s\n' "${1%/*}" ;;
+        *) printf '%s\n' "$1.inputs" ;;
+    esac
+}
+
 invoke() {
+    local inputs=${5:-}
+    if [ -z "$inputs" ]; then
+        inputs=$(shared_root "$1")
+        /usr/bin/mkdir -m 0700 -- "$inputs" 2>/dev/null || [ -d "$inputs" ]
+    fi
     /bin/bash --noprofile --norc -c '
         set -euo pipefail
         fail() { printf "%s\n" "$*" >&2; exit 1; }
         source "$1"
         RUN_ROOT=$2
-        INPUT_ROOT=${6:-$RUN_ROOT}
-        case "$1" in
-            *online-fetch-vm.function.sh) INPUT_ROOT=${6:-${RUN_ROOT%/*}} ;;
-        esac
+        INPUT_ROOT=$6
         HOST_UID=$(/usr/bin/id -u)
         HOST_GID=$(/usr/bin/id -g)
         MODE=${3:-authority-smoke}
@@ -369,7 +380,18 @@ invoke() {
             fi
         done
         printf "%s %s\n" "$RUN" "$RUN_ID"
-    ' run-admission "$function_file" "$1" "${2:-authority-smoke}" "${3:-}" "${4:-0}" "${5:-}"
+    ' run-admission "$function_file" "$1" "${2:-authority-smoke}" "${3:-}" "${4:-0}" "$inputs"
+}
+
+retire_run() {
+    local run=$1 run_id=$2 marker=$3/${1##*/}
+    /usr/bin/python3 -I -S "$SCRIPT_DIR/verify-private-tree-closure.py" \
+        --remove-private-root "$run" --expected-identity "$run_id"
+    if [ -d "$marker" ]; then
+        /usr/bin/python3 -I -S "$SCRIPT_DIR/verify-private-tree-closure.py" \
+            --remove-empty-private-root "$marker" \
+            --expected-identity "$(/usr/bin/stat -c '%d:%i' -- "$marker")"
+    fi
 }
 
 require_refusal() {
@@ -398,8 +420,7 @@ run_admission_cases() {
     [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$run")" = "$uid:$gid:700" ]
     require_refusal "$root" 'earlier verifier run remains'
     [ "$(/usr/bin/find "$root" -mindepth 1 -maxdepth 1 -name 'run.*' | /usr/bin/wc -l)" -eq 1 ]
-    /usr/bin/python3 -I -S "$SCRIPT_DIR/verify-private-tree-closure.py" \
-        --remove-private-root "$run" --expected-identity "$run_id"
+    retire_run "$run" "$run_id" "$(shared_root "$root")"
     result=$(invoke "$root")
     run=${result% *}
     run_id=${result##* }
@@ -407,8 +428,7 @@ run_admission_cases() {
     if [ "$entry" = online-fetch-vm ]; then
         /usr/bin/flock --exclusive --nonblock "$scope" /usr/bin/true
     fi
-    /usr/bin/python3 -I -S "$SCRIPT_DIR/verify-private-tree-closure.py" \
-        --remove-private-root "$run" --expected-identity "$run_id"
+    retire_run "$run" "$run_id" "$(shared_root "$root")"
 
     for kind in file symlink; do
         root=$scope/$kind
@@ -435,8 +455,7 @@ run_admission_cases() {
             result=$(invoke "$root" android-peer-build "$capsule")
             run=${result% *}
             run_id=${result##* }
-            /usr/bin/python3 -I -S "$SCRIPT_DIR/verify-private-tree-closure.py" \
-                --remove-private-root "$run" --expected-identity "$run_id"
+            retire_run "$run" "$run_id" "$(shared_root "$root")"
             [ "$(/usr/bin/find "$capsule" -mindepth 1 -maxdepth 1 | /usr/bin/wc -l)" -eq 1 ]
             require_refusal "$root" 'an earlier Flutter engine artifact remains' linux-flutter-engine-build "$capsule"
             [ -z "$(/usr/bin/find "$root" -mindepth 1 -maxdepth 1 -print -quit)" ]
@@ -496,27 +515,26 @@ run_admission_cases smoke-verifier-vm-authority
 run_admission_cases online-fetch-vm
 
 shared=$workspace/shared-run-root
-/usr/bin/mkdir -m 0700 -- "$shared" "$shared/online-fetch-runs"
+direct=$workspace/shared-direct-runs
+/usr/bin/mkdir -m 0700 -- "$shared" "$shared/online-fetch-runs" "$direct"
 function_file=$workspace/smoke-verifier-vm-authority.function.sh
-result=$(invoke "$shared")
+result=$(invoke "$direct" authority-smoke '' 0 "$shared")
 run=${result% *}
 run_id=${result##* }
 function_file=$workspace/online-fetch-vm.function.sh
 require_refusal "$shared/online-fetch-runs" 'earlier verifier run remains' authority-smoke '' 0 "$shared"
-/usr/bin/python3 -I -S "$SCRIPT_DIR/verify-private-tree-closure.py" \
-    --remove-private-root "$run" --expected-identity "$run_id"
+retire_run "$run" "$run_id" "$shared"
 result=$(invoke "$shared/online-fetch-runs" authority-smoke '' 0 "$shared")
 run=${result% *}
 run_id=${result##* }
 function_file=$workspace/smoke-verifier-vm-authority.function.sh
-require_refusal "$shared" 'earlier verifier run remains'
-/usr/bin/python3 -I -S "$SCRIPT_DIR/verify-private-tree-closure.py" \
-    --remove-private-root "$run" --expected-identity "$run_id"
+require_refusal "$direct" 'earlier verifier run remains' authority-smoke '' 0 "$shared"
+retire_run "$run" "$run_id" "$shared"
 pids=()
 for index in $(/usr/bin/seq 1 16); do
     if [ $((index % 2)) -eq 1 ]; then
         function_file=$workspace/smoke-verifier-vm-authority.function.sh
-        root=$shared
+        root=$direct
     else
         function_file=$workspace/online-fetch-vm.function.sh
         root=$shared/online-fetch-runs
@@ -536,14 +554,14 @@ done
 }
 /usr/bin/flock --exclusive --nonblock "$shared" /usr/bin/true
 /usr/bin/flock --exclusive --nonblock "$shared/online-fetch-runs" /usr/bin/true
+/usr/bin/flock --exclusive --nonblock "$direct" /usr/bin/true
 for index in $(/usr/bin/seq 1 16); do
     if [ -s "$shared/concurrent.$index.out" ]; then
         [ ! -s "$shared/concurrent.$index.err" ]
         result=$(/usr/bin/head -n 1 "$shared/concurrent.$index.out")
         run=${result% *}
         run_id=${result##* }
-        /usr/bin/python3 -I -S "$SCRIPT_DIR/verify-private-tree-closure.py" \
-            --remove-private-root "$run" --expected-identity "$run_id"
+        retire_run "$run" "$run_id" "$shared"
     else
         /usr/bin/grep -Eq \
             'earlier verifier run remains|another verifier run is active or reserving' \
@@ -566,21 +584,20 @@ marker=$(/usr/bin/find "$shared" -mindepth 1 -maxdepth 1 -type d -name 'run.*' -
 [ "${marker##*/}" = "${run##*/}" ]
 [ "$(/usr/bin/find "$shared" -mindepth 1 -maxdepth 1 -type d -name 'run.*' | /usr/bin/wc -l)" -eq 1 ]
 marker_id=$(/usr/bin/stat -c '%d:%i' -- "$marker")
-require_refusal "$shared" 'earlier verifier run remains'
+require_refusal "$shared" 'the run root must differ' authority-smoke '' 0 "$shared"
 require_refusal "$root" 'earlier verifier run remains' authority-smoke '' 0 "$shared"
 function_file=$workspace/online-fetch-vm.function.sh
 require_refusal "$shared/online-fetch-runs" 'earlier verifier run remains' authority-smoke '' 0 "$shared"
 /usr/bin/python3 -I -S "$SCRIPT_DIR/verify-private-tree-closure.py" \
     --remove-private-root "$run" --expected-identity "$run_id"
 function_file=$workspace/smoke-verifier-vm-authority.function.sh
-require_refusal "$shared" 'earlier verifier run remains'
+require_refusal "$root" 'earlier verifier run remains' authority-smoke '' 0 "$shared"
 /usr/bin/python3 -I -S "$SCRIPT_DIR/verify-private-tree-closure.py" \
     --remove-empty-private-root "$marker" --expected-identity "$marker_id"
-result=$(invoke "$shared")
+result=$(invoke "$root" authority-smoke '' 0 "$shared")
 run=${result% *}
 run_id=${result##* }
-/usr/bin/python3 -I -S "$SCRIPT_DIR/verify-private-tree-closure.py" \
-    --remove-private-root "$run" --expected-identity "$run_id"
+retire_run "$run" "$run_id" "$shared"
 printf 'VERIFIER_VM_DISTINCT_ROOT_ADMISSION_NATIVE marker=blocks-direct-and-acquisition active_lock=retained readmission=pass\n' >&2
 
 root=$workspace/acquisition-old-primitive

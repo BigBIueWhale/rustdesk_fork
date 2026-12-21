@@ -227,11 +227,11 @@ reserve_verifier_run() {
         || fail 'another verifier run is active or reserving'
     for entry in "/proc/$$/fd/$parent_descriptor"/run.*; do
         [ -e "$entry" ] || [ -L "$entry" ] || continue
-        fail "earlier verifier run remains: $INPUT_ROOT/${entry##*/}; inspect it and clear it only after its owned processes have exited"
+        fail "earlier verifier run remains: $INPUT_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/README.md describes"
     done
     for entry in "/proc/$$/fd/$descriptor"/run.*; do
         [ -e "$entry" ] || [ -L "$entry" ] || continue
-        fail "earlier verifier run remains: $RUN_ROOT/${entry##*/}; inspect it and clear it only after its owned processes have exited"
+        fail "earlier verifier run remains: $RUN_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/README.md describes"
     done
     allocated=$(/usr/bin/mktemp -d "/proc/$$/fd/$descriptor/run.XXXXXXXXXX") \
         || fail 'cannot create the private acquisition-VM run'
@@ -363,7 +363,7 @@ start_virtiofsd() {
     [ "$#" -eq 5 ] || fail 'internal virtiofsd launch argument count differs'
     local authority=$1 shared_dir=$2 shared_identity=$3 socket=$4 log=$5
     local index pid start ready=0 receipt
-    /usr/bin/python3 -I -S "$VIRTIOFSD_LAUNCHER" \
+    vm_bound /usr/bin/python3 -I -S "$VIRTIOFSD_LAUNCHER" \
         --binary "$VIRTIOFSD_BINARY" \
         --binary-sha256 "$SHA256_VERIFIER_VM_VIRTIOFSD_BINARY" \
         --authority "$authority" \
@@ -531,10 +531,13 @@ publish_success_receipt() {
 }
 
 cleanup() {
-    local status=$? cleanup_failed=0 index pid start publish_ready=0
-    trap - EXIT HUP INT TERM
+    local status=$? cleanup_failed=0 retired=0 index pid start publish_ready=0
+    # A second signal must not stop the cleanup halfway.
+    trap - EXIT
+    trap '' HUP INT TERM
     if [ -n "$VM_OWNER_PID" ]; then
-        if is_exact_process "$VM_OWNER_PID" "$VM_OWNER_START" /usr/bin/timeout; then
+        # Its generation is exact even before it has become `timeout`.
+        if is_live_process_generation "$VM_OWNER_PID" "$VM_OWNER_START"; then
             /usr/bin/kill -TERM "$VM_OWNER_PID" 2>/dev/null || cleanup_failed=1
         fi
         wait "$VM_OWNER_PID" 2>/dev/null || true
@@ -567,7 +570,12 @@ cleanup() {
     if [ -n "$CACHE_FD" ]; then exec {CACHE_FD}<&- || cleanup_failed=1; CACHE_FD=; fi
     if [ -n "$SYSTEMD_FD" ]; then exec {SYSTEMD_FD}<&- || cleanup_failed=1; SYSTEMD_FD=; fi
     if [ -n "$RESULT_FD" ]; then exec {RESULT_FD}<&- || cleanup_failed=1; RESULT_FD=; fi
-    retire_vm_storage "$cleanup_failed" || cleanup_failed=1
+    retire_vm_storage "$cleanup_failed" || retired=$?
+    case "$retired" in
+        0) ;;
+        2) [ "$status" -ne 0 ] || status=1 ;;
+        *) cleanup_failed=1 ;;
+    esac
     if [ -n "$RUN" ] && [ -d "$RUN" ] && [ ! -L "$RUN" ] \
        && [ "$(/usr/bin/stat -c '%d:%i' -- "$RUN" 2>/dev/null)" = "$RUN_ID" ]; then
         for socket in "$RUN/serial.sock" "$RUN/qmp.sock" "$RUN/vfs-c.sock" \
@@ -583,9 +591,11 @@ cleanup() {
             else
                 cleanup_failed=1
             fi
-        else
-            printf 'online-fetch VM: retained bounded failure evidence at %s; this blocks new runs until its owned processes have exited and it is explicitly reconciled\n' "$RUN" >&2
+        elif [ "$cleanup_failed" -eq 0 ]; then
+            vm_keep_failed_run || cleanup_failed=1
         fi
+        [ "$cleanup_failed" -eq 0 ] \
+            || printf 'online-fetch VM: cleanup is uncertain; %s blocks new runs until it is recovered (scripts/README.md, "Interrupted runs")\n' "$RUN" >&2
     elif [ -n "$RUN" ]; then
         cleanup_failed=1
     fi
@@ -632,18 +642,38 @@ done
 [ -d "$INPUT_ROOT" ] && [ ! -L "$INPUT_ROOT" ] \
     && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$INPUT_ROOT")" = "$HOST_UID:$HOST_GID:700" ] \
     || fail 'authenticated VM inputs are absent; run scripts/online-fetch.sh --verifier-vm-inputs'
-[ "$(git_closed -C "$REPO_ROOT" symbolic-ref --quiet HEAD)" = refs/heads/master ] \
-    || fail 'online acquisition requires the one checked-out master authority'
-SOURCE_COMMIT="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{commit}')" \
-    || fail 'cannot resolve the acquisition source commit'
-SOURCE_TREE="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{tree}')" \
-    || fail 'cannot resolve the acquisition source tree'
-[ "$SOURCE_COMMIT" = "$(git_closed -C "$REPO_ROOT" rev-parse --verify refs/heads/master)" ] \
-    || fail 'checked-out source differs from master'
-[ -z "$(git_closed -C "$REPO_ROOT" status --porcelain=v1 --untracked-files=all)" ] \
-    || fail 'online acquisition requires a clean source tree'
-[ -z "$(git_closed -C "$REPO_ROOT" for-each-ref --format='%(refname)' refs/replace)" ] \
-    || fail 'Git replacement refs are forbidden'
+SOURCE_COMMIT=
+SOURCE_TREE=
+admit_source() {
+    local earlier=$SOURCE_COMMIT unwatched_sources source
+    [ "$(git_closed -C "$REPO_ROOT" symbolic-ref --quiet HEAD)" = refs/heads/master ] \
+        || fail 'online acquisition requires the one checked-out master authority'
+    SOURCE_COMMIT="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{commit}')" \
+        || fail 'cannot resolve the acquisition source commit'
+    SOURCE_TREE="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{tree}')" \
+        || fail 'cannot resolve the acquisition source tree'
+    [ "$SOURCE_COMMIT" = "$(git_closed -C "$REPO_ROOT" rev-parse --verify refs/heads/master)" ] \
+        || fail 'checked-out source differs from master'
+    [ -z "$(git_closed -C "$REPO_ROOT" status --porcelain=v1 --untracked-files=all)" ] \
+        || fail 'online acquisition requires a clean source tree'
+    [ -z "$(git_closed -C "$REPO_ROOT" for-each-ref --format='%(refname)' refs/replace)" ] \
+        || fail 'Git replacement refs are forbidden'
+    [ "${earlier:-$SOURCE_COMMIT}" = "$SOURCE_COMMIT" ] \
+        || fail 'the source commit changed while the run waited for its slot'
+    unwatched_sources="$(git_closed -C "$REPO_ROOT" ls-files -v | /usr/bin/awk '!/^H / { print }')" \
+        || fail 'cannot inspect the source index flags'
+    [ -z "$unwatched_sources" ] || fail 'the index hides source changes from git status'
+    for source in vm-transient-storage.py vm-transient-storage.sh verify-private-tree-closure.py; do
+        [ "$(git_closed hash-object --no-filters -- "$SCRIPT_DIR/$source")" = \
+          "$(git_closed -C "$REPO_ROOT" rev-parse --verify "$SOURCE_COMMIT:scripts/$source")" ] \
+            || fail "host helper differs from its committed bytes: $source"
+    done
+}
+# Refuse a wrong source before the wait for the slot, and one that changed during it. The
+# request's own checks then run after the wait.
+admit_source
+vm_storage_preflight
+admit_source
 if [ "$REQUEST" = --maintenance-acquire-verifier-media-kernel ]; then
     candidate="$REPO_ROOT/online/candidates/verifier-media-kernel"
     [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
@@ -722,7 +752,6 @@ if [ -e "$RUN_ROOT" ] || [ -L "$RUN_ROOT" ]; then
 else
     /usr/bin/install -d -m 0700 -- "$RUN_ROOT"
 fi
-vm_storage_preflight
 reserve_verifier_run
 reserve_vm_storage
 for input in "$BASE:$SIZE_DEBIAN_SYSTEMD_SMOKE_IMAGE" \
@@ -1045,7 +1074,7 @@ fi
 
 vm_started_seconds=$SECONDS
 vm_storage_check
-/usr/bin/timeout --signal=TERM --kill-after=10s "${VM_TIMEOUT_SECONDS}s" \
+vm_bound /usr/bin/timeout --signal=TERM --kill-after=10s "$((VM_TIMEOUT_SECONDS + VM_STORAGE_SECONDS))s" \
     /usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" run --memory-mib "$VM_MEMORY" \
     --storage-profile "$VM_STORAGE_PROFILE" \
     --run "$RUN" --qmp "$QMP_SOCKET" --qemu \
@@ -1102,7 +1131,7 @@ VM_PID="$(/usr/bin/cat "$QEMU_PIDFILE")"
 [ "$(/usr/bin/readlink -f "/proc/$VM_PID/exe")" = /usr/bin/qemu-system-x86_64 ] \
     || fail 'QEMU PID does not identify the fixed hypervisor'
 VM_START="$(process_start_time "$VM_PID")" || fail 'cannot record the exact QEMU generation'
-/usr/bin/python3 -I -S "$CAPTURE_HELPER" \
+vm_bound /usr/bin/python3 -I -S "$CAPTURE_HELPER" \
     --socket "$SERIAL_SOCKET" --output "$SERIAL_LOG" --max-bytes "$SERIAL_LIMIT" \
     --archive-output "$SERIAL_ARCHIVE" \
     >"$CAPTURE_RECEIPT" &

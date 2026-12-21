@@ -3,14 +3,23 @@ VM_TRANSIENT=
 VM_TRANSIENT_ID=
 VM_TRANSIENT_ROOT_FD=
 VM_STORAGE_MONITOR_PID=
+VM_WORKSPACE_ROOT=
+VM_RUN_ROOT=
+VM_HEAVY_SLOT=
+VM_HEAVY_SLOT_FD=
+VM_ARTIFACT_ROOT=
+VM_RESULT_ROOT=
+VM_STORAGE_SECONDS=
 readonly VM_STORAGE_SOURCE="$SCRIPT_DIR/vm-transient-storage.py"
 if [ "${MODE:-}" = ledger-token-count ]; then
     readonly VM_STORAGE_PROFILE=ledger-token-count
 elif [ "${MODE:-}" = fixed-archive-tests ] || [ "${MODE:-}" = windows-service-result-tests ] \
     || [ "${MODE:-}" = pe-canonicalizer-tests ]; then
     readonly VM_STORAGE_PROFILE=fixed-archive-tests
-elif [ "${MODE:-}" = debian-package-tests ] || [ "${MODE:-}" = linux-launcher-tests ] || [ "${MODE:-}" = libyuv-arithmetic-tests ]; then
+elif [ "${MODE:-}" = debian-package-tests ] || [ "${MODE:-}" = linux-launcher-tests ]; then
     readonly VM_STORAGE_PROFILE=debian-package-tests
+elif [ "${MODE:-}" = libyuv-port-tests ]; then
+    readonly VM_STORAGE_PROFILE=libyuv-port
 elif [ "${MODE:-}:${MEDIA_NOKHWA:-0}" = media-kernel-tests:1 ]; then
     readonly VM_STORAGE_PROFILE=media-nokhwa
 elif [ "${MODE:-}" = media-kernel-tests ]; then
@@ -105,7 +114,7 @@ elif [ "${MODE:-}:${FLUTTER_APP_REPLAY:-0}" = flutter-peer-presentation:1 ]; the
     case "${FLUTTER_VIEWER_SUSPEND:-0}" in
         0) readonly VM_STORAGE_PROFILE=linux-flutter-replay ;;
         1) readonly VM_STORAGE_PROFILE=linux-flutter-suspend ;;
-        *) fail 'VM workload has no admitted RAM storage profile' ;;
+        *) fail 'VM workload has no admitted storage profile' ;;
     esac
 elif [ "${MODE:-}:${ANDROID_STORAGE_TESTS:-0}" = android-emulator-boot:1 ]; then
     readonly VM_STORAGE_PROFILE=android-storage-key
@@ -183,13 +192,13 @@ else
         linux-systemd-notification-tests|rust-audit|transaction|x11-display-tests)
             readonly VM_STORAGE_PROFILE=standard
             ;;
-        *) fail 'VM workload has no admitted RAM storage profile' ;;
+        *) fail 'VM workload has no admitted storage profile' ;;
     esac
 fi
 
 # The caller holds the shared run lock through publication and retirement.
-# Keep room for two comparison pairs; retire classified obsolete artifacts before
-# admitting a fifth generation. Never silently archive or discard a replay input.
+# The cache is shared by every worktree. Retire classified obsolete artifacts before
+# admitting a seventeenth generation. Never silently archive or discard a replay input.
 vm_artifact_cache_admit() {
     /usr/bin/python3 -B -I -S - "$1" "$2" <<'PY'
 import os
@@ -208,8 +217,8 @@ try:
         raise SystemExit('artifact cache identity or ownership differs')
     with os.scandir(fd) as entries:
         for count, _ in enumerate(entries, 1):
-            if count >= 4:
-                raise SystemExit('artifact cache is full (4 generations); retire obsolete '
+            if count >= 16:
+                raise SystemExit('artifact cache is full (16 generations); retire obsolete '
                                  'artifacts before building another generation')
     current = os.stat(path, follow_symlinks=False)
     if (current.st_dev, current.st_ino) != (metadata.st_dev, metadata.st_ino):
@@ -219,48 +228,79 @@ finally:
 PY
 }
 
+# The storage helper alone names the paths, and only after proving that the SSD is mounted.
+vm_storage_locate() {
+    local located
+    located=$(/usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" locate) \
+        || fail 'VM storage is unavailable'
+    { read -r VM_WORKSPACE_ROOT && read -r VM_RUN_ROOT \
+        && read -r VM_ARTIFACT_ROOT && read -r VM_HEAVY_SLOT; } <<<"$located" \
+        || fail 'VM storage location receipt differs'
+}
+
+# Run a background command that the kernel kills when the launcher dies. The process keeps
+# its PID and start time across the exec, so its recorded generation stays exact.
+vm_bound() {
+    exec /usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" bound --parent "$$" --command "$@"
+}
+
+# Nothing was tested when resources were taken or short (75, a retry may succeed) or when a
+# caller of the launcher holds the slot (2, as for other wrong usage: a retry cannot).
+vm_refuse() {
+    case "$1" in
+        2|75) printf 'VM not admitted; nothing was tested\n' >&2; exit "$1" ;;
+    esac
+    fail "$2"
+}
+
+# The launcher takes the RAM-heavy slot itself. It waits a bounded time for another job, but
+# refuses at once when one of its own callers holds the slot, so it cannot deadlock. The wait
+# is a background job because the shell handles signals during `wait` only.
 vm_storage_preflight() {
+    local status=0
+    [ -n "$VM_WORKSPACE_ROOT" ] || vm_storage_locate
+    exec {VM_HEAVY_SLOT_FD}<"$VM_HEAVY_SLOT" || fail 'cannot open the RAM-heavy slot'
     /usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" preflight --memory-mib "$VM_MEMORY" \
-        --storage-profile "$VM_STORAGE_PROFILE" \
-        || fail 'VM RAM admission failed; no disk-backed scratch fallback is permitted'
+        --storage-profile "$VM_STORAGE_PROFILE" --slot-fd "$VM_HEAVY_SLOT_FD" --parent "$$" &
+    wait "$!" || status=$?
+    [ "$status" -eq 0 ] || vm_refuse "$status" 'VM admission failed'
 }
 
 reserve_vm_storage() {
     local reserved
+    exec {VM_TRANSIENT_ROOT_FD}<"$VM_WORKSPACE_ROOT" \
+        || fail 'cannot open the VM workspace root'
     reserved=$(/usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" reserve --memory-mib "$VM_MEMORY" \
-        --storage-profile "$VM_STORAGE_PROFILE") \
-        || fail 'cannot reserve bounded VM RAM scratch'
-    VM_TRANSIENT=${reserved%%$'\n'*}
-    VM_TRANSIENT_ID=${reserved#*$'\n'}
-    [[ "$VM_TRANSIENT" =~ ^/dev/shm/rustdesk-fork-vm-$HOST_UID/run\.[A-Za-z0-9_]+$ ]] \
+        --storage-profile "$VM_STORAGE_PROFILE" --root-fd "$VM_TRANSIENT_ROOT_FD") \
+        || vm_refuse "$?" 'cannot reserve a bounded VM workspace'
+    { read -r VM_TRANSIENT && read -r VM_TRANSIENT_ID && read -r VM_STORAGE_SECONDS; } <<<"$reserved" \
+        || fail 'VM workspace reservation receipt is incomplete'
+    [[ "$VM_TRANSIENT" == "$VM_WORKSPACE_ROOT"/run.* ]] \
         && [[ "$VM_TRANSIENT_ID" =~ ^[0-9]+:[0-9]+$ ]] \
-        || fail 'RAM scratch reservation receipt differs'
-    exec {VM_TRANSIENT_ROOT_FD}<"/dev/shm/rustdesk-fork-vm-$HOST_UID" \
-        || fail 'cannot retain the RAM scratch parent'
-    /usr/bin/flock --exclusive --nonblock "$VM_TRANSIENT_ROOT_FD" \
-        || fail 'RAM scratch parent is held by another harness'
+        && [[ "$VM_STORAGE_SECONDS" =~ ^[0-9]+$ ]] \
+        || fail 'VM workspace reservation receipt differs'
     printf '%s\n%s\n' "$VM_TRANSIENT" "$VM_TRANSIENT_ID" >"$RUN/storage.workspace"
     export TMPDIR="$VM_TRANSIENT"
     /usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" watch --memory-mib "$VM_MEMORY" \
         --storage-profile "$VM_STORAGE_PROFILE" \
         --workspace "$VM_TRANSIENT" --identity "$VM_TRANSIENT_ID" --parent "$$" \
         --run "$RUN" --ready "$RUN/storage.ready" --stop "$RUN/storage.stop" \
-        --receipt "$RUN_ROOT/$MODE-${RUN##*/}.storage.json" &
+        --receipt "$RUN_ROOT/$MODE-${RUN##*/}.storage.json" --results "$VM_RESULT_ROOT" &
     VM_STORAGE_MONITOR_PID=$!
     for _ in $(/usr/bin/seq 1 100); do
         [ -f "$RUN/storage.ready" ] && return 0
         kill -0 "$VM_STORAGE_MONITOR_PID" 2>/dev/null \
-            || fail 'VM RAM monitor exited before readiness'
+            || fail 'VM storage monitor exited before readiness'
         /usr/bin/sleep 0.05
     done
-    fail 'VM RAM monitor did not become ready'
+    fail 'VM storage monitor did not become ready'
 }
 
 vm_storage_check() {
     /usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" check --memory-mib "$VM_MEMORY" \
         --storage-profile "$VM_STORAGE_PROFILE" \
         --workspace "$VM_TRANSIENT" --identity "$VM_TRANSIENT_ID" \
-        || fail 'VM RAM storage admission changed before launch'
+        || vm_refuse "$?" 'VM storage admission changed before launch'
 }
 
 vm_source_command() (
@@ -281,6 +321,8 @@ vm_seed_command() (
     "$@"
 )
 
+# Return 0 when everything retired, 2 when it did but the monitor refused the run, and 1
+# when an owner or the workspace is uncertain.
 retire_vm_storage() {
     local joined=$1 monitor_failed=0
     if [ -n "$VM_STORAGE_MONITOR_PID" ]; then
@@ -292,6 +334,7 @@ retire_vm_storage() {
         VM_STORAGE_MONITOR_PID=
     fi
     if [ "$joined" -eq 0 ] && [ -n "$VM_TRANSIENT" ]; then
+        /usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" joined || return 1
         /usr/bin/python3 -I -S "$CLEANUP_HELPER" --remove-private-root "$VM_TRANSIENT" \
             --expected-identity "$VM_TRANSIENT_ID" || return 1
         VM_TRANSIENT=
@@ -301,5 +344,23 @@ retire_vm_storage() {
         exec {VM_TRANSIENT_ROOT_FD}<&- || return 1
         VM_TRANSIENT_ROOT_FD=
     fi
-    [ "$monitor_failed" -eq 0 ] && [ "$joined" -eq 0 ]
+    [ "$joined" -eq 0 ] || return 1
+    [ "$monitor_failed" -eq 0 ] || return 2
+}
+
+# After a complete cleanup only the diagnostics are left. Keep them under a name that does
+# not block the next run, and keep the newest sixteen.
+vm_keep_failed_run() {
+    local failed_run="$RUN_ROOT/failed.${RUN##*/run.}" name
+    /usr/bin/mv -T --no-clobber -- "$RUN" "$failed_run" && [ ! -e "$RUN" ] \
+        && [ "$(/usr/bin/stat -c '%d:%i' -- "$failed_run")" = "$RUN_ID" ] || return 1
+    printf 'the run failed after a complete cleanup; diagnostics: %s\n' "$failed_run" >&2
+    /usr/bin/find "$RUN_ROOT" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended \
+        -regex '.*/failed\.[A-Za-z0-9]{10}' -printf '%T@ %f\n' \
+        | LC_ALL=C /usr/bin/sort -rn | /usr/bin/tail -n +17 \
+        | while read -r _ name; do
+            /usr/bin/python3 -I -S "$CLEANUP_HELPER" --remove-private-root "$RUN_ROOT/$name" \
+                --expected-identity "$(/usr/bin/stat -c '%d:%i' -- "$RUN_ROOT/$name")" \
+                || printf 'cannot retire old diagnostics %s\n' "$RUN_ROOT/$name" >&2
+        done
 }

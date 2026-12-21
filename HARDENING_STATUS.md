@@ -12790,7 +12790,9 @@ sandbox implementation and checker-repair history remain in Git.
   [MsiInstallProductW](https://learn.microsoft.com/en-us/windows/win32/api/msi/nf-msi-msiinstallproductw),
   [MsiSetInternalUI](https://learn.microsoft.com/en-us/windows/win32/api/msi/nf-msi-msisetinternalui),
   and [REBOOT policy](https://learn.microsoft.com/en-us/windows/win32/msi/reboot).
-  **OPEN:** the import table and load configuration of the linked setup; a planted `msi.dll` beside it in a
+  `--installer-package-tests` passed at `29b6c443`: 18 Linux tests of the encoder, decoder and command line. They do
+  not compile the Windows half of `main.rs`.
+  **OPEN:** a Windows compile and link of setup, with the import check; a planted `msi.dll` beside it in a
   Windows VM, before and after the change; current Windows interactive/silent install, repair, upgrade,
   uninstall, reboot-required/refusal behavior, native service/action tables, exact signed artifacts,
   cold R-B2/R-B10 equality, and independent review.

@@ -585,6 +585,8 @@ impl Client {
 
     #[cfg(not(target_os = "ios"))]
     pub(crate) fn acquire_clipboard_session() -> ClientClipboardSession {
+        #[cfg(target_os = "android")]
+        crate::clipboard::android_viewer::round_started();
         let mut state = CLIPBOARD_STATE.lock().unwrap();
         #[cfg(target_os = "windows")]
         let was_empty = state.leases.is_empty();

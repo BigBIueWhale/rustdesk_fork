@@ -14,6 +14,8 @@ pub(crate) struct ViewerClip<S, C> {
     open: Vec<OpenSession<S>>,
     /// The clip that waits to be sent, and the session it was read for.
     waiting: Option<(u64, C)>,
+    /// When the clip was copied that was last visible, whether or not a session was open.
+    last_visible: Option<i64>,
     last_id: u64,
 }
 
@@ -21,6 +23,8 @@ struct OpenSession<S> {
     id: u64,
     session: S,
     opened_at: i64,
+    /// When the clip was copied that was last visible before the session opened.
+    older: Option<i64>,
     /// When the clip that was last seen on the phone was copied, once any was seen. It is either
     /// older than the session or already handled.
     seen: Option<i64>,
@@ -31,12 +35,18 @@ impl<S, C> ViewerClip<S, C> {
         Self {
             open: Vec::new(),
             waiting: None,
+            last_visible: None,
             last_id: 0,
         }
     }
 }
 
 impl<S: PartialEq, C> ViewerClip<S, C> {
+    /// Remembers that a clip copied at `copied_at` was visible.
+    pub(crate) fn note(&mut self, copied_at: i64) {
+        self.last_visible = Some(copied_at);
+    }
+
     /// Whether the open sessions are exactly those in `allowed`.
     pub(crate) fn follows(&self, allowed: &[S]) -> bool {
         self.open.len() == allowed.len()
@@ -65,19 +75,24 @@ impl<S: PartialEq, C> ViewerClip<S, C> {
             id: self.last_id,
             session,
             opened_at: now,
+            older: self.last_visible,
             seen: clip_on_phone,
         });
+        self.last_visible = clip_on_phone.or(self.last_visible);
     }
 
     /// The session to read the clip for that was copied at `copied_at`, if it belongs to one.
     pub(crate) fn admit(&mut self, copied_at: i64, now: i64) -> Option<u64> {
+        self.note(copied_at);
         let newest = self.open.last_mut()?;
         let belongs = match newest.seen {
             // The clipboard holds one clip, so another than the one seen before was copied later.
             Some(seen) => copied_at != seen,
-            // Nothing was visible when the session opened. Only the clock tells the two apart, and a
-            // time in the future shows that the clock was set back.
-            None => copied_at > newest.opened_at && copied_at <= now,
+            // Nothing was visible when the session opened. Unless the clip is known from before, only
+            // the clock tells its age, and a time in the future shows that the clock was set back.
+            None => {
+                Some(copied_at) != newest.older && copied_at > newest.opened_at && copied_at <= now
+            }
         };
         if !belongs {
             newest.seen = Some(copied_at);
@@ -170,6 +185,21 @@ mod tests {
             look(&mut state, "clock set back", 50, 60),
             Some((A, "clock set back"))
         );
+    }
+
+    #[test]
+    fn a_clip_seen_before_the_login_is_known_even_when_the_clock_was_set_back() {
+        let mut state = ViewerClip::new();
+        // The user returns with a password before the login. Then the clock is set back.
+        assert_eq!(look(&mut state, "password", 500, 501), None);
+        state.open(A, None, 100);
+        assert_eq!(look(&mut state, "password", 500, 600), None);
+        assert_eq!(look(&mut state, "text", 610, 611), Some((A, "text")));
+
+        let mut state = ViewerClip::new();
+        state.note(500);
+        state.open(A, None, 100);
+        assert_eq!(look(&mut state, "password", 500, 600), None);
     }
 
     #[test]

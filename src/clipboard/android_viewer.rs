@@ -38,18 +38,19 @@ impl PartialEq for ClipboardSession {
     }
 }
 
+/// Remembers the clip that is on the phone when the user starts a connection.
+pub(crate) fn round_started() {
+    if let Some(copied_at) = clip_on_phone() {
+        VIEWER_CLIP.lock().unwrap().note(copied_at);
+    }
+}
+
 /// Follows the sessions after one has logged in or a permission has changed.
 pub(crate) fn sessions_changed() {
     // The sessions are listed before the phone is asked, so that no clip copied before a login can
     // be missing from the answer. The lock is taken later, because another process answers.
     let logged_in = crate::flutter::clipboard_sessions();
-    let clip_on_phone = match scrap::android::call_clipboard_manager_clip_time() {
-        Ok(copied_at) => copied_at,
-        Err(error) => {
-            log::error!("could not ask for the clip on the phone: {error}");
-            None
-        }
-    };
+    let clip_on_phone = clip_on_phone();
     let mut clip = VIEWER_CLIP.lock().unwrap();
     let allowed = crate::flutter::clipboard_sessions();
     clip.keep_only(&allowed);
@@ -99,6 +100,14 @@ pub(crate) fn poll() {
     {
         log::debug!("a clip outlived its viewer round: {error}");
     }
+}
+
+/// When the clip that is visible now was copied.
+fn clip_on_phone() -> Option<i64> {
+    scrap::android::call_clipboard_manager_clip_time().unwrap_or_else(|error| {
+        log::error!("could not ask for the clip on the phone: {error}");
+        None
+    })
 }
 
 /// The clock by which Android records when a clip was copied.

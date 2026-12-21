@@ -53,7 +53,8 @@ gives it ten seconds to return its memory, unless half of the headroom is gone.
 Every process of a run inherits the lock on its ticket in `vm/queue/`. The reservation
 counts as long as that lock is held, so it ends with the last process of the run and
 not because of a timeout. Runs also hold `locks/heavy.lock` in shared mode. Any other
-RAM-heavy job takes that lock exclusively, so it never overlaps with a run. **Do not
+RAM-heavy job takes that lock exclusively, so it never overlaps with a run and gets its
+turn after the runs that came before it. **Do not
 hold that lock around a launcher**: it would wait for its own caller, so it refuses at
 once with status 2, as for other wrong usage; do not retry that. Do not take the lock
 to wait for a turn either, because that stops new runs until the active ones finish.

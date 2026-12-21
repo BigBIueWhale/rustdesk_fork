@@ -527,6 +527,12 @@ def misfit(ticket, tickets, used, available, free):
     return None
 
 
+def fits_alone(ticket, used, available, free):
+    """Whether this run could start if the active ones were over. If not, it is other projects
+    that keep it out, and it must not hold up anybody."""
+    return misfit(ticket, [], {}, available + sum(used.values()), free) is None
+
+
 def obstacle(ticket, tickets, used, available, free, outside, now):
     """Why this run may not start now, or None."""
     if any(arrived < ticket['arrived'] for arrived, _ in outside):
@@ -539,14 +545,10 @@ def obstacle(ticket, tickets, used, available, free, outside, now):
     for other in waiting:
         if misfit(other, tickets, used, available, free) is None:
             return 'an earlier run starts first'
-    if waiting:
-        first = waiting[0]
-        # Letting the active runs drain helps only a run that would fit without them. One that
-        # other projects keep out is not delayed by those that pass it.
-        fits_alone = available + sum(used.values()) - HEADROOM >= first['memory']
-        if fits_alone and first['first_since'] is not None \
-                and now - first['first_since'] > PASS_SECONDS:
-            return 'an earlier run has been passed for long enough'
+    if waiting and waiting[0]['first_since'] is not None \
+            and now - waiting[0]['first_since'] > PASS_SECONDS \
+            and fits_alone(waiting[0], used, available, free):
+        return 'an earlier run has been passed for long enough'
     return None
 
 
@@ -571,13 +573,19 @@ def try_start(name, slot):
         ticket = next(ticket for ticket in tickets if ticket['name'] == name)
         used, available = measure(tickets)
         now = uptime()
-        reason = obstacle(ticket, tickets, used, available, free_storage(), outside, now)
-        if reason is None:
-            # Last, so that a run that cannot start never delays an exclusive job.
+        free = free_storage()
+        reason = obstacle(ticket, tickets, used, available, free, outside, now)
+        # A waiting run keeps the slot shared, so that exclusive jobs that came later do not get
+        # in when the active runs end. It lets those in that came earlier.
+        overtakes = any(arrived < ticket['arrived'] for arrived, _ in outside)
+        if reason is None or not overtakes and fits_alone(ticket, used, available, free):
             try:
                 fcntl.flock(slot, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError:
                 return OUTSIDE_JOB
+        else:
+            fcntl.flock(slot, fcntl.LOCK_UN)
+        if reason is None:
             ticket['started'] = now
         elif ticket['first_since'] is None and next(
                 other for other in tickets if other['started'] is None) is ticket:
@@ -623,7 +631,6 @@ def preflight(args):
         reason = try_start(path.name, args.slot_fd)
         if reason is None:
             return
-        fcntl.flock(args.slot_fd, fcntl.LOCK_UN)
         kind = re.sub(r'\d+', '', reason)
         if kind != announced:
             print(f'waiting up to {int(deadline - uptime()) // 60} minutes for a turn: {reason}',

@@ -690,9 +690,10 @@ def run_queue_cases(helper):
         queue.finish('writer')
         queue.starts('b')
 
-    with queue_of(helper, 40) as queue:
+    with queue_of(helper, 10) as queue:
         queue.add('a')
         queue.starts('a')
+        queue.add('big', 8192)
         done = queue.base / 'outside.done'
         outside = subprocess.Popen(['/usr/bin/flock', str(queue.base / 'slot'), '/bin/sh', '-c',
                                     'sleep 0.5; [ ! -e "$1" ] && touch "$2"', 'sh',
@@ -700,9 +701,12 @@ def run_queue_cases(helper):
         while not queue.subject.outside_jobs()[1]:
             time.sleep(0.01)
         queue.add('b')
-        queue.waits('b')  # a place is free, but an older job waits for the whole machine
-        assert not done.exists(), 'an exclusive job overlapped a run'
+        queue.waits('big', 'b')  # b fits, but an older job waits for the whole machine
         queue.finish('a')
+        queue.starts('big')  # it was there before that job
+        queue.waits('b')
+        assert not done.exists(), 'an exclusive job overlapped a run'
+        queue.finish('big')
         assert outside.wait(timeout=5) == 0 and done.exists(), 'a run overlapped an exclusive job'
         queue.starts('b')
 

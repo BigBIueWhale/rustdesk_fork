@@ -1,7 +1,9 @@
 use std::{
-    collections::HashMap,
     ops::{Deref, DerefMut},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     time::Instant,
 };
 
@@ -38,7 +40,8 @@ use hbb_common::{
 };
 
 lazy_static::lazy_static! {
-    static ref PEER_DECODINGS: Arc<Mutex<HashMap<i32, SupportedDecoding>>> = Default::default();
+    // The live video peers, ordered by when each last changed what it can decode.
+    static ref PEER_DECODINGS: Arc<Mutex<Vec<PeerDeclaration>>> = Default::default();
     static ref ENCODE_CODEC_FORMAT: Arc<Mutex<CodecFormat>> = Arc::new(Mutex::new(CodecFormat::VP9));
     static ref THREAD_LOG_TIME: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
     static ref USABLE_ENCODING: Arc<Mutex<Option<SupportedEncoding>>> = Arc::new(Mutex::new(None));
@@ -171,10 +174,119 @@ pub struct Decoder {
 
 #[derive(Debug, Clone)]
 pub enum EncodingUpdate {
-    Update(i32, SupportedDecoding),
-    Remove(i32),
-    NewOnlyVP9(i32),
+    /// The codecs this host can encode may have changed.
     Check,
+}
+
+struct PeerDeclaration {
+    peer: u64,
+    decoding: SupportedDecoding,
+    /// Whether negotiation could take the peer into account.
+    served: bool,
+}
+
+/// One video peer's place in codec negotiation. Only its owner can change what the peer declared,
+/// and the declaration ends with it.
+pub struct PeerDecoding {
+    id: u64,
+}
+
+impl PeerDecoding {
+    /// A peer that declares nothing decodes VP9.
+    pub fn new(decoding: Option<SupportedDecoding>) -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let peer = Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+        };
+        peer.declare(decoding.unwrap_or_else(|| SupportedDecoding {
+            ability_vp9: 1,
+            ..Default::default()
+        }));
+        peer
+    }
+
+    /// Replaces the declaration. The peer keeps its place unless the codecs it decodes changed.
+    pub fn declare(&self, decoding: SupportedDecoding) {
+        log::info!("video peer {} declares {:?}", self.id, decoding);
+        let mut peers = PEER_DECODINGS.lock().unwrap();
+        match peers
+            .iter_mut()
+            .find(|peer| peer.peer == self.id && decodes_the_same(&peer.decoding, &decoding))
+        {
+            Some(peer) => peer.decoding = decoding,
+            None => {
+                peers.retain(|peer| peer.peer != self.id);
+                peers.push(PeerDeclaration {
+                    peer: self.id,
+                    decoding,
+                    served: false,
+                });
+            }
+        }
+        Encoder::negotiate(&mut peers);
+    }
+
+    /// Whether the negotiated codec is one that the peer can decode.
+    pub fn is_served(&self) -> bool {
+        PEER_DECODINGS
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|peer| peer.peer == self.id && peer.served)
+    }
+}
+
+impl Drop for PeerDecoding {
+    fn drop(&mut self) {
+        let mut peers = PEER_DECODINGS.lock().unwrap();
+        peers.retain(|peer| peer.peer != self.id);
+        Encoder::negotiate(&mut peers);
+    }
+}
+
+fn can_decode(decoding: &SupportedDecoding, format: CodecFormat) -> bool {
+    match format {
+        CodecFormat::VP8 => decoding.ability_vp8 > 0,
+        CodecFormat::VP9 => decoding.ability_vp9 > 0,
+        CodecFormat::AV1 => decoding.ability_av1 > 0,
+        CodecFormat::H264 => decoding.ability_h264 > 0,
+        CodecFormat::H265 => decoding.ability_h265 > 0,
+        CodecFormat::Unknown => false,
+    }
+}
+
+fn decodes_the_same(one: &SupportedDecoding, other: &SupportedDecoding) -> bool {
+    [
+        CodecFormat::VP8,
+        CodecFormat::VP9,
+        CodecFormat::AV1,
+        CodecFormat::H264,
+        CodecFormat::H265,
+    ]
+    .iter()
+    .all(|format| can_decode(one, *format) == can_decode(other, *format))
+}
+
+/// Marks the peers that one encoder can serve and returns the `encodable` codecs that all of them
+/// decode. A peer that shares no codec with the peers before it is left out: one encoder cannot serve
+/// it together with them, and counting it would leave them without a codec too.
+fn serve_peers(encodable: Vec<CodecFormat>, peers: &mut [PeerDeclaration]) -> Vec<CodecFormat> {
+    let mut common = encodable;
+    for peer in peers.iter_mut() {
+        let shared: Vec<_> = common
+            .iter()
+            .copied()
+            .filter(|format| can_decode(&peer.decoding, *format))
+            .collect();
+        peer.served = !shared.is_empty();
+        if peer.served {
+            common = shared;
+        }
+    }
+    if !peers.iter().any(|peer| peer.served) {
+        common.clear();
+    }
+    common
 }
 
 impl Encoder {
@@ -192,7 +304,6 @@ impl Encoder {
                 Err(e) => {
                     log::error!("new hw encoder failed: {e:?}, clear config");
                     HwCodecConfig::clear(false, true);
-                    *ENCODE_CODEC_FORMAT.lock().unwrap() = CodecFormat::VP9;
                     Err(e)
                 }
             },
@@ -204,7 +315,6 @@ impl Encoder {
                 Err(e) => {
                     log::error!("new vram encoder failed: {e:?}, clear config");
                     HwCodecConfig::clear(true, true);
-                    *ENCODE_CODEC_FORMAT.lock().unwrap() = CodecFormat::VP9;
                     Err(e)
                 }
             },
@@ -212,83 +322,56 @@ impl Encoder {
     }
 
     pub fn update(update: EncodingUpdate) {
-        log::info!("update:{:?}", update);
-        let mut decodings = PEER_DECODINGS.lock().unwrap();
         match update {
-            EncodingUpdate::Update(id, decoding) => {
-                decodings.insert(id, decoding);
-            }
-            EncodingUpdate::Remove(id) => {
-                decodings.remove(&id);
-            }
-            EncodingUpdate::NewOnlyVP9(id) => {
-                decodings.insert(
-                    id,
-                    SupportedDecoding {
-                        ability_vp9: 1,
-                        ..Default::default()
-                    },
-                );
-            }
-            EncodingUpdate::Check => {}
+            EncodingUpdate::Check => Self::negotiate(&mut PEER_DECODINGS.lock().unwrap()),
         }
+    }
 
-        let vp8_useable = decodings.len() > 0 && decodings.iter().all(|(_, s)| s.ability_vp8 > 0);
-        let vp9_useable = decodings.len() > 0 && decodings.iter().all(|(_, s)| s.ability_vp9 > 0);
-        let av1_useable = decodings.len() > 0
-            && decodings.iter().all(|(_, s)| s.ability_av1 > 0)
-            && av1_supported_by_policy();
-        let _all_support_h264_decoding =
-            decodings.len() > 0 && decodings.iter().all(|(_, s)| s.ability_h264 > 0);
-        let _all_support_h265_decoding =
-            decodings.len() > 0 && decodings.iter().all(|(_, s)| s.ability_h265 > 0);
+    /// Chooses the one codec that every video service encodes.
+    fn negotiate(peers: &mut [PeerDeclaration]) {
         #[allow(unused_mut)]
-        let mut h264vram_encoding = false;
-        #[allow(unused_mut)]
-        let mut h265vram_encoding = false;
+        let mut encodable = vec![CodecFormat::VP8, CodecFormat::VP9];
+        if av1_supported_by_policy() {
+            encodable.push(CodecFormat::AV1);
+        }
         #[cfg(feature = "vram")]
         if enable_vram_option(true) {
-            if _all_support_h264_decoding {
-                if VRamEncoder::available(CodecFormat::H264).len() > 0 {
-                    h264vram_encoding = true;
-                }
-            }
-            if _all_support_h265_decoding {
-                if VRamEncoder::available(CodecFormat::H265).len() > 0 {
-                    h265vram_encoding = true;
+            for format in [CodecFormat::H264, CodecFormat::H265].iter() {
+                if VRamEncoder::available(*format).len() > 0 {
+                    encodable.push(*format);
                 }
             }
         }
-        #[allow(unused_mut)]
-        let mut h264hw_encoding: Option<String> = None;
-        #[allow(unused_mut)]
-        let mut h265hw_encoding: Option<String> = None;
         #[cfg(feature = "hwcodec")]
         if enable_hwcodec_option() {
-            if _all_support_h264_decoding {
-                h264hw_encoding =
-                    HwRamEncoder::try_get(CodecFormat::H264).map_or(None, |c| Some(c.name));
-            }
-            if _all_support_h265_decoding {
-                h265hw_encoding =
-                    HwRamEncoder::try_get(CodecFormat::H265).map_or(None, |c| Some(c.name));
+            for format in [CodecFormat::H264, CodecFormat::H265].iter() {
+                if !encodable.contains(format) && HwRamEncoder::try_get(*format).is_some() {
+                    encodable.push(*format);
+                }
             }
         }
-        let h264_useable =
-            _all_support_h264_decoding && (h264vram_encoding || h264hw_encoding.is_some());
-        let h265_useable =
-            _all_support_h265_decoding && (h265vram_encoding || h265hw_encoding.is_some());
-        let mut format = ENCODE_CODEC_FORMAT.lock().unwrap();
-        let preferences: Vec<_> = decodings
+        let common = serve_peers(encodable, peers);
+        let served: Vec<_> = peers
             .iter()
-            .filter(|(_, s)| {
+            .filter(|peer| peer.served)
+            .map(|peer| &peer.decoding)
+            .collect();
+        let vp8_useable = common.contains(&CodecFormat::VP8);
+        let vp9_useable = common.contains(&CodecFormat::VP9);
+        let av1_useable = common.contains(&CodecFormat::AV1);
+        let h264_useable = common.contains(&CodecFormat::H264);
+        let h265_useable = common.contains(&CodecFormat::H265);
+        let mut format = ENCODE_CODEC_FORMAT.lock().unwrap();
+        let preferences: Vec<_> = served
+            .iter()
+            .filter(|s| {
                 s.prefer == PreferCodec::VP9.into() && vp9_useable
                     || s.prefer == PreferCodec::VP8.into() && vp8_useable
                     || s.prefer == PreferCodec::AV1.into() && av1_useable
                     || s.prefer == PreferCodec::H264.into() && h264_useable
                     || s.prefer == PreferCodec::H265.into() && h265_useable
             })
-            .map(|(_, s)| s.prefer)
+            .map(|s| s.prefer)
             .collect();
         *USABLE_ENCODING.lock().unwrap() = Some(SupportedEncoding {
             vp8: vp8_useable,
@@ -312,9 +395,8 @@ impl Encoder {
             .unwrap_or((PreferCodec::Auto.into(), 0));
         let preference = most_frequent.enum_value_or(PreferCodec::Auto);
 
-        // auto: h265 > h264 > vp9/vp8. If every advertised decoder bit is
-        // zero (for example the interim mobile fail-closed path), fail closed
-        // with Unknown instead of pushing the historical VP9 baseline anyway.
+        // auto: h265 > h264 > vp9/vp8. Unknown means that no live peer can decode anything this
+        // host encodes, so there is nobody to encode for.
         let mut auto_codec = if vp9_useable {
             CodecFormat::VP9
         } else if vp8_useable {
@@ -356,14 +438,14 @@ impl Encoder {
                 auto_codec
             }
             PreferCodec::H264 => {
-                if h264vram_encoding || h264hw_encoding.is_some() {
+                if h264_useable {
                     CodecFormat::H264
                 } else {
                     auto_codec
                 }
             }
             PreferCodec::H265 => {
-                if h265vram_encoding || h265hw_encoding.is_some() {
+                if h265_useable {
                     CodecFormat::H265
                 } else {
                     auto_codec
@@ -371,13 +453,14 @@ impl Encoder {
             }
             PreferCodec::Auto => auto_codec,
         };
-        if decodings.len() > 0 {
+        if peers.len() > 0 {
             log::info!(
                 "usable: vp8={vp8_useable}, vp9={vp9_useable}, av1={av1_useable}, h264={h264_useable}, h265={h265_useable}",
             );
             log::info!(
-                "connection count: {}, used preference: {:?}, encoder: {:?}",
-                decodings.len(),
+                "video peers: {}, served: {}, used preference: {:?}, encoder: {:?}",
+                peers.len(),
+                served.len(),
                 preference,
                 *format
             )
@@ -419,7 +502,9 @@ impl Encoder {
         USABLE_ENCODING.lock().unwrap().clone()
     }
 
-    pub fn set_fallback(config: &EncoderCfg) {
+    /// Returns the codec that `config` encodes, and records it as the negotiated one if `config` was
+    /// chosen for `negotiated` and that still stands. A newer negotiation wins.
+    pub fn set_fallback(negotiated: CodecFormat, config: &EncoderCfg) -> CodecFormat {
         let format = match config {
             EncoderCfg::VPX(vpx) => match vpx.codec {
                 VpxVideoCodecId::VP8 => CodecFormat::VP8,
@@ -447,33 +532,40 @@ impl Encoder {
                         "should not reach here, vram not support {:?}",
                         vram.feature.data_format
                     );
-                    return;
+                    return negotiated;
                 }
             },
         };
-        let current = ENCODE_CODEC_FORMAT.lock().unwrap().clone();
-        if current != format {
-            log::info!("codec fallback: {:?} -> {:?}", current, format);
-            *ENCODE_CODEC_FORMAT.lock().unwrap() = format;
+        let mut current = ENCODE_CODEC_FORMAT.lock().unwrap();
+        if *current == negotiated && format != negotiated {
+            log::info!("codec fallback: {:?} -> {:?}", negotiated, format);
+            *current = format;
         }
+        format
     }
 
     pub fn use_i444(config: &EncoderCfg) -> bool {
-        let decodings = PEER_DECODINGS.lock().unwrap().clone();
-        let prefer_i444 = decodings
+        let peers = PEER_DECODINGS.lock().unwrap();
+        // Only VP9 carries I444, so a peer that cannot decode VP9 has no say in it.
+        let viewers: Vec<_> = peers
             .iter()
-            .all(|d| d.1.prefer_chroma == Chroma::I444.into());
+            .map(|peer| &peer.decoding)
+            .filter(|decoding| can_decode(decoding, CodecFormat::VP9))
+            .collect();
+        let prefer_i444 = viewers
+            .iter()
+            .all(|d| d.prefer_chroma == Chroma::I444.into());
         let i444_useable = match config {
             EncoderCfg::VPX(vpx) => match vpx.codec {
                 VpxVideoCodecId::VP8 => false,
-                VpxVideoCodecId::VP9 => decodings.iter().all(|d| d.1.i444.vp9),
+                VpxVideoCodecId::VP9 => viewers.iter().all(|d| d.i444.vp9),
             },
             #[cfg(feature = "hwcodec")]
             EncoderCfg::HWRAM(_) => false,
             #[cfg(feature = "vram")]
             EncoderCfg::VRAM(_) => false,
         };
-        prefer_i444 && i444_useable && !decodings.is_empty()
+        prefer_i444 && i444_useable && !viewers.is_empty()
     }
 }
 
@@ -1000,14 +1092,17 @@ pub fn av1_supported_by_policy() -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        validate_native_video_frame_lengths, Decoder, Encoder, EncodingUpdate, ENCODE_CODEC_FORMAT,
-        MAX_NATIVE_VIDEO_BATCH_BYTES, MAX_NATIVE_VIDEO_FRAME_BYTES, MAX_NATIVE_VIDEO_SUBFRAMES,
-        PEER_DECODINGS, USABLE_ENCODING,
+        validate_native_video_frame_lengths, Decoder, Encoder, EncoderCfg, PeerDecoding,
+        ENCODE_CODEC_FORMAT, MAX_NATIVE_VIDEO_BATCH_BYTES, MAX_NATIVE_VIDEO_FRAME_BYTES,
+        MAX_NATIVE_VIDEO_SUBFRAMES, PEER_DECODINGS, USABLE_ENCODING,
     };
-    use crate::{CodecFormat, ImageFormat, ImageRgb, ImageTexture, STRIDE_ALIGN};
+    use crate::{
+        vpxcodec::{VpxEncoderConfig, VpxVideoCodecId},
+        CodecFormat, ImageFormat, ImageRgb, ImageTexture, STRIDE_ALIGN,
+    };
     use hbb_common::message_proto::{
-        supported_decoding::PreferCodec, video_frame, EncodedVideoFrame, EncodedVideoFrames,
-        SupportedDecoding,
+        supported_decoding::PreferCodec, video_frame, Chroma, CodecAbility, EncodedVideoFrame,
+        EncodedVideoFrames, SupportedDecoding,
     };
     use std::sync::Mutex;
 
@@ -1055,10 +1150,9 @@ mod tests {
         let _guard = ENCODER_TEST_LOCK.lock().unwrap();
         reset_encoder_state();
 
-        Encoder::update(EncodingUpdate::Update(42, SupportedDecoding::default()));
+        let _peer = PeerDecoding::new(Some(SupportedDecoding::default()));
 
         assert_eq!(Encoder::negotiated_codec(), CodecFormat::Unknown);
-        reset_encoder_state();
     }
 
     #[test]
@@ -1066,10 +1160,168 @@ mod tests {
         let _guard = ENCODER_TEST_LOCK.lock().unwrap();
         reset_encoder_state();
 
-        Encoder::update(EncodingUpdate::NewOnlyVP9(43));
+        let _peer = PeerDecoding::new(None);
 
         assert_eq!(Encoder::negotiated_codec(), CodecFormat::VP9);
+    }
+
+    fn only(format: CodecFormat) -> SupportedDecoding {
+        SupportedDecoding {
+            ability_vp8: (format == CodecFormat::VP8) as i32,
+            ability_vp9: (format == CodecFormat::VP9) as i32,
+            ability_av1: (format == CodecFormat::AV1) as i32,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn encoder_negotiation_never_takes_the_codec_from_an_earlier_peer() {
+        let _guard = ENCODER_TEST_LOCK.lock().unwrap();
+        for served in [CodecFormat::VP8, CodecFormat::VP9].iter().copied() {
+            for other in [
+                CodecFormat::Unknown,
+                CodecFormat::VP8,
+                CodecFormat::VP9,
+                CodecFormat::AV1,
+            ]
+            .iter()
+            .copied()
+            {
+                reset_encoder_state();
+                let first = PeerDecoding::new(Some(only(served)));
+                let second = PeerDecoding::new(Some(only(other)));
+                assert_eq!(Encoder::negotiated_codec(), served, "joined by {:?}", other);
+                assert!(first.is_served());
+                assert_eq!(second.is_served(), other == served);
+                second.declare(SupportedDecoding::default());
+                second.declare(only(other));
+                assert_eq!(
+                    Encoder::negotiated_codec(),
+                    served,
+                    "updated to {:?}",
+                    other
+                );
+                drop(second);
+                assert_eq!(Encoder::negotiated_codec(), served);
+                drop(first);
+            }
+        }
+    }
+
+    #[test]
+    fn encoder_negotiation_moves_all_peers_to_a_codec_they_share() {
+        let _guard = ENCODER_TEST_LOCK.lock().unwrap();
         reset_encoder_state();
+        let both = SupportedDecoding {
+            ability_vp8: 1,
+            ability_vp9: 1,
+            prefer: PreferCodec::VP9.into(),
+            ..Default::default()
+        };
+
+        let _first = PeerDecoding::new(Some(both));
+        assert_eq!(Encoder::negotiated_codec(), CodecFormat::VP9);
+        let second = PeerDecoding::new(Some(only(CodecFormat::VP8)));
+        assert_eq!(Encoder::negotiated_codec(), CodecFormat::VP8);
+        drop(second);
+        assert_eq!(Encoder::negotiated_codec(), CodecFormat::VP9);
+    }
+
+    #[test]
+    fn encoder_negotiation_keeps_a_place_while_the_decoders_stay_the_same() {
+        let _guard = ENCODER_TEST_LOCK.lock().unwrap();
+        reset_encoder_state();
+
+        let first = PeerDecoding::new(Some(only(CodecFormat::VP8)));
+        let second = PeerDecoding::new(Some(only(CodecFormat::VP9)));
+        first.declare(SupportedDecoding {
+            prefer: PreferCodec::VP8.into(),
+            prefer_chroma: Chroma::I444.into(),
+            ..only(CodecFormat::VP8)
+        });
+        assert!(first.is_served() && !second.is_served());
+        assert_eq!(Encoder::negotiated_codec(), CodecFormat::VP8);
+
+        first.declare(SupportedDecoding::default());
+        first.declare(only(CodecFormat::VP8));
+        assert!(!first.is_served() && second.is_served());
+        assert_eq!(Encoder::negotiated_codec(), CodecFormat::VP9);
+    }
+
+    #[test]
+    fn encoder_negotiation_is_not_overwritten_by_an_older_fallback() {
+        let _guard = ENCODER_TEST_LOCK.lock().unwrap();
+        reset_encoder_state();
+        let config = |codec| {
+            EncoderCfg::VPX(VpxEncoderConfig {
+                width: 64,
+                height: 64,
+                #[cfg(target_os = "android")]
+                android_scale: 1,
+                quality: 1.0,
+                codec,
+                keyframe_interval: None,
+            })
+        };
+
+        let peer = PeerDecoding::new(None);
+        let read = Encoder::negotiated_codec();
+        peer.declare(only(CodecFormat::VP8));
+        assert_eq!(
+            Encoder::set_fallback(read, &config(VpxVideoCodecId::VP9)),
+            CodecFormat::VP9
+        );
+        assert_eq!(Encoder::negotiated_codec(), CodecFormat::VP8);
+
+        assert_eq!(
+            Encoder::set_fallback(CodecFormat::VP8, &config(VpxVideoCodecId::VP9)),
+            CodecFormat::VP9
+        );
+        assert_eq!(Encoder::negotiated_codec(), CodecFormat::VP9);
+    }
+
+    #[test]
+    fn encoder_negotiation_ends_a_declaration_with_its_owner() {
+        let _guard = ENCODER_TEST_LOCK.lock().unwrap();
+        reset_encoder_state();
+
+        let peer = PeerDecoding::new(None);
+        peer.declare(only(CodecFormat::VP8));
+        assert_eq!(PEER_DECODINGS.lock().unwrap().len(), 1);
+        drop(peer);
+
+        assert!(PEER_DECODINGS.lock().unwrap().is_empty());
+        assert_eq!(Encoder::negotiated_codec(), CodecFormat::Unknown);
+    }
+
+    #[test]
+    fn i444_is_decided_by_the_peers_that_can_decode_it() {
+        let _guard = ENCODER_TEST_LOCK.lock().unwrap();
+        reset_encoder_state();
+        let config = EncoderCfg::VPX(VpxEncoderConfig {
+            width: 64,
+            height: 64,
+            #[cfg(target_os = "android")]
+            android_scale: 1,
+            quality: 1.0,
+            codec: VpxVideoCodecId::VP9,
+            keyframe_interval: None,
+        });
+        assert!(!Encoder::use_i444(&config));
+
+        let mut i444 = only(CodecFormat::VP9);
+        i444.prefer_chroma = Chroma::I444.into();
+        i444.i444 = Some(CodecAbility {
+            vp9: true,
+            ..Default::default()
+        })
+        .into();
+        let _viewer = PeerDecoding::new(Some(i444));
+        assert!(Encoder::use_i444(&config));
+        let _unserved = PeerDecoding::new(Some(SupportedDecoding::default()));
+        assert!(Encoder::use_i444(&config));
+        let _i420 = PeerDecoding::new(None);
+        assert!(!Encoder::use_i444(&config));
     }
 
     #[test]
@@ -1085,27 +1337,20 @@ mod tests {
         assert_eq!(decoding.ability_av1, 0);
         assert!(!decoding.i444.av1);
 
-        Encoder::update(EncodingUpdate::Update(
-            44,
-            SupportedDecoding {
-                ability_av1: 1,
-                prefer: PreferCodec::AV1.into(),
-                ..Default::default()
-            },
-        ));
+        let peer = PeerDecoding::new(Some(SupportedDecoding {
+            ability_av1: 1,
+            prefer: PreferCodec::AV1.into(),
+            ..Default::default()
+        }));
         assert_eq!(Encoder::negotiated_codec(), CodecFormat::Unknown);
 
-        Encoder::update(EncodingUpdate::Update(
-            44,
-            SupportedDecoding {
-                ability_vp9: 1,
-                ability_av1: 1,
-                prefer: PreferCodec::AV1.into(),
-                ..Default::default()
-            },
-        ));
+        peer.declare(SupportedDecoding {
+            ability_vp9: 1,
+            ability_av1: 1,
+            prefer: PreferCodec::AV1.into(),
+            ..Default::default()
+        });
         assert_eq!(Encoder::negotiated_codec(), CodecFormat::VP9);
-        reset_encoder_state();
     }
 
     #[test]

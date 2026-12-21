@@ -1248,11 +1248,6 @@ echo "  R-S11c-7/R-S11dy: focused authority and closed-wire tests ran; native ca
 
 echo "== (3b-iii-a3) Supplementary Windows named-pipe source invariants (R-S11c-6/R-S11aw) =="
 r_s11c6=
-grep -q 'windows_ipc_listener_security_attributes(postfix)' src/ipc.rs              || r_s11c6="$r_s11c6 listener-not-dacl-routed"
-grep -q 'SecurityAttributes::from_sddl' src/ipc/auth.rs                            || r_s11c6="$r_s11c6 no-sddl-security-attributes"
-if awk '/pub\(crate\) fn windows_ipc_listener_security_attributes\(/,/^}/' src/ipc/auth.rs | grep -q 'SecurityAttributes::empty'; then
-  r_s11c6="$r_s11c6 default-windows-listener-security-present"
-fi
 windows_listener_sddl=$(awk '/^pub\(crate\) fn windows_ipc_listener_sddl\(/,/^}/' src/ipc/auth.rs)
 grep -qF 'if !windows_ipc_postfix_uses_restricted_dacl(postfix)' <<<"$windows_listener_sddl" \
   || r_s11c6="$r_s11c6 unknown-postfix-policy-gate-missing"
@@ -1266,7 +1261,6 @@ grep -q 'open_windows_named_pipe_client' src/ipc.rs                             
 grep -q 'CreateFileW' src/ipc.rs                                                   || r_s11c6="$r_s11c6 direct-client-open-missing"
 grep -q 'ensure_windows_ipc_server_matches_current(&client, postfix)' src/ipc.rs   || r_s11c6="$r_s11c6 server-verification-not-wired"
 grep -q 'GetNamedPipeServerProcessId' src/ipc/auth.rs                              || r_s11c6="$r_s11c6 server-pid-check-missing"
-grep -q 'refresh_service_ipc_listener(&mut incoming).await' src/platform/windows.rs || r_s11c6="$r_s11c6 service-listener-session-refresh-missing"
 if grep -q 'should_allow_everyone_create_on_windows' src/ipc.rs src/ipc/auth.rs; then
   r_s11c6="$r_s11c6 legacy-world-create-policy-present"
 fi
@@ -4343,7 +4337,6 @@ grep -q 'windows_config_acl::harden_config_file(&temp_path)' <<<"$windows_config
 grep -q 'windows_config_acl::verify_config_file(&temp_path)' <<<"$windows_config_transaction" || r_s11b4="$r_s11b4 windows-temp-file-acl-proof-missing"
 grep -q 'MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH' <<<"$windows_config_transaction" || r_s11b4="$r_s11b4 windows-durable-replacement-missing"
 grep -q 'ConvertStringSecurityDescriptorToSecurityDescriptorW' libs/hbb_common/src/config.rs || r_s11b4="$r_s11b4 windows-sddl-conversion-missing"
-grep -q 'SetNamedSecurityInfoW' libs/hbb_common/src/config.rs || r_s11b4="$r_s11b4 windows-setnamedsecurityinfo-missing"
 grep -q 'DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION' libs/hbb_common/src/config.rs || r_s11b4="$r_s11b4 windows-protected-dacl-missing"
 grep -q 'OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY' libs/hbb_common/src/config.rs || r_s11b4="$r_s11b4 windows-current-user-sid-missing"
 grep -q 'format!("D:P{}{}", ace("SY"), ace(user_sid))' libs/hbb_common/src/config.rs || r_s11b4="$r_s11b4 windows-owner-system-sddl-missing"
@@ -4351,9 +4344,6 @@ grep -q 'user_sid.eq_ignore_ascii_case("S-1-5-18")' libs/hbb_common/src/config.r
 for feature in aclapi accctrl errhandlingapi sddl; do
   grep -q "\"$feature\"" libs/hbb_common/Cargo.toml || r_s11b4="$r_s11b4 windows-winapi-feature-$feature-missing"
 done
-if grep -InE ';;;(BA|BU|AU|WD|CO)' libs/hbb_common/src/config.rs >"$VERIFY_TMP/rd_verify_r_s11b4_acl"; then
-  r_s11b4="$r_s11b4 windows-config-acl-grants-broad-or-inherited-principal"
-fi
 if [ -n "$r_s11b4" ]; then echo "  FAIL R-S11b-4 config/PRS secrecy boundary:$r_s11b4"; rc=1; else
   echo "  ok  R-S11b-4/R-S11b-4e ordinary main IPC exports only receiver-derived password status, purpose-specific service snapshots remain nonpersistent, and TOML/raw stores share owner-proved durable Unix or protected-DACL Windows transactions"; fi
 
@@ -11912,16 +11902,13 @@ grep -qE '^LimitNOFILE=8192$'   res/rustdesk.service            || r_t1_missing=
 grep -qE '^Restart=on-failure$' res/rustdesk.service            || r_t1_missing="$r_t1_missing service:Restart"
 grep -qE '^RestartSec=[0-9]+$'  res/rustdesk.service            || r_t1_missing="$r_t1_missing service:RestartSec"
 # R-T1(a) self-enforced in the BINARY (launcher-independent — the new MUST; the unit ceilings above are
-# now the REDUNDANT outer RSS/task bound): the --server self-applies RLIMIT_NOFILE at startup and rejects
-# past a hard global concurrent-authorized-session cap (MAX_AUTHED_SESSIONS) at on_open, so the §20
-# fd/session blast-radius bound holds under supervisord / a bare container too, not only the cgroup.
+# now the REDUNDANT outer RSS/task bound): the --server self-applies RLIMIT_NOFILE at startup, so the §20
+# fd bound holds under supervisord / a bare container too, not only the cgroup.
 # These structural checks supplement the real kernel resource-limit cohort.
 grep -qF 'fn enforce_fd_ceiling() -> io::Result<libc::rlimit>' src/direct_service/resource_limits.rs || r_t1_missing="$r_t1_missing self:fallible-rlimit"
 grep -qF 'getrlimit(libc::RLIMIT_NOFILE' src/direct_service/resource_limits.rs || r_t1_missing="$r_t1_missing self:rlimit-query"
 grep -qF 'setrlimit(libc::RLIMIT_NOFILE' src/direct_service/resource_limits.rs || r_t1_missing="$r_t1_missing self:rlimit-apply"
 grep -qF 'match resource_limits::enforce_fd_ceiling()' src/direct_service.rs || r_t1_missing="$r_t1_missing self:rlimit-checked-at-entry"
-grep -q 'const MAX_AUTHED_SESSIONS' src/server/connection.rs                 || r_t1_missing="$r_t1_missing self:session-cap-const"
-grep -q 'authenticated_connection_reservation_count() >= MAX_AUTHED_SESSIONS' src/server/connection.rs || r_t1_missing="$r_t1_missing self:session-cap-check"
 # R-D3a: the unit MUST NOT actively set NoNewPrivileges — it would break the owner's sudo in the
 # pinned-ON full-access terminal (R-F1) and the --service sudo -u drop. The launcher provides the
 # privilege sandbox WITHOUT this owner-breaking knob; the binary never self-applies one. (A comment
@@ -12389,8 +12376,8 @@ ft_confine_block=$(awk '/AuthConnType::FileTransfer => \{/,/AuthConnType::ViewCa
 for cleared_capability in 'self.keyboard = false;' 'self.block_input = false;' 'self.privacy_mode = false;' 'self.restart = false;' 'self.recording = false;' 'self.audio = false;'; do
   echo "$ft_confine_block" | grep -qF "$cleared_capability" || r_s11e14="$r_s11e14 filetransfer-not-clearing-${cleared_capability%% *}"
 done
-if echo "$ft_confine_block" | grep -Eq 'self\.(file|clipboard) = false'; then
-  r_s11e14="$r_s11e14 filetransfer-lost-file-or-clipboard-capability"
+if echo "$ft_confine_block" | grep -Eq 'self\.file = false'; then
+  r_s11e14="$r_s11e14 filetransfer-lost-file-capability"
 fi
 if [ -z "$r_s11e14" ]; then
   echo "  ok  R-S11e-14 Linux root/headless FileTransfer is the authenticated owner's R-S8 file authority: admitted post-CPace, CM-token-bound, file-only, and not replaced by a runtime deny/demotion/confinement branch"

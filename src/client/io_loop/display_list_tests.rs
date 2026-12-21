@@ -99,6 +99,11 @@ async fn receipts(viewer: &mut Stream, host: &mut Stream) -> Vec<(i32, u64)> {
     }
 }
 
+/// Returns every frame request made since the last call.
+fn requests(remote: &TestRemote) -> Vec<ViewerVideoRefreshRequest> {
+    std::iter::from_fn(|| remote.video_refresh.try_recv()).collect()
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_display_list_decides_which_displays_may_request_a_frame() {
     let (mut viewer, _host) = keyed_pair().await;
@@ -191,14 +196,23 @@ async fn a_late_frame_of_a_removed_display_is_acknowledged() {
     assert_eq!(receipts(&mut viewer, &mut host).await, [(1, 2), (2, 1)]);
     assert!(!remote.video_threads.contains_key(&2));
 
-    // The display starts normally when it returns.
+    // The decoder of display one asks for a frame in vain. No view has to select the display
+    // again, so its return must make up for that. Display two has nothing to recover.
+    requests(&remote);
+    remote.handler.refresh_video(1).unwrap();
+    assert!(!requests(&remote).contains(&ViewerVideoRefreshRequest::Display(1)));
     assert!(deliver(&mut remote, &mut viewer, &display_list(3)).await);
+    let returned = requests(&remote);
+    assert!(returned.contains(&ViewerVideoRefreshRequest::Display(1)));
+    assert!(!returned.contains(&ViewerVideoRefreshRequest::Display(2)));
+
+    // A display without a decoder starts normally when it returns.
     assert!(deliver(&mut remote, &mut viewer, &frame(2, 2)).await);
     assert!(remote.video_threads.contains_key(&2));
     assert_eq!(receipts(&mut viewer, &mut host).await, [(2, 2)]);
 
     // A display that was never announced still ends the session, without a receipt.
     assert!(!deliver(&mut remote, &mut viewer, &frame(3, 1)).await);
-    assert_eq!(receipts(&mut viewer, &mut host).await, []);
+    assert!(receipts(&mut viewer, &mut host).await.is_empty());
     remote.shutdown_workers().await;
 }

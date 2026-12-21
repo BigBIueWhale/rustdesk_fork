@@ -676,7 +676,7 @@ impl<T: InvokeUiSession> Session<T> {
             if display >= display_count {
                 // The decoder of a removed display may still ask. No view shows that display, and
                 // the peer refuses such a request by closing the connection, so nothing is sent.
-                // Before the display is shown again it is selected again, which requests a frame.
+                // The list that brings the display back requests a frame for its decoder.
                 log::debug!("no frame requested for display {display}, which was removed");
                 return Ok(());
             }

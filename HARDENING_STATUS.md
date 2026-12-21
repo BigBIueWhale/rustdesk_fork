@@ -8889,9 +8889,13 @@ every viewer whenever another one joins, including a reconnect that overlaps its
   viewer joins during changing content; native presentation on each platform; and all R-F5 evidence.
 - `flutter/test/rgba_presenter_test.dart` holds two conversions, publishes a third frame, delivers one
   topology event and expects the third and fourth frames. `flutter/test/display_view_test.dart` covers
-  display hotplug, bursts of display lists and the follow options. Both run in
+  display hotplug, bursts of display lists and the follow options. Both are registered in
   `--flutter-model-tests`; the Rust side, including display lists and late frames through the viewer's
-  message handler, runs in `--android-client-drain-tests`.
+  message handler, is registered in `--android-client-drain-tests`. **Neither mode can run at present, so
+  nothing in this slice has been compiled or tested.** The first needs
+  `online/candidates/flutter-plugin-migration`, which is absent. The second failed at `f00e551d` before it
+  reached Rust: it resolves `pubspec.lock` with Flutter 3.24.5 and the old Pub cache, and since `d8d31d75`
+  the lock requires Flutter 3.47 and packages that this cache lacks.
 - **OPEN, adjacent (host side):** a selection or refresh that is on its way while the host loses a
   display names a display the host no longer has, and the host closes the connection.
 

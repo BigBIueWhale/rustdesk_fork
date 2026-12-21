@@ -154293,8 +154293,8 @@ alone, so they can be deleted.
 ### Viewer frame ownership — topology events no longer strand or lose a frame (2026-12-21)
 
 Selected blocker: R-F5 and "Android intermittent presentation remains OPEN". Code: `b7d18643`,
-`ca0f73fb` and the corrections after the first review. Support is reasoning over the source and
-`rustfmt` only: nothing was compiled or run.
+`ca0f73fb` and the corrections after two reviews. Support is reasoning over the source and `rustfmt`
+only: nothing has been compiled or tested. One VM run was tried at `f00e551d` (see "Next step").
 
 **Defects confirmed in the old source**
 
@@ -154386,9 +154386,10 @@ its selection was admitted.
   when the display has no entry. A frame gets there only if its display was announced on this connection,
   and a list is cut to 16 displays, so a connection creates at most 16 decoders in its whole life. They
   leave the map only in `shutdown_workers`, which joins them before the round ends, so a reconnect does
-  not add to them. Nothing a host sends reaches the reaper before that. Each ending session then hands it
-  one request for all of its workers, or one per worker if its owner is dropped instead. The number of
-  sessions is the user's choice, and the total is linear in it.
+  not add to them. No decoder reaches the reaper before that. Each ending session then hands it one
+  request for all of its decoders and its audio worker, or one per worker if its owner is dropped
+  instead. The number of sessions is the user's choice, and the total is linear in it. The clipboard
+  worker uses the same reaper and was not examined here.
 - Decoder memory: per decoder at most eight queued compressed frames and one being decoded, each at most
   24 MiB, one decoded picture of at most 160 MiB, and libvpx's reference frames of the same picture size.
   Per single-image view, three picture buffers. Sixteen decoders are the same ceiling that a host reaches
@@ -154400,8 +154401,9 @@ its selection was admitted.
 host's other video goes on. An existing decoder still takes it, because the display may return in the middle
 of its sequence; otherwise it is dropped. A display that this connection never announced still ends the
 session. A decoder of a removed display may ask for a frame without failing, but nothing is sent, because
-the host closes the connection on a request for a display it does not have. The display is selected again
-before it is shown again, and that requests a frame.
+the host closes the connection on a request for a display it does not have. A view need not select the
+display again when it returns: after a list of two, none and two displays the selection is unchanged. The
+list that brings a display back therefore requests one frame if the display has a decoder.
 
 **Textures between rounds.** A texture registered while no round is open is accepted. The next round starts
 with a frame of its own, and nothing would have registered the texture again.
@@ -154422,6 +154424,10 @@ with a frame of its own, and nothing would have registered the texture again.
 - The browser build has no size registration, so the size rule requests nothing there.
 - The recorded `ca569086` relaunch failure is still unattributed.
 
-**Next step.** Compile the Flutter library and run `rgba_presenter_test.dart`, `display_view_test.dart`
-and the `flutter::mobile_session_lifecycle_tests` group in the VM. Then replay with a second viewer
+**Next step.** Make the two launcher modes that hold these tests usable. `--android-client-drain-tests`
+stopped while it generated the bridge, before any Rust was compiled: it resolves `pubspec.lock` with
+Flutter 3.24.5 and the old Pub cache, but since `d8d31d75` the lock requires Flutter 3.47 and
+`sqflite` 2.4.6. `--flutter-model-tests` uses the matching toolchain, but its input
+`online/candidates/flutter-plugin-migration` is absent, so its queued run was withdrawn. Then compile and
+run both, and replay with a second viewer
 joining during changing content, on the old and the new source.

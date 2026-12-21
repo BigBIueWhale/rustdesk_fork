@@ -670,7 +670,9 @@ impl<T: InvokeUiSession> Session<T> {
                     )
                 })?
                 .displays
-                .len();
+                .len()
+                // Display zero stays valid without a list, as it does for incoming video.
+                .max(1);
             if display >= display_count {
                 bail!(
                     "viewer video refresh display {display} is outside the peer inventory of {display_count}"

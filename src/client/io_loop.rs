@@ -3963,6 +3963,15 @@ impl<T: InvokeUiSession> Remote<T> {
                 Some(message::Union::PeerInfo(pi)) => {
                     let pi = bound_peer_info(pi);
                     self.set_peer_info(&pi);
+                    // Refresh requests are checked against this inventory, and the UI reacts to
+                    // the list with such requests, so replace it before announcing the list.
+                    if let Some(known) = self.handler.lc.write().unwrap().peer_info.as_mut() {
+                        known.displays = pi.displays.clone();
+                    }
+                    // The decoder of a removed display owes no frame and may request none.
+                    let peer_info = &self.peer_info;
+                    self.video_threads
+                        .retain(|display, _| peer_info.video_display_allowed(*display));
                     self.handler.set_displays(&pi.displays);
                     self.handler.set_platform_additions(&pi.platform_additions);
                 }

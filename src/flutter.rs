@@ -456,6 +456,8 @@ pub struct FlutterHandler {
     // publication from delayed completion of an older Flutter event, including across stream
     // replacement for the same UI session UUID.
     rgba_publication_counter: Arc<AtomicU64>,
+    // Counts the frames that UI sessions have requested, before each request is admitted.
+    refresh_requests: Arc<AtomicU64>,
     cursor_position_publication_counter: Arc<AtomicU64>,
     cursor_shape_publication_counter: Arc<AtomicU64>,
     cursor_shape_revision_counter: Arc<AtomicU64>,
@@ -473,6 +475,7 @@ impl Default for FlutterHandler {
             session_handlers: Default::default(),
             display_rgbas: Default::default(),
             rgba_publication_counter: Default::default(),
+            refresh_requests: Default::default(),
             cursor_position_publication_counter: Default::default(),
             cursor_shape_publication_counter: Default::default(),
             cursor_shape_revision_counter: Default::default(),
@@ -1066,13 +1069,26 @@ fn post_cursor_shape(stream: &StreamSink<EventToUI>, publication: &CursorShapePu
     }
 }
 
-/// Copies one decoded picture into the form Dart takes: the decoder's width and height as
-/// little-endian `u64`, then the pixel rows. The size travels with its own bytes because the
-/// peer's display list changes independently of the video stream.
-fn ui_rgba_frame(pixels: &[u8], (width, height): (usize, usize)) -> Vec<u8> {
-    let mut frame = Vec::with_capacity(2 * std::mem::size_of::<u64>() + pixels.len());
-    frame.extend_from_slice(&(width as u64).to_le_bytes());
-    frame.extend_from_slice(&(height as u64).to_le_bytes());
+/// Describes one decoded picture. It travels with the pixels because the peer's display list and
+/// this viewer's own requests both change independently of the video stream.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct RgbaFrameInfo {
+    // The size the decoder gave this picture.
+    width: usize,
+    height: usize,
+    // How many frames this viewer had requested when the picture was decoded. A picture that
+    // answers a request always carries a higher count than one decoded before that request.
+    refresh_requests: u64,
+}
+
+/// Copies one decoded picture into the form Dart takes: width, height and request count as
+/// little-endian `u64`, then the pixel rows.
+fn ui_rgba_frame(pixels: &[u8], info: RgbaFrameInfo) -> Vec<u8> {
+    let header = [info.width as u64, info.height as u64, info.refresh_requests];
+    let mut frame = Vec::with_capacity(std::mem::size_of_val(&header) + pixels.len());
+    for field in header {
+        frame.extend_from_slice(&field.to_le_bytes());
+    }
     frame.extend_from_slice(pixels);
     frame
 }
@@ -1088,8 +1104,8 @@ struct RgbaData {
     // A suspended/throttled UI retains at most the newest frame that arrived while `data` was
     // published. Replacing this slot returns its previous allocation to the decoder immediately.
     pending: Option<Vec<u8>>,
-    // Decoder width and height of the newest bytes: `pending` when present, otherwise `data`.
-    size: (usize, usize),
+    // Describes the newest bytes: `pending` when present, otherwise `data`.
+    info: RgbaFrameInfo,
     // Empty reusable capacity from the previously published frame. This avoids allocating a third
     // frame buffer each time a delayed consumer catches up; it never represents queued work.
     spare: Vec<u8>,
@@ -1113,7 +1129,7 @@ impl RgbaData {
     fn offer_swap<F>(
         &mut self,
         incoming: &mut Vec<u8>,
-        size: (usize, usize),
+        info: RgbaFrameInfo,
         next_publication: F,
     ) -> RgbaOffer
     where
@@ -1124,13 +1140,13 @@ impl RgbaData {
                 return RgbaOffer::Exhausted;
             };
             std::mem::swap(incoming, &mut self.data);
-            self.size = size;
+            self.info = info;
             self.valid = true;
             self.publication = publication;
             return RgbaOffer::Published(publication);
         }
 
-        self.size = size;
+        self.info = info;
         if let Some(pending) = self.pending.as_mut() {
             std::mem::swap(incoming, pending);
         } else {
@@ -1143,7 +1159,7 @@ impl RgbaData {
     fn offer_copy<F>(
         &mut self,
         incoming: &[u8],
-        size: (usize, usize),
+        info: RgbaFrameInfo,
         next_publication: F,
     ) -> RgbaOffer
     where
@@ -1153,14 +1169,14 @@ impl RgbaData {
             let Some(publication) = next_publication() else {
                 return RgbaOffer::Exhausted;
             };
-            self.size = size;
+            self.info = info;
             self.valid = true;
             self.publication = publication;
             self.data.clear();
             self.data.extend_from_slice(incoming);
             return RgbaOffer::Published(publication);
         }
-        self.size = size;
+        self.info = info;
         if self.pending.is_none() {
             self.pending = Some(std::mem::take(&mut self.spare));
         }
@@ -1182,7 +1198,7 @@ impl RgbaData {
         }
         self.valid = false;
         self.publication = 0;
-        Some(ui_rgba_frame(&self.data, self.size))
+        Some(ui_rgba_frame(&self.data, self.info))
     }
 
     fn rearm<F>(&mut self, next_publication: F) -> RgbaRearm
@@ -1524,6 +1540,12 @@ impl FlutterHandler {
 }
 
 impl SessionHandler {
+    /// Whether this view presents through native textures. One image can show only one display.
+    /// Dart applies the same rule to the same admitted selection (`PeerInfo.forceTextureRender`).
+    fn presents_textures(&self, use_texture_render: bool) -> bool {
+        use_texture_render || self.displays.len() > 1
+    }
+
     pub fn on_waiting_for_image_dialog_show(&self) {
         self.renderer.reset_all_display_notification();
         // rgba array render will notify every frame
@@ -1897,20 +1919,25 @@ impl FlutterHandler {
         serde_json::ser::to_string(&msg_vec).unwrap_or("".to_owned())
     }
 
-    /// Selects the renderer. The caller announces it to each UI and then requests a frame.
-    pub fn update_use_texture_render(&self) {
+    /// Selects the configured renderer and announces it. The caller then requests a frame.
+    pub fn change_renderer(&self, texture_render_option: &str) {
         self.use_texture_render
             .store(crate::ui_interface::use_texture_render(), Ordering::Relaxed);
-        self.retire_presentation_round();
+        self.begin_presentation_round("use_texture_render", &[("v", texture_render_option)]);
     }
 
-    /// Retires every frame owed to the previous connection round or renderer.
+    /// Hands every UI over to a new connection round or renderer.
     ///
-    /// This runs before the UI is told about the successor. Bytes the UI took before that event
-    /// therefore belong to the predecessor, bytes it takes afterwards belong to the successor, and
-    /// the successor's first texture frame is announced again.
-    fn retire_presentation_round(&self) {
+    /// Software frames of the predecessor are retired before the event. Bytes the UI took before
+    /// it therefore belong to the predecessor, and bytes it takes afterwards to the successor. The
+    /// first texture frame is announced only once, so that announcement is re-opened after the
+    /// event: one that slipped in ahead of it is ignored as the predecessor's.
+    fn begin_presentation_round<V>(&self, name: &str, event: &[(&str, V)])
+    where
+        V: Sized + Serialize + Clone,
+    {
         self.display_rgbas.write().unwrap().clear();
+        self.push_event(name, event, &[]);
         for handler in self.session_handlers.read().unwrap().values() {
             handler.renderer.reset_all_display_notification();
         }
@@ -1932,7 +1959,7 @@ impl FlutterHandler {
         session_ids: &[SessionID],
         display: usize,
         incoming: &mut Vec<u8>,
-        size: (usize, usize),
+        info: RgbaFrameInfo,
     ) -> Vec<(SessionID, u64)> {
         let Some((last, preceding)) = session_ids.split_last() else {
             return Vec::new();
@@ -1944,7 +1971,7 @@ impl FlutterHandler {
             let offer = mailboxes
                 .entry(key)
                 .or_default()
-                .offer_copy(incoming, size, || self.next_rgba_publication());
+                .offer_copy(incoming, info, || self.next_rgba_publication());
             match offer {
                 RgbaOffer::Published(publication) => {
                     notify.push((*session_id, publication));
@@ -1959,7 +1986,7 @@ impl FlutterHandler {
         let offer = mailboxes
             .entry(key)
             .or_default()
-            .offer_swap(incoming, size, || self.next_rgba_publication());
+            .offer_swap(incoming, info, || self.next_rgba_publication());
         match offer {
             RgbaOffer::Published(publication) => {
                 notify.push((*last, publication));
@@ -2380,8 +2407,7 @@ impl InvokeUiSession for FlutterHandler {
         let features = serde_json::ser::to_string(&features).unwrap_or("".to_owned());
         let resolutions = serialize_resolutions(&pi.resolutions.resolutions);
         *self.peer_info.write().unwrap() = pi.clone();
-        self.retire_presentation_round();
-        self.push_event(
+        self.begin_presentation_round(
             "peer_info",
             &[
                 ("username", &pi.username),
@@ -2395,7 +2421,6 @@ impl InvokeUiSession for FlutterHandler {
                 ("resolutions", &resolutions),
                 ("platform_additions", &pi.platform_additions),
             ],
-            &[],
         );
     }
 
@@ -2694,8 +2719,7 @@ impl FlutterHandler {
         let session_ids = handlers
             .iter()
             .filter_map(|(session_id, handler)| {
-                // The soft renderer does not support multi-displays session for now.
-                if handler.displays.len() > 1 {
+                if handler.presents_textures(false) {
                     return None;
                 }
                 // A decoded frame is presentation-authorized only for an exact handler that owns
@@ -2706,8 +2730,12 @@ impl FlutterHandler {
                 handler.event_stream.as_ref().map(|_| *session_id)
             })
             .collect::<Vec<_>>();
-        let size = (rgba.w, rgba.h);
-        let notifications = self.offer_rgba_to_sessions(&session_ids, display, &mut rgba.raw, size);
+        let info = RgbaFrameInfo {
+            width: rgba.w,
+            height: rgba.h,
+            refresh_requests: self.refresh_requests.load(Ordering::Acquire),
+        };
+        let notifications = self.offer_rgba_to_sessions(&session_ids, display, &mut rgba.raw, info);
         if notifications.is_empty() {
             return;
         }
@@ -2747,7 +2775,7 @@ impl FlutterHandler {
             if !session.displays.contains(&display) {
                 continue;
             }
-            if use_texture_render || session.displays.len() > 1 {
+            if session.presents_textures(use_texture_render) {
                 let Some(stream) = &session.event_stream else {
                     continue;
                 };
@@ -3496,8 +3524,9 @@ pub fn session_set_size(
             width,
             height,
             || {
-                // Refused only once this network round has closed. The next round starts with a
-                // frame of its own.
+                // Refused if this network round has closed, or if a newer display list has already
+                // dropped this display. The next round starts with a frame of its own, and the
+                // newer list decides the selection again.
                 let requested = i32::try_from(display)
                     .map_err(|error| anyhow!(error))
                     .and_then(|display| s.refresh_video(display));
@@ -4008,38 +4037,29 @@ pub mod sessions {
         }
     }
 
+    /// Validates a selection, or returns `None` if the peer has since announced fewer displays.
     fn validate_display_selection(
         session: &FlutterSession,
         value: &[i32],
-    ) -> ResultType<Vec<usize>> {
+    ) -> ResultType<Option<Vec<usize>>> {
         if value.is_empty() {
             bail!("viewer display selection is empty");
         }
-        let peer_info = session.ui_handler.peer_info.read().unwrap();
-        let display_count = peer_info.displays.len();
-        if value.len() > display_count {
-            bail!(
-                "viewer display selection has {} entries for an inventory of {display_count}",
-                value.len()
-            );
-        }
         let mut seen = HashSet::with_capacity(value.len());
-        value
+        let displays = value
             .iter()
             .map(|display| {
                 let display = usize::try_from(*display)
                     .map_err(|_| anyhow!("viewer display selection is negative"))?;
-                if display >= display_count {
-                    bail!(
-                        "viewer display selection {display} is outside the peer inventory of {display_count}"
-                    );
-                }
                 if !seen.insert(display) {
                     bail!("viewer display selection repeats display {display}");
                 }
                 Ok(display)
             })
-            .collect()
+            .collect::<ResultType<Vec<_>>>()?;
+        let display_count = session.ui_handler.peer_info.read().unwrap().displays.len();
+        let announced = displays.iter().all(|display| *display < display_count);
+        Ok(announced.then_some(displays))
     }
 
     pub(super) fn ordered_display_selection_refresh(
@@ -4053,18 +4073,26 @@ pub mod sessions {
         }
     }
 
+    /// Admits the complete display selection of one UI session.
+    ///
+    /// Returns `false` if the selection was overtaken: the peer has announced fewer displays, or
+    /// the network round or the session has ended. Nothing changed then, and the UI is told about
+    /// the successor by an event of its own, so this is not an error.
     pub fn session_switch_display(
         session_id: SessionID,
         client_owner_id: SessionID,
         value: Vec<i32>,
-    ) -> ResultType<()> {
+    ) -> ResultType<bool> {
         for s in SESSIONS.read().unwrap().values() {
             let mut write_lock = s.ui_handler.session_handlers.write().unwrap();
             if let Some(handler) = write_lock.get(&session_id) {
                 if handler.client_owner_id.as_ref() != Some(&client_owner_id) {
                     bail!("viewer display selection is not owned by this UI client");
                 }
-                let displays = validate_display_selection(s, &value)?;
+                let Some(displays) = validate_display_selection(s, &value)? else {
+                    log::info!("display selection {value:?} was overtaken by a newer display list");
+                    return Ok(false);
+                };
 
                 let switch_display = (value.len() == 1).then_some(value[0]);
                 // Capture ownership follows the native session inventory on every
@@ -4087,15 +4115,24 @@ pub mod sessions {
                     .ok_or_else(|| anyhow!("viewer display selection owner disappeared"))?;
                 // Reserve the exact command round first, commit local renderer
                 // ownership while the command is still invisible, then publish it.
-                s.try_select_displays(switch_display, capture_set, refresh, || {
+                let round = s.sender.read().unwrap().clone();
+                let admission = s.try_select_displays(switch_display, capture_set, refresh, || {
                     handler.displays = displays;
                     s.ui_handler
                         .retire_rgba_displays_except(&session_id, &value);
-                })?;
-                return Ok(());
+                });
+                if let Err(error) = admission {
+                    if round.map_or(false, |round| round.is_open()) {
+                        return Err(error);
+                    }
+                    log::info!("display selection {value:?} was overtaken: {error}");
+                    return Ok(false);
+                }
+                return Ok(true);
             }
         }
-        bail!("viewer display selection session is no longer active")
+        log::info!("display selection {value:?} outlived its viewer session");
+        Ok(false)
     }
 
     #[inline]
@@ -4154,7 +4191,8 @@ pub mod sessions {
             bail!("viewer UI session identity is already active");
         }
         if let Some(s) = sessions.get(&(peer_id, conn_type)) {
-            let validated_displays = validate_display_selection(s, &displays)?;
+            let validated_displays = validate_display_selection(s, &displays)?
+                .ok_or_else(|| anyhow!("viewer display selection is outside the peer inventory"))?;
             let current_cursor = s.ui_handler.current_cursor.read().unwrap();
             let mut h =
                 FlutterHandler::session_handler_for_cursor_state(client_owner_id, &current_cursor);
@@ -4249,6 +4287,10 @@ pub mod sessions {
                 if handler.displays.is_empty() {
                     bail!("viewer video refresh has no exact UI-owner displays");
                 }
+                session
+                    .ui_handler
+                    .refresh_requests
+                    .fetch_add(1, Ordering::AcqRel);
                 for display in &handler.displays {
                     session.ui_handler.rearm_rgba_for_presentation_recovery(
                         session_id,
@@ -4968,10 +5010,22 @@ mod mobile_session_lifecycle_tests {
     use std::time::Duration;
 
     pub(super) static TEST_LOCK: Mutex<()> = Mutex::new(());
-    const TEST_RGBA_SIZE: (usize, usize) = (2, 2);
+    const TEST_RGBA_INFO: RgbaFrameInfo = RgbaFrameInfo {
+        width: 2,
+        height: 2,
+        refresh_requests: 0,
+    };
 
     fn test_ui_frame(pixels: Vec<u8>) -> Option<Vec<u8>> {
-        Some(ui_rgba_frame(&pixels, TEST_RGBA_SIZE))
+        Some(ui_rgba_frame(&pixels, TEST_RGBA_INFO))
+    }
+
+    fn rgba_info(width: usize, height: usize, refresh_requests: u64) -> RgbaFrameInfo {
+        RgbaFrameInfo {
+            width,
+            height,
+            refresh_requests,
+        }
     }
 
     fn initialized_test_session(peer_id: &str, conn_type: ConnType) -> FlutterSession {
@@ -5078,20 +5132,27 @@ mod mobile_session_lifecycle_tests {
         let mut old_frame = vec![1; 4];
         session
             .ui_handler
-            .offer_rgba_to_sessions(&[session_id], 0, &mut old_frame, TEST_RGBA_SIZE);
+            .offer_rgba_to_sessions(&[session_id], 0, &mut old_frame, TEST_RGBA_INFO);
         let mut selected_frame = vec![2; 4];
         session.ui_handler.offer_rgba_to_sessions(
             &[session_id],
             1,
             &mut selected_frame,
-            TEST_RGBA_SIZE,
+            TEST_RGBA_INFO,
         );
 
         assert!(sessions::session_switch_display(session_id, stale_owner, vec![1]).is_err());
         assert!(sessions::session_switch_display(session_id, current_owner, vec![-1]).is_err());
         assert!(sessions::session_switch_display(session_id, current_owner, vec![1, 1],).is_err());
-        assert!(sessions::session_switch_display(session_id, current_owner, vec![3]).is_err());
-        assert!(sessions::session_switch_display(session_id, current_owner, vec![1]).is_err());
+        // Overtaken by a shorter display list, and by the end of the network round.
+        assert!(
+            !sessions::session_switch_display(session_id, current_owner, vec![3])
+                .expect("a selection from a longer list is not an error")
+        );
+        assert!(
+            !sessions::session_switch_display(session_id, current_owner, vec![1])
+                .expect("a selection without a network round is not an error")
+        );
         {
             let handlers = session.ui_handler.session_handlers.read().unwrap();
             assert!(handlers.get(&session_id).unwrap().displays.is_empty());
@@ -5104,8 +5165,10 @@ mod mobile_session_lifecycle_tests {
 
         let (sender, mut receiver) = viewer_command_channel();
         *session.sender.write().unwrap() = Some(sender);
-        sessions::session_switch_display(session_id, current_owner, vec![1])
-            .expect("the exact current owner may admit one ordered display selection");
+        assert!(
+            sessions::session_switch_display(session_id, current_owner, vec![1])
+                .expect("the exact current owner may admit one ordered display selection")
+        );
 
         let command = receiver
             .recv()
@@ -6088,7 +6151,7 @@ mod mobile_session_lifecycle_tests {
         let mut mailbox = RgbaData::default();
         let mut first = vec![1; 16];
         assert_eq!(
-            mailbox.offer_swap(&mut first, TEST_RGBA_SIZE, || Some(1)),
+            mailbox.offer_swap(&mut first, TEST_RGBA_INFO, || Some(1)),
             RgbaOffer::Published(1)
         );
         assert_eq!(mailbox.data, vec![1; 16]);
@@ -6096,12 +6159,12 @@ mod mobile_session_lifecycle_tests {
 
         let mut second = vec![2; 16];
         assert_eq!(
-            mailbox.offer_swap(&mut second, TEST_RGBA_SIZE, || Some(2)),
+            mailbox.offer_swap(&mut second, TEST_RGBA_INFO, || Some(2)),
             RgbaOffer::Pending
         );
         let mut latest = vec![3; 16];
         assert_eq!(
-            mailbox.offer_swap(&mut latest, TEST_RGBA_SIZE, || Some(3)),
+            mailbox.offer_swap(&mut latest, TEST_RGBA_INFO, || Some(3)),
             RgbaOffer::Pending
         );
         assert_eq!(mailbox.data.as_ptr(), published_ptr);
@@ -6118,7 +6181,7 @@ mod mobile_session_lifecycle_tests {
 
         let mut next = vec![4; 16];
         assert_eq!(
-            mailbox.offer_swap(&mut next, TEST_RGBA_SIZE, || Some(2)),
+            mailbox.offer_swap(&mut next, TEST_RGBA_INFO, || Some(2)),
             RgbaOffer::Published(2)
         );
         assert_eq!(mailbox.take_latest(2), test_ui_frame(vec![4; 16]));
@@ -6129,7 +6192,7 @@ mod mobile_session_lifecycle_tests {
         let mut mailbox = RgbaData::default();
         let mut first = vec![1; 16];
         assert_eq!(
-            mailbox.offer_swap(&mut first, TEST_RGBA_SIZE, || Some(1)),
+            mailbox.offer_swap(&mut first, TEST_RGBA_INFO, || Some(1)),
             RgbaOffer::Published(1)
         );
 
@@ -6138,12 +6201,12 @@ mod mobile_session_lifecycle_tests {
 
         let mut second = vec![2; 16];
         assert_eq!(
-            mailbox.offer_swap(&mut second, TEST_RGBA_SIZE, || Some(3)),
+            mailbox.offer_swap(&mut second, TEST_RGBA_INFO, || Some(3)),
             RgbaOffer::Pending
         );
         let mut latest = vec![3; 16];
         assert_eq!(
-            mailbox.offer_swap(&mut latest, TEST_RGBA_SIZE, || Some(4)),
+            mailbox.offer_swap(&mut latest, TEST_RGBA_INFO, || Some(4)),
             RgbaOffer::Pending
         );
         assert_eq!(mailbox.rearm(|| Some(3)), RgbaRearm::Rearmed(3));
@@ -6169,12 +6232,12 @@ mod mobile_session_lifecycle_tests {
 
         let mut first = vec![1; 8];
         assert_eq!(
-            mailbox.offer_swap(&mut first, TEST_RGBA_SIZE, || Some(1)),
+            mailbox.offer_swap(&mut first, TEST_RGBA_INFO, || Some(1)),
             RgbaOffer::Published(1)
         );
         let mut pending = vec![2; 8];
         assert_eq!(
-            mailbox.offer_swap(&mut pending, TEST_RGBA_SIZE, || Some(2)),
+            mailbox.offer_swap(&mut pending, TEST_RGBA_INFO, || Some(2)),
             RgbaOffer::Pending
         );
         assert_eq!(mailbox.rearm(|| None), RgbaRearm::Exhausted);
@@ -6191,7 +6254,7 @@ mod mobile_session_lifecycle_tests {
         let mut frame = vec![1; 8];
         assert_eq!(
             handler
-                .offer_rgba_to_sessions(&[session_id], 4, &mut frame, TEST_RGBA_SIZE)
+                .offer_rgba_to_sessions(&[session_id], 4, &mut frame, TEST_RGBA_INFO)
                 .len(),
             1
         );
@@ -6213,23 +6276,23 @@ mod mobile_session_lifecycle_tests {
         let other_session_id = SessionID::new_v4();
         let mut first = vec![1; 8];
         let first_publication = handler
-            .offer_rgba_to_sessions(&[session_id], 4, &mut first, TEST_RGBA_SIZE)
+            .offer_rgba_to_sessions(&[session_id], 4, &mut first, TEST_RGBA_INFO)
             .first()
             .expect("the predecessor stream receives one publication")
             .1;
         let mut newest = vec![2; 8];
         assert!(handler
-            .offer_rgba_to_sessions(&[session_id], 4, &mut newest, TEST_RGBA_SIZE)
+            .offer_rgba_to_sessions(&[session_id], 4, &mut newest, TEST_RGBA_INFO)
             .is_empty());
         let mut stable = vec![4; 8];
         let stable_publication = handler
-            .offer_rgba_to_sessions(&[session_id], 9, &mut stable, TEST_RGBA_SIZE)
+            .offer_rgba_to_sessions(&[session_id], 9, &mut stable, TEST_RGBA_INFO)
             .first()
             .expect("the predecessor stream receives its second display publication")
             .1;
         let mut other = vec![3; 8];
         let other_publication = handler
-            .offer_rgba_to_sessions(&[other_session_id], 7, &mut other, TEST_RGBA_SIZE)
+            .offer_rgba_to_sessions(&[other_session_id], 7, &mut other, TEST_RGBA_INFO)
             .first()
             .expect("the unrelated stream receives one publication")
             .1;
@@ -6286,12 +6349,12 @@ mod mobile_session_lifecycle_tests {
         let session_id = SessionID::new_v4();
         let other_session_id = SessionID::new_v4();
         let mut first = vec![1; 8];
-        handler.offer_rgba_to_sessions(&[session_id], 4, &mut first, TEST_RGBA_SIZE);
+        handler.offer_rgba_to_sessions(&[session_id], 4, &mut first, TEST_RGBA_INFO);
         let mut second = vec![3; 8];
-        handler.offer_rgba_to_sessions(&[session_id], 9, &mut second, TEST_RGBA_SIZE);
+        handler.offer_rgba_to_sessions(&[session_id], 9, &mut second, TEST_RGBA_INFO);
         let mut other = vec![2; 8];
         let other_publication = handler
-            .offer_rgba_to_sessions(&[other_session_id], 7, &mut other, TEST_RGBA_SIZE)
+            .offer_rgba_to_sessions(&[other_session_id], 7, &mut other, TEST_RGBA_INFO)
             .first()
             .expect("the unrelated stream receives one publication")
             .1;
@@ -6322,7 +6385,7 @@ mod mobile_session_lifecycle_tests {
         let second = SessionID::new_v4();
         let mut initial = vec![10; 8];
         let publications =
-            handler.offer_rgba_to_sessions(&[first, second], 4, &mut initial, TEST_RGBA_SIZE);
+            handler.offer_rgba_to_sessions(&[first, second], 4, &mut initial, TEST_RGBA_INFO);
         assert_eq!(
             publications
                 .iter()
@@ -6339,7 +6402,7 @@ mod mobile_session_lifecycle_tests {
 
         let mut replacement = vec![20; 8];
         assert!(handler
-            .offer_rgba_to_sessions(&[first, second], 4, &mut replacement, TEST_RGBA_SIZE)
+            .offer_rgba_to_sessions(&[first, second], 4, &mut replacement, TEST_RGBA_INFO)
             .is_empty());
         assert_eq!(
             handler.take_latest_rgba(&first, 4, first_publication),
@@ -6370,7 +6433,7 @@ mod mobile_session_lifecycle_tests {
         let handler = FlutterHandler::default();
         let mut incoming = vec![7; 8];
         assert!(handler
-            .offer_rgba_to_sessions(&[], 0, &mut incoming, TEST_RGBA_SIZE)
+            .offer_rgba_to_sessions(&[], 0, &mut incoming, TEST_RGBA_INFO)
             .is_empty());
         assert_eq!(incoming, vec![7; 8]);
         assert!(handler.display_rgbas.read().unwrap().is_empty());
@@ -6382,11 +6445,11 @@ mod mobile_session_lifecycle_tests {
         let current = SessionID::new_v4();
         let other = SessionID::new_v4();
         let mut frame = vec![1; 4];
-        handler.offer_rgba_to_sessions(&[current], 0, &mut frame, TEST_RGBA_SIZE);
+        handler.offer_rgba_to_sessions(&[current], 0, &mut frame, TEST_RGBA_INFO);
         let mut frame = vec![2; 4];
-        handler.offer_rgba_to_sessions(&[current], 1, &mut frame, TEST_RGBA_SIZE);
+        handler.offer_rgba_to_sessions(&[current], 1, &mut frame, TEST_RGBA_INFO);
         let mut frame = vec![3; 4];
-        handler.offer_rgba_to_sessions(&[other], 0, &mut frame, TEST_RGBA_SIZE);
+        handler.offer_rgba_to_sessions(&[other], 0, &mut frame, TEST_RGBA_INFO);
 
         handler.retire_rgba_displays_except(&current, &[1]);
         let mailboxes = handler.display_rgbas.read().unwrap();
@@ -6620,15 +6683,15 @@ mod mobile_session_lifecycle_tests {
     }
 
     #[test]
-    fn rgba_take_returns_the_newest_pixels_with_their_own_decoder_size() {
+    fn rgba_take_returns_the_newest_pixels_with_their_own_description() {
         let mut mailbox = RgbaData::default();
         assert_eq!(
-            mailbox.offer_swap(&mut vec![1; 8], (2, 1), || Some(1)),
+            mailbox.offer_swap(&mut vec![1; 8], rgba_info(2, 1, 0), || Some(1)),
             RgbaOffer::Published(1)
         );
-        // The display changed size while the first frame was still untaken.
+        // The display changed size, and a frame was requested, while the first one was untaken.
         assert_eq!(
-            mailbox.offer_copy(&[2; 4], (1, 1), || panic!(
+            mailbox.offer_copy(&[2; 4], rgba_info(1, 1, 7), || panic!(
                 "an untaken frame was announced twice"
             )),
             RgbaOffer::Pending
@@ -6636,16 +6699,34 @@ mod mobile_session_lifecycle_tests {
         assert_eq!(
             mailbox.take_latest(1),
             Some(vec![
-                1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 2
+                1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 2
             ])
         );
 
+        let info = rgba_info(1, 2, 8);
         assert_eq!(
-            mailbox.offer_copy(&[3; 8], (1, 2), || Some(2)),
+            mailbox.offer_copy(&[3; 8], info, || Some(2)),
             RgbaOffer::Published(2)
         );
         assert_eq!(mailbox.rearm(|| Some(3)), RgbaRearm::Rearmed(3));
-        assert_eq!(mailbox.take_latest(3), Some(ui_rgba_frame(&[3; 8], (1, 2))));
+        assert_eq!(mailbox.take_latest(3), Some(ui_rgba_frame(&[3; 8], info)));
+    }
+
+    #[test]
+    fn the_renderer_follows_the_admitted_selection_in_both_directions() {
+        for (displays, use_texture_render, textures) in [
+            (vec![0], false, false),
+            (vec![0, 1], false, true),
+            (vec![0], false, false),
+            (vec![0], true, true),
+            (vec![0, 1], true, true),
+        ] {
+            let handler = SessionHandler {
+                displays,
+                ..Default::default()
+            };
+            assert_eq!(handler.presents_textures(use_texture_render), textures);
+        }
     }
 
     #[test]
@@ -6680,7 +6761,7 @@ mod mobile_session_lifecycle_tests {
         };
 
         let old_publication =
-            handler.offer_rgba_to_sessions(&[session_id], 4, &mut vec![1; 16], TEST_RGBA_SIZE)[0].1;
+            handler.offer_rgba_to_sessions(&[session_id], 4, &mut vec![1; 16], TEST_RGBA_INFO)[0].1;
         handler.set_peer_info(&PeerInfo::new());
         assert_eq!(
             handler.take_latest_rgba(&session_id, 4, old_publication),
@@ -6693,7 +6774,7 @@ mod mobile_session_lifecycle_tests {
 
         // The successor's first frame is announced even though the predecessor's was never taken.
         let publication =
-            handler.offer_rgba_to_sessions(&[session_id], 4, &mut vec![2; 16], TEST_RGBA_SIZE)[0].1;
+            handler.offer_rgba_to_sessions(&[session_id], 4, &mut vec![2; 16], TEST_RGBA_INFO)[0].1;
         assert!(publication > old_publication);
         renderer
             .map_display_sessions
@@ -6702,9 +6783,41 @@ mod mobile_session_lifecycle_tests {
             .get_mut(&4)
             .unwrap()
             .render_notified = true;
-        handler.update_use_texture_render();
+        handler.change_renderer("");
         assert_eq!(handler.take_latest_rgba(&session_id, 4, publication), None);
         assert!(!notified());
+    }
+
+    #[test]
+    fn refresh_requests_follow_the_current_display_list() {
+        let session = initialized_test_session("refresh-inventory", ConnType::DEFAULT_CONN);
+        let (sender, receiver) = viewer_video_refresh_channel();
+        *session.video_refresh_sender.write().unwrap() = Some(sender);
+        session.lc.write().unwrap().version = hbb_common::get_version_number("1.4.7");
+        let announce = |count: usize| {
+            let mut peer_info = PeerInfo::new();
+            peer_info.displays = (0..count).map(|_| DisplayInfo::new()).collect();
+            session.lc.write().unwrap().peer_info = Some(peer_info);
+        };
+
+        announce(2);
+        assert!(session.refresh_video(2).is_err());
+        announce(3);
+        session
+            .refresh_video(2)
+            .expect("an added display may request a frame");
+        assert_eq!(
+            receiver.try_recv(),
+            Some(ViewerVideoRefreshRequest::Display(2))
+        );
+
+        // Incoming video for display zero is accepted without a list, so its decoder must be able
+        // to recover without one.
+        announce(0);
+        session
+            .refresh_video(0)
+            .expect("display zero stays valid without a list");
+        assert!(session.refresh_video(1).is_err());
     }
 
     #[test]
@@ -6758,19 +6871,19 @@ mod mobile_session_lifecycle_tests {
         let mut mailbox = RgbaData::default();
         let mut frame = vec![1; 4];
         assert_eq!(
-            mailbox.offer_swap(&mut frame, TEST_RGBA_SIZE, || None),
+            mailbox.offer_swap(&mut frame, TEST_RGBA_INFO, || None),
             RgbaOffer::Exhausted
         );
         assert!(!mailbox.valid);
         assert!(mailbox.data.is_empty());
 
         assert_eq!(
-            mailbox.offer_swap(&mut frame, TEST_RGBA_SIZE, || Some(1)),
+            mailbox.offer_swap(&mut frame, TEST_RGBA_INFO, || Some(1)),
             RgbaOffer::Published(1)
         );
         let mut pending = vec![2; 4];
         assert_eq!(
-            mailbox.offer_swap(&mut pending, TEST_RGBA_SIZE, || Some(2)),
+            mailbox.offer_swap(&mut pending, TEST_RGBA_INFO, || Some(2)),
             RgbaOffer::Pending
         );
         assert_eq!(mailbox.take_latest(1), test_ui_frame(vec![2; 4]));
@@ -6786,7 +6899,7 @@ mod mobile_session_lifecycle_tests {
         let second = SessionID::new_v4();
         let mut frame = vec![3; 4];
         assert!(handler
-            .offer_rgba_to_sessions(&[first, second], 7, &mut frame, TEST_RGBA_SIZE)
+            .offer_rgba_to_sessions(&[first, second], 7, &mut frame, TEST_RGBA_INFO)
             .is_empty());
         assert_eq!(frame, vec![3; 4]);
         assert!(handler.display_rgbas.read().unwrap().is_empty());

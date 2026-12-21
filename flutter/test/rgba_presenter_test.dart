@@ -15,12 +15,15 @@ import 'package:uuid/uuid.dart';
 
 const _owner = 'viewer';
 
-Uint8List _nativeFrame(int shade, {int width = 2, int height = 2}) {
-  final bytes = Uint8List(16 + width * height * 4);
-  bytes.fillRange(16, bytes.length, shade);
+/// [requests] is how many frames had been requested when this one was decoded.
+Uint8List _nativeFrame(int shade,
+    {int width = 2, int height = 2, int requests = 0}) {
+  final bytes = Uint8List(24 + width * height * 4);
+  bytes.fillRange(24, bytes.length, shade);
   ByteData.sublistView(bytes)
     ..setUint64(0, width, Endian.little)
-    ..setUint64(8, height, Endian.little);
+    ..setUint64(8, height, Endian.little)
+    ..setUint64(16, requests, Endian.little);
   return bytes;
 }
 
@@ -400,10 +403,34 @@ void main() {
     expect(session.imageModel.image!.height, 3);
   });
 
-  _presenterTest('frames that cannot be shown fail visibly after 3 requests',
+  _presenterTest('frames decoded before a request do not count as its answer',
       (session) async {
     session.canvasModel.refuses = true;
-    session.onRequest = () => session.mailbox.offer(_nativeFrame(20));
+    final gate = session.canvasModel.gate = Completer<void>();
+    session.mailbox.offer(_nativeFrame(10));
+    session.mailbox.offer(_nativeFrame(20));
+    await _until(() => session.canvasModel.held == 2, 'two held conversions');
+    session.mailbox.offer(_nativeFrame(30));
+    session.canvasModel.gate = null;
+    gate.complete();
+    await _until(() => !session.mailbox.untaken, 'the waiting frame');
+    await session.idle();
+    session.mailbox.offer(_nativeFrame(40));
+    await session.idle();
+    expect(session.requests, 1);
+    expect(session.failures, isEmpty);
+
+    session.canvasModel.refuses = false;
+    session.mailbox.offer(_nativeFrame(50, requests: 1));
+    await session.committed(5);
+    expect(await session.shade(), 50);
+  });
+
+  _presenterTest('the session fails visibly after 3 failed replacements',
+      (session) async {
+    session.canvasModel.refuses = true;
+    session.onRequest = () => session.mailbox
+        .offer(_nativeFrame(20, requests: session.requests));
     session.mailbox.offer(_nativeFrame(10));
     await _until(() => session.failures.isNotEmpty, 'a visible failure');
     expect(session.requests, 3);
@@ -416,7 +443,7 @@ void main() {
     session.canvasModel.refuses = true;
     session.onRequest = () {
       session.canvasModel.refuses = false;
-      session.mailbox.offer(_nativeFrame(20));
+      session.mailbox.offer(_nativeFrame(20, requests: session.requests));
     };
     session.mailbox.offer(_nativeFrame(10));
     await session.committed(2);
@@ -445,16 +472,16 @@ void main() {
     final padded = RgbaFrame.fromNative(Uint8List.fromList(
         [..._nativeFrame(7, width: 2, height: 2), ...List.filled(8, 0)]));
     expect(padded.rowBytes, 12);
-    expect(() => RgbaFrame.fromNative(Uint8List(15)), throwsRangeError);
+    expect(() => RgbaFrame.fromNative(Uint8List(23)), throwsRangeError);
     expect(() => RgbaFrame.fromNative(_nativeFrame(7, width: 0)),
         throwsArgumentError);
     expect(
         () => RgbaFrame.fromNative(
-            Uint8List.sublistView(_nativeFrame(7), 0, 16 + 15)),
+            Uint8List.sublistView(_nativeFrame(7), 0, 24 + 15)),
         throwsArgumentError);
     expect(
         () => RgbaFrame.fromNative(
-            Uint8List.sublistView(_nativeFrame(7), 0, 16 + 8)),
+            Uint8List.sublistView(_nativeFrame(7), 0, 24 + 8)),
         throwsArgumentError);
   });
 }

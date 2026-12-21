@@ -7,6 +7,7 @@ import 'dart:ui' as ui;
 
 import 'package:bot_toast/bot_toast.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -119,7 +120,7 @@ class _SoftwareRgbaPublication {
 
 /// One decoded picture with the size its decoder gave it.
 class RgbaFrame {
-  RgbaFrame(this.width, this.height, this.pixels) {
+  RgbaFrame(this.width, this.height, this.pixels, {this.refreshRequests = 0}) {
     if (width <= 0 ||
         height <= 0 ||
         pixels.length % height != 0 ||
@@ -128,20 +129,24 @@ class RgbaFrame {
     }
   }
 
-  /// Reads the native form: width and height as little-endian 64-bit integers,
-  /// then the pixel rows.
+  /// Reads the native form: width, height and request count as little-endian
+  /// 64-bit integers, then the pixel rows.
   factory RgbaFrame.fromNative(Uint8List bytes) {
-    const headerBytes = 16;
+    const headerBytes = 24;
     final header = ByteData.sublistView(bytes, 0, headerBytes);
     return RgbaFrame(
         header.getUint64(0, Endian.little),
         header.getUint64(8, Endian.little),
-        Uint8List.sublistView(bytes, headerBytes));
+        Uint8List.sublistView(bytes, headerBytes),
+        refreshRequests: header.getUint64(16, Endian.little));
   }
 
   final int width;
   final int height;
   final Uint8List pixels;
+
+  /// How many frames had been requested when this one was decoded.
+  final int refreshRequests;
 
   int get rowBytes => pixels.length ~/ height;
 }
@@ -319,12 +324,69 @@ class CachedPeerData {
   }
 }
 
+/// The native display commands of one session.
+abstract class DisplayCommands {
+  /// Submits the complete selection of one view. Completes with false if it was
+  /// overtaken by a newer display list or by the end of the network round, and
+  /// throws if it was refused.
+  Future<bool> select(
+      SessionID sessionId, SessionID clientOwnerId, List<int> displays);
+
+  /// Returns an error text, or an empty string on success.
+  String registerSize(SessionID sessionId, SessionID clientOwnerId, int display,
+      int width, int height);
+
+  bool isOptionOn(SessionID sessionId, String option);
+}
+
+class _SessionDisplayCommands implements DisplayCommands {
+  const _SessionDisplayCommands();
+
+  @override
+  Future<bool> select(SessionID sessionId, SessionID clientOwnerId,
+      List<int> displays) async {
+    // The browser bridge reports no outcome.
+    final Future<Object?> admission = bind.sessionSwitchDisplay(
+        sessionId: sessionId,
+        clientOwnerId: clientOwnerId,
+        value: Int32List.fromList(displays));
+    return await admission != false;
+  }
+
+  @override
+  String registerSize(SessionID sessionId, SessionID clientOwnerId, int display,
+          int width, int height) =>
+      bind.sessionSetSizeSync(
+          sessionId: sessionId,
+          clientOwnerId: clientOwnerId,
+          display: display,
+          width: width,
+          height: height);
+
+  @override
+  bool isOptionOn(SessionID sessionId, String option) =>
+      bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: option);
+}
+
+enum _DisplaySelection {
+  admitted,
+
+  /// A newer display list or connection round will decide the selection again.
+  overtaken,
+
+  /// The native side refused the request itself, and the user has been told.
+  refused,
+}
+
 class FfiModel with ChangeNotifier {
   final int Function(String, String) _compareVersion;
+  final DisplayCommands _displayCommands;
   CachedPeerData cachedPeerData = CachedPeerData();
   PeerInfo _pi = PeerInfo();
   Rect? _rect;
   int _displayTopologyRevision = 0;
+  // The connected round still has to be told which displays this view shows.
+  bool _displaySelectionOwed = false;
 
   var _inputBlocked = false;
   final _permissions = <String, bool>{};
@@ -383,8 +445,11 @@ class FfiModel with ChangeNotifier {
     _inputBlocked = v;
   }
 
-  FfiModel(this.parent, {int Function(String, String) compareVersion = versionCmp})
-      : _compareVersion = compareVersion {
+  FfiModel(this.parent,
+      {int Function(String, String) compareVersion = versionCmp,
+      DisplayCommands? displayCommands})
+      : _compareVersion = compareVersion,
+        _displayCommands = displayCommands ?? const _SessionDisplayCommands() {
     clear();
     virtualMouseMode = VirtualMouseMode(this);
   }
@@ -499,6 +564,7 @@ class FfiModel with ChangeNotifier {
   clear() {
     _presentationReady.clear();
     ++_displayTopologyRevision;
+    _displaySelectionOwed = false;
     cachedPeerData = CachedPeerData();
     _pi = PeerInfo();
     _rect = null;
@@ -1302,26 +1368,19 @@ class FfiModel with ChangeNotifier {
     } else {
       final displays = _pi.getCurDisplays();
       if (displays.length == 1) {
-        final error = bind.sessionSetSizeSync(
-          sessionId: sessionId,
-          clientOwnerId: expectedClientOwnerId,
-          display:
-              pi.currentDisplay == kAllDisplayValue ? 0 : pi.currentDisplay,
-          width: displays[0].width,
-          height: displays[0].height,
-        );
+        final error = _displayCommands.registerSize(
+            sessionId,
+            expectedClientOwnerId,
+            pi.currentDisplay == kAllDisplayValue ? 0 : pi.currentDisplay,
+            displays[0].width,
+            displays[0].height);
         if (error.isNotEmpty) {
           throw StateError(error);
         }
       } else {
         for (int i = 0; i < displays.length; ++i) {
-          final error = bind.sessionSetSizeSync(
-            sessionId: sessionId,
-            clientOwnerId: expectedClientOwnerId,
-            display: i,
-            width: displays[i].width,
-            height: displays[i].height,
-          );
+          final error = _displayCommands.registerSize(sessionId,
+              expectedClientOwnerId, i, displays[i].width, displays[i].height);
           if (error.isNotEmpty) {
             throw StateError(error);
           }
@@ -1330,13 +1389,85 @@ class FfiModel with ChangeNotifier {
     }
   }
 
+  /// The view to show once the peer has [displayCount] displays.
+  ///
+  /// The all-displays view needs at least two. With one left it becomes the view
+  /// of that display, which is also how the native side renders it.
+  int _displayViewFor(int displayCount) {
+    final view = _pi.currentDisplay;
+    if (view == kAllDisplayValue) return displayCount == 1 ? 0 : view;
+    if (view >= 0 && view < displayCount) return view;
+    final primary = _pi.primaryDisplay;
+    return primary >= 0 && primary < displayCount ? primary : 0;
+  }
+
+  /// The displays that [view] shows out of [displayCount], or none if the peer
+  /// has no such view.
+  List<int> _displaysOfView(int view, int displayCount) {
+    if (view == kAllDisplayValue) {
+      return displayCount > 1
+          ? List.generate(displayCount, (index) => index)
+          : const [];
+    }
+    return view >= 0 && view < displayCount ? [view] : const [];
+  }
+
+  /// Makes the native selection match [view], unless it already does.
+  Future<_DisplaySelection> _selectDisplayView(int view, int displayCount,
+      SessionID sessionId, int expectedTopologyRevision) async {
+    final displays = _displaysOfView(view, displayCount);
+    if (!_displaySelectionOwed &&
+        listEquals(displays, _pi.selectedDisplays)) {
+      return _DisplaySelection.admitted;
+    }
+    return _selectDisplays(displays, sessionId, expectedTopologyRevision);
+  }
+
+  /// Submits [displays] as the complete native selection and records it once it
+  /// is admitted. The caller runs in the ordered state lane.
+  Future<_DisplaySelection> _selectDisplays(List<int> displays,
+      SessionID sessionId, int expectedTopologyRevision) async {
+    final ffi = parent.target;
+    if (ffi == null ||
+        !isCurrentDisplayTopology(sessionId, expectedTopologyRevision)) {
+      return _DisplaySelection.overtaken;
+    }
+    final bool admitted;
+    try {
+      admitted = await _displayCommands.select(
+          sessionId, ffi.clientOwnerId, displays);
+    } catch (error) {
+      if (!_isCurrentSession(sessionId)) return _DisplaySelection.overtaken;
+      debugPrint('Display selection failed: $error');
+      handleMsgBox({
+        'type': 'error',
+        'title': 'Connection Error',
+        'text': 'Display selection failed: $error',
+        'link': '',
+        'hasRetry': 'false',
+      }, sessionId, ffi.id);
+      return _DisplaySelection.refused;
+    }
+    if (!admitted ||
+        !isCurrentDisplayTopology(sessionId, expectedTopologyRevision)) {
+      return _DisplaySelection.overtaken;
+    }
+    final leavesTextures = _pi.forceTextureRender && displays.length == 1;
+    _pi.selectedDisplays = List.unmodifiable(displays);
+    _displaySelectionOwed = false;
+    if (leavesTextures) {
+      // The image is older than the textures that have just been left.
+      ffi.imageModel.clearImage();
+    }
+    return _DisplaySelection.admitted;
+  }
+
   /// Handle the peer info event based on [evt].
   Future<void> handlePeerInfo(Map<String, dynamic> evt, String peerId,
       bool isCache, SessionID expectedSessionId) async {
     final topologyRevision =
         _beginDisplayTopologyMutation(expectedSessionId);
     if (topologyRevision == null) return;
-    final previousCurrentDisplay = _pi.currentDisplay;
     final restoreDisplaySelection = !isCache && _pi.isSet.value;
     final preserveDisplaySelection = isCache || restoreDisplaySelection;
     parent.target?.chatModel.voiceCallStatus.value = VoiceCallStatus.notStarted;
@@ -1379,6 +1510,8 @@ class FfiModel with ChangeNotifier {
                 id: peerId, connType: parent.target!.connType.index) <=
             1) {
       _pi.currentDisplay = currentDisplay;
+      // The native side bound this display before it announced the peer.
+      _pi.selectedDisplays = [currentDisplay];
     }
 
     try {
@@ -1428,28 +1561,35 @@ class FfiModel with ChangeNotifier {
       for (int i = 0; i < displays.length; ++i) {
         newDisplays.add(evtToDisplay(displays[i]));
       }
-      _pi.displays.value = newDisplays;
-      _pi.displaysCount.value = _pi.displays.length;
-      if (restoreDisplaySelection) {
-        final ffi = parent.target;
-        final reconnectDisplays = previousCurrentDisplay == kAllDisplayValue
-            ? List.generate(_pi.displays.length, (index) => index)
-            : [previousCurrentDisplay];
-        if (ffi == null ||
-            reconnectDisplays.isEmpty ||
-            !await selectRemoteDisplays(
-                ffi, expectedSessionId, reconnectDisplays,
-                expectedTopologyRevision: topologyRevision)) {
-          ffi?._reportSessionStreamFailure(expectedSessionId, peerId,
+      var view = _pi.currentDisplay;
+      var listApplies = true;
+      if (preserveDisplaySelection && newDisplays.isNotEmpty) {
+        // A new connection starts from the peer's own display, so tell it again
+        // what this view shows, even if the native side already agrees.
+        if (restoreDisplaySelection) _displaySelectionOwed = true;
+        view = _displayViewFor(newDisplays.length);
+        final selection = await _selectDisplayView(view, newDisplays.length,
+            expectedSessionId, topologyRevision);
+        if (!isCurrentDisplayTopology(
+            expectedSessionId, topologyRevision)) return;
+        if (selection == _DisplaySelection.refused) {
+          parent.target?._reportSessionStreamFailure(expectedSessionId, peerId,
               'The previous display selection could not be restored');
           return;
         }
-        if (!isCurrentDisplayTopology(
-            expectedSessionId, topologyRevision)) return;
+        // If the selection was overtaken, the newer list or round restores it.
+        listApplies = selection == _DisplaySelection.admitted;
       }
-      if (_pi.currentDisplay < _pi.displays.length) {
-        if (!await updateCurDisplay(
-            expectedSessionId, topologyRevision)) return;
+      if (listApplies) {
+        _pi.displays.value = newDisplays;
+        _pi.displaysCount.value = _pi.displays.length;
+        if (view != _pi.currentDisplay) {
+          if (!await _applyDisplaySwitch(view, expectedSessionId, peerId,
+              expectedTopologyRevision: topologyRevision)) return;
+        } else if (_pi.currentDisplay < _pi.displays.length) {
+          if (!await updateCurDisplay(
+              expectedSessionId, topologyRevision)) return;
+        }
       }
       if (displays.isNotEmpty) {
         _reconnects = 1;
@@ -1527,10 +1667,9 @@ class FfiModel with ChangeNotifier {
     // 0 is assumed to be the primary display here, for now.
 
     // move to the first display and set fullscreen
-    final ffi = parent.target;
-    if (ffi == null ||
-        !await selectRemoteDisplays(ffi, expectedSessionId, [0],
-            expectedTopologyRevision: expectedTopologyRevision)) {
+    if (await _selectDisplays(
+            [0], expectedSessionId, expectedTopologyRevision) !=
+        _DisplaySelection.admitted) {
       return;
     }
     if (!await _applyDisplaySwitch(0, expectedSessionId, peerId,
@@ -1601,63 +1740,39 @@ class FfiModel with ChangeNotifier {
       for (int i = 0; i < displays.length; ++i) {
         newDisplays.add(evtToDisplay(displays[i]));
       }
-      if (_pi.currentDisplay == kAllDisplayValue &&
-          newDisplays.isNotEmpty &&
-          newDisplays.length != _pi.displays.length) {
-        // This view shows every display, but the native side captures, sizes and
-        // accepts textures only for selected ones. Select them before the new
-        // list makes the view create their textures.
-        final ffi = parent.target;
-        if (ffi == null ||
-            !await selectRemoteDisplays(ffi, sessionId,
-                List.generate(newDisplays.length, (index) => index),
-                expectedTopologyRevision: topologyRevision)) {
-          return;
-        }
+      final previousView = _pi.currentDisplay;
+      final view = _displayViewFor(newDisplays.length);
+      // Select before publishing the list. The widgets create a texture for a new
+      // display at once, and the native side accepts it only for a selected one.
+      if (newDisplays.isNotEmpty &&
+          await _selectDisplayView(
+                  view, newDisplays.length, sessionId, topologyRevision) !=
+              _DisplaySelection.admitted) {
+        return;
       }
       _pi.displays.value = newDisplays;
       _pi.displaysCount.value = _pi.displays.length;
 
-      if (_pi.currentDisplay == kAllDisplayValue) {
-        if (!await updateCurDisplay(sessionId, topologyRevision)) return;
-      } else {
-        if (_pi.currentDisplay >= 0 &&
-            _pi.currentDisplay < _pi.displays.length) {
-          if (!await updateCurDisplay(sessionId, topologyRevision)) return;
-        } else {
-          if (_pi.displays.isNotEmpty) {
-            // Notify to switch display
-            msgBox(sessionId, 'custom-nook-nocancel-hasclose-info', 'Prompt',
-                'display_is_plugged_out_msg', '', parent.target!.dialogManager);
-            final isPeerPrimaryDisplayValid =
-                pi.primaryDisplay == kInvalidDisplayIndex ||
-                    pi.primaryDisplay >= pi.displays.length;
-            final newDisplay =
-                isPeerPrimaryDisplayValid ? 0 : pi.primaryDisplay;
-            final ffi = parent.target;
-            if (ffi == null ||
-                !await selectRemoteDisplays(ffi, sessionId, [newDisplay],
-                    expectedTopologyRevision: topologyRevision)) {
-              return;
-            }
-            if (!isCurrentDisplayTopology(sessionId, topologyRevision)) {
-              return;
-            }
-
-            if (_pi.isSupportMultiUiSession) {
-              // If the peer supports multi-ui-session, no switch display message will be send back.
-              // We need to update the display manually.
-              if (!await _applyDisplaySwitch(newDisplay, sessionId, peerId,
-                  expectedTopologyRevision: topologyRevision)) return;
-            }
-          } else {
-            final owner = parent.target;
-            if (owner == null) return;
-            msgBox(sessionId, 'nocancel-error', 'Prompt', 'No Displays', '',
-                owner.dialogManager,
-                onSubmit: owner.viewCloseCallback(sessionId));
-          }
+      if (newDisplays.isEmpty && previousView != kAllDisplayValue) {
+        final owner = parent.target;
+        if (owner == null) return;
+        msgBox(sessionId, 'nocancel-error', 'Prompt', 'No Displays', '',
+            owner.dialogManager,
+            onSubmit: owner.viewCloseCallback(sessionId));
+      } else if (view != previousView) {
+        if (previousView != kAllDisplayValue) {
+          // Notify to switch display
+          msgBox(sessionId, 'custom-nook-nocancel-hasclose-info', 'Prompt',
+              'display_is_plugged_out_msg', '', parent.target!.dialogManager);
         }
+        if (_pi.isSupportMultiUiSession) {
+          // If the peer supports multi-ui-session, no switch display message will be send back.
+          // We need to update the display manually.
+          if (!await _applyDisplaySwitch(view, sessionId, peerId,
+              expectedTopologyRevision: topologyRevision)) return;
+        }
+      } else {
+        if (!await updateCurDisplay(sessionId, topologyRevision)) return;
       }
       if (!isCurrentDisplayTopology(sessionId, topologyRevision)) return;
       final canvas = parent.target!.canvasModel;
@@ -1707,23 +1822,22 @@ class FfiModel with ChangeNotifier {
       Map<String, dynamic> evt, SessionID sessionId, String peerId) async {
     if (!_isCurrentSession(sessionId)) return;
     final display = int.tryParse(evt['display_idx'] ?? '');
-    // The peer only proposes a display. This viewer follows it when its user
-    // enabled that, and only to another display the peer has announced.
+    // The peer only proposes a display, with the same message for its cursor and
+    // its window focus. This viewer follows it when its user enabled either, and
+    // only to another display that the peer has announced.
     if (display == null ||
         display < 0 ||
         display >= pi.displays.length ||
         display == pi.currentDisplay ||
         pi.currentDisplay == kAllDisplayValue ||
-        !bind.sessionGetToggleOptionSync(
-            sessionId: sessionId, arg: 'follow-remote-window')) {
+        !const ['follow-remote-cursor', 'follow-remote-window'].any(
+            (option) => _displayCommands.isOptionOn(sessionId, option))) {
       return;
     }
     final topologyRevision = _beginDisplayTopologyMutation(sessionId);
     if (topologyRevision == null) return;
-    final ffi = parent.target;
-    if (ffi == null ||
-        !await selectRemoteDisplays(ffi, sessionId, [display],
-            expectedTopologyRevision: topologyRevision)) {
+    if (await _selectDisplays([display], sessionId, topologyRevision) !=
+        _DisplaySelection.admitted) {
       return;
     }
     if (!await _applyDisplaySwitch(display, sessionId, peerId,
@@ -1752,11 +1866,13 @@ class FfiModel with ChangeNotifier {
           applied = true;
           return;
         }
-        if (!await selectRemoteDisplays(ffi, sessionId, displays,
-            expectedTopologyRevision: topologyRevision)) return;
-        if (pi.forceTextureRender && display != kAllDisplayValue) {
-          ffi.imageModel.clearImage();
+        // This waited its turn, so the list it was chosen from may be gone.
+        if (displays.isEmpty ||
+            !listEquals(displays, _displaysOfView(display, pi.displays.length))) {
+          return;
         }
+        if (await _selectDisplays(displays, sessionId, topologyRevision) !=
+            _DisplaySelection.admitted) return;
         applied = await _applyDisplaySwitch(display, sessionId, ffi.id,
             updateCursorPos: updateCursorPos);
       });
@@ -4743,9 +4859,9 @@ class RgbaPresenter<Owner> {
         _takeLatest = takeLatest,
         _requestFrame = requestFrame;
 
-  /// Replacements requested in a row, without one committed image, before the
-  /// session fails visibly.
-  static const maxUnansweredRequests = 3;
+  /// Replacements that may fail in a row, without one committed image, before
+  /// the session fails visibly.
+  static const maxFailedReplacements = 3;
 
   final SessionID sessionId;
   final SessionID clientOwnerId;
@@ -4753,7 +4869,11 @@ class RgbaPresenter<Owner> {
   final SessionEventQueue<Owner> _sessionEvents;
   final Uint8List? Function(int display, int publication) _takeLatest;
   final Future<void> Function() _requestFrame;
-  int _unansweredRequests = 0;
+  int _replacements = 0;
+  int _requests = 0;
+  // The request count of the frame whose loss led to the latest request. Frames
+  // with a higher count were decoded after that request.
+  int? _replacedAt;
   bool _stageReported = false;
 
   /// Whether the first committed image has reported its stage timings.
@@ -4815,13 +4935,15 @@ class RgbaPresenter<Owner> {
   /// Runs one web frame, whose bytes the lane already owns. The browser core
   /// passes no size, so the pixel count is the only check available.
   Future<void> presentWebFrame(int display, Uint8List pixels,
-          {required bool Function() ownsLane}) =>
-      _present(
-          display,
-          (width, height) => pixels.length == width * height * 4
-              ? RgbaFrame(width, height, pixels)
-              : null,
-          ownsLane: ownsLane);
+      {required bool Function() ownsLane}) {
+    final refreshRequests = _requests;
+    return _present(
+        display,
+        (width, height) => pixels.length == width * height * 4
+            ? RgbaFrame(width, height, pixels, refreshRequests: refreshRequests)
+            : null,
+        ownsLane: ownsLane);
+  }
 
   /// Ends the wait for a first image after a native texture received one. The
   /// native side announces that only once per round.
@@ -4856,7 +4978,7 @@ class RgbaPresenter<Owner> {
           expectedPresentationRevision: authority.presentation);
       switch (outcome) {
         case RgbaOutcome.committed:
-          _unansweredRequests = 0;
+          _replacements = 0;
           onCommitted?.call();
           return _announceImage(ownsFrame, imageGeometryInitialized: true);
         case RgbaOutcome.superseded:
@@ -4864,7 +4986,7 @@ class RgbaPresenter<Owner> {
         case RgbaOutcome.moved:
           continue;
         case RgbaOutcome.failed:
-          await _requestReplacement();
+          await _requestReplacement(frame.refreshRequests);
           return false;
       }
     }
@@ -4920,16 +5042,27 @@ class RgbaPresenter<Owner> {
     }
   }
 
-  Future<void> _requestReplacement() async {
-    if (_unansweredRequests >= maxUnansweredRequests) {
+  /// Requests a frame in place of one that could not be shown.
+  /// [refreshRequests] is the request count that frame was decoded under.
+  Future<void> _requestReplacement(int refreshRequests) async {
+    final replacedAt = _replacedAt;
+    if (replacedAt != null && refreshRequests <= replacedAt) {
+      // Decoded before the latest request, whose answer is still to come.
+      return;
+    }
+    if (_replacements >= maxFailedReplacements) {
       throw StateError('decoded frames cannot be shown');
     }
-    _unansweredRequests += 1;
+    _replacements += 1;
+    _replacedAt = refreshRequests;
+    _requests += 1;
     try {
       await _requestFrame();
     } catch (error) {
-      // The request is refused only when its network round or session has ended.
-      // The next round starts with a frame of its own.
+      // Refused if the network round or session has ended, or if a newer list has
+      // dropped a selected display. The next round starts with a frame of its
+      // own, and the newer list decides the selection again.
+      _replacedAt = null;
       debugPrint('Replacement frame request failed: ${error.runtimeType}');
     }
   }
@@ -5948,6 +6081,7 @@ class FFI {
         return activeSessionId;
       }
       ffiModel.pi.currentDisplay = display;
+      ffiModel.pi.selectedDisplays = List.unmodifiable(displays);
       // This existing-window display owner was committed synchronously by
       // sessionAddExistedSync above, so native texture publication may begin
       // before cached peer state is replayed. A fresh peer has no selected
@@ -5993,9 +6127,14 @@ class FFI {
       CanvasUpdateOwner owner, bool imageGeometryInitialized) async {
     if (!owner.isCurrent) return false;
     if (!imageGeometryInitialized) {
-      final initialized = await canvasModel.updateViewStyle(owner: owner) &&
-          await canvasModel.updateScrollStyle(owner: owner) &&
-          await canvasModel.initializeEdgeScrollEdgeThickness(owner: owner);
+      var initialized = false;
+      try {
+        initialized = await canvasModel.updateViewStyle(owner: owner) &&
+            await canvasModel.updateScrollStyle(owner: owner) &&
+            await canvasModel.initializeEdgeScrollEdgeThickness(owner: owner);
+      } catch (error) {
+        debugPrint('First-image preference failed: ${error.runtimeType}');
+      }
       if (!initialized && owner.isCurrent) {
         // The picture is already visible. A newer view choice or an unreadable
         // preference must not leave the waiting state over it.
@@ -6244,6 +6383,9 @@ class PeerInfo with ChangeNotifier {
   bool sasEnabled = false;
   bool isSupportMultiUiSession = false;
   int currentDisplay = 0;
+
+  /// The displays that the native side has admitted for this view.
+  List<int> selectedDisplays = const [];
   int primaryDisplay = kInvalidDisplayIndex;
   RxList<Display> displays = <Display>[].obs;
   Features features = Features();
@@ -6305,7 +6447,9 @@ class PeerInfo with ChangeNotifier {
 
   bool get isSupportMultiDisplay =>
       (isDesktop || isWebDesktop) && isSupportMultiUiSession;
-  bool get forceTextureRender => currentDisplay == kAllDisplayValue;
+  /// One image can show only one display. The native side applies the same rule
+  /// to the same selection (`SessionHandler::presents_textures`).
+  bool get forceTextureRender => selectedDisplays.length > 1;
 
   bool get cursorEmbedded => tryGetDisplay()?.cursorEmbedded ?? false;
 

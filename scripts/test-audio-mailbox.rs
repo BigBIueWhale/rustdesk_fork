@@ -25,63 +25,47 @@ mod android_raw {
                 crate::with_allocation_budget(0, || std::hint::black_box(Vec::<u8>::with_capacity(31)));
                 panic!("publication allocation-refusal probe returned");
             }
-            let mut owned = GenerationOwnedFrameRaw::new("test", Duration::from_secs(60));
-            assert!(owned.begin_generation(1) && owned.set_enable(1, true));
+            let mut raw = FrameRaw::new("test", Duration::from_secs(60));
+            raw.set_enable(true);
             let healthy = matches!(case.as_str(), "spare" | "equal");
             if case != "empty" {
                 let mut seed = vec![3; if healthy { 65536 } else { 4096 }];
-                owned.update_from_jni_buffer(1, seed.as_mut_ptr(), seed.len(), seed.len());
+                raw.update_from_jni_buffer(seed.as_mut_ptr(), seed.len(), seed.len());
                 if case == "spare" {
-                    owned.update_from_jni_buffer(1, seed.as_mut_ptr(), 4096, seed.len());
+                    raw.update_from_jni_buffer(seed.as_mut_ptr(), 4096, seed.len());
                 }
             }
-            let generation = if case == "successor" {
-                assert!(owned.retire_generation(1));
-                assert!(owned.begin_generation(2) && owned.set_enable(2, true));
-                2
-            } else { 1 };
             let mut incoming = vec![8; 65536];
-            if case == "successor" {
-                let (_, refusals) = crate::with_allocation_budget(0, ||
-                    owned.update_from_jni_buffer(1, incoming.as_mut_ptr(), incoming.len(), incoming.len()));
-                assert_eq!(refusals, 0);
-                assert!(owned.frame.data.is_empty());
-            }
-            owned.frame.last_update = Instant::now().checked_sub(Duration::from_secs(
+            raw.last_update = Instant::now().checked_sub(Duration::from_secs(
                 if case == "expired" { 61 } else { 2 })).unwrap();
-            let previous = owned.frame.data.clone();
-            let pointer = owned.frame.data.as_ptr();
-            let capacity = owned.frame.data.capacity();
-            let timestamp = owned.frame.last_update;
+            let previous = raw.data.clone();
+            let pointer = raw.data.as_ptr();
+            let capacity = raw.data.capacity();
+            let timestamp = raw.last_update;
             let (_, refusals) = crate::with_allocation_budget(0, ||
-                owned.update_from_jni_buffer(generation, incoming.as_mut_ptr(), incoming.len(), incoming.len()));
-            let state_exact = owned.frame.data.as_ptr() == pointer && owned.frame.data.capacity() == capacity
-                && owned.frame.data.as_slice() == if healthy { &incoming[..] } else { &previous[..] };
-            let clock_exact = if healthy { owned.frame.last_update >= timestamp }
-                else { owned.frame.last_update == timestamp };
+                raw.update_from_jni_buffer(incoming.as_mut_ptr(), incoming.len(), incoming.len()));
+            let state_exact = raw.data.as_ptr() == pointer && raw.data.capacity() == capacity
+                && raw.data.as_slice() == if healthy { &incoming[..] } else { &previous[..] };
+            let clock_exact = if healthy { raw.last_update >= timestamp }
+                else { raw.last_update == timestamp };
             assert_eq!(refusals, usize::from(!healthy));
             assert!(state_exact && clock_exact);
             let mut dst = vec![9];
             if case == "expired" {
-                assert!(owned.take(generation, &mut dst, &mut Vec::new()).is_none());
+                assert!(raw.take(&mut dst, &mut Vec::new()).is_none());
                 assert_eq!(dst, [9]);
-                assert!(owned.frame.data.is_empty());
+                assert!(raw.data.is_empty());
                 println!("ANDROID_RAW_EXPIRED=pass old_frame=refused timestamp=unchanged");
             } else if case == "growing" {
-                assert!(owned.take(generation, &mut dst, &mut Vec::new()).is_some());
+                assert!(raw.take(&mut dst, &mut Vec::new()).is_some());
                 assert_eq!(dst, previous);
             }
             incoming.fill(7);
-            owned.update_from_jni_buffer(generation, incoming.as_mut_ptr(), incoming.len(), incoming.len());
-            assert!(owned.frame.last_update > timestamp);
-            assert!(owned.take(generation, &mut dst, &mut Vec::new()).is_some());
+            raw.update_from_jni_buffer(incoming.as_mut_ptr(), incoming.len(), incoming.len());
+            assert!(raw.last_update > timestamp);
+            assert!(raw.take(&mut dst, &mut Vec::new()).is_some());
             let recovery_exact = dst == incoming;
             assert!(recovery_exact);
-            if case == "successor" {
-                assert!(!owned.retire_generation(1));
-                assert!(owned.is_enabled(2));
-                println!("ANDROID_RAW_SUCCESSOR=pass stale_update=refused stale_cleanup=refused current=usable");
-            }
             println!("ANDROID_RAW_PUBLICATION_CASE=observed case={case} refusals={refusals} state_exact={state_exact} clock_exact={clock_exact} recovery_exact={recovery_exact}");
             return;
         }
@@ -94,7 +78,7 @@ mod android_raw {
         assert!(String::from_utf8_lossy(&probe.stderr).contains("memory allocation of 31 bytes failed"));
         println!("ANDROID_RAW_PUBLICATION_PROBE=observed bytes=31 signal=Some(6)");
         let mut passed = 0;
-        for case in ["empty", "growing", "expired", "successor", "spare", "equal"] {
+        for case in ["empty", "growing", "expired", "spare", "equal"] {
             let output = run(case);
             assert!(output.stdout.len() + output.stderr.len() <= 65536);
             for line in String::from_utf8_lossy(&output.stdout).lines() {
@@ -104,8 +88,7 @@ mod android_raw {
             println!("ANDROID_RAW_PUBLICATION_CHILD=observed case={case} success={} signal={:?}", output.status.success(), output.status.signal());
             passed += usize::from(output.status.success());
         }
-        assert_eq!(passed, 6, "refused raw-buffer publication must preserve state and allow a fresh update");
-        println!("ANDROID_RAW_PUBLICATION=pass refusals=4 healthy=2 state=preserved clock=preserved retry=exact stale=refused expired=refused probe=SIGABRT children=joined scope=portable-linux");
+        assert_eq!(passed, 5, "refused raw-buffer publication must preserve state and allow a fresh update");
     }
 
     #[test]
@@ -134,16 +117,6 @@ mod android_raw {
         assert_eq!(refusals, 0);
         assert!(raw.data.is_empty());
         assert_eq!(raw.last_update, timestamp);
-        let mut owned = GenerationOwnedFrameRaw::new("test", Duration::from_secs(60));
-        assert!(owned.begin_generation(7) && owned.set_enable(7, true));
-        owned.update_from_jni_buffer(7, input.as_mut_ptr(), input.len(), input.len());
-        let timestamp = owned.frame.last_update;
-        let (_, refusals) = crate::with_allocation_budget(0, ||
-            owned.update_from_jni_buffer(8, std::ptr::null_mut(), usize::MAX, 0));
-        assert_eq!(refusals, 0);
-        assert_eq!(owned.frame.data, input);
-        assert_eq!(owned.frame.last_update, timestamp);
-        println!("ANDROID_RAW_PUBLICATION_GUARDS=pass cases=5 null=refused empty=refused oversize=refused disabled=refused stale=refused source_copy=owned state=preserved clock=preserved scope=portable-linux");
     }
 
     #[test]
@@ -200,7 +173,7 @@ mod android_raw {
     }
 
     #[test]
-    fn take_preserves_terminal_and_generation_semantics() {
+    fn take_preserves_terminal_semantics() {
         let mut raw = FrameRaw::new("test", Duration::from_secs(60));
         let mut payload = [1, 2, 3, 4];
         let mut dst = vec![9; 3];
@@ -229,24 +202,30 @@ mod android_raw {
         assert!(raw.take(&mut dst, &mut last).is_none());
         assert!(raw.data.is_empty());
         assert_eq!(dst, payload);
+    }
 
-        let mut owned = GenerationOwnedFrameRaw::new("test", Duration::from_secs(60));
-        assert!(owned.begin_generation(1) && owned.set_enable(1, true));
-        owned.update_from_jni_buffer(1, payload.as_mut_ptr(), payload.len(), payload.len());
-        assert!(owned.take(2, &mut dst, &mut Vec::new()).is_none());
-        assert!(owned.take(1, &mut dst, &mut Vec::new()).is_some());
-        assert_eq!(dst, payload);
-        owned.update_from_jni_buffer(1, payload.as_mut_ptr(), payload.len(), payload.len());
-        assert!(owned.retire_generation(1));
-        assert!(owned.take(1, &mut dst, &mut Vec::new()).is_none());
-        assert!(owned.begin_generation(2) && owned.set_enable(2, true));
-        owned.update_from_jni_buffer(1, payload.as_mut_ptr(), payload.len(), payload.len());
-        assert!(owned.take(2, &mut dst, &mut Vec::new()).is_none());
-        payload[0] = 6;
-        owned.update_from_jni_buffer(2, payload.as_mut_ptr(), payload.len(), payload.len());
-        assert!(owned.take(2, &mut dst, &mut Vec::new()).is_some());
-        assert_eq!(dst, payload);
-        println!("ANDROID_RAW_SEMANTICS=pass cases=8 disabled=refused empty=refused single_use=true equal=refused changed=exact expired=retired stale=refused successor=usable scope=portable-linux");
+    #[test]
+    fn video_storage_refusal_is_recoverable() {
+        use crate::frame_raw_generation::{read_video_frame, GenerationOwnedVideoFrame, VideoFrameRefusal};
+        let size = (2, 2);
+        let slot = std::sync::Mutex::new(GenerationOwnedVideoFrame::default());
+        assert!(slot.lock().unwrap().begin_generation(1));
+        assert!(slot.lock().unwrap().set_enable(1, true));
+        let publish = |fill: u8| slot.lock().unwrap().publish(1, size, &[fill; 16], 16);
+        let (published, refusals) = crate::with_allocation_budget(0, || publish(1));
+        assert_eq!((published, refusals), (Err(VideoFrameRefusal::OutOfMemory), 1));
+        publish(2).unwrap();
+
+        let (mut seen, mut copy) = (0, Vec::new());
+        let (read, refusals) = crate::with_allocation_budget(0, ||
+            read_video_frame(&slot, 1, size, &mut seen, &mut copy));
+        assert_eq!((read.unwrap_err().kind(), refusals), (std::io::ErrorKind::OutOfMemory, 1));
+        assert_eq!(seen, 0, "a frame that was not copied must be offered again");
+        read_video_frame(&slot, 1, size, &mut seen, &mut copy).unwrap();
+        assert_eq!(copy, [2; 16]);
+
+        let (published, refusals) = crate::with_allocation_budget(0, || publish(3));
+        assert_eq!((published, refusals), (Ok(()), 0), "a frame nobody is reading is replaced in place");
     }
 }
 

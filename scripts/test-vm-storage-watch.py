@@ -2,11 +2,13 @@
 """Exercise the production storage helper natively inside the verifier VM."""
 import contextlib
 import ctypes
+import fcntl
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import socket
 import subprocess
@@ -47,7 +49,13 @@ def load(helper, base):
     subject.STORAGE_PROJECT = subject.WORKSPACE_ROOT = base
     subject.available_memory = lambda: 64 * subject.GIB
     subject.available_storage = lambda descriptor: 128 * subject.GIB
+    # The fixture itself takes the place of the deadline process.
+    subject.deadline_owner = os.getppid
     return subject
+
+
+def record_monitor(subject, base, pid):
+    publish(base / 'run/storage.ready', {'pid': pid, 'start': subject.process_start(pid)})
 
 
 def worker(helper, base, scenario):
@@ -55,18 +63,28 @@ def worker(helper, base, scenario):
     subject = load(helper, base)
     run = base / 'run'
     target = run / ('blocked/diagnostic' if scenario == 'permission' else 'transient')
-    original = Path.rglob
     original_walk = os.walk
     samples = 0
     allocation_fault = False
 
-    def enumerate_workspace(path, *args, **kwargs):
-        nonlocal allocation_fault
+    def walk(path, *args, **kwargs):
+        nonlocal samples, allocation_fault
+        if Path(path) == run:
+            samples += 1
+            if samples == 2:
+                publish(base / 'second-sample', {'observed': True})
         for directory, children, files in original_walk(path, *args, **kwargs):
+            # Change the real files after native enumeration, before the helper looks at or
+            # enters them. No error or stat result is faked.
+            if (Path(directory) == run and samples == 1
+                    and scenario in ('socket', 'regular', 'permission')):
+                if scenario == 'permission':
+                    os.chmod(target.parent, 0)
+                else:
+                    target.unlink()
+                publish(base / 'fault', {'scenario': scenario})
             if (Path(directory) == workspace and not allocation_fault
                     and scenario in ('workspace-permission', 'workspace-retired')):
-                # Change the actual child directory after native enumeration,
-                # before os.walk tries to enter it. No error or stat is faked.
                 blocked = workspace / 'blocked'
                 if scenario == 'workspace-permission':
                     blocked.chmod(0)
@@ -76,45 +94,26 @@ def worker(helper, base, scenario):
                 publish(base / 'fault', {'scenario': scenario})
             yield directory, children, files
 
-    def enumerate_entries(path, pattern):
-        nonlocal samples
-        if path != run:
-            yield from original(path, pattern)
-            return
-        samples += 1
-        entries = list(original(path, pattern))
-        if samples == 2:
-            publish(base / 'second-sample', {'observed': True})
-        for entry in entries:
-            if (samples == 1 and entry == target
-                    and scenario in ('socket', 'regular', 'permission')):
-                # Schedule the real removal/access change after enumeration and
-                # before production lstat. No stat result or exception is faked.
-                if scenario == 'permission':
-                    os.chmod(target.parent, 0)
-                else:
-                    target.unlink()
-                publish(base / 'fault', {'scenario': scenario})
-            yield entry
-
-    Path.rglob = enumerate_entries
     # File-lifetime tests run in a 2-GiB guest. Control this separate observation;
     # production thresholds and the outer VM's real admission remain unchanged.
     subject.available_memory = lambda: subject.HEADROOM + (
         -1 if scenario == 'headroom' else 64 * 1024 ** 2)
     subject.available_storage = lambda descriptor: subject.STORAGE_HEADROOM + (
         -1 if scenario == 'storage-headroom' else 64 * 1024 ** 2)
+    if scenario == 'result-budget':
+        subject.RESULT_LIMIT = 4096
+    if scenario == 'diagnostic-budget':
+        subject.DIAGNOSTIC_LIMIT = 4096
     workspace = base / 'workspace'
     identity = workspace.stat()
-    os.walk = enumerate_workspace
+    os.walk = walk
     try:
         subject.watch(SimpleNamespace(
             memory_mib=2048, storage_profile='ledger-token-count',
             workspace=str(workspace), identity=f'{identity.st_dev}:{identity.st_ino}',
             parent=os.getppid(), run=str(run), ready=str(base / 'ready'),
-            stop=str(run / 'stop'), receipt=str(base / 'receipt')))
+            stop=str(run / 'stop'), receipt=str(base / 'receipt'), results=str(base / 'results')))
     finally:
-        Path.rglob = original
         os.walk = original_walk
 
 
@@ -141,7 +140,7 @@ def qmp_child(base, scenario):
         if not term_notification.pop('pending', False):
             return
         publish(base / 'term', {'signal': signum})
-        if scenario in ('graceful', 'startup-launch', 'startup-install'):
+        if scenario in ('graceful', 'startup-launch', 'startup-install', 'monitor-killed'):
             raise SystemExit(0)
 
     signal.signal(signal.SIGTERM, term)
@@ -172,9 +171,7 @@ def qmp_child(base, scenario):
 
 
 def supervisor_worker(helper, base, scenario):
-    spec = importlib.util.spec_from_file_location('storage_supervisor_subject', helper)
-    subject = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(subject)
+    subject = load(helper, Path(base))
     original = subprocess.Popen
     original_signal = signal.signal
     early = scenario in ('startup-launch', 'startup-install')
@@ -236,6 +233,7 @@ def run_early_supervisor_case(helper, scenario):
         with tempfile.TemporaryDirectory(prefix='storage-early.', dir=SCRATCH) as name:
             base = Path(name)
             (base / 'run').mkdir(mode=0o700)
+            record_monitor(load(helper, base), base, os.getpid())
             try:
                 supervisor = subprocess.Popen(
                     [sys.executable, '-B', '-I', '-S', __file__, '--supervise',
@@ -294,9 +292,13 @@ def run_early_supervisor_case(helper, scenario):
 def run_supervisor_case(helper, scenario):
     child_identity = None
     supervisor = None
+    monitor = None
     with tempfile.TemporaryDirectory(prefix='storage-supervisor.', dir=SCRATCH) as name:
         base = Path(name)
         (base / 'run').mkdir(mode=0o700)
+        if scenario == 'monitor-killed':
+            monitor = subprocess.Popen(['/usr/bin/sleep', '60'])
+        record_monitor(load(helper, base), base, monitor.pid if monitor else os.getpid())
         try:
             supervisor = subprocess.Popen(
                 [sys.executable, '-B', '-I', '-S', __file__, '--supervise',
@@ -306,6 +308,22 @@ def run_supervisor_case(helper, scenario):
             child_pid = json.loads((base / 'running').read_bytes())['pid']
             child_identity = os.pidfd_open(child_pid)
             began = time.monotonic()
+            if scenario == 'supervisor-killed':
+                # Only the kernel can end the child now.
+                supervisor.kill()
+                supervisor.communicate(timeout=3)
+                gone = select.select([child_identity], [], [], 3)[0]
+                return {'case': scenario, 'passed': bool(gone),
+                        'elapsed_seconds': round(time.monotonic() - began, 3)}
+            if scenario == 'monitor-killed':
+                monitor.kill()
+                monitor.wait(timeout=3)
+                output, error = supervisor.communicate(timeout=7)
+                receipt = json.loads((base / 'run/storage.qemu-io').read_bytes())
+                return {'case': scenario, 'elapsed_seconds': round(time.monotonic() - began, 3),
+                        'passed': (supervisor.returncode == 1 and receipt['qemu_pid'] == child_pid
+                                   and b'the storage monitor exited while the guest ran' in error
+                                   and not Path(f'/proc/{child_pid}').exists())}
             if scenario == 'normal':
                 publish(base / 'release', {'ready': True})
             else:
@@ -344,6 +362,9 @@ def run_supervisor_case(helper, scenario):
                     'children': 'joined', 'qemu': 'not-started',
                     'stderr': error.decode(errors='replace')[-2048:]}
         finally:
+            if monitor is not None and monitor.poll() is None:
+                monitor.kill()
+                monitor.wait(timeout=3)
             if child_identity is not None:
                 try:
                     signal.pidfd_send_signal(child_identity, signal.SIGKILL)
@@ -381,6 +402,8 @@ def run_case(helper, scenario):
         keep = run / 'keep'
         keep.write_bytes(b'x' * 4096)
         minimum_allocation = keep.stat().st_blocks * 512
+        (base / 'results').mkdir(mode=0o700)
+        (base / 'results/artifact').write_bytes(b'x' * 8192)
         target = run / 'transient'
         if scenario == 'socket':
             endpoint = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -455,12 +478,33 @@ def refused(operation, *arguments):
     return ''
 
 
+def slot_worker(helper, base, seconds):
+    subject = load(helper, Path(base))
+    subject.HEAVY_SLOT = Path(base) / 'slot'
+    subject.SLOT_WAIT_SECONDS = int(seconds)
+    slot = os.open(subject.HEAVY_SLOT, os.O_RDONLY)
+    try:
+        subject.hold(slot, subject.HEAVY_SLOT, '', subject.wait_for_slot)
+    except subject.NotAdmitted as refusal:
+        print(refusal)
+    else:
+        print('admitted')
+
+
 def run_lock_cases(helper):
     with tempfile.TemporaryDirectory(prefix='storage-lock.', dir=SCRATCH) as name:
         base = Path(name)
         hold = load(helper, base).hold
         slot = base / 'slot'
         slot.touch(mode=0o600)
+
+        def request(seconds):
+            began = time.monotonic()
+            result = subprocess.run([sys.executable, '-B', '-I', '-S', __file__, '--slot', helper,
+                                     name, str(seconds)], stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, text=True, check=True, timeout=10)
+            return result.stdout.strip(), time.monotonic() - began
+
         first, second = (os.open(slot, os.O_RDONLY) for _ in range(2))
         # As in the launcher, a short-lived helper locks the descriptor it inherited.
         subprocess.run([sys.executable, '-B', '-I', '-S', '-c',
@@ -468,12 +512,63 @@ def run_lock_cases(helper):
                         '(int(sys.argv[2]), sys.argv[3], "busy")', helper, str(first), str(slot)],
                        pass_fds=(first,), check=True, timeout=5)
         assert refused(hold, second, slot, 'busy') == 'busy', 'the lock ended with its helper'
+        # This fixture holds the slot and calls the requester, which must not wait for it.
+        answer, elapsed = request(60)
+        assert 'a caller of this command holds' in answer and elapsed < 5, (answer, elapsed)
         os.close(first)
+        for hold_seconds, wait_seconds, expected in ((1, 30, 'admitted'), (4, 1, 'did not become free')):
+            holder = subprocess.Popen(['/usr/bin/flock', str(slot), '/usr/bin/sleep', str(hold_seconds)])
+            while not refused(hold, second, slot, 'busy'):
+                # Taken too early: give the slot back until the other job has it.
+                fcntl.flock(second, fcntl.LOCK_UN)
+                time.sleep(0.02)
+            answer, _ = request(wait_seconds)
+            assert expected in answer, answer
+            holder.wait(timeout=10)
         assert not refused(hold, second, slot, 'busy'), 'a released lock was refused'
         (base / 'other').touch(mode=0o600)
         os.replace(base / 'other', slot)
         assert 'is not the file that was locked' in refused(hold, second, slot, 'busy')
         os.close(second)
+
+
+def launcher_worker(helper, base):
+    """Stand in for a launcher: lock the workspace root and leave three children behind."""
+    root = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
+    fcntl.flock(root, fcntl.LOCK_EX)
+    os.set_inheritable(root, True)
+    python = [sys.executable, '-B', '-I', '-S']
+    bound = subprocess.Popen([*python, helper, 'bound', '--parent', str(os.getpid()),
+                              '--command', '/usr/bin/sleep', '60'], close_fds=False)
+    foreground = subprocess.Popen(['/usr/bin/sleep', '60'], close_fds=False)
+    monitor = subprocess.Popen([*python, __file__, '--worker', helper, base, 'owner-killed'],
+                               close_fds=False)
+    assert wait_for(Path(base) / 'ready', monitor), 'the monitor did not start'
+    while Path(f'/proc/{bound.pid}/comm').read_text() != 'sleep\n':
+        time.sleep(0.01)
+    publish(Path(base) / 'children', [bound.pid, foreground.pid, monitor.pid])
+    signal.pause()
+
+
+def run_launcher_case(helper):
+    with tempfile.TemporaryDirectory(prefix='storage-launcher.', dir=SCRATCH) as name:
+        base = Path(name)
+        for child in ('run', 'workspace'):
+            (base / child).mkdir(mode=0o700)
+        launcher = subprocess.Popen([sys.executable, '-B', '-I', '-S', __file__,
+                                     '--launcher', helper, name], stderr=subprocess.DEVNULL)
+        assert wait_for(base / 'children', launcher), 'the launcher did not start'
+        children = [os.pidfd_open(pid) for pid in json.loads((base / 'children').read_bytes())]
+        launcher.kill()
+        launcher.wait(timeout=3)
+        for child in children:
+            assert select.select([child], [], [], 5)[0], 'a child outlived its launcher'
+            os.close(child)
+        # Nothing holds the lock any more, and the monitor saw it through to the end.
+        root = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
+        fcntl.flock(root, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.close(root)
+        assert json.loads((base / 'receipt').read_bytes())['reason'] == 'harness-owner-exited'
 
 
 def run_recovery_cases(helper):
@@ -485,7 +580,8 @@ def run_recovery_cases(helper):
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 subject.reserve(2048, 'ledger-token-count', root)
-            path, identity = output.getvalue().splitlines()
+            path, identity, seconds = output.getvalue().splitlines()
+            assert seconds == '8', 'the deadline allowance differs'
             metadata = Path(path).lstat()
             assert Path(path).parent == base and metadata.st_mode & 0o7777 == 0o700
             assert identity == f'{metadata.st_dev}:{metadata.st_ino}'
@@ -503,6 +599,10 @@ def run_recovery_cases(helper):
         later = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
         assert 'an earlier workspace remains' in refused(subject.reserve, 2048, 'ledger-token-count', later)
         os.close(later)
+        (base / 'evidence').mkdir(mode=0o700)
+        assert 'not workspaces' in refused(subject.reconcile)
+        assert (workspace / 'overlay.qcow2').exists(), 'a refused recovery deleted a workspace'
+        (base / 'evidence').rmdir()
         with contextlib.redirect_stdout(io.StringIO()):
             subject.reconcile()
         assert not os.listdir(base), 'reconciliation left the workspace'
@@ -520,6 +620,12 @@ def main():
     if len(sys.argv) == 5 and sys.argv[1] == '--supervise':
         supervisor_worker(*sys.argv[2:])
         return
+    if len(sys.argv) == 5 and sys.argv[1] == '--slot':
+        slot_worker(*sys.argv[2:])
+        return
+    if len(sys.argv) == 4 and sys.argv[1] == '--launcher':
+        launcher_worker(*sys.argv[2:])
+        return
     if len(sys.argv) == 4 and sys.argv[1] == '--qmp-child':
         qmp_child(*sys.argv[2:])
         return
@@ -527,17 +633,19 @@ def main():
         raise SystemExit('expected one production storage helper')
     results = [run_case(sys.argv[1], case)
                for case in ('socket', 'regular', 'permission', 'headroom', 'storage-headroom',
+                            'result-budget', 'diagnostic-budget',
                             'workspace-permission', 'workspace-retired')]
     for result in results:
         print('VM_TRANSIENT_WATCH_CASE=' + json.dumps(result, sort_keys=True), flush=True)
     if not all(result['passed'] for result in results):
         raise SystemExit('production storage watch regression failed')
-    print('VM_TRANSIENT_WATCH=pass cases=7 disappeared=3 refusals=4 filesystem=native '
+    print('VM_TRANSIENT_WATCH=pass cases=9 disappeared=3 refusals=6 filesystem=native '
           'schedule=controlled memory=fixed qemu=not-started children=joined')
     run_lock_cases(sys.argv[1])
-    print('VM_TRANSIENT_LOCKS=pass held=refused helper_exit=retained release=admitted replaced=refused')
+    print('VM_TRANSIENT_LOCKS=pass held=refused caller_held=refused waited=admitted expired=refused '
+          'helper_exit=retained release=admitted replaced=refused')
     run_recovery_cases(sys.argv[1])
-    print('VM_TRANSIENT_RECOVERY=pass reserve=private retained=refused live=refused '
+    print('VM_TRANSIENT_RECOVERY=pass reserve=private retained=refused live=refused foreign=refused '
           'reconciled=removed readmission=pass')
     results = [run_supervisor_case(sys.argv[1], case)
                for case in ('normal', 'graceful', 'stubborn')]
@@ -547,6 +655,14 @@ def main():
         raise SystemExit('production storage supervisor cancellation regression failed')
     print('VM_TRANSIENT_SUPERVISOR=pass cases=3 normal=joined graceful=joined stubborn=killed-joined '
           'signals=pidfd qmp=fixture qemu=not-started')
+    results = [run_supervisor_case(sys.argv[1], case)
+               for case in ('supervisor-killed', 'monitor-killed')]
+    for result in results:
+        print('VM_TRANSIENT_LIFETIME_CASE=' + json.dumps(result, sort_keys=True), flush=True)
+    if not all(result['passed'] for result in results):
+        raise SystemExit('a VM process outlived its supervisor or monitor')
+    run_launcher_case(sys.argv[1])
+    print('VM_TRANSIENT_LIFETIME=pass supervisor=killed monitor=killed launcher=killed orphans=none')
     results = [run_supervisor_case(sys.argv[1], case)
                for case in ('startup-greeting', 'startup-response')]
     for result in results:

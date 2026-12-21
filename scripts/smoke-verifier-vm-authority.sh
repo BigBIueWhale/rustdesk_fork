@@ -543,6 +543,11 @@ case "$#:${1:-}" in
             || { echo 'Debian maintainer-test input/run overrides are forbidden' >&2; exit 2; }
         MODE=debian-maintainer-tests
         ;;
+    1:--libyuv-port-tests)
+        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
+            || { echo 'libyuv port input/run overrides are forbidden' >&2; exit 2; }
+        MODE=libyuv-port-tests
+        ;;
     1:--linux-launcher-tests)
         [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
             || { echo 'Linux launcher input/run overrides are forbidden' >&2; exit 2; }
@@ -918,6 +923,7 @@ case "$#:${1:-}" in
         printf 'Focused archive transaction fixtures: %s --fixed-archive-tests\n' "${0##*/}" >&2
         printf 'Focused Debian authorization dependency tests: %s --debian-polkit-tests\n' "${0##*/}" >&2
         printf 'Compiled Debian archive integration tests: %s --debian-package-tests\n' "${0##*/}" >&2
+        printf 'Patched libyuv port against its pinned source, x64 GCC 8: %s --libyuv-port-tests\n' "${0##*/}" >&2
         printf 'Native Linux launcher tests: %s --linux-launcher-tests\n' "${0##*/}" >&2
         printf 'Native Debian maintainer remove/purge regression: %s --debian-maintainer-tests\n' "${0##*/}" >&2
         printf 'Real VM boot from a private read-only base copy: %s --base-readonly-test\n' "${0##*/}" >&2
@@ -1249,31 +1255,7 @@ readonly ANDROID_EMULATOR_OBSERVER_DEPENDENCIES="$SCRIPT_DIR/android-emulator-fr
 readonly ANDROID_EMULATOR_APK_VERIFIER="$SCRIPT_DIR/verify-android-emulator-apk.py"
 readonly ANDROID_APK_MANIFEST_VERIFIER="$SCRIPT_DIR/verify-android-apk-manifest.py"
 readonly ARTIFACT_RESULT_PUBLISHER_SOURCE="$SCRIPT_DIR/publish-artifact-result.py"
-# A build publishes into its own checkout. Every other workload reads the retained artifacts
-# of landed commits from the main checkout.
-ENGINE_STATE_CHECKOUT=$INPUT_CHECKOUT
-APP_STATE_CHECKOUT=$INPUT_CHECKOUT
-ANDROID_STATE_CHECKOUT=$INPUT_CHECKOUT
-case "$MODE:$FLUTTER_APP_BUILD_ONLY" in
-    linux-flutter-engine-build:*) ENGINE_STATE_CHECKOUT=$REPO_ROOT ;;
-    flutter-peer-presentation:1) APP_STATE_CHECKOUT=$REPO_ROOT ;;
-    android-peer-build:*|android-emulator-app:*) ANDROID_STATE_CHECKOUT=$REPO_ROOT ;;
-esac
-readonly FLUTTER_ENGINE_STATE_ROOT="$ENGINE_STATE_CHECKOUT/.harness-state/flutter-linux-engine-artifacts"
-readonly FLUTTER_APP_STATE_ROOT="$APP_STATE_CHECKOUT/.harness-state/linux-flutter-app-artifacts"
-if [ "$MODE" = android-peer-build ]; then
-    readonly ANDROID_ARTIFACT_STATE_ROOT="$ANDROID_STATE_CHECKOUT/.harness-state/android-peer-artifacts"
-else
-    readonly ANDROID_ARTIFACT_STATE_ROOT="$ANDROID_STATE_CHECKOUT/.harness-state/android-emulator-artifacts"
-fi
 readonly ANDROID_ARTIFACT_DESTINATION=android-x86_64-test
-if [ "$MODE" = linux-flutter-engine-build ]; then
-    readonly ARTIFACT_PUBLICATION_STATE_ROOT="$FLUTTER_ENGINE_STATE_ROOT"
-elif [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
-    readonly ARTIFACT_PUBLICATION_STATE_ROOT="$FLUTTER_APP_STATE_ROOT"
-else
-    readonly ARTIFACT_PUBLICATION_STATE_ROOT="$ANDROID_ARTIFACT_STATE_ROOT"
-fi
 readonly OFFLINE_IMAGE_PROVENANCE_SOURCE="$SCRIPT_DIR/offline-image-provenance.py"
 readonly ONLINE_FETCH_SOURCE="$SCRIPT_DIR/online-fetch.sh"
 readonly ONLINE_FETCH_VM_SOURCE="$SCRIPT_DIR/online-fetch-vm.sh"
@@ -1393,7 +1375,8 @@ elif [ "$MODE" = hbb-common-fs ]; then
         readonly VM_TIMEOUT_SECONDS=300
         readonly VM_MEMORY=6144
     else
-        readonly VM_TIMEOUT_SECONDS=300
+        # Accepted runs took up to 299 seconds.
+        readonly VM_TIMEOUT_SECONDS=450
         readonly VM_MEMORY=6144
     fi
     readonly OVERLAY_SIZE=16G
@@ -1406,8 +1389,9 @@ elif [ "$MODE" = linux-pa-authority-tests ]; then
     readonly OVERLAY_SIZE=16G
     readonly VM_MEMORY=6144
 elif [ "$MODE" = flutter-model-tests ]; then
+    # Accepted runs that generate the bridge first took up to 303 seconds.
     if [[ "$FLUTTER_TEST_PROFILE" = file-columns || "$FLUTTER_TEST_PROFILE" = trackpad-speed || "$FLUTTER_TEST_PROFILE" = file-progress || "$FLUTTER_TEST_PROFILE" = peer-search || "$FLUTTER_TEST_PROFILE" = audio-input ]]; then
-        readonly VM_TIMEOUT_SECONDS=300
+        readonly VM_TIMEOUT_SECONDS=600
         readonly OVERLAY_SIZE=12G
         readonly VM_MEMORY=2560
     elif [[ "$FLUTTER_TEST_PROFILE" = locales || "$FLUTTER_TEST_PROFILE" = draggable-divider || "$FLUTTER_TEST_PROFILE" = menu-button || "$FLUTTER_TEST_PROFILE" = help-button || "$FLUTTER_TEST_PROFILE" = password-fields ]]; then
@@ -1415,16 +1399,15 @@ elif [ "$MODE" = flutter-model-tests ]; then
         readonly OVERLAY_SIZE=12G
         readonly VM_MEMORY=2048
     elif [[ "$FLUTTER_TEST_PROFILE" = keyboard-layout || "$FLUTTER_TEST_PROFILE" = credential-dialog || "$FLUTTER_TEST_PROFILE" = screenshot-save ]]; then
-        readonly VM_TIMEOUT_SECONDS=300
+        readonly VM_TIMEOUT_SECONDS=600
         readonly OVERLAY_SIZE=12G
         readonly VM_MEMORY=3072
     elif [[ "$FLUTTER_TEST_PROFILE" = auto-disconnect || "$FLUTTER_TEST_PROFILE" = combo-box || "$FLUTTER_TEST_PROFILE" = image-quality || "$FLUTTER_TEST_PROFILE" = modifier-release ]]; then
-        # Integration: sealed inputs, fresh bridge generation, then production Dart tests.
         readonly VM_TIMEOUT_SECONDS=600
         readonly OVERLAY_SIZE=12G
         readonly VM_MEMORY=4096
     elif [ "$FLUTTER_TEST_PROFILE" != models ]; then
-        readonly VM_TIMEOUT_SECONDS=300
+        readonly VM_TIMEOUT_SECONDS=600
         readonly OVERLAY_SIZE=12G
         readonly VM_MEMORY=4096
     else
@@ -1444,6 +1427,10 @@ elif [ "$MODE" = debian-maintainer-tests ]; then
     readonly VM_TIMEOUT_SECONDS=150
     readonly OVERLAY_SIZE=6G
     readonly VM_MEMORY=2048
+elif [ "$MODE" = libyuv-port-tests ]; then
+    readonly VM_TIMEOUT_SECONDS=900
+    readonly OVERLAY_SIZE=12G
+    readonly VM_MEMORY=8192
 elif [ "$MODE" = debian-package-tests ] || [ "$MODE" = linux-launcher-tests ]; then
     readonly VM_TIMEOUT_SECONDS=300
     readonly OVERLAY_SIZE=8G
@@ -1631,6 +1618,22 @@ fail() {
 
 source "$SCRIPT_DIR/vm-transient-storage.sh"
 vm_storage_locate
+# Builds publish here, and replays read the artifacts of landed commits from here.
+readonly FLUTTER_ENGINE_STATE_ROOT="$VM_ARTIFACT_ROOT/flutter-linux-engine-artifacts"
+readonly FLUTTER_APP_STATE_ROOT="$VM_ARTIFACT_ROOT/linux-flutter-app-artifacts"
+readonly ANDROID_PEER_STATE_ROOT="$VM_ARTIFACT_ROOT/android-peer-artifacts"
+if [ "$MODE" = android-peer-build ]; then
+    readonly ANDROID_ARTIFACT_STATE_ROOT="$ANDROID_PEER_STATE_ROOT"
+else
+    readonly ANDROID_ARTIFACT_STATE_ROOT="$VM_ARTIFACT_ROOT/android-emulator-artifacts"
+fi
+if [ "$MODE" = linux-flutter-engine-build ]; then
+    readonly ARTIFACT_PUBLICATION_STATE_ROOT="$FLUTTER_ENGINE_STATE_ROOT"
+elif [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
+    readonly ARTIFACT_PUBLICATION_STATE_ROOT="$FLUTTER_APP_STATE_ROOT"
+else
+    readonly ARTIFACT_PUBLICATION_STATE_ROOT="$ANDROID_ARTIFACT_STATE_ROOT"
+fi
 readonly RUN_ROOT="${VERIFIER_VM_RUN_ROOT:-$VM_RUN_ROOT}"
 
 # Diagnostics live under the run root. The shared input root holds the lock and an empty
@@ -1834,7 +1837,7 @@ linux_receiver_input_inventory() {
 
 installed_settings_input_inventory() {
     local archive=$INPUT_CHECKOUT/online/candidates/polkit-runtime/polkit-runtime-candidate.tar.gz
-    local probe_root=$INPUT_CHECKOUT/.harness-state/android-peer-artifacts/$INSTALLED_SETTINGS_PROBE_COMMIT/linux-x86_64-peer
+    local probe_root=$ANDROID_PEER_STATE_ROOT/$INSTALLED_SETTINGS_PROBE_COMMIT/linux-x86_64-peer
     local file
     local -a app_sources=(src libs flutter Cargo.toml Cargo.lock build.rs .cargo res)
     for file in "$INPUT_CHECKOUT/online/candidates" "${archive%/*}"; do
@@ -1866,7 +1869,7 @@ installed_settings_input_inventory() {
         done
     fi
     if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 8 ]; then
-        local previous=$INPUT_CHECKOUT/.harness-state/linux-flutter-app-artifacts/$DEBIAN_UPGRADE_APP_COMMIT
+        local previous=$FLUTTER_APP_STATE_ROOT/$DEBIAN_UPGRADE_APP_COMMIT
         git_closed -C "$REPO_ROOT" merge-base --is-ancestor "$DEBIAN_UPGRADE_APP_COMMIT" "$FLUTTER_APP_COMMIT" \
             || fail 'Debian upgrade baseline is not an ancestor of the selected app'
         for file in "${previous%/*}" "$previous" "$previous/linux-x86_64-flutter-app" \
@@ -2164,7 +2167,7 @@ start_virtiofsd() {
     [ "$#" -eq 5 ] || fail 'internal virtiofsd launch argument count differs'
     local authority=$1 shared_dir=$2 shared_identity=$3 socket=$4 log=$5
     local index pid start receipt ready=0
-    /usr/bin/python3 -I -S "$VIRTIOFSD_LAUNCHER" \
+    vm_bound /usr/bin/python3 -I -S "$VIRTIOFSD_LAUNCHER" \
         --binary "$VIRTIOFSD_BINARY" \
         --binary-sha256 "$SHA256_VERIFIER_VM_VIRTIOFSD_BINARY" \
         --authority "$authority" \
@@ -2962,10 +2965,13 @@ verify_private_socket() {
 }
 
 cleanup() {
-    local status=$? cleanup_failed=0 retired=0 index pid start socket failed_run
-    trap - EXIT HUP INT TERM
+    local status=$? cleanup_failed=0 retired=0 index pid start socket
+    # A second signal must not stop the cleanup halfway.
+    trap - EXIT
+    trap '' HUP INT TERM
     if [ -n "$VM_OWNER_PID" ]; then
-        if is_exact_vm_owner_process; then
+        # Its generation is exact even before it has become `timeout`.
+        if is_live_process_generation "$VM_OWNER_PID" "$VM_OWNER_START"; then
             kill -TERM "$VM_OWNER_PID" 2>/dev/null || cleanup_failed=1
         fi
         wait "$VM_OWNER_PID" 2>/dev/null || true
@@ -3036,42 +3042,6 @@ cleanup() {
         2) [ "$status" -ne 0 ] || status=1 ;;
         *) cleanup_failed=1 ;;
     esac
-    if [ -n "$RUN" ] && [ -d "$RUN" ] && [ ! -L "$RUN" ] \
-       && [ "$(/usr/bin/stat -c '%d:%i' -- "$RUN" 2>/dev/null)" = "$RUN_ID" ]; then
-        if [ "$LISTENER_BASELINE_RECORDED" -eq 1 ] && [ "$LISTENER_AFTER_RECORDED" -eq 0 ]; then
-            if ! capture_final_listeners; then
-                printf 'verifier-VM authority smoke: final listener observation failed; retaining diagnostics\n' >&2
-                cleanup_failed=1
-            fi
-        fi
-        reconcile_socket "$RUN/serial.sock" || cleanup_failed=1
-        reconcile_socket "$RUN/output.sock" || cleanup_failed=1
-        reconcile_socket "$RUN/qmp.sock" || cleanup_failed=1
-        for socket in "${VIRTIOFS_SOCKETS[@]}"; do
-            reconcile_socket "$socket" || cleanup_failed=1
-        done
-        if [ "$RUN_COMPLETE" -eq 1 ] && [ "$status" -eq 0 ] && [ "$cleanup_failed" -eq 0 ]; then
-            /usr/bin/python3 -I -S "$SCRIPT_DIR/verify-private-tree-closure.py" \
-                --remove-private-root "$RUN" --expected-identity "$RUN_ID" \
-                || cleanup_failed=1
-        elif [ "$cleanup_failed" -eq 0 ]; then
-            # Everything joined and retired, so only the diagnostics are left. Their new name
-            # keeps them without blocking the next run.
-            failed_run="$RUN_ROOT/failed.${RUN##*/run.}"
-            if /usr/bin/mv -T --no-clobber -- "$RUN" "$failed_run" && [ ! -e "$RUN" ] \
-               && [ "$(/usr/bin/stat -c '%d:%i' -- "$failed_run")" = "$RUN_ID" ]; then
-                printf 'verifier-VM authority smoke: the run failed after a complete cleanup; diagnostics: %s\n' \
-                    "$failed_run" >&2
-            else
-                cleanup_failed=1
-            fi
-        fi
-        [ "$cleanup_failed" -eq 0 ] \
-            || printf 'verifier-VM authority smoke: cleanup is uncertain; %s and its marker %s block new runs until they are reconciled (scripts/README.md, "Interrupted runs")\n' \
-                "$RUN" "$RUN_MARKER" >&2
-    elif [ -n "$RUN" ]; then
-        cleanup_failed=1
-    fi
     if [ "$ARTIFACT_PUBLISHED" -eq 0 ] && [ -n "$ARTIFACT_OUTPUT_PARENT" ]; then
         if [ -d "$ARTIFACT_OUTPUT_PARENT" ] && [ ! -L "$ARTIFACT_OUTPUT_PARENT" ] \
            && [ "$(/usr/bin/stat -c '%d:%i' -- "$ARTIFACT_OUTPUT_PARENT" 2>/dev/null)" = \
@@ -3097,6 +3067,33 @@ cleanup() {
             --remove-empty-private-root "$ARTIFACT_PUBLICATION_STATE_ROOT" \
             --expected-identity "$ARTIFACT_STATE_ROOT_ID" \
             || cleanup_failed=1
+    fi
+    if [ -n "$RUN" ] && [ -d "$RUN" ] && [ ! -L "$RUN" ] \
+       && [ "$(/usr/bin/stat -c '%d:%i' -- "$RUN" 2>/dev/null)" = "$RUN_ID" ]; then
+        if [ "$LISTENER_BASELINE_RECORDED" -eq 1 ] && [ "$LISTENER_AFTER_RECORDED" -eq 0 ]; then
+            if ! capture_final_listeners; then
+                printf 'verifier-VM authority smoke: final listener observation failed; retaining diagnostics\n' >&2
+                cleanup_failed=1
+            fi
+        fi
+        reconcile_socket "$RUN/serial.sock" || cleanup_failed=1
+        reconcile_socket "$RUN/output.sock" || cleanup_failed=1
+        reconcile_socket "$RUN/qmp.sock" || cleanup_failed=1
+        for socket in "${VIRTIOFS_SOCKETS[@]}"; do
+            reconcile_socket "$socket" || cleanup_failed=1
+        done
+        if [ "$RUN_COMPLETE" -eq 1 ] && [ "$status" -eq 0 ] && [ "$cleanup_failed" -eq 0 ]; then
+            /usr/bin/python3 -I -S "$SCRIPT_DIR/verify-private-tree-closure.py" \
+                --remove-private-root "$RUN" --expected-identity "$RUN_ID" \
+                || cleanup_failed=1
+        elif [ "$cleanup_failed" -eq 0 ]; then
+            vm_keep_failed_run || cleanup_failed=1
+        fi
+        [ "$cleanup_failed" -eq 0 ] \
+            || printf 'verifier-VM authority smoke: cleanup is uncertain; %s and its marker %s block new runs until they are reconciled (scripts/README.md, "Interrupted runs")\n' \
+                "$RUN" "$RUN_MARKER" >&2
+    elif [ -n "$RUN" ]; then
+        cleanup_failed=1
     fi
     if [ -n "$RUN_MARKER" ] && [ "$cleanup_failed" -eq 0 ]; then
         /usr/bin/python3 -I -S "$CLEANUP_HELPER" \
@@ -3124,7 +3121,7 @@ for tool in /usr/bin/awk /usr/bin/chmod /usr/bin/cmp /usr/bin/comm /usr/bin/cp /
     /usr/bin/qemu-img /usr/bin/qemu-system-x86_64 /usr/bin/readlink /usr/bin/rm \
     /usr/bin/seq /usr/bin/sha256sum /usr/bin/sha512sum /usr/bin/sleep /usr/bin/sort \
     /usr/bin/ss /usr/bin/stat /usr/bin/tail /usr/bin/timeout /usr/bin/uname /usr/bin/wc \
-    /usr/bin/xorriso /usr/bin/jq /usr/bin/tar /usr/bin/head; do
+    /usr/bin/xorriso /usr/bin/jq /usr/bin/tar /usr/bin/head /usr/bin/mv; do
     resolved="$(/usr/bin/readlink -f -- "$tool" 2>/dev/null)" \
         || fail "cannot resolve fixed host orchestration tool: $tool"
     [ -f "$resolved" ] && [ ! -L "$resolved" ] && [ -x "$resolved" ] \
@@ -3169,6 +3166,10 @@ if [ "$MODE" != debian-systemd-lifecycle ]; then
     source_changes="$(git_closed -C "$REPO_ROOT" status --porcelain=v1 --untracked-files=all)" \
         || fail 'cannot inspect the source tree'
     [ -z "$source_changes" ] || fail 'the source tree must be clean; commit the exact source first'
+    # `git status` trusts the assume-unchanged and skip-worktree flags, so refuse both.
+    unwatched_sources="$(git_closed -C "$REPO_ROOT" ls-files -v | /usr/bin/awk '!/^H / { print }')" \
+        || fail 'cannot inspect the source index flags'
+    [ -z "$unwatched_sources" ] || fail 'the index hides source changes from git status'
     replacement_refs="$(git_closed -C "$REPO_ROOT" for-each-ref --format='%(refname)' refs/replace)" \
         || fail 'cannot inspect Git replacement refs'
     [ -z "$replacement_refs" ] || fail 'Git replacement refs are forbidden'
@@ -3314,6 +3315,22 @@ if [ "$MODE" = linux-launcher-tests ]; then
     for source in "${launcher_sources[@]}"; do verify_committed_test_source "$source"; done
     launcher_sources_before="$(/usr/bin/sha256sum "${launcher_sources[@]}")"
 fi
+if [ "$MODE" = libyuv-port-tests ]; then
+    libyuv_sources=("$SCRIPT_DIR/test-libyuv-port.py" "$SCRIPT_DIR/test-libyuv-port.cc"
+        "$REPO_ROOT/libs/scrap/build.rs" "$REPO_ROOT/res/vcpkg/libyuv/"*)
+    for source in "${libyuv_sources[@]}"; do verify_committed_test_source "$source"; done
+    libyuv_archive="$ONLINE_INPUTS/libyuv-$LIBYUV_COMMIT.tar.gz"
+    for input in "$libyuv_archive" "$DEB_BUILDER_ARCHIVE"; do
+        [ -f "$input" ] && [ ! -L "$input" ] \
+            && [ "$(/usr/bin/stat -c '%u:%g:%a:%h' "$input")" = "$HOST_UID:$HOST_GID:400:1" ] \
+            || fail 'libyuv port input authority differs'
+    done
+    verify_sha512 "$libyuv_archive" "$SHA512_LIBYUV"
+    [ "$(/usr/bin/stat -c '%s' "$DEB_BUILDER_ARCHIVE")" = "$DEB_BUILDER_IMAGE_ARCHIVE_SIZE" ] \
+        || fail 'libyuv port builder image size differs'
+    verify_sha256 "$DEB_BUILDER_ARCHIVE" "$SHA256_DEB_BUILDER_IMAGE_ARCHIVE"
+    libyuv_inputs_before="$(/usr/bin/sha256sum "${libyuv_sources[@]}" "$libyuv_archive" "$DEB_BUILDER_ARCHIVE")"
+fi
 if [ "$MODE" = debian-package-tests ] || [ "$MODE" = linux-launcher-tests ]; then
     [ "$MODE" != debian-package-tests ] || verify_committed_test_source "$REPO_ROOT/res/com.carriez.RustDesk.policy"
     [ -f "$DEV_CHECK_IMAGE_ARCHIVE" ] && [ ! -L "$DEV_CHECK_IMAGE_ARCHIVE" ] \
@@ -3388,6 +3405,10 @@ if [ "$FLUTTER_APP_REPLAY" -eq 1 ]; then
 fi
 vm_storage_preflight
 reserve_verifier_run
+if [ "$MODE" = android-emulator-app ] || [ "$MODE" = android-peer-build ] \
+   || [ "$MODE" = linux-flutter-engine-build ] || [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
+    VM_RESULT_ROOT="$ARTIFACT_PUBLICATION_STATE_ROOT/$FOCUSED_TEST_COMMIT"
+fi
 reserve_vm_storage
 base_derivation_root=$INPUT_ROOT
 canonical_base_before=
@@ -4142,6 +4163,9 @@ readonly ANDROID_EMULATOR_OBSERVER_DEPENDENCIES_SHA256
 [ "$MODE" = authority-smoke ] || [ "$MODE" = debian-systemd-lifecycle ] \
     || [ -x "$VIRTIOFSD_LAUNCHER" ] \
     || fail 'sealed-input virtiofsd launcher must be executable'
+# Only the main checkout publishes the shared boot cache, from landed source.
+[ "$REPO_ROOT" = "$INPUT_CHECKOUT" ] || [ "$base_derivation_root" != "$INPUT_ROOT" ] || [ -d "$BOOT_ROOT" ] \
+    || fail 'the main checkout has no boot cache for this kernel; derive it there, or test a changed deriver with --base-readonly-test'
 VERIFIER_VM_INPUT_ROOT="$base_derivation_root" \
     VERIFIER_VM_TRANSIENT_ROOT="$VM_TRANSIENT" VERIFIER_VM_TRANSIENT_ID="$VM_TRANSIENT_ID" \
     VERIFIER_VM_MEMORY_MIB="$VM_MEMORY" "$BOOT_DERIVER"
@@ -4522,7 +4546,7 @@ if [ "$MODE" = linux-service-receiver-tests ] \
         || fail 'Android peer artifact source is not on pushed master history'
     ANDROID_RUNTIME_PEER_TREE="$(git_closed -C "$REPO_ROOT" rev-parse --verify "${ANDROID_RUNTIME_PEER_COMMIT}^{tree}")" \
         || fail 'cannot resolve the Android peer artifact source tree'
-    peer_state="$INPUT_CHECKOUT/.harness-state/android-peer-artifacts"
+    peer_state="$ANDROID_PEER_STATE_ROOT"
     peer_parent="$peer_state/$ANDROID_RUNTIME_PEER_COMMIT"
     ANDROID_PEER_SHARE_ROOT=$peer_parent
     ANDROID_PEER_INPUT_ROOT="$peer_parent/linux-x86_64-peer"
@@ -4639,14 +4663,12 @@ if [ "$MODE" = android-emulator-app ] || [ "$MODE" = android-peer-build ] \
         || fail 'artifact state root contains a descendant mount'
     vm_artifact_cache_admit "$ARTIFACT_PUBLICATION_STATE_ROOT" "$ARTIFACT_STATE_ROOT_ID" \
         || fail 'retained build cache admission failed before artifact creation'
-    output_commit=${ANDROID_EMULATOR_SOURCE_COMMIT:-}
-    [ "$MODE" != linux-flutter-engine-build ] || output_commit=$FOCUSED_TEST_COMMIT
-    [ "$FLUTTER_APP_BUILD_ONLY" -eq 0 ] || output_commit=$FLUTTER_PEER_SOURCE_COMMIT
-    ARTIFACT_OUTPUT_PARENT="$ARTIFACT_PUBLICATION_STATE_ROOT/$output_commit"
-    [ ! -e "$ARTIFACT_OUTPUT_PARENT" ] && [ ! -L "$ARTIFACT_OUTPUT_PARENT" ] \
-        || fail 'commit-bound artifact output already exists'
-    /usr/bin/install -d -m 0700 -- "$ARTIFACT_OUTPUT_PARENT"
-    ARTIFACT_OUTPUT_PARENT_ID="$(/usr/bin/stat -c '%d:%i' -- "$ARTIFACT_OUTPUT_PARENT")"
+    [ ! -e "$VM_RESULT_ROOT" ] && [ ! -L "$VM_RESULT_ROOT" ] \
+        || fail "commit-bound artifact output already exists: $VM_RESULT_ROOT"
+    /usr/bin/install -d -m 0700 -- "$VM_RESULT_ROOT"
+    # Cleanup owns the output only from here on, never another run's artifact.
+    ARTIFACT_OUTPUT_PARENT_ID="$(/usr/bin/stat -c '%d:%i' -- "$VM_RESULT_ROOT")"
+    ARTIFACT_OUTPUT_PARENT=$VM_RESULT_ROOT
     [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ARTIFACT_OUTPUT_PARENT")" = \
       "$HOST_UID:$HOST_GID:700" ] \
         && [ -z "$(/usr/bin/find "$ARTIFACT_OUTPUT_PARENT" -mindepth 1 -print -quit)" ] \
@@ -5035,6 +5057,13 @@ elif [ "$MODE" = debian-maintainer-tests ]; then
         || fail 'Debian prerm baseline digest differs'
     /usr/bin/chmod 400 "$debian_prerm_baseline"
     lifecycle_payload_grafts+=("repo/res/DEBIAN/prerm-before=$debian_prerm_baseline")
+elif [ "$MODE" = libyuv-port-tests ]; then
+    payload_identity=(-uid 4000 -gid 4000)
+    lifecycle_payload_grafts=("deb-builder.docker.tar.gz=$DEB_BUILDER_ARCHIVE"
+        "repo/inputs/libyuv.tar.gz=$libyuv_archive")
+    for source in "${libyuv_sources[@]}"; do
+        lifecycle_payload_grafts+=("repo/${source#"$REPO_ROOT/"}=$source")
+    done
 elif [ "$MODE" = linux-launcher-tests ]; then
     payload_identity=(-uid 4000 -gid 4000)
     lifecycle_payload_grafts=("devcheck.docker.tar.gz=$DEV_CHECK_IMAGE_ARCHIVE")
@@ -5319,8 +5348,8 @@ elif [ "$MODE" = flutter-peer-presentation ]; then
         fi
         if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 8 ]; then
             lifecycle_payload_grafts+=(
-                "debian-upgrade/app-manifest.json=$INPUT_CHECKOUT/.harness-state/linux-flutter-app-artifacts/$DEBIAN_UPGRADE_APP_COMMIT/linux-x86_64-flutter-app/app-manifest.json"
-                "debian-upgrade/librustdesk.so=$INPUT_CHECKOUT/.harness-state/linux-flutter-app-artifacts/$DEBIAN_UPGRADE_APP_COMMIT/linux-x86_64-flutter-app/bundle/lib/librustdesk.so"
+                "debian-upgrade/app-manifest.json=$FLUTTER_APP_STATE_ROOT/$DEBIAN_UPGRADE_APP_COMMIT/linux-x86_64-flutter-app/app-manifest.json"
+                "debian-upgrade/librustdesk.so=$FLUTTER_APP_STATE_ROOT/$DEBIAN_UPGRADE_APP_COMMIT/linux-x86_64-flutter-app/bundle/lib/librustdesk.so"
             )
         fi
         if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 8 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 7 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 4 ] \
@@ -5366,8 +5395,8 @@ elif [ "$MODE" = flutter-peer-presentation ]; then
             fi
         fi
         lifecycle_payload_grafts+=(
-            "settings-probe/probe_client=$INPUT_CHECKOUT/.harness-state/android-peer-artifacts/$INSTALLED_SETTINGS_PROBE_COMMIT/linux-x86_64-peer/probe_client"
-            "settings-probe/peer-manifest.json=$INPUT_CHECKOUT/.harness-state/android-peer-artifacts/$INSTALLED_SETTINGS_PROBE_COMMIT/linux-x86_64-peer/peer-manifest.json"
+            "settings-probe/probe_client=$ANDROID_PEER_STATE_ROOT/$INSTALLED_SETTINGS_PROBE_COMMIT/linux-x86_64-peer/probe_client"
+            "settings-probe/peer-manifest.json=$ANDROID_PEER_STATE_ROOT/$INSTALLED_SETTINGS_PROBE_COMMIT/linux-x86_64-peer/peer-manifest.json"
             "polkit-runtime-candidate.tar.gz=$INPUT_CHECKOUT/online/candidates/polkit-runtime/polkit-runtime-candidate.tar.gz"
             "repo/scripts/test-linux-installed-settings.py=$SCRIPT_DIR/test-linux-installed-settings.py"
             "repo/scripts/test-linux-service-receiver-native.py=$SCRIPT_DIR/test-linux-service-receiver-native.py"
@@ -5595,7 +5624,7 @@ elif [ "$MODE" = debian-elf-role-tests ]; then
     guest_invocation+=' --debian-elf-role-tests'
 elif [ "$MODE" = debian-polkit-tests ]; then
     guest_invocation+=' --debian-polkit-tests'
-elif [ "$MODE" = debian-package-tests ] || [ "$MODE" = linux-launcher-tests ]; then
+elif [ "$MODE" = debian-package-tests ] || [ "$MODE" = linux-launcher-tests ] || [ "$MODE" = libyuv-port-tests ]; then
     guest_invocation+=" --$MODE"
 elif [ "$MODE" = debian-maintainer-tests ]; then
     guest_invocation+=' --debian-maintainer-tests'
@@ -6100,7 +6129,7 @@ if [ "$MODE" = android-emulator-runtime ] || [ "$MODE" = android-runtime-log-tes
 fi
 vm_started_seconds=$SECONDS
 vm_storage_check
-/usr/bin/timeout --signal=TERM --kill-after=10s "${VM_TIMEOUT_SECONDS}s" \
+vm_bound /usr/bin/timeout --signal=TERM --kill-after=10s "$((VM_TIMEOUT_SECONDS + VM_STORAGE_SECONDS))s" \
     /usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" run --memory-mib "$VM_MEMORY" \
     --storage-profile "$VM_STORAGE_PROFILE" \
     --run "$RUN" --qmp "$QMP_SOCKET" --qemu \
@@ -6174,7 +6203,7 @@ for index in "${!VIRTIOFSD_PIDS[@]}"; do
         || { /usr/bin/tail -n 120 "$virtiofsd_log" >&2; fail 'virtiofsd did not enforce seccomp after QEMU connected'; }
 done
 
-/usr/bin/python3 -I -S "$CAPTURE_HELPER" \
+vm_bound /usr/bin/python3 -I -S "$CAPTURE_HELPER" \
     --socket "$SERIAL_SOCKET" --output "$SERIAL_LOG" --max-bytes "$SERIAL_LIMIT" \
     --archive-output "$SERIAL_ARCHIVE" \
     >"$CAPTURE_RECEIPT" &
@@ -6188,7 +6217,7 @@ for _ in $(/usr/bin/seq 1 200); do
 done
 verify_private_socket "$OUTPUT_SOCKET" \
     || fail 'QEMU output channel is not one current-user-private Unix socket'
-/usr/bin/python3 -I -S "$CAPTURE_HELPER" \
+vm_bound /usr/bin/python3 -I -S "$CAPTURE_HELPER" \
     --socket "$OUTPUT_SOCKET" --output "$OUTPUT_LOG" --max-bytes "$SERIAL_LIMIT" \
     --archive-output "$OUTPUT_ARCHIVE" --framed-output \
     >"$OUTPUT_CAPTURE_RECEIPT" &
@@ -6618,6 +6647,18 @@ elif [ "$MODE" = linux-service-receiver-tests ]; then
     fi
     require_exact_fixed_receipt "LINUX_SERVICE_RECEIVER_VM=pass harness=$FOCUSED_TEST_COMMIT manifest=$ANDROID_RUNTIME_PEER_MANIFEST_SHA256 source=readonly network=none docker=retired cleanup=joined" 'installed Linux receiver fixture finality'
     require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'installed Linux receiver guest completion'
+elif [ "$MODE" = libyuv-port-tests ]; then
+    libyuv_port_result="$(/usr/bin/grep -Eo 'libyuv port: ok functions=[0-9]+ identical_shapes=[0-9]+ overflows_before=[0-9]+ overflows_after=0 null_writes_before=4 null_writes_after=0 arch=x64' "$SERIAL_LOG")" \
+        && [ "$(/usr/bin/wc -l <<<"$libyuv_port_result")" -eq 1 ] \
+        || fail 'patched libyuv port result is absent or duplicated'
+    libyuv_port_compiler="$(/usr/bin/grep -Eo 'LIBYUV_PORT_COMPILER=g[+][+]-8 [ -~]+' "$SERIAL_LOG")" \
+        && [ "$(/usr/bin/wc -l <<<"$libyuv_port_compiler")" -eq 1 ] \
+        || fail 'libyuv port compiler identity is absent or duplicated'
+    libyuv_port_cpu="$(/usr/bin/grep -Eo 'LIBYUV_PORT_TESTS_VM=pass uid=4000 gid=4000 caps=none nnp=yes image=sha256:[0-9a-f]{64} avx2=(yes|no) avx512bw=(yes|no) source=readonly network=none docker=retired scratch=retired cleanup=joined' "$SERIAL_LOG")" \
+        && [ "$(/usr/bin/wc -l <<<"$libyuv_port_cpu")" -eq 1 ] \
+        && [[ "$libyuv_port_cpu" == *" image=$DEB_BUILDER_CONFIG_ID "* ]] \
+        || fail 'libyuv port guest finality is absent or duplicated'
+    require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'libyuv port guest completion'
 elif [ "$MODE" = linux-launcher-tests ]; then
     require_exact_fixed_receipt 'LINUX_LAUNCHER_TESTS=pass cases=8 baseline_sigpipe=3 corrected_epipe=3 healthy=2 library=fixture gui=unexecuted' 'native Linux launcher behavior'
     require_exact_fixed_receipt "LINUX_LAUNCHER_TESTS_VM=pass uid=4000 gid=4000 caps=none nnp=yes image=$DEV_CHECK_IMAGE_CONFIG_ID source=readonly network=none docker=retired scratch=retired cleanup=joined" 'native Linux launcher finality'
@@ -6739,28 +6780,32 @@ elif [ "$MODE" = dependency-inventory ]; then
         'actual dependency inventory and index binding'
     require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'dependency inventory guest completion'
 elif [ "$MODE" = ledger-token-count ]; then
-    require_exact_fixed_receipt 'VM_ARTIFACT_CACHE=pass capacity=4 cases=9 filesystem=native writes=none' \
+    require_exact_fixed_receipt 'VM_ARTIFACT_CACHE=pass capacity=16 cases=21 filesystem=native writes=none' \
         'retained artifact generation admission and read-only refusal'
-    require_exact_fixed_receipt 'VM_TRANSIENT_PROFILE_LIMITS=pass ledger_guest_mib=2048 scratch_gib=4 overlay_gib=1 headroom_gib=6 overhead_gib=1 storage_headroom_gib=64' \
+    require_exact_fixed_receipt 'VM_TRANSIENT_PROFILE_LIMITS=pass ledger_guest_mib=2048 scratch_gib=4 overlay_gib=1 headroom_gib=6 overhead_gib=1 storage_headroom_gib=64 share_gib=3 diagnostics_gib=1' \
         'VM storage profile limits and guest binding'
     require_exact_fixed_receipt 'VM_TRANSIENT_RAM_ADMISSION=pass cases=3 scratch=excluded insufficient_ram=refused' \
         'RAM admission arithmetic and refusal'
+    require_exact_fixed_receipt 'VM_TRANSIENT_STORAGE_ADMISSION=pass free_space=native insufficient_storage=refused status=75' \
+        'native disk admission refusal and its status'
     require_exact_fixed_receipt 'VM_TRANSIENT_ABSENT_STORAGE=pass operations=5 mount=absent created=none' \
         'refusal of absent VM storage without a fallback'
     require_exact_fixed_receipt 'VM_TRANSIENT_WORKLOAD_ADMISSION=pass allocation=not-entered' \
         'VM workload class selection and unconfigured workload refusal'
-    require_exact_fixed_receipt 'VM_TRANSIENT_ROOT_REFUSAL=pass operations=7 principal=root qemu=not-started' \
+    require_exact_fixed_receipt 'VM_TRANSIENT_ROOT_REFUSAL=pass operations=9 principal=root qemu=not-started' \
         'VM storage root refusal'
     require_exact_fixed_receipt 'VM_TRANSIENT_WAIT_REFUSAL=pass principal=4000 sigchld=ignored qemu=not-started' \
         'VM storage child-wait refusal'
-    require_exact_fixed_receipt 'VM_TRANSIENT_WATCH=pass cases=7 disappeared=3 refusals=4 filesystem=native schedule=controlled memory=fixed qemu=not-started children=joined' \
+    require_exact_fixed_receipt 'VM_TRANSIENT_WATCH=pass cases=9 disappeared=3 refusals=6 filesystem=native schedule=controlled memory=fixed qemu=not-started children=joined' \
         'VM storage monitor filesystem lifetime and refusal cases'
-    require_exact_fixed_receipt 'VM_TRANSIENT_LOCKS=pass held=refused helper_exit=retained release=admitted replaced=refused' \
+    require_exact_fixed_receipt 'VM_TRANSIENT_LOCKS=pass held=refused caller_held=refused waited=admitted expired=refused helper_exit=retained release=admitted replaced=refused' \
         'VM storage lock ownership and non-waiting refusal'
-    require_exact_fixed_receipt 'VM_TRANSIENT_RECOVERY=pass reserve=private retained=refused live=refused reconciled=removed readmission=pass' \
+    require_exact_fixed_receipt 'VM_TRANSIENT_RECOVERY=pass reserve=private retained=refused live=refused foreign=refused reconciled=removed readmission=pass' \
         'interrupted VM workspace refusal and reconciliation'
     require_exact_fixed_receipt 'VM_TRANSIENT_SUPERVISOR=pass cases=3 normal=joined graceful=joined stubborn=killed-joined signals=pidfd qmp=fixture qemu=not-started' \
         'VM storage supervisor native child cancellation and joins'
+    require_exact_fixed_receipt 'VM_TRANSIENT_LIFETIME=pass supervisor=killed monitor=killed launcher=killed orphans=none' \
+        'VM process lifetimes after one killed process'
     require_exact_fixed_receipt 'VM_TRANSIENT_STARTUP=pass cases=2 greeting=killed-joined response=killed-joined admission=not-reached qmp=fixture qemu=not-started' \
         'VM storage supervisor startup cancellation and joins'
     require_exact_fixed_receipt 'VM_TRANSIENT_EARLY_STARTUP=pass cases=2 launch-cancel=joined install-failure=no-child handlers=restored qmp=fixture qemu=not-started' \
@@ -10589,6 +10634,10 @@ if [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engin
         ARTIFACT_PUBLISHED=1
     fi
 fi
+if [ "$MODE" = libyuv-port-tests ]; then
+    [ "$(/usr/bin/sha256sum "${libyuv_sources[@]}" "$libyuv_archive" "$DEB_BUILDER_ARCHIVE")" = "$libyuv_inputs_before" ] \
+        || fail 'libyuv port source or inputs changed during execution'
+fi
 if [ "$MODE" = linux-launcher-tests ]; then
     [ "$(/usr/bin/sha256sum "${launcher_sources[@]}")" = "$launcher_sources_before" ] \
         && [ "$(git_closed -C "$REPO_ROOT" rev-parse 'HEAD^{commit}')" = "$FOCUSED_TEST_COMMIT" ] \
@@ -10633,6 +10682,10 @@ elif [ "$MODE" = pe-canonicalizer-tests ]; then
         "$HOST_UID" "$FOCUSED_TEST_COMMIT" "$FOCUSED_TEST_TREE" "$vm_elapsed_seconds"
 elif [ "$MODE" = windows-service-result-tests ]; then
     printf 'WINDOWS_SERVICE_RESULT_OUTER=pass host_uid=%s commit=%s tree=%s network=none listeners=no-harness-addition inputs=readonly windows=unexecuted cleanup=joined elapsed_seconds=%s\n' \
+        "$HOST_UID" "$FOCUSED_TEST_COMMIT" "$FOCUSED_TEST_TREE" "$vm_elapsed_seconds"
+elif [ "$MODE" = libyuv-port-tests ]; then
+    printf '%s\n%s\n%s\n' "$libyuv_port_result" "$libyuv_port_compiler" "$libyuv_port_cpu"
+    printf 'LIBYUV_PORT_TESTS_OUTER=pass host_uid=%s commit=%s tree=%s network=none listeners=no-harness-addition inputs=readonly scope=x64-gcc8-patched-port neon=no avx512_kernel=no windows=no shipped_library=no cleanup=joined elapsed_seconds=%s\n' \
         "$HOST_UID" "$FOCUSED_TEST_COMMIT" "$FOCUSED_TEST_TREE" "$vm_elapsed_seconds"
 elif [ "$MODE" = linux-launcher-tests ]; then
     printf 'LINUX_LAUNCHER_TESTS_OUTER=pass host_uid=%s commit=%s tree=%s network=none listeners=no-harness-addition inputs=readonly library=fixture gui=unexecuted cleanup=joined elapsed_seconds=%s\n' \

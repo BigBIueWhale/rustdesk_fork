@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """Ordinary-user SSD workspace admission and monitoring for owned QEMU runs."""
 import argparse
+import ctypes
 import errno
 import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import select
 import signal
 import resource
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -22,6 +25,17 @@ HEADROOM = 6 * GIB
 OVERHEAD = GIB
 # Disk space left for the other projects on the shared SSD.
 STORAGE_HEADROOM = 64 * GIB
+# The guest can write to these through its shares, so the monitor bounds them: the published
+# artifact (the largest accepted capsule holds 2 GiB) and the run diagnostics.
+RESULT_LIMIT = 3 * GIB
+DIAGNOSTIC_LIMIT = GIB
+SHARE_ENTRIES = 16384
+# The overlay may be written once at a pessimistic rate, far below what the SSD sustains.
+OVERLAY_RATE = 128 * 1024 ** 2
+# Long enough for the longest verification job ahead in the queue.
+SLOT_WAIT_SECONDS = 6 * 3600
+# EX_TEMPFAIL: resources are taken or short, nothing was tested, and a retry may succeed.
+NOT_ADMITTED = 75
 
 # The only definition of where VM storage lives; the shell reads it through `locate`.
 STORAGE_MOUNT = Path('/media/user/EDK8')
@@ -29,6 +43,10 @@ STORAGE_PROJECT = STORAGE_MOUNT / 'rustdesk_fork'
 WORKSPACE_ROOT = STORAGE_PROJECT / 'vm/workspaces'
 RUN_ROOT = STORAGE_PROJECT / 'vm/runs'
 HEAVY_SLOT = STORAGE_PROJECT / 'locks/heavy.lock'
+ARTIFACT_ROOT = STORAGE_PROJECT / 'build/vm-artifacts'
+WORKSPACE_NAME = re.compile(r'run\.[A-Za-z0-9_]{8}')
+PR_SET_PDEATHSIG = 1
+LIBC = ctypes.CDLL(None, use_errno=True)
 
 
 def storage_limits(profile, memory_mib):
@@ -62,6 +80,9 @@ def storage_limits(profile, memory_mib):
         return 7 * GIB, 6 * GIB
     if profile == 'cpace-recovery-tests':
         require(memory_mib == 8192, 'CPace storage profile requires its 8 GiB guest')
+        return 6 * GIB, 4 * GIB
+    if profile == 'libyuv-port':
+        require(memory_mib == 8192, 'the libyuv port test requires its 8 GiB guest')
         return 6 * GIB, 4 * GIB
     if profile == 'installer-package':
         require(memory_mib == 4096, 'installer package tests require their 4 GiB guest')
@@ -138,9 +159,95 @@ def storage_limits(profile, memory_mib):
     return SCRATCH_LIMIT, 8 * GIB
 
 
+class NotAdmitted(ValueError):
+    pass
+
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def admit_only(condition, message):
+    if not condition:
+        raise NotAdmitted(message)
+
+
+def die_with(parent):
+    """Have the kernel kill this process when its parent dies, or refuse if it already has."""
+    require(LIBC.prctl(PR_SET_PDEATHSIG, int(signal.SIGKILL), 0, 0, 0) == 0,
+            'cannot bind the process to its parent')
+    require(os.getppid() == parent, 'the parent of this VM process is gone')
+
+
+def process_fields(pid):
+    # The parenthesized name may contain anything; the fixed fields follow its last ')'.
+    return Path(f'/proc/{pid}/stat').read_text().rpartition(')')[2].split()
+
+
+def process_start(pid):
+    return int(process_fields(pid)[19])
+
+
+def holds_lock(pid, path):
+    """Whether a process has the open file that owns the exclusive lock on `path`."""
+    target = os.stat(path, follow_symlinks=False)
+    lock = f'{os.major(target.st_dev):02x}:{os.minor(target.st_dev):02x}:{target.st_ino}'
+    try:
+        for entry in os.scandir(f'/proc/{pid}/fdinfo'):
+            for line in Path(entry.path).read_text().splitlines():
+                if line.startswith('lock:') and 'FLOCK' in line and lock in line.split():
+                    return True
+    except (FileNotFoundError, PermissionError, ProcessLookupError):
+        pass
+    return False
+
+
+def ancestors():
+    pid = os.getppid()
+    while pid > 1:
+        yield pid
+        pid = int(process_fields(pid)[1])
+
+
+def other_holders(excluded):
+    """The other processes of this run.
+
+    Every process of a run inherits the open file that owns the workspace lock. The lock is
+    exclusive, so whoever has that file belongs to the same run as this process.
+    """
+    return [int(name) for name in os.listdir('/proc')
+            if name.isdigit() and int(name) not in excluded and holds_lock(name, WORKSPACE_ROOT)]
+
+
+def stop_run():
+    """Kill what is left of a run whose launcher died; return when nothing is."""
+    if not holds_lock(os.getpid(), WORKSPACE_ROOT):
+        return
+    while others := other_holders({os.getpid()}):
+        for pid in others:
+            try:
+                identity = os.pidfd_open(pid)
+            except ProcessLookupError:
+                continue
+            try:
+                # The descriptor pins the process, so this second look cannot be outdated.
+                if holds_lock(pid, WORKSPACE_ROOT):
+                    signal.pidfd_send_signal(identity, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            finally:
+                os.close(identity)
+        time.sleep(0.02)
+
+
+def joined():
+    """Refuse to call a run finished while any of its processes is left."""
+    deadline = time.monotonic() + 10
+    excluded = {os.getpid(), *ancestors()}
+    while others := other_holders(excluded):
+        require(time.monotonic() < deadline, f'processes of this VM run remain: {others}')
+        time.sleep(0.05)
 
 
 def available_memory():
@@ -186,7 +293,7 @@ def require_memory(memory_mib):
     # at once and MemAvailable counts them correctly. Guest RAM and QEMU itself remain.
     required = memory_mib * 1024 ** 2 + OVERHEAD + HEADROOM
     available = available_memory()
-    require(available >= required,
+    admit_only(available >= required,
             f'VM refused: RAM requires {required // 1024 ** 2} MiB including overhead '
             f'and headroom; only {available // 1024 ** 2} MiB available')
 
@@ -194,7 +301,7 @@ def require_memory(memory_mib):
 def require_storage(descriptor, growth):
     required = growth + STORAGE_HEADROOM
     available = available_storage(descriptor)
-    require(available >= required,
+    admit_only(available >= required,
             f'VM refused: the SSD requires {required // 1024 ** 2} MiB free including '
             f'headroom; only {available // 1024 ** 2} MiB available')
 
@@ -216,6 +323,11 @@ def private_directory(path, device, expected=None):
         raise
 
 
+def allowance(profile, memory_mib):
+    """Seconds that writing the whole overlay to the SSD may add to a workload's deadline."""
+    return storage_limits(profile, memory_mib)[1] // OVERLAY_RATE
+
+
 def private_root(path, device):
     # The private project directory keeps every other user away from all of its children.
     os.close(private_directory(STORAGE_PROJECT, device))
@@ -231,8 +343,8 @@ def private_workspace(path, device, expected):
     return private_directory(path, device, expected)
 
 
-def hold(descriptor, path, refusal):
-    """Lock the file that the caller opened, without waiting.
+def hold(descriptor, path, refusal, busy=None):
+    """Lock the file that the caller opened. When it is busy, `busy` may wait; by default refuse.
 
     The lock belongs to that open file, not to this process: it lasts until the launcher
     and every child that inherited the descriptor have closed it.
@@ -240,15 +352,38 @@ def hold(descriptor, path, refusal):
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        raise ValueError(refusal) from None
+        if busy is None:
+            raise ValueError(refusal) from None
+        busy(descriptor)
     held, current = os.fstat(descriptor), os.stat(path, follow_symlinks=False)
     require((held.st_dev, held.st_ino) == (current.st_dev, current.st_ino)
             and held.st_uid == os.geteuid(), f'{path} is not the file that was locked')
 
 
+def wait_for_slot(descriptor):
+    # Whoever started this command and holds the slot is waiting for us: never wait back.
+    admit_only(not any(holds_lock(pid, HEAVY_SLOT) for pid in ancestors()),
+               f'VM refused: a caller of this command holds the RAM-heavy slot {HEAVY_SLOT}. '
+               'The launcher takes the slot itself; run it without holding that lock')
+    print(f'waiting up to {SLOT_WAIT_SECONDS // 60} minutes for the RAM-heavy slot {HEAVY_SLOT}',
+          file=sys.stderr, flush=True)
+
+    def expired(signum, frame):
+        raise NotAdmitted(f'VM refused: the RAM-heavy slot {HEAVY_SLOT} did not become free '
+                          f'within {SLOT_WAIT_SECONDS // 60} minutes')
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.alarm(SLOT_WAIT_SECONDS)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 def locate():
     device = storage_device()
-    for root in (WORKSPACE_ROOT, RUN_ROOT):
+    for root in (WORKSPACE_ROOT, RUN_ROOT, ARTIFACT_ROOT):
         os.close(private_root(root, device))
         print(root)
     print(HEAVY_SLOT)
@@ -268,9 +403,7 @@ def admit(memory_mib, profile):
 def preflight(memory_mib, profile, slot):
     storage_device()
     # Take the slot first, so that the memory reading cannot race another admitted job.
-    hold(slot, HEAVY_SLOT,
-         f'VM refused: the RAM-heavy slot {HEAVY_SLOT} is held. This launcher takes it '
-         'itself: do not hold it around this command, and retry when the current job ends')
+    hold(slot, HEAVY_SLOT, '', wait_for_slot)
     admit(memory_mib, profile)
 
 
@@ -285,6 +418,7 @@ def reserve(memory_mib, profile, root):
     metadata = workspace.stat()
     print(workspace)
     print(f'{metadata.st_dev}:{metadata.st_ino}')
+    print(allowance(profile, memory_mib))
 
 
 def reconcile():
@@ -298,7 +432,10 @@ def reconcile():
     root = private_root(WORKSPACE_ROOT, device)
     try:
         hold(root, WORKSPACE_ROOT, 'a live VM run still owns the workspace root')
-        for name in sorted(os.listdir(root)):
+        names = sorted(os.listdir(root))
+        foreign = [name for name in names if not WORKSPACE_NAME.fullmatch(name)]
+        require(not foreign, f'{WORKSPACE_ROOT} holds entries that are not workspaces: {foreign[:4]}')
+        for name in names:
             workspace = WORKSPACE_ROOT / name
             descriptor = private_workspace(workspace, device, None)
             try:
@@ -373,6 +510,28 @@ def allocation(path):
     return total
 
 
+def share_allocation(root):
+    """Bytes allocated below a directory that the guest may be filling."""
+    def walk_error(error):
+        # Entries can retire between samples; a directory that hides its contents is refused.
+        if not isinstance(error, FileNotFoundError):
+            raise error
+
+    total = 0
+    entries = 0
+    for directory, children, files in os.walk(root, followlinks=False, onerror=walk_error):
+        entries += len(children) + len(files)
+        require(entries <= SHARE_ENTRIES, f'{root} holds too many entries')
+        for name in files:
+            try:
+                metadata = (Path(directory) / name).lstat()
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(metadata.st_mode):
+                total += metadata.st_blocks * 512
+    return total
+
+
 def publish(path, value):
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(descriptor, 'w') as output:
@@ -405,6 +564,25 @@ def qemu_output_receipt(run):
     return value
 
 
+def deadline_owner():
+    parent = os.getppid()
+    require(os.path.realpath(f'/proc/{parent}/exe') == '/usr/bin/timeout',
+            'QEMU supervisor requires its deadline process')
+    return parent
+
+
+def pin_monitor(run):
+    """Open the live storage monitor of this run, as its own ready record identifies it."""
+    record = json.loads((Path(run) / 'storage.ready').read_bytes())
+    monitor = os.pidfd_open(record['pid'])
+    try:
+        require(process_start(record['pid']) == record['start'], 'the storage monitor is gone')
+        return monitor
+    except BaseException:
+        os.close(monitor)
+        raise
+
+
 def run_qemu(args):
     _, overlay_limit = storage_limits(args.storage_profile, args.memory_mib)
     require(args.qemu and args.qemu[0] == '/usr/bin/qemu-system-x86_64',
@@ -412,6 +590,12 @@ def run_qemu(args):
     require(Path(args.qmp) == Path(args.run) / 'qmp.sock', 'QMP path differs')
     require(signal.getsignal(signal.SIGCHLD) == signal.SIG_DFL,
             'QEMU supervisor requires waitable children')
+    # No single death can leave a guest running unwatched: the kernel ends this process with
+    # its deadline process and QEMU with this process, and this process ends QEMU when the
+    # storage monitor exits.
+    die_with(deadline_owner())
+    supervisor = os.getpid()
+    monitor = pin_monitor(args.run)
     # The shared guest RAM memfd must be sized before lowering RLIMIT_FSIZE.
     # -S prevents guest disk writes until the final hard limit is installed.
     initial_limit = max(overlay_limit, args.memory_mib * 1024 ** 2)
@@ -444,7 +628,8 @@ def run_qemu(args):
         require(not cancelled, 'QEMU startup cancelled')
         # Cancellation during creation is latched until Popen returns the
         # waitable child. Every subsequent failure retains cleanup ownership.
-        child = subprocess.Popen(args.qemu + ['-S'], close_fds=False)
+        child = subprocess.Popen(args.qemu + ['-S'], close_fds=False,
+                                 preexec_fn=lambda: die_with(supervisor))
         child_identity = os.pidfd_open(child.pid)
         deadline = time.monotonic() + 15
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
@@ -501,12 +686,16 @@ def run_qemu(args):
                     'guest_memory_mib': args.memory_mib, 'guest_started_paused': True,
                     'limit_installed_before_guest_execution': True,
                 })
+                watched = select.poll()
+                watched.register(monitor, select.POLLIN)
+                require(not watched.poll(0), 'the storage monitor exited before the guest started')
                 execute('cont')
-        exited = select.poll()
-        exited.register(child_identity, select.POLLIN)
+        watched.register(child_identity, select.POLLIN)
         while not cancelled:
-            if exited.poll(100):
+            ended = {descriptor for descriptor, _ in watched.poll(100)}
+            if child_identity in ended:
                 return child.wait()
+            require(monitor not in ended, 'the storage monitor exited while the guest ran')
         raise ValueError('QEMU run cancelled')
     finally:
         if child is not None and child_identity is None:
@@ -531,6 +720,7 @@ def run_qemu(args):
             signal.signal(signum, handler)
         if child_identity is not None:
             os.close(child_identity)
+        os.close(monitor)
         # This supervisor creates and waits for only this child. Linux accounts
         # its output in 512-byte blocks; no PID-file process lookup is needed.
         if child is not None:
@@ -545,8 +735,8 @@ def run_qemu(args):
 def watch(args):
     scratch_limit, overlay_limit = storage_limits(args.storage_profile, args.memory_mib)
     descriptor = private_workspace(args.workspace, storage_device(), args.identity)
-    require(os.getppid() == args.parent, 'storage monitor is not the harness child')
     parent = os.pidfd_open(args.parent)
+    require(os.getppid() == args.parent, 'storage monitor is not the harness child')
     poll = select.poll()
     poll.register(parent, select.POLLIN)
     began = time.monotonic()
@@ -558,9 +748,11 @@ def watch(args):
     samples = 0
     qemu_io = None
     durable_peak = 0
+    result_peak = 0
     reason = 'completed'
     try:
-        publish(args.ready, {'workspace': args.workspace, 'identity': args.identity})
+        publish(args.ready, {'workspace': args.workspace, 'identity': args.identity,
+                             'pid': os.getpid(), 'start': process_start(os.getpid())})
         while True:
             private = os.stat(args.workspace, follow_symlinks=False)
             require(f'{private.st_dev}:{private.st_ino}' == args.identity,
@@ -574,21 +766,18 @@ def watch(args):
                 overlay_reclaimed = max(overlay_reclaimed, overlay_peak - overlay_allocated)
             minimum_memory = min(minimum_memory, available_memory())
             minimum_storage = min(minimum_storage, available_storage(descriptor))
-            durable = 0
-            for entry in Path(args.run).rglob('*'):
-                try:
-                    metadata = entry.lstat()
-                except FileNotFoundError:
-                    # Owned sockets and diagnostics can retire between samples.
-                    continue
-                if stat.S_ISREG(metadata.st_mode):
-                    durable += metadata.st_blocks * 512
-            durable_peak = max(durable_peak, durable)
+            durable_peak = max(durable_peak, share_allocation(args.run))
+            if args.results and os.path.lexists(args.results):
+                result_peak = max(result_peak, share_allocation(args.results))
             samples += 1
-            if (used > scratch_limit or minimum_memory < HEADROOM
-                    or minimum_storage < STORAGE_HEADROOM):
-                reason = ('scratch-budget' if used > scratch_limit else 'memory-headroom'
-                          if minimum_memory < HEADROOM else 'storage-headroom')
+            exceeded = [name for name, over in (
+                ('scratch-budget', used > scratch_limit),
+                ('memory-headroom', minimum_memory < HEADROOM),
+                ('storage-headroom', minimum_storage < STORAGE_HEADROOM),
+                ('diagnostic-budget', durable_peak > DIAGNOSTIC_LIMIT),
+                ('result-budget', result_peak > RESULT_LIMIT)) if over]
+            if exceeded:
+                reason = exceeded[0]
                 signal.pidfd_send_signal(parent, signal.SIGTERM)
                 break
             if Path(args.stop).exists():
@@ -604,6 +793,10 @@ def watch(args):
         if not poll.poll(0):
             signal.pidfd_send_signal(parent, signal.SIGTERM)
     finally:
+        if poll.poll(0):
+            # The launcher is dead. The kernel has ended the VM and the exporters with it;
+            # end its foreground tools too, and hold the locks until nothing is left.
+            stop_run()
         publish(args.receipt, {
             'storage': str(STORAGE_MOUNT), 'workspace': args.workspace,
             'identity': args.identity, 'scratch_limit_bytes': scratch_limit,
@@ -618,6 +811,8 @@ def watch(args):
             'qemu_io': qemu_io,
             'qemu_io_source': 'supervisor-waited-child-rusage' if qemu_io else 'unavailable',
             'durable_run_peak_allocated_bytes': durable_peak,
+            'diagnostic_limit_bytes': DIAGNOSTIC_LIMIT,
+            'result_peak_allocated_bytes': result_peak, 'result_limit_bytes': RESULT_LIMIT,
             'elapsed_seconds': round(time.monotonic() - began, 3), 'reason': reason,
         })
         os.close(parent)
@@ -628,11 +823,11 @@ def watch(args):
 def main():
     require(os.geteuid() != 0 and os.getegid() != 0, 'host root is forbidden')
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('locate', 'preflight', 'reserve', 'check',
-                                              'watch', 'run', 'reconcile'))
+    parser.add_argument('operation', choices=('locate', 'preflight', 'reserve', 'check', 'watch',
+                                              'run', 'bound', 'joined', 'reconcile'))
     parser.add_argument('--memory-mib', type=int)
     parser.add_argument('--storage-profile',
-                        choices=('standard', 'hbb-common-fs', 'linux-logind', 'cpace-recovery-tests',
+                        choices=('standard', 'hbb-common-fs', 'linux-logind', 'cpace-recovery-tests', 'libyuv-port',
                                  'flutter-credential-dialog', 'flutter-dialog-tests', 'flutter-keyboard-layout', 'flutter-locales', 'flutter-divider', 'flutter-password-fields', 'flutter-file-columns', 'flutter-file-progress', 'flutter-peer-search', 'flutter-audio-input', 'linux-service-build',
                                  'ledger-token-count', 'authority-smoke', 'fixed-archive-tests', 'x11-focus', 'x11-key-input', 'linux-parent-libtest',
                                  'pake-timing', 'pake-allocation', 'main-config-key', 'language-selection', 'windows-pointer', 'linux-resource-limits', 'linux-resolution-lifetime', 'fusermount-process', 'xrandr-acquisition',
@@ -651,17 +846,28 @@ def main():
     parser.add_argument('--ready')
     parser.add_argument('--stop')
     parser.add_argument('--receipt')
+    parser.add_argument('--results')
     parser.add_argument('--qmp')
     parser.add_argument('--qemu', nargs=argparse.REMAINDER)
+    parser.add_argument('--command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.operation == 'locate':
         return locate()
     if args.operation == 'reconcile':
         return reconcile()
+    if args.operation == 'joined':
+        return joined()
+    if args.operation == 'bound':
+        die_with(args.parent)
+        # Python ignores these two, and an ignored signal would stay ignored across exec.
+        for signum in (signal.SIGPIPE, signal.SIGXFSZ):
+            signal.signal(signum, signal.SIG_DFL)
+        os.execv(args.command[0], args.command)
     require(args.memory_mib is not None and 2048 <= args.memory_mib <= 24576,
             'guest memory is outside the fixed profile bounds')
     storage_limits(args.storage_profile, args.memory_mib)
     if args.operation == 'preflight':
+        die_with(args.parent)
         preflight(args.memory_mib, args.storage_profile, args.slot_fd)
     elif args.operation == 'reserve':
         reserve(args.memory_mib, args.storage_profile, args.root_fd)
@@ -675,4 +881,8 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except NotAdmitted as refusal:
+        print(refusal, file=sys.stderr)
+        sys.exit(NOT_ADMITTED)

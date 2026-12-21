@@ -28,18 +28,20 @@ Before bulk files are created, admission checks two resources separately:
   projects on the SSD.
 
 Insufficient resources refuse. The shared lock, hard file ceilings and live
-memory/disk monitor remain active through exact process joins and workspace
-retirement.
+monitor remain active through exact process joins and workspace retirement. The
+monitor also bounds what a verification guest can write through its shares: 3 GiB
+for a published artifact and 1 GiB for the run diagnostics.
+
+No process of a run outlives its launcher. The kernel kills the VM, its exporters
+and the capture processes when the launcher dies, the monitor kills whatever else
+still holds the run's lock, and a VM whose monitor or supervisor dies is stopped.
 
 The launchers take the machine's RAM-heavy slot (`locks/heavy.lock` on the SSD)
-themselves. **Do not hold that lock around a launcher.** They never wait for it,
-so a held slot is an immediate refusal and never a deadlock. To queue behind the
-current job, wait for the lock and release it first:
-
-```
-flock /media/user/EDK8/rustdesk_fork/locks/heavy.lock true
-bash scripts/smoke-verifier-vm-authority.sh ...
-```
+themselves and wait up to six hours for the job that holds it. **Do not hold that
+lock around a launcher**: it cannot get a slot that its own caller holds, so it
+refuses at once. Exit status 75 means that the slot, RAM or disk was not available
+and nothing was tested; any other failure is a real one. Run anything that may
+queue detached.
 
 Follow [AGENTS.md](../AGENTS.md) before launching a VM. Separate media and Windows
 VM paths require equivalent storage admission, limits, isolation and joined
@@ -52,28 +54,32 @@ The main checkout runs only pushed master. A detached lane worktree runs its own
 clean commit, landed or not, through the same command. The launcher reads the
 ignored inputs (`online/`, `.harness-state/`) from the main checkout, and
 `VERIFIER_VM_SOURCE=admitted` in its output records the exact commit, the tree and
-whether the commit has landed. A build publishes its artifact under the worktree's
-own `.harness-state/<kind>/<commit>/`; replay workloads accept only artifacts of
-landed commits. The Dart and Rust audits and release builds require pushed master.
+whether the commit has landed. Builds publish to `build/vm-artifacts/<kind>/<commit>/`
+on the SSD; replay workloads read that cache and accept only artifacts of landed
+commits. The Dart and Rust audits and release builds require pushed master. A lane
+never writes the shared boot cache; test a changed deriver with `--base-readonly-test`.
 
 Create the worktree with `umask 022`, or run `chmod -R go-w` on it once: the
 launcher refuses to run from group-writable source.
 
 ### Interrupted runs
 
-Run diagnostics are under `vm/runs/` on the SSD. When a run fails but all of its
-processes and its workspace are gone, its diagnostics are kept as `failed.*` and
-the next run can start. When a launcher is killed, the machine reboots, or cleanup
-is uncertain, the workspace (`vm/workspaces/run.*`), the diagnostics
-(`vm/runs/run.*`) and an empty marker of the same name in the shared input root
-(`.harness-state/verifier-vm/run.*`) remain, and every new run refuses. Then:
+Run diagnostics are under `vm/runs/` on the SSD, or in
+`.harness-state/verifier-vm/online-fetch-runs/` for the acquisition launcher. When a
+run fails but all of its processes and its workspace are gone, its diagnostics are
+kept as `failed.*` and the next run can start; the newest sixteen are kept.
+
+When a launcher is killed, the machine reboots, or cleanup is uncertain, the
+workspace (`vm/workspaces/run.*`), the diagnostics (`run.*` in the directory above)
+and, for the verifier launcher, an empty marker of the same name in
+`.harness-state/verifier-vm/` remain, and every new run refuses. Then:
 
 1. Run `python3 -I -S scripts/vm-transient-storage.py reconcile`. It deletes the
-   workspace only when it can take the workspace lock. Every process that writes a
-   workspace inherits that lock, so holding it proves that none is left, in this
-   boot or an earlier one. If it refuses, a process of the run is still alive.
-2. Check that no `virtiofsd` or capture process of that run is left.
-3. Move `vm/runs/run.*` to `evidence/`, and remove the empty marker with `rmdir`.
+   workspace only when it can take the workspace lock. Every process of a run
+   inherits that lock, so holding it proves that none is left, in this boot or an
+   earlier one. If it refuses, a process of the run is still alive.
+2. Move the diagnostics `run.*` to `evidence/`, and remove the marker with `rmdir`.
+   If the run was a build, also move its unfinished `build/vm-artifacts/<kind>/<commit>/`.
 
 ## Inputs and run order
 

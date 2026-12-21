@@ -85,7 +85,7 @@
 ### RAM admission
 
 * RAM is the scarcest resource on this machine. Run at most one RAM-heavy job at a time, across all lanes. RAM-heavy means any build, a `cargo check` of the main crate, a VM, an emulator, or a container likely to use more than about 2 GB.
-* Hold an exclusive `flock` on `/media/user/EDK8/rustdesk_fork/locks/heavy.lock` for the whole job, including its cleanup.
+* Hold an exclusive `flock` on `/media/user/EDK8/rustdesk_fork/locks/heavy.lock` for the whole job, including its cleanup. The VM launchers take this lock themselves and wait for it, so never hold it around one.
 * Check `free -g` after taking the lock and before starting. If headroom is short, release the lock and wait.
 * Give every container an explicit `--memory` limit, and every VM a fixed memory size.
 * Prefer the narrowest compile that settles the question.
@@ -93,7 +93,7 @@
 ### Disposable VMs
 
 * Use the shared `scripts/vm-transient-storage.py` and `.sh` orchestration for disposable Linux VMs.
-* Keep writable overlays, provisioning raw/partition images, input/seed media, source archives/bundles, and tool temporary files in one bounded, identity-checked, private workspace on the SSD. Where a launcher keeps that workspace in RAM (`/dev/shm`), count all of it as RAM at admission.
+* Keep writable overlays, provisioning raw/partition images, input/seed media, source archives/bundles, and tool temporary files in one bounded, identity-checked, private workspace on the SSD, never in RAM (`/dev/shm`).
 * Admit guest RAM, scratch capacity, and host headroom before creating bulk files. Keep hard file-size ceilings and the live memory/storage monitor enabled; refuse when resources are insufficient.
 * Hold the shared run lock through exact process joins and workspace retirement. An uncertain owner or cleanup retains its marker and blocks another run.
 * Do not execute another VM launcher until it provides equivalent storage admission, limits, isolation, and joined cleanup. This includes the separate media and Windows VM paths, whose storage acceptance remains open.

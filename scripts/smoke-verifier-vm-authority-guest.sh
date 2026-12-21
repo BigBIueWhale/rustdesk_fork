@@ -90,6 +90,9 @@ case "$#:${8:-}" in
     8:--debian-polkit-tests)
         MODE=debian-polkit-tests
         ;;
+    8:--libyuv-port-tests)
+        MODE=libyuv-port-tests
+        ;;
     8:--linux-launcher-tests)
         MODE=linux-launcher-tests
         ;;
@@ -1249,15 +1252,15 @@ with tempfile.TemporaryDirectory(prefix='artifact-cache-') as temporary:
     cache.mkdir(mode=0o700)
     metadata = cache.stat()
     identity = f'{metadata.st_dev}:{metadata.st_ino}'
-    for count in range(5):
+    for count in range(17):
         before = sorted(cache.iterdir())
         result = admit(cache, identity)
-        assert (result.returncode == 0) == (count < 4), result.stderr
+        assert (result.returncode == 0) == (count < 16), result.stderr
         assert sorted(cache.iterdir()) == before
-        if count < 4:
+        if count < 16:
             (cache / f'{count:040x}').mkdir(mode=0o700)
     # Freeing one classified generation admits a replacement; no automatic deletion.
-    (cache / f'{3:040x}').rmdir()
+    (cache / f'{15:040x}').rmdir()
     assert admit(cache, identity).returncode == 0
     assert admit(cache, f'{metadata.st_dev}:{metadata.st_ino + 1}').returncode != 0
     alias = Path(temporary) / 'alias'
@@ -1266,13 +1269,14 @@ with tempfile.TemporaryDirectory(prefix='artifact-cache-') as temporary:
     cache.chmod(0o750)
     assert admit(cache, identity).returncode != 0
     cache.chmod(0o700)
-    assert len(list(cache.iterdir())) == 3
-print('VM_ARTIFACT_CACHE=pass capacity=4 cases=9 filesystem=native writes=none')
+    assert len(list(cache.iterdir())) == 15
+print('VM_ARTIFACT_CACHE=pass capacity=16 cases=21 filesystem=native writes=none')
 PY
     setpriv --reuid=4000 --regid=4000 --clear-groups \
         --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs \
         /usr/bin/python3 -B -I -S - "$storage_helper" "$storage_shell" <<'PY'
 import json
+import os
 from pathlib import Path
 import re
 import runpy
@@ -1291,6 +1295,7 @@ for profile, memory, scratch, overlay in (
         ('linux-logind', 8192, 7, 6),
         ('cpace-recovery-tests', 8192, 6, 4),
         ('installer-package', 4096, 6, 4),
+        ('libyuv-port', 8192, 6, 4),
         ('flutter-credential-dialog', 4096, 7, 6),
         ('flutter-locales', 2048, 6, 5),
         ('flutter-divider', 2048, 6, 5),
@@ -1345,6 +1350,7 @@ for profile, memory in (('ledger-token-count', 2049), ('ledger-token-count', 409
                         ('linux-logind', 4096), ('linux-logind', 8193),
                         ('cpace-recovery-tests', 6144), ('cpace-recovery-tests', 8193),
                         ('installer-package', 2048), ('installer-package', 8192),
+                        ('libyuv-port', 4096), ('libyuv-port', 8193),
                         ('x11-focus', 4095), ('x11-focus', 8192),
                         ('x11-key-input', 4095), ('x11-key-input', 8192),
                         ('linux-parent-libtest', 4096), ('linux-parent-libtest', 8192),
@@ -1394,8 +1400,10 @@ for profile, memory in (('ledger-token-count', 2049), ('ledger-token-count', 409
         raise SystemExit('VM storage profile accepted an invalid guest/profile')
 if (module['HEADROOM'], module['OVERHEAD'], module['STORAGE_HEADROOM']) != (6 * gib, gib, 64 * gib):
     raise SystemExit('VM storage headroom or overhead differs')
+if (module['RESULT_LIMIT'], module['DIAGNOSTIC_LIMIT']) != (3 * gib, gib):
+    raise SystemExit('VM share limits differ')
 print(f'VM_TRANSIENT_PROFILE_CASES=profiles={profile_cases} refusals={refusal_cases}')
-print('VM_TRANSIENT_PROFILE_LIMITS=pass ledger_guest_mib=2048 scratch_gib=4 overlay_gib=1 headroom_gib=6 overhead_gib=1 storage_headroom_gib=64')
+print('VM_TRANSIENT_PROFILE_LIMITS=pass ledger_guest_mib=2048 scratch_gib=4 overlay_gib=1 headroom_gib=6 overhead_gib=1 storage_headroom_gib=64 share_gib=3 diagnostics_gib=1')
 # This 2 GiB guest cannot admit any of them. Scratch is on the SSD, so it is not in the sum.
 for memory, required in ((2048, 9216), (10240, 17408), (20480, 27648)):
     try:
@@ -1406,6 +1414,21 @@ for memory, required in ((2048, 9216), (10240, 17408), (20480, 27648)):
     else:
         raise SystemExit('RAM admission accepted a guest that cannot fit')
 print('VM_TRANSIENT_RAM_ADMISSION=pass cases=3 scratch=excluded insufficient_ram=refused')
+# The guest disk is smaller than the headroom alone, so the real free space must refuse, and
+# the command must report that nothing was tested.
+probe = subprocess.run([sys.executable, '-B', '-I', '-S', '-c', '''
+import os, runpy, sys
+helper = runpy.run_path(sys.argv[1])
+try:
+    helper['require_storage'](os.open('/var/tmp', os.O_RDONLY), 4 * 1024 ** 3)
+except helper['NotAdmitted'] as refusal:
+    print(refusal, file=sys.stderr)
+    sys.exit(helper['NOT_ADMITTED'])
+''', sys.argv[1]], capture_output=True, text=True, timeout=5)
+if (probe.returncode != 75 or probe.stdout
+        or not probe.stderr.startswith('VM refused: the SSD requires 69632 MiB free including headroom;')):
+    raise SystemExit('disk admission accepted a disk that is too full: ' + probe.stderr)
+print('VM_TRANSIENT_STORAGE_ADMISSION=pass free_space=native insufficient_storage=refused status=75')
 # The host SSD does not exist in here, which is exactly the unmounted case.
 mount = module['STORAGE_MOUNT']
 if mount.exists():
@@ -1414,7 +1437,7 @@ operations = ('locate', 'preflight', 'reserve', 'check', 'reconcile')
 for operation in operations:
     cli = subprocess.run([sys.executable, '-B', '-I', '-S', sys.argv[1], operation,
                           '--memory-mib', '2048', '--storage-profile', 'ledger-token-count',
-                          '--slot-fd', '0', '--root-fd', '0'],
+                          '--slot-fd', '0', '--root-fd', '0', '--parent', str(os.getpid())],
                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
     if (cli.returncode != 1 or cli.stdout or len(cli.stderr) > 4096
             or f'ValueError: VM refused: {mount} is not mounted;' not in cli.stderr):
@@ -1428,7 +1451,7 @@ for caller in ('smoke-verifier-vm-authority.sh', 'online-fetch-vm.sh'):
     modes.update(re.findall(r'\bMODE=([a-z][a-z0-9-]*)', shell.with_name(caller).read_text()))
 # This closed CLI arm derives MODE from its argument instead of a literal assignment.
 modes.add('android-frame-tests')
-if len(modes) != 43:
+if len(modes) != 44:
     raise SystemExit('VM workload control inventory differs')
 special = {mode: mode for mode in ('ledger-token-count', 'cpace-recovery-tests',
                                   'linux-service-uid-tests', 'hbb-common-fs', 'media-kernel-tests',
@@ -1441,6 +1464,7 @@ special.update({'authority-smoke': 'authority-smoke', 'dependency-inventory': 'a
                 'windows-service-result-tests': 'fixed-archive-tests',
                 'pe-canonicalizer-tests': 'fixed-archive-tests',
                 'linux-launcher-tests': 'debian-package-tests',
+                'libyuv-port-tests': 'libyuv-port',
                 'debian-maintainer-tests': 'authority-smoke',
                 'android-runtime-log-tests': 'authority-smoke',
                 'network-impairment-probe': 'authority-smoke',
@@ -1525,7 +1549,7 @@ if controls + refusals != len(cases):
     raise SystemExit('VM workload resource admission cases failed')
 print('VM_TRANSIENT_WORKLOAD_ADMISSION=pass allocation=not-entered')
 PY
-    for operation in locate preflight reserve check watch run reconcile; do
+    for operation in locate preflight reserve check watch run bound joined reconcile; do
         root_status=0
         /usr/bin/python3 -B -I -S "$storage_helper" "$operation" --memory-mib 2048 \
             --storage-profile ledger-token-count \
@@ -1535,7 +1559,7 @@ PY
             && grep -Fxq 'ValueError: host root is forbidden' "$ROOT/storage-root-$operation.out" \
             || fail "VM storage helper did not refuse root for $operation"
     done
-    printf 'VM_TRANSIENT_ROOT_REFUSAL=pass operations=7 principal=root qemu=not-started\n'
+    printf 'VM_TRANSIENT_ROOT_REFUSAL=pass operations=9 principal=root qemu=not-started\n'
     local wait_status=0
     setpriv --reuid=4000 --regid=4000 --clear-groups \
         /usr/bin/python3 -B -I -S -c '
@@ -1551,7 +1575,7 @@ os.execl("/usr/bin/python3", "python3", "-B", "-I", "-S", sys.argv[1],
     printf 'VM_TRANSIENT_WAIT_REFUSAL=pass principal=4000 sigchld=ignored qemu=not-started\n'
     setpriv --reuid=4000 --regid=4000 --clear-groups \
         --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs \
-        /usr/bin/timeout --signal=TERM --kill-after=2s 30s \
+        /usr/bin/timeout --signal=TERM --kill-after=2s 60s \
         /usr/bin/prlimit --as=268435456 --cpu=5 --nofile="64:$VERIFIER_VM_NOFILE_LIMIT" \
         /usr/bin/python3 -B -I -S "$watch_test" "$storage_helper" \
         >"$watch_output" 2>&1 || watch_status=$?
@@ -1774,8 +1798,35 @@ run_compiled_component_tests() {
     local work work_id load_output inspect status=0 source_before
     local archive=/mnt/rustdesk-verifier-inputs/devcheck.docker.tar.gz
     local output=$ROOT/$MODE.out source program
-    local -a component_sources sources mounts=()
-    if [ "$MODE" = linux-launcher-tests ]; then
+    local memory=536870912 cpus=2 pids=64 file_limit=16777216
+    local image_id=$DEV_CHECK_IMAGE_ID image_config=$DEV_CHECK_IMAGE_CONFIG_ID role=devcheck
+    local -a component_sources sources mounts=() image_arguments=(
+        --archive-sha "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" --archive-size "$SIZE_DEV_CHECK_IMAGE_ARCHIVE"
+        --base "rust:1.75-slim@${DEV_CHECK_BASE_IMAGE_ID}"
+        --dockerfile-sha "$SHA256_DEV_CHECK_DOCKERFILE" --dpkg-sha "$SHA256_DEV_CHECK_DPKG_MANIFEST"
+        --cargo-sha "$SHA256_DEV_CHECK_CARGO" --rustc-sha "$SHA256_DEV_CHECK_RUSTC"
+        --debian-snapshot "$DEV_CHECK_DEBIAN_SNAPSHOT" --security-snapshot "$DEV_CHECK_SECURITY_SNAPSHOT"
+        --source-date-epoch "$DEV_CHECK_SOURCE_DATE_EPOCH" --manifest-id "$DEV_CHECK_IMAGE_MANIFEST_ID")
+    if [ "$MODE" = libyuv-port-tests ]; then
+        # The fixture compiles the whole library four times and needs 6 GiB of memory.
+        memory=6442450944 cpus=4 pids=256 file_limit=268435456
+        archive=/mnt/rustdesk-verifier-inputs/deb-builder.docker.tar.gz
+        image_id=$DEB_BUILDER_IMAGE_ID image_config=$DEB_BUILDER_CONFIG_ID role=deb-builder
+        image_arguments=(
+            --archive-sha "$SHA256_DEB_BUILDER_IMAGE_ARCHIVE" --archive-size "$DEB_BUILDER_IMAGE_ARCHIVE_SIZE"
+            --base "ubuntu:18.04@${SHA256_BASEIMAGE_UBUNTU_1804}"
+            --dockerfile-sha "$SHA256_DEB_BUILDER_CERTIFICATION_DOCKERFILE"
+            --recipe-sha "$SHA256_DEB_BUILDER_DOCKERFILE" --dpkg-sha "$SHA256_DEB_BUILDER_DPKG_MANIFEST"
+            --bootstrap-image-id "$DEB_BUILDER_BOOTSTRAP_IMAGE_ID"
+            --bootstrap-manifest-id "$DEB_BUILDER_BOOTSTRAP_MANIFEST_ID"
+            --source-date-epoch "$SOURCE_DATE_EPOCH_PIN" --manifest-id "$DEB_BUILDER_MANIFEST_ID")
+        component_sources=(scripts/test-libyuv-port.py scripts/test-libyuv-port.cc libs/scrap/build.rs
+            inputs/libyuv.tar.gz)
+        while IFS= read -r source; do
+            component_sources+=("res/vcpkg/libyuv/$source")
+        done < <(find "$VERIFY_REPO/res/vcpkg/libyuv" -mindepth 1 -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
+        program='import runpy,subprocess,sys; print("LIBYUV_PORT_COMPILER="+subprocess.check_output(["/usr/bin/g++-8","--version"]).decode().splitlines()[0],flush=True); sys.argv=["test-libyuv-port.py","/repo/inputs/libyuv.tar.gz"]; runpy.run_path("/repo/scripts/test-libyuv-port.py",run_name="__main__")'
+    elif [ "$MODE" = linux-launcher-tests ]; then
         component_sources=(flutter/linux/main.cc flutter/linux/my_application.h
             flutter/linux/main-before.cc scripts/test-linux-launcher-native.py)
         program='import runpy; runpy.run_path("/repo/scripts/test-linux-launcher-native.py", run_name="__main__")'
@@ -1794,15 +1845,9 @@ run_compiled_component_tests() {
         /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
         DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$CONFIG_ROOT" \
         /usr/bin/python3 -B -I -S "$OFFLINE_IMAGE_PROVENANCE" verify-load \
-            --archive "$archive" --archive-sha "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" \
-            --archive-size "$SIZE_DEV_CHECK_IMAGE_ARCHIVE" --role devcheck \
-            --expected-id "$DEV_CHECK_IMAGE_ID" --base "rust:1.75-slim@${DEV_CHECK_BASE_IMAGE_ID}" \
-            --dockerfile-sha "$SHA256_DEV_CHECK_DOCKERFILE" --dpkg-sha "$SHA256_DEV_CHECK_DPKG_MANIFEST" \
-            --cargo-sha "$SHA256_DEV_CHECK_CARGO" --rustc-sha "$SHA256_DEV_CHECK_RUSTC" \
-            --debian-snapshot "$DEV_CHECK_DEBIAN_SNAPSHOT" --security-snapshot "$DEV_CHECK_SECURITY_SNAPSHOT" \
-            --source-date-epoch "$DEV_CHECK_SOURCE_DATE_EPOCH" --config-id "$DEV_CHECK_IMAGE_CONFIG_ID" \
-            --manifest-id "$DEV_CHECK_IMAGE_MANIFEST_ID")" || fail 'compiled component compiler verification/load failed'
-    [ "$load_output" = "loaded and verified devcheck $DEV_CHECK_IMAGE_ID" ] \
+            --archive "$archive" --role "$role" --expected-id "$image_id" --config-id "$image_config" \
+            "${image_arguments[@]}")" || fail 'compiled component compiler verification/load failed'
+    [ "$load_output" = "loaded and verified $role $image_id" ] \
         || fail 'compiled component compiler receipt differs'
     work="$(setpriv --reuid=4000 --regid=4000 --clear-groups /usr/bin/mktemp -d "/tmp/$MODE.XXXXXXXXXX")"
     [ "$(stat -c '%u:%g:%a' "$work")" = 4000:4000:700 ] || fail 'compiled component scratch authority differs'
@@ -1810,19 +1855,19 @@ run_compiled_component_tests() {
     CONTAINER_ID="$("$CLIENT" --host "unix://$SOCK" create \
         --pull=never --network=none --read-only --user 4000:4000 \
         --cap-drop=ALL --security-opt=no-new-privileges --security-opt=apparmor=docker-default \
-        --memory=512m --memory-swap=512m --cpus=2 --pids-limit=64 --cgroupns=private --ipc=private \
-        --ulimit nofile=256:256 --ulimit core=0:0 --ulimit fsize=16777216:16777216 \
+        --memory="$memory" --memory-swap="$memory" --cpus="$cpus" --pids-limit="$pids" --cgroupns=private --ipc=private \
+        --ulimit nofile=256:256 --ulimit core=0:0 --ulimit fsize="$file_limit:$file_limit" \
         --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m,mode=700,uid=4000,gid=4000 \
         "${mounts[@]}" \
         --mount "type=bind,source=$work,target=/work,bind-recursive=disabled" \
         --env PATH=/usr/bin:/bin --env LC_ALL=C --env HOME=/nonexistent --env TMPDIR=/work \
-        --workdir /work --entrypoint /usr/bin/python3 "$DEV_CHECK_IMAGE_CONFIG_ID" -B -I -S -c \
+        --workdir /work --entrypoint /usr/bin/python3 "$image_config" -B -I -S -c \
         "$program")" \
         || fail 'cannot create the confined compiled component container'
     [[ "$CONTAINER_ID" =~ ^[0-9a-f]{64}$ ]] || fail 'compiled component container identity differs'
     inspect=$ROOT/$MODE-container.json
     "$CLIENT" --host "unix://$SOCK" inspect "$CONTAINER_ID" >"$inspect"
-    /usr/bin/python3 -B -I -S - "$inspect" "$DEV_CHECK_IMAGE_CONFIG_ID" "$VERIFY_REPO" "$work" "${component_sources[@]}" <<'PY'
+    /usr/bin/python3 -B -I -S - "$inspect" "$image_config" "$VERIFY_REPO" "$work" "$memory:$cpus:$pids" "${component_sources[@]}" <<'PY'
 import json,sys
 from pathlib import Path
 container,=json.loads(Path(sys.argv[1]).read_text())
@@ -1830,14 +1875,15 @@ config=container["Config"]; host=container["HostConfig"]
 assert container["Image"]==sys.argv[2] and config["User"]=="4000:4000"
 assert config["Entrypoint"]==["/usr/bin/python3"] and not config.get("ExposedPorts")
 assert host["NetworkMode"]=="none" and host["ReadonlyRootfs"] is True
-assert host["Memory"]==host["MemorySwap"]==536870912 and host["NanoCpus"]==2000000000
-assert host["PidsLimit"]==64 and host["CapDrop"]==["ALL"] and not host.get("CapAdd")
+memory,cpus,pids=map(int,sys.argv[5].split(":"))
+assert host["Memory"]==host["MemorySwap"]==memory and host["NanoCpus"]==cpus*10**9
+assert host["PidsLimit"]==pids and host["CapDrop"]==["ALL"] and not host.get("CapAdd")
 assert set(host["SecurityOpt"])=={"no-new-privileges","apparmor=docker-default"}
 assert host["Privileged"] is False and not host["PidMode"] and not host["UTSMode"]
 assert host["IpcMode"]==host["CgroupnsMode"]=="private"
 assert not host.get("Devices") and not host.get("PortBindings") and not host["PublishAllPorts"]
 repo=sys.argv[3];work=sys.argv[4]
-expected={"/repo/"+name:(repo+"/"+name,False) for name in sys.argv[5:]}
+expected={"/repo/"+name:(repo+"/"+name,False) for name in sys.argv[6:]}
 expected["/work"]=(work,True)
 actual={mount["Destination"]:(mount["Source"],mount["RW"]) for mount in container["Mounts"] if mount["Type"]=="bind"}
 assert actual==expected
@@ -1850,7 +1896,11 @@ PY
     [ "$status" -eq 0 ] \
         && [ "$("$CLIENT" --host "unix://$SOCK" inspect --format '{{.State.Status}}:{{.State.ExitCode}}' "$CONTAINER_ID")" = exited:0 ] \
         || { tail -n 60 "$output" >&2; fail 'compiled component tests failed'; }
-    if [ "$MODE" = linux-launcher-tests ]; then
+    if [ "$MODE" = libyuv-port-tests ]; then
+        [ "$(grep -Ec '^libyuv port: ok functions=[0-9]+ identical_shapes=[0-9]+ overflows_before=[0-9]+ overflows_after=0 null_writes_before=4 null_writes_after=0 arch=x64$' "$output")" -eq 1 ] \
+            && [ "$(grep -c '^LIBYUV_PORT_COMPILER=g++-8 ' "$output")" -eq 1 ] \
+            && [ "$(wc -l <"$output")" -eq 2 ] || { cat "$output" >&2; fail 'libyuv port result differs'; }
+    elif [ "$MODE" = linux-launcher-tests ]; then
         [ "$(grep -Fxc 'LINUX_LAUNCHER_TESTS=pass cases=8 baseline_sigpipe=3 corrected_epipe=3 healthy=2 library=fixture gui=unexecuted' "$output")" -eq 1 ] \
             && [ "$(wc -l <"$output")" -eq 2 ] || fail 'Linux launcher result differs'
     else
@@ -1883,7 +1933,7 @@ PY
     fi
     "$CLIENT" --host "unix://$SOCK" rm "$CONTAINER_ID" >/dev/null
     CONTAINER_ID=
-    "$CLIENT" --host "unix://$SOCK" image rm "$DEV_CHECK_IMAGE_CONFIG_ID" >/dev/null
+    "$CLIENT" --host "unix://$SOCK" image rm "$image_config" >/dev/null
     [ -z "$("$CLIENT" --host "unix://$SOCK" ps -aq)" ] \
         && [ -z "$("$CLIENT" --host "unix://$SOCK" image ls -aq)" ] || fail 'compiled component tests left Docker objects'
     setpriv --reuid=4000 --regid=4000 --clear-groups \
@@ -1893,7 +1943,10 @@ PY
     [ "$(sha256sum "${sources[@]}")" = "$source_before" ] || fail 'compiled component source changed'
     stop_docker_authority
     cat "$output"
-    if [ "$MODE" = linux-launcher-tests ]; then
+    if [ "$MODE" = libyuv-port-tests ]; then
+        printf 'LIBYUV_PORT_TESTS_VM=pass uid=4000 gid=4000 caps=none nnp=yes image=%s avx2=%s avx512bw=%s source=readonly network=none docker=retired scratch=retired cleanup=joined\n' \
+            "$image_config" "$(grep -qw avx2 /proc/cpuinfo && echo yes || echo no)" "$(grep -qw avx512bw /proc/cpuinfo && echo yes || echo no)"
+    elif [ "$MODE" = linux-launcher-tests ]; then
         printf 'LINUX_LAUNCHER_TESTS_VM=pass uid=4000 gid=4000 caps=none nnp=yes image=%s source=readonly network=none docker=retired scratch=retired cleanup=joined\n' "$DEV_CHECK_IMAGE_CONFIG_ID"
     else
     printf 'DEBIAN_PACKAGE_TESTS_VM=pass uid=4000 gid=4000 caps=none nnp=yes image=%s generator_sha256=%s checker_sha256=%s source=readonly network=none docker=retired scratch=retired cleanup=joined\n' \
@@ -15969,7 +16022,7 @@ if [ "$MODE" = debian-polkit-tests ] || [ "$MODE" = debian-elf-role-tests ]; the
     run_debian_package_tests
     exit 0
 fi
-if [ "$MODE" = debian-package-tests ] || [ "$MODE" = linux-launcher-tests ]; then
+if [ "$MODE" = debian-package-tests ] || [ "$MODE" = linux-launcher-tests ] || [ "$MODE" = libyuv-port-tests ]; then
     run_compiled_component_tests
     exit 0
 fi

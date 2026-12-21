@@ -80,7 +80,8 @@ verify_boot_cache() {
 
 cleanup() {
     local status=$? cleanup_status=0
-    trap - EXIT HUP INT TERM
+    trap - EXIT
+    trap '' HUP INT TERM
     if [ -n "$SCRATCH_TRANSACTION" ]; then
         /usr/bin/python3 -I -S "$CLEANUP_HELPER" \
             --remove-private-root "$SCRATCH_TRANSACTION" \

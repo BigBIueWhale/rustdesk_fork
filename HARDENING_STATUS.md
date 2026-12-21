@@ -12063,28 +12063,33 @@ or any unresolved advisory ledger entry. Its checker/self-test execution after d
 decoupling has not been replayed in isolation and remains **OPEN**; source inspection does not
 establish scanner, native-codec or release acceptance.
 
-**R-R3 libyuv arithmetic finding — OPEN; native source reproduction confirmed.**
-The SHA512-authenticated `0faf8dd0` / version-1857 archive lacks the changes in
-upstream [`ef08f21f`](https://fuchsia.googlesource.com/third_party/libyuv/+/ef08f21f6d94addd69e5ae521d0f75f14cb644ed%5E%21/).
-`docs/NATIVE-CODEC-WATCH.md` now records `OPEN ADVISORY`, which the existing
-watcher rejects. At `05d1f560`, TUF `9GtnJ3EWGg` builds the authenticated source
-with UBSan and runs seventeen native cases: ten valid pixel controls pass;
-all three scaling APIs produce SIGFPE at both 32,768 and 32,769 source rows;
-`ARGBAffineRow_C` produces signed stride-multiplication overflow. The affine
-fixture reserves virtual space and commits one page, not a 2-GiB pixel buffer.
-The no-network run completes in 31.462 seconds with joined cleanup and three
-zero endpoint deltas; bounded evidence is
-`.harness-state/verifier-vm/libyuv-arithmetic-baseline-05d1f560-native.json`.
-No direct fork calls to those APIs were found; transitive/application-artifact
-reachability remains unproved. The older scaling API returns `void`; a backport
-must preserve explicit failure propagation. The original dimension guard alone
-does not cover the reproduced 32,768 boundary. Upstream `0b9e5c92` separately
-corrects fixed-point overflow and that boundary. Next: review/authenticate a
-candidate containing the required corrections and compare native behavior,
-then rebuild affected artifact closures. Remediation or exact-artifact
-unreachability evidence is required before clearing the entry. Broader advisory
-freshness, watcher replay and final native/release acceptance remain OPEN.
-This reproduces dependency behavior, not a product exploit.
+**R-R3 libyuv arithmetic finding — SOURCE CORRECTED; release libraries and artifacts OPEN.**
+The port in `res/vcpkg/libyuv` now carries two in-tree patches on the unchanged 1857 pin.
+`0001-remove-uncalled-code.patch` deletes the scalers, `ARGBAffineRow`, MJPEG and the other
+code that the fork never calls, which includes all seven faults reproduced at `05d1f560`.
+`0002-bound-called-conversions.patch` removes `int` overflow, null writes after a failed
+allocation, and undeclared register use from the fourteen functions that it does call.
+`libs/scrap/build.rs` binds only those fourteen, and all of their callers now report failure;
+decode and Windows capture previously discarded it.
+[The codec watch](docs/NATIVE-CODEC-WATCH.md) holds the range proof, call map and limits.
+
+By reasoning: no scaling fault was reachable, and the overflows in called functions need
+frames near 2 GiB, which the decode path cannot produce. The reachable defects were the
+discarded results and the null writes under memory exhaustion (16-bit X11 capture and
+180-degree Windows rotation). By execution, on x64 with GCC only: `test-libyuv-port.py`
+passes, and `scrap` passes 97 native tests, excluding two that need an X server. The Windows
+edits are type-checked against Windows `std`, not run.
+
+OPEN: the cached Linux and Android libraries predate the patches and need a rebuild and new
+closure digests, no Windows build has run, and the arm64 kernels have source review only.
+The watcher's `OPEN ADVISORY` therefore stays and keeps refusing release.
+
+**Windows compilation of `hbb_common` — OPEN, STOP-SHIP.** Checking `scrap` for
+`x86_64-pc-windows-msvc` stops at two errors in committed `libs/hbb_common/src/fs.rs`:
+`LOCKFILE_*` is imported from `winapi::um::winbase` instead of `minwinbase` (since
+`d9b46bc3`), and `io_invalid_input`, defined only for Unix, is called from shared code.
+Correcting both in a scratch copy lets `hbb_common` and `scrap` type-check. No Windows
+artifact can be built from this source until they are fixed.
 
 **The remaining native-decode residual is distinct (recorded 2026-07-05 under the universal-deployment re-rating).**
 The in-process VP8/VP9, image, audio, clipboard, and compression decode paths on

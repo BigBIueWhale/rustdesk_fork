@@ -153999,3 +153999,28 @@ OPEN. QEMU 3591156 joins zero in 30.458 seconds; private 66306:86948579 and RAM
 hosts. No owned job or source freeze remains; goal active. This audit-only append
 preserves the prior 16,360,733-byte prefix, SHA-256
 66a57bd330cb460be4f27f3212e4bc9f2a050e2a937250e806fa7f44a3c69ecd.
+
+### Libyuv — called code bounded, uncalled code removed (2026-12-21)
+
+Selected blocker: R-R3 native codec. The seven faults reproduced at `05d1f560` are all in code the
+fork never calls. The relocation call graph from the fourteen libyuv functions that `scrap` calls
+reaches no scaler or affine code on x64 GCC, x64 Clang or arm64 Clang. The port patches therefore
+delete that code, and bound and prove the arithmetic of the code that is called. The range table,
+call map and evidence limits are in `docs/NATIVE-CODEC-WATCH.md`.
+
+Findings beyond the known advisory:
+
+- `GoogleImage::to` and both Windows capture callers discarded libyuv's result and reported an
+  unconverted frame as success. A native test fails on the old code and passes now.
+- Three SSSE3 chroma kernels in the capture path overwrote xmm3-xmm5 without declaring them. Upstream
+  fixed this silently in a 2025 rewrite. Generated code is unchanged with GCC 14, so it was latent.
+- Windows builds linked the libyuv compiled into the golden image and would never have received a
+  port patch. `build-windows.ps1` now rebuilds it, as it already did for libvpx. Not run on Windows.
+- `CapturerGDI` computed its buffer size in wrapping `i32`. It now refuses sizes that do not fit.
+- `hbb_common` does not compile for Windows at this source (`libs/hbb_common/src/fs.rs`): STOP-SHIP,
+  recorded in `HARDENING_STATUS.md` and left to the lane that owns the file.
+- `native-codec-watch.sh` expects three literals in `online-fetch.sh` that have since moved to
+  `build-vcpkg-native-output.sh`, so it fails regardless of the advisory. `verify-windows-harness.py`
+  also fails before reaching its codec checks. Both failures predate this change.
+
+None of this is a demonstrated privilege escalation. The native libraries still need their rebuild.

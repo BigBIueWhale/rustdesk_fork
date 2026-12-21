@@ -72,46 +72,85 @@ N/A because the WebRTC path is excised (R-SV4).
 
 Package: libyuv
 Status: OPEN ADVISORY
-Disposition: source-pinned overlay; monitor upstream libyuv advisories and treat
-image conversion/scaling memory-safety advisories as release-blocking until
-remediated or the affected path is proven unreachable in the release artifacts.
+Disposition: source corrected by in-tree port patches on 2026-12-21. The entry stays open
+until the release libraries are rebuilt from the patched port and re-pinned.
 libyuv version: 1857
+libyuv port-version: 1
 LIBYUV_COMMIT: 0faf8dd0e004520a61a603a4d2996d5ecc80dc3f
 libyuv SHA512: be6b343ab6c62e8f2d1571fedf25f5facbf7cd7fe8e1cc4949dab7549ad15f962c91ea43bf567785e54382d7689514f6b66d61bd56b3f38ba54ef51c5fd0da9b
 Watch sources: chromium libyuv changes/security notes, NVD/CVE, OSV, distro
 security trackers.
 
-Review 2026-10-16: upstream commit
-[`ef08f21f6d94addd69e5ae521d0f75f14cb644ed`](https://fuchsia.googlesource.com/third_party/libyuv/+/ef08f21f6d94addd69e5ae521d0f75f14cb644ed%5E%21/)
-addresses dimension validation in `ScalePlane`, `ScalePlane_16`, and
-`ScalePlane_12`, and offset arithmetic in `ARGBAffineRow_C`. The authenticated
-1857 archive lacks those changes; the local patch changes only CMake. Its scaling
-APIs return `void`, unlike the newer upstream API, so applying the newer patch
-verbatim is not an adequate backport.
+The pinned source has faults that upstream later fixed: `ScalePlane`, `_16` and `_12`
+raise SIGFPE for 32,768 or more source rows, and `ARGBAffineRow_C` overflows `int`
+(upstream `ef08f21f`, `1e2e3a35`, `0b9e5c92`). The fork patches the pin instead of moving
+it: 761 upstream commits separate 1857 from `a8bf30eb`, and they replace most of the
+SIMD kernels that the fork calls. Most of the relevant fixes conflict with 1857, so the
+patches are derived here and only informed by upstream.
 
-No direct calls to these APIs were found in the fork's Rust/C/C++ sources.
-That source observation does not prove transitive or compiled-artifact
-unreachability. Resolve this entry through reviewed remediation or exact-artifact
-reachability evidence before release. The source-bound review record is
-`.harness-state/verifier-vm/native-codec-review-a0122e2e.json`; the broader current
-advisory review, including other upstream arithmetic fixes, remains incomplete.
+**What the fork calls.** `LIBYUV_API` in `libs/scrap/build.rs` lists the fourteen functions
+that bindgen exposes; calling any other function does not compile. The call graph from
+those fourteen, taken from relocations for x64 GCC, x64 Clang and arm64 Clang, reaches no
+scaler, `ARGBAffineRow`, MJPEG, compare or planar-rotate code.
 
-Native reproduction at `05d1f560`: `--libyuv-arithmetic-tests` builds the
-authenticated 1857 source with UBSan in a disposable no-network VM. Ten valid
-pixel controls pass; `ScalePlane`, `_16` and `_12` each produce SIGFPE for
-32,768 and 32,769 source rows, and `ARGBAffineRow_C` reports signed
-stride-multiplication overflow. This is dependency-source execution, not a
-product exploit or final-artifact reachability result. The retained capsule is
-`.harness-state/verifier-vm/libyuv-arithmetic-baseline-05d1f560-native.json`.
-The 32,768 boundary remains within the original upstream dimension guard.
-Upstream [`0b9e5c92`](https://chromium.googlesource.com/libyuv/libyuv/%2B/0b9e5c922deec7c9921ae385f6242a9a27754d6e)
-addresses this fixed-point division boundary and other scaling overflows.
-The earlier [`fb6341d3`](https://fuchsia.googlesource.com/third_party/libyuv/%2B/fb6341d326846fbbe669ad5173e520f66b339621)
-changes scaling APIs to return errors, including allocation failures.
-Candidate selection must account for these API/behavior changes, authenticate
-the source, preserve valid pixel conversion, and rebuild affected native caches
-and artifacts. Neither an unapplied patch nor the successful reproduction clears
-this OPEN ADVISORY.
+- Decode: `GoogleImage::to` calls `I420To{ARGB,ABGR}` or `I444To{ARGB,ABGR}`. Its output is
+  capped at 160 MiB, so a peer cannot approach the `int` limits below.
+- Capture: `convert_to_yuv` calls the RGB functions after `YuvConversionLayout` checks every
+  plane, stride and dimension.
+- Windows capture: `dxgi/mod.rs` and `dxgi/gdi.rs` call `ARGBRotate` and `ARGBMirror`.
+
+**`0001-remove-uncalled-code.patch`** compiles only the fourteen source files behind those
+functions and deletes the functions that needed the removed files. Guards were rejected:
+the scalers return `void`, so refusing bad input would have been reported as success.
+
+**`0002-bound-called-conversions.patch`** makes the called functions free of `int` overflow
+for every argument, given valid buffers and strides other than `INT_MIN`. Let W and H be
+the arguments, and M = `INT_MAX` = 2^31 - 1.
+
+| Expression (patched source) | Range | Why it fits |
+| --- | --- | --- |
+| `-height` | H >= -M | `height == INT_MIN` is refused first |
+| `(height - 1) * (ptrdiff_t)stride`, and the `ARGBRotate90/180/270` origins | < 2^62 | 64-bit product of two `int` values |
+| `(ptrdiff_t)stride * 2` in the two-row loops | <= 2^32 | 64-bit product |
+| `y += 2` while `y < height - 1` | y <= H <= M | the last admitted y is at most H - 2 |
+| `width * 4`, `width * 2` | <= M - 3 | W <= M / 4 is checked first |
+| `(int64_t)width * height` | < 2^60 | 64-bit product |
+| coalesced `width *= height` | <= M / 4 (`CopyPlane`: M) | the 64-bit product is compared first |
+| `n * BPP`, BPP <= 4, in the `row_any.cc` wrappers | <= M - 3 | n <= W, before or after coalescing |
+| `(width * 4 + 31) & ~31` in `RGB565ToI420` | <= M | W <= (M - 31) / 4 is checked first |
+| `(ptrdiff_t)row_size * 2`, `(ptrdiff_t)width * 4`, plus 63 for alignment | < 2^33 | 64-bit sums |
+| `((halfwidth + 31) & ~31) * 2` in the NV12 functions | < 2^30 | halfwidth <= 2^28 |
+| `(width >> 1) + (width & 1)`, `(height >> 1) + (height & 1)` | <= 2^30 | no addition to M |
+| `((ptrdiff_t)n * src_stepx) * BPP` in `scale_any.cc` | <= 2^62 | n < 2^31, abs(step) <= 2^29, BPP = 4 |
+
+A failed row allocation in `RGB565ToI420`, `ARGBToNV12`, `ABGRToNV12` or `ARGBRotate180`
+returns 1 instead of writing through a null pointer. `align_buffer_64` maps a null
+allocation to null and any other to at least 64, so the test is exact. Three SSSE3 chroma
+kernels also gain the xmm3-xmm5 clobbers they lacked. GCC 14 emits identical code for them,
+so that was a latent defect, not an observed one.
+
+The other reachable kernels were compared with every later upstream fix that names them.
+AVX-512 selection already tests the BW and VL bits separately, and the `_Any` stack
+buffers hold the widest call (32 pixels, 128 bytes per plane). One fix is left out:
+`2fed9193` and `2fcc1272` replace `uint32_t` accesses in the C fallbacks of
+`ScaleARGBRowDownEven` and `ARGBMirrorRow` that may be misaligned. x64 and arm64 allow them.
+
+Every caller now acts on the result. Previously `GoogleImage::to` and both Windows
+callers discarded it and presented an unconverted frame as success.
+
+**Executed.** `scripts/test-libyuv-port.py` passes for GCC x64: 152,064 image shapes match the
+unpatched library exactly with every buffer ending at an unmapped page, 55 overflows and
+4 null writes occur before the patches, and none after. The port also builds offline
+through vcpkg for x64-linux and arm64-android, with a stub `libjpeg-turbo`.
+
+**Not executed.** The NEON and AVX-512 kernels, the Windows build, the pinned builder images,
+and any application artifact. Those kernels rest on source review alone.
+
+**Remaining.** The Linux and Android recipe keys changed, so acquisition refuses the cached
+libraries until they are rebuilt. Lanes that authenticate `vcpkg/installed` only by its
+`..._CLOSURE_V1` digest still link the old library. Rebuild the three native trees, re-pin
+those digests, and run a Windows build, which now recompiles libyuv instead of using the
+golden image's copy.
 
 Package: opus
 Status: reviewed

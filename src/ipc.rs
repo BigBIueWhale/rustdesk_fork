@@ -107,8 +107,8 @@ pub(crate) use ipc_auth::{
     authenticate_windows_sensitive_pipe_server, authorize_windows_sensitive_pipe_client,
     authorize_windows_service_control_requester, authorize_windows_service_credential_requester,
     ensure_windows_ipc_server_matches_current, ensure_windows_service_main_server_pid,
-    preauthorize_windows_sensitive_pipe_client, windows_ipc_listener_sddl,
-    windows_ipc_listener_security_attributes, windows_named_pipe_client_access_mask,
+    preauthorize_windows_sensitive_pipe_client, windows_ipc_admits_logged_on_user,
+    windows_ipc_listener_sddl, windows_named_pipe_client_access_mask,
     windows_sensitive_pipe_security, WindowsSensitivePipeClientProof, WindowsSensitivePipeSecurity,
     WindowsSensitivePipeServerProof, WindowsServiceControlRequester,
     WindowsServiceCredentialRequester,
@@ -160,9 +160,9 @@ use ipc_fs::{
     check_existing_listener, scrub_secure_ipc_parent_dir,
     should_scrub_parent_entries_after_listener_check,
 };
-use parity_tokio_ipc::{
-    Connection as Conn, ConnectionClient as ConnClient, Endpoint, Incoming, SecurityAttributes,
-};
+use parity_tokio_ipc::{Connection as Conn, ConnectionClient as ConnClient};
+#[cfg(not(windows))]
+use parity_tokio_ipc::{Endpoint, Incoming, SecurityAttributes};
 use serde_derive::{Deserialize, Serialize};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::cell::Cell;
@@ -3483,6 +3483,84 @@ pub(crate) const WINDOWS_SERVICE_MAIN_CONTROL_IPC_POSTFIX: &str = "_service_main
 pub(crate) const WINDOWS_SERVICE_SAS_IPC_POSTFIX: &str = "_service_sas";
 #[cfg(target_os = "windows")]
 pub(crate) const WINDOWS_SERVICE_SAS_CLIENT_TIMEOUT_MS: u64 = 5_000;
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) const WINDOWS_IPC_LONGEST_PAUSE: std::time::Duration =
+    std::time::Duration::from_secs(60);
+
+/// How long a pipe listener waits after `failures` failed accepts in a row.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn windows_ipc_accept_pause(failures: u32) -> std::time::Duration {
+    let doublings = failures.saturating_sub(1).min(16);
+    std::time::Duration::from_millis(100 << doublings).min(WINDOWS_IPC_LONGEST_PAUSE)
+}
+
+/// Who serves a local endpoint. It decides which pipe namespace the endpoint's name lives in.
+#[cfg(any(target_os = "windows", test))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum WindowsIpcOwner {
+    /// LocalSystem, below a prefix where Windows lets only administrators create pipe names.
+    Service,
+    /// An ordinary user process, in the namespace every user shares.
+    User,
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_ipc_owner(postfix: &str, main_is_service_owned: bool) -> WindowsIpcOwner {
+    let service_owned = match postfix {
+        // The main endpoint is the one name that either kind of server may answer.
+        "" => main_is_service_owned,
+        crate::POSTFIX_SERVICE
+        | password::SERVICE_PASSWORD_IPC_POSTFIX
+        | WINDOWS_SERVICE_CREDENTIAL_IPC_POSTFIX
+        | WINDOWS_SERVICE_MAIN_CONTROL_IPC_POSTFIX
+        | WINDOWS_SERVICE_SAS_IPC_POSTFIX => true,
+        _ => false,
+    };
+    if service_owned {
+        WindowsIpcOwner::Service
+    } else {
+        WindowsIpcOwner::User
+    }
+}
+
+/// Windows lets only administrators and LocalSystem create pipe names below this prefix. Who may
+/// connect is still decided by each pipe's own ACL.
+#[cfg(any(target_os = "windows", test))]
+fn windows_service_pipe_path(app_name: &str, postfix: &str) -> String {
+    format!(r"\\.\pipe\ProtectedPrefix\Administrators\{app_name}\query{postfix}")
+}
+
+#[cfg(target_os = "windows")]
+fn windows_pipe_path(postfix: &str, owner: WindowsIpcOwner) -> String {
+    match owner {
+        WindowsIpcOwner::Service => {
+            windows_service_pipe_path(&config::APP_NAME.read().unwrap(), postfix)
+        }
+        WindowsIpcOwner::User => Config::ipc_path(postfix),
+    }
+}
+
+/// The name this process serves an endpoint under.
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_server_pipe(postfix: &str) -> (String, WindowsIpcOwner) {
+    let owner = windows_ipc_owner(postfix, is_service_owned_server_process());
+    (windows_pipe_path(postfix, owner), owner)
+}
+
+/// The name this process looks for an endpoint under.
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_client_pipe_path(postfix: &str) -> String {
+    // On an installed machine the main server is the service's. Installation decides that before
+    // availability does, so a stopped service is never replaced by whoever else answers.
+    let main_is_service_owned = postfix.is_empty()
+        && if crate::common::is_server() {
+            is_service_owned_server_process()
+        } else {
+            crate::platform::is_installed()
+        };
+    windows_pipe_path(postfix, windows_ipc_owner(postfix, main_is_service_owned))
+}
 #[cfg(target_os = "windows")]
 pub(crate) const WINDOWS_SERVICE_SUPERVISOR_PID_ENV: &str =
     "RUSTDESK_WINDOWS_SERVICE_SUPERVISOR_PID";
@@ -5393,6 +5471,9 @@ async fn handle_windows_service_control_transaction(
 }
 
 pub struct IpcListener {
+    #[cfg(windows)]
+    incoming: crate::platform::windows::WindowsIpcListener,
+    #[cfg(not(windows))]
     incoming: Incoming,
     retry_after: Option<tokio::time::Instant>,
 }
@@ -5402,6 +5483,9 @@ impl IpcListener {
         if let Some(retry_after) = self.retry_after {
             tokio::time::sleep_until(retry_after).await;
         }
+        #[cfg(windows)]
+        let result = Some(self.incoming.next().await);
+        #[cfg(not(windows))]
         let result = self.incoming.next().await;
         // Preserve the deadline across select cancellation. Persistent accept
         // errors must not spin, and another listener must remain independently ready.
@@ -5414,6 +5498,24 @@ impl IpcListener {
     }
 }
 
+#[cfg(windows)]
+pub async fn new_listener(postfix: &str) -> ResultType<IpcListener> {
+    match crate::platform::windows::WindowsIpcListener::bind(postfix) {
+        Ok(incoming) => {
+            log::info!("Started ipc{postfix} server");
+            Ok(IpcListener {
+                incoming,
+                retry_after: None,
+            })
+        }
+        Err(err) => {
+            log::error!("Failed to start ipc{postfix} server: {err}");
+            Err(err)
+        }
+    }
+}
+
+#[cfg(not(windows))]
 pub async fn new_listener(postfix: &str) -> ResultType<IpcListener> {
     #[cfg(target_os = "linux")]
     if whiteboard_ipc_postfix_is_valid(postfix) {
@@ -5443,12 +5545,6 @@ pub async fn new_listener(postfix: &str) -> ResultType<IpcListener> {
     let mut endpoint = Endpoint::new(bind.path().to_owned());
     #[cfg(not(target_os = "linux"))]
     let mut endpoint = Endpoint::new(path.clone());
-    #[cfg(windows)]
-    let attr = windows_ipc_listener_security_attributes(postfix).map_err(|err| {
-        log::error!("Failed to set ipc{} security: {}", postfix, err);
-        err
-    })?;
-    #[cfg(not(windows))]
     let attr = SecurityAttributes::allow_everyone_create().map_err(|err| {
         log::error!("Failed to set ipc{} security: {}", postfix, err);
         hbb_common::anyhow::Error::from(err)
@@ -7796,6 +7892,9 @@ pub async fn connect(ms_timeout: u64, postfix: &str) -> ResultType<ConnectionTmp
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
+        #[cfg(windows)]
+        let path = windows_client_pipe_path(postfix);
+        #[cfg(not(windows))]
         let path = Config::ipc_path(postfix);
         connect_with_path(ms_timeout, &path, postfix).await
     }
@@ -7877,10 +7976,11 @@ async fn main_ipc_request_on_stream_deadline(
 }
 
 #[cfg(target_os = "windows")]
-async fn connect_windows_cm_main(
-    ms_timeout: u64,
-) -> ResultType<ConnectionTmpl<ConnClient>> {
-    let path = Config::ipc_path("");
+async fn connect_windows_cm_main(ms_timeout: u64) -> ResultType<ConnectionTmpl<ConnClient>> {
+    // The connection manager answers to the server that launched it, which need not be the
+    // installed one.
+    let owner = windows_ipc_owner("", ipc_auth::windows_cm_was_launched_by_service()?);
+    let path = windows_pipe_path("", owner);
     let client = timeout(ms_timeout, connect_windows_named_pipe(&path)).await??;
     ipc_auth::authenticate_windows_cm_main_server(&client)?;
     Ok(ConnectionTmpl::new_main(client))
@@ -12926,6 +13026,52 @@ mod test {
         assert!(
             linux_trusted_authority_command_path(Path::new("/usr/bin/../bin/pkcheck")).is_none()
         );
+    }
+
+    #[test]
+    fn windows_failing_pipe_listener_backs_off_to_one_attempt_a_minute() {
+        let pauses: Vec<_> = (1..=12)
+            .map(|failures| windows_ipc_accept_pause(failures).as_millis())
+            .collect();
+        assert_eq!(&pauses[..4], &[100, 200, 400, 800]);
+        assert_eq!(&pauses[9..], &[51_200, 60_000, 60_000]);
+        assert_eq!(
+            windows_ipc_accept_pause(u32::MAX),
+            WINDOWS_IPC_LONGEST_PAUSE
+        );
+    }
+
+    #[test]
+    fn windows_service_endpoints_use_names_only_administrators_can_create() {
+        for postfix in [
+            crate::POSTFIX_SERVICE,
+            password::SERVICE_PASSWORD_IPC_POSTFIX,
+            WINDOWS_SERVICE_CREDENTIAL_IPC_POSTFIX,
+            WINDOWS_SERVICE_MAIN_CONTROL_IPC_POSTFIX,
+            WINDOWS_SERVICE_SAS_IPC_POSTFIX,
+        ] {
+            // Which server answers the main endpoint must not matter to these.
+            for main_is_service_owned in [false, true] {
+                assert_eq!(
+                    windows_ipc_owner(postfix, main_is_service_owned),
+                    WindowsIpcOwner::Service,
+                    "{postfix}"
+                );
+            }
+        }
+        for postfix in [password::USER_PASSWORD_IPC_POSTFIX, "_cm", "_url"] {
+            assert_eq!(windows_ipc_owner(postfix, true), WindowsIpcOwner::User);
+        }
+        assert_eq!(windows_ipc_owner("", true), WindowsIpcOwner::Service);
+        assert_eq!(windows_ipc_owner("", false), WindowsIpcOwner::User);
+
+        let path = windows_service_pipe_path("RustDesk", crate::POSTFIX_SERVICE);
+        assert_eq!(
+            path,
+            "\\\\.\\pipe\\ProtectedPrefix\\Administrators\\RustDesk\\query_service"
+        );
+        // CreateNamedPipe limits a name to 256 characters.
+        assert!(path.len() < 256);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

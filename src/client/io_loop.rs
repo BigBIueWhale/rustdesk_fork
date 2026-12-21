@@ -4407,12 +4407,14 @@ impl<T: InvokeUiSession> Remote<T> {
         // powerful as the ones that begin an exchange.
         if !self.is_connected || !self.file_clipboard_open() {
             log::debug!("The file clipboard is closed; refusing a peer clipboard message");
-            // An answer still spends its request, or it would later be expected of another one.
+            // An answer still spends its request, or it would later be expected of another one. The
+            // paste that asked is stopped first, because the option message may not be handled yet.
             if matches!(
                 clip,
                 clipboard::ClipboardFile::FormatDataResponse { .. }
                     | clipboard::ClipboardFile::FileContentsResponse { .. }
             ) {
+                self.retire_file_clipboard();
                 let _ = clipboard::admit_peer_message(self.client_conn_id, &clip);
             }
             if self.handler.is_default() {

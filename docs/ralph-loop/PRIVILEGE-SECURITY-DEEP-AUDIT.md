@@ -154404,16 +154404,18 @@ dispatcher cases, because only it builds the main crate with `unix-file-copy-pas
 
 Still source reasoning, with nothing compiled or run.
 
-1. Blocking, and introduced by point 2 above. That rule assumed that every recorded list request gets
-   one answer that reaches `admit`. Three cases break it: the session loop drops a request because the
-   file clipboard closed, the answer arrives while it is closed, or the host never answers. One spare
-   entry then took the answer to the next paste, which ran out and became the next spare entry, so
-   every paste within the window failed after 30 seconds. Now a dropped request is removed, answers
-   spend their request even while the clipboard is closed, and `exchange.rs` remembers when an
-   abandoned request took an answer that a live one was waiting for. If the live one then runs out
-   too, the queue is cleared. The last rule also covers the requests that the connection manager and
-   the controlled side can drop. Limits: a host that never answered one request still costs one
-   later paste, if that follows within 30 seconds of the first one ending. A host that takes more than 30
+1. Blocking, and introduced by point 2 above. That rule assumed that every recorded list request
+   gets one answer that reaches `admit`. Three cases break it: the session loop drops a request
+   because the file clipboard closed, the answer arrives while it is closed, or the host never
+   answers. One spare entry then took the answer to the next paste, which ran out and became the
+   next spare entry, so every paste within the window failed after 30 seconds. Now a dropped request
+   is removed, answers stop the waiting paste and spend its request even while the clipboard is
+   closed, and `exchange.rs` remembers when an abandoned request took an answer that a live one was
+   waiting for. If the live one then runs out too, the queue is cleared. The last rule also covers
+   the requests that the connection manager and the controlled side can drop. Limits: a host that
+   never answered one request still costs one later paste, if that follows within 30 seconds of the
+   first one ending. Switching the option off and on while that later paste is failing costs one
+   more paste each time, because retirement forgets the doubt. A host that takes more than 30
    seconds for two answers in a row can have the second taken for the third paste. That list is the
    host's own and passes the same checks, but it may be older than the files then read.
 2. Windows teardown could wait forever. `wf_cliprdr_uninit` ends the clipboard thread with a message

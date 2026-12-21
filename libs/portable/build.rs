@@ -67,5 +67,9 @@ fn compile_windows_resource() -> Result<(), Box<dyn Error>> {
                 "portable crate is not beneath repository root",
             )
         })?;
-    windows_resource::compile(env!("CARGO_PKG_VERSION"), resource_root)
+    windows_resource::compile(
+        env!("CARGO_PKG_VERSION"),
+        resource_root,
+        "libs/portable/manifest.xml",
+    )
 }

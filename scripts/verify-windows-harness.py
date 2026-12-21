@@ -450,7 +450,7 @@ def validate_sources(sources: dict[str, str]) -> None:
         reject(source, r"winres::WindowsResource|[.]set_(?:icon|manifest_file|resource_file)\(", "winres resource path")
     require(
         buildrs,
-        "windows_resource::compile(version, &resource_root)",
+        'windows_resource::compile(version, &resource_root, "res/manifest.xml")',
         "shared root Windows resource producer",
     )
     reject(
@@ -470,7 +470,7 @@ def validate_sources(sources: dict[str, str]) -> None:
     )
     require(
         portable_build,
-        'windows_resource::compile(env!("CARGO_PKG_VERSION"), resource_root)',
+        "windows_resource::compile(",
         "shared portable Windows resource producer",
     )
     require_count(resource, ".parse::<u16>()?;", 3, "bounded Windows numeric version fields")
@@ -494,7 +494,7 @@ def validate_sources(sources: dict[str, str]) -> None:
             'VALUE "ProductVersion", "{version}"',
             'VALUE "Translation", 0x0409, 0x04b0',
             '1 ICON "res/icon.ico"',
-            '1 24 "res/manifest.xml"',
+            '1 24 "{manifest}"',
         ),
         "canonical Windows VERSIONINFO/icon/manifest resource order",
     )
@@ -522,7 +522,7 @@ def validate_sources(sources: dict[str, str]) -> None:
         ("Assert-WindowsExecutableVersionInfo $rustLibrary $applicationVersion 'RustDesk library'", "library linked VERSIONINFO gate"),
         ("Assert-WindowsExecutableVersionInfo $setupOut $portableVersion 'RustDesk portable packer'", "portable linked VERSIONINFO gate"),
         ("$applicationResourceHash -cne $portableResourceHash", "cross-crate compiled resource digest comparison"),
-        ("root and portable crates did not emit one exact compiled Windows resource", "cross-crate compiled resource equality"),
+        ("Assert-SetupImports $setupOut", "linked setup import table check"),
     ):
         require(build, literal, description)
 

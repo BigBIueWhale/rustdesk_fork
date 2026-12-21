@@ -45,7 +45,7 @@ fn has_reparse_point(metadata: &std::fs::Metadata) -> bool {
 #[cfg(windows)]
 fn main() {
     // First, because build.rs delay-loads the DLLs that Windows would otherwise look for beside setup.
-    if let Err(err) = win::search_system32_only() {
+    if let Err(err) = win::load_system_dlls_only() {
         eprintln!("{err}");
         std::process::exit(1);
     }
@@ -130,9 +130,22 @@ mod win {
     const APP_INSTALL_DIR_NAME: &str = "RustDesk";
     const INSTALL_STAGING_PREFIX: &str = "RustDesk-staging";
 
-    pub(super) fn search_system32_only() -> Result<(), String> {
+    pub(super) fn load_system_dlls_only() -> Result<(), String> {
         unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) }
-            .map_err(|err| format!("SetDefaultDllDirectories failed: {err}"))
+            .map_err(|err| format!("SetDefaultDllDirectories failed: {err}"))?;
+
+        // Windows can take a DLL of a side-by-side assembly, such as comctl32.dll, from this folder.
+        let mut redirection = std::env::current_exe()
+            .map_err(|err| format!("failed to resolve current installer executable: {err}"))?
+            .into_os_string();
+        redirection.push(".local");
+        match fs::symlink_metadata(&redirection) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            _ => Err(format!(
+                "refusing to run beside {}, which can replace Windows DLLs",
+                redirection.to_string_lossy()
+            )),
+        }
     }
 
     pub(super) fn tell_user_to_restart() {

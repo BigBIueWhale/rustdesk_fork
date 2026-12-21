@@ -602,8 +602,8 @@ function Assert-DeterministicWindowsResource {
             Die 'Windows resource build returned to a winres-generated or Microsoft-RC path'
         }
     }
-    if (-not $buildRs.Contains('windows_resource::compile(version, &resource_root)') -or
-        -not $portableBuild.Contains('windows_resource::compile(env!("CARGO_PKG_VERSION"), resource_root)')) {
+    if (-not $buildRs.Contains('windows_resource::compile(version, &resource_root, "res/manifest.xml")') -or
+        -not $portableBuild.Contains('windows_resource::compile(')) {
         Die 'root and portable crates do not share the ordered Windows resource producer'
     }
     if ([regex]::Matches($producer, [regex]::Escape('.parse::<u16>()?;')).Count -ne 3) {
@@ -628,7 +628,7 @@ function Assert-DeterministicWindowsResource {
         'VALUE "ProductVersion", "{version}"',
         'VALUE "Translation", 0x0409, 0x04b0',
         '1 ICON "res/icon.ico"',
-        '1 24 "res/manifest.xml"'
+        '1 24 "{manifest}"'
     )
     $position = -1
     foreach ($required in $ordered) {
@@ -733,6 +733,29 @@ function Assert-WindowsExecutableVersionInfo([string]$Path, [string]$Version, [s
             Die "$Description VERSIONINFO mismatch for $($entry.Key): $actual"
         }
     }
+}
+
+# Setup runs as administrator from a folder that others can write to, so no import may be looked up there.
+# libs/portable/build.rs sets the linker options; this checks what the linker made of them.
+function Assert-SetupImports([string]$Path) {
+    $lines = @(& $LLVM_READOBJ_EXE --coff-imports --coff-load-config $Path)
+    if ($LASTEXITCODE -ne 0) { Die "llvm-readobj cannot read the imports of $Path" }
+    $table = ''
+    $imports = @{ Import = @(); DelayImport = @() }
+    foreach ($line in $lines) {
+        if ($line -cmatch '^(Import|DelayImport) \{$') { $table = $Matches[1] }
+        elseif ($line -cmatch '^  Name: (.+)$' -and $table) { $imports[$table] += $Matches[1].ToLowerInvariant() }
+        elseif ($line -cmatch '^\S') { $table = '' }
+    }
+    if ($imports.Import -cnotcontains 'kernel32.dll') { Die 'setup import table is unreadable' }
+    if ($imports.DelayImport -cnotcontains 'msi.dll') { Die 'setup does not delay-load msi.dll' }
+    foreach ($name in @('msi.dll', 'bcrypt.dll', 'userenv.dll')) {
+        if ($imports.Import -ccontains $name) { Die "setup imports $name, which Windows looks up beside setup" }
+    }
+    if (@($lines | Where-Object { $_ -cmatch '^\s*DependentLoadFlags: 0x800$' }).Count -ne 1) {
+        Die 'setup does not restrict its imports to System32 (DependentLoadFlags 0x800)'
+    }
+    Write-Host "[harness] setup imports OK: static=$($imports.Import -join ',') delayed=$($imports.DelayImport -join ',')"
 }
 
 function Assert-MachineCredentialDesign {
@@ -1585,11 +1608,8 @@ if /I "%~1"=="build" (
     Assert-CompiledWindowsResource $portableResource 'RustDesk portable packer'
     $portableVersion = Get-CargoPackageVersion (Join-Path $SRC 'libs\portable\Cargo.toml')
     Assert-WindowsExecutableVersionInfo $setupOut $portableVersion 'RustDesk portable packer'
-    $applicationResourceHash = (Get-FileHash -LiteralPath $applicationResource -Algorithm SHA256).Hash
-    $portableResourceHash = (Get-FileHash -LiteralPath $portableResource -Algorithm SHA256).Hash
-    if ($applicationVersion -cne $portableVersion -or $applicationResourceHash -cne $portableResourceHash) {
-        Die 'root and portable crates did not emit one exact compiled Windows resource'
-    }
+    if ($applicationVersion -cne $portableVersion) { Die 'root and portable crates have different versions' }
+    Assert-SetupImports $setupOut
 
     Write-Host '[harness] testing redirected, bounded CPace probe credential ingress -- Windows x64, offline/locked'
     cargo test --offline --locked --example probe_client --features flutter --color never redirected_probe_password_is_bounded_and_line_framed

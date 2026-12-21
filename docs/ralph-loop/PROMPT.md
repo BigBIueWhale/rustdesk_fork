@@ -283,12 +283,14 @@ for one. An item being open or easy to finish does not by itself make it next.
 - A direct answer to a question, such as "Resume this file-receive fix", is a user instruction and needs
   no repetition. Plans, checkpoints, audit notes, old ledger labels and unanswered questions written by
   an assistant create no approval requirements, and the user's silence revokes nothing.
-- Engineering choices, compile failures, test failures and design problems are work, not permission
-  questions. Do the research and make the alternatives concrete before asking the user to choose.
-- Before asking for permission or calling something blocked, check the user's latest messages against the
-  exact action. If permission was already given, correct the stale status and proceed in the same turn. If
-  new authorization is genuinely needed, name the exact action, the restriction that controls it, and why
-  existing authorization does not cover it.
+- Engineering and product choices, compile failures, test failures and design problems are work, not
+  permission questions. Nobody asks the user to choose. A lane researches the alternatives, implements the
+  best one, and states the choice and its reason in its report; where the choice lies outside its brief, it
+  gives the orchestrator a recommendation, and the orchestrator decides (`LOOP.md`, section 7).
+- Before calling something blocked, check the user's latest messages against the
+  exact action. If permission was already given, correct the stale status and proceed in the same turn. An
+  action that the standing limits exclude is left undone and named in the report, and the work goes on
+  elsewhere.
 - Report technical failures, unavailable resources and missing evidence as what they are, not as missing
   authorization. A blocked subtask does not block the rest of the work.
 
@@ -319,7 +321,8 @@ The report covers:
 - the commits and files;
 - what supports each claim, and its limits;
 - what remains open, and the next decisive step;
-- anything only the user can provide;
+- the decisions it made or recommends, with reasons, and anything physically impossible without the user
+  (a credential, a physical action, reopening a connection);
 - the host state the lane created, and confirmation that it was cleaned up.
 
 ### Worktrees and Git

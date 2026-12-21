@@ -5059,12 +5059,14 @@ The raw-video slot holds the current screen rather than one delivery of it (R-F5
 changes, so the former 100 ms age limit and single-use read lost the last change after a slow round, and left a
 refresh, key-frame request or new viewer without a picture until the screen changed again. The slot now keeps the
 newest frame, with its pixel size and a sequence number, while capture is enabled for that exact generation. Each
-capturer keeps its own position and accepts only frames of its own size. Disable, pipeline restart and generation
-retirement release the retained frame, and a capturer releases its copy at its next poll; released memory is not
-overwritten. Audio keeps its single-use slot and one-second limit. Support is source reasoning only: the four slot
-tests and the Android target have not been compiled or run with this change. A device must still show the first frame
-of a new or reattached virtual display, and refresh, late join, slow-link last change, rotation and projection stop
-on a static screen.
+capturer keeps its own position, accepts only frames of its own size, and compares and copies without holding the slot
+lock. A changed screen size ends the capture run at the next poll. Disable, pipeline restart and generation
+retirement release the retained frame. A capturer's own copy lasts until its next poll finds capture off; if capture
+restarts before that poll, it lasts until a different frame replaces it or the run ends. Released memory is not
+overwritten. Audio keeps its single-use slot and one-second limit. Support is source reasoning only: the slot tests
+and the Android target have not been compiled or run with this change. A device must still show the first frame of a
+new or reattached virtual display, and refresh, late join, slow-link last change, rotation and projection stop on a
+static screen.
 
 **R-S11en/R-S11e-175 exact MainService status and explicit-stop lifecycle ownership — SOURCE IMPLEMENTED;
 TARGET/PACKAGE/DEVICE EVIDENCE OPEN.** One private serialized status owner publishes only the exact active

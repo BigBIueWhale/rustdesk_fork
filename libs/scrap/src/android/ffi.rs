@@ -19,7 +19,9 @@ use std::sync::{Mutex, RwLock};
 use std::time::Duration;
 
 use super::frame_raw::FrameRaw;
-use super::frame_raw_generation::{GenerationOwnedScreenSize, GenerationOwnedVideoFrame};
+use super::frame_raw_generation::{
+    read_video_frame, GenerationOwnedScreenSize, GenerationOwnedVideoFrame,
+};
 use super::main_service_generation::MainServiceGenerationState;
 
 lazy_static! {
@@ -52,13 +54,23 @@ struct MainServiceContext {
 
 /// Copies the current screen into `dst`, the caller's previously received frame, if it is `size`
 /// pixels large and differs from that frame. `seen` is the caller's position and starts at zero.
+///
+/// `WouldBlock` means there is nothing new. Any other error means the caller has to be rebuilt.
 pub fn get_video_raw(
     generation: u64,
     size: (u16, u16),
     seen: &mut u64,
     dst: &mut Vec<u8>,
 ) -> io::Result<()> {
-    VIDEO_RAW.lock().unwrap().read(generation, size, seen, dst)
+    // The caller's `Display` took `size` from this same state, so a difference means that the
+    // screen has changed since, and a rebuilt caller starts with the new size.
+    if matches!(screen_size_for_generation(generation), Some((w, h, _)) if (w, h) != size) {
+        return Err(io::Error::new(
+            io::ErrorKind::Other,
+            "the Android screen size changed",
+        ));
+    }
+    read_video_frame(&VIDEO_RAW, generation, size, seen, dst)
 }
 
 pub fn is_video_raw_enabled_for_generation(generation: u64) -> bool {
@@ -114,12 +126,13 @@ pub extern "system" fn Java_ffi_FFI_onVideoFrameUpdate(
     };
     // The caller keeps the image that owns this buffer open until this function returns.
     let pixels = unsafe { std::slice::from_raw_parts(data, len) };
-    if let Err(refusal) = VIDEO_RAW.lock().unwrap().publish(
+    let published = VIDEO_RAW.lock().unwrap().publish(
         generation,
         (width, height),
         pixels,
         MAX_ANDROID_VIDEO_RAW_BYTES,
-    ) {
+    );
+    if let Err(refusal) = published {
         log::warn!("dropping a {len}-byte Android video frame for {width}x{height}: {refusal:?}");
     }
 }

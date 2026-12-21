@@ -1,4 +1,5 @@
 use std::io;
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum BeginGeneration {
@@ -120,8 +121,15 @@ pub(crate) struct GenerationOwnedVideoFrame {
     owner: FrameRawGenerationOwner,
     enabled: bool,
     size: (u16, u16),
-    pixels: Vec<u8>,
+    /// Shared only with a reader that is comparing or copying it.
+    pixels: Arc<Vec<u8>>,
     sequence: u64,
+}
+
+enum UnreadFrame {
+    CaptureOff,
+    Nothing,
+    Frame(Arc<Vec<u8>>, u64),
 }
 
 impl GenerationOwnedVideoFrame {
@@ -180,59 +188,84 @@ impl GenerationOwnedVideoFrame {
         {
             return Err(VideoFrameRefusal::Geometry);
         }
-        self.pixels
-            .try_reserve_exact(pixels.len().saturating_sub(self.pixels.len()))
-            .map_err(|_| VideoFrameRefusal::OutOfMemory)?;
-        self.pixels.clear();
-        self.pixels.extend_from_slice(pixels);
+        if let Some(storage) = Arc::get_mut(&mut self.pixels) {
+            storage
+                .try_reserve_exact(pixels.len().saturating_sub(storage.len()))
+                .map_err(|_| VideoFrameRefusal::OutOfMemory)?;
+            storage.clear();
+            storage.extend_from_slice(pixels);
+        } else {
+            // A reader is still copying the previous frame and frees it when it has finished.
+            let mut storage = Vec::new();
+            storage
+                .try_reserve_exact(pixels.len())
+                .map_err(|_| VideoFrameRefusal::OutOfMemory)?;
+            storage.extend_from_slice(pixels);
+            self.pixels = Arc::new(storage);
+        }
         self.size = size;
         self.sequence += 1;
         Ok(())
     }
 
-    /// Copies the current screen into `dst`, which must hold what this reader last received.
-    ///
-    /// `WouldBlock` means there is nothing new for this reader: capture is off, no frame of `size`
-    /// has arrived, or the pixels equal the ones it already has. When capture is off, the reader's
-    /// own copy is released too.
-    pub(crate) fn read(
-        &self,
-        generation: u64,
-        size: (u16, u16),
-        seen: &mut u64,
-        dst: &mut Vec<u8>,
-    ) -> io::Result<()> {
+    fn unread(&self, generation: u64, size: (u16, u16), seen: u64) -> UnreadFrame {
         if !self.is_enabled(generation) {
-            *dst = Vec::new();
-            return Err(io::ErrorKind::WouldBlock.into());
+            UnreadFrame::CaptureOff
+        } else if self.pixels.is_empty() || self.size != size || self.sequence == seen {
+            UnreadFrame::Nothing
+        } else {
+            UnreadFrame::Frame(Arc::clone(&self.pixels), self.sequence)
         }
-        if self.pixels.is_empty() || self.size != size || self.sequence == *seen {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        let result = crate::would_block_if_equal(dst, &self.pixels);
-        let copy_failed =
-            matches!(&result, Err(error) if error.kind() != io::ErrorKind::WouldBlock);
-        if !copy_failed {
-            *seen = self.sequence;
-        }
-        result
     }
 
     /// Starts or stops capture without any earlier frame. `sequence` keeps counting, so a reader
     /// that outlives the restart cannot mistake the first new frame for one it has seen.
     fn restart(&mut self, enabled: bool) {
         self.enabled = enabled;
-        self.pixels = Vec::new();
+        self.pixels = Arc::default();
     }
+}
+
+/// Copies the current screen into `dst`, which must hold what this reader last received.
+///
+/// `WouldBlock` means there is nothing new for this reader: capture is off, no frame of `size` has
+/// arrived, or the pixels equal the ones it already has. A reader that finds capture off also
+/// releases its own copy.
+///
+/// The slot is locked only to take a reference. `ImageReader`'s callback publishes while it holds
+/// an open image and the service monitor, so it must not wait for a reader's comparison and copy.
+pub(crate) fn read_video_frame(
+    slot: &Mutex<GenerationOwnedVideoFrame>,
+    generation: u64,
+    size: (u16, u16),
+    seen: &mut u64,
+    dst: &mut Vec<u8>,
+) -> io::Result<()> {
+    let unread = slot.lock().unwrap().unread(generation, size, *seen);
+    let (pixels, sequence) = match unread {
+        UnreadFrame::Frame(pixels, sequence) => (pixels, sequence),
+        UnreadFrame::Nothing => return Err(io::ErrorKind::WouldBlock.into()),
+        UnreadFrame::CaptureOff => {
+            *dst = Vec::new();
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+    };
+    let result = crate::would_block_if_equal(dst, &pixels);
+    let copy_failed = matches!(&result, Err(error) if error.kind() != io::ErrorKind::WouldBlock);
+    if !copy_failed {
+        *seen = sequence;
+    }
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        BeginGeneration, FrameRawGenerationOwner, GenerationOwnedScreenSize,
-        GenerationOwnedVideoFrame, VideoFrameRefusal,
+        read_video_frame, BeginGeneration, FrameRawGenerationOwner, GenerationOwnedScreenSize,
+        GenerationOwnedVideoFrame, UnreadFrame, VideoFrameRefusal,
     };
     use std::io::ErrorKind::WouldBlock;
+    use std::sync::{Arc, Mutex, MutexGuard};
 
     #[test]
     fn successor_cannot_bypass_exact_generation_retirement() {
@@ -316,6 +349,8 @@ mod tests {
     const LANDSCAPE: (u16, u16) = (3, 2);
     const FRAME_BYTES: usize = 24;
 
+    type Slot = Mutex<GenerationOwnedVideoFrame>;
+
     #[derive(Default)]
     struct Reader {
         seen: u64,
@@ -324,13 +359,8 @@ mod tests {
 
     impl Reader {
         /// The first byte of a newly delivered frame, or `None` for `WouldBlock`.
-        fn read(
-            &mut self,
-            slot: &GenerationOwnedVideoFrame,
-            generation: u64,
-            size: (u16, u16),
-        ) -> Option<u8> {
-            match slot.read(generation, size, &mut self.seen, &mut self.pixels) {
+        fn read(&mut self, slot: &Slot, generation: u64, size: (u16, u16)) -> Option<u8> {
+            match read_video_frame(slot, generation, size, &mut self.seen, &mut self.pixels) {
                 Ok(()) => Some(self.pixels[0]),
                 Err(error) => {
                     assert_eq!(error.kind(), WouldBlock);
@@ -340,28 +370,34 @@ mod tests {
         }
     }
 
-    fn enabled_slot(generation: u64) -> GenerationOwnedVideoFrame {
-        let mut slot = GenerationOwnedVideoFrame::default();
-        assert!(slot.begin_generation(generation));
-        assert!(slot.set_enable(generation, true));
+    fn enabled_slot(generation: u64) -> Slot {
+        let slot = Slot::default();
+        assert!(lock(&slot).begin_generation(generation));
+        assert!(lock(&slot).set_enable(generation, true));
         slot
     }
 
-    fn publish(slot: &mut GenerationOwnedVideoFrame, generation: u64, size: (u16, u16), fill: u8) {
-        assert_eq!(
-            slot.publish(generation, size, &[fill; FRAME_BYTES], FRAME_BYTES),
-            Ok(())
-        );
+    fn lock(slot: &Slot) -> MutexGuard<'_, GenerationOwnedVideoFrame> {
+        slot.lock().unwrap()
+    }
+
+    fn publish(
+        slot: &Slot,
+        generation: u64,
+        size: (u16, u16),
+        pixels: &[u8],
+    ) -> Result<(), VideoFrameRefusal> {
+        lock(slot).publish(generation, size, pixels, 30)
     }
 
     #[test]
     fn current_screen_reaches_every_reader_once_per_change() {
-        let mut slot = enabled_slot(7);
+        let slot = enabled_slot(7);
         let mut first = Reader::default();
         assert_eq!(first.read(&slot, 7, PORTRAIT), None);
 
-        publish(&mut slot, 7, PORTRAIT, 1);
-        publish(&mut slot, 7, PORTRAIT, 2);
+        publish(&slot, 7, PORTRAIT, &[1; FRAME_BYTES]).unwrap();
+        publish(&slot, 7, PORTRAIT, &[2; FRAME_BYTES]).unwrap();
         assert_eq!(first.read(&slot, 7, PORTRAIT), Some(2));
         assert_eq!(first.read(&slot, 7, PORTRAIT), None);
 
@@ -371,66 +407,108 @@ mod tests {
         assert_eq!(second.read(&slot, 7, PORTRAIT), None);
 
         // Recomposing the same pixels is not a change.
-        publish(&mut slot, 7, PORTRAIT, 2);
+        publish(&slot, 7, PORTRAIT, &[2; FRAME_BYTES]).unwrap();
         assert_eq!(first.read(&slot, 7, PORTRAIT), None);
         assert_eq!(first.pixels, [2; FRAME_BYTES]);
 
-        publish(&mut slot, 7, PORTRAIT, 3);
+        publish(&slot, 7, PORTRAIT, &[3; FRAME_BYTES]).unwrap();
         assert_eq!(second.read(&slot, 7, PORTRAIT), Some(3));
         assert_eq!(first.read(&slot, 7, PORTRAIT), Some(3));
+
+        // Row padding is compared too, so different padding delivers an unchanged picture again.
+        let mut padded = [4; 30];
+        publish(&slot, 7, PORTRAIT, &padded).unwrap();
+        assert_eq!(first.read(&slot, 7, PORTRAIT), Some(4));
+        padded[9] = 5;
+        publish(&slot, 7, PORTRAIT, &padded).unwrap();
+        assert_eq!(first.read(&slot, 7, PORTRAIT), Some(4));
     }
 
     #[test]
-    fn stopping_capture_erases_the_screen_for_every_reader() {
-        let mut slot = enabled_slot(7);
+    fn publication_never_changes_a_frame_that_is_being_read() {
+        let slot = enabled_slot(7);
+        publish(&slot, 7, PORTRAIT, &[1; FRAME_BYTES]).unwrap();
+        let UnreadFrame::Frame(reading, sequence) = lock(&slot).unread(7, PORTRAIT, 0) else {
+            panic!("the published frame is unread");
+        };
+
+        publish(&slot, 7, PORTRAIT, &[2; FRAME_BYTES]).unwrap();
+        assert_eq!(*reading, [1; FRAME_BYTES]);
+        let mut reader = Reader {
+            seen: sequence,
+            pixels: reading.to_vec(),
+        };
+        assert_eq!(reader.read(&slot, 7, PORTRAIT), Some(2));
+
+        // Only the reader still holds the replaced frame, and only it can keep one past a stop.
+        assert_eq!(Arc::strong_count(&reading), 1);
+        let UnreadFrame::Frame(reading, _) = lock(&slot).unread(7, PORTRAIT, 0) else {
+            panic!("the current frame is unread by a new reader");
+        };
+        assert!(lock(&slot).set_enable(7, false));
+        assert_eq!(Arc::strong_count(&reading), 1);
+        assert_eq!(*reading, [2; FRAME_BYTES]);
+    }
+
+    #[test]
+    fn stopping_capture_erases_the_screen() {
+        let slot = enabled_slot(7);
         let mut reader = Reader::default();
-        publish(&mut slot, 7, PORTRAIT, 1);
+        publish(&slot, 7, PORTRAIT, &[1; FRAME_BYTES]).unwrap();
         assert_eq!(reader.read(&slot, 7, PORTRAIT), Some(1));
 
-        assert!(slot.set_enable(7, false));
-        assert_eq!(slot.pixels.capacity(), 0);
+        assert!(lock(&slot).set_enable(7, false));
+        assert_eq!(lock(&slot).pixels.capacity(), 0);
         assert_eq!(reader.read(&slot, 7, PORTRAIT), None);
         assert_eq!(reader.pixels.capacity(), 0);
         assert_eq!(
-            slot.publish(7, PORTRAIT, &[2; FRAME_BYTES], FRAME_BYTES),
+            publish(&slot, 7, PORTRAIT, &[2; FRAME_BYTES]),
             Err(VideoFrameRefusal::Inactive)
         );
 
-        // The same reader receives the first frame after a restart, even with unchanged pixels.
-        assert!(slot.set_enable(7, true));
+        // A reader that saw the stop receives the first frame afterwards, even if it is unchanged.
+        assert!(lock(&slot).set_enable(7, true));
         assert_eq!(reader.read(&slot, 7, PORTRAIT), None);
-        publish(&mut slot, 7, PORTRAIT, 1);
+        publish(&slot, 7, PORTRAIT, &[1; FRAME_BYTES]).unwrap();
         assert_eq!(reader.read(&slot, 7, PORTRAIT), Some(1));
 
-        assert!(slot.retire_generation(7));
-        assert_eq!(slot.pixels.capacity(), 0);
-        assert_eq!(Reader::default().read(&slot, 7, PORTRAIT), None);
-        assert!(!slot.set_enable(7, true));
+        // One that missed a quick restart keeps its copy until the picture differs from it.
+        assert!(lock(&slot).set_enable(7, false));
+        assert!(lock(&slot).set_enable(7, true));
+        assert_eq!(reader.read(&slot, 7, PORTRAIT), None);
+        assert_eq!(reader.pixels, [1; FRAME_BYTES]);
+        publish(&slot, 7, PORTRAIT, &[3; FRAME_BYTES]).unwrap();
+        assert_eq!(reader.read(&slot, 7, PORTRAIT), Some(3));
 
-        assert!(slot.begin_generation(8));
+        assert!(lock(&slot).retire_generation(7));
+        assert_eq!(lock(&slot).pixels.capacity(), 0);
+        assert_eq!(Reader::default().read(&slot, 7, PORTRAIT), None);
+        assert!(!lock(&slot).set_enable(7, true));
+
+        assert!(lock(&slot).begin_generation(8));
         assert_eq!(Reader::default().read(&slot, 8, PORTRAIT), None);
-        assert!(slot.set_enable(8, true));
+        assert!(lock(&slot).set_enable(8, true));
         assert_eq!(Reader::default().read(&slot, 8, PORTRAIT), None);
         assert_eq!(
-            slot.publish(7, PORTRAIT, &[1; FRAME_BYTES], FRAME_BYTES),
+            publish(&slot, 7, PORTRAIT, &[1; FRAME_BYTES]),
             Err(VideoFrameRefusal::Inactive)
         );
-        publish(&mut slot, 8, PORTRAIT, 4);
+        publish(&slot, 8, PORTRAIT, &[4; FRAME_BYTES]).unwrap();
         assert_eq!(reader.read(&slot, 7, PORTRAIT), None);
         assert_eq!(Reader::default().read(&slot, 8, PORTRAIT), Some(4));
     }
 
     #[test]
     fn rotated_screen_reaches_only_readers_of_its_size() {
-        let mut slot = enabled_slot(7);
+        let slot = enabled_slot(7);
         let mut portrait = Reader::default();
-        publish(&mut slot, 7, PORTRAIT, 1);
+        publish(&slot, 7, PORTRAIT, &[1; FRAME_BYTES]).unwrap();
         assert_eq!(portrait.read(&slot, 7, PORTRAIT), Some(1));
 
         // Equal byte lengths must not let one orientation pass for the other.
-        assert!(slot.set_enable(7, false));
-        assert!(slot.set_enable(7, true));
-        publish(&mut slot, 7, LANDSCAPE, 2);
+        assert!(lock(&slot).set_enable(7, false));
+        assert!(lock(&slot).set_enable(7, true));
+        publish(&slot, 7, LANDSCAPE, &[2; FRAME_BYTES]).unwrap();
         assert_eq!(portrait.read(&slot, 7, PORTRAIT), None);
         assert_eq!(Reader::default().read(&slot, 7, LANDSCAPE), Some(2));
 
@@ -440,30 +518,30 @@ mod tests {
 
     #[test]
     fn refused_frames_leave_the_current_screen_unchanged() {
-        let mut slot = enabled_slot(7);
+        let slot = enabled_slot(7);
         // Two bytes of padding end each of the three rows.
-        assert_eq!(slot.publish(7, PORTRAIT, &[1; 30], 30), Ok(()));
-        let allocation = (slot.pixels.as_ptr(), slot.pixels.capacity());
+        publish(&slot, 7, PORTRAIT, &[1; 30]).unwrap();
+        let storage = lock(&slot).pixels.as_ptr();
 
-        for (size, len, max_len, refusal) in [
-            (PORTRAIT, 31, 30, VideoFrameRefusal::TooLarge),
-            (PORTRAIT, 0, 30, VideoFrameRefusal::Geometry),
-            (PORTRAIT, 21, 30, VideoFrameRefusal::Geometry),
-            (PORTRAIT, 25, 30, VideoFrameRefusal::Geometry),
-            ((0, 3), 24, 30, VideoFrameRefusal::Geometry),
-            ((2, 0), 24, 30, VideoFrameRefusal::Geometry),
+        for (size, len, refusal) in [
+            (PORTRAIT, 31, VideoFrameRefusal::TooLarge),
+            (PORTRAIT, 0, VideoFrameRefusal::Geometry),
+            (PORTRAIT, 21, VideoFrameRefusal::Geometry),
+            (PORTRAIT, 25, VideoFrameRefusal::Geometry),
+            ((0, 3), 24, VideoFrameRefusal::Geometry),
+            ((2, 0), 24, VideoFrameRefusal::Geometry),
         ] {
-            assert_eq!(slot.publish(7, size, &vec![9; len], max_len), Err(refusal));
+            assert_eq!(publish(&slot, 7, size, &vec![9; len]), Err(refusal));
         }
         let mut reader = Reader::default();
         assert_eq!(reader.read(&slot, 7, PORTRAIT), Some(1));
         assert_eq!(reader.pixels, [1; 30]);
 
-        assert_eq!(slot.publish(7, PORTRAIT, &[2; 30], 30), Ok(()));
+        publish(&slot, 7, PORTRAIT, &[2; 30]).unwrap();
         assert_eq!(
-            (slot.pixels.as_ptr(), slot.pixels.capacity()),
-            allocation,
-            "frames of one capture reuse one buffer"
+            lock(&slot).pixels.as_ptr(),
+            storage,
+            "a frame nobody is reading is replaced in place"
         );
         assert_eq!(reader.read(&slot, 7, PORTRAIT), Some(2));
     }

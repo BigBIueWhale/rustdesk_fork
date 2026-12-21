@@ -154045,11 +154045,19 @@ the only copy of what it shows. Two effects followed for every viewer platform:
 frame, its pixel size and a sequence number. Reading copies and does not consume.
 
 - *Refresh, new viewer, several capturers.* Each `Capturer` owns a position that starts at zero and the last frame it
-  received. A new one gets the current screen at its first poll. An existing one gets each change once, and equal
-  pixels not at all. One capturer cannot take a frame from another.
-- *Memory.* One retained frame of at most 64 MiB, plus one copy per capturer. The former path held three buffers for
-  one capturer. Frames of one capture have one size, so the first allocation is reused and later frames cannot fail
-  to allocate. A failed copy to a capturer is an error and does not count as seen.
+  received. A new one gets the current screen at its first poll, an existing one gets each change once, and one capturer
+  cannot take a frame from another.
+- *Equal frames.* They are suppressed on Android for the first time. The old test `last.len() == self.data.len()` never
+  passed, because only the comparison behind it could fill `last`, so every delivered frame was encoded whether or not it
+  differed. The comparison now covers whole rows, padding included. Equal buffers always show the same picture. A plane
+  whose padding differs between two of ImageReader's buffers is delivered and encoded again; that costs one frame and never
+  hides a change.
+- *Memory.* One retained frame of at most 64 MiB and one copy per capturer, which is two buffers for one capturer, as
+  before. A capturer that is still comparing or copying a frame when a newer one arrives keeps the older one until it
+  has finished. Publication replaces a frame nobody is reading in place; frames of one capture have one size, so it
+  allocates only for the first frame and in that overlap. If that allocation fails, the refusal is logged and the slot
+  keeps the previous frame, which is then not current until the screen changes again. A failed copy to a capturer is an
+  error and does not count as seen.
 - *ImageReader buffers.* Kotlin holds the `MainService` monitor across the reader check, `acquireLatestImage`, the
   JNI copy and `Image.close` (`MainService.kt:1040-1055`), and teardown closes the reader under the same monitor. The
   slot owns its bytes, so no `Image` stays open and the reader's four buffers always return to the producer.
@@ -154059,18 +154067,32 @@ frame, its pixel size and a sequence number. Reading copies and does not consume
 - *Rotation, size and scale.* `updateScreenInfo` publishes the new size, then stops and restarts the pipeline, all
   under the monitor (`MainService.kt:857-917`). The size a callback reads from `SCREEN_SIZE` is therefore the size its
   reader was created with. The frame carries that size and only a capturer of the same size receives it. Before, a
-  portrait capturer could take and encode a landscape buffer, or the reverse, until the display check ran up to one
-  second later. A size mismatch does not count as seen.
+  portrait capturer could take and encode a landscape buffer, or the reverse, until the 300 ms display poll.
+- *Rebuild after a size change.* `get_video_raw` compares the capturer's size with `SCREEN_SIZE` and reports a difference as
+  an error other than `WouldBlock`. The loop's error branch (`video_service.rs:1506-1519`) then reads the displays from the
+  same `SCREEN_SIZE`, announces the change and ends the run, and the next run builds its capturer from that state. This
+  cannot repeat by itself: a capturer takes its size from `SCREEN_SIZE`, so each error needs a publication after the
+  capturer was built, and Kotlin publishes only when the size, scale or density changes. If the size changes back between
+  the two reads, the branch returns the error and the service rebuilds after its ordinary backoff. The display service
+  still notices the change and asks for a refresh, so a rotation can cost a second key frame. In the short window where the
+  new size is published and the old frame not yet erased, a new capturer sees the frame's own size and gets `WouldBlock`.
 - *Stop and generations.* Disable, enable, begin and exact retirement all drop the retained frame, and publication and
   reading both require the exact active generation with capture enabled. `onMediaProjectionStopped` and every other
   stop path run `stopCapturePipeline`, which disables first (`MainService.kt:1125-1132`). The sequence never restarts,
-  so a capturer that outlives a restart cannot mistake the first new frame for an old one. A capturer drops its own
-  copy at its first poll after capture stops. Memory is released, not overwritten; YUV and encoder buffers hold the same
-  content and are not overwritten either. The frame is retained only while a controlled connection requires capture.
-- *Contention.* Publication holds the slot lock for one copy. A read that finds a new frame holds it for one comparison
-  and one copy; other reads are constant time. These are the same costs as before. Encoding uses the capturer's own
-  copy without the lock. No code takes another lock while holding this one, so it adds no lock order. The callback
-  thread runs at background priority, so a preempted copy can still delay one encoder poll, as before.
+  so a capturer that outlives a restart cannot mistake the first new frame for an old one. The frame is retained only
+  while a controlled connection requires capture.
+- *Who can hold pixels after a stop.* The slot holds none once the disabling call returns. A capturer that took its
+  reference before the stop holds that frame until the comparison and copy in the same `frame()` call end, and returns
+  it, as a frame taken just before a stop always could be. A capturer's own copy lasts until its next poll finds capture
+  off; that poll follows within the frame interval, or within the three-second receipt wait. If capture restarts before
+  that poll, the copy lasts until a different frame replaces it or the run ends. Memory is released, not overwritten;
+  YUV and encoder buffers hold the same content and are not overwritten either.
+- *Contention.* A read holds the slot lock only to take a reference; the old read held it for a pointer swap. The
+  comparison and copy run on the encoder thread without the lock. The old path had neither, so each delivered frame now
+  costs that thread one comparison and one copy, as on X11 and GDI. Publication holds the lock for one copy, as before,
+  so an encoder poll can still wait for a callback preempted at background priority. The callback, which holds the
+  `MainService` monitor and an open `Image`, no longer waits for more than taking a reference. No code takes another
+  lock, or logs, while it holds this one.
 
 Audio used `FrameRaw` directly and still does: a late sample is worthless, so single use and the one-second limit are
 right there. `GenerationOwnedFrameRaw` had no other user and is deleted. No change in `src/server/` is needed.
@@ -154084,5 +154106,12 @@ limit (`common/quartz.rs`); that a new stream delivers a first frame on a static
 
 **Limits.** Source reasoning only. Nothing was compiled or run. A stop by the system erases the frame when `onStop`
 reaches the service, not at the instant of the stop. While the device's display is off, the slot still holds the last
-composed screen. Device evidence for all cases above remains OPEN. `scripts/test-audio-mailbox.rs`, its pinned counts and
-two `verify.sh` string checks name the deleted type and have to change together with this slice.
+composed screen. Device evidence for all cases above remains OPEN.
+
+**Harness.** The audio-mailbox lane compiled the deleted type. Its raw-slot cases now test the audio slot, and five slot
+tests and one allocation-refusal test cover the video slot. Ten `verify.sh` checks that searched `frame_raw.rs` or `ffi.rs`
+for fixed strings are deleted, because audio code alone satisfied them or they showed nothing about enforcement. Three
+hard-coded `ANDROID_RAW_*=pass` lines and their receipts are deleted, because they proved only that a print ran.
+
+**Correction after independent review.** The first version of this slice compared and copied under the slot lock, and
+this entry wrongly said that the old path did the same and held three buffers. Both are corrected above.

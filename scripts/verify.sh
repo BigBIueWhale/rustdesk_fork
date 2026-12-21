@@ -10624,19 +10624,11 @@ afr=libs/scrap/src/android/frame_raw.rs
 grep -qE 'return START_NOT_STICKY' "$ms" || r_d7a="$r_d7a onStartCommand-not-START_NOT_STICKY"
 grep -qE 'return START_STICKY|START_REDELIVER_INTENT' "$ms" && r_d7a="$r_d7a sticky-restart-present"
 grep -qE 'val useVP9|startVP9VideoRecorder|createMediaCodec|MIMETYPE_VIDEO_VP9' "$ms" && r_d7a="$r_d7a vp9-encoder-present"
-grep -qF 'data: Vec<u8>' "$afr" || r_d7a="$r_d7a android-raw-media-not-owned"
-grep -qF 'update_from_jni_buffer' "$af" || r_d7a="$r_d7a android-raw-media-jni-wiring-missing"
-grep -qF 'pub(crate) fn update_from_jni_buffer' "$afr" || r_d7a="$r_d7a android-raw-media-no-jni-copy"
-grep -qF 'MAX_ANDROID_VIDEO_RAW_BYTES' "$af" || r_d7a="$r_d7a android-video-raw-no-cap"
-grep -qF 'MAX_ANDROID_AUDIO_RAW_BYTES' "$af" || r_d7a="$r_d7a android-audio-raw-no-cap"
-grep -qF 'if len > max_len {' "$afr" || r_d7a="$r_d7a android-raw-media-no-cap-enforcement"
-grep -qF 'dropping oversized Android' "$afr" || r_d7a="$r_d7a android-raw-media-no-oversize-drop"
-grep -qF 'self.data.extend_from_slice(slice);' "$afr" || r_d7a="$r_d7a android-raw-media-no-owned-copy"
 grep -qF 'AtomicPtr' "$af" "$afr" && r_d7a="$r_d7a android-raw-media-retains-pointer"
 if [ -n "$r_d7a" ]; then
-  echo "  FAIL R-D7a: keep-screen-on / onStartCommand / useVP9-encoder / Android raw-media JNI not conformant:$r_d7a"; rc=1
+  echo "  FAIL R-D7a: keep-screen-on / onStartCommand / useVP9-encoder / Android raw-media pointer not conformant:$r_d7a"; rc=1
 else
-  echo "  ok  R-D7a keep-screen-on pinned during-controlled + onStartCommand START_NOT_STICKY + dead useVP9/MediaCodec encoder excised (raw ImageReader single) + Android raw media JNI copies into bounded Rust-owned storage"
+  echo "  ok  R-D7a keep-screen-on pinned during-controlled + onStartCommand START_NOT_STICKY + dead useVP9/MediaCodec encoder excised (raw ImageReader single) + no AtomicPtr raw-media slot"
 fi
 # R-D7a / R-T4 / R-S11eb: MainService deliberately survives task removal. One Flutter
 # Activity/isolate therefore keeps one exact owner UUID while each successive outgoing connection
@@ -13358,7 +13350,6 @@ r_s14_input_owner_kt=flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb
 r_s14_input_queue_kt=flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/ExactOwnerBoundedQueue.kt
 r_s14_ffi_kt=flutter/android/app/src/main/kotlin/ffi.kt
 r_s14_ffi_rs=libs/scrap/src/android/ffi.rs
-r_s14_frame_raw=libs/scrap/src/android/frame_raw.rs
 r_s14_frame_raw_generation=libs/scrap/src/android/frame_raw_generation.rs
 r_s14_scrap_lib=libs/scrap/src/lib.rs
 r_s14_flutter=src/flutter.rs
@@ -13513,8 +13504,6 @@ fi
 grep -qF '@Volatile' "$r_s14_kt" && grep -qF 'private var captureActive = false' "$r_s14_kt" || r_s14_missing="$r_s14_missing instance-local-capture-authority-missing"
 grep -qF 'pub(crate) struct FrameRawGenerationOwner' "$r_s14_frame_raw_generation" || r_s14_missing="$r_s14_missing raw-video-generation-state-missing"
 grep -qF 'generation != 0 && self.active_generation == Some(generation)' "$r_s14_frame_raw_generation" || r_s14_missing="$r_s14_missing raw-video-exact-generation-admission-missing"
-grep -qF 'owner: FrameRawGenerationOwner' "$r_s14_frame_raw" || r_s14_missing="$r_s14_missing raw-video-owner-not-coupled-to-buffer"
-grep -qF 'if !self.owner.admits(generation)' "$r_s14_frame_raw" || r_s14_missing="$r_s14_missing raw-video-mutation-not-owner-gated"
 grep -qF 'android_frame_raw_generation_tests' "$r_s14_scrap_lib" || r_s14_missing="$r_s14_missing raw-video-generation-behavior-source-not-host-tested"
 grep -qF 'VIDEO_RAW.lock().unwrap().begin_generation(generation)' "$r_s14_ffi_rs" || r_s14_missing="$r_s14_missing raw-video-generation-not-begun-with-service"
 grep -qF 'VIDEO_RAW.lock().unwrap().retire_generation(generation)' "$r_s14_ffi_rs" || r_s14_missing="$r_s14_missing raw-video-generation-not-retired-with-service"

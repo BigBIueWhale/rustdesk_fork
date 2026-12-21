@@ -6489,21 +6489,43 @@ have met the service-owned receiver's ordinary-option refusal, and the server re
 key from a first-use option snapshot that nothing refreshes in its process.
 `requirements.html` requires no stored controlled-side preference. When two backends are
 offered, the non-default one is always the Amyuni virtual display, so the setting's only
-effect was to route a request naming no backend to a driver the release does not stage and
-whose peer toggle R-S16 pins off. A service-owned write would have added privileged IPC
-for that alone. The card, its default-value FFI getter and both option reads are deleted;
-a value left in a configuration file is inert. A named backend is used exactly or refused,
-and an unnamed request gets the platform default. The authenticated Remote activation
-path, the advertised backends and the pinned privacy-mode row are unchanged.
+effect was to send a request naming no backend to a driver whose peer toggle R-S16 pins
+off. The authenticated Remote request can still name either offered backend; a
+service-owned write would have added privileged IPC for the unnamed case alone. Packaging
+is not a reason for the removal: the release stages no backend's native files (next entry).
+The card, its default-value FFI getter and both option reads are deleted; a value left in
+a configuration file is inert. A named backend is used exactly or refused, and an unnamed
+request gets the platform default. The Remote activation path, the advertised backends
+and the pinned privacy-mode row are unchanged.
 
 Support is source reasoning. The selection-rule unit test
 `backend_is_the_exact_supported_request_or_the_platform_default` has not run, and the
-change has not been compiled. Installed Windows activation, refusal and restart evidence
-remains OPEN, as do two related defects found in source: the viewer's R-S15 check accepts
-only backends its own machine supports, so Linux and Android viewers never store a Windows
-host's backend, show privacy mode as off while it is on, and cannot turn it off from the
-toolbar; and an installed Windows host advertises the virtual display without checking
-that its driver exists.
+change has not been compiled. The rendered settings fixture returns an empty backend list
+(`settings_navigation_cases.dart.inc`), so no test renders the pinned "Enable privacy
+mode" row. Installed Windows activation, refusal and restart evidence remains OPEN.
+
+**Windows privacy mode has no working backend on a clean install — R-S0 defect OPEN.**
+Both default backends, exclude-from-capture and magnifier, share
+`win_topmost_window.rs`, whose activation returns `Ok(false)` when `WindowInjection.dll`
+is not beside the executable. Nothing in `build.py`, `scripts/`, `res/msi` or
+`flutter/windows` builds or stages that DLL; the inherited workflow that built it was
+already disabled when `a2e2180b` deleted it. Turning privacy mode on therefore answers
+`PrvOnFailedPlugin` ("Please install plugins"). The virtual display needs an Amyuni driver
+that is not staged either, and cannot run before Windows 10 build 19041. The host still
+advertises these backends and reports privacy mode as supported, because neither check
+looks for the DLL or the driver. This is source evidence, not an installed Windows run.
+
+**Viewer privacy-mode state and saved backend — R-S0 defect OPEN.** There are two causes.
+The viewer stores a host's backend name only if its own `get_supported_privacy_mode_impl()`
+lists it (`src/client/io_loop.rs`). That list is empty on Linux, Android and iOS, holds
+only the macOS backend on macOS, and on Windows depends on that machine's OS version and
+installed service. Separately, for a request that names no backend the host echoes the
+empty name instead of the backend it chose, and the viewer substitutes
+`privacy_mode_impl_mag`, which may be wrong. When no name is stored, the toolbar shows
+privacy mode off while it is on and cannot turn it off, and a reconnect loses the chosen
+backend. R-S15 prescribes this viewer check and calls that machine-dependent list a
+compile-time set, so the correction must change the requirement text as well as the code.
+This is source evidence; no viewer has been run.
 
 **Desktop About metadata (`199d5fd7`).** The empty custom-server metadata getter,
 its native/web bridge methods and the About request are removed. Version, build

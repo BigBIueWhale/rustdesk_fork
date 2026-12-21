@@ -15,8 +15,10 @@ const RESTART_INTERVAL: Duration = Duration::from_millis(500);
 /// A peer request that restarts an encoder which other viewers may be watching.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum Restart {
-    /// Another choice of codec.
+    /// Another choice of codec, for every encoder.
     Decoding,
+    /// Another key-frame interval, for every encoder.
+    Recording,
     /// A new capture of one display.
     Display(usize),
 }
@@ -76,6 +78,7 @@ pub(super) struct VideoPeer {
     conn_id: i32,
     decoding: PeerDecoding,
     wanted_decoding: Option<SupportedDecoding>,
+    wanted_recording: bool,
     restarts: RestartBudget,
 }
 
@@ -86,12 +89,14 @@ impl VideoPeer {
             conn_id,
             decoding: PeerDecoding::new(decoding.clone()),
             wanted_decoding: decoding,
+            wanted_recording: false,
             restarts: RestartBudget::default(),
         }
     }
 
     pub(super) fn update_qos(&self, update: impl FnOnce(&mut VideoQoS, i32)) {
-        update(&mut VIDEO_QOS.lock().unwrap(), self.conn_id);
+        let mut qos = VIDEO_QOS.lock().unwrap();
+        update(&mut *qos, self.conn_id);
     }
 
     /// Applies the options that change what all viewers are sent.
@@ -117,6 +122,16 @@ impl VideoPeer {
         }
     }
 
+    /// Notes whether the viewer is recording.
+    pub(super) fn set_recording(&mut self, recording: bool, now: Instant) {
+        if self.wanted_recording != recording {
+            self.wanted_recording = recording;
+            if self.restarts.request(Restart::Recording, now) {
+                self.declare_wanted_recording();
+            }
+        }
+    }
+
     /// Returns whether to refresh `display` now. Otherwise `take_due` returns it later.
     pub(super) fn request_refresh(&mut self, display: usize, now: Instant) -> bool {
         self.restarts.request(Restart::Display(display), now)
@@ -127,12 +142,13 @@ impl VideoPeer {
         self.restarts.due()
     }
 
-    /// Applies a decoding change that is due, and returns the displays to refresh.
+    /// Applies the changes that are due, and returns the displays to refresh.
     pub(super) fn take_due(&mut self, now: Instant) -> Vec<usize> {
         let mut displays = Vec::new();
         for restart in self.restarts.take_due(now) {
             match restart {
                 Restart::Decoding => self.declare_wanted_decoding(),
+                Restart::Recording => self.declare_wanted_recording(),
                 Restart::Display(display) => displays.push(display),
             }
         }
@@ -143,6 +159,10 @@ impl VideoPeer {
         if let Some(decoding) = self.wanted_decoding.as_ref() {
             self.decoding.declare(decoding.clone());
         }
+    }
+
+    fn declare_wanted_recording(&self) {
+        self.update_qos(|qos, id| qos.user_record(id, self.wanted_recording));
     }
 }
 
@@ -183,6 +203,7 @@ mod tests {
         assert!(budget.request(Restart::Display(0), now));
         assert!(budget.request(Restart::Display(1), now));
         assert!(budget.request(Restart::Decoding, now));
+        assert!(budget.request(Restart::Recording, now));
         assert!(!budget.request(Restart::Display(1), now));
         assert!(budget.request(Restart::Display(0), now + RESTART_INTERVAL));
         assert_eq!(

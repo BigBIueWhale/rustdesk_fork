@@ -10475,8 +10475,8 @@ impl Connection {
                         }
                     }
                     Some(misc::Union::ClientRecordStatus(status)) => {
-                        if let Some(video) = self.video_peer() {
-                            video.update_qos(|qos, id| qos.user_record(id, status));
+                        if let Some(video) = self.video_peer_mut() {
+                            video.set_recording(status, Instant::now());
                         }
                     }
                     #[cfg(windows)]

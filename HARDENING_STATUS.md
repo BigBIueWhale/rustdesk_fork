@@ -3217,8 +3217,8 @@ defense-in-depth requirement.
 Exact-owner adjuncts keep authority from crossing otherwise valid sessions: screenshot requests are keyed by
 connection, capture source, and display; viewer clipboard application is limited to the default remote-control
 session; Android MediaProjection demand comes from the typed Remote owner set; and Windows CLIPRDR forwarding
-requires the confined file/clipboard authority. Voice-call accept, close, and teardown admit only an owning
-`Remote`/`ViewCamera` connection with pending or active call state. Linux FUSE reads now own one
+admits only `Remote` sessions with file and clipboard authority. Voice-call accept, close, and teardown admit
+only an owning `Remote`/`ViewCamera` connection with pending or active call state. Linux FUSE reads now own one
 pending response slot per context, keyed by connection and a process-wide stream ID that never
 wraps or repeats, including after context replacement. The first matching response consumes the
 slot; wrong-connection, wrong-stream, stale and duplicate responses cannot complete another read.
@@ -3238,6 +3238,32 @@ SHA-256 `3eefece25f3019bd3b9370b8274558ae81b8ab1bfe3a0e0ca67609597359f6d3`).
 It records a separate transient unknown UDP endpoint in the external during snapshot; no continuous
 listener-invariance claim or host mutation. Mounted FUSE, kernel/VFS behavior, concurrency/resources,
 cross-platform, whole-app and release acceptance remain OPEN.
+
+**Shared video state, session admission and the file clipboard — source corrected; compile and native
+acceptance OPEN.** The codec choice, rate control and refresh that all viewers share are reachable only
+through a `VideoPeer` (`src/server/connection/video_peer.rs`). `Remote` and `ViewCamera` sessions get one
+at authorization, other types never do, and dropping it retires everything the session registered. A viewer
+that shares no codec with the viewers before it is left out instead of leaving all of them without one, and
+no video is encoded while no viewer can decode any. A refresh reaches only the displays its session is
+watching; peer refreshes, codec changes and recording changes are granted at most every 500 ms, and the last
+one is kept. A failed GDI fallback returns the capture error, so the service backs off instead of spinning.
+A keyed session counts toward the 16-session cap before it logs in and has 30 seconds to do so; a second
+login ends it. Local file-clipboard messages leave through the gate that admits the peer's. **Still
+required:** Linux, Windows, macOS and Android compiles; the focused tests; all five session types alone and
+together against real peers; and, on Windows, unplugging the last monitor. **Open defects of this area:**
+
+- A viewer that falls behind makes the server restart the shared capture (`VideoEgressItem::RefreshRequired`),
+  at most once per frame it receives, and so does one that drops and renews its subscription. A second,
+  slower viewer therefore disturbs the first, and a hostile one can do so on purpose. The remedy is a
+  key-frame request to the running encoder, not a slower restart.
+- R-S19(c) grants `FileTransfer` the file clipboard. No fork viewer uses it, Windows no longer accepts it,
+  and Linux and macOS still do. The specification should say whether it exists.
+- During an accepted voice call every `Remote` session with audio enabled receives the microphone, because
+  all of them share one input. The specification does not say who may hear it.
+- A `Remote` session that joined before another one turned privacy mode on is told to leave. A fork viewer
+  does, but the server neither ends the session nor stops its video.
+- At the macOS login window an agent runs as root (Apple TN2083) and Terminal is not refused, so it would be
+  a root shell. Windows refuses Terminal before logon. R-X8 decides this only for Linux.
 
 Focused source gates in `scripts/verify.sh` bind derivation-before-options, dispatcher and sink allowlists,
 exact screenshot ownership, viewer/mobile confinement, voice-call ownership, and the Linux response router;

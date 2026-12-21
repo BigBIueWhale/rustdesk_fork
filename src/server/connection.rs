@@ -829,6 +829,8 @@ fn perform_final_remote_cleanup() -> ResultType<()> {
     try_stop_record_cursor_pos()?;
     privacy_mode::wait_for_pending_privacy_activation()?;
 
+    // On Linux a failed restoration is logged and stays in the remover's durable record for a later
+    // attempt. It is not a cleanup failure: that would refuse every later Remote.
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         *WALLPAPER_REMOVER.lock().unwrap() = None;
@@ -1873,6 +1875,33 @@ fn cm_write_cancellation_outcome(
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 lazy_static::lazy_static! {
     static ref WALLPAPER_REMOVER: Arc<Mutex<Option<WallPaperRemover>>> = Default::default();
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn remove_wallpaper() {
+    // multi connections set once
+    let mut wallpaper = WALLPAPER_REMOVER.lock().unwrap();
+    if wallpaper.is_none() {
+        match WallPaperRemover::new() {
+            Ok(remover) => {
+                *wallpaper = Some(remover);
+            }
+            Err(e) => {
+                log::warn!("Wallpaper was not removed: {e}");
+            }
+        }
+    }
+}
+
+/// Restores a wallpaper that an interrupted process left removed.
+#[cfg(target_os = "linux")]
+fn recover_wallpaper() {
+    let wallpaper = WALLPAPER_REMOVER.lock().unwrap();
+    if wallpaper.is_none() {
+        if let Err(error) = WallPaperRemover::recover() {
+            log::warn!("Interrupted wallpaper removal was not recovered: {error}");
+        }
+    }
 }
 const AUDIO_EGRESS_WAKE_CAPACITY: usize = 1;
 const VIDEO_EGRESS_WAKE_CAPACITY: usize = 1;
@@ -8293,23 +8322,44 @@ impl Connection {
     fn on_remote_authorized(&self) {
         self.update_codec_on_login();
         #[cfg(any(target_os = "windows", target_os = "linux"))]
-        if config::option2bool(
-            "allow-remove-wallpaper",
-            &Config::get_option("allow-remove-wallpaper"),
-        ) {
-            // multi connections set once
-            let mut wallpaper = WALLPAPER_REMOVER.lock().unwrap();
-            if wallpaper.is_none() {
-                match crate::platform::WallPaperRemover::new() {
-                    Ok(remover) => {
-                        *wallpaper = Some(remover);
-                    }
-                    Err(e) => {
-                        log::info!("create wallpaper remover failed: {:?}", e);
-                    }
-                }
+        {
+            let remove = config::option2bool(
+                "allow-remove-wallpaper",
+                &Config::get_option("allow-remove-wallpaper"),
+            );
+            #[cfg(target_os = "windows")]
+            if remove {
+                remove_wallpaper();
             }
+            #[cfg(target_os = "linux")]
+            self.start_wallpaper_work(remove);
         }
+    }
+
+    /// Runs the blocking desktop-settings tools off the runtime. The work keeps this Remote's
+    /// cleanup lease, so the final cleanup cannot run before the remover it must drop is stored.
+    #[cfg(target_os = "linux")]
+    fn start_wallpaper_work(&self, remove: bool) {
+        let lease = match self
+            .authed_conn_id
+            .as_ref()
+            .ok_or_else(|| hbb_common::anyhow::anyhow!("authenticated wallpaper owner is missing"))
+            .and_then(self::raii::AuthedConnID::retain_resolution_cleanup)
+        {
+            Ok(lease) => lease,
+            Err(error) => {
+                log::error!("Wallpaper work was not admitted: {error}");
+                return;
+            }
+        };
+        tokio::task::spawn_blocking(move || {
+            if remove {
+                remove_wallpaper();
+            } else {
+                recover_wallpaper();
+            }
+            drop(lease);
+        });
     }
 
     fn peer_keyboard_enabled(&self) -> bool {
@@ -14616,9 +14666,15 @@ impl LinuxHeadlessHandle {
 extern "C" fn connection_shutdown_hook() {
     // https://stackoverflow.com/questions/35980148/why-does-an-atexit-handler-panic-when-it-accesses-stdout
     // Please make sure there is no print in the call stack
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    #[cfg(target_os = "windows")]
     {
         *WALLPAPER_REMOVER.lock().unwrap() = None;
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(remover) = WALLPAPER_REMOVER.lock().unwrap().take() {
+        // Dropping the remover would log a failure, and the logger may already be gone. A failed
+        // restoration stays in the durable record.
+        let _unreported = remover.restore();
     }
 }
 

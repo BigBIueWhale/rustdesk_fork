@@ -12109,14 +12109,32 @@ sandbox implementation and checker-repair history remain in Git.
 
 ## Open residuals (tracked, not regressions)
 
-- **Linux wallpaper restoration — OPEN at the user's request, source finding.** The current remover saves
-  one path, but the pinned wallpaper.rs XFCE backend reads only the first `last-image`
-  property and writes all matching properties. Distinct display/workspace backgrounds
-  can therefore be replaced by that first path on restoration. The Linux wrapper also
-  ignores dark-background read/write errors. Exact per-property capture/restoration,
-  failure handling and isolated desktop verification remain required. No wallpaper
-  change, native reproduction or privilege-escalation claim is made. See the audit
-  journal's screenshot-capacity investigation for the pinned dependency reference.
+- **Linux wallpaper restoration — OPEN; corrected in source, no compile or native evidence yet.**
+  The pinned wallpaper.rs saved the first Xfce `last-image` and wrote it to every monitor and
+  workspace, its GNOME and Plasma paths were lossy too, dark-picture errors were dropped and
+  restoration errors reached only the debug log. Nothing survived a crash. In installed service mode
+  the option silently did nothing, because the service starts its server without
+  `XDG_CURRENT_DESKTOP`.
+  `src/platform/linux/wallpaper.rs` replaces it on Linux; the crate is now a Windows-only dependency.
+  - Only the picture style changes: `picture-options` on the GNOME family (one key for the light and
+    the dark picture) and `image-style` per monitor and workspace on Xfce. Picture paths are never
+    written. Other desktops, Plasma included, are refused without a change; the settings page never
+    offered the option there.
+  - A setting is restored only while it still holds the style written here, and both directions are
+    verified by reading back. The original styles are fsynced to a locked per-desktop record in the
+    user's config directory before the first change and cleared after verified restoration.
+  - The server finds the session through the desktop processes on its own X display. The tools run as
+    the session user from trusted fixed paths with a cleared environment. Root is refused.
+  - The work runs off the runtime and holds the Remote cleanup lease, so final cleanup cannot
+    overtake it. A failed restoration is logged and kept in the record; it does not latch final
+    cleanup, which would refuse later Remotes.
+
+  Supported by source reasoning over the product and the upstream desktop sources, plus `rustfmt`.
+  Still open: independent review, the Linux compile and the module's unit tests; recovery at server
+  start (it now runs at the next Remote login or removal, so a crash without a reconnect leaves the
+  background hidden until then); and isolated native runs on Xfce with distinct backgrounds and on
+  GNOME with a dark picture, covering disconnect, SIGKILL, logout and a change made by the user. A
+  value that came from a system default is restored as an equal explicit user value.
 
 - **Linux service-child lifecycle ownership — OPEN.** Source topology and release-gate
   wiring are implemented; exact-current installed/cold-artifact acceptance remains OPEN.

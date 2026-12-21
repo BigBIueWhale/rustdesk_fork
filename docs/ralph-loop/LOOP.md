@@ -64,12 +64,11 @@ steps in section 5; `df` and `free`; listing the running agents; reading the led
 To continue a lane with its context intact, message its existing agent; a new agent starts from
 nothing. Never read a subagent's transcript or output file. Rely on its final report.
 
-## 3. At least ten lanes at once
+## 3. Exactly ten lanes at once
 
-The user, on 2026-12-21: "you have to use, in parallel, that amount of subagents at least, when you
-can run that high amount". So at least **ten** subagents of these two types run in parallel whenever
-there is worthwhile, independent, non-conflicting work for ten, which on this project is essentially
-always. Ten is a floor, not a ceiling: run more when there is more such work.
+The user, on 2026-12-21: "make the number exactly 10, Opus 5.6 extra high, 1 million subagents." So exactly
+**ten** subagents of these two types run in parallel, no more and no fewer. Reviewers count toward the
+ten. Queue further work in the ledger and start it as lanes finish.
 
 When fewer than ten lanes are running, starting new ones comes before any waiting. Being below ten
 is acceptable only:
@@ -197,7 +196,7 @@ from it.
    `df -h /media/user/EDK8 /` and `free -g`. List the running agents.
 2. **Process events:** user messages first, then lane reports and review results. Land what is ready.
    Update the ledger with landed commits, findings, new open items, closed lanes and removed worktrees.
-3. **Fill the lanes** back to at least ten with the highest-value work, chosen under "Choosing work" in
+3. **Fill the lanes** back to exactly ten with the highest-value work, chosen under "Choosing work" in
    `PROMPT.md`. Draw on the open and STOP-SHIP items in `HARDENING_STATUS.md`, the deep audit, the next
    steps that lanes report, and new findings. Prefer removing a real defect or settling a correctness
    question over bookkeeping.

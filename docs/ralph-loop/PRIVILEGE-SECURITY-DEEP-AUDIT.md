@@ -154070,10 +154070,11 @@ This corrects the libyuv entry above. The review confirmed the patches, ranges a
 - GDI capture turns every frame by 180 degrees, so its null write on a failed allocation was reachable
   on any Windows display that falls back to GDI, not only on rotated ones.
 
-## 2026-12-21 — Windows service namespace: files, pipes and elevated profile access (`2a27745b`)
+## 2026-12-21 — Windows service namespace: files, pipes and elevated profile access
 
-Evidence: source reasoning and vendor documentation. Nothing was compiled or run on Windows.
-Line numbers under "Verified claims" refer to `eeb1e377`.
+Commits `2a27745b` and `c9260f22`; the second corrects the first after independent review. Evidence:
+source reasoning and vendor documentation. Nothing was compiled or run on Windows. Line numbers under
+"Verified claims" refer to `eeb1e377`.
 
 ### Verified claims
 
@@ -154100,43 +154101,104 @@ refused client.
 
 ### Design
 
-One rule for files and pipes: a service name is created where only administrators can create names,
-or it is not used; and once held, it is held until the process exits.
+**Held paths.** Holding a directory without `FILE_SHARE_DELETE` stops anyone opening it for delete
+access, which rename needs too, and Windows refuses to turn a nonempty directory into a junction. With
+every component held, and a file held in the last one, a path below them cannot be redirected, whatever
+happens to ACLs later. flexi_logger and the recorder therefore keep working by path.
 
-- Holding a directory without `FILE_SHARE_DELETE` stops anyone opening it for delete access, which
-  rename needs too, and Windows refuses to turn a nonempty directory into a junction. With every
-  component held, a path below them cannot be redirected, whatever happens to ACLs later.
-- Adoption is refused because re-ACLing a directory does not revoke handles its creator already has.
-  The MSI does re-ACL existing directories (documented for LockPermissions), so an exact ACL on
-  the product directory does not prove that nobody else holds a handle to it.
-- `ProtectedPrefix\Administrators` is not described in the Microsoft pages consulted. The evidence is
-  WireGuard and Tailscale, which rely on it; Tailscale states that only administrators may create
-  names there, and grants ordinary users access through the pipe ACL. The listener also checks
-  that the pipe's owner is SYSTEM or Administrators.
+**Who makes the directories trustworthy.** The service does, at start, from ProgramData downwards
+(`secure_directory`). It trusts an object by its owner:
+
+- Owned by SYSTEM or Administrators: the ACL is put right in place, and recordings and the log
+  directory stay where they are.
+- A link, a file, or a directory owned by another account: moved aside unopened and replaced with one
+  created with its final ACL. Its creator may hold a handle that could undo a new ACL, so it is not
+  adopted. Configuration files that only SYSTEM or an administrator can have written are taken along.
+- The two directories flexi_logger writes in are stricter, because it trusts the names of old log
+  files: if other accounts could add names, the directory is set aside even when SYSTEM owns it. On an
+  upgrade this happens once, to `log\service` and `log\server`.
+
+The Application event log names the old and the new location. Sharing violations are retried for two
+seconds, and other errors move nothing.
+
+**Location: ProgramData stays.** Moving the root below Program Files would remove the squatting problem,
+because users cannot create names there. Microsoft's certification requirements for desktop apps rule
+it out ("User data or app data must never be stored in this location", 10.1) and name ProgramData for
+data shared among users (10.3). It would also mean copying the only credential during an upgrade that
+Windows Installer may still roll back. Since the service replaces what it cannot trust, a junction or a
+retained handle from before the installation no longer has an effect worth that risk.
+
+**Windows Installer.** The page for the table this package uses, MsiLockPermissionsEx, does not say what
+happens to a directory that already exists; only the page for the older LockPermissions table says that
+it receives the listed descriptor. Nothing here depends on the answer. The MSI still creates `config`. If
+a user planted a junction at `ProgramData\<Product>` before the first installation, the installer may
+therefore create `config` in the junction's target or change the ACL of an existing `config` there. That
+is as before this slice. It ends when the component is deleted, which the service no longer needs;
+`scripts/build-windows.ps1` and R-S11f/R-S11h still demand it.
+
+**Explorer's "Continue".** KB 950934: Explorer offers it for a folder the user has no Read permission
+for, and on accepting gives the account Full Control of the folder, its subfolders and its files. After
+that, every program of the account can read the stored credential, which no repair undoes. So users may
+list each of these directories, through one entry that is not inherited and opens no file; then the
+condition for the offer is not met for the product directory, `config`, `log`, `log\service`,
+`log\server` or `recording`. Standard users see file names there, including the times of recordings.
+
+**An administrator changes an ACL anyway**, with `icacls` or the Security tab:
+
+| Object | While the service runs | While it is stopped |
+| --- | --- | --- |
+| Product directory, `config` | restored within 10 seconds, before each server launch and at stop | restored at start |
+| Configuration file others can only read | ACL restored | ACL restored |
+| Configuration file others can write, or swapped in an exposed directory | rewritten from what the service last read or stored | set aside: its contents cannot be believed, so remote access is off until an administrator sets the password again |
+| Log directory | unchanged until the next start | set aside at start |
+| Recording directory | unchanged until the next start | ACL restored at start |
+
+The limits of this: an account that was given control of a credential file can read it, and can change it
+and put the ACL back before the service looks. That account was made an authority over the credential.
+An account given control of a log directory could, if it may also create file symbolic links (Developer
+Mode), win a race at rotation and make SYSTEM write log text elsewhere, until the next service start.
+
+**`SetKernelObjectSecurity`.** Microsoft says it "should not be used when setting a security descriptor
+on file system objects" and names `SetSecurityInfo`. It is used here on purpose. `SetSecurityInfo` passes
+inheritable entries on to existing children, which is exactly what must not happen when a child may be a
+planted hard link. The missing propagation is harmless: every file is checked on its own.
+
+**Pipes.** `ProtectedPrefix\Administrators` is not described in the Microsoft pages consulted. The
+evidence is WireGuard and Tailscale, which rely on it; Tailscale states that only administrators may
+create names there, and grants ordinary users access through the pipe ACL. The listener also checks
+that the pipe's owner is SYSTEM or Administrators.
 
 ### Scenarios: a standard user, unless stated
 
 | When | Attempt | Result |
 | --- | --- | --- |
-| Before install | Create the product directory or `config` and keep a handle | The MSI re-ACLs it. The handle can later loosen the ACL, so the service refuses its next start. Configuration is still read and written only through objects whose own owner and ACL pass; logs and recordings use directories the service made. |
-| Before install | Make the product directory a junction | The no-follow walk refuses it; the service does not start. |
-| Before upgrade | Prepare `log` or `recording` as a directory, junction or with links inside | Renamed aside as an entry; nothing inside is opened. |
-| Before upgrade | Keep a file open inside it so that it cannot be renamed | No file log or no recording until a start after the handle closes. The service runs. |
+| Before install | Create the product directory or `config`, keep a handle that can change its ACL | Moved aside at the first start. The handle refers to the old directory. |
+| Before install | Make the product directory a junction | The junction is moved aside. For the installer's part see above. |
+| Before install | As above, and keep a program running that has a file in it open, or the directory itself without sharing delete access | It cannot be moved, so the service does not start and the installation reports that. It works once the program has ended; after a reboot the service starts before anyone logs on. |
+| Before upgrade | Add names or links to `log\service` | Set aside; nothing inside is opened. |
+| Before upgrade | Add files to `recording` | Kept. The recorder only creates new, unpredictable names. |
+| Before upgrade | Keep a file open in a log directory that must be set aside | No file log until a start after it closes. The service runs. |
 | Start, stop | Take a pipe name while the service is down | Not permitted below the protected prefix. |
-| Start, stop | Keep an old client end open | The new listener joins the name and corrects its ACL. `_service_password` allows one instance, so after an abnormal exit it is retried every 10 seconds; only password changes wait. |
+| Start, stop | Keep an old client end open | The new listener joins the name and corrects its ACL. `_service_password` allows one instance, so after an abnormal exit only password changes wait. |
 | Session switch | Hold `_service` open | Nothing is recreated. |
 | Logon after boot | — | The ACL follows within about a second; accept-time checks are unchanged. |
 | Elevated process, same user | Swap a profile directory or plant a link | The path is fixed before use; links and foreign owners are refused; the log directory is administrator-only. |
 
 ### Availability cost of each refusal
 
-- Product directory or `config` not exactly protected: the service does not start (R-S11h forbids
-  runtime repair). A user can cause this only by having created the directory before the product
-  was installed. Recovery is an MSI repair once that user's processes have ended.
+- Product directory or `config` cannot be secured: the service does not start. A user can cause this
+  only in the third row above.
+- `_service`, `_service_sas` or `_service_password` cannot be bound: that endpoint only, retried every
+  ten seconds.
+- The main, `_service_credential` or `_service_main_control` pipe cannot be bound: **the server child
+  ends**, and the supervisor launches another at its next tick, so remote access is down for as long as
+  it fails. No user can cause it through a name or an open client. If Windows did not honour the
+  protected prefix as described, this is how it would show, on every machine.
 - Log or recording directory unavailable: that function only, reported in the Application event log.
-- A listener cannot be bound: that endpoint only, retried.
 - Elevated process with a redirected, linked or network profile: it runs with default preferences and
   cannot save them. Password and RDP-sharing changes go through the service and still work.
+- Standard users can no longer read service logs or recordings, which they could before. Opening one
+  needs an administrator.
 - MSI failure actions were not added: Appendix C #125 excludes them.
 
 ### Limits

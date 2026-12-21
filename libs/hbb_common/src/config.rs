@@ -4310,7 +4310,23 @@ impl Config {
         }
         let app_name = APP_NAME.read().unwrap().clone();
         let root = windows_service_owned_config_root_from(program_data, &app_name)?;
-        windows_machine_config::initialize(root, write_authority)
+        let root = windows_machine_config::initialize(root, write_authority)?;
+        if write_authority {
+            // The durable writer can only restore what it has read, and a file it cannot trust has
+            // to be out of the way before the server child looks for it.
+            for file in [Self::file(), Config2::file()] {
+                match windows_machine_config::read(&file) {
+                    Err(err) if err.kind() != io::ErrorKind::NotFound => {
+                        Self::report_windows_event(&format!(
+                            "Could not read '{}' at start: {err}",
+                            file.display()
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(root)
     }
 
     /// Fixes where this process may write its log files, or refuses. See

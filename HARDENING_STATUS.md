@@ -6023,27 +6023,34 @@ multiple-process/log-family behavior, filesystem permissions/races, actual daily
 rollover, native other-platform, flood/soak, R-S0/R-F5 and release acceptance remain OPEN.
 The single-record bounding follow-up is unfinished; the pivot continues with input behavior.
 
-**Windows service namespace (`2a27745b`) — OPEN: not compiled or run on Windows.** Source
+**Windows service namespace (`2a27745b`, `c9260f22`) — OPEN: not compiled or run on Windows.** Source
 reasoning only; the argument is in the 2026-12-21 "Windows service namespace" entry of the deep audit.
 
-- Files: the MSI protects `ProgramData\<Product>` as well as `config`, and
-  `windows_machine_config::initialize` refuses to start on one that is not exactly protected. Service
-  logs and recordings use directories the service creates with their final ACL and holds without
-  sharing delete access; an existing directory that fails the check is renamed aside, never adopted.
-  flexi_logger is unchanged and writes by path below the held directories.
+- Files: at start the service itself makes `ProgramData\<Product>` and `config` trustworthy. It puts the
+  ACL of an administrator's directory right in place, and moves a link or another account's directory
+  aside and replaces it. It restores changed permissions on the configuration while it runs. Logs and
+  recordings use directories held without sharing delete access; flexi_logger is unchanged and writes
+  by path below them. Users may list these directories but no longer read what is in them.
 - Pipes: the five service endpoints, and the main endpoint of the service-owned server, are named
-  below `ProtectedPrefix\Administrators`. Listeners are never recreated, their ACL follows the
-  logged-on user, and a listener that cannot be bound is retried without stopping the service.
+  below `ProtectedPrefix\Administrators`. Listeners are never recreated and their ACL follows the
+  logged-on user. A failed bind of `_service`, `_service_sas` or `_service_password` is retried; a failed
+  bind of the main, `_service_credential` or `_service_main_control` pipe ends the server child, which is
+  relaunched, so remote access is down meanwhile.
 - Elevated processes: profile ACLs are checked and set by handle; links, foreign owners and
   unfixed paths are refused; logs go to an administrator-only `log-elevated`.
+- Open: the MSI still creates `config`, so before the first installation a junction planted by a user can
+  lead it to a `config` directory elsewhere. The service no longer needs that component.
+  R-S11f and R-S11h still say that only the MSI creates and protects the root and that the service may not
+  repair it.
 - Linux's service-role home selection was traced to the effective UID's passwd home; its log
   directory and leaf safety are not established.
 
-Still needed: a Windows compile; then an installed run that upgrades over an unprotected `log`,
-switches sessions while a user holds a pipe open, logs on after a cold boot, rotates logs, and shows a
-standard user refused at the directory, junction, hard-link and pipe-name steps. That run must also
-confirm that the MSI re-ACLs an existing product directory; if it does not, the service will not
-start and the upgrade rolls back.
+Still needed: a Windows compile; then an installed run that first shows a standard user refused, and the
+service accepted, when creating a name below the protected pipe prefix. It must also upgrade over
+existing logs and recordings, switch sessions while a user holds a pipe open, log on after a cold boot,
+rotate logs, open every service directory in Explorer as a non-elevated administrator and see no
+"Continue", grant and revoke ACLs on the configuration, and start over a planted junction and a planted
+directory.
 
 **Retired TCP-disable query (`658d5270`).** The unused
 `is_disable_tcp_listen()` resolver is deleted. Both former rendezvous callers

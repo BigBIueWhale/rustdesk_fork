@@ -37,9 +37,9 @@ async fn serve_as(
 ) -> (FramedStream, JoinHandle<()>) {
     let (mut conn, mailboxes, peer) = connection(id).await;
     conn.authorized = authorized;
-    conn.authed_conn_id = conn_type.map(|conn_type| {
-        raii::AuthedConnID::published_for_test(id, conn_type, conn.host_end.request())
-    });
+    if let Some(conn_type) = conn_type {
+        conn.enter_registry(raii::AuthedConnID::published_for_test(id, conn_type));
+    }
     let addr = SocketAddr::from(([127, 0, 0, 1], 1));
     let session = tokio::spawn(conn.serve(mailboxes, addr, true, CancellationToken::new()));
     (peer, session)
@@ -161,7 +161,10 @@ fn a_change_that_is_not_stored_ends_nothing_and_a_removed_password_ends_the_sess
     put_in_force(1);
     let stale = Config::read_permanent_password_credential_snapshot().generation();
     put_in_force(2);
-    assert_eq!(HostEndWatch::new(stale).due(), Some(HostEnd::PasswordChanged));
+    assert_eq!(
+        HostEndWatch::new(stale).due(),
+        Some(HostEnd::PasswordChanged)
+    );
 }
 
 #[tokio::test]
@@ -169,8 +172,7 @@ async fn privacy_mode_ends_every_other_session_that_sees_the_screen() {
     let _turn = CREDENTIAL_TEST.lock().unwrap();
     put_in_force(1);
     let (_owner_peer, owner) = serve_as(5_200_001, true, Some(AuthConnType::Remote)).await;
-    let (mut watching_peer, watching) =
-        serve_as(5_200_002, true, Some(AuthConnType::Remote)).await;
+    let (mut watching_peer, watching) = serve_as(5_200_002, true, Some(AuthConnType::Remote)).await;
     // Admitted, and so in the registry, but not authorized yet.
     let (mut new_peer, logging_in) = serve_as(5_200_003, false, Some(AuthConnType::Remote)).await;
     let mut others = Vec::new();
@@ -186,7 +188,11 @@ async fn privacy_mode_ends_every_other_session_that_sees_the_screen() {
     // None of the peers reads or closes anything meanwhile.
     assert!(end_other_screen_viewers(5_200_001).await);
     let notice = loop {
-        match next_message(&mut watching_peer).await.expect("the host says why").union {
+        match next_message(&mut watching_peer)
+            .await
+            .expect("the host says why")
+            .union
+        {
             Some(message::Union::Misc(misc)) if misc.has_back_notification() => break misc,
             _ => {}
         }
@@ -213,9 +219,10 @@ async fn nothing_is_sent_to_a_session_that_has_to_end() {
     let id = 5_200_010;
     let (mut conn, mailboxes, mut peer) = connection(id).await;
     conn.authorized = true;
-    let owner =
-        raii::AuthedConnID::published_for_test(id, AuthConnType::Remote, conn.host_end.request());
-    conn.authed_conn_id = Some(owner);
+    conn.enter_registry(raii::AuthedConnID::published_for_test(
+        id,
+        AuthConnType::Remote,
+    ));
     // What was queued before privacy mode was reported must not be sent after it.
     let mut screenshot = Message::new();
     screenshot.set_screenshot_response(ScreenshotResponse::new());
@@ -233,14 +240,17 @@ async fn nothing_is_sent_to_a_session_that_has_to_end() {
         })),
         ..Default::default()
     });
-    conn.inner.send_video_frame(Arc::new(frame), VideoSource::Monitor, 0, 1);
-    conn.host_end.request().send_replace(Some(HostEnd::PrivacyMode));
+    conn.inner
+        .send_video_frame(Arc::new(frame), VideoSource::Monitor, 0, 1);
+    let ending = tokio::spawn(end_other_screen_viewers(0));
+    tokio::task::yield_now().await;
 
     let addr = SocketAddr::from(([127, 0, 0, 1], 1));
     let session = tokio::spawn(conn.serve(mailboxes, addr, true, CancellationToken::new()));
     let only = next_message(&mut peer).await.unwrap();
     assert!(only.misc().has_back_notification());
     assert!(next_message(&mut peer).await.is_none());
+    assert!(ending.await.unwrap());
     drop(peer);
     assert!(is_over(session).await);
 }

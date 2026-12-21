@@ -29,8 +29,7 @@ async fn session(server: &ServerPtr, id: i32, conn_type: AuthConnType) -> Connec
     // The connection manager and the peer are not part of this test.
     drop(mailboxes);
     conn.server = Arc::downgrade(server);
-    let host_end = conn.host_end.request();
-    conn.authed_conn_id = Some(raii::AuthedConnID::published_for_test(id, conn_type, host_end));
+    conn.enter_registry(raii::AuthedConnID::published_for_test(id, conn_type));
     conn.confine_capabilities_to_conn_type(conn_type);
     conn.update_audio_subscriptions();
     conn
@@ -56,7 +55,10 @@ async fn only_the_peer_of_an_accepted_call_hears_the_microphone() {
     assert_eq!(system_sound(), [true, true, false, false]);
 
     answer_call(&mut other, false).await;
-    assert_eq!((system_sound(), microphone()), ([true, true, false, false], nobody));
+    assert_eq!(
+        (system_sound(), microphone()),
+        ([true, true, false, false], nobody)
+    );
 
     answer_call(&mut caller, true).await;
     assert_eq!(system_sound(), [false, true, false, false]);

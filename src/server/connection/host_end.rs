@@ -27,32 +27,31 @@ pub(super) enum HostEnd {
 
 /// Lets another session end this one, and learn when it has stopped.
 pub(super) type HostEndRequest = watch::Sender<Option<HostEnd>>;
+pub(super) type HostEndRequests = watch::Receiver<Option<HostEnd>>;
 
 /// Tells a session that it has to end.
 pub(super) struct HostEndWatch {
     /// What the session authenticated with, or `None` if that was replaced before the session began.
     credential: Option<PermanentPasswordInForce>,
     in_force: watch::Receiver<PermanentPasswordInForce>,
-    request: HostEndRequest,
-    /// Given up when the session has stopped, which `HostEndRequest::closed` reports.
-    requested: Option<watch::Receiver<Option<HostEnd>>>,
+    /// Held from the session's admission until it has stopped, which `HostEndRequest::closed`
+    /// reports.
+    requested: Option<HostEndRequests>,
 }
 
 impl HostEndWatch {
     pub(super) fn new(credential_generation: u64) -> Self {
         // Subscribe first, so that no change can fall between the two reads.
         let in_force = Config::watch_permanent_password_in_force();
-        let (request, requested) = watch::channel(None);
         Self {
             credential: Config::permanent_password_in_force_at(credential_generation),
             in_force,
-            request,
-            requested: Some(requested),
+            requested: None,
         }
     }
 
-    pub(super) fn request(&self) -> HostEndRequest {
-        self.request.clone()
+    pub(super) fn follow(&mut self, requests: Option<HostEndRequests>) {
+        self.requested = requests;
     }
 
     pub(super) fn due(&self) -> Option<HostEnd> {

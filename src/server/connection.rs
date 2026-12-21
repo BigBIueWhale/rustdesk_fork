@@ -39,7 +39,7 @@ mod idle_timeout_tests;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod session_type_tests;
 mod host_end;
-use host_end::{HostEndRequest, HostEndWatch};
+use host_end::{HostEndRequest, HostEndRequests, HostEndWatch};
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod host_end_tests;
 #[cfg(all(test, target_os = "linux"))]
@@ -1315,8 +1315,7 @@ pub(super) fn is_session(conn_id: i32) -> bool {
 
 #[cfg(all(test, target_os = "linux"))]
 pub(super) fn published_session_for_test(conn_id: i32) -> impl Sized {
-    let host_end = hbb_common::tokio::sync::watch::channel(None).0;
-    raii::AuthedConnID::published_for_test(conn_id, AuthConnType::Remote, host_end)
+    raii::AuthedConnID::published_for_test(conn_id, AuthConnType::Remote)
 }
 
 // Admission and shutdown count every unpublished, live, and retiring reservation.
@@ -7923,7 +7922,6 @@ impl Connection {
             self.inner.id(),
             auth_conn_type,
             self.session_key(),
-            self.host_end.request(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             self.cm_auth_token.clone(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -7942,7 +7940,7 @@ impl Connection {
                 return None;
             }
         };
-        self.authed_conn_id = Some(authed_conn_id);
+        self.enter_registry(authed_conn_id);
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if auth_conn_type == AuthConnType::Remote && !self.start_input_worker().await {
             self.authorized = false;
@@ -8392,6 +8390,12 @@ impl Connection {
             }
         }
         Some(cm_login_followup)
+    }
+
+    /// From here on, other sessions can end this one. A request made since the entry was added waits.
+    fn enter_registry(&mut self, mut owner: raii::AuthedConnID) {
+        self.host_end.follow(owner.take_end_requests());
+        self.authed_conn_id = Some(owner);
     }
 
     #[cfg(target_os = "linux")]
@@ -15135,6 +15139,7 @@ mod raii {
         conn_type: AuthConnType,
         registry_generation: u64,
         published: bool,
+        end_requests: Option<HostEndRequests>,
         video_peer: Option<VideoPeer>,
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
         final_remote_cleanup: Option<Arc<FinalRemoteCleanupLease>>,
@@ -15145,12 +15150,12 @@ mod raii {
             conn_id: i32,
             conn_type: AuthConnType,
             session_key: SessionKey,
-            host_end: HostEndRequest,
             #[cfg(not(any(target_os = "android", target_os = "ios")))] cm_auth_token: String,
             #[cfg(not(any(target_os = "android", target_os = "ios")))] cm_file: bool,
             #[cfg(not(any(target_os = "android", target_os = "ios")))] cm_clipboard: bool,
         ) -> ResultType<Self> {
             let registry_generation = next_authed_conn_generation()?;
+            let (host_end, end_requests) = tokio::sync::watch::channel(None);
             let owner = {
                 let mut authed_conns = AUTHED_CONNS.lock().unwrap();
                 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
@@ -15180,6 +15185,7 @@ mod raii {
                     conn_type,
                     registry_generation,
                     published: false,
+                    end_requests: Some(end_requests),
                     video_peer: None,
                     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
                     final_remote_cleanup: None,
@@ -15196,12 +15202,9 @@ mod raii {
 
         /// A published session that holds none of the native resources of a Remote.
         #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
-        pub(super) fn published_for_test(
-            conn_id: i32,
-            conn_type: AuthConnType,
-            host_end: HostEndRequest,
-        ) -> Self {
+        pub(super) fn published_for_test(conn_id: i32, conn_type: AuthConnType) -> Self {
             let registry_generation = next_authed_conn_generation().unwrap();
+            let (host_end, end_requests) = tokio::sync::watch::channel(None);
             AUTHED_CONNS.lock().unwrap().push(AuthedConn {
                 conn_id,
                 conn_type,
@@ -15223,6 +15226,7 @@ mod raii {
                 conn_type,
                 registry_generation,
                 published: true,
+                end_requests: Some(end_requests),
                 video_peer: None,
                 final_remote_cleanup: None,
             }
@@ -15257,6 +15261,10 @@ mod raii {
                 shutdown_hooks::add_shutdown_hook(connection_shutdown_hook);
             });
             Ok(())
+        }
+
+        pub(super) fn take_end_requests(&mut self) -> Option<HostEndRequests> {
+            self.end_requests.take()
         }
 
         /// Gives a published Remote or ViewCamera session its share of the video state.

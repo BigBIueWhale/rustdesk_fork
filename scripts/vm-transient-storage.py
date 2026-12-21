@@ -768,13 +768,15 @@ def show_queue():
               + (' alone' if ticket['writer'] else ''))
     for pid, since in exclusive:
         print(describe_outsider(pid, since))
-    print(f'waiting: {len(waiting) + len(outside)}')
+    queue = [(arrived, describe_outsider(pid, arrived)) for arrived, pid in outside]
     for ticket in waiting:
         reason = (OUTSIDE_JOB if held else
                   obstacle(ticket, tickets, used, available, free, outside, now))
-        print(describe(ticket, ticket['arrived']) + f": {reason or 'starts now'}")
-    for arrived, pid in outside:
-        print(describe_outsider(pid, arrived))
+        queue.append((ticket['arrived'], describe(ticket, ticket['arrived'])
+                      + f": {reason or 'starts now'}"))
+    print(f'waiting: {len(queue)}')
+    for _, line in sorted(queue):
+        print(line)
 
 
 def write_out(path):

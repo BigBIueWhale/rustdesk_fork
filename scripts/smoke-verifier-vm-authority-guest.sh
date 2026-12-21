@@ -3451,7 +3451,10 @@ run_apple_conform() {
 }
 
 generate_focused_rust_flutter_bridge() {
-    local inputs=/mnt/rustdesk-sealed-inputs
+    local sealed_root=/mnt/rustdesk-sealed-inputs
+    local inputs=$sealed_root/inputs
+    local flutter_archive=$sealed_root/candidates/flutter-presentation/flutter-$FLUTTER_PRESENTATION_CANDIDATE_VERSION.tar.xz
+    local pub_cache=$sealed_root/candidates/flutter-plugin-migration/pub-cache
     local codegen_source=$ROOT/focused-rust-codegen-source
     local codegen_work=$ROOT/focused-rust-codegen-work
     local bridge_root=$ROOT/focused-rust-bridge
@@ -3515,15 +3518,15 @@ generate_focused_rust_flutter_bridge() {
             --mount "type=bind,source=$codegen_source,target=/source" \
             --mount "type=bind,source=$codegen_work,target=/work" \
             --mount "type=bind,source=$bridge_root,target=/bridge" \
-            --mount "type=bind,source=$inputs/pub-cache,target=/online/pub-cache,readonly" \
+            --mount "type=bind,source=$pub_cache,target=/online/pub-cache,readonly" \
             --mount "type=bind,source=$inputs/cargo-vendor,target=/online/cargo-vendor,readonly" \
             --mount "type=bind,source=$inputs/rust-1.75.tar.xz,target=/inputs/rust.tar.xz,readonly" \
-            --mount "type=bind,source=$inputs/flutter-3.24.5.tar.xz,target=/inputs/flutter.tar.xz,readonly" \
+            --mount "type=bind,source=$flutter_archive,target=/inputs/flutter.tar.xz,readonly" \
             --mount "type=bind,source=$inputs/llvm-15.0.6.tar.xz,target=/inputs/llvm.tar.xz,readonly" \
             --mount "type=bind,source=$inputs/cargo-vendor-config.toml,target=/inputs/cargo-vendor-config.toml,readonly" \
             --mount "type=bind,source=$inputs/frb-tool/bin/flutter_rust_bridge_codegen,target=/inputs/flutter_rust_bridge_codegen,readonly" \
-            --env "RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256=$SHA256_FLUTTER_TOOLS_LOCK" \
-            --env "RUSTDESK_FLUTTER_VERSION=$FLUTTER_VERSION" \
+            --env "RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_TOOLS_LOCK" \
+            --env "RUSTDESK_FLUTTER_VERSION=$FLUTTER_PRESENTATION_CANDIDATE_VERSION" \
             --env "FRB_CODEGEN_SHA256=$SHA256_FLUTTER_PEER_FRB_CODEGEN" \
             --env "RUST_TEST_PROFILE=$RUST_TEST_PROFILE" \
             --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g,mode=700,uid=1000,gid=1000 \
@@ -3550,22 +3553,27 @@ generate_focused_rust_flutter_bridge() {
                 IFS= read -r apparmor </proc/self/attr/current
                 case "$apparmor" in docker-default\ *) ;; *) exit 92 ;; esac
                 mkdir /work/toolchain /work/home /work/cargo-home /work/flutter-shim
-                tar -C /work/toolchain -xf /inputs/rust.tar.xz
-                tar -C /work/toolchain -xf /inputs/flutter.tar.xz
+                rust_root=rust-1.75.0-x86_64-unknown-linux-gnu
+                tar -C /work/toolchain -xf /inputs/rust.tar.xz \
+                    "$rust_root/install.sh" "$rust_root/components" \
+                    "$rust_root/rust-installer-version" "$rust_root/rustc" "$rust_root/cargo" \
+                    "$rust_root/rust-std-x86_64-unknown-linux-gnu" "$rust_root/rustfmt-preview"
+                tar -C /work/toolchain \
+                    --exclude=flutter/.pub-preload-cache \
+                    --exclude=flutter/bin/cache/flutter_web_sdk \
+                    "--exclude=flutter/bin/cache/artifacts/engine/android-*" \
+                    -xf /inputs/flutter.tar.xz
                 llvm_root=clang+llvm-15.0.6-x86_64-linux-gnu-ubuntu-18.04
                 tar -C /work/toolchain -xf /inputs/llvm.tar.xz \
                     "$llvm_root/lib/libclang.so" \
                     "$llvm_root/lib/libclang.so.15" \
                     "$llvm_root/lib/libclang.so.15.0.6" \
                     "$llvm_root/lib/clang/15.0.6/include"
-                mapfile -t rust_installer < <(
-                    find /work/toolchain -mindepth 2 -maxdepth 2 -type f -name install.sh -print
-                )
-                [ "${#rust_installer[@]}" -eq 1 ] && [ -f "${rust_installer[0]}" ]
-                "${rust_installer[0]}" --prefix=/work/toolchain/rustinstall \
+                "/work/toolchain/$rust_root/install.sh" --prefix=/work/toolchain/rustinstall \
                     --disable-ldconfig \
                     --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu,rustfmt-preview \
                     >/dev/null
+                rm -rf -- "/work/toolchain/$rust_root"
                 llvm_roots=(/work/toolchain/clang+llvm-*)
                 [ "${#llvm_roots[@]}" -eq 1 ] && [ -d "${llvm_roots[0]}" ]
                 LLVM_ROOT="${llvm_roots[0]}"
@@ -3584,7 +3592,6 @@ generate_focused_rust_flutter_bridge() {
                 export GIT_OPTIONAL_LOCKS=0
                 export LIBCLANG_PATH="$LLVM_ROOT/lib"
                 export PATH=/work/toolchain/flutter/bin:/work/toolchain/flutter/bin/cache/dart-sdk/bin:/work/toolchain/rustinstall/bin:/usr/bin:/bin
-                [ "$(flutter --version --machine | /usr/bin/python3 -c "import json,sys; print(json.load(sys.stdin)[\"frameworkVersion\"])")" = 3.24.5 ]
                 {
                     printf "[net]\noffline = true\n"
                     sed "s#directory = .*#directory = \"/online/cargo-vendor\"#" \
@@ -3602,6 +3609,7 @@ generate_focused_rust_flutter_bridge() {
                     /work/toolchain/flutter \
                     "$RUSTDESK_FLUTTER_VERSION" \
                     "$RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256"
+                [ "$(flutter --version --machine | /usr/bin/python3 -c "import json,sys; print(json.load(sys.stdin)[\"frameworkVersion\"])")" = "$RUSTDESK_FLUTTER_VERSION" ]
                 "$REAL_FLUTTER" config --no-analytics >/work/flutter-config.out
                 (cd /source/flutter && flutter pub get --offline --enforce-lockfile)
                 [ "$tools_lock" = "$(sha256sum /work/toolchain/flutter/packages/flutter_tools/pubspec.lock | awk "{print \$1}")" ]
@@ -3655,11 +3663,12 @@ generate_focused_rust_flutter_bridge() {
                             --output=/bridge/dart/client
                     [ "$(stat -c %s /bridge/dart/client)" -le 33554432 ]
                     chmod 0555 /bridge/dart/client
-                    printf "%s_DART_BUILD=pass compiler=flutter-3.24.5 format=aot-executable generated_api=exact source=exact-pushed\n" "$dart_prefix"
+                    printf "%s_DART_BUILD=pass compiler=flutter-%s format=aot-executable generated_api=exact source=exact-pushed\n" \
+                        "$dart_prefix" "$RUSTDESK_FLUTTER_VERSION"
                 fi
                 [ "$project_lock" = "$(sha256sum /source/flutter/pubspec.lock | awk "{print \$1}")" ]
-                printf "ANDROID_RUST_FRB=pass flutter=3.24.5 rust=1.75.0 llvm=15.0.6 frb=%s source=exact-pushed network=none outputs=readonly-publication\n" \
-                    "$FRB_CODEGEN_SHA256"
+                printf "ANDROID_RUST_FRB=pass flutter=%s rust=1.75.0 llvm=15.0.6 frb=%s source=exact-pushed network=none outputs=readonly-publication\n" \
+                    "$RUSTDESK_FLUTTER_VERSION" "$FRB_CODEGEN_SHA256"
             '
     )"
     [[ "$CONTAINER_ID" =~ ^[0-9a-f]{64}$ ]] \
@@ -3682,13 +3691,13 @@ generate_focused_rust_flutter_bridge() {
     [ "$(stat -c '%s' -- "$output")" -le 4194304 ] \
         || fail 'focused Rust bridge output exceeds its bound'
     freshness_line="$(grep -Fx \
-        "FLUTTER_TOOLS_OFFLINE_FRESHNESS=pass version=$FLUTTER_VERSION lock=$SHA256_FLUTTER_TOOLS_LOCK implicit_pub=prevented" \
+        "FLUTTER_TOOLS_OFFLINE_FRESHNESS=pass version=$FLUTTER_PRESENTATION_CANDIDATE_VERSION lock=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_TOOLS_LOCK implicit_pub=prevented" \
         "$output")" \
         || { tail -n 200 "$output" >&2; fail 'focused Rust bridge Flutter-tools receipt is absent'; }
     [ "$(grep -Fc 'FLUTTER_TOOLS_OFFLINE_FRESHNESS=' "$output")" -eq 1 ] \
         || fail 'focused Rust bridge Flutter-tools receipt is duplicated'
     grep -Fxq \
-        "ANDROID_RUST_FRB=pass flutter=3.24.5 rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
+        "ANDROID_RUST_FRB=pass flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
         "$output" \
         || { tail -n 200 "$output" >&2; fail 'focused Rust bridge receipt is absent'; }
     [ "$(grep -Fc 'ANDROID_RUST_FRB=' "$output")" -eq 1 ] \
@@ -3738,32 +3747,39 @@ generate_focused_rust_flutter_bridge() {
     [ "$(grep -Fxc 'DIRECT_PASSWORD_GENERATED=pass retired_flag=absent dart=fresh rust=fresh' "$output")" -eq 1 ] \
         || fail 'direct-password generated API absence receipt differs'
     if [ "$RUST_TEST_PROFILE" = local-file-listing ]; then
-        [ "$(grep -Fxc 'LOCAL_FILE_LISTING_DART_BUILD=pass compiler=flutter-3.24.5 format=aot-executable generated_api=exact source=exact-pushed' "$output")" -eq 1 ] \
+        [ "$(grep -Fxc "LOCAL_FILE_LISTING_DART_BUILD=pass compiler=flutter-$FLUTTER_PRESENTATION_CANDIDATE_VERSION format=aot-executable generated_api=exact source=exact-pushed" "$output")" -eq 1 ] \
             && [ "$(stat -c '%u:%g:%a:%h' "$bridge_root/dart/client")" = 1000:1000:555:1 ] \
             || fail 'local file-listing Dart compilation receipt or artifact differs'
-        printf 'LOCAL_FILE_LISTING_DART_BUILD=pass compiler=flutter-3.24.5 format=aot-executable generated_api=exact source=exact-pushed\n'
+        printf 'LOCAL_FILE_LISTING_DART_BUILD=pass compiler=flutter-%s format=aot-executable generated_api=exact source=exact-pushed\n' \
+            "$FLUTTER_PRESENTATION_CANDIDATE_VERSION"
     elif [ "$RUST_TEST_PROFILE" = option-ack ]; then
-        [ "$(grep -Fxc 'OPTION_WIRE_DART_BUILD=pass compiler=flutter-3.24.5 format=aot-executable generated_api=exact source=exact-pushed' "$output")" -eq 1 ] \
+        [ "$(grep -Fxc "OPTION_WIRE_DART_BUILD=pass compiler=flutter-$FLUTTER_PRESENTATION_CANDIDATE_VERSION format=aot-executable generated_api=exact source=exact-pushed" "$output")" -eq 1 ] \
             && [ "$(stat -c '%u:%g:%a:%h' "$bridge_root/dart/client")" = 1000:1000:555:1 ] \
             || fail 'option bridge Dart compilation receipt or artifact differs'
-        printf 'OPTION_WIRE_DART_BUILD=pass compiler=flutter-3.24.5 format=aot-executable generated_api=exact source=exact-pushed\n'
+        printf 'OPTION_WIRE_DART_BUILD=pass compiler=flutter-%s format=aot-executable generated_api=exact source=exact-pushed\n' \
+            "$FLUTTER_PRESENTATION_CANDIDATE_VERSION"
     fi
     printf '%s\n' "$freshness_line"
     printf 'DIRECT_PASSWORD_GENERATED=pass retired_flag=absent dart=fresh rust=fresh\n'
-    printf 'ANDROID_RUST_FRB=pass flutter=3.24.5 rust=1.75.0 llvm=15.0.6 frb=%s source=exact-pushed network=none outputs=readonly-publication\n' \
-        "$SHA256_FLUTTER_PEER_FRB_CODEGEN"
+    printf 'ANDROID_RUST_FRB=pass flutter=%s rust=1.75.0 llvm=15.0.6 frb=%s source=exact-pushed network=none outputs=readonly-publication\n' \
+        "$FLUTTER_PRESENTATION_CANDIDATE_VERSION" "$SHA256_FLUTTER_PEER_FRB_CODEGEN"
 }
 
 run_focused_rust_tests() {
-    local inputs=/mnt/rustdesk-sealed-inputs
+    local sealed_root=/mnt/rustdesk-sealed-inputs
+    local inputs=$sealed_root
+    if [ "$MODE" = android-rust-lifecycle-tests ]; then
+        inputs=$sealed_root/inputs
+    fi
     local source_root=$ROOT/focused-rust-test-source
     local target_root=$ROOT/focused-rust-test-target
     local output=$ROOT/focused-rust-tests.out
     local rust_archive=$inputs/rust-1.75.tar.xz
-    local flutter_archive=$inputs/flutter-3.24.5.tar.xz
+    local flutter_archive=$sealed_root/candidates/flutter-presentation/flutter-$FLUTTER_PRESENTATION_CANDIDATE_VERSION.tar.xz
     local llvm_archive=$inputs/llvm-15.0.6.tar.xz
     local frb_codegen=$inputs/frb-tool/bin/flutter_rust_bridge_codegen
-    local pub_cache=$inputs/pub-cache
+    local pub_root=$sealed_root/candidates/flutter-plugin-migration
+    local pub_cache=$pub_root/pub-cache
     local builder_archive=$inputs/build-images/deb-builder.docker.tar.gz
     local vendor=$inputs/cargo-vendor
     local vendor_config=$inputs/cargo-vendor-config.toml
@@ -6427,11 +6443,11 @@ run_focused_rust_tests() {
         sha256sum "${source_fingerprints[@]}"
     )"
 
-    mkdir "$inputs"
-    mount -t virtiofs -o ro,nodev,nosuid,noexec rustdesk-sealed-inputs "$inputs" \
+    mkdir "$sealed_root"
+    mount -t virtiofs -o ro,nodev,nosuid,noexec rustdesk-sealed-inputs "$sealed_root" \
         || fail 'cannot mount the sealed focused-test input authority'
     SEALED_INPUTS_MOUNTED=1
-    input_mount_options="$(findmnt -n -o OPTIONS --target "$inputs")" \
+    input_mount_options="$(findmnt -n -o OPTIONS --target "$sealed_root")" \
         || fail 'sealed focused-test input mount is absent'
     case ",$input_mount_options," in *,ro,*) ;; *) fail 'sealed focused-test inputs are writable' ;; esac
     case ",$input_mount_options," in *,nodev,*) ;; *) fail 'sealed focused-test inputs permit devices' ;; esac
@@ -6539,7 +6555,7 @@ run_focused_rust_tests() {
             && [[ "$RUST_TEST_PROFILE" = integration || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack ]]; then
             bridge_inputs=(
                 "$rust_archive:$SIZE_RUST_1_75:$SHA256_RUST_1_75"
-                "$flutter_archive:$SIZE_FLUTTER_3_24_5:$SHA256_FLUTTER_3_24_5"
+                "$flutter_archive:$SIZE_FLUTTER_PRESENTATION_CANDIDATE:$SHA256_FLUTTER_PRESENTATION_CANDIDATE"
                 "$llvm_archive:$SIZE_LLVM_15_0_6:$SHA256_LLVM_15_0_6"
                 "$builder_archive:$DEB_BUILDER_IMAGE_ARCHIVE_SIZE:$SHA256_DEB_BUILDER_IMAGE_ARCHIVE"
             )
@@ -6570,9 +6586,9 @@ run_focused_rust_tests() {
                 setpriv --reuid=1000 --regid=1000 --clear-groups \
                     env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
                     python3 -I -S "$pub_validator" \
-                        check-complete --online "$inputs" --uid 1000 --gid 1000
+                        check-complete --online "$pub_root" --uid 1000 --gid 1000
             )" || fail 'sealed Android Rust Pub-cache closure validation failed'
-            [ "$pub_receipt" = "sha256=$SHA256_PUB_CACHE_CLOSURE_V1" ] \
+            [ "$pub_receipt" = "sha256=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" ] \
                 || fail "sealed Android Rust Pub-cache receipt differs: $pub_receipt"
         fi
         local file_bridge_sources_before=
@@ -8110,7 +8126,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
             || fail 'IPC listener native inventory or cleanup differs'
         cat "$native_output"
         stop_docker_authority
-        umount "$inputs" || fail 'cannot retire IPC parent sealed inputs'
+        umount "$sealed_root" || fail 'cannot retire IPC parent sealed inputs'
         SEALED_INPUTS_MOUNTED=0
         printf 'LINUX_IPC_PARENT_VM=pass commit=%s tree=%s artifact_sha256=%s cases=14 vm_network=none source=readonly cleanup=joined\n' \
             "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$ipc_parent_sha"
@@ -9203,7 +9219,7 @@ PY
             setpriv --reuid=1000 --regid=1000 --clear-groups \
                 env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
                 python3 -I -S "$pub_validator" \
-                    check-complete --online "$inputs" --uid 1000 --gid 1000
+                    check-complete --online "$pub_root" --uid 1000 --gid 1000
         )" || fail 'sealed Android Rust Pub-cache postcondition validation failed'
         [ "$post_pub_receipt" = "$pub_receipt" ] \
             || fail 'sealed Android Rust Pub-cache closure changed during execution'
@@ -9264,7 +9280,7 @@ PY
         fi
     fi
     stop_docker_authority
-    umount "$inputs" || fail 'cannot retire the sealed focused-test input mount'
+    umount "$sealed_root" || fail 'cannot retire the sealed focused-test input mount'
     SEALED_INPUTS_MOUNTED=0
     if [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = integration ]; then
         grep -E '^test ipc::uid_policy::tests::r_s11e60_.* \.\.\. ok$|^verify-linux-service-password-ipc: source checks passed$' "$output"
@@ -9762,10 +9778,10 @@ PY
             grep -E '^FILE_RECEIVE_CALLER_ARTIFACT=pass |^test (client::io_loop::tests::r_s11fi_|ui_cm_interface::tests::r_s11fi_)' "$output"
             grep -E '^(COMPRESS|TERMINAL)_DECODE_ARTIFACT(_BEFORE)?=' "$output"
             grep -E '^test (flutter::compressed_ui_handoff_tests::|roundtrip_small_payload|within_cap_payload_survives|r_s7_rejects_a_decompression_bomb|garbage_input_is_an_explicit_error|caller_specific_limit_rejects_before_the_global_ceiling|valid_empty_frame_is_successful_even_at_zero_limit|truncated_frame_is_an_explicit_error)' "$output"
-            printf 'ANDROID_RUST_LIFECYCLE_VM=pass commit=%s tree=%s tests=%s target=linux-x86_64 scope=listener-generation-child-convergence-exact-resource-owners-typed-viewer-keying-software-rgba-mailbox-cm-file-framing-and-admission-linux-service-uid-selection-terminal-cursor-decode rust=1.75.0 flutter=3.24.5 llvm=15.0.6 frb=%s vendor=%s pub_cache=%s bridge_builder=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
+            printf 'ANDROID_RUST_LIFECYCLE_VM=pass commit=%s tree=%s tests=%s target=linux-x86_64 scope=listener-generation-child-convergence-exact-resource-owners-typed-viewer-keying-software-rgba-mailbox-cm-file-framing-and-admission-linux-service-uid-selection-terminal-cursor-decode rust=1.75.0 flutter=%s llvm=15.0.6 frb=%s vendor=%s pub_cache=%s bridge_builder=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
-                "$SHA256_FLUTTER_PEER_FRB_CODEGEN" \
-                "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_PUB_CACHE_CLOSURE_V1" \
+                "$FLUTTER_PRESENTATION_CANDIDATE_VERSION" "$SHA256_FLUTTER_PEER_FRB_CODEGEN" \
+                "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
                 "$DEB_BUILDER_CONFIG_ID" "$image_index" "$image_config"
         fi
     fi

@@ -29,6 +29,7 @@ pub struct CapturerGDI {
     bmp: HBITMAP,
     width: i32,
     height: i32,
+    size: usize,
 }
 
 impl CapturerGDI {
@@ -47,6 +48,12 @@ impl CapturerGDI {
             return Err(format!("Failed to get monitor information of: {:?}", m).into());
         }
         */
+        // Every later byte offset is at most this size, so it must fit i32.
+        let size = width
+            .checked_mul(PIXEL_WIDTH)
+            .and_then(|stride| stride.checked_mul(height))
+            .filter(|_| width > 0 && height > 0)
+            .ok_or("Unsupported Windows display size")? as usize;
         unsafe {
             if name.is_empty() {
                 return Err("Empty display name".into());
@@ -83,6 +90,7 @@ impl CapturerGDI {
                 bmp,
                 width,
                 height,
+                size,
             })
         }
     }
@@ -105,7 +113,7 @@ impl CapturerGDI {
             }
 
             let stride = self.width * PIXEL_WIDTH;
-            let size: usize = (stride * self.height) as usize;
+            let size = self.size;
             let mut data1: Vec<u8> = Vec::with_capacity(size);
             data1.set_len(size);
             data.resize(size, 0);
@@ -118,7 +126,7 @@ impl CapturerGDI {
                     biPlanes: 1,
                     biBitCount: (8 * PIXEL_WIDTH) as _,
                     biCompression: BI_RGB,
-                    biSizeImage: (self.width * self.height * PIXEL_WIDTH) as _,
+                    biSizeImage: size as _,
                     biXPelsPerMeter: 0,
                     biYPelsPerMeter: 0,
                     biClrUsed: 0,
@@ -145,7 +153,7 @@ impl CapturerGDI {
             if res == 0 {
                 return Err("GetDIBits failed".into());
             }
-            crate::common::ARGBMirror(
+            let mirrored = crate::common::ARGBMirror(
                 data.as_ptr(),
                 stride,
                 data1.as_mut_ptr(),
@@ -153,7 +161,10 @@ impl CapturerGDI {
                 self.width,
                 self.height,
             );
-            crate::common::ARGBRotate(
+            if mirrored != 0 {
+                return Err(format!("Failed to mirror the Windows buffer: {mirrored}").into());
+            }
+            let rotated = crate::common::ARGBRotate(
                 data1.as_ptr(),
                 stride,
                 data.as_mut_ptr(),
@@ -162,6 +173,9 @@ impl CapturerGDI {
                 self.height,
                 crate::RotationMode::kRotate180,
             );
+            if rotated != 0 {
+                return Err(format!("Failed to rotate the Windows buffer: {rotated}").into());
+            }
             Ok(())
         }
     }

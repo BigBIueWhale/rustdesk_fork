@@ -61,14 +61,43 @@
 * Do not make formatting-only changes.
 * Keep naming/style consistent with nearby code.
 
-## Disposable VM Storage
+## Bulk Storage, RAM and Disposable VMs
+
+### Bulk storage
+
+* Put all bulk data on the 8 TB SSD, under `/media/user/EDK8/rustdesk_fork/`:
+
+  | Directory | Contents |
+  | --- | --- |
+  | `lanes/` | lane worktrees |
+  | `build/` | build outputs and caches |
+  | `vm/` | VM images, overlays and run workspaces |
+  | `scratch/` | container output and temporary files |
+  | `research/` | research clones and downloads |
+  | `evidence/` | retained evidence too large for the repository |
+  | `locks/` | lock files |
+
+* Everything on that SSD outside `rustdesk_fork/` belongs to other projects. Never read, write or delete it.
+* The root filesystem is nearly full. Put nothing new and bulky there or in `/tmp`, and that includes the main checkout and container writable layers: bind-mount outputs onto the SSD and point tool temporary directories at `scratch/`.
+* Check that `/media/user/EDK8` is a mounted filesystem before writing to it. If it is not, stop bulk work; never fall back to the root filesystem.
+* Delete your own scratch when you no longer need it. Never delete anything this work did not create, and preserve source, canonical offline inputs and unrelated host data.
+
+### RAM admission
+
+* RAM is the scarcest resource on this machine. Run at most one RAM-heavy job at a time, across all lanes. RAM-heavy means any build, a `cargo check` of the main crate, a VM, an emulator, or a container likely to use more than about 2 GB.
+* Hold an exclusive `flock` on `/media/user/EDK8/rustdesk_fork/locks/heavy.lock` for the whole job, including its cleanup.
+* Check `free -g` after taking the lock and before starting. If headroom is short, release the lock and wait.
+* Give every container an explicit `--memory` limit, and every VM a fixed memory size.
+* Prefer the narrowest compile that settles the question.
+
+### Disposable VMs
 
 * Use the shared `scripts/vm-transient-storage.py` and `.sh` orchestration for disposable Linux VMs.
-* Keep writable overlays, provisioning raw/partition images, input/seed media, source archives/bundles, and tool temporary files in the bounded, identity-checked RAM workspace. Never fall back to `/tmp` or repository disk scratch.
+* Keep writable overlays, provisioning raw/partition images, input/seed media, source archives/bundles, and tool temporary files in one bounded, identity-checked, private workspace on the SSD. Where a launcher keeps that workspace in RAM (`/dev/shm`), count all of it as RAM at admission.
 * Admit guest RAM, scratch capacity, and host headroom before creating bulk files. Keep hard file-size ceilings and the live memory/storage monitor enabled; refuse when resources are insufficient.
 * Hold the shared run lock through exact process joins and workspace retirement. An uncertain owner or cleanup retains its marker and blocks another run.
 * Do not execute another VM launcher until it provides equivalent storage admission, limits, isolation, and joined cleanup. This includes the separate media and Windows VM paths, whose storage acceptance remains open.
-* Keep only bounded evidence and intentional authenticated caches/artifacts on disk. Preserve source, canonical offline inputs, and unrelated host data during cleanup.
+* Retain only bounded evidence and intentional authenticated caches/artifacts.
 * Reuse source-bound artifacts and run focused checks. Repeat a passed check only for a relevant change, failure, or unresolved concern.
 
 ## Localization (`src/lang/*.rs`)

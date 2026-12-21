@@ -150,6 +150,8 @@ def worker(helper, base, scenario):
             parent=os.getppid(), run=str(run), ready=str(base / 'ready'),
             stop=str(run / 'stop'), receipt=str(base / 'receipt'), results=str(base / 'results'),
             ticket=os.environ.get('FIXTURE_TICKET', str(ticket))))
+    except subject.NotAdmitted as refusal:
+        sys.exit(refusal.status)
     finally:
         os.walk = original_walk
 

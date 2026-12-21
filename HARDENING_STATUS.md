@@ -8263,22 +8263,30 @@ SSD for overlays, input/seed media, source archives and tool temporary files. Th
 names its location and refuses unless that ext4 `nosuid,nodev` disk is itself mounted. RAM admission is
 guest memory plus 1 GiB overhead and 6 GiB host headroom; disk admission is the scratch limit plus 64 GiB
 of headroom for the disk's other projects. The live monitor enforces the scratch limit, both
-headrooms, a 3 GiB limit on a published artifact and a 1 GiB limit on run diagnostics. The launchers take
-the machine-wide RAM-heavy slot themselves, wait for it up to six hours, and refuse at once when one of
-their own callers holds it. Exit status 75 means that resources were unavailable, and 2 that a caller holds the slot; neither tested
-anything. The source is checked before the wait and again once the slot is taken.
+headrooms, a 3 GiB limit on a published artifact and a 1 GiB limit on run diagnostics. Exit status 75 means
+that resources were unavailable, and 2 that a caller holds the slot; neither result counts. The source is
+checked before the wait and again on admission.
+
+At most two runs overlap. Each owns a ticket that all of its processes keep locked: its place in the queue,
+then its memory and disk reservation, and the name of its workspace, diagnostics and marker. A run starts when
+MemAvailable, less what the active runs reserved but their QEMU processes have not used yet, covers its own
+reservation and 6 GiB. QEMU's use is read before MemAvailable, so a guest that grows in between can only cause
+a refusal. Later runs may pass the first waiting one for 15 minutes, unless it would not fit even alone. The
+acquisition launcher and a run that publishes the boot cache stay alone, because nearly every workload reads
+what they write. When memory or disk runs short the younger run stops first, with status 75. Every run holds
+the machine-wide slot in shared mode, so an exclusive job outside the queue, including a launcher from before
+the queue, overlaps with no run.
 
 No single process death leaves a guest without its monitor or a lock with an orphan. Every process of a
-run inherits three locks: the slot, the shared input root and the workspace root. The kernel kills the
+run inherits the lock on its ticket. The kernel kills the
 deadline process, exporters and captures when the launcher dies, the supervisor when the deadline process
 dies, and QEMU when the supervisor dies; each checks its parent after arming that signal. The supervisor
 stops QEMU when the monitor exits. When the launcher dies, the monitor stays until it has killed every
-other process that holds the run's own workspace lock. A launcher deletes its workspace only when no other
-process holds that lock.
+other process that holds the ticket. A launcher deletes its workspace only when no other process holds it.
 
 The workspace survives a crash or reboot, so it is itself a durable marker. A leftover workspace blocks new
-runs, and `reconcile` deletes only `run.*` workspaces and only while holding the workspace-root lock, which
-proves that no process of the run is left. A failed run whose cleanup is complete keeps its diagnostics
+runs, and `reconcile` deletes only `run.*` workspaces whose ticket nobody holds, which proves that no process
+of the run is left; another run may be active meanwhile. A failed run whose cleanup is complete keeps its diagnostics
 without blocking the next run (the newest sixteen); uncertain cleanup still blocks. Builds publish to the
 SSD, and a lane cannot write the shared boot cache.
 

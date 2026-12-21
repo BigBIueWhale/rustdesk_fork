@@ -124,11 +124,6 @@ OPEN before implementation or execution. Existing Linux service evidence
 below remains valid; it does not establish SysV integration or final-package
 acceptance.
 
-**Checkpoint (2026-11-04):** Windows privacy-backend preference work is
-OPEN. The source-confirmed rejected settings write remains unresolved;
-no product correction or installed Windows result is claimed. Its detailed entry
-below retains the required authorized behavior.
-
 **Current Linux application/package checkpoint (2026-11-11).** App `6429f3cb`
 includes the sessionless credential correction. Guest Rust/Flutter compilation,
 thirteen widget/two native controls and all 73 payload hashes pass with the existing
@@ -6487,25 +6482,28 @@ scenario or actual codec switch is claimed. Complete menu rendering, native
 FFI/peer switching, device/installed/platform, R-S0/R-F5 and release acceptance
 remain OPEN.
 
-**Windows privacy-backend preference — source-confirmed functional gap; OPEN (user pivot, 2026-11-04).**
-The desktop selector appears when at least two native implementations are available
-and writes `privacy-mode-impl-key` through ordinary `mainSetOption`. At `6f03980f`,
-`MainStatusOptionKey::from_str` omits that key: `ipc::set_option` rejects it before
-opening IPC, and `MainStatusOptions::from_config` filters it from synchronized
-status. The UI's failure toast does not make the required selection functional.
-The rendered settings fixture always returns an empty implementation list, so its
-passes supply no coverage for this card. This is source evidence, not an executed
-Windows failure or a demonstrated privilege escalation.
+**Windows privacy backend — stored preference removed in source; installed Windows evidence OPEN.**
+The desktop selector wrote `privacy-mode-impl-key` through ordinary `mainSetOption`,
+which `MainStatusOptionKey::from_str` rejects before IPC. An allowlist entry would then
+have met the service-owned receiver's ordinary-option refusal, and the server read the
+key from a first-use option snapshot that nothing refreshes in its process.
+`requirements.html` requires no stored controlled-side preference. When two backends are
+offered, the non-default one is always the Amyuni virtual display, so the setting's only
+effect was to route a request naming no backend to a driver the release does not stage and
+whose peer toggle R-S16 pins off. A service-owned write would have added privileged IPC
+for that alone. The card, its default-value FFI getter and both option reads are deleted;
+a value left in a configuration file is inert. A named backend is used exactly or refused,
+and an unnamed request gets the platform default. The authenticated Remote activation
+path, the advertised backends and the pinned privacy-mode row are unchanged.
 
-An allowlist-only change would still fail at the service-owned receiver's intentional
-ordinary-option refusal. Preserve that boundary. The correction needs explicit
-service-owned preference authority, supported-value validation, durable effective
-readback and UI pending/failure/retry behavior; it must preserve the separate
-authenticated Remote activation path. Verify authorized save/restart/use and refused
-changes on the same installed Windows artifact. Windows launcher storage acceptance
-remains an execution prerequisite; no Windows VM or product patch ran here. See the
-audit entry “2026-11-04 — controlled privacy preference authority trace”. Independent
-service-protocol, default-display-radio and open tasks remain unchanged.
+Support is source reasoning. The selection-rule unit test
+`backend_is_the_exact_supported_request_or_the_platform_default` has not run, and the
+change has not been compiled. Installed Windows activation, refusal and restart evidence
+remains OPEN, as do two related defects found in source: the viewer's R-S15 check accepts
+only backends its own machine supports, so Linux and Android viewers never store a Windows
+host's backend, show privacy mode as off while it is on, and cannot turn it off from the
+toolbar; and an installed Windows host advertises the virtual display without checking
+that its driver exists.
 
 **Desktop About metadata (`199d5fd7`).** The empty custom-server metadata getter,
 its native/web bridge methods and the About request are removed. Version, build

@@ -8186,26 +8186,44 @@ Verification and acquisition use the shared ordinary-user, identity-checked priv
 SSD for overlays, input/seed media, source archives and tool temporary files. The storage helper alone
 names its location and refuses unless that ext4 `nosuid,nodev` disk is itself mounted. RAM admission is
 guest memory plus 1 GiB overhead and 6 GiB host headroom; disk admission is the scratch limit plus 64 GiB
-of headroom for the disk's other projects. The live monitor enforces the scratch limit and both
-headrooms. The launchers take the machine-wide RAM-heavy slot themselves and refuse instead of waiting.
+of headroom for the disk's other projects. The live monitor enforces the scratch limit, both
+headrooms, a 3 GiB limit on a published artifact and a 1 GiB limit on run diagnostics. The launchers take
+the machine-wide RAM-heavy slot themselves, wait for it up to six hours, and refuse at once when one of
+their own callers holds it. Exit status 75 means that resources were unavailable and nothing was tested.
 
-The workspace survives a crash or reboot, so it is itself a durable marker. Every child of a launcher
-inherits the slot, run-root and workspace-root locks. A leftover workspace blocks new runs, and
-`reconcile` deletes it only while holding the workspace-root lock, which proves that no process of its run
-is left. A failed run whose cleanup is complete keeps its diagnostics without blocking the next run;
-uncertain cleanup still blocks.
+No single process death leaves a guest without its monitor or a lock with an orphan. Every process of a
+run inherits three locks: the slot, the shared input root and the workspace root. The kernel kills the
+deadline process, exporters and captures when the launcher dies, the supervisor when the deadline process
+dies, and QEMU when the supervisor dies; each checks its parent after arming that signal. The supervisor
+stops QEMU when the monitor exits. When the launcher dies, the monitor stays until it has killed every
+other process that holds the run's own workspace lock. A launcher deletes its workspace only when no other
+process holds that lock.
+
+The workspace survives a crash or reboot, so it is itself a durable marker. A leftover workspace blocks new
+runs, and `reconcile` deletes only `run.*` workspaces and only while holding the workspace-root lock, which
+proves that no process of the run is left. A failed run whose cleanup is complete keeps its diagnostics
+without blocking the next run (the newest sixteen); uncertain cleanup still blocks. Builds publish to the
+SSD, and a lane cannot write the shared boot cache.
 
 A detached lane worktree runs its own exact clean commit before it lands. Every run prints the commit,
 the tree and whether the commit has landed. The main checkout runs only pushed master, as do the audits;
 the release lifecycle keeps its detached release-snapshot rule.
 
-Evidence (2 GiB guests, lane commits `28be74b1` and `5ab5f57d`, unlanded): the token-count workload with
-its native storage cases passed from the SSD in 36 seconds, and cold boot derivation passed in 47 with a
-2,417,221,632-byte scratch peak. During a run QEMU held all three locks; a second launcher and one wrapped
-in `flock` were refused at once. After SIGKILL of a launcher, new runs and `reconcile` were refused while
-its VM lived and new runs until recovery; the documented recovery then admitted the next run. The
-run-admission cases passed through `--linux-flutter-artifact-tests`. No run left a non-loopback listener.
-Not executed: a compile workload from a lane, a real reboot, and the acquisition launcher on the SSD.
+Evidence from the real launcher, kept in the SSD directory `evidence/vm-storage/`:
+
+- `kill-probe.log` (SHA-256 `daec2b481e0404118a649c59c3fdd68625de2db8181365c42833b5307caf6a1b`, lane commit
+  `b7e2b7a9`): one SIGKILL each of the launcher before QEMU started with an exporter ready, the launcher,
+  monitor, supervisor and deadline process with the guest running, then repeated TERM. QEMU was gone within
+  0.07 s of the last three SIGKILLs, and after every case the slot was free within 0.85 s with no process
+  left. The two killed launchers blocked the next run until the documented recovery. A slot held by the
+  caller was refused with status 75 in 0.25 s; one held by another job was waited for.
+- At lane commit `37bfa737`, cold boot derivation (`base-readonly.log`) and the run-admission cases
+  (`run-admission.log`) passed. The native helper cases passed in `--ledger-token-count`.
+
+No retained run added a non-loopback host listener. Not executed: a product compile from a lane, a real
+reboot, the acquisition launcher with these changes, and a guest that exceeds a share limit in a real run.
+A file that a guest unlinks but keeps open escapes the share limit and is bounded only by the disk
+headroom. The acquisition launcher still writes `online/` on the root disk without a byte limit: **OPEN**.
 The default authority workload stops before its admission cases because
 `verify-flutter-peer-presentation.py` requires `--connect 127.0.0.1`, which the committed stage script
 does not contain; that failure predates this change and is **OPEN**.
@@ -12118,7 +12136,9 @@ allocation, and undeclared register use from the fourteen functions that it does
 failure; decode and Windows capture previously discarded it.
 [The codec watch](docs/NATIVE-CODEC-WATCH.md) holds the range proof, call map and limits.
 
-Everything below is reasoning over the source; there is no accepted execution evidence.
+The port test has one accepted run, at `37bfa737` in the verifier VM: x64, the pinned builder's GCC 8, a
+CPU without AVX-512, and the port as patched. The codec watch records its result and limits. Everything
+else below is reasoning over the source.
 No scaling fault was reachable, and the overflows in called functions need frames near 2 GiB,
 which the decode path cannot produce. The reachable defects were the discarded results, and null
 writes under memory exhaustion: 16-bit X11 capture, Windows displays rotated by 180 degrees, and
@@ -12131,8 +12151,8 @@ refreshes the display list and restarts capture, or falls back to GDI. It is unc
 Windows compile has run yet.
 
 OPEN: the cached Linux and Android libraries predate the patches. Both release builds now refuse
-them, so no Debian or Android release can be built until they are rebuilt and re-pinned. The port
-test needs an accepted run in the verifier VM, and no Windows build has run. The watcher's
+them, so no Debian or Android release can be built until they are rebuilt and re-pinned. NEON, AVX-512
+and every shipped library remain unexecuted, and no Windows build has run. The watcher's
 `OPEN ADVISORY` stays and keeps refusing release.
 
 OPEN: delete `mediacodec.rs`, `hwcodec.rs` and their feature code. No build selects them, the first

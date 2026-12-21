@@ -75,9 +75,6 @@ use winapi::{
 #[path = "../../libs/privacy_cover/src/contract.rs"]
 pub(super) mod contract;
 
-/// Named only by the unused RuntimeBroker copier in `platform/windows.rs`; remove them together.
-pub const INJECTED_PROCESS_EXE: &str = "RuntimeBroker_rustdesk.exe";
-
 const READY_DEADLINE: Duration = Duration::from_millis(4_000);
 const READY_POLL_MS: DWORD = 20;
 const STOP_DEADLINE_MS: DWORD = 2_000;

@@ -133,6 +133,15 @@ verify_private_online_snapshot() {
         || die "private ./online snapshot changed during build use"
 }
 
+# A native tree records the key of the recipe that built it. Refuse one built from other ports,
+# patches or tools than the pinned recipe, so that a release cannot link superseded libraries.
+require_current_vcpkg_natives() {
+    local kind="${1:?}" key="${2:?}"
+    local marker="$ONLINE_DIR/vcpkg/installed/$kind/.rustdesk-vcpkg-native-output-key-v1"
+    [ -f "$marker" ] && [ ! -L "$marker" ] && [ "$(<"$marker")" = "$key" ] \
+        || die "the $kind native libraries do not come from the pinned recipe; rebuild them with online-fetch.sh"
+}
+
 assert_single_online_match() {
     [ "$#" -eq 2 ] || die "assert_single_online_match requires PATTERN EXPECTED_BASENAME"
     local pattern="$1" expected="$2" matches=()

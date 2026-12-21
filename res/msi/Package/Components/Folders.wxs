@@ -21,6 +21,15 @@
 	</Fragment>
 
 	<Fragment>
+		<!-- The service keeps its configuration, logs and recordings below this one directory. Users may
+			create names in ProgramData, so it is locked down here rather than only at its children. -->
+		<DirectoryRef Id="App.Data.Folder">
+			<Component Id="App.Data.Folder" Guid="D1CE6654-F881-4220-AE0E-4135D10E8BCA">
+				<CreateFolder>
+					<PermissionEx Sddl="O:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
+				</CreateFolder>
+			</Component>
+		</DirectoryRef>
 		<DirectoryRef Id="App.MachineConfigFolder">
 			<Component Id="App.MachineConfigFolder" Guid="2ED9DF43-C560-488F-BF28-A5D049504A37">
 				<CreateFolder>

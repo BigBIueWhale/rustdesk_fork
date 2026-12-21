@@ -1032,21 +1032,6 @@ pub(crate) fn windows_named_pipe_client_access_mask() -> u32 {
 }
 
 #[cfg(windows)]
-pub(crate) fn windows_ipc_listener_security_attributes(
-    postfix: &str,
-) -> ResultType<parity_tokio_ipc::SecurityAttributes> {
-    let sddl = windows_ipc_listener_sddl(postfix)?;
-    parity_tokio_ipc::SecurityAttributes::from_sddl(&sddl).map_err(|err| {
-        anyhow::anyhow!(
-            "Failed to build Windows IPC security descriptor for '{}': {}",
-            postfix,
-            err
-        )
-        .into()
-    })
-}
-
-#[cfg(windows)]
 pub(crate) fn windows_ipc_listener_sddl(postfix: &str) -> ResultType<String> {
     if !windows_ipc_postfix_uses_restricted_dacl(postfix) {
         bail!("Unsupported Windows IPC endpoint has no explicit DACL policy");
@@ -1118,6 +1103,25 @@ fn windows_sensitive_pipe_security_inner(
     })
 }
 
+/// Whether the logged-on user is a client of this endpoint when LocalSystem serves it.
+#[cfg(any(windows, test))]
+pub(crate) fn windows_ipc_admits_logged_on_user(postfix: &str) -> bool {
+    postfix.is_empty() || postfix == crate::POSTFIX_SERVICE
+}
+
+/// The session whose user may use an endpoint of the service. The main server keeps serving the
+/// session it was launched in; the supervisor follows the active one. Accept-time authorization
+/// compares each client with the same session.
+#[cfg(windows)]
+fn windows_ipc_client_session(postfix: &str) -> Option<u32> {
+    if postfix.is_empty() {
+        return crate::platform::windows::get_current_process_session_id();
+    }
+    let session_id =
+        crate::platform::windows::get_current_session_id(crate::platform::windows::is_share_rdp());
+    (session_id != u32::MAX).then_some(session_id)
+}
+
 #[cfg(windows)]
 fn windows_ipc_dacl_sids_for_postfix(postfix: &str) -> ResultType<WindowsIpcDaclSids> {
     if matches!(
@@ -1135,29 +1139,28 @@ fn windows_ipc_dacl_sids_for_postfix(postfix: &str) -> ResultType<WindowsIpcDacl
     let mut client_sids = BTreeSet::new();
 
     let current_token = current_process_token()?;
-    if let Some(current_sid) = preferred_token_boundary_sid(current_token.0)? {
-        if current_sid != LOCAL_SYSTEM_SID {
-            server_sids.insert(current_sid);
-        }
+    let current_sid = preferred_token_boundary_sid(current_token.0)?;
+    let is_local_system = token_user_sid_string(current_token.0)? == LOCAL_SYSTEM_SID;
+    if let Some(current_sid) = current_sid.filter(|_| !is_local_system) {
+        server_sids.insert(current_sid);
     }
 
-    let session_id =
-        crate::platform::windows::get_current_session_id(crate::platform::windows::is_share_rdp());
-    if session_id != u32::MAX {
-        match active_session_user_token(session_id) {
-            Ok(token) => {
-                if let Some(active_sid) = preferred_token_boundary_sid(token.0)? {
-                    if active_sid != LOCAL_SYSTEM_SID {
-                        client_sids.insert(active_sid);
+    // Only LocalSystem can ask who is logged on, and only the endpoints that user talks to need
+    // the answer. Nobody being logged on is ordinary; the listener asks again when that changes.
+    if is_local_system && windows_ipc_admits_logged_on_user(postfix) {
+        if let Some(session_id) = windows_ipc_client_session(postfix) {
+            match active_session_user_token(session_id) {
+                Ok(token) => {
+                    if let Some(active_sid) = preferred_token_boundary_sid(token.0)? {
+                        if active_sid != LOCAL_SYSTEM_SID {
+                            client_sids.insert(active_sid);
+                        }
                     }
                 }
+                Err(err) => log::trace!(
+                    "No logged-on user to admit to ipc{postfix} in session {session_id}: {err}"
+                ),
             }
-            Err(err) => log::warn!(
-                "Active-session IPC DACL sid unavailable for postfix '{}', session_id={}: {}",
-                postfix,
-                session_id,
-                err
-            ),
         }
     }
 
@@ -4983,6 +4986,12 @@ fn windows_cm_launch_parent_handle_from_env() -> ResultType<Option<HANDLE>> {
     Ok(Some(handle))
 }
 
+/// The service hands its connection manager a process handle; a user-owned server cannot.
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_cm_was_launched_by_service() -> ResultType<bool> {
+    Ok(windows_cm_launch_parent_handle_from_env()?.is_some())
+}
+
 #[cfg(target_os = "windows")]
 pub(crate) fn seal_windows_cm_launch_parent_handle() -> ResultType<()> {
     windows_cm_launch_parent_handle_from_env().map(|_| ())
@@ -5782,9 +5791,23 @@ mod tests {
     }
 
     #[test]
+    fn windows_logged_on_user_is_a_client_of_the_main_and_service_endpoints_only() {
+        for postfix in ["", crate::POSTFIX_SERVICE] {
+            assert!(super::windows_ipc_admits_logged_on_user(postfix));
+        }
+        for postfix in [
+            super::super::WINDOWS_SERVICE_CREDENTIAL_IPC_POSTFIX,
+            super::super::WINDOWS_SERVICE_MAIN_CONTROL_IPC_POSTFIX,
+            super::super::WINDOWS_SERVICE_SAS_IPC_POSTFIX,
+        ] {
+            assert!(!super::windows_ipc_admits_logged_on_user(postfix));
+        }
+    }
+
+    #[test]
     #[cfg(windows)]
     fn r_s11e63_windows_unknown_ipc_listener_has_no_default_dacl_fallback() {
-        assert!(super::windows_ipc_listener_security_attributes("_portable_service").is_err());
+        assert!(super::windows_ipc_listener_sddl("_portable_service").is_err());
     }
 
     #[test]

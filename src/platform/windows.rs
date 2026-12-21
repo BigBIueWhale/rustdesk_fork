@@ -82,7 +82,7 @@ use windows::{
     Win32::{
         Foundation::{
             CloseHandle as WinCloseHandle, LocalFree as WinLocalFree, ERROR_IO_INCOMPLETE,
-            ERROR_IO_PENDING, ERROR_MORE_DATA, ERROR_NOT_FOUND, ERROR_NO_MORE_FILES,
+            ERROR_IO_PENDING, ERROR_MORE_DATA, ERROR_NOT_FOUND, ERROR_NO_DATA, ERROR_NO_MORE_FILES,
             ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
             ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, HANDLE as WinHANDLE, HLOCAL as WinHLOCAL,
             RPC_E_CHANGED_MODE,
@@ -130,8 +130,8 @@ use windows::{
         System::IO::{CancelIoEx, GetOverlappedResultEx, OVERLAPPED},
         UI::Shell::{
             FOLDERID_Desktop, FOLDERID_ProgramData, FOLDERID_ProgramFiles,
-            FOLDERID_ProgramFilesX86, FOLDERID_UserProfiles, FOLDERID_Windows, IShellLinkW,
-            SHGetKnownFolderPath, ShellLink, KF_FLAG_DEFAULT,
+            FOLDERID_ProgramFilesX86, FOLDERID_UserProfiles, IShellLinkW, SHGetKnownFolderPath,
+            ShellLink, KF_FLAG_DEFAULT,
         },
     },
 };
@@ -145,8 +145,8 @@ use windows_service::{
 };
 use winreg::{enums::*, RegKey};
 
-mod acl;
-pub use acl::set_path_permission;
+mod ipc_listener;
+pub(crate) use ipc_listener::WindowsIpcListener;
 
 pub const FLUTTER_RUNNER_WIN32_WINDOW_CLASS: &'static str = "FLUTTER_RUNNER_WIN32_WINDOW";
 pub const SET_FOREGROUND_WINDOW: &'static str = "SET_FOREGROUND_WINDOW";
@@ -602,6 +602,8 @@ define_windows_service!(ffi_service_main, service_main);
 fn service_main(arguments: Vec<OsString>) {
     if let Err(e) = run_service(arguments) {
         log::error!("run_service failed: {}", e);
+        // The failure may be that this process has no log to write to.
+        Config::report_windows_event(&format!("The service stopped: {e:#}"));
     }
 }
 
@@ -892,7 +894,7 @@ struct WindowsSensitivePipe {
 
 impl WindowsSensitivePipe {
     fn create_initial_server(postfix: &'static str) -> ResultType<Self> {
-        let path_value = config::Config::ipc_path(postfix);
+        let (path_value, _) = ipc::windows_server_pipe(postfix);
         let path = wide_string(&path_value);
         let security = ipc::windows_sensitive_pipe_security(postfix)?;
         let sddl = wide_string(&security.sddl);
@@ -976,8 +978,7 @@ impl WindowsSensitivePipe {
     }
 
     fn connect_client(postfix: &str, deadline: Instant) -> ResultType<Self> {
-        let path_value = config::Config::ipc_path(postfix);
-        let path = wide_string(&path_value);
+        let path = wide_string(&ipc::windows_client_pipe_path(postfix));
         loop {
             windows_sensitive_deadline_live(deadline, "Windows sensitive pipe connection")?;
             let flags = FILE_FLAG_OVERLAPPED | SECURITY_IDENTIFICATION | SECURITY_SQOS_PRESENT;
@@ -1036,7 +1037,14 @@ impl WindowsSensitivePipe {
         let accepted = match unsafe { ConnectNamedPipe(self.handle.0, Some(&mut operation.value)) }
         {
             Ok(()) => Ok(true),
-            Err(err) if windows_error_is(&err, ERROR_PIPE_CONNECTED) => Ok(true),
+            // A client may connect to a new instance, or connect and leave, before the first
+            // accept. Neither is a listener failure; authorization finds out which it was.
+            Err(err)
+                if windows_error_is(&err, ERROR_PIPE_CONNECTED)
+                    || windows_error_is(&err, ERROR_NO_DATA) =>
+            {
+                Ok(true)
+            }
             Err(err) if windows_error_is(&err, ERROR_IO_PENDING) => {
                 match operation.wait(self.handle.0, deadline)? {
                     WindowsSensitiveWait::Complete(_) => Ok(true),
@@ -1620,26 +1628,38 @@ fn authorize_service_scoped_ipc_connection(
     true
 }
 
-async fn refresh_service_ipc_listener(
-    incoming: &mut Option<ipc::IpcListener>,
-) -> ResultType<()> {
-    let previous = incoming
-        .take()
-        .ok_or_else(|| anyhow!("Windows _service IPC listener was absent during refresh"))?;
-    drop(previous);
-    *incoming = Some(ipc::new_listener(crate::POSTFIX_SERVICE).await?);
-    Ok(())
+/// A listener the service could not bind costs only its own operations, so it is retried and never
+/// stops the service, which also carries remote access.
+const WINDOWS_SERVICE_LISTENER_RETRY: Duration = Duration::from_secs(10);
+
+/// Hands the request channel to the password listener once one exists. Until then the service keeps
+/// it, so that only the loss of a running listener closes the channel.
+fn bind_service_password_listener(
+    requests: &mut Option<mpsc::Sender<WindowsServiceOwnedPasswordRequest>>,
+) -> Option<WindowsSensitivePasswordListener> {
+    match start_windows_service_owned_password_listener(requests.as_ref()?.clone()) {
+        Ok(listener) => {
+            requests.take();
+            Some(listener)
+        }
+        Err(err) => {
+            log::error!("Service password changes are unavailable for now: {err}");
+            None
+        }
+    }
 }
 
-async fn refresh_service_sas_ipc_listener(
-    incoming: &mut Option<ipc::IpcListener>,
-) -> ResultType<()> {
-    let previous = incoming
-        .take()
-        .ok_or_else(|| anyhow!("Windows service SAS IPC listener was absent during refresh"))?;
-    drop(previous);
-    *incoming = Some(ipc::new_listener(ipc::WINDOWS_SERVICE_SAS_IPC_POSTFIX).await?);
-    Ok(())
+async fn next_service_connection(
+    listener: &mut Option<ipc::IpcListener>,
+) -> io::Result<parity_tokio_ipc::Connection> {
+    let accepted = match listener.as_mut() {
+        Some(listener) => listener.next().await,
+        None => None,
+    };
+    match accepted {
+        Some(accepted) => accepted,
+        None => std::future::pending().await,
+    }
 }
 
 const WINDOWS_SERVICE_IPC_TRANSACTION_BUDGET: usize = 4;
@@ -2983,49 +3003,11 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
 
     let (credential_request_tx, mut credential_request_rx) =
         mpsc::channel(WINDOWS_SERVICE_CREDENTIAL_REQUEST_CAPACITY);
-    let mut incoming = Some(match ipc::new_listener(crate::POSTFIX_SERVICE).await {
-        Ok(incoming) => incoming,
-        Err(err) => {
-            status_handle.set_service_status(windows_service_status(
-                ServiceState::Stopped,
-                ServiceControlAccept::empty(),
-                ServiceExitCode::ServiceSpecific(1),
-                0,
-                Duration::default(),
-            ))?;
-            return Err(err);
-        }
-    });
-    let mut sas_incoming = Some(
-        match ipc::new_listener(ipc::WINDOWS_SERVICE_SAS_IPC_POSTFIX).await {
-            Ok(incoming) => incoming,
-            Err(err) => {
-                status_handle.set_service_status(windows_service_status(
-                    ServiceState::Stopped,
-                    ServiceControlAccept::empty(),
-                    ServiceExitCode::ServiceSpecific(1),
-                    0,
-                    Duration::default(),
-                ))?;
-                return Err(err);
-            }
-        },
-    );
-    let password_listener = match start_windows_service_owned_password_listener(
-        credential_request_tx,
-    ) {
-        Ok(listener) => listener,
-        Err(err) => {
-            status_handle.set_service_status(windows_service_status(
-                ServiceState::Stopped,
-                ServiceControlAccept::empty(),
-                ServiceExitCode::ServiceSpecific(1),
-                0,
-                Duration::default(),
-            ))?;
-            return Err(err);
-        }
-    };
+    let mut unclaimed_password_requests = Some(credential_request_tx);
+    let mut incoming = ipc::new_listener(crate::POSTFIX_SERVICE).await.ok();
+    let mut sas_incoming = ipc::new_listener(ipc::WINDOWS_SERVICE_SAS_IPC_POSTFIX).await.ok();
+    let mut password_listener = bind_service_password_listener(&mut unclaimed_password_requests);
+    let mut next_listener_bind = Instant::now() + WINDOWS_SERVICE_LISTENER_RETRY;
     let mut desired_session_id = current_service_session_id();
     let mut process_tree = {
         let _transition = status_transition.lock().unwrap();
@@ -3195,14 +3177,9 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                     log::warn!("Service-owned SAS requester closed before authorization");
                 }
             }
-            accepted = async {
-                match sas_incoming.as_mut() {
-                    Some(incoming) => incoming.next().await,
-                    None => None,
-                }
-            } => {
+            accepted = next_service_connection(&mut sas_incoming) => {
                 match accepted {
-                    Some(Ok(stream)) => {
+                    Ok(stream) => {
                         if stop_latched.load(Ordering::Acquire) {
                             continue;
                         }
@@ -3229,10 +3206,7 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                             sas_request_tx.clone(),
                         ));
                     }
-                    Some(Err(err)) => {
-                        break Err(anyhow!("Windows SAS IPC listener failed: {err}"))
-                    }
-                    None => break Err(anyhow!("Windows SAS IPC listener ended")),
+                    Err(err) => log::warn!("Could not accept a Windows SAS IPC client: {err}"),
                 }
             }
             completed = transaction_tasks.join_next(), if !transaction_tasks.is_empty() => {
@@ -3283,13 +3257,21 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                         desired_session_id,
                         current_session_id
                     );
-                    if let Err(err) = refresh_service_ipc_listener(&mut incoming).await {
-                        break Err(err);
-                    }
-                    if let Err(err) = refresh_service_sas_ipc_listener(&mut sas_incoming).await {
-                        break Err(err);
-                    }
                     desired_session_id = current_session_id;
+                }
+                if Instant::now() >= next_listener_bind {
+                    next_listener_bind = Instant::now() + WINDOWS_SERVICE_LISTENER_RETRY;
+                    if incoming.is_none() {
+                        incoming = ipc::new_listener(crate::POSTFIX_SERVICE).await.ok();
+                    }
+                    if sas_incoming.is_none() {
+                        sas_incoming =
+                            ipc::new_listener(ipc::WINDOWS_SERVICE_SAS_IPC_POSTFIX).await.ok();
+                    }
+                    if password_listener.is_none() {
+                        password_listener =
+                            bind_service_password_listener(&mut unclaimed_password_requests);
+                    }
                 }
                 if credential_tasks.is_empty() {
                     if let Err(err) = reconcile_windows_service_process(
@@ -3314,14 +3296,9 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                     }
                 }
             }
-            accepted = async {
-                match incoming.as_mut() {
-                    Some(incoming) => incoming.next().await,
-                    None => None,
-                }
-            } => {
+            accepted = next_service_connection(&mut incoming) => {
                 match accepted {
-                    Some(Ok(stream)) => {
+                    Ok(stream) => {
                         if stop_latched.load(Ordering::Acquire) {
                             continue;
                         }
@@ -3345,8 +3322,7 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                             transaction_slot,
                         ));
                     }
-                    Some(Err(err)) => break Err(anyhow!("Windows _service IPC listener failed: {err}")),
-                    None => break Err(anyhow!("Windows _service IPC listener ended")),
+                    Err(err) => log::warn!("Could not accept a Windows _service IPC client: {err}"),
                 }
             }
             }
@@ -3356,7 +3332,9 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
     let mut shutdown_error = loop_result.err();
     stop_latched.store(true, Ordering::Release);
     stop_apply.lock().unwrap().request_stop();
-    password_listener.quiesce().await;
+    if let Some(password_listener) = password_listener.as_ref() {
+        password_listener.quiesce().await;
+    }
     credential_ledger.begin_shutdown();
     while let Ok(request) = credential_request_rx.try_recv() {
         let WindowsServiceOwnedPasswordRequest {
@@ -4724,10 +4702,6 @@ fn user_profiles_dir() -> ResultType<PathBuf> {
     known_folder_path(&FOLDERID_UserProfiles, "SHGetKnownFolderPath(UserProfiles)")
 }
 
-fn windows_dir() -> ResultType<PathBuf> {
-    known_folder_path(&FOLDERID_Windows, "SHGetKnownFolderPath(Windows)")
-}
-
 fn default_install_path_buf() -> ResultType<PathBuf> {
     Ok(program_files_dir()?.join(crate::get_app_name()))
 }
@@ -5003,8 +4977,19 @@ pub fn bootstrap() -> bool {
             Config::initialize_windows_service_owned_root(&program_data, false)
         });
         if let Err(err) = root {
-            eprintln!("Failed to initialize Windows service-owned config root: {err}");
+            Config::report_windows_event(&format!(
+                "The service-owned server cannot use its configuration: {err:#}"
+            ));
             return false;
+        }
+        // The recorder creates its files by path, so the directory is fixed before anything can
+        // record. Without it only recording is lost.
+        if let Err(err) = Config::pin_windows_recording_directory() {
+            Config::report_windows_event(&format!("Incoming recording is off for this run: {err:#}"));
+            config::OVERWRITE_SETTINGS.write().unwrap().insert(
+                config::keys::OPTION_ALLOW_AUTO_RECORD_INCOMING.to_owned(),
+                "N".to_owned(),
+            );
         }
     }
     // R-X4: exe-name license EXE_RENDEZVOUS_SERVER injection removed (direct-IP only).
@@ -5562,22 +5547,6 @@ pub(super) fn change_resolution_directly(
         }
         Ok(())
     }
-}
-
-pub fn user_accessible_folder() -> ResultType<PathBuf> {
-    if let Ok(program_data) = program_data_dir() {
-        if program_data.exists() {
-            return Ok(program_data);
-        }
-    }
-
-    // NOTICE: "C:\Windows\Temp" requires permanent authorization.
-    let windows_temp = windows_dir()?.join("Temp");
-    if windows_temp.exists() {
-        return Ok(windows_temp);
-    }
-
-    bail!("no valid user accessible folder")
 }
 
 #[inline]

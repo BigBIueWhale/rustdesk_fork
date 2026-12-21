@@ -5,9 +5,6 @@
 /// that it is ready. `Default` is first: Ctrl+P works only there.
 pub const STANDING_DESKTOPS: [&str; 2] = ["Default", "Winlogon"];
 
-/// Shown for a disconnected session, which has no screen.
-const DISCONNECTED_DESKTOP: &str = "Disconnect";
-
 /// Desktop names are compared as Windows compares them.
 pub fn same_desktop(left: &str, right: &str) -> bool {
     left.eq_ignore_ascii_case(right)
@@ -16,10 +13,9 @@ pub fn same_desktop(left: &str, right: &str) -> bool {
 /// Whether a desktop needs a cover of its own while it is on the screens, for example the private
 /// desktop of a password manager or a locked screen saver.
 pub fn needs_visiting_cover(desktop: &str) -> bool {
-    !same_desktop(desktop, DISCONNECTED_DESKTOP)
-        && !STANDING_DESKTOPS
-            .iter()
-            .any(|standing| same_desktop(desktop, standing))
+    !STANDING_DESKTOPS
+        .iter()
+        .any(|standing| same_desktop(desktop, standing))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -68,25 +64,63 @@ pub fn reconcile(covered: &[Rect], screens: &[Rect]) -> Change {
     Change { missing, stale }
 }
 
-/// Tolerates a short run of failed checks. One success starts the count again.
-pub struct Patience {
-    failures: u32,
+/// Judges repeated checks. A failure counts four times as much as a success, so a window that comes
+/// back again and again is noticed although the cover wins in between, while a rare failure is
+/// forgotten.
+pub struct Tally {
+    score: u32,
     limit: u32,
 }
 
-impl Patience {
-    pub fn new(limit: u32) -> Self {
-        Self { failures: 0, limit }
+impl Tally {
+    const FAILURE: u32 = 4;
+    const SUCCESS: u32 = 1;
+
+    /// Is exhausted by this many failures in a row.
+    pub fn new(failures_in_a_row: u32) -> Self {
+        Self {
+            score: 0,
+            limit: failures_in_a_row.saturating_mul(Self::FAILURE),
+        }
     }
 
-    /// Records one check and returns whether the run of failures has become too long.
+    /// Records one check and returns whether too many have failed.
     pub fn exhausted_after(&mut self, succeeded: bool) -> bool {
-        self.failures = if succeeded {
-            0
+        self.score = if succeeded {
+            self.score.saturating_sub(Self::SUCCESS)
         } else {
-            self.failures.saturating_add(1)
+            self.score.saturating_add(Self::FAILURE).min(self.limit)
         };
-        self.failures >= self.limit
+        self.score >= self.limit
+    }
+}
+
+/// Notices that another thread has stopped counting. It measures the silence in its own checks, so a
+/// suspended computer does not look like a stopped thread.
+pub struct Listener {
+    heard: u32,
+    silent_for: u32,
+}
+
+impl Listener {
+    const LONGEST_SILENCE: u32 = 30;
+
+    pub fn new() -> Self {
+        Self {
+            heard: 0,
+            silent_for: 0,
+        }
+    }
+
+    /// Records the other thread's present count. Zero means that it has not started to count.
+    pub fn is_silent_after(&mut self, count: u32) -> bool {
+        if count == 0 || count != self.heard {
+            self.heard = count;
+            self.silent_for = 0;
+        } else {
+            self.silent_for = self.silent_for.saturating_add(1);
+        }
+        self.silent_for >= Self::LONGEST_SILENCE
     }
 }
 
@@ -105,10 +139,10 @@ mod tests {
 
     #[test]
     fn only_a_screen_shown_outside_the_standing_desktops_needs_a_visit() {
-        for desktop in ["Default", "default", "Winlogon", "WINLOGON", "Disconnect"] {
+        for desktop in ["Default", "default", "Winlogon", "WINLOGON"] {
             assert!(!needs_visiting_cover(desktop), "{desktop}");
         }
-        for desktop in ["Screen-saver", "PrivateDesktop1", "Default2", ""] {
+        for desktop in ["Screen-saver", "Disconnect", "PrivateDesktop1", ""] {
             assert!(needs_visiting_cover(desktop), "{desktop}");
         }
     }
@@ -169,16 +203,40 @@ mod tests {
         );
     }
 
+    /// Number of checks until the tally is exhausted, or `None` within a minute of checks.
+    fn exhausted_at(mut tally: Tally, succeeds: impl Fn(u32) -> bool) -> Option<u32> {
+        (1..=600).find(|check| tally.exhausted_after(succeeds(*check)))
+    }
+
     #[test]
-    fn only_an_unbroken_run_of_failures_exhausts_patience() {
-        let mut patience = Patience::new(3);
-        assert!(!patience.exhausted_after(false));
-        assert!(!patience.exhausted_after(false));
-        assert!(!patience.exhausted_after(true));
-        assert!(!patience.exhausted_after(false));
-        assert!(!patience.exhausted_after(false));
-        assert!(patience.exhausted_after(false));
-        assert!(patience.exhausted_after(false));
-        assert!(!patience.exhausted_after(true));
+    fn a_lasting_failure_is_reported_after_the_given_run() {
+        assert_eq!(exhausted_at(Tally::new(20), |_| false), Some(20));
+        assert_eq!(exhausted_at(Tally::new(20), |_| true), None);
+    }
+
+    #[test]
+    fn a_window_that_keeps_coming_back_is_reported_although_the_cover_wins_in_between() {
+        let every_second = exhausted_at(Tally::new(20), |check| check % 2 == 0);
+        assert!(every_second.unwrap() <= 60, "{every_second:?}");
+        assert!(exhausted_at(Tally::new(20), |check| check % 4 != 0).is_some());
+    }
+
+    #[test]
+    fn a_rare_failure_is_forgotten() {
+        assert_eq!(exhausted_at(Tally::new(20), |check| check % 10 != 0), None);
+    }
+
+    #[test]
+    fn a_thread_that_stops_counting_is_noticed_and_a_counting_one_is_not() {
+        let mut listener = Listener::new();
+        for _ in 0..100 {
+            assert!(!listener.is_silent_after(0), "it has not started");
+        }
+        for count in 1..100 {
+            assert!(!listener.is_silent_after(count));
+        }
+        let noticed = (1..=100).find(|_| listener.is_silent_after(99));
+        assert_eq!(noticed, Some(Listener::LONGEST_SILENCE));
+        assert!(!listener.is_silent_after(100), "it counts again");
     }
 }

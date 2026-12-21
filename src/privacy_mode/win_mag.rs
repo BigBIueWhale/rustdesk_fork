@@ -20,7 +20,7 @@ pub fn create_capturer(
 
     let mut capturer = scrap::CapturerMag::new(origin, width, height)
         .map_err(|error| anyhow!("Failed to create magnifier capture {error}"))?;
-    let title = cover_title(origin.0, origin.1);
+    let title = cover_title(origin.0, origin.1, width as i32, height as i32);
     let deadline = Instant::now() + COVER_DEADLINE;
     // The capturer finds the window by its title, so check on both sides of that search that the
     // title still leads to a window of the owned cover.

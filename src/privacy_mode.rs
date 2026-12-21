@@ -1,5 +1,7 @@
 #[cfg(windows)]
-use crate::{display_service, ipc::Data};
+use crate::display_service;
+#[cfg(windows)]
+use hbb_common::message_proto::{back_notification, Message};
 use hbb_common::tokio;
 use hbb_common::{anyhow::anyhow, bail, lazy_static, log, tokio::sync::oneshot, ResultType};
 use serde_derive::{Deserialize, Serialize};
@@ -368,8 +370,6 @@ pub struct PrivacyModeConnectionOwner {
     conn_id: i32,
     cm_auth_token: String,
     activation: Option<PrivacyActivationGate>,
-    #[cfg(windows)]
-    runtime: tokio::runtime::Handle,
 }
 
 impl PrivacyModeConnectionOwner {
@@ -380,15 +380,10 @@ impl PrivacyModeConnectionOwner {
         if cm_auth_token.is_empty() {
             bail!("privacy mode requires an exact connection authority token");
         }
-        #[cfg(windows)]
-        let runtime = tokio::runtime::Handle::try_current()
-            .map_err(|_| anyhow!("privacy mode requires the owning Tokio runtime"))?;
         Ok(Self {
             conn_id,
             cm_auth_token,
             activation: None,
-            #[cfg(windows)]
-            runtime,
         })
     }
 
@@ -471,11 +466,6 @@ impl PrivacyModeConnectionOwner {
     fn cm_auth_token(&self) -> &str {
         &self.cm_auth_token
     }
-
-    #[cfg(windows)]
-    fn runtime(&self) -> &tokio::runtime::Handle {
-        &self.runtime
-    }
 }
 
 pub trait PrivacyMode: Sync + Send {
@@ -521,7 +511,7 @@ fn create_privacy_mode(impl_key: &str) -> Option<Box<dyn PrivacyMode>> {
 /// The one way in which this machine can hide its screens now and still capture them, or `None`.
 #[cfg(windows)]
 fn windows_backend() -> Option<&'static str> {
-    if !win_topmost_window::is_available() {
+    if CONNECTION_NOTICES.get().is_none() || !win_topmost_window::is_available() {
         return None;
     }
     if hbb_common::platform::windows::is_windows_version_or_greater(
@@ -871,34 +861,58 @@ pub(crate) fn force_turn_off_privacy(
     Some(result)
 }
 
+/// How this server reaches one of its own connections: directly through the bounded control channel
+/// of that connection, and not through the connection manager, which belongs to the logged-on user
+/// and does not exist at the sign-in screen.
 #[cfg(windows)]
-fn set_privacy_mode_state(
-    owner: &PrivacyModeConnectionOwner,
-    state: PrivacyModeState,
-    impl_key: String,
-    ms_timeout: u64,
-) -> ResultType<()> {
-    // The only state-bearing caller is the thread that waits for the end of the privacy cover.
-    // Reuse the owning server runtime instead of nesting one here.
-    if tokio::runtime::Handle::try_current().is_ok() {
-        bail!("privacy callback must run outside a Tokio runtime thread");
+struct ConnectionNotices {
+    can_reach: Box<dyn Fn(i32) -> bool + Send + Sync>,
+    send: Box<dyn Fn(Message, i32) + Send + Sync>,
+}
+
+#[cfg(windows)]
+static CONNECTION_NOTICES: std::sync::OnceLock<ConnectionNotices> = std::sync::OnceLock::new();
+
+/// Called once by the server when it starts. Without it privacy mode is not offered, because its loss
+/// could not be reported. It also starts the trial that decides whether this machine offers it.
+#[cfg(windows)]
+pub fn set_connection_notices(
+    can_reach: impl Fn(i32) -> bool + Send + Sync + 'static,
+    send: impl Fn(Message, i32) + Send + Sync + 'static,
+) {
+    let notices = ConnectionNotices {
+        can_reach: Box::new(can_reach),
+        send: Box::new(send),
+    };
+    if CONNECTION_NOTICES.set(notices).is_err() {
+        log::error!("The server registered its privacy notices more than once");
     }
-    let conn_id = owner.conn_id();
-    let cm_auth_token = owner.cm_auth_token().to_owned();
-    owner.runtime().block_on(async move {
-        tokio::time::timeout(std::time::Duration::from_millis(ms_timeout), async move {
-            let mut c = crate::server::connect_authenticated_cm(ms_timeout, "--cm").await?;
-            c.send(&Data::AuthorizedPrivacyModeState {
-                id: conn_id,
-                cm_auth_token,
-                state,
-                impl_key,
-            })
-            .await
-        })
-        .await
-        .map_err(|_| anyhow!("privacy callback exceeded its bounded deadline"))?
-    })
+    win_topmost_window::is_available();
+}
+
+#[cfg(windows)]
+fn can_notify_connection(conn_id: i32) -> bool {
+    CONNECTION_NOTICES
+        .get()
+        .map_or(false, |notices| (notices.can_reach)(conn_id))
+}
+
+/// Tells the owner that privacy mode has ended without a request from it.
+#[cfg(windows)]
+fn notify_connection(conn_id: i32, state: PrivacyModeState, impl_key: &str) {
+    let state = match state {
+        PrivacyModeState::OffSucceeded => back_notification::PrivacyModeState::PrvOffSucceeded,
+        PrivacyModeState::OffByPeer => back_notification::PrivacyModeState::PrvOffByPeer,
+        PrivacyModeState::OffUnknown => back_notification::PrivacyModeState::PrvOffUnknown,
+    };
+    if !can_notify_connection(conn_id) {
+        log::info!("The owner of the ended privacy mode, connection {conn_id}, has gone");
+        return;
+    }
+    if let Some(notices) = CONNECTION_NOTICES.get() {
+        let message = crate::common::make_privacy_mode_msg(state, impl_key.to_owned());
+        (notices.send)(message, conn_id);
+    }
 }
 
 /// The backends that this process may name. The controlled side advertises this list and accepts no
@@ -977,9 +991,17 @@ pub fn check_privacy_mode_err(
     }
 }
 
+/// An active privacy mode counts as supported whatever the machine allows now, because its owner must
+/// always be able to turn it off.
 #[inline]
 pub fn is_privacy_mode_supported() -> bool {
-    !get_supported_privacy_mode_impl().is_empty()
+    let is_active = PRIVACY_OWNER_LIFECYCLE
+        .state
+        .lock()
+        .unwrap()
+        .active
+        .is_some();
+    is_active || !get_supported_privacy_mode_impl().is_empty()
 }
 
 #[inline]

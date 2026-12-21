@@ -9,14 +9,15 @@
 //!
 //! The process is the cover. It is started to blank the screens and ended to show them again, so no
 //! hidden window or idle helper is left between sessions, and the end of either process shows the
-//! screens. A server without the service's token cannot offer privacy mode and does not advertise it.
+//! screens. A server without the service's token cannot offer privacy mode, and one that has it offers
+//! privacy mode only after a trial with invisible covers has shown that this machine allows it.
 
 use super::{PrivacyMode, PrivacyModeConnectionOwner, PrivacyModeState};
 use crate::platform::windows::{
     is_root, require_current_exe_is_fixed_service_runtime, require_existing_file_no_reparse,
 };
 use contract::CoverExit;
-use hbb_common::{allow_err, anyhow::anyhow, bail, log, ResultType};
+use hbb_common::{anyhow::anyhow, bail, log, ResultType};
 use std::{
     ffi::OsStr,
     io::Error,
@@ -42,24 +43,31 @@ use winapi::{
         winerror::WAIT_TIMEOUT,
     },
     um::{
-        jobapi2::{
-            AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject, TerminateJobObject,
-        },
+        jobapi2::{CreateJobObjectW, SetInformationJobObject, TerminateJobObject},
         processthreadsapi::{
-            CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken,
-            ResumeThread, TerminateProcess, PROCESS_INFORMATION, STARTUPINFOW,
+            CreateProcessAsUserW, DeleteProcThreadAttributeList, GetCurrentProcess,
+            GetExitCodeProcess, InitializeProcThreadAttributeList, OpenProcessToken,
+            UpdateProcThreadAttribute, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
         },
-        securitybaseapi::{CreateRestrictedToken, DuplicateTokenEx, SetTokenInformation},
+        securitybaseapi::{
+            CreateRestrictedToken, CreateWellKnownSid, DuplicateTokenEx, SetTokenInformation,
+        },
         synchapi::WaitForSingleObject,
         userenv::{CreateEnvironmentBlock, DestroyEnvironmentBlock},
-        winbase::{CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, INFINITE, WAIT_OBJECT_0},
-        winnt::{
-            JobObjectExtendedLimitInformation, SecurityAnonymous, TokenPrimary, TokenUIAccess,
-            DISABLE_MAX_PRIVILEGE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY,
-            TOKEN_DUPLICATE, TOKEN_QUERY,
+        winbase::{
+            CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, INFINITE,
+            STARTF_USESHOWWINDOW, STARTUPINFOEXW, WAIT_OBJECT_0,
         },
-        winuser::{EnumThreadWindows, FindWindowExW, GetClassNameW, GetWindowThreadProcessId},
+        winnt::{
+            JobObjectExtendedLimitInformation, SecurityAnonymous, TokenOwner, TokenPrimary,
+            TokenUIAccess, WinBuiltinAdministratorsSid, WinLocalSystemSid, DISABLE_MAX_PRIVILEGE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT,
+            TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_OWNER, TOKEN_QUERY, WELL_KNOWN_SID_TYPE,
+        },
+        winuser::{
+            EnumThreadWindows, FindWindowExW, GetClassNameW, GetWindowThreadProcessId, SW_HIDE,
+        },
     },
 };
 
@@ -73,6 +81,13 @@ pub const INJECTED_PROCESS_EXE: &str = "RuntimeBroker_rustdesk.exe";
 const READY_DEADLINE: Duration = Duration::from_millis(4_000);
 const READY_POLL_MS: DWORD = 20;
 const STOP_DEADLINE_MS: DWORD = 2_000;
+/// A trial can fail for a passing reason, such as a session without a screen.
+const RETRY_FAILED_TRIAL_AFTER: Duration = Duration::from_secs(60);
+
+// `winapi` does not define these.
+const PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY: usize = 0x0002_0007;
+const PROC_THREAD_ATTRIBUTE_JOB_LIST: usize = 0x0002_000D;
+const PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON: u64 = 1 << 32;
 
 /// The cover that the current privacy owner has on the screens.
 struct ActiveCover {
@@ -83,9 +98,26 @@ struct ActiveCover {
 static ACTIVE_COVER: Mutex<Option<ActiveCover>> = Mutex::new(None);
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
-/// The exact process this module started. It is the only process in the job, and this is the only
-/// handle to the job: when the handle closes, for example because the server crashed, Windows ends
-/// the cover.
+/// Whether this machine lets the cover do its work, as far as this server has seen.
+enum Capability {
+    Untried,
+    Trying,
+    Works,
+    FailedAt(Instant),
+}
+
+static CAPABILITY: Mutex<Capability> = Mutex::new(Capability::Untried);
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Purpose {
+    Cover,
+    /// The same process with invisible covers. It ends by itself.
+    Trial,
+}
+
+/// The exact process this module started. It is created inside the job, which admits no second
+/// process, and this is the only handle to the job: when the handle closes, for example because the
+/// server crashed, Windows ends the cover.
 struct CoverProcess {
     job: OwnedHandle,
     process: OwnedHandle,
@@ -94,7 +126,7 @@ struct CoverProcess {
 }
 
 impl CoverProcess {
-    fn start() -> ResultType<Self> {
+    fn create(purpose: Purpose) -> ResultType<(Self, DWORD)> {
         let cover_exe = cover_executable()?;
         let install_dir = cover_exe
             .parent()
@@ -102,13 +134,19 @@ impl CoverProcess {
         let token = cover_token()?;
         let environment = TokenEnvironment::new(&token)?;
         let job = create_cover_job()?;
+        let mut attributes = CreationAttributes::new(&job)?;
 
         let application = wide(cover_exe.as_os_str());
         let directory = wide(install_dir.as_os_str());
         let mut desktop = wide(OsStr::new("winsta0\\default"));
-        let mut startup: STARTUPINFOW = unsafe { mem::zeroed() };
-        startup.cb = mem::size_of::<STARTUPINFOW>() as DWORD;
-        startup.lpDesktop = desktop.as_mut_ptr();
+        let mut startup: STARTUPINFOEXW = unsafe { mem::zeroed() };
+        startup.StartupInfo.cb = mem::size_of::<STARTUPINFOEXW>() as DWORD;
+        startup.StartupInfo.lpDesktop = desktop.as_mut_ptr();
+        startup.lpAttributeList = attributes.as_mut_ptr();
+        if purpose == Purpose::Trial {
+            startup.StartupInfo.dwFlags = STARTF_USESHOWWINDOW;
+            startup.StartupInfo.wShowWindow = SW_HIDE as u16;
+        }
         let mut created: PROCESS_INFORMATION = unsafe { mem::zeroed() };
         if unsafe {
             CreateProcessAsUserW(
@@ -118,10 +156,10 @@ impl CoverProcess {
                 null_mut(),
                 null_mut(),
                 FALSE,
-                CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+                CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
                 environment.0,
                 directory.as_ptr(),
-                &mut startup,
+                &mut startup.StartupInfo,
                 &mut created,
             )
         } == FALSE
@@ -131,30 +169,37 @@ impl CoverProcess {
                 Error::last_os_error()
             );
         }
-        let (process, thread) = unsafe {
+        let (process, _thread) = unsafe {
             (
                 OwnedHandle::from_raw_handle(created.hProcess as _),
                 OwnedHandle::from_raw_handle(created.hThread as _),
             )
         };
-        if unsafe { AssignProcessToJobObject(raw(&job), raw(&process)) } == FALSE {
-            let error = Error::last_os_error();
-            // The job does not own the process yet, so closing it would leave the process behind.
-            unsafe { TerminateProcess(raw(&process), CoverExit::Stopped.code()) };
-            bail!("failed to own the privacy cover: {error}");
-        }
         let cover = Self {
             job,
             process,
             process_id: created.dwProcessId,
             generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
         };
-        let suspend_count = unsafe { ResumeThread(raw(&thread)) };
-        if suspend_count != 1 {
-            bail!("the privacy cover had the unexpected suspend count {suspend_count}");
-        }
-        cover.wait_until_ready(created.dwThreadId)?;
+        Ok((cover, created.dwThreadId))
+    }
+
+    fn start() -> ResultType<Self> {
+        let (cover, first_thread_id) = Self::create(Purpose::Cover)?;
+        cover.wait_until_ready(first_thread_id)?;
         Ok(cover)
+    }
+
+    /// Lets the cover try everything on this machine with invisible windows.
+    fn try_out() -> ResultType<()> {
+        let (cover, _) = Self::create(Purpose::Trial)?;
+        if cover.is_running(READY_DEADLINE.as_millis() as DWORD)? {
+            bail!("it did not end in time");
+        }
+        match exit_reason(&cover.process) {
+            Some(CoverExit::Probed) => Ok(()),
+            _ => bail!("{}", cover.end_description()),
+        }
     }
 
     /// The cover creates its ready window on its first thread, after it has covered every screen of
@@ -165,6 +210,7 @@ impl CoverProcess {
         loop {
             let ready = has_ready_window(first_thread_id, self.process_id);
             if !self.is_running(READY_POLL_MS)? {
+                note_reason(exit_reason(&self.process));
                 bail!(
                     "The privacy cover did not start: {}",
                     self.end_description()
@@ -225,7 +271,9 @@ impl CoverProcess {
                         Error::last_os_error()
                     );
                 }
-                let state = match exit_reason(&process) {
+                let reason = exit_reason(&process);
+                note_reason(reason);
+                let state = match reason {
                     Some(CoverExit::Stopped) => return,
                     Some(CoverExit::EscapePressed) => PrivacyModeState::OffByPeer,
                     reason => {
@@ -301,6 +349,9 @@ impl PrivacyMode for PrivacyModeImpl {
     }
 
     fn turn_on_privacy(&mut self, mut owner: PrivacyModeConnectionOwner) -> ResultType<bool> {
+        if !super::can_notify_connection(owner.conn_id()) {
+            bail!("The end of privacy mode could not be reported to this connection");
+        }
         if self.check_on_owner(&owner)? {
             if let Some(cover) = self.cover.as_ref() {
                 if cover.is_running(0)? {
@@ -337,12 +388,7 @@ impl PrivacyMode for PrivacyModeImpl {
         self.cover = None;
         *ACTIVE_COVER.lock().unwrap() = None;
         if let (Some(owner), Some(state)) = (self.owner.take(), state) {
-            allow_err!(super::set_privacy_mode_state(
-                &owner,
-                state,
-                self.impl_key.clone(),
-                1_000
-            ));
+            super::notify_connection(owner.conn_id(), state, &self.impl_key);
         }
         Ok(())
     }
@@ -358,11 +404,49 @@ impl PrivacyMode for PrivacyModeImpl {
     }
 }
 
-/// Whether this process can cover the screens. A portable run, or any other server that the
-/// installed service did not start, has neither the token for the highest window band nor access to
-/// the secure desktop, where UAC prompts and the lock screen appear.
+/// Whether this process has shown that it can cover the screens. A portable run, or any other server
+/// that the installed service did not start, has neither the token for the highest window band nor
+/// access to the secure desktop, where UAC prompts and the lock screen appear.
+///
+/// This never waits. The first question starts the trial, and until it has succeeded the answer is no.
 pub(super) fn is_available() -> bool {
-    crate::common::is_service_owned_server_process() && is_root() && cover_executable().is_ok()
+    if !crate::common::is_service_owned_server_process() || !is_root() {
+        return false;
+    }
+    let mut capability = CAPABILITY.lock().unwrap();
+    match *capability {
+        Capability::Works => return true,
+        Capability::Trying => return false,
+        Capability::FailedAt(time) if time.elapsed() < RETRY_FAILED_TRIAL_AFTER => return false,
+        Capability::FailedAt(_) | Capability::Untried => {}
+    }
+    let trial = std::thread::Builder::new()
+        .name("rustdesk-privacy-trial".to_owned())
+        .spawn(|| {
+            let result = CoverProcess::try_out();
+            if let Err(error) = &result {
+                log::warn!("Privacy mode is not offered, because its trial failed: {error}");
+            }
+            *CAPABILITY.lock().unwrap() = match result {
+                Ok(()) => Capability::Works,
+                Err(_) => Capability::FailedAt(Instant::now()),
+            };
+        });
+    *capability = match trial {
+        Ok(_) => Capability::Trying,
+        Err(error) => {
+            log::error!("Failed to start the trial of the privacy cover: {error}");
+            Capability::FailedAt(Instant::now())
+        }
+    };
+    false
+}
+
+/// Withdraws the offer when a real cover shows that this machine does not allow it after all.
+fn note_reason(reason: Option<CoverExit>) {
+    if reason.map_or(false, CoverExit::shows_incapability) {
+        *CAPABILITY.lock().unwrap() = Capability::FailedAt(Instant::now());
+    }
 }
 
 /// Whether the first window with this title on the calling thread's desktop belongs to the active
@@ -402,8 +486,15 @@ fn cover_executable() -> ResultType<PathBuf> {
     Ok(cover_exe)
 }
 
-/// A copy of this process's LocalSystem token, without privileges and with the UIAccess flag.
+/// A copy of this process's LocalSystem token, without privileges, without the rights of
+/// Administrators and with the UIAccess flag.
+///
+/// The account stays LocalSystem. The window station and the desktops admit only that account,
+/// Administrators and the logon of the present user, and no lesser account could cover the sign-in
+/// screen.
 fn cover_token() -> ResultType<OwnedHandle> {
+    let mut system = well_known_sid(WinLocalSystemSid)?;
+    let mut administrators = well_known_sid(WinBuiltinAdministratorsSid)?;
     unsafe {
         let mut handle: HANDLE = null_mut();
         if OpenProcessToken(
@@ -435,12 +526,34 @@ fn cover_token() -> ResultType<OwnedHandle> {
         }
         let copy = OwnedHandle::from_raw_handle(handle as _);
 
+        // New objects of LocalSystem belong to Administrators by default, a group that cannot own
+        // anything once it only serves to deny.
+        let mut owner = TOKEN_OWNER {
+            Owner: system.as_mut_ptr() as _,
+        };
+        if SetTokenInformation(
+            raw(&copy),
+            TokenOwner,
+            &mut owner as *mut TOKEN_OWNER as _,
+            mem::size_of::<TOKEN_OWNER>() as DWORD,
+        ) == FALSE
+        {
+            bail!(
+                "failed to set the owner for objects of the privacy cover: {}",
+                Error::last_os_error()
+            );
+        }
+
         // The new handle has the access rights of the handle it is made from.
+        let mut deny_only = SID_AND_ATTRIBUTES {
+            Sid: administrators.as_mut_ptr() as _,
+            Attributes: 0,
+        };
         if CreateRestrictedToken(
             raw(&copy),
             DISABLE_MAX_PRIVILEGE,
-            0,
-            null_mut(),
+            1,
+            &mut deny_only,
             0,
             null_mut(),
             0,
@@ -449,7 +562,7 @@ fn cover_token() -> ResultType<OwnedHandle> {
         ) == FALSE
         {
             bail!(
-                "failed to remove the privileges of the privacy cover: {}",
+                "failed to reduce the rights of the privacy cover: {}",
                 Error::last_os_error()
             );
         }
@@ -472,6 +585,20 @@ fn cover_token() -> ResultType<OwnedHandle> {
     }
 }
 
+/// Room for the largest SID, aligned for its parts.
+fn well_known_sid(kind: WELL_KNOWN_SID_TYPE) -> ResultType<[u32; 17]> {
+    let mut sid = [0u32; 17];
+    let mut size = mem::size_of_val(&sid) as DWORD;
+    if unsafe { CreateWellKnownSid(kind, null_mut(), sid.as_mut_ptr() as _, &mut size) } == FALSE {
+        bail!(
+            "failed to name a Windows account: {}",
+            Error::last_os_error()
+        );
+    }
+    Ok(sid)
+}
+
+/// A job that ends its process with its last handle and admits no second process.
 fn create_cover_job() -> ResultType<OwnedHandle> {
     unsafe {
         let handle = CreateJobObjectW(null_mut(), null());
@@ -483,7 +610,9 @@ fn create_cover_job() -> ResultType<OwnedHandle> {
         }
         let job = OwnedHandle::from_raw_handle(handle as _);
         let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = mem::zeroed();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        limits.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        limits.BasicLimitInformation.ActiveProcessLimit = 1;
         if SetInformationJobObject(
             raw(&job),
             JobObjectExtendedLimitInformation,
@@ -497,6 +626,84 @@ fn create_cover_job() -> ResultType<OwnedHandle> {
             );
         }
         Ok(job)
+    }
+}
+
+/// What Windows applies to the cover before any of its code runs: its job, and a ban on extension
+/// points, through which AppInit DLLs, window hooks and old input methods enter other processes.
+struct CreationAttributes {
+    /// Storage of the attribute list, aligned for pointers. It never moves or grows.
+    list: Vec<usize>,
+    /// The list refers to these values until it is deleted.
+    values: Box<(HANDLE, u64)>,
+}
+
+impl CreationAttributes {
+    fn new(job: &OwnedHandle) -> ResultType<Self> {
+        const ATTRIBUTES: DWORD = 2;
+        let mut size = 0;
+        // This call only asks for the size, and it always reports an error.
+        unsafe { InitializeProcThreadAttributeList(null_mut(), ATTRIBUTES, 0, &mut size) };
+        let mut list = vec![0usize; size.div_ceil(mem::size_of::<usize>())];
+        if list.is_empty()
+            || unsafe {
+                InitializeProcThreadAttributeList(list.as_mut_ptr() as _, ATTRIBUTES, 0, &mut size)
+            } == FALSE
+        {
+            bail!(
+                "failed to prepare the start of the privacy cover: {}",
+                Error::last_os_error()
+            );
+        }
+        let mut attributes = Self {
+            list,
+            values: Box::new((
+                raw(job),
+                PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON,
+            )),
+        };
+        let entries = [
+            (
+                PROC_THREAD_ATTRIBUTE_JOB_LIST,
+                &mut attributes.values.0 as *mut HANDLE as *mut c_void,
+                mem::size_of::<HANDLE>(),
+            ),
+            (
+                PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
+                &mut attributes.values.1 as *mut u64 as *mut c_void,
+                mem::size_of::<u64>(),
+            ),
+        ];
+        for (attribute, value, size) in entries {
+            if unsafe {
+                UpdateProcThreadAttribute(
+                    attributes.as_mut_ptr(),
+                    0,
+                    attribute,
+                    value,
+                    size,
+                    null_mut(),
+                    null_mut(),
+                )
+            } == FALSE
+            {
+                bail!(
+                    "failed to limit the privacy cover process: {}",
+                    Error::last_os_error()
+                );
+            }
+        }
+        Ok(attributes)
+    }
+
+    fn as_mut_ptr(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        self.list.as_mut_ptr() as _
+    }
+}
+
+impl Drop for CreationAttributes {
+    fn drop(&mut self) {
+        unsafe { DeleteProcThreadAttributeList(self.as_mut_ptr()) };
     }
 }
 

@@ -6519,33 +6519,34 @@ settings fixture returns an empty backend list (`settings_navigation_cases.dart.
 test renders the pinned "Enable privacy mode" row. Installed Windows activation, refusal and restart evidence remains OPEN.
 
 **Windows privacy mode covers the screens without code injection — corrected in source; compile and
-installed Windows evidence OPEN (R-S0).** On a clean install no backend worked: the only one that could
-start needed `WindowInjection.dll`, which nothing built or staged, yet the host advertised privacy mode.
-The DLL and its injection into a copy of `RuntimeBroker.exe` are gone. Privacy mode now starts
+installed Windows evidence OPEN (R-S0, R-S11v).** On a clean install no backend worked: the only one that
+could start needed `WindowInjection.dll`, which nothing built or staged, yet the host advertised privacy
+mode. The DLL and its injection into a copy of `RuntimeBroker.exe` are gone. Privacy mode now starts
 `rustdesk-privacy-cover.exe`, built from `libs/privacy_cover` and installed beside the service
 executable. The process is the cover: it is started to blank the screens and ended to show them.
 
-- *Authority.* The service-owned server starts it on a copy of its own LocalSystem token, with all
-  privileges removed and the UIAccess flag set. That flag puts its topmost windows in the highest window
-  band, above the Start menu, notifications, Task Manager and the touch keyboard. No token of the
-  logged-on user gets the flag, because any program of that user could copy it and drive elevated windows.
+- *Authority.* It runs on a copy of the server's LocalSystem token, without privileges, with Administrators
+  only to deny, and with the UIAccess flag. That flag puts its topmost windows in the highest window band,
+  above the Start menu, notifications, Task Manager and the touch keyboard. No token of the logged-on user
+  gets the flag, because any program of that user could copy it and drive elevated windows. Its job admits
+  one process, and extension points are off.
 - *Reach.* It covers every screen on the user's desktop and on the secure desktop (UAC, lock screen,
   Ctrl+Alt+Del) before it reports ready, follows screen changes, and covers other desktops when they
-  appear. It checks its place ten times a second. If it cannot hold a screen for two seconds, it ends and
-  the viewer is told that privacy mode is off.
-- *Failure.* A kill-on-close job ends the cover with the server. Ctrl+P is handled in the cover process,
-  so the person at the machine can end it even if the server hangs.
-- *Advertised capability.* Only a server started by the installed service, with the cover installed,
-  reports privacy mode. A portable run reports none, because it can reach neither the highest band nor
-  the secure desktop. Builds from 19041 leave the cover out of captures; older ones use the magnifier.
+  appear. It checks its place ten times a second and ends when it was not in place for two seconds, or for
+  more than a fifth of a longer time. It also ends when one of its threads hangs.
+- *Report.* The server tells the owning connection directly over that connection's control channel. This
+  needs one registration in `src/server.rs`. **OPEN until it lands:** without it privacy mode is not offered.
+- *Way out.* Ctrl+P is handled in the cover, so it works while the server hangs. If the remote user blocks
+  the keyboard, Windows accepts only Ctrl+Alt+Del, so the cover always shows both ways.
+- *Offer.* The server advertises privacy mode only after a trial with invisible covers has succeeded on
+  that machine, and withdraws it when a real cover shows otherwise. A portable run never offers it.
 - *Virtual display.* This backend is deleted. Its driver is not shipped, R-S16 pins that driver off, and
   a crash left the physical screens detached.
 
-Nothing has been compiled or run; the audit names the assumptions that only a native run can settle.
-Until the matching changes to `requirements.html` (R-S11v, R-S19a, Appendix C #49, #72 and #144),
-`scripts/verify.sh` and the unused broker copier in `src/platform/windows.rs` land, those still describe
-injection. Two limits remain. Ctrl+P does not work on the secure desktop, where the cover says how to
-get back. A Ctrl+P typed by the remote user is expected to end privacy mode too, as before.
+Nothing has been compiled or run. Installed Windows evidence for all of the above is OPEN; the audit lists
+what only a native run can settle. Known limits: a new screen is bare for up to 100 ms, Ctrl+P needs the
+user's desktop, screen readers still speak, and a Ctrl+P typed by the remote user is expected to end
+privacy mode too, as before.
 
 **Viewer privacy-mode state and saved backend — R-S0 defect OPEN.** There are two causes.
 The viewer stores a host's backend name only if its own `get_supported_privacy_mode_impl()`
@@ -12718,8 +12719,8 @@ sandbox implementation and checker-repair history remain in Git.
   build inputs are absent. No migration, current-user-only, reduced-fingerprint, or
   best-effort scanner replaces them. The current package has no certificate-creation or
   ownership operation; a future such feature needs a reviewed exact ownership/rollback model.
-  R-S11bx governs the sole exact declarative runtime-broker `RemoveFile` row: there is no
-  RustDesk-authored cleanup custom-action DLL, not a remaining one-action DLL.
+  Under R-S11bx the package authors no cleanup at all: neither a `RemoveFile` row nor a
+  RustDesk-authored cleanup custom-action DLL.
   R-S11e-20's current source invariants guard absence and the declarative component boundary.
   Historical source/XML checks at `73098ba9` and later DLL deletion at `15c79658` are
   provenance only; superseded action inventories and old requirements digests are not current status.
@@ -12741,8 +12742,8 @@ sandbox implementation and checker-repair history remain in Git.
   The current release's empty `build.py` resource catalog and plain `build.py --flutter`
   invocation stage no Amyuni payload. A future removal operation needs durable exact
   current-product/device-instance ownership; shared hardware ID, INF, name, presence,
-  driver, or a narrower enumeration is insufficient. R-S11bx requires complete
-  RustDesk-authored cleanup-DLL absence and the exact declarative runtime-broker row.
+  driver, or a narrower enumeration is insufficient. R-S11bx requires the absence of
+  RustDesk-authored cleanup DLLs and rows.
   Focused R-S11e-20 source invariants bind both removal absence and the retained install/use
   surface. Historical source/XML/component cross-checks are archived at `3db2ca3b`;
   the full Windows-library cross-check failed on missing cross-build dependencies and
@@ -12755,18 +12756,16 @@ sandbox implementation and checker-repair history remain in Git.
   **OPEN:** current native MSI-table attribution and install/repair/upgrade/uninstall
   behavior with independently owned devices preserved; exact signed artifacts, cold
   R-B2/R-B10 equality, bounded resources, and independent review.
-- **R-S11bx/R-S11e-90 — Windows runtime-broker cleanup is declarative — SOURCE IMPLEMENTED;
-  NATIVE MSI TABLE, INSTALLED LIFECYCLE, AND CURRENT ARTIFACT EVIDENCE OPEN UNDER R-B2/R-B10.** The package-owned
-  `App.exe` component contains exactly one non-wildcard
-  `<RemoveFile Id="Remove.RuntimeBroker" Name="RuntimeBroker_rustdesk.exe" On="uninstall" />`. The standard
-  Windows Installer `RemoveFiles` action therefore owns deletion of that exact sibling when the component is removed.
+- **R-S11bx/R-S11e-90 — No runtime-generated Windows executable and no cleanup authoring — SOURCE IMPLEMENTED;
+  NATIVE MSI TABLE, INSTALLED LIFECYCLE, AND CURRENT ARTIFACT EVIDENCE OPEN UNDER R-B2/R-B10.** The runtime copy
+  `RuntimeBroker_rustdesk.exe` no longer exists, so its `RemoveFile` row is deleted. An upgrade from an older package
+  still removes a copy it left, because Windows Installer evaluates the old package's own row when it removes it.
   `res/msi/CustomActions` and `Package/Fragments/CustomActions.wxs` are absent; source and build metadata contain no
   RustDesk-authored cleanup property, schedule, `CustomActionData`, native cleanup binary/export/project, preprocessing
   hook, project reference, or DUtil/WcaUtil dependency. The exact WiX 4.0.5 SDK, Firewall, Heat, Netfx, UI, and Util
   inputs are individually size/digest pinned in `scripts/pins.env` and acquired as one verified transaction.
 
-  R-S11f, R-S11bx, and Appendix C #39 define the current authoring boundary. Focused shared and independent checks bind
-  the exact row and component ownership, retired surface absence, and locked WiX inputs. These source checks do not
+  R-S11f, R-S11bx, and Appendix C #39 define the current authoring boundary. Source checks do not
   establish the contents of a native MSI or installed behavior. R-B2/R-B10 still require native action/binary-table
   enumeration and attribution, install/repair/major-upgrade/uninstall execution, a clean exact-commit Windows build,
   and artifact identity. Typed pinned WiX extensions may contribute expected extension-owned actions; no final empty

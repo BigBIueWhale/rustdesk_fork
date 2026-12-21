@@ -2,9 +2,10 @@
 //!
 //! The process is the cover: the service-owned server starts it to blank the screens and ends it to
 //! show them again, and Windows removes the windows of an ended process. It takes no arguments, reads
-//! no files and accepts no requests. The server starts it on its own LocalSystem token, without
-//! privileges and with the UIAccess flag, which lets its topmost windows stay above the Start menu,
-//! notifications and every other system window.
+//! no files and accepts no requests. The server starts it on a copy of its own LocalSystem token,
+//! without privileges and with the UIAccess flag, which lets its topmost windows stay above the Start
+//! menu, notifications and every other system window. Started hidden, it only tries with invisible
+//! windows whether all of this works on this machine.
 
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 

@@ -18,6 +18,7 @@ winapi = { version = "0.3.9", features = [
     "processthreadsapi",
     "securitybaseapi",
     "shellscalingapi",
+    "winbase",
     "winerror",
     "wingdi",
     "winnt",

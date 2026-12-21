@@ -11,9 +11,10 @@ pub const READY_CLASS: &str = "RustDeskPrivacyCoverReady";
 /// First Windows build that can leave a window out of screen captures (version 2004).
 pub const CAPTURE_EXCLUSION_BUILD: u32 = 19_041;
 
-/// Title of the window that covers the screen whose top left corner is at `left`, `top`.
-pub fn cover_title(left: i32, top: i32) -> String {
-    format!("RustDeskPrivacyCover {left},{top}")
+/// Title of the window that covers one screen. It names the whole rectangle, so that a cover of an
+/// earlier resolution is never taken for the present one.
+pub fn cover_title(left: i32, top: i32, width: i32, height: i32) -> String {
+    format!("RustDeskPrivacyCover {left},{top} {width}x{height}")
 }
 
 /// Why the cover process ended. The screens are visible again after every one of these.
@@ -31,10 +32,13 @@ pub enum CoverExit {
     CaptureExclusionFailed = 0x5250_0008,
     BandUnavailable = 0x5250_0009,
     Overlaid = 0x5250_000A,
+    Unresponsive = 0x5250_000B,
+    /// A trial with invisible covers succeeded.
+    Probed = 0x5250_000C,
 }
 
 impl CoverExit {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 12] = [
         Self::Stopped,
         Self::EscapePressed,
         Self::EscapeUnavailable,
@@ -45,6 +49,8 @@ impl CoverExit {
         Self::CaptureExclusionFailed,
         Self::BandUnavailable,
         Self::Overlaid,
+        Self::Unresponsive,
+        Self::Probed,
     ];
 
     pub fn code(self) -> u32 {
@@ -53,6 +59,18 @@ impl CoverExit {
 
     pub fn from_code(code: u32) -> Option<Self> {
         Self::ALL.into_iter().find(|exit| exit.code() == code)
+    }
+
+    /// Whether the reason lies in this machine, so that another attempt would fail in the same way.
+    pub fn shows_incapability(self) -> bool {
+        matches!(
+            self,
+            Self::NotAuthorized
+                | Self::DesktopUnavailable
+                | Self::WindowFailed
+                | Self::CaptureExclusionFailed
+                | Self::BandUnavailable
+        )
     }
 
     /// Text for the log and for the person who asked for privacy mode.
@@ -69,14 +87,24 @@ impl CoverExit {
                 "Windows did not leave the cover out of the captured picture"
             }
             Self::BandUnavailable => "Windows did not place the cover above system windows",
-            Self::Overlaid => "another window stayed above the cover",
+            Self::Overlaid => "other windows kept appearing above the cover",
+            Self::Unresponsive => "a part of the cover stopped responding",
+            Self::Probed => "it was only a trial",
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::CoverExit;
+    use super::{cover_title, CoverExit};
+
+    #[test]
+    fn a_title_changes_with_the_position_and_with_the_resolution() {
+        let title = cover_title(-1280, 0, 1280, 1024);
+        assert_eq!(title, "RustDeskPrivacyCover -1280,0 1280x1024");
+        assert_ne!(title, cover_title(-1280, 0, 1280, 800));
+        assert_ne!(title, cover_title(0, 0, 1280, 1024));
+    }
 
     #[test]
     fn every_reason_survives_the_exit_code_and_nothing_else_does() {

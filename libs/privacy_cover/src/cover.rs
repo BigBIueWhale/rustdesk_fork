@@ -1,12 +1,15 @@
 use crate::contract::{cover_title, CoverExit, CAPTURE_EXCLUSION_BUILD, READY_CLASS};
 use crate::plan::{
-    needs_visiting_cover, reconcile, same_desktop, Patience, Rect, STANDING_DESKTOPS,
+    needs_visiting_cover, reconcile, same_desktop, Listener, Rect, Tally, STANDING_DESKTOPS,
 };
 use std::{
     cell::Cell,
     io, mem,
     ptr::{null, null_mut},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        mpsc, Arc,
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -27,11 +30,12 @@ use winapi::{
             LOAD_LIBRARY_SEARCH_SYSTEM32,
         },
         processthreadsapi::{
-            GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, OpenProcessToken,
-            TerminateProcess,
+            GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, GetStartupInfoW,
+            OpenProcessToken, TerminateProcess, STARTUPINFOW,
         },
         securitybaseapi::{GetTokenInformation, IsWellKnownSid},
         shellscalingapi::{SetProcessDpiAwareness, PROCESS_PER_MONITOR_DPI_AWARE},
+        winbase::STARTF_USESHOWWINDOW,
         wingdi::{
             CreateFontW, DeleteObject, GetStockObject, SelectObject, SetBkMode, SetTextColor,
             BLACK_BRUSH, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
@@ -50,16 +54,32 @@ const ESCAPE_ID: c_int = 0x5250;
 const WDA_EXCLUDEFROMCAPTURE: DWORD = 0x11;
 
 const TICK_MS: UINT = 100;
-/// The cover gives up after two seconds in which it could not hold every screen.
-const HOLD_ATTEMPTS: u32 = 20;
+/// The cover gives up when it did not hold every screen for two seconds, or for a fifth of a longer
+/// time.
+const FAILED_CHECKS: u32 = 20;
 /// Shorter than the time the server waits, so that the server learns the reason.
 const START_DEADLINE: Duration = Duration::from_millis(2_500);
+/// Sent to a thread of this process when the screens have changed.
+const SCREENS_CHANGED: UINT = WM_APP + 1;
+const ALL_THREADS: DWORD = DWORD::MAX;
+
+const OPAQUE: u8 = 255;
+const INVISIBLE: u8 = 0;
 
 #[link(name = "ntdll")]
 extern "system" {
     // The documented version functions report what the manifest claims to support.
     fn RtlGetVersion(info: *mut OSVERSIONINFOW) -> i32;
 }
+
+#[link(name = "imm32")]
+extern "system" {
+    fn ImmDisableIME(thread_id: DWORD) -> BOOL;
+}
+
+/// Counts the checks of the first thread. The covering threads end the process when it stops,
+/// because then nobody would answer Ctrl+P.
+static FIRST_THREAD_CHECKS: AtomicU32 = AtomicU32::new(0);
 
 thread_local! {
     /// Whether Ctrl+P works on the desktop that this thread covers.
@@ -71,6 +91,19 @@ struct Cover {
     screen: Rect,
     /// Whether captured pictures leave the window out, as far as this version of Windows can.
     excluded: bool,
+}
+
+/// A thread that covers one desktop, as the first thread sees it.
+struct CoveredDesktop {
+    name: String,
+    thread: JoinHandle<()>,
+    checks: Arc<AtomicU32>,
+    listener: Listener,
+}
+
+enum Work {
+    Check,
+    ScreensChanged,
 }
 
 /// Every end of this process shows the screens again, so an end is always a safe answer to a
@@ -86,6 +119,9 @@ pub fn run() -> ! {
     if unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } == FALSE {
         end(CoverExit::StartFailed);
     }
+    // The covers take no text, so no input method has a reason to run in this process. A refusal is
+    // harmless: the server has already turned off extension points, which include input methods.
+    unsafe { ImmDisableIME(ALL_THREADS) };
     if !started_by_service() {
         end(CoverExit::NotAuthorized);
     }
@@ -93,15 +129,19 @@ pub fn run() -> ! {
     if unsafe { SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE) } != S_OK {
         end(CoverExit::StartFailed);
     }
+    // A hidden start is a trial: everything happens as for a real cover, but nobody can see it.
+    let is_trial = started_hidden();
+    let opacity = if is_trial { INVISIBLE } else { OPAQUE };
     // The person at the machine must have the way out before the screens go dark.
-    if unsafe {
-        RegisterHotKey(
-            null_mut(),
-            ESCAPE_ID,
-            (MOD_CONTROL | MOD_NOREPEAT) as UINT,
-            b'P' as UINT,
-        )
-    } == FALSE
+    if !is_trial
+        && unsafe {
+            RegisterHotKey(
+                null_mut(),
+                ESCAPE_ID,
+                (MOD_CONTROL | MOD_NOREPEAT) as UINT,
+                b'P' as UINT,
+            )
+        } == FALSE
     {
         end(CoverExit::EscapeUnavailable);
     }
@@ -109,69 +149,88 @@ pub fn run() -> ! {
     register_class(READY_CLASS, DefWindowProcW);
 
     let (covered, all_covered) = mpsc::channel();
-    for desktop in STANDING_DESKTOPS {
-        spawn_cover(desktop.to_owned(), Some(covered.clone()));
-    }
+    let desktops: Vec<CoveredDesktop> = STANDING_DESKTOPS
+        .iter()
+        .map(|desktop| start_covering((*desktop).to_owned(), opacity, Some(covered.clone())))
+        .collect();
     let deadline = Instant::now() + START_DEADLINE;
-    for _ in STANDING_DESKTOPS {
+    for _ in &desktops {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if all_covered.recv_timeout(remaining).is_err() {
             end(CoverExit::StartFailed);
         }
     }
+    if is_trial {
+        end(CoverExit::Probed);
+    }
     announce_ready();
-    watch()
+    watch(desktops, opacity)
 }
 
-/// The first thread owns the way out and follows the desktop that is on the screens.
-fn watch() -> ! {
+/// The first thread owns the way out, follows the desktop that is on the screens, and ends the
+/// process when a covering thread hangs, because that thread no longer defends its screens.
+fn watch(mut desktops: Vec<CoveredDesktop>, opacity: u8) -> ! {
     if unsafe { SetTimer(null_mut(), 0, TICK_MS, None) } == 0 {
         end(CoverExit::StartFailed);
     }
-    let mut visits: Vec<(String, JoinHandle<()>)> = Vec::new();
-    let mut refused = Patience::new(HOLD_ATTEMPTS);
+    let mut unknown_desktop = Tally::new(FAILED_CHECKS);
     loop {
-        let message = next_message();
-        if message.message == WM_HOTKEY && message.wParam == ESCAPE_ID as WPARAM {
-            end(CoverExit::EscapePressed);
-        }
-        if !is_tick(&message) {
-            unsafe { DispatchMessageW(&message) };
+        if let Work::ScreensChanged = next_work() {
             continue;
         }
-        visits.retain(|(_, visit)| !visit.is_finished());
-        let reachable = match input_desktop() {
-            Ok(desktop) => {
-                if needs_visiting_cover(&desktop)
-                    && !visits.iter().any(|(name, _)| same_desktop(name, &desktop))
-                {
-                    visits.push((desktop.clone(), spawn_cover(desktop, None)));
-                }
-                true
+        FIRST_THREAD_CHECKS.fetch_add(1, Ordering::Relaxed);
+        desktops.retain(|desktop| !desktop.thread.is_finished());
+        for desktop in &mut desktops {
+            let checks = desktop.checks.load(Ordering::Relaxed);
+            if desktop.listener.is_silent_after(checks) {
+                end(CoverExit::Unresponsive);
             }
-            // Other errors mean that no desktop is on the screens, as in a disconnected session.
-            Err(error) => error.raw_os_error() != Some(ERROR_ACCESS_DENIED as i32),
-        };
-        if refused.exhausted_after(reachable) {
+        }
+        // An unknown desktop may be an uncovered one, whatever the reason for the error is.
+        let input = input_desktop();
+        if unknown_desktop.exhausted_after(input.is_ok()) {
             end(CoverExit::DesktopUnavailable);
+        }
+        if let Ok(input) = input {
+            let is_covered = desktops
+                .iter()
+                .any(|desktop| same_desktop(&desktop.name, &input));
+            if needs_visiting_cover(&input) && !is_covered {
+                desktops.push(start_covering(input, opacity, None));
+            }
         }
     }
 }
 
-fn spawn_cover(desktop: String, covered: Option<mpsc::Sender<()>>) -> JoinHandle<()> {
-    thread::Builder::new()
-        .name(format!("cover-{desktop}"))
-        .spawn(move || cover_desktop(&desktop, covered))
-        .unwrap_or_else(|_| end(CoverExit::StartFailed))
+fn start_covering(name: String, opacity: u8, covered: Option<mpsc::Sender<()>>) -> CoveredDesktop {
+    let checks = Arc::new(AtomicU32::new(0));
+    let thread = {
+        let (name, checks) = (name.clone(), Arc::clone(&checks));
+        thread::Builder::new()
+            .name(format!("cover-{name}"))
+            .spawn(move || cover_desktop(&name, opacity, covered, &checks))
+            .unwrap_or_else(|_| end(CoverExit::StartFailed))
+    };
+    CoveredDesktop {
+        name,
+        thread,
+        checks,
+        listener: Listener::new(),
+    }
 }
 
 /// Covers one desktop. With `covered`, it is a standing desktop: the first success is reported and
 /// the thread never returns. Without it, the thread leaves when the desktop leaves the screens, so
 /// that it does not keep another program's desktop alive.
-fn cover_desktop(desktop: &str, mut covered: Option<mpsc::Sender<()>>) {
-    let standing = covered.is_some();
+fn cover_desktop(
+    desktop: &str,
+    opacity: u8,
+    mut covered: Option<mpsc::Sender<()>>,
+    checks: &AtomicU32,
+) {
+    let is_standing = covered.is_some();
     if !enter_desktop(desktop) {
-        if !standing && !is_on_screens(desktop) {
+        if !is_standing && !may_be_on_screens(desktop) {
             return;
         }
         end(CoverExit::DesktopUnavailable);
@@ -183,10 +242,11 @@ fn cover_desktop(desktop: &str, mut covered: Option<mpsc::Sender<()>>) {
     }
 
     let mut covers = Vec::new();
-    let mut patience = Patience::new(HOLD_ATTEMPTS);
+    let mut tally = Tally::new(FAILED_CHECKS);
+    let mut first_thread = Listener::new();
     loop {
-        let on_screens = is_on_screens(desktop);
-        let held = hold_screens(&mut covers, is_user_desktop, on_screens);
+        let is_visible = may_be_on_screens(desktop);
+        let held = hold_screens(&mut covers, is_user_desktop, is_visible, opacity);
         if held.is_ok() && !covers.is_empty() {
             if let Some(covered) = covered.take() {
                 if covered.send(()).is_err() {
@@ -194,21 +254,23 @@ fn cover_desktop(desktop: &str, mut covered: Option<mpsc::Sender<()>>) {
                 }
             }
         }
-        if patience.exhausted_after(held.is_ok()) {
-            end(held.err().unwrap_or(CoverExit::WindowFailed));
+        // What happens on a desktop that is not on the screens cannot be seen.
+        if tally.exhausted_after(held.is_ok() || !is_visible) {
+            end(held.err().unwrap_or(CoverExit::Overlaid));
         }
-        if !standing && !on_screens {
+        checks.fetch_add(1, Ordering::Relaxed);
+        if first_thread.is_silent_after(FIRST_THREAD_CHECKS.load(Ordering::Relaxed)) {
+            end(CoverExit::Unresponsive);
+        }
+        if !is_standing && !is_visible {
             for cover in covers {
                 unsafe { DestroyWindow(cover.window) };
             }
             return;
         }
-        loop {
-            let message = next_message();
-            if is_tick(&message) {
-                break;
-            }
-            unsafe { DispatchMessageW(&message) };
+        while let Work::ScreensChanged = next_work() {
+            // The next check judges the result.
+            let _ = hold_screens(&mut covers, is_user_desktop, is_visible, opacity);
         }
     }
 }
@@ -256,23 +318,25 @@ fn input_desktop() -> io::Result<String> {
     Ok(String::from_utf16_lossy(&name[..length]))
 }
 
-fn is_on_screens(desktop: &str) -> bool {
-    input_desktop().map_or(false, |input| same_desktop(&input, desktop))
+/// False only if another desktop is known to be on the screens.
+fn may_be_on_screens(desktop: &str) -> bool {
+    input_desktop().map_or(true, |input| same_desktop(&input, desktop))
 }
 
-/// Brings the covers in line with the screens and puts each back on top. An error says what is
-/// wrong with the present cover.
+/// Brings the covers in line with the screens and puts each back on top. An error says what was
+/// wrong before that.
 fn hold_screens(
     covers: &mut Vec<Cover>,
     is_user_desktop: bool,
-    on_screens: bool,
+    is_visible: bool,
+    opacity: u8,
 ) -> Result<(), CoverExit> {
     let screens = screens().ok_or(CoverExit::WindowFailed)?;
     let covered: Vec<Rect> = covers.iter().map(|cover| cover.screen).collect();
     let change = reconcile(&covered, &screens);
     // New covers go up before old ones come down, so a changed layout is not bare in between.
     for screen in change.missing {
-        covers.push(create_cover(screen, is_user_desktop));
+        covers.push(create_cover(screen, is_user_desktop, opacity));
     }
     covers.retain(|cover| {
         let stale = change.stale.contains(&cover.screen);
@@ -284,13 +348,13 @@ fn hold_screens(
     // Every cover gets its turn, whatever happens to the others.
     let mut result = Ok(());
     for cover in covers {
-        if !hold(cover) {
+        if !hold(cover, is_visible) {
             result = Err(CoverExit::Overlaid);
         }
         // Windows may refuse this for a desktop that is not on the screens. A cover that is captured
         // hides too much from the remote user, but it shows nothing at the machine.
         cover.excluded = cover.excluded || exclude_from_capture(cover.window);
-        if on_screens && !cover.excluded {
+        if is_visible && !cover.excluded {
             result = result.and(Err(CoverExit::CaptureExclusionFailed));
         }
     }
@@ -326,12 +390,13 @@ fn screens() -> Option<Vec<Rect>> {
     (complete != FALSE).then_some(screens)
 }
 
-fn create_cover(screen: Rect, is_user_desktop: bool) -> Cover {
+fn create_cover(screen: Rect, is_user_desktop: bool, opacity: u8) -> Cover {
+    let (width, height) = (screen.right - screen.left, screen.bottom - screen.top);
     let class = wide(COVER_CLASS);
-    let title = wide(&cover_title(screen.left, screen.top));
+    let title = wide(&cover_title(screen.left, screen.top, width, height));
     unsafe {
-        // Layered and transparent: the cover is opaque to the eye and absent for the mouse, so
-        // remote input reaches the window below it.
+        // Layered and transparent: whatever its opacity, the cover is absent for the mouse, so remote
+        // input reaches the window below it.
         let window = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT,
             class.as_ptr(),
@@ -339,14 +404,14 @@ fn create_cover(screen: Rect, is_user_desktop: bool) -> Cover {
             WS_POPUP,
             screen.left,
             screen.top,
-            screen.right - screen.left,
-            screen.bottom - screen.top,
+            width,
+            height,
             null_mut(),
             null_mut(),
             instance(),
             null_mut(),
         );
-        if window.is_null() || SetLayeredWindowAttributes(window, 0, 255, LWA_ALPHA) == FALSE {
+        if window.is_null() || SetLayeredWindowAttributes(window, 0, opacity, LWA_ALPHA) == FALSE {
             end(CoverExit::WindowFailed);
         }
         // Peeking at the desktop would otherwise turn the cover into glass.
@@ -393,9 +458,17 @@ fn exclude_from_capture(window: HWND) -> bool {
     }
 }
 
-fn hold(cover: &Cover) -> bool {
-    let holds = || is_in_place(cover) && !is_overlaid(cover);
-    holds() || (raise(cover.window, &cover.screen) && holds())
+/// Puts the cover back if necessary, and returns whether it was in place until now. The success of
+/// the repair does not count: a window that always comes back would otherwise never be noticed.
+fn hold(cover: &Cover, is_visible: bool) -> bool {
+    let held = is_in_place(cover)
+        && !is_overlaid(cover)
+        // Windows may cloak every window of a desktop that is not on the screens.
+        && !(is_visible && is_cloaked(cover.window));
+    if !held {
+        raise(cover.window, &cover.screen);
+    }
+    held
 }
 
 /// Shows the window over its screen, in front of every window of its band.
@@ -511,7 +584,7 @@ unsafe extern "system" fn cover_proc(
         WM_CLOSE => 0,
         WM_DISPLAYCHANGE => {
             // Do not wait for the timer to cover a new screen.
-            PostThreadMessageW(GetCurrentThreadId(), WM_TIMER, 0, 0);
+            PostThreadMessageW(GetCurrentThreadId(), SCREENS_CHANGED, 0, 0);
             DefWindowProcW(window, message, wparam, lparam)
         }
         _ => DefWindowProcW(window, message, wparam, lparam),
@@ -519,16 +592,22 @@ unsafe extern "system" fn cover_proc(
 }
 
 unsafe fn paint(window: HWND) {
-    let way_out = if ESCAPE_WORKS_HERE.with(Cell::get) {
-        "Press Ctrl+P to show this screen"
+    // The remote user can block the keyboard. Windows lifts that block only for Ctrl+Alt+Del, so the
+    // cover always names the keys that work then.
+    let lines: &[&str] = if ESCAPE_WORKS_HERE.with(Cell::get) {
+        &[
+            "Privacy mode",
+            "This computer is being controlled remotely",
+            "Press Ctrl+P to show this screen",
+            "No response? Press Ctrl+Alt+Del, then Esc, then Ctrl+P",
+        ]
     } else {
-        "Press Esc or sign in, then press Ctrl+P to show this screen"
+        &[
+            "Privacy mode",
+            "This computer is being controlled remotely",
+            "Press Esc or sign in, then press Ctrl+P to show this screen",
+        ]
     };
-    let lines = [
-        "Privacy mode",
-        "This computer is being controlled remotely",
-        way_out,
-    ];
 
     let mut paint: PAINTSTRUCT = mem::zeroed();
     let context = BeginPaint(window, &mut paint);
@@ -540,7 +619,7 @@ unsafe fn paint(window: HWND) {
     FillRect(context, &area, black_brush());
     SetTextColor(context, RGB(160, 160, 160));
     SetBkMode(context, TRANSPARENT as c_int);
-    let line_height = (area.bottom / 16).max(16);
+    let line_height = (area.bottom.min(area.right) / 16).max(16);
     let face = wide("Segoe UI");
     let font = CreateFontW(
         -(line_height / 2),
@@ -630,16 +709,28 @@ fn announce_ready() {
     }
 }
 
-fn next_message() -> MSG {
+/// Handles messages until there is something to do for this thread.
+fn next_work() -> Work {
     let mut message: MSG = unsafe { mem::zeroed() };
-    if unsafe { GetMessageW(&mut message, null_mut(), 0, 0) } <= 0 {
-        end(CoverExit::StartFailed);
+    loop {
+        if unsafe { GetMessageW(&mut message, null_mut(), 0, 0) } <= 0 {
+            end(CoverExit::StartFailed);
+        }
+        match message.message {
+            WM_TIMER if message.hwnd.is_null() => return Work::Check,
+            SCREENS_CHANGED if message.hwnd.is_null() => return Work::ScreensChanged,
+            WM_HOTKEY if message.wParam == ESCAPE_ID as WPARAM => end(CoverExit::EscapePressed),
+            _ => {
+                unsafe { DispatchMessageW(&message) };
+            }
+        }
     }
-    message
 }
 
-fn is_tick(message: &MSG) -> bool {
-    message.message == WM_TIMER && message.hwnd.is_null()
+fn started_hidden() -> bool {
+    let mut startup: STARTUPINFOW = unsafe { mem::zeroed() };
+    unsafe { GetStartupInfoW(&mut startup) };
+    startup.dwFlags & STARTF_USESHOWWINDOW != 0 && i32::from(startup.wShowWindow) == SW_HIDE
 }
 
 /// Only the service can start a LocalSystem process with the UIAccess flag. Without both, the cover

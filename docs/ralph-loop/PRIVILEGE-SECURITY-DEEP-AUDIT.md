@@ -154314,58 +154314,81 @@ process whose token has `TokenUIAccess` is placed there.
 
 **Why the token is the server's own.** Setting that flag needs `SeTcbPrivilege`, which the service-owned server has. A
 UIAccess token of the logged-on user would be an escalation: a program of the same user can duplicate it and automate
-elevated windows (J. Forshaw, "Accessing Access Tokens for UIAccess", 2019). So the cover runs as LocalSystem on a
-copy of the server's token, after `CreateRestrictedToken(DISABLE_MAX_PRIVILEGE)`. Standard users cannot open that
+elevated windows (J. Forshaw, "Accessing Access Tokens for UIAccess", 2019). Standard users cannot open a LocalSystem
 process, and UIPI keeps their window messages out. Microsoft reserves UIAccess for assistive programs; this is guidance
 for signed manifests, not a check on the token, and it is a compatibility risk.
 
-**Design.** `libs/privacy_cover` is a separate small executable. It takes no arguments, reads no files, accepts no
-requests and links only the locked `winapi`. `src/privacy_mode/win_topmost_window.rs` owns it: fixed install path and
-reparse check, null command line, environment of its own token, no inherited handles, suspended start, assignment to an
-unnamed kill-on-close job, then resume. It is ready when the first thread of that exact process owns the ready window
-and the process is still running. Privacy on is the running process; privacy off is `TerminateJobObject` and a wait for
-its end. There is no hidden window or idle helper to adopt, replay or forget.
+**The authority that remains.** The cover's token keeps no privilege but `SeChangeNotifyPrivilege`, holds
+Administrators only to deny, and its job admits no second process. Extension points are off from creation, which keeps
+out AppInit DLLs, global window hooks and old input methods, and `ImmDisableIME(-1)` precedes the first window. What
+remains is the LocalSystem account: code that took over the cover could read and write what is granted to SYSTEM
+itself. The account cannot be a lesser one. The process must attach to `winsta0` and `Default`, which admit SYSTEM,
+Administrators and the logon of the present user. A duplicated handle can bring a thread to `Winlogon`, but not the
+process to its first window station. The user's own identity is reachable by that user's programs and does not exist at
+the sign-in screen, and widening the access lists of the user's window station would create new authority. The exposed
+surface is small: no arguments, files, pipes or requests, only window messages that UIPI admits from equal integrity.
+
+**Design.** `libs/privacy_cover` links only the locked `winapi`. `src/privacy_mode/win_topmost_window.rs` owns it: fixed
+install path and reparse check, null command line, environment of its own token, no inherited handles, and creation
+inside an unnamed kill-on-close job. It is ready when the first thread of that exact process owns the ready window and
+the process is still running. Privacy on is the running process; privacy off is `TerminateJobObject` and a wait for its
+end. There is no hidden window or idle helper to adopt, replay or forget.
 
 **The secure desktop.** A window belongs to one desktop. UAC prompts, the lock screen and Ctrl+Alt+Del use `Winlogon`,
 so the old cover left them visible. That also exposed the session: the UAC prompt shows a dimmed picture of the user's
 desktop, and a window left out of captures should be missing from that picture. The cover therefore has a thread and
-windows on both desktops, which only LocalSystem can do, and it reports ready only when both are covered. Any other
-desktop that comes to the screens (a password manager's, a locked screen saver) is covered within about 100 ms.
+windows on both desktops and reports ready only when both are covered. Any other desktop that comes to the screens (a
+password manager's, a locked screen saver, "Disconnect") is covered within about 100 ms. An error while asking which
+desktop is on the screens counts as a failed check, whatever its reason.
 
 **Cases.**
 
 | Case | Result |
 | --- | --- |
 | Installed service, build 19041 and later | Covered; `WDA_EXCLUDEFROMCAPTURE` keeps the cover out of DXGI and GDI captures. |
-| Installed service, Windows 10 and Server before 19041 | Same cover. That setting would capture as black there, so the magnifier capturer leaves out the window it proves to be ours. If this fails, for example on the secure desktop, the remote user gets no picture; the machine stays covered. |
+| Installed service, Windows 10 and Server before 19041 | Same cover. That setting would capture as black there, so the magnifier capturer leaves out the window it proves to be ours, named by position and size. If this fails, for example on the secure desktop, the remote user gets no picture; the machine stays covered. |
 | Portable run, elevated or not | Not offered. No `SeTcbPrivilege` and no secure desktop; taking a system token is what R-X9 removed. |
-| Another window in the UIAccess band (on-screen keyboard, Magnifier lens) | The cover returns to the top at the next check, 100 ms later. After two seconds without success it ends and reports. |
-| New, removed or resized screen | The new cover goes up before the old one comes down, at the display-change message or the next check. |
+| A window that keeps returning above the cover (UIAccess band: on-screen keyboard, Magnifier lens, others) | Each check judges the state before it repairs it. Failures weigh four times as much as successes, so the cover ends after two seconds of constant loss, or later once more than a fifth of the checks fail. |
+| New, removed or resized screen | The new cover goes up before the old one comes down, at the display-change message or the next check. A new screen is bare until then, up to 100 ms. |
+| Cover cloaked, moved or hidden | Counts as not in place while its desktop is on the screens. |
 | Capture exclusion refused | On the visible desktop: refusal, or an end with a report. |
+| Remote user blocks local input | Windows drops physical keys before it matches hotkeys and lifts the block only for Ctrl+Alt+Del (`BlockInput` documentation). Hooks and raw input are excluded by R-S19a, and nothing documents that they would help. The server does not block again by itself, so Ctrl+Alt+Del, Esc, Ctrl+P works. The cover always shows this. |
+
+**Offer.** At its start the server runs the same executable hidden, which makes it create fully transparent covers on
+both desktops, pass every check, and end with its own exit code. Until that succeeds the host offers nothing; a login
+never waits for it. A failed trial is repeated at the earliest a minute later, when someone asks. A real cover that
+fails for a reason of the machine withdraws the offer.
 
 **Failure and races.** The server's crash closes the only job handle and ends the cover; so does the end of the
-service's own job. A cover that ends by itself wakes a watcher thread, which turns the mode off and tells the viewer.
-The report carries the cover's generation and is checked under the privacy lock, so it cannot end a later cover of the
-same connection. Ctrl+P lives in the cover and works while the server hangs; the former hotkey thread needed the
-server's lock. `win_privacy_hotkey.rs` is deleted. A failed stop keeps ownership for the next attempt. The mode never
-blocks local input.
+service's own job. A cover that ends by itself wakes a watcher thread. It turns the mode off and tells the owner
+through the connection's own bounded control channel, which exists at the sign-in screen and does not pass through the
+connection manager. A connection that cannot be told cannot turn the mode on. The report carries the cover's
+generation and is checked under the privacy lock, so it cannot end a later cover of the same connection. The threads of
+the cover watch each other by counting checks, so a suspended computer is not mistaken for a hang. A failed stop keeps
+ownership for the next attempt.
 
 **Virtual display backend.** Deleted. It detached the physical screens with `CDS_UPDATEREGISTRY`, so a crash left them
-off, and R-S11j admits that there is no crash recovery. Its driver is not shipped and R-S16 pins that surface off.
+off. Its driver is not shipped and R-S16 pins that surface off. R-S11j now forbids topology changes by privacy mode.
 
-**Advertised capability.** In the `--server` process `get_supported_privacy_mode_impl` returns the one backend that
-works now, or none. In viewer and settings processes it returns the names that a Windows host can report, so a viewer
-does not lose names because of its own machine.
+**Only a native run can settle, most decisive first.** (1) A LocalSystem process with the flag gets the UIAccess band.
+(2) A window on `Winlogon` can be left out of captures and lies above `consent.exe` and `LogonUI.exe`. (3) The reduced
+token reaches `Winlogon` and can be given SYSTEM as its default owner. (4) Transparent covers pass and fail the same
+checks as opaque ones. (5) The magnifier leaves out a window of that band before 19041. (6) DWM reports a cover on the
+visible desktop as not cloaked, also after a change of virtual desktop. (7) `OpenInputDesktop` succeeds in a
+disconnected session, as documented; if not, privacy mode ends there and says so. (8) Ctrl+Alt+Del, Esc, Ctrl+P works
+under `BlockInput`. The trial covers 1, 3 and part of 2 on each machine. Also needed: several screens with mixed
+densities, a killed and a hung server, sign-out, RDP, and refusal for a standard user who starts the cover.
 
-**Assumptions for the first native run, most decisive first.** (1) A LocalSystem process with the flag gets the
-UIAccess band; the cover asks `GetWindowBand` and refuses if not. (2) A window on `Winlogon` can be left out of
-captures and lies above `consent.exe` and `LogonUI.exe`. (3) `CreateRestrictedToken` leaves access to `Winlogon`.
-(4) The magnifier leaves out a window of that band before 19041. Also needed: a multi-screen and mixed-density layout,
-a killed server, a hung server with Ctrl+P, sign-out, RDP, and refusal for a standard user who starts the cover.
+**Not covered by design.** The mouse pointer is visible. Narrator and other screen readers still speak what the remote
+user opens. A program that already runs as the logged-on user can record the session, because the cover is left out of
+every capture. A remote Ctrl+P is expected to end the mode, because `RegisterHotKey` is not known to ignore injected
+input; R-S19a fixes this chord.
 
-**Not covered by design.** The mouse pointer is visible. A program that already runs as the logged-on user can record
-the session, because the cover is left out of every capture. A remote Ctrl+P is expected to end the mode, because
-`RegisterHotKey` is not known to ignore injected input; R-S19a fixes this chord.
+**Correction after independent review.** The first version reset its count whenever a repair worked, so a window that kept
+returning was never reported. It sent the report through the connection manager with one attempt of one second, exempted
+"Disconnect", ignored most errors about the visible desktop, and called hotkeys sufficient under input blocking. It
+advertised privacy mode without a trial, kept Administrators enabled, and named covers by position alone. This entry
+describes the corrected design.
 
 **Support.** Source reasoning, the cited sources and the `winapi` 0.3.9 signatures. `rustfmt --check` parses all
 changed Rust files. Nothing was compiled, no test has run, and there is no Windows evidence.

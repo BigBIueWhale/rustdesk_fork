@@ -1646,32 +1646,11 @@ grep -Fq 'cargo test --offline --locked --lib --features flutter --color never t
 if [ -n "$r_s11c25" ]; then echo "  FAIL R-S11c-25 Windows terminal service principal authority:$r_s11c25"; rc=1; else
   echo "  ok  R-S11c-25 Windows service terminals use a served-session token, transactional epoch lease, detached logoff revocation, logon-scoped synchronous pipes, isolated user environment, and kill-on-close helper job; LocalSystem direct PTY is denied"; fi
 
-echo "== (3b-iii-a5) Windows privacy-broker, shortcut, and process provenance (R-S11d) =="
+echo "== (3b-iii-a5) Windows shortcut and process provenance (R-S11d) =="
 r_s11d=
 if verify_scan_capture "$VERIFY_TMP/rd_verify_r_s11d_wmic" -rInE --include='*.rs' 'wmic|by_wmic|get_pids_with_args_by_wmic|get_pids_with_first_arg_by_wmic|get_pids_with_first_arg_check_session|not\(target_pointer_width = "64"\)|all\(target_os = "windows", not\(target_pointer_width = "64"\)\)' src/common.rs src/platform; then
   cat "$VERIFY_TMP/rd_verify_r_s11d_wmic"
   r_s11d="$r_s11d windows:unsupported-32bit-wmic-process-probe-leftover"
-fi
-privacy_broker_create=$(awk '/let create_res = CreateProcessAsUserW\(/,/^[[:space:]]*\);/' src/privacy_mode/win_topmost_window.rs)
-privacy_broker_create_one_line=$(printf '%s\n' "$privacy_broker_create" | tr '\n' ' ')
-echo "$privacy_broker_create" | grep -q 'broker_path_utf16.as_ptr() as _' || r_s11d="$r_s11d privacy-broker:not-explicit-application-name"
-echo "$privacy_broker_create_one_line" | grep -Eq 'broker_path_utf16\.as_ptr\(\) as _[[:space:]]*,[[:space:]]*NULL as _[[:space:]]*,' || r_s11d="$r_s11d privacy-broker:command-line-not-null"
-echo "$privacy_broker_create" | grep -q 'current_dir_utf16.as_ptr() as _' || r_s11d="$r_s11d privacy-broker:no-explicit-current-directory"
-grep -Fq 'let broker_file = crate::platform::windows::check_update_broker_process()?;' src/privacy_mode/win_topmost_window.rs || r_s11d="$r_s11d privacy-broker:verified-broker-result-not-propagated"
-grep -Fq 'require_existing_file_no_reparse(' src/privacy_mode/win_topmost_window.rs || r_s11d="$r_s11d privacy-broker:dll-reparse-check-missing"
-grep -Fq '"privacy injection DLL"' src/privacy_mode/win_topmost_window.rs || r_s11d="$r_s11d privacy-broker:dll-provenance-label-missing"
-grep -q 'fn privacy_broker_session_id() -> ResultType<u32>' src/privacy_mode/win_topmost_window.rs || r_s11d="$r_s11d privacy-broker:served-session-helper-missing"
-grep -q 'get_current_process_session_id()' src/privacy_mode/win_topmost_window.rs || r_s11d="$r_s11d privacy-broker:not-bound-to-served-process-session"
-grep -q 'Failed to get current process session id for privacy broker' src/privacy_mode/win_topmost_window.rs || r_s11d="$r_s11d privacy-broker:no-served-session-fail-closed-error"
-grep -q 'if session_id == u32::MAX' src/privacy_mode/win_topmost_window.rs || r_s11d="$r_s11d privacy-broker:invalid-session-not-rejected"
-grep -q 'let session_id = privacy_broker_session_id()?;' src/privacy_mode/win_topmost_window.rs || r_s11d="$r_s11d privacy-broker:launcher-bypasses-served-session-helper"
-grep -q 'let token = get_user_token(session_id, true);' src/privacy_mode/win_topmost_window.rs || r_s11d="$r_s11d privacy-broker:token-not-from-served-session"
-grep -q 'Failed to get token of privacy broker session {session_id}' src/privacy_mode/win_topmost_window.rs || r_s11d="$r_s11d privacy-broker:token-error-not-session-specific"
-if grep -q 'cmd_utf16' src/privacy_mode/win_topmost_window.rs; then
-  r_s11d="$r_s11d privacy-broker:command-line-module-parsing-leftover"
-fi
-if grep -q 'WTSGetActiveConsoleSessionId' src/privacy_mode/win_topmost_window.rs; then
-  r_s11d="$r_s11d privacy-broker:physical-console-session-authority-leftover"
 fi
 grep -q 'let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };' src/platform/windows.rs || r_s11d="$r_s11d user-shortcut:com-init-hresult-not-captured"
 grep -q 'if hr.is_ok()' src/platform/windows.rs || r_s11d="$r_s11d user-shortcut:com-init-hresult-success-not-checked"
@@ -1691,8 +1670,8 @@ fi
 if grep -q 'fn get_shortcut_icon_location' src/platform/windows.rs; then
   r_s11d="$r_s11d user-shortcut:vbs-icon-helper-leftover"
 fi
-if [ -n "$r_s11d" ]; then echo "  FAIL R-S11d Windows privacy-broker/shortcut/process provenance:$r_s11d"; rc=1; else
-  echo "  ok  R-S11d unsupported 32-bit WMIC probes are absent; privacy broker launch is explicit and served-session-bound; user shortcuts use native ShellLink with validated inputs; runtime-generated broker cleanup remains package-authoritative"; fi
+if [ -n "$r_s11d" ]; then echo "  FAIL R-S11d Windows shortcut/process provenance:$r_s11d"; rc=1; else
+  echo "  ok  R-S11d unsupported 32-bit WMIC probes are absent; user shortcuts use native ShellLink with validated inputs"; fi
 
 echo "== (3b-iii-a5a1) Unix terminal default shell uses trusted absolute executable paths (R-S11c-20) =="
 r_s11c20=
@@ -1821,39 +1800,6 @@ grep -Fq 'whiteboard_launch_env(launch_token)' src/whiteboard/client.rs || r_s11
 grep -Fq 'Cross-platform root-to-user helper authority is closed (R-S11x/R-S11e-38)' scripts/apple-conform-check.sh || r_s11e38="$r_s11e38 apple-source-conformance-gate-missing"
 if [ -n "$r_s11e38" ]; then echo "  FAIL R-S11e-38 cross-platform root-to-user helper authority:$r_s11e38"; rc=1; else
   echo "  ok  R-S11e-38 Linux/macOS carry no generic root-to-user CM/whiteboard launcher; Windows uses typed current-image roles and same-user launches retain exact proof environments"; fi
-
-echo "== (3b-iii-a5d2d) Windows privacy broker is exact-job/PID owned (R-S11v/R-S11e-36) =="
-r_s11e36=
-privacy_broker_source=src/privacy_mode/win_topmost_window.rs
-privacy_broker_launch=$(awk '/let create_res = CreateProcessAsUserW\(/,/let create_error =/' "$privacy_broker_source")
-grep -Fq 'unsafe fn create_privacy_broker_job() -> ResultType<HANDLE>' "$privacy_broker_source" || r_s11e36="$r_s11e36 broker-job-constructor-missing"
-grep -Fq 'CreateJobObjectW(null_mut(), null_mut())' "$privacy_broker_source" || r_s11e36="$r_s11e36 unnamed-broker-job-missing"
-grep -Fq 'JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE' "$privacy_broker_source" || r_s11e36="$r_s11e36 kill-on-close-policy-missing"
-grep -Fq 'SetInformationJobObject(' "$privacy_broker_source" || r_s11e36="$r_s11e36 job-policy-application-missing"
-grep -Fq 'cb: mem::size_of::<STARTUPINFOW>() as u32' "$privacy_broker_source" || r_s11e36="$r_s11e36 startup-info-size-missing"
-grep -Fq 'let mut pending = WindowHandlers {' "$privacy_broker_source" || r_s11e36="$r_s11e36 pending-owner-missing"
-echo "$privacy_broker_launch" | grep -Fq 'FALSE,' || r_s11e36="$r_s11e36 process-handle-inheritance-not-disabled"
-grep -Fq 'CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS' "$privacy_broker_source" || r_s11e36="$r_s11e36 suspended-process-with-exact-environment-missing"
-grep -Fq 'pending.process_id = proc_info.dwProcessId;' "$privacy_broker_source" || r_s11e36="$r_s11e36 immutable-process-id-capture-missing"
-grep -Fq 'if pending.hthread == 0 || pending.hprocess == 0 || pending.process_id == 0' "$privacy_broker_source" || r_s11e36="$r_s11e36 complete-process-identity-check-missing"
-grep -Fq 'AssignProcessToJobObject(pending.hjob as _, proc_info.hProcess)' "$privacy_broker_source" || r_s11e36="$r_s11e36 exact-process-job-assignment-missing"
-grep -Fq 'pending.job_assigned = true;' "$privacy_broker_source" || r_s11e36="$r_s11e36 committed-job-assignment-state-missing"
-grep -Fq 'let previous_suspend_count = ResumeThread(proc_info.hThread);' "$privacy_broker_source" || r_s11e36="$r_s11e36 suspended-resume-check-missing"
-grep -Fq 'let hwnd = wait_find_privacy_hwnd(&pending, 1_000)?;' "$privacy_broker_source" || r_s11e36="$r_s11e36 exact-process-window-readiness-missing"
-grep -Fq 'self.handlers = pending;' "$privacy_broker_source" || r_s11e36="$r_s11e36 post-readiness-owner-commit-missing"
-grep -Fq 'WaitForSingleObject(self.hprocess as _, 0)' "$privacy_broker_source" || r_s11e36="$r_s11e36 retained-process-liveness-missing"
-grep -Fq 'FindWindowExA(' "$privacy_broker_source" || r_s11e36="$r_s11e36 window-enumeration-missing"
-grep -Fq 'GetWindowThreadProcessId(hwnd, &mut owner_process_id);' "$privacy_broker_source" || r_s11e36="$r_s11e36 window-process-binding-missing"
-grep -Fq 'if owner_process_id == process_id' "$privacy_broker_source" || r_s11e36="$r_s11e36 window-process-comparison-missing"
-grep -Fq 'handlers.owned_live_process_id()?;' "$privacy_broker_source" || r_s11e36="$r_s11e36 post-selection-liveness-recheck-missing"
-grep -Fq 'CloseHandle(self.hjob as _)' "$privacy_broker_source" || r_s11e36="$r_s11e36 owned-job-close-missing"
-for obsolete in try_kill_broker terminate_processes_by_exact_process_name copy_runtime_broker taskkill.exe 'FindWindowA('; do
-  if grep -Fq "$obsolete" src/server.rs src/platform/windows.rs "$privacy_broker_source" libs/portable/src/main.rs; then
-    r_s11e36="$r_s11e36 ambient-broker-authority-leftover:$obsolete"
-  fi
-done
-if [ -n "$r_s11e36" ]; then echo "  FAIL R-S11e-36 Windows privacy-broker authority:$r_s11e36"; rc=1; else
-  echo "  ok  R-S11e-36 Windows privacy mode owns one suspended exact broker in a retained kill-on-close job, admits only its live PID's window, and retains no basename/title cleanup authority"; fi
 
 echo "== (3b-iii-a5d3) Windows service/session token source is provenance-checked (R-S11d-14) =="
 r_s11d14=
@@ -2061,7 +2007,6 @@ if verify_scan_capture "$VERIFY_TMP/rd_verify_r_s11e20_cert_creation" -rInE '<Ce
 fi
 grep -Fq 'cc::Build::new().file(file).compile("windows");' build.rs || r_s11e20="$r_s11e20 windows-native-build-not-certificate-cleanup-free"
 
-grep -Fq '<RemoveFile Id="Remove.RuntimeBroker" Name="RuntimeBroker_rustdesk.exe" On="uninstall" />' "$windows_msi" || r_s11e20="$r_s11e20 declarative-runtime-broker-cleanup-missing"
 [ ! -e res/msi/CustomActions ] || r_s11e20="$r_s11e20 custom-action-project-directory-leftover"
 [ ! -e res/msi/Package/Fragments/CustomActions.wxs ] || r_s11e20="$r_s11e20 custom-action-fragment-leftover"
 if verify_scan_capture "$VERIFY_TMP/rd_verify_r_s11e20_custom_action_surface" -rInE 'CustomAction|Custom_Actions|BinaryRef|RemoveRuntimeGeneratedFiles|CustomActionData' res/msi; then
@@ -2199,22 +2144,6 @@ grep -Fq "\$msi = Join-Path \$SRC 'target\canonical-msi\rustdesk.msi'" "$windows
 if verify_scan_capture "$VERIFY_TMP/rd_verify_r_s11e20_discovery" -nE 'Get-ChildItem -Path \$SRC -Filter' "$windows_build"; then
   r_s11e20="$r_s11e20 recursive-artifact-discovery-leftover"
 fi
-
-broker_refresh=$(awk '/pub fn check_update_broker_process/,/^}/' src/platform/windows.rs)
-grep -Fq 'static BROKER_UPDATE_MUTEX: Mutex<()> = Mutex::new(());' src/platform/windows.rs || r_s11e20="$r_s11e20 broker-refresh-mutex-missing"
-printf '%s\n' "$broker_refresh" | grep -Fq 'let _update_guard = BROKER_UPDATE_MUTEX.lock().unwrap();' || r_s11e20="$r_s11e20 broker-refresh-not-serialized"
-printf '%s\n' "$broker_refresh" | grep -Fq 'require_current_exe_is_fixed_service_runtime()?' || r_s11e20="$r_s11e20 broker-refresh-not-fixed-service-image-bound"
-printf '%s\n' "$broker_refresh" | grep -Fq 'trusted_system_tool_path("RuntimeBroker.exe")?' || r_s11e20="$r_s11e20 broker-refresh-source-not-system32-bound"
-printf '%s\n' "$broker_refresh" | grep -Fq 'require_existing_file_no_reparse(&destination, "installed privacy broker")?' || r_s11e20="$r_s11e20 broker-refresh-destination-not-reparse-checked"
-printf '%s\n' "$broker_refresh" | grep -Fq 'sha256_file(&source)? == sha256_file(&destination)?' || r_s11e20="$r_s11e20 broker-refresh-byte-proof-missing"
-printf '%s\n' "$broker_refresh" | grep -Fq 'sha256_file(&source)? != sha256_file(&pending)?' || r_s11e20="$r_s11e20 broker-pending-bytes-not-proven-before-commit"
-printf '%s\n' "$broker_refresh" | grep -Fq 'ReplaceFileW(' || r_s11e20="$r_s11e20 broker-existing-image-not-atomically-replaced"
-printf '%s\n' "$broker_refresh" | grep -Fq 'return Err(err.into());' || r_s11e20="$r_s11e20 broker-commit-failure-not-propagated"
-if printf '%s\n' "$broker_refresh" | grep -Fq 'fs::remove_file(&destination)'; then r_s11e20="$r_s11e20 broker-last-known-good-destroyed-before-replace"; fi
-if printf '%s\n' "$broker_refresh" | grep -Eq 'run_cmds|taskkill|ShellExecute|Command::new'; then r_s11e20="$r_s11e20 broker-refresh-shell-or-elevation-leftover"; fi
-grep -Fq 'let broker_file = crate::platform::windows::check_update_broker_process()?;' src/privacy_mode/win_topmost_window.rs || r_s11e20="$r_s11e20 broker-launch-does-not-propagate-integrity-result"
-if grep -Fq 'if let Err(e) = crate::platform::windows::check_update_broker_process()' src/privacy_mode/win_topmost_window.rs; then r_s11e20="$r_s11e20 broker-integrity-failure-swallowed"; fi
-grep -Fq 'require_existing_file_no_reparse(' src/privacy_mode/win_topmost_window.rs || r_s11e20="$r_s11e20 privacy-injection-dll-not-reparse-checked"
 
 if [ -n "$r_s11e20" ]; then echo "  FAIL R-S11e-20 Windows Installer sole machine-state authority:$r_s11e20"; rc=1; else
   echo "  ok  R-S11e-20/R-S11e-86/R-S11e-87/R-S11e-88/R-S11e-89/R-S11e-90 setup elevates only an exact one-file typed Windows Installer API transaction; no msiexec child, post-install application/tray launch, unowned certificate-store cleanup, unowned Amyuni device removal, or RustDesk-authored custom-action DLL exists; exact runtime-broker cleanup is declarative RemoveFile state owned by the application component; MSI owns service/firewall/machine state; application install verbs, shell programs, caller-image helpers, in-app install, custom SCM/firewall/file actions, basename MSI kills, and recursive artifact discovery are absent"
@@ -4475,51 +4404,6 @@ fi
 if [ -n "$r_s11e23" ]; then echo "  FAIL R-S11e-23 Windows current-package registry authority:$r_s11e23"; rc=1; else
   echo "  ok  R-S11e-23 installed-state and service-owned RDP policy use only the current MSI product's explicit 64-bit HKLM namespace and fixed non-reparse executable root"; fi
 
-# (3b-iii-d3) R-S11j/R-S11e-24: privacy-mode display recovery is a same-process snapshot,
-# not a generic config record that an elevated --server can reinterpret as an arbitrary HKLM write.
-echo "== (3b-iii-d3) Windows privacy-display recovery authority (R-S11j/R-S11e-24) =="
-r_s11e24=
-reg_recovery_module=$(awk '/pub\(crate\) mod reg_display_settings/,/^}/' src/platform/windows.rs)
-reg_recovery_struct=$(awk '/pub\(crate\) struct RegRecovery/,/^    }/' src/platform/windows.rs)
-reg_recovery_read=$(awk '/pub\(crate\) fn read_reg_connectivity/,/^    }/' src/platform/windows.rs)
-reg_recovery_restore_one=$(awk '/fn restore_one_reg_connectivity/,/^    }/' src/platform/windows.rs)
-reg_recovery_restore_all=$(awk '/pub\(crate\) fn restore_reg_connectivity/,/^    }/' src/platform/windows.rs)
-grep -qF 'pub(crate) mod reg_display_settings {' src/platform/windows.rs              || r_s11e24="$r_s11e24 recovery-module-not-crate-private"
-grep -qF 'subkey: String,' <<<"$reg_recovery_struct"                                 || r_s11e24="$r_s11e24 enumerated-subkey-field-missing"
-grep -qF 'old_recent: RegValue,' <<<"$reg_recovery_struct"                           || r_s11e24="$r_s11e24 process-snapshot-field-missing"
-grep -qF 'const REG_GRAPHICS_DRIVERS_PATH: &str = "SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers";' src/platform/windows.rs || r_s11e24="$r_s11e24 fixed-graphicsdrivers-parent-missing"
-grep -qF 'const REG_CONNECTIVITY_PATH: &str = "Connectivity";' src/platform/windows.rs || r_s11e24="$r_s11e24 fixed-connectivity-parent-missing"
-grep -qF 'const REG_RECENT_VALUE: &str = "Recent";' src/platform/windows.rs           || r_s11e24="$r_s11e24 fixed-recent-value-missing"
-grep -qF "subkey.contains('\\\\')" <<<"$reg_recovery_module"                       || r_s11e24="$r_s11e24 nested-subkey-rejection-missing"
-grep -qF 'subkey.chars().any(|value| value.is_control())' <<<"$reg_recovery_module"  || r_s11e24="$r_s11e24 control-subkey-rejection-missing"
-grep -qF 'subkey.encode_utf16().count() > MAX_REGISTRY_SUBKEY_NAME_UTF16' <<<"$reg_recovery_module" || r_s11e24="$r_s11e24 subkey-length-bound-missing"
-grep -qF 'reg_item.get_raw_value(REG_RECENT_VALUE)' <<<"$reg_recovery_read"          || r_s11e24="$r_s11e24 fixed-recent-snapshot-read-missing"
-grep -qF 'Err(err) if err.kind() == ErrorKind::NotFound => {}' <<<"$reg_recovery_read" || r_s11e24="$r_s11e24 absent-value-policy-missing"
-if grep -qF 'enum_values()' <<<"$reg_recovery_read"; then
-  r_s11e24="$r_s11e24 overbroad-connectivity-value-read-present"
-fi
-grep -qF 'let path = connectivity_subkey_path(&reg_recovery.subkey)?;' <<<"$reg_recovery_restore_one" || r_s11e24="$r_s11e24 restore-target-not-internally-derived"
-grep -qF 'hklm.open_subkey_with_flags(path, KEY_SET_VALUE)?' <<<"$reg_recovery_restore_one" || r_s11e24="$r_s11e24 least-privilege-fixed-target-open-missing"
-grep -qF 'reg_item.set_raw_value(REG_RECENT_VALUE, &reg_recovery.old_recent)?;' <<<"$reg_recovery_restore_one" || r_s11e24="$r_s11e24 fixed-recent-snapshot-write-missing"
-grep -qF 'for recovery in recoveries {' <<<"$reg_recovery_restore_all"               || r_s11e24="$r_s11e24 all-recoveries-not-attempted"
-grep -qF 'reg_recoveries: Vec<reg_display_settings::RegRecovery>' src/privacy_mode/win_virtual_display.rs || r_s11e24="$r_s11e24 process-local-owner-missing"
-grep -qF 'std::mem::take(&mut self.reg_recoveries)' src/privacy_mode/win_virtual_display.rs || r_s11e24="$r_s11e24 recoveries-not-consumed-once"
-grep -qF 'connectivity_subkey_path(&"x".repeat(256)).is_err()' src/platform/windows.rs || r_s11e24="$r_s11e24 overlong-subkey-test-missing"
-if printf '%s\n' "$reg_recovery_struct" | grep -Eq '^[[:space:]]*(path|key|new|changed|changed_recent):|\(Vec<u8>,[[:space:]]*isize\)'; then
-  r_s11e24="$r_s11e24 caller-selected-registry-target-or-type-field-present"
-fi
-if printf '%s\n' "$reg_recovery_module" | grep -Eq 'Serialize|Deserialize|serde_json|isize_to_reg_type'; then
-  r_s11e24="$r_s11e24 serialized-or-caller-selected-registry-type-recovery-present"
-fi
-if verify_scan_capture "$VERIFY_TMP/r_s11e24_config_replay" -nE 'CONFIG_KEY_REG_RECOVERY|"reg_recovery"|serde_json|Config::(get|set)_option' src/privacy_mode/win_virtual_display.rs; then
-  r_s11e24="$r_s11e24 generic-config-recovery-present:$(tr '\n' ';' <"$VERIFY_TMP/r_s11e24_config_replay")"
-fi
-if grep -Eq 'restore_reg_connectivity|reg_recovery' src/core_main.rs src/privacy_mode.rs; then
-  r_s11e24="$r_s11e24 startup-or-exported-recovery-replay-present"
-fi
-if [ -n "$r_s11e24" ]; then echo "  FAIL R-S11e-24 Windows privacy-display recovery authority:$r_s11e24"; rc=1; else
-  echo "  ok  R-S11e-24 privacy display recovery is a process-local fixed-target snapshot collection; serialized/config/startup arbitrary HKLM replay is absent"; fi
-
 # (3b-iii-d4) R-S11k/R-S11e-25: Linux service-owned roles choose their credential/config
 # namespace from the effective uid's passwd record, not ambient HOME/XDG_CONFIG_HOME inherited
 # from a particular init manager, sudo policy, or manual launcher.
@@ -6358,33 +6242,6 @@ windows_native_launch=$(awk '/HANDLE LaunchProcessWin\(/,/^    }/' src/platform/
 if grep -qF 'if (as_user)' <<<"$windows_native_launch"; then
   r_s11e65="$r_s11e65 conditional-token-environment-present"
 fi
-privacy_broker_source=src/privacy_mode/win_topmost_window.rs
-privacy_broker_token=$(awk '/struct PrivacyBrokerLaunchToken/,/struct PrivacyBrokerEnvironment/' "$privacy_broker_source")
-privacy_broker_environment=$(awk '/struct PrivacyBrokerEnvironment/,/struct WindowHandlers/' "$privacy_broker_source")
-privacy_broker_launch=$(awk '/let create_error = \{/,/if let Some\(err\) = create_error/' "$privacy_broker_source")
-grep -qF '"userenv",' Cargo.toml \
-  || r_s11e65="$r_s11e65 privacy-broker-userenv-binding-missing"
-grep -qF 'CloseHandle(self.0)' <<<"$privacy_broker_token" \
-  || r_s11e65="$r_s11e65 privacy-broker-token-raii-release-missing"
-[ "$(grep -Fc 'CreateEnvironmentBlock(' <<<"$privacy_broker_environment")" -eq 1 ] \
-  || r_s11e65="$r_s11e65 privacy-broker-token-environment-not-exactly-once"
-grep -qF 'CreateEnvironmentBlock(&mut environment, token, FALSE)' <<<"$privacy_broker_environment" \
-  || r_s11e65="$r_s11e65 privacy-broker-noninherited-environment-missing"
-grep -qF 'if environment.is_null()' <<<"$privacy_broker_environment" \
-  || r_s11e65="$r_s11e65 privacy-broker-null-environment-rejection-missing"
-grep -qF 'DestroyEnvironmentBlock(self.0)' <<<"$privacy_broker_environment" \
-  || r_s11e65="$r_s11e65 privacy-broker-environment-raii-release-missing"
-grep -qF 'let token = PrivacyBrokerLaunchToken(token);' <<<"$privacy_broker_launch" \
-  || r_s11e65="$r_s11e65 privacy-broker-launch-token-owner-missing"
-grep -qF 'PrivacyBrokerEnvironment::for_token(token.as_raw(), session_id)?' <<<"$privacy_broker_launch" \
-  || r_s11e65="$r_s11e65 privacy-broker-exact-token-environment-use-missing"
-grep -qF 'CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS' <<<"$privacy_broker_launch" \
-  || r_s11e65="$r_s11e65 privacy-broker-unicode-environment-flag-missing"
-grep -qF 'environment.as_ptr(),' <<<"$privacy_broker_launch" \
-  || r_s11e65="$r_s11e65 privacy-broker-environment-launch-use-missing"
-if grep -Eq 'CreateEnvironmentBlock\([^;]*TRUE\)' <<<"$(tr '\n' ' ' < "$privacy_broker_source")"; then
-  r_s11e65="$r_s11e65 privacy-broker-inherited-caller-environment-present"
-fi
 if [ -n "$r_s11e65" ]; then echo "  FAIL R-S11e-65 Windows token-switched child environment finality:$r_s11e65"; rc=1; else
   echo "  ok  R-S11e-65 token-switched children require a non-inherited exact-token environment and abort before launch if its construction fails"; fi
 
@@ -7414,7 +7271,6 @@ grep -q 'let args = macos_process_cmdline_args(peer_pid)?;' src/ipc/auth.rs || r
 grep -q 'if !cm_process_argv_is_expected(&args, expected_arg)' src/ipc/auth.rs || r_s11c11="$r_s11c11 macos-cm-process-role-not-exact"
 grep -q 'generation.identity' src/server/connection.rs || r_s11c11="$r_s11c11 windows-server-cm-connect-not-generation-bound"
 grep -q 'crate::server::connect_authenticated_cm(100, "--cm")' src/server/clipboard_service.rs || r_s11c11="$r_s11c11 windows-clipboard-cm-not-server-owner-routed"
-grep -q 'crate::server::connect_authenticated_cm(ms_timeout, "--cm")' src/privacy_mode.rs || r_s11c11="$r_s11c11 windows-privacy-cm-not-server-owner-routed"
 if grep -q 'pub(crate) async fn send_to_cm' src/ui_interface.rs || grep -q 'ipc::connect(1000, "_cm")' src/ui_interface.rs; then
   r_s11c11="$r_s11c11 raw-cm-ui-notification-helper-present"
 fi

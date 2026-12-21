@@ -154163,9 +154163,9 @@ this entry wrongly said that the old path did the same and held three buffers. B
 
 ### Viewer frame ownership — topology events no longer strand or lose a frame (2026-12-21)
 
-Selected blocker: R-F5 and "Android intermittent presentation remains OPEN". Code: `b7d18643` and the
-display-hotplug correction after it. Support is reasoning over the source and `rustfmt` only: nothing
-was compiled or run.
+Selected blocker: R-F5 and "Android intermittent presentation remains OPEN". Code: `b7d18643`,
+`ca0f73fb` and the corrections after the first review. Support is reasoning over the source and
+`rustfmt` only: nothing was compiled or run.
 
 **Defects confirmed in the old source**
 
@@ -154174,25 +154174,51 @@ was compiled or run.
    event returned untaken, and `RgbaData::offer_swap` announces only an empty slot. R-S11fr already
    required the take to come first; the code and the R-S11gq ledger text disagreed.
 2. Lost frame. Bytes already taken were dropped when a later topology event superseded the checkpoint,
-   when the revision moved during conversion, or when conversion failed. A static screen sends no more.
+   when the revision moved during conversion, or when conversion failed. After a forwarded display list
+   the host refreshes the video itself (`connection.rs`, `PeerInfo` egress), so that case healed. A
+   failed conversion and a topology event without a refresh did not. No refresh heals defect 1.
 3. Texture path. The one-time first-image event was lost if the topology moved, and it was not repeated
    for a new connection round. A frame of another size was refused with no later request.
-4. Found while proving the invariant: `updateCurDisplay` recorded the new rectangle, then skipped
-   registering the size if a suspension or resume retired the canvas update. The renderer then refused
-   every frame, and `handlePeerInfo` could stop halfway. In the all-displays view a resize inside an
-   unchanged combined rectangle was never registered, and a display added there ended the session.
+4. `updateCurDisplay` recorded the new rectangle, then skipped registering the size if a suspension or
+   resume retired the canvas update. The renderer then refused every frame, and `handlePeerInfo` could
+   stop halfway. In the all-displays view a resize inside an unchanged combined rectangle was never
+   registered, and a display added there ended the session.
 5. Changing the renderer requested a frame before it cleared the old mailboxes, so it could discard it.
 6. LOW, hostile host: `FollowCurrentDisplay` moved the view although following was off, and a terminal
    restore list opened tabs without limit.
 
-**Ownership model.** The native mailbox owns bytes until a take. A take copies them out and consumes the
-token under one lock, so there is no borrowed pointer, second take or second release. The lane operation
-that took them owns them until exactly one exit applies: committed; a higher publication is current or
-owed by its own operation; the lane detached it; a later round, renderer or selection took over; the
-announced size differs; or a replacement was requested. A topology event is not an exit.
+**Defects of the first version, found by its independent review and corrected**
 
-**Invariant.** For each visible display, at rest, the newest frame is committed, or an operation that
-will take it is certain to run, or a frame is owed by the peer.
+- Native chose the renderer by the number of selected displays, Dart by the all-displays view. Going
+  from two displays to one with textures off therefore froze the texture. Both now apply one rule to the
+  admitted selection, and the view leaves the all-displays mode when one display remains.
+- The follow guard checked only the window option, although the host sends the same message for the
+  cursor. Either option now admits it.
+- `refresh_video` checked the login inventory, so an added display could not request its first frame and
+  its texture was refused for good. The inventory now follows each display list, and the decoders of
+  removed displays retire with it; a decoder that may no longer request a frame would end the session.
+- A selection overtaken by a newer list or a closed round raised an error box that also cancelled the
+  automatic reconnect. It now changes nothing and leaves the decision to the event that follows.
+- The failure limit counted frames instead of answers. Frames now carry the number of requests made when
+  they were decoded, and only a frame decoded after the latest request can count against it.
+
+**Ownership model, software path.** The native mailbox owns bytes until a take. A take copies them out and
+consumes the token under one lock, so there is no borrowed pointer, second take or second release. The
+lane operation that took them owns them until exactly one exit applies: committed; a higher publication
+is current or owed by its own operation; the lane detached it; a later round, renderer or selection took
+over; the announced size differs; or a replacement was requested. A topology event is not an exit.
+
+**Invariant.** Take the displays of the admitted native selection. For each of them, at rest and while
+the network round is open, one of these holds:
+
+- *Single image* (one display, textures off): the newest frame is committed, or an operation that will
+  take it is certain to run, or a frame is owed by the peer.
+- *Textures* (several displays, or textures on), once the display's texture is registered: the newest
+  frame of the registered size is in the texture, which marks every admitted frame, or a frame is owed.
+  Registering a texture or a changed size requests one.
+
+The view shows exactly the displays of that selection, because a new display list is published only after
+its selection was admitted.
 
 - Frame events: a slot is refilled only after a take. An untaken token belongs to a running or waiting
   operation, or to a suspended lane. A newer announcement replaces a waiting one only after re-arm or
@@ -154200,20 +154226,22 @@ will take it is certain to run, or a frame is owed by the peer.
 - Topology event before the start, during the checkpoint, during conversion or before the commit: the
   operation waits for the state lane and tries the same bytes again. Each repeat needs a new event.
 - Conversions finishing out of order: commit order is checked per generation, and the newest committed
-  publication is remembered for the whole session. Without that, an older frame tried again after a
-  topology event could have replaced a newer image; this was caught in the first draft of the change.
-- Conversion or canvas failure: one replacement request each, at most three without a commit, then a
-  visible session failure.
+  publication is remembered for the whole session, so a retried older frame cannot replace a newer image.
+- Conversion or canvas failure: a frame decoded before the latest request is covered by that request.
+  Any other failure requests a replacement. The third replacement in a row that fails too ends the
+  session visibly.
 - Another size: never converted. The host's list or stream must still change. A changed list registers a
   changed size, which requests a frame; a changed stream starts with a key frame.
-- Display switch: the native selection retires the other mailboxes and requests frames in one command.
-  Bytes for a deselected display are dropped; bytes for the display being selected are kept.
+- Display switch and hotplug: the native selection retires the other mailboxes and requests frames in one
+  command. Bytes for a deselected display are dropped; bytes for the display being selected are kept. An
+  overtaken selection changes nothing, and the newer list or round decides again.
 - Session close: the lane, state queue and session identity retire together, so nothing commits.
 - Detach and attach, suspend and resume: detached operations cannot commit. Resume and stream
   replacement re-arm the untaken token, and resume requests a frame.
 - Automatic reconnect: the native side retires old frames before it announces the new round, and Dart
-  counts that event where the ordered stream delivers it. Old bytes are dropped, and the new round
-  starts with a key frame. A renderer change works the same way.
+  counts that event where the ordered stream delivers it. Old bytes are dropped, the new round starts
+  with a key frame, and the first texture announcement is re-opened after the event. A renderer change
+  works the same way.
 
 Bounds: two running and one waiting operation per display and three conversions per isolate, as before.
 Requests are coalesced by the existing 16-display mailbox. No timer, poll, forced reconnect or topology
@@ -154221,6 +154249,13 @@ re-arm was added.
 
 **Limits**
 
+- A texture registration that meets a closed round is refused, and nothing retries it after reconnect. A
+  test from `72b52022` asserts that refusal. That display stays blank until its view is rebuilt. OPEN.
+- After a display is removed, one of its frames that is still in flight fails the viewer's display gate
+  and ends the session visibly. OPEN, outside this slice.
+- A reconnect that finds fewer displays than the native selection fails visibly, as R-S11gt requires.
+- One frame that is just leaving the decoder when a request is made can count as its answer.
+- The view does not return to all displays by itself after only one was left.
 - Two further recoveries while one slow topology operation still blocks three operations exhaust the
   existing bound and end the session visibly. This is unchanged.
 - A host whose display list never matches its stream shows no picture. The texture path already behaved
@@ -154228,9 +154263,8 @@ re-arm was added.
 - After a quick switch from one display to another and back, an older frame of the selected display can
   show until the requested one arrives.
 - The browser build has no size registration, so the size rule requests nothing there.
-- The recorded `ca569086` relaunch failure is still unattributed. An Android controlled device that
-  discards its only copy of a static screen is a separate, open capture-side defect.
+- The recorded `ca569086` relaunch failure is still unattributed.
 
-**Next step.** Compile the Flutter library and run `rgba_presenter_test.dart` and the
-`flutter::mobile_session_lifecycle_tests` group in the VM. Then replay with a second viewer joining
-during changing content, on the old and the new source.
+**Next step.** Compile the Flutter library and run `rgba_presenter_test.dart`, `display_view_test.dart`
+and the `flutter::mobile_session_lifecycle_tests` group in the VM. Then replay with a second viewer
+joining during changing content, on the old and the new source.

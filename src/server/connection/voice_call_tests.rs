@@ -29,7 +29,8 @@ async fn session(server: &ServerPtr, id: i32, conn_type: AuthConnType) -> Connec
     // The connection manager and the peer are not part of this test.
     drop(mailboxes);
     conn.server = Arc::downgrade(server);
-    conn.authed_conn_id = Some(raii::AuthedConnID::published_for_test(id, conn_type));
+    let host_end = conn.host_end.request();
+    conn.authed_conn_id = Some(raii::AuthedConnID::published_for_test(id, conn_type, host_end));
     conn.confine_capabilities_to_conn_type(conn_type);
     conn.update_audio_subscriptions();
     conn

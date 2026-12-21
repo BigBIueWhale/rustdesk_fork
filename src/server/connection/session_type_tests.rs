@@ -11,9 +11,10 @@ fn session_key(id: i32) -> SessionKey {
     }
 }
 
-pub(super) async fn session_owner(id: i32, conn_type: AuthConnType) -> raii::AuthedConnID {
+async fn session_owner(id: i32, conn_type: AuthConnType) -> raii::AuthedConnID {
     let token = format!("session-type-test-{id}");
-    raii::AuthedConnID::new(id, conn_type, session_key(id), token, false, false)
+    let host_end = tokio::sync::watch::channel(None).0;
+    raii::AuthedConnID::new(id, conn_type, session_key(id), host_end, token, false, false)
         .await
         .unwrap()
 }

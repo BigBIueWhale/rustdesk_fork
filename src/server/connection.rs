@@ -39,7 +39,7 @@ mod idle_timeout_tests;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod session_type_tests;
 mod host_end;
-use host_end::HostEndWatch;
+use host_end::{HostEndRequest, HostEndWatch};
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod host_end_tests;
 #[cfg(all(test, target_os = "linux"))]
@@ -1062,6 +1062,7 @@ mod final_remote_cleanup_state_tests {
                 name: "owner".to_owned(),
                 session_id: 1,
             },
+            host_end: hbb_common::tokio::sync::watch::channel(None).0,
             registry_generation,
             published: true,
             retiring: false,
@@ -1314,7 +1315,8 @@ pub(super) fn is_session(conn_id: i32) -> bool {
 
 #[cfg(all(test, target_os = "linux"))]
 pub(super) fn published_session_for_test(conn_id: i32) -> impl Sized {
-    raii::AuthedConnID::published_for_test(conn_id, AuthConnType::Remote)
+    let host_end = hbb_common::tokio::sync::watch::channel(None).0;
+    raii::AuthedConnID::published_for_test(conn_id, AuthConnType::Remote, host_end)
 }
 
 // Admission and shutdown count every unpublished, live, and retiring reservation.
@@ -1701,6 +1703,7 @@ mod cm_peer_identity_registry_tests {
                 name: String::new(),
                 session_id: 1,
             },
+            host_end: hbb_common::tokio::sync::watch::channel(None).0,
             registry_generation: 1,
             published: true,
             retiring: false,
@@ -5102,6 +5105,12 @@ impl AuthConnType {
     fn watches_video(self) -> bool {
         matches!(self, Self::Remote | Self::ViewCamera)
     }
+
+    /// Whether the host shows its screen to the session. A ViewCamera session gets cameras only
+    /// (`Connection::video_source`).
+    fn sees_screen(self) -> bool {
+        self == Self::Remote
+    }
 }
 
 fn login_video_frame_receipt_version_is_compatible(login: &LoginRequest) -> bool {
@@ -7823,9 +7832,10 @@ impl Connection {
     }
 
     async fn check_privacy_mode_on(&mut self) -> bool {
-        if privacy_mode::is_in_privacy_mode() {
-            self.send_login_error("Someone turns on privacy mode, exit")
-                .await;
+        // Turning privacy mode on or off can hold its lock for seconds.
+        let on = tokio::task::spawn_blocking(privacy_mode::is_in_privacy_mode).await;
+        if on.unwrap_or(true) {
+            self.send_login_error(host_end::PRIVACY_MODE_IS_ON).await;
             false
         } else {
             true
@@ -7913,6 +7923,7 @@ impl Connection {
             self.inner.id(),
             auth_conn_type,
             self.session_key(),
+            self.host_end.request(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             self.cm_auth_token.clone(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -7998,6 +8009,13 @@ impl Connection {
             log::error!("Authenticated session resource publication failed: {error}");
             self.send_login_error("Authenticated session resources are unavailable")
                 .await;
+            return None;
+        }
+        // Privacy mode may have been turned on since the login began.
+        if auth_conn_type.sees_screen() && !self.check_privacy_mode_on().await {
+            self.authorized = false;
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            self.stop_input_worker().await;
             return None;
         }
         let decoding = self
@@ -11752,11 +11770,16 @@ impl Connection {
             match turn_on_res {
                 Some(Ok(res)) => {
                     if res {
-                        let err_msg = privacy_mode::check_privacy_mode_err(
+                        let mut err_msg = privacy_mode::check_privacy_mode_err(
                             self.inner.id,
                             self.display_idx,
                             5_000,
                         );
+                        if err_msg.is_empty()
+                            && !host_end::end_other_screen_viewers(self.inner.id).await
+                        {
+                            err_msg = "Another viewer of the screen could not be stopped.".to_owned();
+                        }
                         if err_msg.is_empty() {
                             crate::common::make_privacy_mode_msg(
                                 back_notification::PrivacyModeState::PrvOnSucceeded,
@@ -11960,6 +11983,7 @@ impl Connection {
     }
 
     async fn on_close(&mut self, reason: &str, lock: bool) {
+        self.host_end.stopped();
         if self.closed {
             return;
         }
@@ -14927,6 +14951,7 @@ struct AuthedConn {
     pub conn_id: i32,
     pub conn_type: AuthConnType,
     pub session_key: SessionKey,
+    host_end: HostEndRequest,
     registry_generation: u64,
     published: bool,
     retiring: bool,
@@ -15099,6 +15124,7 @@ mod raii {
             conn_id: i32,
             conn_type: AuthConnType,
             session_key: SessionKey,
+            host_end: HostEndRequest,
             #[cfg(not(any(target_os = "android", target_os = "ios")))] cm_auth_token: String,
             #[cfg(not(any(target_os = "android", target_os = "ios")))] cm_file: bool,
             #[cfg(not(any(target_os = "android", target_os = "ios")))] cm_clipboard: bool,
@@ -15117,6 +15143,7 @@ mod raii {
                     conn_id,
                     conn_type,
                     session_key,
+                    host_end,
                     registry_generation,
                     published: false,
                     retiring: false,
@@ -15148,7 +15175,11 @@ mod raii {
 
         /// A published session that holds none of the native resources of a Remote.
         #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
-        pub(super) fn published_for_test(conn_id: i32, conn_type: AuthConnType) -> Self {
+        pub(super) fn published_for_test(
+            conn_id: i32,
+            conn_type: AuthConnType,
+            host_end: HostEndRequest,
+        ) -> Self {
             let registry_generation = next_authed_conn_generation().unwrap();
             AUTHED_CONNS.lock().unwrap().push(AuthedConn {
                 conn_id,
@@ -15158,6 +15189,7 @@ mod raii {
                     name: String::new(),
                     session_id: conn_id as u64,
                 },
+                host_end,
                 registry_generation,
                 published: true,
                 retiring: false,

@@ -525,16 +525,6 @@ each with three parser controls. Capsules `plugin-screenshot-d8d31d75-retry.json
 and `plugin-recording-60af9de8.json` bind production-source execution, zero host
 listener deltas and joined VM/RAM retirement. Those component cases use picker
 and native-setting doubles; both Linux selector workflows now have actual UI evidence.
-The shared bridge generator of the focused Rust modes (`generate_focused_rust_flutter_bridge`,
-twelve `--android-rust-lifecycle-tests` profiles) kept Flutter 3.24.5 and the older cache after
-`d8d31d75`, so offline resolution failed there before any Rust compiled. It now uses this SDK and
-cache, with a private writable Pub root over the read-only package trees. Support so far is source
-comparison with the passing model tests; no VM run has generated a bridge this way yet (**OPEN**).
-`--android-rust-target-check` (`scripts/android-rust-check.sh`), `--android-emulator-app`,
-`build-debian.sh` and `build-android.sh` still select 3.24.5 and the older cache and stop at the same
-resolution. A passing `--option-ack-tests` run would prove the generator, the option-ack Dart client
-and that profile's tests only. The `integration` profile, the file-listing Dart client and the tests
-of the other ten profiles have not compiled since `d8d31d75`.
 Full Linux application compilation passes at `fd93151b`, TUF `awTE6V9BH8`.
 Offline enforced-lock resolution, nine native plugin inputs, thirteen Dart
 view-mode cases and two Rust command cases pass with the immutable published cache.
@@ -12284,17 +12274,24 @@ sandbox implementation and checker-repair history remain in Git.
 
 ## Open residuals (tracked, not regressions)
 
-- **Rust test profiles that generate the Flutter bridge — BROKEN on master, OPEN.** `--option-ack-tests`
-  at `cba90831` stops before it compiles anything: `generate_focused_rust_flutter_bridge` resolves
-  `flutter/pubspec.lock` with Flutter 3.24.5 and `online/inputs/pub-cache`, but since `d8d31d75` that lock
-  needs Flutter 3.47 and sqflite 2.4.6. The same function serves `--linux-file-receive-caller-tests`,
-  `--remote-restart-tests`, `--viewer-credential-tests`, `--viewer-resume-tests`,
-  `--local-file-listing-tests`, `--android-client-drain-tests`, `--cm-read-tick-tests`,
-  `--cm-file-log-tests`, `--cm-duration-tests`, `--idle-timeout-tests` and
-  `--android-rust-lifecycle-tests` without a shard. It must use the candidate SDK and the migrated
-  cache, as `--flutter-model-tests` does. That cache (`online/candidates/flutter-plugin-migration`) was
-  absent from this machine on 2026-12-21. Until both are fixed, `src/flutter*.rs` is not compiled by any
-  Rust test profile.
+- **Rust test profiles that generate the Flutter bridge — corrected in source, no VM evidence yet, OPEN.**
+  Since `d8d31d75`, `flutter/pubspec.lock` needs Flutter 3.47 and sqflite 2.4.6, but
+  `generate_focused_rust_flutter_bridge` still resolved it with Flutter 3.24.5 and
+  `online/inputs/pub-cache`. `--option-ack-tests` at `cba90831` therefore stopped before it compiled
+  anything. The function now uses the SDK and the migrated cache of `--flutter-model-tests`, with a private
+  writable Pub root over the read-only package trees. It serves twelve profiles: `--option-ack-tests`,
+  `--linux-file-receive-caller-tests`, `--remote-restart-tests`, `--viewer-credential-tests`,
+  `--viewer-resume-tests`, `--local-file-listing-tests`, `--android-client-drain-tests`,
+  `--cm-read-tick-tests`, `--cm-file-log-tests`, `--cm-duration-tests`, `--idle-timeout-tests` and
+  `--android-rust-lifecycle-tests` without a shard. All of them need the staged cache
+  `online/candidates/flutter-plugin-migration`, which was absent from this machine on 2026-12-21.
+  - *What one passing `--option-ack-tests` run leaves open.* It proves the generator, the option-ack Dart
+    client and that profile's tests. The unsharded profile, the file-listing Dart client and the tests of the
+    other ten profiles have not compiled since `d8d31d75`.
+  - *Builders that still select Flutter 3.24.5.* `build-debian.sh` and `build-android.sh` do not get as far
+    as resolving packages: they refuse first at the staged native libraries, which do not come from the pinned
+    recipe (`require_current_vcpkg_natives`). `--android-rust-target-check` and `--android-emulator-app` also
+    select 3.24.5 and the older cache, which cannot resolve the current lock.
 
 - **Linux wallpaper restoration — OPEN; corrected in source; unit tests pass on Linux; no native evidence yet.**
   The pinned wallpaper.rs saved the first Xfce `last-image` and wrote it to every monitor and

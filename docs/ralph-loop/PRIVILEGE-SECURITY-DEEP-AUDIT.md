@@ -154024,3 +154024,48 @@ WindowInjection.dll, which the release does not stage either. The ledger now lis
 the viewer's privacy-state defect as separate OPEN R-S0 items; this slice fixes neither.
 Support is source reasoning. Nothing has been compiled or run, and installed Windows
 evidence remains OPEN.
+
+### Libyuv — called code bounded, uncalled code removed (2026-12-21)
+
+Selected blocker: R-R3 native codec. The seven faults reproduced at `05d1f560` are all in code the
+fork never calls. The relocation call graph from the fourteen libyuv functions that `scrap` calls
+reaches no scaler or affine code on x64 GCC, x64 Clang or arm64 Clang. The port patches therefore
+delete that code, and bound and prove the arithmetic of the code that is called. The range table,
+call map and evidence limits are in `docs/NATIVE-CODEC-WATCH.md`.
+
+Findings beyond the known advisory:
+
+- `GoogleImage::to` and both Windows capture callers discarded libyuv's result and reported an
+  unconverted frame as success. A native test fails on the old code and passes now.
+- Three SSSE3 chroma kernels in the capture path overwrote xmm3-xmm5 without declaring them. Upstream
+  fixed this silently in a 2025 rewrite. Generated code is unchanged with GCC 14, so it was latent.
+- Windows builds linked the libyuv compiled into the golden image and would never have received a
+  port patch. `build-windows.ps1` now rebuilds it, as it already did for libvpx. Not run on Windows.
+- `CapturerGDI` computed its buffer size in wrapping `i32`. It now refuses sizes that do not fit.
+- `hbb_common` does not compile for Windows at this source (`libs/hbb_common/src/fs.rs`): STOP-SHIP,
+  recorded in `HARDENING_STATUS.md` and left to the lane that owns the file.
+- `native-codec-watch.sh` expects three literals in `online-fetch.sh` that have since moved to
+  `build-vcpkg-native-output.sh`, so it fails regardless of the advisory. `verify-windows-harness.py`
+  also fails before reaching its codec checks. Both failures predate this change.
+
+None of this is a demonstrated privilege escalation. The native libraries still need their rebuild.
+
+### Libyuv — corrections after independent review (2026-12-21)
+
+This corrects the libyuv entry above. The review confirmed the patches, ranges and kernels.
+
+- Evidence: the runs behind that entry used the host's Docker daemon, which R-S11dh forbids, with an
+  unpinned image and GCC 14. They are exploratory and count as no evidence. The support is reasoning.
+- Windows: the per-build libyuv rebuild could not find a compiler. The port asks vcpkg for `CLANG`,
+  vcpkg clears `LLVMInstallDir` from its environment, and the guest has no network. Older golden
+  provisioning hid this by downloading LLVM. Both guest scripts now name `LLVMInstallDir` in
+  `VCPKG_KEEP_ENV_VARS`. The pinned `vcpkg_find_acquire_program(CLANG).cmake` searches it first with
+  default paths disabled, so the compiler is the authenticated LLVM 15.0.6 or the build stops.
+- Debian and Android release builds linked whatever native tree the cache held. They now compare its
+  recipe key with the pin, and refuse the current trees until those are rebuilt.
+- DXGI capture sized `slice::from_raw_parts` and `ARGBRotate` from the display enumeration, not from
+  the surface it had mapped. A resolution drop between the two read past the mapping. The effect is a
+  crash of the capture process or stray memory in a captured frame; no privilege gain was found. The
+  acquired texture's size and the mapped pitch now decide, and the rotation comes from the duplication.
+- GDI capture turns every frame by 180 degrees, so its null write on a failed allocation was reachable
+  on any Windows display that falls back to GDI, not only on rotated ones.

@@ -198,7 +198,13 @@ foreach ($entry in $toolEntries) {
     Copy-Item -LiteralPath $toolSource -Destination (Join-Path $downloads $cacheName)
 }
 $env:RUSTDESK_VCPKG_DISTFILES_DIR = $distfiles
-$env:VCPKG_KEEP_ENV_VARS = 'RUSTDESK_VCPKG_DISTFILES_DIR'
+# The libyuv port compiles with clang-cl. vcpkg searches LLVMInstallDir before every other source, but
+# clears it from the build environment unless it is named here. This guest cannot download a compiler.
+foreach ($compiler in @('C:\Program Files\LLVM\bin\clang.exe', 'C:\Program Files\LLVM\bin\clang-cl.exe')) {
+    if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) { Die "the LLVM installer did not provide $compiler" }
+}
+$env:LLVMInstallDir = 'C:\Program Files\LLVM'
+$env:VCPKG_KEEP_ENV_VARS = 'RUSTDESK_VCPKG_DISTFILES_DIR;LLVMInstallDir'
 $env:VCPKG_BINARY_SOURCES = 'clear'
 $env:VCPKG_DOWNLOADS = $downloads
 Log 'verified and staged the offline libvpx/libyuv acquisition closure'

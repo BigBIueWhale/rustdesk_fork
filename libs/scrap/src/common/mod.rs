@@ -454,65 +454,28 @@ pub trait GoogleImage {
         rgb.raw.resize(decoded_len, 0);
         let stride = self.stride();
         let planes = self.planes();
-        unsafe {
-            match (self.chroma(), rgb.fmt()) {
-                (Chroma::I420, ImageFormat::ARGB) => {
-                    super::I420ToARGB(
-                        planes[0],
-                        stride[0],
-                        planes[1],
-                        stride[1],
-                        planes[2],
-                        stride[2],
-                        rgb.raw.as_mut_ptr(),
-                        bytes_per_row as _,
-                        self.width() as _,
-                        self.height() as _,
-                    );
-                }
-                (Chroma::I420, ImageFormat::ABGR) => {
-                    super::I420ToABGR(
-                        planes[0],
-                        stride[0],
-                        planes[1],
-                        stride[1],
-                        planes[2],
-                        stride[2],
-                        rgb.raw.as_mut_ptr(),
-                        bytes_per_row as _,
-                        self.width() as _,
-                        self.height() as _,
-                    );
-                }
-                (Chroma::I444, ImageFormat::ARGB) => {
-                    super::I444ToARGB(
-                        planes[0],
-                        stride[0],
-                        planes[1],
-                        stride[1],
-                        planes[2],
-                        stride[2],
-                        rgb.raw.as_mut_ptr(),
-                        bytes_per_row as _,
-                        self.width() as _,
-                        self.height() as _,
-                    );
-                }
-                (Chroma::I444, ImageFormat::ABGR) => {
-                    super::I444ToABGR(
-                        planes[0],
-                        stride[0],
-                        planes[1],
-                        stride[1],
-                        planes[2],
-                        stride[2],
-                        rgb.raw.as_mut_ptr(),
-                        bytes_per_row as _,
-                        self.width() as _,
-                        self.height() as _,
-                    );
-                }
-            }
+        let convert = match (self.chroma(), rgb.fmt()) {
+            (Chroma::I420, ImageFormat::ARGB) => super::I420ToARGB,
+            (Chroma::I420, ImageFormat::ABGR) => super::I420ToABGR,
+            (Chroma::I444, ImageFormat::ARGB) => super::I444ToARGB,
+            (Chroma::I444, ImageFormat::ABGR) => super::I444ToABGR,
+        };
+        let result = unsafe {
+            convert(
+                planes[0],
+                stride[0],
+                planes[1],
+                stride[1],
+                planes[2],
+                stride[2],
+                rgb.raw.as_mut_ptr(),
+                bytes_per_row as _,
+                width as _,
+                height as _,
+            )
+        };
+        if result != 0 {
+            bail!("native video color conversion failed: {result}");
         }
         rgb.w = width;
         rgb.h = height;

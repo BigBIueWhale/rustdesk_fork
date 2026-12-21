@@ -47,7 +47,7 @@ const CONTAINER_MARK: &str = "identity";
 /// `NFS_SUPER_MAGIC` in linux/magic.h.
 const NFS_MAGIC: u32 = 0x6969;
 /// Symbolic links in an artifacts directory. They are only ever read, never followed: a link is
-/// created complete, in one step and without a data block.
+/// created complete, in one step.
 const DESTINATION_PATH: &str = "destination";
 const PAYLOAD_NAME: &str = "payload.name";
 const PAYLOAD_HANDLE: &str = "payload.handle";

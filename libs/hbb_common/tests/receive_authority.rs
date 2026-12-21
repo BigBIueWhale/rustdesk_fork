@@ -104,6 +104,20 @@ mod linux {
         Ok(containers(base)?.iter().any(|container| path.starts_with(container)))
     }
 
+    /// The directory that a record in a container of `anchor` leads to.
+    fn recorded_destination(anchor: &Path, artifacts: &Path) -> Option<PathBuf> {
+        use std::path::Component;
+        let mut path = anchor.to_owned();
+        for part in fs::read_link(artifacts.join("destination")).ok()?.components() {
+            match part {
+                Component::ParentDir => { path.pop(); }
+                Component::Normal(name) => path.push(name),
+                _ => return None,
+            }
+        }
+        Some(path)
+    }
+
     /// Finds the staging of `base/incoming.bin` wherever the receiver placed it.
     fn find_staging(base: &Path) -> ResultType<Option<PathBuf>> {
         use hbb_common::sha2::{Digest, Sha256};
@@ -122,16 +136,18 @@ mod linux {
             if metadata.uid() != 0 { continue; }
             ensure!(metadata.is_dir() && metadata.mode() & 0o5777 == 0o700);
             // Only root may be able to exchange the container itself.
-            let anchor = fs::metadata(container.parent().ok_or_else(|| anyhow!("anchor absent"))?)?;
-            ensure!(anchor.uid() == 0 && (anchor.mode() & 0o022 == 0 || anchor.mode() & 0o1000 != 0),
+            let anchor = container.parent().ok_or_else(|| anyhow!("anchor absent"))?;
+            let protection = fs::metadata(anchor)?;
+            ensure!(protection.uid() == 0
+                && (protection.mode() & 0o022 == 0 || protection.mode() & 0o1000 != 0),
                 "receive staging stands in an unprotected directory");
-            let inside = container.parent() == Some(base);
+            let inside = anchor == base;
             for entry in fs::read_dir(&container)? {
                 let path = entry?.path();
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let matches = if inside { name == file } else {
                     name.ends_with(&format!("-{file}"))
-                        && fs::read_link(path.join("destination")).ok().as_deref() == Some(base)
+                        && recorded_destination(anchor, &path).as_deref() == Some(base)
                 };
                 if matches { found.push(path); }
             }
@@ -150,6 +166,7 @@ mod linux {
         receiver.inspect_receive_digest(&incoming(), false).await?;
         receiver.confirm_with_offset(0, 0).await?;
         let path = staging(base)?;
+        let record = fs::read_link(path.join("destination")).ok();
         receiver.retire_current_file_state()?;
         ensure!(find_staging(base)?.is_none(), "retired receive kept its namespace");
         let container = path.parent().ok_or_else(|| anyhow!("staging container absent"))?;
@@ -158,7 +175,8 @@ mod linux {
             create(&container.join("identity"), b"", 0o600)?;
         }
         directory(&path, 0o700)?;
-        if container.parent() != Some(base) { symlink(base, path.join("destination"))?; }
+        ensure!(record.is_none() == (container.parent() == Some(base)));
+        if let Some(record) = record { symlink(record, path.join("destination"))?; }
         Ok(path)
     }
 
@@ -1256,8 +1274,10 @@ mod linux {
                                 observation = Some(json!({"source":path,"tid":pid,"syscall":number}));
                                 selected_task = Some(pid);
                             } else if selected {
-                                ensure!(if boundary == "unprotected-rename" { path.parent() == Some(base.as_path()) }
-                                    else { is_staged(&base, &path)? });
+                                let expected_place = if boundary == "unprotected-rename" {
+                                    path.parent() == Some(base.as_path())
+                                } else { is_staged(&base, &path)? };
+                                ensure!(expected_place, "payload is staged in the wrong directory");
                                 let before = snapshot(&path)?;
                                 ensure!(before["uid"] == 0 && before["mode"] == 0o600 && before["links"] == 1);
                                 let changed = actor(&path, "replace-window")?;

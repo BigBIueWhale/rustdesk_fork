@@ -19261,6 +19261,10 @@ handles missing, and kernels before 5.6 have no test. Runs `v1Yicpqclj`, `MQFP7o
 `ewqpXFgR8j`, `krOdmzaMOJ` and `yvY8C7QqzY` exercised the deleted layout or bare system calls.
 They motivate this design and do not accept it; the audit retains their receipts.
 
+*Caller that must change with this.* `cm_receive_artifacts_present` in `examples/probe_client.rs`
+finds staging in directory replies, which no longer show it. It has to read the directory itself,
+or the file-receive-caller lane reports missing staging.
+
 *OPEN.* Next is the `--file-metadata-tests` lane, then the viewer-resume, file-receive-caller and
 installed-receiver lanes. After that: installed root-service and authenticated-peer runs, NFS
 execution, NFSv4-style ACLs and other non-local filesystems, physical power loss, actual

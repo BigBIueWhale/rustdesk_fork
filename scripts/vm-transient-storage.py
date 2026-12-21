@@ -43,7 +43,7 @@ STORAGE_PROJECT = STORAGE_MOUNT / 'rustdesk_fork'
 WORKSPACE_ROOT = STORAGE_PROJECT / 'vm/workspaces'
 RUN_ROOT = STORAGE_PROJECT / 'vm/runs'
 HEAVY_SLOT = STORAGE_PROJECT / 'locks/heavy.lock'
-ARTIFACT_ROOT = STORAGE_PROJECT / 'build/vm-artifacts'
+ARTIFACT_ROOT = STORAGE_PROJECT / 'vm/artifacts'
 WORKSPACE_NAME = re.compile(r'run\.[A-Za-z0-9_]{8}')
 PR_SET_PDEATHSIG = 1
 LIBC = ctypes.CDLL(None, use_errno=True)

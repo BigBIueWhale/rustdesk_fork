@@ -54,7 +54,7 @@ The main checkout runs only pushed master. A detached lane worktree runs its own
 clean commit, landed or not, through the same command. The launcher reads the
 ignored inputs (`online/`, `.harness-state/`) from the main checkout, and
 `VERIFIER_VM_SOURCE=admitted` in its output records the exact commit, the tree and
-whether the commit has landed. Builds publish to `build/vm-artifacts/<kind>/<commit>/`
+whether the commit has landed. Builds publish to `vm/artifacts/<kind>/<commit>/`
 on the SSD; replay workloads read that cache and accept only artifacts of landed
 commits. The Dart and Rust audits and release builds require pushed master. A lane
 never writes the shared boot cache; test a changed deriver with `--base-readonly-test`.
@@ -79,7 +79,7 @@ and, for the verifier launcher, an empty marker of the same name in
    inherits that lock, so holding it proves that none is left, in this boot or an
    earlier one. If it refuses, a process of the run is still alive.
 2. Move the diagnostics `run.*` to `evidence/`, and remove the marker with `rmdir`.
-   If the run was a build, also move its unfinished `build/vm-artifacts/<kind>/<commit>/`.
+   If the run was a build, also move its unfinished `vm/artifacts/<kind>/<commit>/`.
 
 ## Inputs and run order
 

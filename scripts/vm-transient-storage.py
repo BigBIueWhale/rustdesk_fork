@@ -484,20 +484,22 @@ def measure(tickets):
     return used, available_memory()
 
 
+def arrival(pid):
+    return process_start(pid) / os.sysconf('SC_CLK_TCK')
+
+
 def outside_waiters():
-    """Arrival times of blocked requests for the whole slot, which the queue must not overtake:
+    """Blocked requests for the whole slot, as (arrival, pid). The queue must not overtake them:
     the kernel grants a new shared lock without regard to an older exclusive request."""
-    arrivals = []
+    waiters = []
     name = lock_name(HEAVY_SLOT)
     for line in Path('/proc/locks').read_text().splitlines():
         fields = line.split()
         if '->' in fields and 'FLOCK' in fields and 'WRITE' in fields and name in fields:
-            try:
-                arrivals.append(process_start(fields[fields.index(name) - 1])
-                                / os.sysconf('SC_CLK_TCK'))
-            except (FileNotFoundError, ProcessLookupError):
-                continue
-    return arrivals
+            pid = int(fields[fields.index(name) - 1])
+            with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+                waiters.append((arrival(pid), pid))
+    return sorted(waiters)
 
 
 def misfit(ticket, tickets, used, available, free):
@@ -520,7 +522,7 @@ def misfit(ticket, tickets, used, available, free):
 
 def obstacle(ticket, tickets, used, available, free, outside, now):
     """Why this run may not start now, or None."""
-    if any(arrived < ticket['arrived'] for arrived in outside):
+    if any(arrived < ticket['arrived'] for arrived, _ in outside):
         return 'an earlier job is waiting for the whole machine'
     reason = misfit(ticket, tickets, used, available, free)
     if reason is not None:
@@ -738,26 +740,31 @@ def show_queue():
                 f"since {clock(since)} ({int(now - since) // 60} min)  "
                 f"memory={gib(ticket['memory'])}")
 
-    exclusive = [pid for pid in map(int, filter(str.isdigit, os.listdir('/proc')))
-                 if holds_lock(pid, HEAVY_SLOT, 'WRITE')]
+    def describe_outsider(pid, since):
+        try:
+            command = Path(f'/proc/{pid}/cmdline').read_bytes().decode(errors='replace')
+        except (FileNotFoundError, ProcessLookupError):
+            command = 'gone'
+        return (f"  outside the queue, for the whole machine: pid={pid} since {clock(since)} "
+                f"({int(now - since) // 60} min)  {command.replace(chr(0), ' ')[:160]}")
+
+    exclusive = {pid: arrival(pid) for pid in map(int, filter(str.isdigit, os.listdir('/proc')))
+                 if holds_lock(pid, HEAVY_SLOT, 'WRITE')}
+    # Every process of the job holds the lock; the oldest one names it.
+    exclusive = sorted(exclusive.items(), key=lambda item: item[1])[:1]
     print(f'running: {len(active) + bool(exclusive)} of {MAX_RUNS}')
     for ticket in active:
         print(describe(ticket, ticket['started']) + f" used={gib(used[ticket['name']])}"
               + (' alone' if ticket['writer'] else ''))
-    for pid in exclusive:
-        with contextlib.suppress(FileNotFoundError, ProcessLookupError):
-            if int(process_fields(pid)[1]) not in exclusive:
-                command = Path(f'/proc/{pid}/cmdline').read_bytes().decode(errors='replace')
-                since = process_start(pid) / os.sysconf('SC_CLK_TCK')
-                print(f"  outside the queue, whole machine: pid={pid} since {clock(since)} "
-                      f"({int(now - since) // 60} min) {command.replace(chr(0), ' ')[-120:]}")
-    print(f'waiting: {len(waiting)} in the queue, {len(outside)} outside it for the whole machine')
+    for pid, since in exclusive:
+        print(describe_outsider(pid, since))
+    print(f'waiting: {len(waiting) + len(outside)}')
     for ticket in waiting:
         reason = (OUTSIDE_JOB if exclusive else
                   obstacle(ticket, tickets, used, available, free, outside, now))
         print(describe(ticket, ticket['arrived']) + f": {reason or 'starts now'}")
-    for arrived in sorted(outside):
-        print(f'  outside the queue since {clock(arrived)} ({int(now - arrived) // 60} min)')
+    for arrived, pid in outside:
+        print(describe_outsider(pid, arrived))
 
 
 def write_out(path):

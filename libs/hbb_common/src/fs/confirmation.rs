@@ -353,7 +353,7 @@ mod tests {
             else { stream.write_all(b"abc").unwrap(); }
             stream.sync_all().unwrap();
             let path = |file: &std::fs::File| std::fs::read_link(format!("/proc/thread-self/fd/{}", file.as_raw_fd())).unwrap();
-            let (payload, digest, lease) = (path(&claim.download_file), path(&claim.digest_file), path(&claim._lease.file));
+            let (payload, digest, lease) = (path(&claim.download_file), path(claim.digest_file.as_ref().unwrap()), path(&claim._lease.file));
             drop(stream);
             claim.cleanup_on_drop = ReceiveClaimCleanup::Lease;
             claim.cleanup().unwrap();

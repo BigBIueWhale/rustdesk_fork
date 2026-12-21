@@ -12,7 +12,7 @@ mod linux {
         fs::{self, OpenOptions},
         io::{self, Write},
         os::unix::{
-            fs::{symlink, MetadataExt, OpenOptionsExt, PermissionsExt},
+            fs::{chown, symlink, MetadataExt, OpenOptionsExt, PermissionsExt},
             process::CommandExt,
         },
         path::{Path, PathBuf},
@@ -79,40 +79,79 @@ mod linux {
             "mtime":m.mtime(), "mtime_ns":m.mtime_nsec(), "bytes":fs::read(path)?}))
     }
 
-    fn staging(base: &Path) -> ResultType<PathBuf> {
-        use hbb_common::sha2::{Digest, Sha256};
-        let mut directories = Vec::new();
-        for entry in fs::read_dir(base)? {
-            let entry = entry?;
-            if entry.file_name().as_encoded_bytes().starts_with(b".rustdesk-receive-") {
-                let metadata = fs::symlink_metadata(entry.path())?;
-                ensure!(metadata.is_dir() && metadata.uid() == 0 && metadata.mode() & 0o7777 == 0o700);
-                directories.push(entry.path());
-            }
+    fn directory(path: &Path, mode: u32) -> ResultType<()> {
+        fs::create_dir(path)?;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+        ensure!(fs::metadata(path)?.mode() & 0o7777 == mode, "fixture directory mode differs");
+        Ok(())
+    }
+
+    /// The names at which the root receiver may keep its private staging container for `base`.
+    fn containers(base: &Path) -> ResultType<Vec<PathBuf>> {
+        let home = hbb_common::platform::linux::get_effective_home_dir_trusted()
+            .ok_or_else(|| anyhow!("native receiver home absent"))?;
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for anchor in base.ancestors().chain(std::iter::once(home.as_path())) {
+            let container = anchor.join(format!(".rustdesk-receive-{:032x}", 0));
+            if !paths.contains(&container) { paths.push(container); }
         }
-        ensure!(directories.len() == 1, "expected one production receive namespace");
+        Ok(paths)
+    }
+
+    fn is_staged(base: &Path, path: &Path) -> ResultType<bool> {
+        Ok(containers(base)?.iter().any(|container| path.starts_with(container)))
+    }
+
+    /// Finds the staging of `base/incoming.bin` wherever the receiver placed it.
+    fn find_staging(base: &Path) -> ResultType<Option<PathBuf>> {
+        use hbb_common::sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
         hash.update(b"rustdesk.receive.file.v1\0");
         hash.update(b"incoming.bin");
-        Ok(directories.remove(0).join(format!("{:x}", hash.finalize())))
+        let file = format!("{:x}", hash.finalize());
+        let mut found = Vec::new();
+        for container in containers(base)? {
+            let metadata = match fs::symlink_metadata(&container) {
+                Ok(metadata) => metadata,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            ensure!(metadata.is_dir() && metadata.uid() == 0 && metadata.mode() & 0o5777 == 0o700);
+            // Only root may be able to exchange the container itself.
+            let anchor = fs::metadata(container.parent().ok_or_else(|| anyhow!("anchor absent"))?)?;
+            ensure!(anchor.uid() == 0 && (anchor.mode() & 0o022 == 0 || anchor.mode() & 0o1000 != 0),
+                "receive staging stands in an unprotected directory");
+            let inside = container.parent() == Some(base);
+            for entry in fs::read_dir(&container)? {
+                let path = entry?.path();
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let matches = if inside { name == file } else {
+                    name.ends_with(&format!("-{file}"))
+                        && fs::read_link(path.join("destination")).ok().as_deref() == Some(base)
+                };
+                if matches { found.push(path); }
+            }
+        }
+        ensure!(found.len() <= 1, "expected at most one production receive namespace");
+        Ok(found.pop())
+    }
+
+    fn staging(base: &Path) -> ResultType<PathBuf> {
+        find_staging(base)?.ok_or_else(|| anyhow!("expected one production receive namespace"))
     }
 
     async fn prepare_staging(base: &Path) -> ResultType<PathBuf> {
-        // Establish a retained namespace in a shared fixture parent, then restore
-        // its intended test permissions before injecting saved/malformed artifacts.
-        let permissions = fs::metadata(base)?.permissions();
-        fs::set_permissions(base, fs::Permissions::from_mode(0o777))?;
+        // Let production choose the place, then leave there what a dead receiver leaves.
         let mut receiver = job(base)?;
-        let prepared = async {
-            receiver.inspect_receive_digest(&incoming(), false).await?;
-            receiver.confirm_with_offset(0, 0).await?;
-            receiver.retire_current_file_state()
-        }.await;
-        fs::set_permissions(base, permissions)?;
-        prepared?;
+        receiver.inspect_receive_digest(&incoming(), false).await?;
+        receiver.confirm_with_offset(0, 0).await?;
         let path = staging(base)?;
-        fs::create_dir(&path)?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+        receiver.retire_current_file_state()?;
+        ensure!(find_staging(base)?.is_none(), "retired receive kept its namespace");
+        let container = path.parent().ok_or_else(|| anyhow!("staging container absent"))?;
+        if !container.try_exists()? { directory(container, 0o700)?; }
+        directory(&path, 0o700)?;
+        if container.parent() != Some(base) { symlink(base, path.join("destination"))?; }
         Ok(path)
     }
 
@@ -165,22 +204,17 @@ mod linux {
                 json!({"parent_replaced":true})
             }
             "swap-namespace" => {
-                let held = base.with_file_name("held-namespace");
-                fs::rename(base, &held)?;
-                fs::create_dir(base)?;
-                fs::set_permissions(base, fs::Permissions::from_mode(0o700))?;
-                create(&base.join("foreign"), b"preserve this replacement", 0o600)?;
-                ensure!(denied(fs::read_dir(&held)));
-                json!({"namespace_replaced":true, "old_namespace_access_denied":true})
+                ensure!(denied(fs::rename(base, base.with_file_name("held-namespace"))),
+                    "actor moved the receive staging container");
+                ensure!(denied(fs::read_dir(base)), "actor listed the receive staging container");
+                json!({"container_move_denied":true, "container_access_denied":true})
             }
             "replace-setup" => {
                 let parent = base.parent().ok_or_else(|| anyhow!("setup parent absent"))?;
-                fs::rename(base, parent.join("setup-held"))?;
-                fs::rename(parent.join("unrelated"), base)?;
+                ensure!(denied(fs::rename(base, parent.join("setup-held"))),
+                    "actor displaced the new staging container");
                 ensure!(denied(fs::read_dir(base)));
-                ensure!(denied(OpenOptions::new().write(true).open(base.join("identity"))));
-                json!({"directory_replaced":true, "private_read_denied":true,
-                    "identity_write_denied":true})
+                json!({"container_move_denied":true, "container_access_denied":true})
             }
             "replace-window" => {
                 let held = base.with_file_name("window-held");
@@ -280,19 +314,17 @@ mod linux {
         Ok(())
     }
 
-    fn private_final(base: &Path) -> ResultType<Value> {
+    fn published(base: &Path) -> ResultType<Value> {
         let path = base.join("incoming.bin");
         let m = fs::metadata(&path)?;
         ensure!(m.uid() == 0 && m.mode() & 0o7777 == 0o600 && m.nlink() == 1);
         ensure!(m.mtime() == 31 && fs::read(&path)? == b"abcdef");
-        let mut namespace_present = false;
-        for entry in fs::read_dir(base)? {
-            namespace_present |= entry?.file_name().as_encoded_bytes().starts_with(b".rustdesk-receive-");
-        }
-        if namespace_present {
-            ensure!(!staging(base)?.exists(), "completed receive retained its per-file namespace");
-        }
         snapshot(&path)
+    }
+
+    fn private_final(base: &Path) -> ResultType<Value> {
+        ensure!(find_staging(base)?.is_none(), "completed receive retained its per-file namespace");
+        published(base)
     }
 
     async fn window_receiver(base: &Path) -> ResultType<()> {
@@ -310,31 +342,21 @@ mod linux {
         Ok(())
     }
 
-    fn coordinator() -> ResultType<PathBuf> {
-        Ok(hbb_common::platform::linux::get_effective_home_dir_trusted()
-            .ok_or_else(|| anyhow!("native receiver home absent"))?.join(".rustdesk-receive"))
-    }
-
-    fn temporary_records() -> ResultType<std::collections::BTreeSet<PathBuf>> {
-        let mut paths = std::collections::BTreeSet::new();
-        for entry in fs::read_dir(coordinator()?)? {
-            let entry = entry?;
-            if entry.file_name().as_encoded_bytes().ends_with(b".tmp") {
-                ensure!(paths.len() < 64, "native temporary-record inventory exceeds bound");
-                paths.insert(entry.path());
-            }
-        }
-        Ok(paths)
-    }
-
-    fn coordination_inventory() -> ResultType<std::collections::BTreeMap<PathBuf, u64>> {
+    /// Everything the root receiver keeps outside `base` itself, with its allocated bytes.
+    fn coordination_inventory(base: &Path) -> ResultType<std::collections::BTreeMap<PathBuf, u64>> {
         let mut records = std::collections::BTreeMap::new();
-        for entry in fs::read_dir(coordinator()?)? {
-            let entry = entry?;
-            let metadata = fs::symlink_metadata(entry.path())?;
-            ensure!(records.len() < 1024 && metadata.is_file() && metadata.len() <= 4096,
-                "native coordination inventory exceeds fixture bounds");
-            records.insert(entry.path(), metadata.blocks() * 512);
+        let mut pending = containers(base.parent().ok_or_else(|| anyhow!("fixture parent absent"))?)?;
+        while let Some(path) = pending.pop() {
+            let metadata = match fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            ensure!(records.len() < 1024, "native coordination inventory exceeds fixture bounds");
+            if metadata.is_dir() {
+                for entry in fs::read_dir(&path)? { pending.push(entry?.path()); }
+            }
+            records.insert(path, metadata.blocks() * 512);
         }
         Ok(records)
     }
@@ -356,8 +378,7 @@ mod linux {
         use std::{ffi::CString, os::unix::{ffi::OsStrExt, io::AsRawFd}};
         const PAGE: usize = 4096;
         ensure!(free_pages <= 1 && unsafe { libc::sysconf(libc::_SC_PAGESIZE) } == PAGE as i64);
-        ensure!(matches!(phase, "block" | "identity" | "digest")
-            && (phase == "block" || free_pages == 0));
+        ensure!(matches!(phase, "block" | "digest") && (phase == "block" || free_pages == 0));
         fs::create_dir(base)?;
         let target = CString::new(base.as_os_str().as_bytes())?;
         if unsafe { libc::mount(b"tmpfs\0".as_ptr().cast(), target.as_ptr(),
@@ -380,23 +401,8 @@ mod linux {
             let mut receiver = new_receiver()?;
             let mut digest = incoming();
             digest.file_size = expected_size;
-            if phase == "digest" {
-                // Retain the enrolled identity so exhaustion reaches digest setup.
-                // Restore the protected parent before admitting the write.
-                fs::set_permissions(base, fs::Permissions::from_mode(0o777))?;
-            }
             receiver.inspect_receive_digest(&digest, false).await?;
-            if phase == "identity" {
-                ensure!(fs::read_dir(base)?.count() == 1, "inspection created staging before exhaustion");
-            }
-            let prepared_artifacts = if phase == "digest" {
-                receiver.confirm_with_offset(0, 0).await?;
-                receiver.retire_current_file_state()?;
-                receiver = new_receiver()?;
-                receiver.inspect_receive_digest(&digest, false).await?;
-                fs::set_permissions(base, fs::Permissions::from_mode(0o700))?;
-                Some(staging(base)?)
-            } else { None };
+            ensure!(fs::read_dir(base)?.count() == 1, "inspection created staging before exhaustion");
             if phase == "block" {
                 receiver.confirm_with_offset(0, 0).await?;
                 write(&mut receiver, &vec![b'a'; PAGE]).await?;
@@ -425,51 +431,26 @@ mod linux {
             ensure!(space.f_blocks * space.f_frsize == 65536
                 && space.f_bavail * space.f_frsize == free_pages * PAGE as u64);
 
-            let failed = if phase == "identity" || phase == "digest" {
+            let failed = if phase == "digest" {
                 receiver.confirm_with_offset(0, 0).await.map(|_| ())
             } else { write(&mut receiver, &vec![b'b'; 2 * PAGE]).await };
             let error = failed.err().ok_or_else(|| anyhow!("full-filesystem operation reported success"))?;
             ensure!(error.downcast_ref::<io::Error>()
                 .is_some_and(|error| error.raw_os_error() == Some(libc::ENOSPC)));
-            let artifacts = match prepared_artifacts {
-                Some(artifacts) => artifacts,
-                None => staging(base)?,
-            };
             if phase == "block" {
-                let staged = fs::read(artifacts.join("payload.download"))?;
+                let staged = fs::read(staging(base)?.join("payload.download"))?;
                 let mut expected_partial = vec![b'a'; PAGE];
                 expected_partial.extend(vec![b'b'; free_pages as usize * PAGE]);
                 ensure!(staged == expected_partial, "unexpected native partial-block bytes");
             } else {
-                ensure!(!artifacts.try_exists()?, "failed setup retained per-file artifacts");
-                if phase == "identity" {
-                    let container = artifacts.parent().ok_or_else(|| anyhow!("namespace parent absent"))?;
-                    let marker = container.join("identity");
-                    let before_marker = snapshot(&marker)?;
-                    ensure!(before_marker["length"] == 0 && before_marker["uid"] == 0
-                        && before_marker["mode"] == 0o600 && before_marker["links"] == 1);
-                    let before_records = coordination_inventory()?;
-                    // A fresh owner must reuse the same preparing intent after failure.
-                    receiver.retire_current_file_state()?;
-                    drop(receiver);
-                    receiver = new_receiver()?;
-                    let repeated = receiver.inspect_receive_digest(&digest, false).await
-                        .err().ok_or_else(|| anyhow!("repeated full-filesystem setup succeeded"))?;
-                    ensure!(repeated.downcast_ref::<io::Error>()
-                        .is_some_and(|error| error.raw_os_error() == Some(libc::ENOSPC)));
-                    let after_marker = snapshot(&marker)?;
-                    let same_marker = ["device", "inode", "uid", "gid", "mode", "links", "length", "bytes"]
-                        .iter().all(|key| after_marker[*key] == before_marker[*key]);
-                    ensure!(staging(base)? == artifacts && same_marker
-                        && coordination_inventory()? == before_records,
-                        "repeated setup failure changed its preparing namespace or records");
-                }
+                // Only the digest needs data blocks, so nothing earlier can be left behind.
+                ensure!(fs::read_dir(base)?.count() == 2, "failed setup retained its staging");
             }
             ensure!((receiver.finished_size(), receiver.transferred()) == counters);
             ensure!(receiver.file_num() == 0 && snapshot(&final_path)? == original);
             ensure!(receiver.finalize_write(1).await.is_err(), "failed block was published");
             receiver.retire_current_file_state()?;
-            ensure!(!artifacts.try_exists()? && snapshot(&final_path)? == original);
+            ensure!(fs::read_dir(base)?.count() == 2 && snapshot(&final_path)? == original);
             drop(receiver);
 
             // Cleanup must succeed before releasing the unrelated filler. A fresh
@@ -490,11 +471,113 @@ mod linux {
                 "partial_block_bytes":free_pages * PAGE as u64,
                 "error":"ENOSPC", "counters_unchanged":true, "publication_refused":true,
                 "prior_final_preserved":true, "cleanup_before_space_release":true,
-                "repeated_preparing_state_preserved":phase == "identity",
                 "fresh_transfer_exact":true}))
         }.await;
         if unsafe { libc::umount2(target.as_ptr(), 0) } != 0 {
             return Err(anyhow!("receive storage fixture unmount failed: {}; operation: {result:?}",
+                io::Error::last_os_error()));
+        }
+        fs::remove_dir(base)?;
+        result
+    }
+
+    /// A mount root that everyone can write offers no place for a protected name. The payload then
+    /// stays unnamed: it leaves nothing behind, can take a new name and can replace nothing.
+    async fn unnamed_receive(base: &Path) -> ResultType<Value> {
+        use std::{ffi::CString, os::unix::{ffi::OsStrExt, io::AsRawFd}};
+        const PAGE: usize = 4096;
+        let before = coordination_inventory(base)?;
+        fs::create_dir(base)?;
+        let target = CString::new(base.as_os_str().as_bytes())?;
+        if unsafe { libc::mount(b"tmpfs\0".as_ptr().cast(), target.as_ptr(),
+            b"tmpfs\0".as_ptr().cast(), libc::MS_NODEV | libc::MS_NOSUID | libc::MS_NOEXEC,
+            b"size=65536,nr_inodes=128,mode=0777,huge=never\0".as_ptr().cast()) } != 0 {
+            let error = io::Error::last_os_error();
+            fs::remove_dir(base)?;
+            return Err(error.into());
+        }
+        let result = async {
+            let root = fs::File::open(base)?;
+            let free = || -> ResultType<(u64, u64)> {
+                let mut space: libc::statvfs = unsafe { std::mem::zeroed() };
+                ensure!(unsafe { libc::fstatvfs(root.as_raw_fd(), &mut space) } == 0);
+                Ok((space.f_bavail as u64, space.f_ffree as u64))
+            };
+            let initial = free()?;
+            let final_path = base.join("incoming.bin");
+            let size = (3 * PAGE) as u64;
+            let new_receiver = || TransferJob::new_write(807, JobType::Generic,
+                String::new(), base.to_owned(), 0, false, false, true)
+                .with_files(vec![FileEntry { name:"incoming.bin".into(), size,
+                    modified_time:31, ..Default::default() }]);
+            let mut digest = incoming();
+            digest.file_size = size;
+
+            // Exhaustion: the partial block ends with its descriptor.
+            let mut receiver = new_receiver()?;
+            receiver.inspect_receive_digest(&digest, false).await?;
+            receiver.confirm_with_offset(0, 0).await?;
+            write(&mut receiver, &vec![b'a'; PAGE]).await?;
+            ensure!(fs::read_dir(base)?.count() == 0, "unnamed payload has a name");
+            let filler_path = base.join("space-filler");
+            let mut filler = OpenOptions::new().write(true).create_new(true)
+                .mode(0o600).open(&filler_path)?;
+            for _ in 0..initial.0 - 2 { filler.write_all(&[0; PAGE])?; }
+            ensure!(free()?.0 == 1);
+            let error = write(&mut receiver, &vec![b'b'; 2 * PAGE]).await.err()
+                .ok_or_else(|| anyhow!("full-filesystem write reported success"))?;
+            ensure!(error.downcast_ref::<io::Error>()
+                .is_some_and(|error| error.raw_os_error() == Some(libc::ENOSPC)));
+            ensure!((receiver.finished_size(), receiver.transferred()) == (PAGE as u64, PAGE as u64));
+            ensure!(receiver.finalize_write(1).await.is_err() && !final_path.try_exists()?);
+            receiver.retire_current_file_state()?;
+            drop(receiver);
+            drop(filler);
+            fs::remove_file(&filler_path)?;
+            ensure!(free()? == initial && coordination_inventory(base)? == before,
+                "abandoned unnamed payload or its coordination remained");
+
+            // A name that another user takes meanwhile is neither adopted nor replaced.
+            let expected = vec![b'c'; size as usize];
+            let mut receiver = new_receiver()?;
+            receiver.inspect_receive_digest(&digest, false).await?;
+            receiver.confirm_with_offset(0, 0).await?;
+            write(&mut receiver, &expected).await?;
+            create(&final_path, b"planted", 0o600)?;
+            chown(&final_path, Some(ACTOR_UID), Some(ACTOR_UID))?;
+            let planted = snapshot(&final_path)?;
+            let refused = receiver.finalize_write(1).await.is_err();
+            receiver.retire_current_file_state()?;
+            ensure!(refused && snapshot(&final_path)? == planted, "planted final file was replaced");
+
+            // Replacement is refused before the first byte; a free name still completes exactly.
+            let mut receiver = new_receiver()?;
+            receiver.inspect_receive_digest(&digest, false).await?;
+            let error = receiver.confirm_with_offset(0, 0).await.err()
+                .ok_or_else(|| anyhow!("unprotected replacement was admitted"))?;
+            ensure!(error.downcast_ref::<io::Error>()
+                .is_some_and(|error| error.kind() == io::ErrorKind::Unsupported));
+            receiver.retire_current_file_state()?;
+            ensure!(snapshot(&final_path)? == planted);
+            fs::remove_file(&final_path)?;
+            let mut receiver = new_receiver()?;
+            receiver.inspect_receive_digest(&digest, false).await?;
+            receiver.confirm_with_offset(0, 0).await?;
+            write(&mut receiver, &expected).await?;
+            receiver.finalize_write(1).await?;
+            receiver.retire_current_file_state()?;
+            let m = fs::metadata(&final_path)?;
+            ensure!((m.uid(), m.mode() & 0o7777, m.nlink(), m.mtime()) == (0, 0o600, 1, 31)
+                && fs::read(&final_path)? == expected && fs::read_dir(base)?.count() == 1);
+            ensure!(coordination_inventory(base)? == before, "unnamed receive kept coordination");
+            Ok::<_, hbb_common::anyhow::Error>(json!({"filesystem":"tmpfs", "mount_root_mode":"0777",
+                "payload_name":"absent", "error":"ENOSPC", "counters_unchanged":true,
+                "publication_refused":true, "space_and_inodes_restored":true,
+                "planted_final_preserved":true, "replacement_refused_before_data":true,
+                "fresh_transfer_exact":true, "coordination_restored":true}))
+        }.await;
+        if unsafe { libc::umount2(target.as_ptr(), 0) } != 0 {
+            return Err(anyhow!("unnamed receive fixture unmount failed: {}; operation: {result:?}",
                 io::Error::last_os_error()));
         }
         fs::remove_dir(base)?;
@@ -521,7 +604,7 @@ mod linux {
                 create(&path.join("incoming.bin"), b"original", 0o600)?;
                 destinations.push(path);
             }
-            let before = coordination_inventory()?;
+            let before = coordination_inventory(base)?;
             let originals = destinations.iter().map(|path| snapshot(&path.join("incoming.bin")))
                 .collect::<ResultType<Vec<_>>>()?;
             ensure!(unsafe { libc::mount(std::ptr::null(), target.as_ptr(), std::ptr::null(),
@@ -546,11 +629,11 @@ mod linux {
                     drop(receiver);
                     ensure!(snapshot(&path.join("incoming.bin"))? == originals[index]
                         && fs::read_dir(path)?.count() == 1);
-                    let after = coordination_inventory()?;
+                    let after = coordination_inventory(base)?;
                     retained_counts.push(after.keys().filter(|key| !before.contains_key(*key)).count());
                 }
             }
-            let after = coordination_inventory()?;
+            let after = coordination_inventory(base)?;
             let retained_bytes: u64 = after.iter().filter(|(key, _)| !before.contains_key(*key))
                 .map(|(_, bytes)| *bytes).sum();
             let safe = after == before && retained_counts.iter().all(|count| *count == 0);
@@ -560,7 +643,7 @@ mod linux {
             for path in &destinations {
                 complete_transfer(path).await?;
             }
-            ensure!(coordination_inventory()? == before, "successful retries did not retire coordination");
+            ensure!(coordination_inventory(base)? == before, "successful retries did not retire coordination");
             Ok::<_, hbb_common::anyhow::Error>(json!({"filesystem":"tmpfs", "destinations":8,
                 "attempts":16, "admission_error":"EROFS", "calibrated_mkdir_errno":libc::EROFS,
                 "originals_preserved":true, "counters_unchanged":true, "publication_refused":true,
@@ -578,7 +661,7 @@ mod linux {
 
     async fn inode_limited_enrollment(base: &Path, limit: u64) -> ResultType<Value> {
         use std::{ffi::CString, os::unix::{ffi::OsStrExt, io::AsRawFd}};
-        ensure!((4..=7).contains(&limit));
+        ensure!((3..=6).contains(&limit));
         fs::create_dir(base)?;
         let target = CString::new(base.as_os_str().as_bytes())?;
         let options = CString::new(format!("size=65536,nr_inodes={limit},mode=0700,huge=never"))?;
@@ -614,7 +697,7 @@ mod linux {
                 fs::remove_file(base.join(format!("calibration-{index}")))?;
             }
             ensure!(space()?.f_ffree == initial.f_ffree);
-            let before = coordination_inventory()?;
+            let before = coordination_inventory(base)?;
             let mut attempts = Vec::new();
             let mut safe = true;
             for _ in 0..2 {
@@ -630,7 +713,7 @@ mod linux {
                 receiver.retire_current_file_state()?;
                 drop(receiver);
                 ensure!(snapshot(&base.join("incoming.bin"))? == original);
-                let after = coordination_inventory()?;
+                let after = coordination_inventory(base)?;
                 let retained_records = after.keys().filter(|key| !before.contains_key(*key)).count();
                 let retained_bytes: u64 = after.iter().filter(|(key, _)| !before.contains_key(*key))
                     .map(|(_, bytes)| *bytes).sum();
@@ -638,16 +721,13 @@ mod linux {
                 let free = space()?;
                 let mut container_entries = Vec::new();
                 let mut file_entries = Vec::new();
-                if entries != 1 {
-                    let artifacts = staging(base)?;
+                if let Some(artifacts) = find_staging(base)? {
                     let container = artifacts.parent().ok_or_else(|| anyhow!("staging parent absent"))?;
                     for entry in fs::read_dir(container)? {
                         container_entries.push(entry?.file_name().to_string_lossy().into_owned());
                     }
-                    if artifacts.try_exists()? {
-                        for entry in fs::read_dir(artifacts)? {
-                            file_entries.push(entry?.file_name().to_string_lossy().into_owned());
-                        }
+                    for entry in fs::read_dir(&artifacts)? {
+                        file_entries.push(entry?.file_name().to_string_lossy().into_owned());
                     }
                     container_entries.sort();
                     file_entries.sort();
@@ -664,7 +744,7 @@ mod linux {
                 flags | libc::MS_REMOUNT, b"nr_inodes=128\0".as_ptr().cast()) } == 0,
                 "inode fixture expansion failed: {}", io::Error::last_os_error());
             complete_transfer(base).await?;
-            ensure!(coordination_inventory()? == before && fs::read_dir(base)?.count() == 1);
+            ensure!(coordination_inventory(base)? == before && fs::read_dir(base)?.count() == 1);
             Ok::<_, hbb_common::anyhow::Error>(json!({"filesystem":"tmpfs", "inode_limit":limit,
                 "capacity_bytes":65536, "calibrated_mkdir_errno":libc::ENOSPC,
                 "admission_error":"ENOSPC", "attempts":attempts, "safe":safe,
@@ -734,7 +814,7 @@ mod linux {
     }
 
     mod syscall_window {
-        use super::{actor_command, coordinator, private_final, report_actor, snapshot, ACTOR_UID};
+        use super::{actor_command, is_staged, private_final, published, report_actor, snapshot, ACTOR_UID};
         use hbb_common::{anyhow::{anyhow, ensure}, serde_json::{json, Value}, ResultType};
         use std::{
             collections::BTreeSet,
@@ -852,7 +932,7 @@ mod linux {
                 name.push(byte);
             }
             ensure!(!name.is_empty() && name.len() <= 255 && !name.contains(&b'/')
-                && name != b".." && (name != b"." || info.data[0] as i64 == libc::SYS_openat),
+                && ((name != b"." && name != b"..") || info.data[0] as i64 == libc::SYS_openat),
                 "unexpected syscall source name");
             let fd = info.data[1] as i32;
             ensure!(fd >= 0, "retained source directory descriptor required");
@@ -900,15 +980,13 @@ mod linux {
                 "payload-rename" => (libc::SYS_renameat, ".download"),
                 "digest-unlink" => (libc::SYS_unlinkat, ".digest"),
                 "lease-unlink" => (libc::SYS_unlinkat, ".download.lock"),
-                "crash-directory" => (libc::SYS_mkdirat, ""),
-                "setup-directory-swap" | "setup-identity-swap" => (libc::SYS_mkdirat, ""),
-                "crash-identity" => (libc::SYS_fsync, "identity"),
-                "crash-record" => (libc::SYS_renameat, ".tmp"),
+                "crash-container" | "crash-artifacts" => (libc::SYS_mkdirat, ""),
+                "setup-shared-swap" | "setup-sticky-swap" => (libc::SYS_mkdirat, ""),
+                "crash-lease" => (libc::SYS_fsync, "claim.download.lock"),
                 "crash-payload-sync" => (libc::SYS_fsync, "payload.download"),
-                "crash-retire-intent" => (libc::SYS_renameat2, ".json"),
-                "crash-retire-identity" => (libc::SYS_unlinkat, "identity"),
-                "crash-retire-directory" => (libc::SYS_unlinkat, ""),
-                "crash-retire-record" => (libc::SYS_unlinkat, ".json.retiring"),
+                "crash-retire-publish" => (libc::SYS_renameat, "payload.download"),
+                "crash-retire-lease" => (libc::SYS_unlinkat, "claim.download.lock"),
+                "crash-retire-artifacts" | "crash-retire-container" => (libc::SYS_unlinkat, ""),
                 "fd-directory-open" | "fd-lease-open" => (libc::SYS_openat, ""),
                 "fd-parent-clone" => (libc::SYS_fcntl, ""),
                 _ => return Err(anyhow!("unknown syscall window")),
@@ -1041,25 +1119,14 @@ mod linux {
                                         && info.data[3] & libc::O_CREAT as u64 != 0,
                                     _ => false,
                                 }
-                            } else if setup || operation == "crash-directory" || operation == "crash-retire-directory" {
-                                path.parent() == Some(base.as_path()) && path.file_name()
-                                    .is_some_and(|n| n.as_encoded_bytes().starts_with(b".rustdesk-receive-"))
-                                    && (setup || operation == "crash-directory" || info.data[3] == libc::AT_REMOVEDIR as u64)
-                            } else if operation == "crash-record" {
-                                path.parent() == Some(coordinator()?.as_path())
-                                    && path.extension().is_some_and(|s| s == "tmp")
-                                    && fs::metadata(&path)?.len() <= 256
-                                    && hbb_common::serde_json::from_slice::<Value>(&fs::read(&path)?)?
-                                        ["inode"].as_u64().is_some()
-                            } else if operation == "crash-retire-intent" || operation == "crash-retire-record" {
-                                path.parent() == Some(coordinator()?.as_path())
-                                    && path.file_name().is_some_and(|n| n.as_encoded_bytes().ends_with(suffix.as_bytes()))
-                                    && (operation != "crash-retire-intent"
-                                        || (info.data[1] == info.data[3] && info.data[5] == libc::RENAME_NOREPLACE as u64))
-                            } else if operation == "crash-retire-identity" {
-                                path.parent().and_then(Path::parent) == Some(base.as_path())
-                                    && path.file_name().is_some_and(|n| n == "identity")
-                                    && info.data[3] == 0
+                            } else if setup || ["crash-container", "crash-artifacts",
+                                "crash-retire-artifacts", "crash-retire-container"].contains(&operation.as_str()) {
+                                let container = if operation.ends_with("-artifacts") { path.parent() }
+                                    else { Some(path.as_path()) };
+                                is_staged(&base, &path)?
+                                    && container.and_then(Path::file_name).is_some_and(|n|
+                                        n.as_encoded_bytes().starts_with(b".rustdesk-receive-"))
+                                    && (!retirement || info.data[3] == libc::AT_REMOVEDIR as u64)
                             } else {
                                 path.file_name().is_some_and(|n| n.as_encoded_bytes().ends_with(suffix.as_bytes()))
                             };
@@ -1083,22 +1150,15 @@ mod linux {
                                     "hard_limit":original.rlim_max,"sustained_through_cleanup":sustained}));
                                 selected_task = Some(pid);
                             } else if selected && setup {
-                                ensure!(path.parent() == Some(base.as_path()) && !path.exists());
+                                ensure!(!path.exists());
                                 observation = Some(json!({"source":path,"tid":pid,"syscall":number}));
                                 selected_task = Some(pid);
                             } else if selected && crash {
-                                ensure!(path.starts_with(&base) || path.parent() == Some(coordinator()?.as_path()));
-                                let published = if retirement { private_final(&base)? } else { Value::Null };
-                                observation = Some(json!({"source":path,"tid":pid,"syscall":number,
-                                    "published_before_kill":published}));
+                                ensure!(is_staged(&base, &path)?);
+                                observation = Some(json!({"source":path,"tid":pid,"syscall":number}));
                                 selected_task = Some(pid);
-                                if operation == "crash-record" {
-                                    owner.child.kill()?;
-                                    killed = true;
-                                    continue;
-                                }
                             } else if selected {
-                                ensure!(path.starts_with(&base));
+                                ensure!(is_staged(&base, &path)?);
                                 let before = snapshot(&path)?;
                                 ensure!(before["uid"] == 0 && before["mode"] == 0o600 && before["links"] == 1);
                                 let changed = actor(&path, "replace-window")?;
@@ -1132,12 +1192,16 @@ mod linux {
                                 .ok_or_else(|| anyhow!("setup path absent"))?);
                             let created = fs::symlink_metadata(&path)?;
                             ensure!(created.is_dir() && created.uid() == 0 && created.mode() & 0o7777 == 0o700);
-                            selected["created_inode"] = json!(created.ino());
                             selected["actor"] = actor(&path, "replace-setup")?;
-                            ensure!(fs::metadata(base.join("setup-held"))?.ino() == created.ino());
+                            ensure!(fs::symlink_metadata(&path)?.ino() == created.ino(),
+                                "the new staging container was exchanged");
                         } else if crash {
                             ensure!(info.data[0] == 0 && info.data[1] & 255 == 0,
                                 "selected receive syscall did not succeed");
+                            if retirement {
+                                let selected = observation.as_mut().ok_or_else(|| anyhow!("crash observation absent"))?;
+                                selected["published_before_kill"] = published(&base)?;
+                            }
                             owner.child.kill()?;
                             killed = true;
                             continue;
@@ -1221,7 +1285,9 @@ mod linux {
         for case in cases {
             let base = root.join(case);
             fs::create_dir(&base)?;
-            fs::set_permissions(&base, fs::Permissions::from_mode(0o777))?;
+            // A sticky parent keeps the container in the destination, within the actor's sight.
+            fs::set_permissions(&base, fs::Permissions::from_mode(
+                if case == "replace-namespace" { 0o1777 } else { 0o777 }))?;
             let mut receiver = job(&base)?;
             let observation = match case {
                 "fresh" | "resume" | "foreign-final" => {
@@ -1325,8 +1391,8 @@ mod linux {
                     write(&mut receiver, b"abc").await?;
                     let artifacts = staging(&base)?;
                     let container = artifacts.parent().ok_or_else(|| anyhow!("namespace parent absent"))?;
-                    actor(container, "swap-namespace", &mut actors).await?;
-                    let replacement = snapshot(&container.join("foreign"))?;
+                    ensure!(container.parent() == Some(base.as_path()));
+                    let denied = actor(container, "swap-namespace", &mut actors).await?;
                     let mut contender = job(&base)?;
                     let error = contender.inspect_receive_digest(&incoming(), false).await
                         .err().ok_or_else(|| anyhow!("parallel receive generation admitted"))?;
@@ -1336,14 +1402,9 @@ mod linux {
                     write(&mut receiver, b"def").await?;
                     receiver.finalize_write(1).await?;
                     receiver.retire_current_file_state()?;
-                    let final_state = snapshot(&base.join("incoming.bin"))?;
-                    ensure!(final_state["bytes"] == json!(b"abcdef".to_vec())
-                        && final_state["uid"] == 0 && final_state["mode"] == 0o600
-                        && final_state["mtime"] == 31);
-                    ensure!(snapshot(&container.join("foreign"))? == replacement);
-                    ensure!(fs::read_dir(base.join("held-namespace"))?.count() == 1);
-                    json!({"parallel_generation_refused":true, "retained_namespace_completed":true,
-                        "replacement_preserved":true, "final":final_state})
+                    let final_state = private_final(&base)?;
+                    ensure!(fs::read_dir(&base)?.count() == 1);
+                    json!({"parallel_generation_refused":true, "actor":denied, "final":final_state})
                 }
                 "replace-parent" => {
                     fs::create_dir(base.join("selected"))?;
@@ -1364,6 +1425,12 @@ mod linux {
                 _ => return Err(anyhow!("unknown case")),
             };
             println!("RECEIVE_NATIVE_CASE={}", json!({"case":case,"observed":observation}));
+            // Deliberately malformed artifacts are retained by the receiver, also outside the destination.
+            if let Some(artifacts) = find_staging(&base)? {
+                let container = artifacts.parent().ok_or_else(|| anyhow!("staging container absent"))?;
+                fs::remove_dir_all(&artifacts)?;
+                fs::remove_dir(container)?;
+            }
             fs::remove_dir_all(&base)?;
         }
         let mut safe_windows = 0;
@@ -1384,10 +1451,9 @@ mod linux {
         println!("RECEIVE_NATIVE_WINDOW_SUMMARY=observed cases=3 safe={safe_windows} children=joined fixture=retired");
         ensure!(safe_windows == 3, "receive namespace syscall-window cases failed: {safe_windows}/3 safe");
         let mut recovered = 0;
-        for operation in ["crash-directory", "crash-identity", "crash-record"] {
+        for operation in ["crash-container", "crash-artifacts", "crash-lease"] {
             let base = root.join(operation);
             fs::create_dir(&base)?;
-            let before = temporary_records()?;
             let selected = base.clone();
             let phase = operation.to_owned();
             let crash = tokio::task::spawn_blocking(move || syscall_window::run(selected, phase)).await??;
@@ -1401,13 +1467,11 @@ mod linux {
             }.await;
             let containers = fs::read_dir(&base)?.collect::<Result<Vec<_>, _>>()?.into_iter()
                 .filter(|e| e.file_name().as_encoded_bytes().starts_with(b".rustdesk-receive-")).count();
-            let temporary = temporary_records()?.difference(&before).cloned().collect::<Vec<_>>();
-            let safe = recovery.is_ok() && containers == 0 && temporary.is_empty()
-                && private_final(&base).is_ok();
+            let safe = recovery.is_ok() && containers == 0 && private_final(&base).is_ok();
             recovered += usize::from(safe);
             println!("RECEIVE_NATIVE_CASE={}", json!({"case":operation,"observed":{
                 "crash":crash,"recovery_ok":recovery.is_ok(),"recovery_error":recovery.err().map(|e|e.to_string()),
-                "containers":containers,"temporary_records_added":temporary.len(),"safe":safe}}));
+                "containers":containers,"safe":safe}}));
             fs::remove_dir_all(&base)?;
         }
         println!("RECEIVE_NATIVE_ENROLLMENT_SUMMARY=observed cases=3 recovered={recovered} children=joined fixture=retired");
@@ -1451,46 +1515,67 @@ mod linux {
         }
         println!("RECEIVE_NATIVE_SETUP_SUMMARY=observed cases=2 recovered={recovered} children=joined fixture=retired");
         ensure!(recovered == 2, "receive setup crash cases failed: {recovered}/2 recovered");
-        for (phase, free_pages) in [("block", 0), ("block", 1), ("identity", 0), ("digest", 0)] {
+        for (phase, free_pages) in [("block", 0), ("block", 1), ("digest", 0), ("unnamed", 1)] {
             let case = if phase == "block" { format!("full-filesystem-{free_pages}") }
                 else { format!("full-filesystem-{phase}") };
-            let observed = full_filesystem(&root.join(&case), phase, free_pages).await?;
+            let observed = if phase == "unnamed" { unnamed_receive(&root.join(&case)).await? }
+                else { full_filesystem(&root.join(&case), phase, free_pages).await? };
             println!("RECEIVE_NATIVE_CASE={}", json!({"case":case,"observed":observed}));
         }
         println!("RECEIVE_NATIVE_STORAGE_SUMMARY=observed cases=4 safe=4 mounts=retired fixture=retired");
+        // Who owns the destination directory, and with which mode, must not show afterwards.
+        let layouts = [("protected", 0, 0, 0o755), ("shared", 0, 0, 0o777), ("sticky", 0, 0, 0o1777),
+            ("setgid", 0, ACTOR_UID, 0o2775), ("foreign", ACTOR_UID, ACTOR_UID, 0o755)];
+        let layout = |path: &Path, owner: u32, group: u32, mode: u32| -> ResultType<()> {
+            fs::create_dir(path)?;
+            chown(path, Some(owner), Some(group))?;
+            fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+            ensure!(fs::metadata(path)?.mode() & 0o7777 == mode);
+            Ok(())
+        };
         let mut retired = 0;
-        let base = root.join("completed-listing");
-        fs::create_dir(&base)?;
-        complete_transfer(&base).await?;
         let mut listings = Vec::new();
         let mut listing_ok = true;
-        for hidden in [false, true] {
-            let listing = hbb_common::fs::read_dir(&base, hidden)?;
-            let mut names: Vec<_> = listing.entries.iter().map(|e| e.name.clone()).collect();
-            names.sort();
-            listing_ok &= names == ["incoming.bin"];
-            listings.push(json!({"include_hidden":hidden,"names":names}));
+        for (name, owner, group, mode) in layouts {
+            let base = root.join(format!("completed-listing-{name}"));
+            layout(&base, owner, group, mode)?;
+            complete_transfer(&base).await?;
+            // The second transfer replaces the first result.
+            let first = fs::metadata(base.join("incoming.bin"))?;
+            complete_transfer(&base).await?;
+            let second = fs::metadata(base.join("incoming.bin"))?;
+            listing_ok &= first.nlink() == 1 && second.nlink() == 1
+                && second.gid() == if name == "setgid" { group } else { 0 };
+            for hidden in [false, true] {
+                let listing = hbb_common::fs::read_dir(&base, hidden)?;
+                let mut names: Vec<_> = listing.entries.iter().map(|e| e.name.clone()).collect();
+                names.sort();
+                listing_ok &= names == ["incoming.bin"];
+                listings.push(json!({"layout":name,"include_hidden":hidden,"names":names}));
+            }
+            fs::remove_dir_all(&base)?;
         }
         retired += usize::from(listing_ok);
         println!("RECEIVE_NATIVE_CASE={}", json!({"case":"completed-listing",
             "observed":{"listings":listings,"safe":listing_ok}}));
-        fs::remove_dir_all(&base)?;
 
         let mut removals = Vec::new();
         let mut removal_ok = true;
-        for recursive in [false, true] {
-            let base = root.join(format!("completed-removal-{recursive}"));
-            fs::create_dir(&base)?;
-            complete_transfer(&base).await?;
-            hbb_common::fs::remove_file(base.join("incoming.bin").to_str()
-                .ok_or_else(|| anyhow!("native removal path is not UTF-8"))?)?;
-            let result = if recursive { hbb_common::fs::remove_empty_directory_tree(&base) }
-                else { hbb_common::fs::remove_directory(&base) };
-            let absent = !base.try_exists()?;
-            removal_ok &= result.is_ok() && absent;
-            removals.push(json!({"recursive":recursive,"removed":absent,
-                "success":result.is_ok(),"error":result.err().map(|e| e.to_string())}));
-            if !absent { fs::remove_dir_all(&base)?; }
+        for (name, owner, group, mode) in layouts {
+            for recursive in [false, true] {
+                let base = root.join(format!("completed-removal-{name}-{recursive}"));
+                layout(&base, owner, group, mode)?;
+                complete_transfer(&base).await?;
+                hbb_common::fs::remove_file(base.join("incoming.bin").to_str()
+                    .ok_or_else(|| anyhow!("native removal path is not UTF-8"))?)?;
+                let result = if recursive { hbb_common::fs::remove_empty_directory_tree(&base) }
+                    else { hbb_common::fs::remove_directory(&base) };
+                let absent = !base.try_exists()?;
+                removal_ok &= result.is_ok() && absent;
+                removals.push(json!({"layout":name,"recursive":recursive,"removed":absent,
+                    "success":result.is_ok(),"error":result.err().map(|e| e.to_string())}));
+                if !absent { fs::remove_dir_all(&base)?; }
+            }
         }
         retired += usize::from(removal_ok);
         println!("RECEIVE_NATIVE_CASE={}", json!({"case":"completed-removal",
@@ -1498,82 +1583,56 @@ mod linux {
 
         let base = root.join("completed-destinations");
         fs::create_dir(&base)?;
-        let before = coordination_inventory()?;
+        let before = coordination_inventory(&base)?;
         for index in 0..32 {
+            let (_, owner, group, mode) = layouts[index % layouts.len()];
             let destination = base.join(index.to_string());
-            fs::create_dir(&destination)?;
+            layout(&destination, owner, group, mode)?;
             complete_transfer(&destination).await?;
+            ensure!(fs::read_dir(&destination)?.count() == 1);
         }
         // Retain all destinations until after measurement, excluding inode reuse.
-        let after = coordination_inventory()?;
+        let after = coordination_inventory(&base)?;
         let added: Vec<_> = after.iter().filter(|(path, _)| !before.contains_key(*path)).collect();
         let retained_bytes: u64 = added.iter().map(|(_, bytes)| **bytes).sum();
-        let retained_locks = added.iter().filter(|(path, _)| path.extension().is_some_and(|s| s == "lock")).count();
         let retention_ok = added.is_empty();
         retired += usize::from(retention_ok);
         println!("RECEIVE_NATIVE_CASE={}", json!({"case":"completed-destinations",
-            "observed":{"destinations":32,"coordination_records_added":added.len(),
-                "coordination_locks_added":retained_locks,
+            "observed":{"destinations":32,"layouts":layouts.len(),"coordination_entries_added":added.len(),
                 "coordination_allocated_bytes_added":retained_bytes,"safe":retention_ok}}));
         fs::remove_dir_all(&base)?;
         println!("RECEIVE_NATIVE_RETIREMENT_SUMMARY=observed cases=3 retired={retired} children=joined fixture=retired");
         ensure!(retired == 3, "receive completed-destination cases failed: {retired}/3 retired");
         let mut recovered = 0;
-        for operation in ["crash-retire-intent", "crash-retire-identity",
-            "crash-retire-directory", "crash-retire-record"] {
+        for operation in ["crash-retire-publish", "crash-retire-lease",
+            "crash-retire-artifacts", "crash-retire-container"] {
             let base = root.join(operation);
-            fs::create_dir(&base)?;
-            // Retire any old lookup record from earlier fixtures whose deleted
-            // destination inode was reused, before taking this case's baseline.
-            let mut initial = job(&base)?;
-            initial.inspect_receive_digest(&incoming(), false).await?;
-            initial.retire_current_file_state()?;
-            drop(initial);
-            let before = coordination_inventory()?;
+            // In a shared destination nothing may be left in the destination even by a dead receiver.
+            layout(&base, 0, 0, 0o777)?;
+            let before = coordination_inventory(&base)?;
             let selected = base.clone();
             let phase = operation.to_owned();
             let crash = tokio::task::spawn_blocking(move || syscall_window::run(selected, phase)).await??;
-            let published = private_final(&base)?;
-            ensure!(published == crash["selected"]["published_before_kill"],
+            let after_crash = published(&base)?;
+            ensure!(after_crash == crash["selected"]["published_before_kill"],
                 "receiver death changed the published file");
-            let after_crash = coordination_inventory()?;
-            let added: Vec<_> = after_crash.keys().filter(|path| !before.contains_key(*path)).collect();
-            let retiring_records = added.iter().filter(|path| path.extension().is_some_and(|s| s == "retiring")).count();
-            let generation_locks = added.iter().filter(|path| path.extension().is_some_and(|s| s == "lock")).count();
-            let record_remaining = operation != "crash-retire-record";
-            ensure!(retiring_records == usize::from(record_remaining) && generation_locks == 1
-                && added.len() == 1 + usize::from(record_remaining), "unexpected killed retirement records");
-            let mut containers = 0;
-            let mut markers = 0;
-            for entry in fs::read_dir(&base)? {
-                let entry = entry?;
-                if entry.file_name() == "incoming.bin" { continue; }
-                ensure!(entry.file_name().as_encoded_bytes().starts_with(b".rustdesk-receive-"));
-                containers += 1;
-                for marker in fs::read_dir(entry.path())? {
-                    ensure!(marker?.file_name() == "identity", "retirement retained transfer artifacts");
-                    markers += 1;
-                }
-            }
-            ensure!(containers == usize::from(matches!(operation, "crash-retire-intent" | "crash-retire-identity"))
-                && markers == usize::from(operation == "crash-retire-intent"), "unexpected killed retirement namespace");
-            let recovery = async {
-                let mut receiver = job(&base)?;
-                receiver.inspect_receive_digest(&incoming(), false).await?;
-                receiver.retire_current_file_state()?;
-                Ok::<_, hbb_common::anyhow::Error>(())
-            }.await;
-            let final_preserved = snapshot(&base.join("incoming.bin"))? == published;
-            let namespace_retired = fs::read_dir(&base)?.count() == 1;
-            let coordination_restored = coordination_inventory()? == before;
-            let safe = recovery.is_ok() && final_preserved && namespace_retired && coordination_restored;
+            ensure!(fs::read_dir(&base)?.count() == 1, "killed receiver left staging in a shared destination");
+            let left = coordination_inventory(&base)?.keys().filter(|path| !before.contains_key(*path)).count();
+            // Container, artifacts directory and destination link; the lease until it is unlinked.
+            let expected = match operation {
+                "crash-retire-publish" => 4, "crash-retire-lease" => 3,
+                "crash-retire-artifacts" => 1, _ => 0,
+            };
+            ensure!(left == expected, "unexpected killed retirement state: {left}");
+            let recovery = complete_transfer(&base).await;
+            let coordination_restored = coordination_inventory(&base)? == before;
+            let safe = recovery.is_ok() && private_final(&base).is_ok()
+                && fs::read_dir(&base)?.count() == 1 && coordination_restored;
             recovered += usize::from(safe);
             println!("RECEIVE_NATIVE_CASE={}", json!({"case":operation,"observed":{
-                "crash":crash,"containers_after_crash":containers,"markers_after_crash":markers,
-                "retiring_records_after_crash":retiring_records,"generation_locks_after_crash":generation_locks,
+                "crash":crash,"entries_after_crash":left,
                 "recovery_ok":recovery.is_ok(),"recovery_error":recovery.err().map(|e|e.to_string()),
-                "published_preserved":final_preserved,"namespace_retired":namespace_retired,
-                "coordination_restored":coordination_restored,"safe":safe}}));
+                "published_preserved":true,"coordination_restored":coordination_restored,"safe":safe}}));
             fs::remove_dir_all(&base)?;
         }
         println!("RECEIVE_NATIVE_RETIREMENT_CRASH_SUMMARY=observed cases=4 recovered={recovered} children=joined fixture=retired");
@@ -1583,7 +1642,7 @@ mod linux {
         println!("RECEIVE_NATIVE_ADMISSION_SUMMARY=observed destinations=8 attempts=16 safe={} mounts=retired fixture=retired", observed["safe"]);
         ensure!(observed["safe"] == true, "read-only receive attempts retained coordination state");
         let mut safe = 0;
-        for limit in 4..=7 {
+        for limit in 3..=6 {
             let observed = inode_limited_enrollment(&root.join(format!("inode-enrollment-{limit}")), limit).await?;
             safe += usize::from(observed["safe"] == true);
             println!("RECEIVE_NATIVE_CASE={}", json!({"case":format!("inode-enrollment-{limit}"), "observed":observed}));
@@ -1599,30 +1658,27 @@ mod linux {
                 fs::set_permissions(&base, fs::Permissions::from_mode(0o700))?;
                 create(&base.join("incoming.bin"), b"original", 0o600)?;
                 let original = snapshot(&base.join("incoming.bin"))?;
-                let before = coordination_inventory()?;
+                let before = coordination_inventory(&base)?;
                 let selected = base.clone();
                 let name = operation.clone();
                 let traced = tokio::task::spawn_blocking(move || syscall_window::run(selected, name)).await??;
                 ensure!(snapshot(&base.join("incoming.bin"))? == original);
-                let after = coordination_inventory()?;
-                let added: Vec<_> = after.keys().filter(|key| !before.contains_key(*key)).collect();
+                let coordination_kept = coordination_inventory(&base)? == before;
                 let entries = fs::read_dir(&base)?.count();
-                let namespace_clean = after == before && entries == 1;
+                let namespace_clean = coordination_kept && entries == 1;
                 let uncertain = traced["receiver"]["cleanup_failed"] == true;
                 let observed_safe = if sustained {
                     let artifacts = staging(&base)?;
-                    uncertain && added.len() == 2 && entries == 2
+                    uncertain && coordination_kept && entries == 2
                         && fs::read_dir(&artifacts)?.count() == 0
-                        && added.iter().filter(|key| key.extension().is_some_and(|e| e == "lock")).count() == 1
-                        && added.iter().filter(|key| key.extension().is_some_and(|e| e == "json")).count() == 1
                 } else {
                     namespace_clean && !uncertain && traced["receiver"]["raw_errno"] == libc::EMFILE
                 };
                 complete_transfer(&base).await?;
-                ensure!(coordination_inventory()? == before && fs::read_dir(&base)?.count() == 1);
+                ensure!(coordination_inventory(&base)? == before && fs::read_dir(&base)?.count() == 1);
                 safe += usize::from(observed_safe);
                 println!("RECEIVE_NATIVE_CASE={}", json!({"case":operation,"observed":{
-                    "trace":traced,"coordination_entries_after_failure":added.len(),
+                    "trace":traced,"coordination_unchanged_after_failure":coordination_kept,
                     "destination_entries_after_failure":entries,"namespace_clean":namespace_clean,
                     "original_preserved":true,"retry_exact":true,"coordination_restored":true,
                     "safe":observed_safe}}));
@@ -1632,38 +1688,31 @@ mod linux {
         println!("RECEIVE_NATIVE_DESCRIPTOR_SUMMARY=observed cases=6 safe={safe} children=joined limits=restored fixture=retired");
         ensure!(safe == 6, "descriptor-limited receive ownership failed: {safe}/6 safe");
         let mut safe = 0;
-        for marker in [false, true] {
-            let operation = if marker { "setup-identity-swap" } else { "setup-directory-swap" };
+        for (operation, mode) in [("setup-shared-swap", 0o777), ("setup-sticky-swap", 0o1777)] {
             let base = root.join(operation);
-            fs::create_dir(&base)?;
-            fs::set_permissions(&base, fs::Permissions::from_mode(0o777))?;
+            layout(&base, 0, 0, mode)?;
             create(&base.join("incoming.bin"), b"original", 0o600)?;
             let original = snapshot(&base.join("incoming.bin"))?;
+            // What the actor would like the receiver to adopt instead of its new container.
             let unrelated = base.join("unrelated");
-            fs::create_dir(&unrelated)?;
-            fs::set_permissions(&unrelated, fs::Permissions::from_mode(0o700))?;
-            if marker { create(&unrelated.join("identity"), b"", 0o600)?; }
-            let retained = OpenOptions::new().read(true)
-                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC).open(&unrelated)?;
-            let before = snapshot(&unrelated.join("identity"))?;
+            directory(&unrelated, 0o700)?;
+            let before = coordination_inventory(&base)?;
             let selected = base.clone();
             let name = operation.to_owned();
             let traced = tokio::task::spawn_blocking(move || syscall_window::run(selected, name)).await??;
             actors += 1;
-            let replacement = Path::new(traced["selected"]["source"].as_str()
-                .ok_or_else(|| anyhow!("setup source absent"))?);
-            ensure!(fs::metadata(replacement)?.ino() == retained.metadata()?.ino());
-            ensure!(fs::read_dir(base.join("setup-held"))?.count() == 0);
+            let in_destination = Path::new(traced["selected"]["source"].as_str()
+                .ok_or_else(|| anyhow!("setup source absent"))?).parent() == Some(base.as_path());
+            ensure!(in_destination == (mode == 0o1777), "staging container stands in the wrong directory");
             ensure!(snapshot(&base.join("incoming.bin"))? == original);
-            let after = snapshot(&replacement.join("identity"))?;
-            let entries = fs::read_dir(replacement)?.count();
-            let preserved = before == after && entries == usize::from(marker);
+            let preserved = traced["selected"]["actor"]["container_move_denied"] == true
+                && traced["receiver"]["confirmed"] == true && traced["receiver"]["retire_ok"] == true
+                && fs::read_dir(&unrelated)?.count() == 0 && fs::read_dir(&base)?.count() == 2
+                && coordination_inventory(&base)? == before;
             safe += usize::from(preserved);
             println!("RECEIVE_NATIVE_CASE={}", json!({"case":operation,"observed":{
-                "trace":traced,"replacement_inode":retained.metadata()?.ino(),
-                "identity_before":before,"identity_after":after,"replacement_entries":entries,
-                "created_directory_empty":true,"original_final_preserved":true,"safe":preserved}}));
-            drop(retained);
+                "trace":traced,"container_in_destination":in_destination,
+                "original_final_preserved":true,"safe":preserved}}));
             fs::remove_dir_all(&base)?;
         }
         ensure!(actors == 22, "unexpected joined actor total: {actors}");
@@ -1681,7 +1730,10 @@ mod linux {
         let owned = executable.parent().ok_or_else(|| anyhow!("executable parent absent"))?.join("data");
         if args.len() == 4 && args[1] == "actor" {
             let base = Path::new(&args[3]);
-            ensure!(base.starts_with(&owned) && base != owned);
+            // The receiver may keep its staging outside the fixtures. An actor only ever tries it.
+            let staged = base.components().any(|part|
+                part.as_os_str().as_encoded_bytes().starts_with(b".rustdesk-receive-"));
+            ensure!(staged || (base.starts_with(&owned) && base != owned));
             actor_main(base, &args[2])
         } else if args.len() == 3 && args[1] == "window-receiver" {
             let base = Path::new(&args[2]);

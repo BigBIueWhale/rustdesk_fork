@@ -361,7 +361,7 @@ fn admission_refusal_preserves_the_original_receive_owner() {
             assert!(!job.file_confirmed());
             let path = |file: &std::fs::File| std::fs::read_link(format!("/proc/thread-self/fd/{}", file.as_raw_fd())).unwrap();
             let claim = job.receive_write_claim.as_ref().unwrap();
-            let (payload, digest, lease) = (path(&claim.download_file), path(&claim.digest_file), path(&claim._lease.file));
+            let (payload, digest, lease) = (path(&claim.download_file), path(claim.digest_file.as_ref().unwrap()), path(&claim._lease.file));
             let digest_before = std::fs::read(&digest).unwrap();
             let parent = std::fs::metadata(lease.parent().unwrap()).unwrap();
             let expected_meta = serde_json::to_value(job.gen_meta()).unwrap();

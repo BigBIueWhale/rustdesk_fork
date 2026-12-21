@@ -3103,7 +3103,7 @@ fn finish_recv_write_at(
     lease: &ReceivePathLease,
     path: &Path,
     download_file: &std::fs::File,
-    digest_file: &std::fs::File,
+    digest_file: Option<&std::fs::File>,
     modified_time: u64,
     published: &mut bool,
 ) -> std::io::Result<()> {
@@ -3115,21 +3115,36 @@ fn finish_recv_write_at(
     let parent = &lease.parent;
     let final_name = cstring_file_name(path)?;
     let download_name = lease.child_name(&recv_sidecar_path(path, ".download"))?;
-    let digest_name = lease.child_name(&recv_sidecar_path(path, ".digest"))?;
-    ensure_recv_child_matches_open_file(parent, &download_name, download_file)?;
+    if digest_file.is_some() {
+        ensure_recv_child_matches_open_file(parent, &download_name, download_file)?;
+    }
     filetime::set_file_handle_times(download_file, None, Some(mtime))?;
     sync_recv_regular_file(download_file)?;
-    remove_recv_child_at(parent, &digest_name, digest_file)?;
-    if unsafe {
-        crate::libc::renameat(
-            parent.as_raw_fd(), download_name.as_ptr(),
-            lease.destination_parent().as_raw_fd(), final_name.as_ptr(),
-        )
-    } != 0 {
-        return Err(std::io::Error::last_os_error());
+    match digest_file {
+        Some(digest_file) => {
+            let digest_name = lease.child_name(&recv_sidecar_path(path, ".digest"))?;
+            remove_recv_child_at(parent, &digest_name, digest_file)?;
+            if unsafe {
+                crate::libc::renameat(
+                    parent.as_raw_fd(), download_name.as_ptr(),
+                    lease.destination_parent().as_raw_fd(), final_name.as_ptr(),
+                )
+            } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        #[cfg(target_os = "linux")]
+        None => lease.namespace.publish_unnamed(download_file, &final_name)?,
+        #[cfg(not(target_os = "linux"))]
+        None => return Err(io_invalid_input("receive generation has no resume digest")),
     }
     *published = true;
     lease.sync_publication_directories().map_err(visible_receive_commit_durability_error)?;
+    #[cfg(target_os = "linux")]
+    if digest_file.is_none() {
+        // Unlike a rename, naming the inode changed the inode itself.
+        sync_recv_regular_file(download_file).map_err(visible_receive_commit_durability_error)?;
+    }
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     sync_recv_regular_file(download_file).map_err(visible_receive_commit_durability_error)?;
     Ok(())
@@ -3510,6 +3525,20 @@ impl ReceivePathLease {
         }
     }
 
+    /// The flag tells whether the payload has a name, and so needs a resume digest beside it.
+    fn create_payload(&self, final_path: &Path) -> std::io::Result<(std::fs::File, bool)> {
+        #[cfg(target_os = "linux")]
+        if let Some(created) = self.namespace.create_payload(&cstring_file_name(final_path)?)? {
+            return Ok(created);
+        }
+        self.open_receive_file(
+            &recv_sidecar_path(final_path, ".download"),
+            ReceiveFileCreation::CreateNew,
+            ReceiveOwnedArtifact::Payload,
+        )
+        .map(|file| (file, true))
+    }
+
     fn open_inspection_file(
         &self,
         path: &Path,
@@ -3597,7 +3626,8 @@ fn validate_resume_file_length(available: u64, expected_size: u64) -> ResultType
 struct ReceiveWriteClaim {
     final_path: PathBuf,
     download_file: std::fs::File,
-    digest_file: std::fs::File,
+    // Absent only for a Linux payload without a name, which cannot outlive this claim.
+    digest_file: Option<std::fs::File>,
     published: bool,
     cleanup_on_drop: ReceiveClaimCleanup,
     _lease: ReceivePathLease,
@@ -3680,9 +3710,9 @@ impl ReceiveWriteClaim {
         let digest_artifact = ReceiveOwnedArtifact::Payload;
         #[cfg(not(target_os = "linux"))]
         let digest_artifact = ReceiveOwnedArtifact::Digest;
-        let download_file =
-            match lease.open_receive_file(&download_path, ReceiveFileCreation::CreateNew, ReceiveOwnedArtifact::Payload) {
-                Ok(file) => file,
+        let (download_file, named) =
+            match lease.create_payload(&final_path) {
+                Ok(created) => created,
                 Err(err) => {
                     if let Err(cleanup_err) = lease.retire() {
                         return Err(anyhow!(
@@ -3692,6 +3722,27 @@ impl ReceiveWriteClaim {
                     return Err(err.into());
                 }
             };
+        if !named {
+            return match download_file.try_clone() {
+                Ok(stream_file) => Ok((
+                    stream_file,
+                    Self {
+                        final_path,
+                        download_file,
+                        digest_file: None,
+                        published: false,
+                        cleanup_on_drop: ReceiveClaimCleanup::Artifacts,
+                        _lease: lease,
+                    },
+                )),
+                Err(err) => match lease.retire() {
+                    Ok(()) => Err(err.into()),
+                    Err(cleanup_err) => Err(anyhow!(
+                        "{err}; partial receive setup cleanup failed: {cleanup_err}"
+                    )),
+                },
+            };
+        }
         let mut digest_file =
             match lease.open_receive_file(&digest_path, ReceiveFileCreation::CreateNew, digest_artifact) {
                 Ok(file) => file,
@@ -3761,7 +3812,7 @@ impl ReceiveWriteClaim {
             Self {
                 final_path,
                 download_file,
-                digest_file,
+                digest_file: Some(digest_file),
                 published: false,
                 cleanup_on_drop: ReceiveClaimCleanup::Artifacts,
                 _lease: lease,
@@ -3813,7 +3864,7 @@ impl ReceiveWriteClaim {
                 Self {
                     final_path,
                     download_file,
-                    digest_file,
+                    digest_file: Some(digest_file),
                     published: false,
                     cleanup_on_drop: ReceiveClaimCleanup::Lease,
                     _lease: lease,
@@ -3829,8 +3880,16 @@ impl ReceiveWriteClaim {
     }
 
     fn finish(&mut self, expected_size: u64, modified_time: u64) -> std::io::Result<()> {
-        ReceiveOwnedArtifact::Payload.validate(&self.download_file)?;
-        ReceiveOwnedArtifact::Digest.validate(&self.digest_file)?;
+        match &self.digest_file {
+            Some(digest_file) => {
+                ReceiveOwnedArtifact::Payload.validate(&self.download_file)?;
+                ReceiveOwnedArtifact::Digest.validate(digest_file)?;
+            }
+            #[cfg(target_os = "linux")]
+            None => receive_namespace::validate_unnamed_payload(&self.download_file)?,
+            #[cfg(not(target_os = "linux"))]
+            None => return Err(io_invalid_input("receive generation has no resume digest")),
+        }
         let actual_size = self.download_file.metadata()?.len();
         if actual_size != expected_size {
             return Err(io_invalid_input(format!(
@@ -3842,18 +3901,21 @@ impl ReceiveWriteClaim {
             &self._lease,
             &self.final_path,
             &self.download_file,
-            &self.digest_file,
+            self.digest_file.as_ref(),
             modified_time,
             &mut self.published,
         );
         #[cfg(not(unix))]
-        let result = finish_recv_write_no_follow(
-            &self.final_path,
-            &self.download_file,
-            &self.digest_file,
-            modified_time,
-            &mut self.published,
-        );
+        let result = match &self.digest_file {
+            Some(digest_file) => finish_recv_write_no_follow(
+                &self.final_path,
+                &self.download_file,
+                digest_file,
+                modified_time,
+                &mut self.published,
+            ),
+            None => Err(io_invalid_input("receive generation has no resume digest")),
+        };
         if result.is_ok() {
             self._lease.retire()?;
             self.cleanup_on_drop = ReceiveClaimCleanup::None;
@@ -3884,13 +3946,17 @@ impl ReceiveWriteClaim {
 
         let digest_path = recv_sidecar_path(&self.final_path, ".digest");
         let download_path = recv_sidecar_path(&self.final_path, ".download");
-        remove_receive_artifacts_and_sync_parent(
-            &self._lease,
-            &[
-                (&digest_path, &self.digest_file),
-                (&download_path, &self.download_file),
-            ],
-        )?;
+        match &self.digest_file {
+            Some(digest_file) => remove_receive_artifacts_and_sync_parent(
+                &self._lease,
+                &[
+                    (&digest_path, digest_file),
+                    (&download_path, &self.download_file),
+                ],
+            )?,
+            // The payload has no name to remove and ends with its last descriptor.
+            None => {}
+        }
         self._lease.retire()?;
         Ok(())
     }
@@ -7565,7 +7631,7 @@ mod tests {
                 assert!(result.is_err() && preserved);
             }
             receiver.retire_current_file_state().unwrap();
-            assert_eq!(std::fs::read_dir(&tmp.path).unwrap().count(), usize::from(cfg!(target_os = "linux")));
+            assert_eq!(std::fs::read_dir(&tmp.path).unwrap().count(), 0);
         }
     }
 
@@ -9136,7 +9202,7 @@ mod tests {
 
         let mut published = false;
         let mut lease = ReceivePathLease::acquire(&final_path, false).expect("retain receive claim");
-        finish_recv_write_at(&lease, &final_path, &download_file, &digest_file, 1, &mut published)
+        finish_recv_write_at(&lease, &final_path, &download_file, Some(&digest_file), 1, &mut published)
             .expect("finish receive write");
         lease.retire().expect("retire receive claim");
         assert!(published);
@@ -9189,7 +9255,7 @@ mod tests {
             &lease,
             &final_path,
             &download_file,
-            &digest_file,
+            Some(&digest_file),
             1_600_000_000,
             &mut published,
         );
@@ -9746,7 +9812,7 @@ mod tests {
             std::fs::read_dir(&tmp.path)
                 .expect("read receive directory")
                 .count(),
-            usize::from(cfg!(target_os = "linux"))
+            0
         );
     }
 

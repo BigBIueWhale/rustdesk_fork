@@ -6070,31 +6070,46 @@ multiple-process/log-family behavior, filesystem permissions/races, actual daily
 rollover, native other-platform, flood/soak, R-S0/R-F5 and release acceptance remain OPEN.
 The single-record bounding follow-up is unfinished; the pivot continues with input behavior.
 
-**Windows service log namespace — OPEN by user pivot; native exploitability unverified.**
-The LocalSystem service calls `Config::initialize_windows_service_owned_root` and
-then `init_log(false, "service")` (`src/platform/windows.rs:2970`). The retained,
-ACL-checked root is `ProgramData/<app>/config`, but `Config::log_path` takes its
-parent and selects the sibling `log`; `init_log` appends `service`. The MSI's
-protected SYSTEM/Administrators `PermissionEx` applies to `App.MachineConfigFolder`,
-not that sibling. `windows_machine_config::initialize` no-reparse walks its config
-path and validates the final config handle's owner/DACL; that proof is neither a
-log-directory proof nor a retained authority for later log pathname operations.
-The pinned flexi_logger 0.27.4 builder uses `create_dir_all` and following metadata;
-its writer uses ordinary create/truncate opens, timestamp rotation uses pathname
-rename, and retention removes pathname matches. These operations have no connection
-to the retained configuration handle. The source gap is established; default installed
-ACLs, a non-admin-controlled parent/log entry and actual protected-file effects have
-not been exercised on Windows, so no completed LPE or native refusal is claimed.
-The planned `service-log-authority-53724d08.json` capsule was not finalized before
-the user pivot;  Future work must establish one retained privileged logging
-namespace across creation, reopen, rotation and cleanup, preserving authorized logging
-and retention. Installed Windows acceptance must observe legitimate logging/restart/
-rotation and foreign-owner, reparse, hard-link and replacement refusals without changing
-protected sentinels. A path-selection-only patch or relabeling pre-existing untrusted
-contents would not establish that contract. Windows VM storage acceptance and native
-execution remain open; no Windows VM or unfinished single-record work ran here. Linux's
-service-role home selection was also traced to the effective UID's passwd home, without
-establishing native log-directory/leaf safety. R-S0 remain OPEN.
+**Windows service namespace (from `2a27745b`) — OPEN: not compiled or run on Windows.** Source
+reasoning only; the argument is in the 2026-12-21 "Windows service namespace" entry of the deep audit.
+
+- Files: at start the service itself makes `ProgramData\<Product>` and `config` trustworthy. It puts the
+  ACL of an administrator's directory right in place, and moves a link or another account's directory
+  aside and replaces it. The same happens to a `config` that others could change, because an old password
+  file could have been put back; remote access is then off until an administrator sets a new password.
+  While the service runs, it replaces such a `config` with a new directory written from memory. Logs and
+  recordings use directories held without sharing delete access; flexi_logger is unchanged and writes
+  by path below them. Users may list these directories, except `config`, but not read what the service
+  writes in them. Recordings of earlier releases are made private shortly after the start, up to 100,000
+  entries; old logs stay readable in the directories that are moved aside.
+- Installer: it creates, secures and removes nothing in ProgramData, and the build checks the finished MSI
+  for that. Stored credentials, logs and recordings survive upgrade, rollback, repair and uninstall, except
+  that the service does not reuse a credential which others could have exchanged.
+- Pipes: the five service endpoints, and the main endpoint of the service-owned server, are named
+  below `ProtectedPrefix\Administrators`. Listeners are never recreated and their ACL follows the
+  logged-on user. A failed bind of `_service`, `_service_sas` or `_service_password` is retried; a failed
+  bind of the main, `_service_credential` or `_service_main_control` pipe ends the server child, which is
+  relaunched, so remote access is down meanwhile.
+- Elevated processes: profile ACLs are checked and set by handle; links, foreign owners and
+  unfixed paths are refused; logs go to an administrator-only `log-elevated`.
+- Accepted limit: a user who creates `ProgramData\<Product>` before the first installation can block the first
+  service start with a program that keeps a file in it open, keeps the directory itself open without sharing
+  delete access, or creates the name again whenever it is moved. The installation then fails and is rolled
+  back, and nothing starts after a reboot: the owner must install again while that program is not running. A
+  second, recorded location was considered and rejected in the audit entry.
+- Accepted limit: an account that an administrator gave control of the product directory, and that keeps a
+  handle to it, can put an older `config` back while the service is stopped.
+- Linux's service-role home selection was traced to the effective UID's passwd home; its log
+  directory and leaf safety are not established.
+
+Still needed: a Windows compile; then an installed run that first shows a standard user refused, and the
+service accepted, when creating a name below the protected pipe prefix. It must also upgrade over
+existing logs, recordings and a stored password and keep that password, do the same with the upgrade rolled
+back after the new service has run, switch sessions while a user holds a pipe open, log on after a cold
+boot, rotate logs, open every service directory in Explorer as a non-elevated administrator and see no
+"Continue", grant and revoke ACLs on the configuration while the service runs and while it is stopped, start over
+a planted junction and a planted directory, plant a directory and a link under a credential file's name, and
+find earlier recordings closed to a standard user.
 
 **Retired TCP-disable query (`658d5270`).** The unused
 `is_disable_tcp_listen()` resolver is deleted. Both former rendezvous callers
@@ -6560,8 +6575,10 @@ and the pinned privacy-mode row are unchanged.
 
 Support is source reasoning, plus one Linux compile of `src/privacy_mode.rs` at `c030adf7`
 (`--linux-service-artifact-build`). That build has no `flutter` feature, so the FFI and Dart
-removals and all Windows code remain uncompiled, and the selection-rule unit test
-`backend_is_the_exact_supported_request_or_the_platform_default` has not run. The rendered
+removals and all Windows code remain uncompiled. The selection-rule unit test
+`backend_is_the_exact_supported_request_or_the_platform_default` passes on Linux
+(`--named-tests` at `349158d3`); it calls the rule with literal backend names, not a Windows
+backend. The rendered
 settings fixture returns an empty backend list (`settings_navigation_cases.dart.inc`), so no
 test renders the pinned "Enable privacy mode" row. Installed Windows activation, refusal and restart evidence remains OPEN.
 
@@ -12257,7 +12274,19 @@ sandbox implementation and checker-repair history remain in Git.
 
 ## Open residuals (tracked, not regressions)
 
-- **Linux wallpaper restoration — OPEN; corrected in source and compiled for Linux; no test or native evidence yet.**
+- **Rust test profiles that generate the Flutter bridge — BROKEN on master, OPEN.** `--option-ack-tests`
+  at `cba90831` stops before it compiles anything: `generate_focused_rust_flutter_bridge` resolves
+  `flutter/pubspec.lock` with Flutter 3.24.5 and `online/inputs/pub-cache`, but since `d8d31d75` that lock
+  needs Flutter 3.47 and sqflite 2.4.6. The same function serves `--linux-file-receive-caller-tests`,
+  `--remote-restart-tests`, `--viewer-credential-tests`, `--viewer-resume-tests`,
+  `--local-file-listing-tests`, `--android-client-drain-tests`, `--cm-read-tick-tests`,
+  `--cm-file-log-tests`, `--cm-duration-tests`, `--idle-timeout-tests` and
+  `--android-rust-lifecycle-tests` without a shard. It must use the candidate SDK and the migrated
+  cache, as `--flutter-model-tests` does. That cache (`online/candidates/flutter-plugin-migration`) was
+  absent from this machine on 2026-12-21. Until both are fixed, `src/flutter*.rs` is not compiled by any
+  Rust test profile.
+
+- **Linux wallpaper restoration — OPEN; corrected in source; unit tests pass on Linux; no native evidence yet.**
   The pinned wallpaper.rs saved the first Xfce `last-image` and wrote it to every monitor and
   workspace, its GNOME and Plasma paths were lossy too, dark-picture errors were dropped and
   restoration errors reached only the debug log. Nothing survived a crash. In installed service mode
@@ -12283,9 +12312,10 @@ sandbox implementation and checker-repair history remain in Git.
 
   Supported by source reasoning over the product and the upstream desktop sources, plus `rustfmt` and
   the Linux x86_64 product compile at `c030adf7` (`--linux-service-artifact-build`).
-  Unit tests of the record and of the hide, lost-reply, restore and recovery sequence are written
-  but have not been compiled or run.
-  Still open: independent review and those tests; recovery at server start (it now runs at the next
+  The 15 unit tests of the record, the desktop parsing and the hide, lost-reply, restore and recovery
+  sequence pass (`--named-tests` at `349158d3`). They use a model of the settings daemon, not Xfce or
+  GNOME.
+  Still open: independent review; recovery at server start (it now runs at the next
   Remote login or removal, so a crash without a reconnect leaves the background
   hidden until then); and native runs of the installed unit on Xfce with distinct backgrounds and on
   GNOME with a dark picture, covering disconnect, SIGKILL, logout and a change made by the user.
@@ -12296,7 +12326,7 @@ sandbox implementation and checker-repair history remain in Git.
   see the option in the one that is not served.
 
 - **Pre-key admission and the macOS credential replica (R-T1/R-T12/R-S9/R-S10/R-P14b) — source corrected;
-  Linux product compiled; tests, other targets and native acceptance OPEN.** Unauthenticated
+  Linux product compiled and unit tests pass; other targets and native acceptance OPEN.** Unauthenticated
   connections no longer cause credential IPC or change credential state on any platform.
   - *macOS credential.* One timer-driven owner in the LaunchAgent renews the replica
     (`src/ipc/credential_replica.rs`). It is a lease that ends 5 seconds after it was requested; `Config`
@@ -12353,9 +12383,14 @@ sandbox implementation and checker-repair history remain in Git.
   - *Inherent.* A flood from 17 or more sources, or an attacker behind the owner's own address, can still
     deny logins.
   - *Compiled so far.* The Linux x86_64 product build at `c030adf7` (`--linux-service-artifact-build`)
-    compiles the accept loop, slots, server and CPace changes. It does not compile
-    `src/ipc/credential_replica.rs`, which only macOS and the Linux tests include.
-  - *Required evidence.* Windows, Android and macOS compiles; the focused tests; an owner login under
+    compiles the accept loop, slots, server and CPace changes. The Linux library tests also compile
+    `src/ipc/credential_replica.rs`, which otherwise only macOS includes, but not the macOS code that
+    calls it.
+  - *Tests that pass on Linux* (`--named-tests` at `349158d3`): 2 of the accept policy, 6 of the slots and
+    refusal budget, 1 of connection-task retirement, 1 that drives a failed handshake over a loopback
+    socket, and 4 of the credential lease.
+  - *Required evidence.* Windows, Android and macOS compiles; the `cpace_it`, `config_it`, recovery and
+    limiter tests; an owner login under
     one-source and distributed floods; connect-and-reset on Windows; and, on macOS, password change, console
     switch, service restart, renewal failure and descriptor limit with the signed artifacts.
 

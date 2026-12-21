@@ -5486,7 +5486,8 @@ run_focused_rust_tests() {
                 audio_buffer::tests::pcm_age_accounting_survives_overflow_partial_reads_and_exact_expiry
                 audio_buffer::tests::pcm_age_storage_is_bounded_and_retires_whole_stereo_blocks
                 android_raw::take_moves_owned_storage_without_allocation
-                android_raw::take_preserves_terminal_and_generation_semantics
+                android_raw::take_preserves_terminal_semantics
+                android_raw::video_storage_refusal_is_recoverable
                 android_raw::publication_storage_refusal_preserves_pending_state_and_recovers
                 android_raw::publication_input_guards_preserve_state_and_copy_owned_bytes
                 frame_compare::tests::changed_frames_replace_the_complete_cache
@@ -5497,6 +5498,11 @@ run_focused_rust_tests() {
                 frame_raw_generation::tests::retired_or_superseded_generations_never_regress
                 frame_raw_generation::tests::screen_size_is_visible_only_to_its_exact_active_generation
                 frame_raw_generation::tests::screen_size_retirement_and_reactivation_fail_closed
+                frame_raw_generation::tests::current_screen_reaches_every_reader_once_per_change
+                frame_raw_generation::tests::publication_never_changes_a_frame_that_is_being_read
+                frame_raw_generation::tests::stopping_capture_erases_the_screen
+                frame_raw_generation::tests::rotated_screen_reaches_only_readers_of_its_size
+                frame_raw_generation::tests::refused_frames_leave_the_current_screen_unchanged
                 audio_buffer::tests::first_observation_arms_only_its_own_window
                 audio_buffer::tests::exact_interval_trims_without_early_retirement
                 audio_buffer::tests::independently_started_buffers_do_not_postpone_each_other
@@ -7890,7 +7896,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = audio-buffer ]; then
         printf 'AUDIO_BUFFER_PROFILE=audio-buffer stage=container-start tests=28 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = audio-mailbox ]; then
-        printf 'AUDIO_MAILBOX_PROFILE=audio-mailbox stage=container-start tests=51 bridge=absent\n'
+        printf 'AUDIO_MAILBOX_PROFILE=audio-mailbox stage=container-start tests=57 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = whiteboard-client ]; then
         printf 'WHITEBOARD_CLIENT_STATE_PROFILE=whiteboard-client stage=container-start tests=9 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = whiteboard-presentation ]; then
@@ -8514,16 +8520,13 @@ PY
             || fail 'audio-buffer expiry or metadata reservation outcomes differ'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = audio-mailbox ]; then
         [ "${#result_lines[@]}" -eq 1 ] || fail 'audio-mailbox summary count differs'
-        [ "$(grep -Ec '^AUDIO_MAILBOX_ARTIFACT=pass sha256=[0-9a-f]{64} tests=51 unchanged=before-after$' "$output")" -eq 1 ] \
+        [ "$(grep -Ec '^AUDIO_MAILBOX_ARTIFACT=pass sha256=[0-9a-f]{64} tests=57 unchanged=before-after$' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'AUDIO_MAILBOX_ARTIFACT=' "$output")" -eq 1 ] \
             || fail 'audio-mailbox artifact receipt differs'
         [ "$(grep -Fxc 'ANDROID_RAW_TRANSFER=pass cases=4 rounds=3 copy_allocations=0 pointer=transferred producer_storage=reused payload=exact probe=SIGABRT children=joined scope=portable-linux' "$output")" -eq 1 ] \
             && [ "$(grep -Ec '^ANDROID_RAW_TRANSFER_CHILD=observed case=(empty|short|spare|reused) success=true signal=None$' "$output")" -eq 4 ] \
-            && [ "$(grep -Fxc 'ANDROID_RAW_SEMANTICS=pass cases=8 disabled=refused empty=refused single_use=true equal=refused changed=exact expired=retired stale=refused successor=usable scope=portable-linux' "$output")" -eq 1 ] \
-            || fail 'Android raw-buffer transfer or retirement semantics differ'
-        [ "$(grep -Fxc 'ANDROID_RAW_PUBLICATION=pass refusals=4 healthy=2 state=preserved clock=preserved retry=exact stale=refused expired=refused probe=SIGABRT children=joined scope=portable-linux' "$output")" -eq 1 ] \
-            && [ "$(grep -Ec '^ANDROID_RAW_PUBLICATION_CHILD=observed case=(empty|growing|expired|successor|spare|equal) success=true signal=None$' "$output")" -eq 6 ] \
-            && [ "$(grep -Fxc 'ANDROID_RAW_PUBLICATION_GUARDS=pass cases=5 null=refused empty=refused oversize=refused disabled=refused stale=refused source_copy=owned state=preserved clock=preserved scope=portable-linux' "$output")" -eq 1 ] \
+            || fail 'Android raw-buffer transfer differs'
+        [ "$(grep -Ec '^ANDROID_RAW_PUBLICATION_CHILD=observed case=(empty|growing|expired|spare|equal) success=true signal=None$' "$output")" -eq 5 ] \
             || fail 'Android raw-buffer publication refusal or freshness differs'
         [ "$(grep -Fxc 'AUDIO_MAILBOX_ALLOC=pass refusals=10 healthy=6 probe=SIGABRT children=joined' "$output")" -eq 1 ] \
             && [ "$(grep -Ec '^AUDIO_MAILBOX_ALLOC_CHILD=observed .* success=true signal=None$' "$output")" -eq 16 ] \

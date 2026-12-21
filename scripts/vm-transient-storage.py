@@ -488,18 +488,25 @@ def arrival(pid):
     return process_start(pid) / os.sysconf('SC_CLK_TCK')
 
 
-def outside_waiters():
-    """Blocked requests for the whole slot, as (arrival, pid). The queue must not overtake them:
-    the kernel grants a new shared lock without regard to an older exclusive request."""
-    waiters = []
+def outside_jobs():
+    """Whether a job holds the whole slot, and the blocked requests for it as (arrival, pid).
+
+    The queue must not overtake those: the kernel grants a new shared lock without regard to an
+    older exclusive request.
+    """
+    held, waiters = False, []
     name = lock_name(HEAVY_SLOT)
     for line in Path('/proc/locks').read_text().splitlines():
         fields = line.split()
-        if '->' in fields and 'FLOCK' in fields and 'WRITE' in fields and name in fields:
-            pid = int(fields[fields.index(name) - 1])
-            with contextlib.suppress(FileNotFoundError, ProcessLookupError):
-                waiters.append((arrival(pid), pid))
-    return sorted(waiters)
+        if 'FLOCK' not in fields or 'WRITE' not in fields or name not in fields:
+            continue
+        if '->' not in fields:
+            held = True
+            continue
+        pid = int(fields[fields.index(name) - 1])
+        with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+            waiters.append((arrival(pid), pid))
+    return held, sorted(waiters)
 
 
 def misfit(ticket, tickets, used, available, free):
@@ -557,11 +564,14 @@ OUTSIDE_JOB = 'a job outside the queue holds the whole machine'
 def try_start(name, slot):
     """Start the run if it may start now. Return the reason why not, or None."""
     with queue_lock():
+        held, outside = outside_jobs()
+        if held:
+            return OUTSIDE_JOB
         tickets = read_tickets()
         ticket = next(ticket for ticket in tickets if ticket['name'] == name)
         used, available = measure(tickets)
         now = uptime()
-        reason = obstacle(ticket, tickets, used, available, free_storage(), outside_waiters(), now)
+        reason = obstacle(ticket, tickets, used, available, free_storage(), outside, now)
         if reason is None:
             # Last, so that a run that cannot start never delays an exclusive job.
             try:
@@ -623,7 +633,7 @@ def preflight(args):
             expired()
         if reason == OUTSIDE_JOB:
             # The kernel serves blocked requests for one lock in order, so waiting there keeps
-            # this run ahead of exclusive requests that arrive later.
+            # this run's place among the exclusive requests.
             signal.alarm(max(int(deadline - uptime()), 1))
             fcntl.flock(args.slot_fd, fcntl.LOCK_SH)
             signal.alarm(0)
@@ -726,7 +736,7 @@ def show_queue():
     with queue_lock():
         tickets = read_tickets()
         used, available = measure(tickets)
-        free, outside, now = free_storage(), outside_waiters(), uptime()
+        free, (held, outside), now = free_storage(), outside_jobs(), uptime()
     active = running(tickets)
     waiting = [ticket for ticket in tickets if ticket['started'] is None]
     reserved = sum(ticket['memory'] for ticket in active)
@@ -752,7 +762,7 @@ def show_queue():
                  if holds_lock(pid, HEAVY_SLOT, 'WRITE')}
     # Every process of the job holds the lock; the oldest one names it.
     exclusive = sorted(exclusive.items(), key=lambda item: item[1])[:1]
-    print(f'running: {len(active) + bool(exclusive)} of {MAX_RUNS}')
+    print(f'running: {len(active) + held} of {MAX_RUNS}')
     for ticket in active:
         print(describe(ticket, ticket['started']) + f" used={gib(used[ticket['name']])}"
               + (' alone' if ticket['writer'] else ''))
@@ -760,7 +770,7 @@ def show_queue():
         print(describe_outsider(pid, since))
     print(f'waiting: {len(waiting) + len(outside)}')
     for ticket in waiting:
-        reason = (OUTSIDE_JOB if exclusive else
+        reason = (OUTSIDE_JOB if held else
                   obstacle(ticket, tickets, used, available, free, outside, now))
         print(describe(ticket, ticket['arrived']) + f": {reason or 'starts now'}")
     for arrived, pid in outside:

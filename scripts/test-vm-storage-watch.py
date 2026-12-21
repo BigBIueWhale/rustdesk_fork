@@ -695,7 +695,7 @@ def run_queue_cases(helper):
         outside = subprocess.Popen(['/usr/bin/flock', str(queue.base / 'slot'), '/bin/sh', '-c',
                                     'sleep 0.5; [ ! -e "$1" ] && touch "$2"', 'sh',
                                     str(queue.base / 'started.b'), str(done)])
-        while not queue.subject.outside_waiters():
+        while not queue.subject.outside_jobs()[1]:
             time.sleep(0.01)
         queue.add('b')
         queue.waits('b')  # a place is free, but an older job waits for the whole machine

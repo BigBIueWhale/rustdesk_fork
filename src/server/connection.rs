@@ -40,6 +40,8 @@ mod idle_timeout_tests;
 mod resolution_work;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use resolution_work::{ResolutionWork, ResolutionWorkOwner};
+mod video_peer;
+use video_peer::VideoPeer;
 use hbb_common::{
     config::{self, keys, Config},
     fs::{self, can_enable_overwrite_detection, JobType},
@@ -493,10 +495,10 @@ async fn enqueue_controlled_file_transfer_step(
     Ok(log)
 }
 
-// R-T1(a) (§20): a self-enforced hard cap on concurrent AUTHORIZED sessions — the post-key
-// population the pre-key handshake semaphore (R-T1(b)) does not cover. Bounds a descriptor/session
-// runaway (a leak, or a password-knower looping reconnects) under ANY launcher, not only the
-// systemd cgroup. A single owner never has this many concurrent sessions.
+// R-T1(a) (§20): a self-enforced hard cap on concurrent KEYED sessions, logged in or not — the
+// post-key population the pre-key handshake semaphore (R-T1(b)) does not cover. Bounds a
+// descriptor/session runaway (a leak, or a password-knower looping reconnects) under ANY launcher,
+// not only the systemd cgroup. A single owner never has this many concurrent sessions.
 const MAX_AUTHED_SESSIONS: usize = 16;
 
 static NEXT_AUTHED_CONN_GENERATION: AtomicU64 = AtomicU64::new(1);
@@ -5038,6 +5040,14 @@ pub enum AuthConnType {
     Terminal,
 }
 
+impl AuthConnType {
+    /// Whether the session watches the encoded video that viewers share. Only then does it get a
+    /// `VideoPeer`, the one way to influence that video.
+    fn watches_video(self) -> bool {
+        matches!(self, Self::Remote | Self::ViewCamera)
+    }
+}
+
 fn login_video_frame_receipt_version_is_compatible(login: &LoginRequest) -> bool {
     let is_video_session = matches!(
         login.union.as_ref(),
@@ -6490,6 +6500,60 @@ mod video_egress_tests {
 const SEC30: Duration = Duration::from_secs(30);
 const MILLI1: Duration = Duration::from_millis(1);
 
+/// Why an open connection has to end, if it does. Any message keeps a peer from being silent, but a
+/// peer that has not logged in gets no more time than a silent one.
+fn expiry_reason(
+    authorized: bool,
+    open_for: Duration,
+    silent_for: Duration,
+) -> Option<&'static str> {
+    if silent_for >= SEC30 {
+        Some("Timeout")
+    } else if !authorized && open_for >= SEC30 {
+        Some("No login request")
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod session_admission_tests {
+    use super::*;
+
+    #[test]
+    fn talking_without_a_login_does_not_extend_a_session() {
+        let second = Duration::from_secs(1);
+        assert_eq!(expiry_reason(false, SEC30 - second, Duration::ZERO), None);
+        assert_eq!(
+            expiry_reason(false, SEC30, Duration::ZERO),
+            Some("No login request")
+        );
+        assert_eq!(expiry_reason(true, SEC30 * 100, SEC30 - second), None);
+        assert_eq!(expiry_reason(true, SEC30, SEC30), Some("Timeout"));
+    }
+
+    #[test]
+    fn a_keyed_session_holds_its_place_until_it_ends() {
+        let mut places: Vec<_> = (1..=MAX_AUTHED_SESSIONS as i32)
+            .map(|id| raii::ConnectionID::reserve(id).unwrap())
+            .collect();
+        assert!(raii::ConnectionID::reserve(100).is_none());
+        places.pop();
+        let next = raii::ConnectionID::reserve(100);
+        assert!(next.is_some());
+        assert!(raii::ConnectionID::reserve(101).is_none());
+    }
+
+    #[test]
+    fn only_remote_and_view_camera_sessions_influence_shared_video() {
+        assert!(AuthConnType::Remote.watches_video());
+        assert!(AuthConnType::ViewCamera.watches_video());
+        assert!(!AuthConnType::FileTransfer.watches_video());
+        assert!(!AuthConnType::Terminal.watches_video());
+        assert!(!AuthConnType::PortForward.watches_video());
+    }
+}
+
 impl Connection {
     pub async fn start(
         addr: SocketAddr,
@@ -6504,7 +6568,7 @@ impl Connection {
         // Android is not supported yet, so we always set control_permissions to None.
         #[cfg(target_os = "android")]
         let control_permissions = None;
-        let _raii_id = raii::ConnectionID::new(id);
+        let session_place = raii::ConnectionID::reserve(id);
         let _raii_control_permissions_id =
             raii::ControlPermissionsID::new(id, &control_permissions);
         // R-T15c: no legacy `Hash` challenge is constructed/sent -- CPace is the sole authenticator.
@@ -6660,7 +6724,7 @@ impl Connection {
         };
         let mut rx_video = rx_video.with_connection_owner(id);
         let addr = hbb_common::try_into_v4(addr);
-        if !conn.on_open(addr).await {
+        if !conn.on_open(addr, session_place.is_some()).await {
             conn.closed = true;
             // sleep to ensure msg got received.
             sleep(1.).await;
@@ -6703,7 +6767,8 @@ impl Connection {
         if !conn.privacy_mode {
             conn.send_permission(Permission::PrivacyMode, false).await;
         }
-        let mut last_recv_time = Instant::now();
+        let keyed_at = Instant::now();
+        let mut last_recv_time = keyed_at;
 
         let mut second_timer = crate::rustdesk_interval(time::interval(Duration::from_secs(1)));
         let mut pending_video_delivery: Option<PendingVideoDelivery> = None;
@@ -6751,6 +6816,7 @@ impl Connection {
                 not(any(target_os = "windows", target_os = "android", target_os = "ios"))
             )))]
             let file_clipboard_egress = std::future::pending::<Option<()>>();
+            let restart_due = conn.video_peer().and_then(VideoPeer::restart_due);
 
             tokio::select! {
                 completion = conn.file_confirmations.next() => {
@@ -7210,9 +7276,22 @@ impl Connection {
                     #[cfg(feature = "hwcodec")]
                     conn.update_supported_encoding();
                 }
+                _ = async {
+                    match restart_due {
+                        Some(due) => time::sleep_until(due).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if !conn.grant_due_restarts() {
+                        conn.on_close("video service retired before refresh", false).await;
+                        break;
+                    }
+                }
                 _ = time::sleep_until(conn.latency_probe.deadline()) => {
-                    if last_recv_time.elapsed() >= SEC30 {
-                        conn.on_close("Timeout", true).await;
+                    if let Some(reason) =
+                        expiry_reason(conn.authorized, keyed_at.elapsed(), last_recv_time.elapsed())
+                    {
+                        conn.on_close(reason, true).await;
                         break;
                     }
                     let sequence = match conn.latency_probe.on_timer(Instant::now()) {
@@ -7235,9 +7314,9 @@ impl Connection {
                             break;
                         }
                     }
-                    if conn.is_authed_remote_conn() || conn.view_camera {
+                    if let Some(video) = conn.video_peer() {
                         if let Some(age) = conn.latency_probe.pending_age(Instant::now()) {
-                            video_service::VIDEO_QOS.lock().unwrap().user_delay_response_elapsed(id, age.as_millis());
+                            video.update_qos(|qos, id| qos.user_delay_response_elapsed(id, age.as_millis()));
                         }
                     }
                 }
@@ -7614,11 +7693,9 @@ impl Connection {
         }
     }
 
-    async fn on_open(&mut self, addr: SocketAddr) -> bool {
+    async fn on_open(&mut self, addr: SocketAddr, has_session_place: bool) -> bool {
         log::debug!("#{} Connection opened from {}.", self.inner.id, addr);
-        // R-T1(a): reject past the global authorized-session cap (post-key, pre-authorization) so a
-        // session/descriptor runaway is bounded under any launcher, not only the systemd cgroup.
-        if authenticated_connection_reservation_count() >= MAX_AUTHED_SESSIONS {
+        if !has_session_place {
             self.send_login_error("Too many active sessions").await;
             return false;
         }
@@ -7820,6 +7897,15 @@ impl Connection {
             self.send_login_error("Authenticated session resources are unavailable")
                 .await;
             return None;
+        }
+        let decoding = self
+            .lr
+            .option
+            .as_ref()
+            .and_then(|option| option.supported_decoding.as_ref())
+            .cloned();
+        if let Some(owner) = self.authed_conn_id.as_mut() {
+            owner.open_video_peer(decoding);
         }
         #[cfg(target_os = "windows")]
         self.inner.set_cm_clipboard_authority(
@@ -8042,7 +8128,6 @@ impl Connection {
                 .into();
             }
             res.set_peer_info(pi);
-            self.update_codec_on_login();
         } else {
             let supported_encoding = scrap::codec::Encoder::supported_encoding();
             self.last_supported_encoding = Some(supported_encoding.clone());
@@ -8291,7 +8376,6 @@ impl Connection {
     }
 
     fn on_remote_authorized(&self) {
-        self.update_codec_on_login();
         #[cfg(any(target_os = "windows", target_os = "linux"))]
         if config::option2bool(
             "allow-remove-wallpaper",
@@ -8749,19 +8833,6 @@ impl Connection {
         Self::is_permission_enabled_locally(enable_prefix_option)
     }
 
-    fn update_codec_on_login(&self) {
-        use scrap::codec::{Encoder, EncodingUpdate::*};
-        if let Some(o) = self.lr.clone().option.as_ref() {
-            if let Some(q) = o.supported_decoding.clone().take() {
-                Encoder::update(Update(self.inner.id(), q));
-            } else {
-                Encoder::update(NewOnlyVP9(self.inner.id()));
-            }
-        } else {
-            Encoder::update(NewOnlyVP9(self.inner.id()));
-        }
-    }
-
     async fn handle_login_request_without_validation(&mut self, lr: &LoginRequest) {
         self.lr = lr.clone();
         self.peer_argb = crate::str2color(&format!("{}{}", &lr.my_id, &lr.my_platform), 0xff);
@@ -8871,6 +8942,12 @@ impl Connection {
         }
         // After handling CloseReason messages, proceed to process other message types
         if let Some(message::Union::LoginRequest(lr)) = msg.union {
+            // A login either authorizes this connection or ends it. Another one would replace the
+            // version, name and platform that the session was authorized with.
+            if self.authorized {
+                self.on_close("repeated login request", true).await;
+                return false;
+            }
             if !login_video_frame_receipt_version_is_compatible(&lr) {
                 self.send_login_error(
                     "Incompatible remote video protocol. Upgrade both RustDesk peers.",
@@ -8887,9 +8964,6 @@ impl Connection {
             // uses the box's local desktop context only. (allow-linux-headless=N pins the headless
             // path off; the field deletion closes the peer-driven trigger by construction.)
             self.handle_login_request_without_validation(&lr).await;
-            if self.authorized {
-                return true;
-            }
             match lr.union {
                 Some(login_request::Union::FileTransfer(ft)) => {
                     if !Self::permission(
@@ -8983,16 +9057,13 @@ impl Connection {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             self.try_start_cm_ipc();
 
-            #[cfg(not(target_os = "linux"))]
-            let err_msg = "".to_owned();
             #[cfg(target_os = "linux")]
-            let err_msg = self.linux_headless_handle.try_start_desktop();
-
-            // If err is LOGIN_MSG_DESKTOP_SESSION_NOT_READY, just keep this msg and go on checking password.
-            if !err_msg.is_empty() && err_msg != crate::client::LOGIN_MSG_DESKTOP_SESSION_NOT_READY
             {
-                self.send_login_error(err_msg).await;
-                return true;
+                let err_msg = self.linux_headless_handle.try_start_desktop();
+                if !err_msg.is_empty() {
+                    self.send_login_error(err_msg).await;
+                    return false;
+                }
             }
 
             // R-S18 / R-S2 / R-S6: LoginRequest is now session metadata only. CPace at the choke
@@ -9005,43 +9076,37 @@ impl Connection {
             if !self.stream.is_secured() {
                 self.send_login_error(crate::client::LOGIN_MSG_PASSWORD_WRONG)
                     .await;
-                return true;
+                return false;
             }
 
-            if err_msg.is_empty() {
-                #[cfg(target_os = "linux")]
-                if let Err(error) = self.linux_headless_handle.wait_desktop_cm_ready().await {
+            #[cfg(target_os = "linux")]
+            if let Err(error) = self.linux_headless_handle.wait_desktop_cm_ready().await {
+                log::error!(
+                    "#{}: Linux headless connection-manager readiness failed: {}",
+                    self.inner.id(),
+                    error
+                );
+                self.send_login_error(crate::client::LOGIN_MSG_DESKTOP_SESSION_NOT_READY)
+                    .await;
+                return false;
+            }
+            let Some(cm_login_followup) = self.send_logon_response_and_keep_alive().await else {
+                return false;
+            };
+            self.try_start_cm(lr.my_id, lr.my_name, self.authorized)
+                .await;
+            if let CmLoginFollowup::ReadInitialDirectory {
+                path,
+                include_hidden,
+            } = cm_login_followup
+            {
+                if let Err(error) = self.read_dir(&path, include_hidden).await {
                     log::error!(
-                        "#{}: Linux headless connection-manager readiness failed: {}",
-                        self.inner.id(),
+                        "Failed to reserve initial file directory request after CM login: {}",
                         error
                     );
-                    self.send_login_error(crate::client::LOGIN_MSG_DESKTOP_SESSION_NOT_READY)
-                        .await;
                     return false;
                 }
-                let Some(cm_login_followup) =
-                    self.send_logon_response_and_keep_alive().await
-                else {
-                    return false;
-                };
-                self.try_start_cm(lr.my_id, lr.my_name, self.authorized)
-                    .await;
-                if let CmLoginFollowup::ReadInitialDirectory {
-                    path,
-                    include_hidden,
-                } = cm_login_followup
-                {
-                    if let Err(error) = self.read_dir(&path, include_hidden).await {
-                        log::error!(
-                            "Failed to reserve initial file directory request after CM login: {}",
-                            error
-                        );
-                        return false;
-                    }
-                }
-            } else {
-                self.send_login_error(err_msg).await;
             }
         } else if let Some(message::Union::TestDelay(t)) = msg.union {
             if t.from_client {
@@ -9049,13 +9114,12 @@ impl Connection {
                 msg_out.set_test_delay(t);
                 self.inner.send(msg_out.into());
             } else {
-                let video = self.is_authed_remote_conn() || self.view_camera;
+                let video = self.video_peer().is_some();
                 if let Some(elapsed) = self.latency_probe.complete(t.time, Instant::now(), video) {
                     let new_delay = elapsed.as_millis().min(u128::from(u32::MAX)) as u32;
-                    video_service::VIDEO_QOS
-                        .lock()
-                        .unwrap()
-                        .user_network_delay(self.inner.id(), new_delay);
+                    if let Some(video) = self.video_peer() {
+                        video.update_qos(|qos, id| qos.user_network_delay(id, new_delay));
+                    }
                     self.network_delay = new_delay;
                 }
             }
@@ -9508,21 +9572,13 @@ impl Connection {
                 }
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
                 Some(message::Union::Cliprdr(clip)) => {
-                    if let Some(cliprdr::Union::Files(_)) = &clip.union {
-                        // Files announcement: consumed without forwarding (upstream
-                        // intercepted it here to audit-only); the egress is removed.
-                    } else if let Some(clip) = msg_2_clip(clip) {
-                        // R-S19: gate the Windows file-clipboard->CM forward on the confined file
-                        // capability (self.clipboard && self.file), mirroring the unix
-                        // can_sub_file_clipboard_service sibling below. Both are cleared by
-                        // confine_capabilities_to_conn_type for ViewCamera/Terminal, so a non-Remote/
-                        // non-FileTransfer peer can no longer drive the host CLIPRDR handshake. Do NOT
-                        // add file_transfer_enabled here (that toggle can lag the first handshake
-                        // message); self.file is the AuthConnType discriminator, and the CM applies
-                        // file_transfer_enabled to non-beginning messages. This also removes the prior
-                        // latent dependence on approve-mode-pin ordering (CM-seeded file_transfer_enabled).
+                    if let Some(clip) = msg_2_clip(clip) {
+                        // R-S19: only a Remote session exchanges files with the Windows clipboard; the
+                        // CM's replies go to no other type either. Do NOT add file_transfer_enabled here
+                        // (that toggle can lag the first handshake message); the CM applies it to
+                        // non-beginning messages.
                         #[cfg(target_os = "windows")]
-                        if self.clipboard && self.file {
+                        if self.is_authed_remote_conn() && self.clipboard && self.file {
                             self.send_to_cm(ipc::Data::ClipboardFile(clip)).await;
                         }
                         // R-A2 / R-S16 policy parity: gate inbound clipboard-FILE processing on the SAME
@@ -10257,9 +10313,9 @@ impl Connection {
                     }
                     Some(misc::Union::RefreshVideo(r)) => {
                         if r {
-                            // Refresh all videos.
+                            // Refresh every display this session is watching.
                             // Compatibility with old versions and sciter(remote).
-                            if !self.refresh_video_display(None) {
+                            if !self.request_video_refresh(None) {
                                 return false;
                             }
                         }
@@ -10271,7 +10327,7 @@ impl Connection {
                         else {
                             return false;
                         };
-                        if !self.refresh_video_display(Some(display)) {
+                        if !self.request_video_refresh(Some(display)) {
                             return false;
                         }
                         self.update_auto_disconnect_timer();
@@ -10358,14 +10414,16 @@ impl Connection {
                     Some(misc::Union::ChangeDisplayResolution(dr)) => {
                         self.change_resolution(Some(dr.display), &dr.resolution).await
                     }
-                    Some(misc::Union::AutoAdjustFps(fps)) => video_service::VIDEO_QOS
-                        .lock()
-                        .unwrap()
-                        .user_auto_adjust_fps(self.inner.id(), fps),
-                    Some(misc::Union::ClientRecordStatus(status)) => video_service::VIDEO_QOS
-                        .lock()
-                        .unwrap()
-                        .user_record(self.inner.id(), status),
+                    Some(misc::Union::AutoAdjustFps(fps)) => {
+                        if let Some(video) = self.video_peer() {
+                            video.update_qos(|qos, id| qos.user_auto_adjust_fps(id, fps));
+                        }
+                    }
+                    Some(misc::Union::ClientRecordStatus(status)) => {
+                        if let Some(video) = self.video_peer() {
+                            video.update_qos(|qos, id| qos.user_record(id, status));
+                        }
+                    }
                     #[cfg(windows)]
                     Some(misc::Union::SelectedSid(sid)) => {
                         if let Some(current_process_sid) =
@@ -10520,7 +10578,7 @@ impl Connection {
                             request.sid.clone(),
                             tx,
                         ) {
-                            if !self.refresh_video_display(Some(display)) {
+                            if !self.request_video_refresh(Some(display)) {
                                 return false;
                             }
                         }
@@ -10640,19 +10698,71 @@ impl Connection {
     // the last consumer (the terminal OS-credential scope). The sole live online-guess limiter is now
     // the bounded, decaying, per-v4-source GUESS_FAILURES in cpace.rs (R-P14c).
 
-    fn refresh_video_display(&self, display: Option<usize>) -> bool {
-        let Some(server) = self.server.upgrade() else {
+    fn video_peer(&self) -> Option<&VideoPeer> {
+        self.authed_conn_id
+            .as_ref()
+            .and_then(raii::AuthedConnID::video_peer)
+    }
+
+    fn video_peer_mut(&mut self) -> Option<&mut VideoPeer> {
+        self.authed_conn_id
+            .as_mut()
+            .and_then(raii::AuthedConnID::video_peer_mut)
+    }
+
+    fn video_server(&self) -> Option<Arc<RwLock<Server>>> {
+        let server = self.server.upgrade();
+        if server.is_none() {
             log::warn!(
                 "refusing video refresh after the controlled server owner retired: conn_id={}",
                 self.inner.id()
             );
+        }
+        server
+    }
+
+    /// Restarts the capture of `display`, or of every display, that this session is watching. This and
+    /// the two functions below return false once the server is gone.
+    fn refresh_video_display(&self, display: Option<usize>) -> bool {
+        let Some(server) = self.video_server() else {
             return false;
         };
-        server.read().unwrap().set_video_service_opt(
-            display.map(|d| (self.video_source(), d)),
-            video_service::OPTION_REFRESH,
-            super::service::SERVICE_OPTION_VALUE_TRUE,
+        video_service::refresh_watched(
+            &server.read().unwrap(),
+            self.video_source(),
+            self.inner.id(),
+            |watched| display.map_or(true, |display| display == watched),
         );
+        true
+    }
+
+    /// Does the same at the peer's request, at a bounded rate. `grant_due_restarts` grants a request
+    /// that came too early.
+    fn request_video_refresh(&mut self, display: Option<usize>) -> bool {
+        let Some(server) = self.video_server() else {
+            return false;
+        };
+        let (source, id, now) = (self.video_source(), self.inner.id(), Instant::now());
+        if let Some(video) = self.video_peer_mut() {
+            video_service::refresh_watched(&server.read().unwrap(), source, id, |watched| {
+                display.map_or(true, |display| display == watched)
+                    && video.request_refresh(watched, now)
+            });
+        }
+        true
+    }
+
+    fn grant_due_restarts(&mut self) -> bool {
+        let Some(server) = self.video_server() else {
+            return false;
+        };
+        let (source, id, now) = (self.video_source(), self.inner.id(), Instant::now());
+        if let Some(video) = self.video_peer_mut() {
+            let due = video.take_due(now);
+            video_service::refresh_watched(&server.read().unwrap(), source, id, |watched| {
+                due.contains(&watched)
+            });
+        }
         true
     }
 
@@ -11231,32 +11341,8 @@ impl Connection {
                 { self.disable_keyboard = q == BoolOption::Yes; }
             }
         }
-        if let Ok(q) = o.image_quality.enum_value() {
-            let image_quality;
-            if let ImageQuality::NotSet = q {
-                if o.custom_image_quality > 0 {
-                    image_quality = o.custom_image_quality;
-                } else {
-                    image_quality = -1;
-                }
-            } else {
-                image_quality = q.value();
-            }
-            if image_quality > 0 {
-                video_service::VIDEO_QOS
-                    .lock()
-                    .unwrap()
-                    .user_image_quality(self.inner.id(), image_quality);
-            }
-        }
-        if o.custom_fps > 0 {
-            video_service::VIDEO_QOS
-                .lock()
-                .unwrap()
-                .user_custom_fps(self.inner.id(), o.custom_fps as _);
-        }
-        if let Some(q) = o.supported_decoding.clone().take() {
-            scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Update(self.inner.id(), q));
+        if let Some(video) = self.video_peer_mut() {
+            video.apply_options(o, Instant::now());
         }
         if let Ok(q) = o.lock_after_session_end.enum_value() {
             if q != BoolOption::NotSet {
@@ -13034,30 +13120,17 @@ impl Connection {
 
     #[cfg(feature = "unix-file-copy-paste")]
     async fn handle_file_clip(&mut self, clip: clipboard::ClipboardFile) {
-        let is_stopping_allowed = clip.is_stopping_allowed();
-        let file_transfer_enabled = self.file_transfer_enabled();
-        let stop = is_stopping_allowed && !file_transfer_enabled;
-        log::debug!(
-            "Process clipboard message from clip, stop: {}, is_stopping_allowed: {}, file_transfer_enabled: {}",
-            stop, is_stopping_allowed, file_transfer_enabled);
-        if !stop {
-            use hbb_common::config::keys::OPTION_ONE_WAY_FILE_TRANSFER;
-            // Note: Code will not reach here if `crate::get_builtin_option(OPTION_ONE_WAY_FILE_TRANSFER) == "Y"` is true.
-            // Because `file-clipboard` service will not be subscribed.
-            // But we still check it here to keep the same logic to windows version in `ui_cm_interface.rs`.
-            if clip.is_beginning_message()
-                && crate::get_builtin_option(OPTION_ONE_WAY_FILE_TRANSFER) == "Y"
-            {
-                // If one way file transfer is enabled, don't send clipboard file to client
-            } else {
-                // Maybe we should end the connection, because copy&paste files causes everything to wait.
-                allow_err!(
-                    self.stream
-                        .send(&crate::clipboard_file::clip_2_msg(clip))
-                        .await
-                );
-            }
+        // The same gate as for the peer's messages, so nothing is sent that it could not answer.
+        if !self.can_sub_file_clipboard_service() {
+            log::debug!("Dropped a local file-clipboard message: this session exchanges no files");
+            return;
         }
+        // Maybe we should end the connection, because copy&paste files causes everything to wait.
+        allow_err!(
+            self.stream
+                .send(&crate::clipboard_file::clip_2_msg(clip))
+                .await
+        );
     }
 
     #[inline]
@@ -14856,9 +14929,15 @@ mod raii {
     pub struct ConnectionID(i32);
 
     impl ConnectionID {
-        pub fn new(id: i32) -> Self {
-            ALIVE_CONNS.lock().unwrap().push(id);
-            Self(id)
+        /// Takes one of the `MAX_AUTHED_SESSIONS` places, which a peer holds from keying until its
+        /// connection ends, whether or not it logs in.
+        pub fn reserve(id: i32) -> Option<Self> {
+            let mut alive_conns = ALIVE_CONNS.lock().unwrap();
+            if alive_conns.len() >= MAX_AUTHED_SESSIONS {
+                return None;
+            }
+            alive_conns.push(id);
+            Some(Self(id))
         }
     }
 
@@ -14874,6 +14953,7 @@ mod raii {
         conn_type: AuthConnType,
         registry_generation: u64,
         published: bool,
+        video_peer: Option<VideoPeer>,
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
         final_remote_cleanup: Option<Arc<FinalRemoteCleanupLease>>,
     }
@@ -14916,6 +14996,7 @@ mod raii {
                     conn_type,
                     registry_generation,
                     published: false,
+                    video_peer: None,
                     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
                     final_remote_cleanup: None,
                 }
@@ -14957,15 +15038,22 @@ mod raii {
             _ONCE.call_once(|| {
                 shutdown_hooks::add_shutdown_hook(connection_shutdown_hook);
             });
-            if self.conn_type == AuthConnType::Remote
-                || self.conn_type == AuthConnType::ViewCamera
-            {
-                video_service::VIDEO_QOS
-                    .lock()
-                    .unwrap()
-                    .on_connection_open(self.conn_id);
-            }
             Ok(())
+        }
+
+        /// Gives a published Remote or ViewCamera session its share of the video state.
+        pub(super) fn open_video_peer(&mut self, decoding: Option<SupportedDecoding>) {
+            if self.published && self.conn_type.watches_video() && self.video_peer.is_none() {
+                self.video_peer = Some(VideoPeer::open(self.conn_id, decoding));
+            }
+        }
+
+        pub(super) fn video_peer(&self) -> Option<&VideoPeer> {
+            self.video_peer.as_ref()
+        }
+
+        pub(super) fn video_peer_mut(&mut self) -> Option<&mut VideoPeer> {
+            self.video_peer.as_mut()
         }
 
         fn publish_wakelock_state() -> ResultType<()> {
@@ -15052,16 +15140,7 @@ mod raii {
                 return;
             }
 
-            if self.published
-                && (self.conn_type == AuthConnType::Remote
-                    || self.conn_type == AuthConnType::ViewCamera)
-            {
-                scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Remove(self.conn_id));
-                video_service::VIDEO_QOS
-                    .lock()
-                    .unwrap()
-                    .on_connection_close(self.conn_id);
-            }
+            drop(self.video_peer.take());
             if self.published {
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 clear_relative_mouse_active(self.conn_id);

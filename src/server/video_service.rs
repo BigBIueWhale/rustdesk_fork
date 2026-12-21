@@ -777,6 +777,40 @@ pub fn get_service_name(source: VideoSource, idx: usize) -> String {
     }
 }
 
+/// The display that `name` serves, if it is a video service of `source`.
+fn service_display(source: VideoSource, name: &str) -> Option<usize> {
+    let display = match source {
+        VideoSource::Monitor => name.strip_prefix("monitor")?.parse().ok()?,
+        VideoSource::Camera(generation) => name
+            .strip_prefix("camera")?
+            .strip_prefix(&format!("{generation}-"))?
+            .parse()
+            .ok()?,
+    };
+    (get_service_name(source, display) == name).then_some(display)
+}
+
+/// Restarts the capture of each display of `source` that `conn_id` is watching and `select` accepts.
+pub(super) fn refresh_watched(
+    server: &Server,
+    source: VideoSource,
+    conn_id: i32,
+    mut select: impl FnMut(usize) -> bool,
+) {
+    for (name, service) in &server.services {
+        if !service.is_subed(conn_id) {
+            continue;
+        }
+        if let Some(display) = service_display(source, name).filter(|display| select(*display)) {
+            server.set_video_service_opt(
+                Some((source, display)),
+                OPTION_REFRESH,
+                super::service::SERVICE_OPTION_VALUE_TRUE,
+            );
+        }
+    }
+}
+
 pub fn new(
     source: VideoSource,
     idx: usize,
@@ -1147,6 +1181,8 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
         vs.source,
     ) {
         Ok(result) => result,
+        // VP9 can replace an encoder that did not start, but not a decoder that no viewer has.
+        Err(err) if Encoder::negotiated_codec() == CodecFormat::Unknown => return Err(err),
         Err(err) => {
             log::error!("Failed to create encoder: {err:?}, fallback to VP9");
             Encoder::set_fallback(&EncoderCfg::VPX(VpxEncoderConfig {
@@ -1451,9 +1487,10 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
                 #[cfg(windows)]
                 if try_gdi > 0 && !c.is_gdi() {
                     if try_gdi > 3 {
-                        c.set_gdi();
+                        if c.set_gdi() {
+                            log::info!("No image, fall back to gdi");
+                        }
                         try_gdi = 0;
-                        log::info!("No image, fall back to gdi");
                     }
                     try_gdi += 1;
                 }
@@ -1519,9 +1556,10 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
                     }
                 }
 
+                // Without a GDI capturer the error stands, and the service backs off. A display
+                // that is gone has none.
                 #[cfg(windows)]
-                if !c.is_gdi() {
-                    c.set_gdi();
+                if !c.is_gdi() && c.set_gdi() {
                     log::info!("dxgi error, fall back to gdi: {:?}", err);
                     continue;
                 }
@@ -2683,5 +2721,63 @@ mod screenshot_ownership_tests {
         std::io::Write::write_all(&mut png, b"1234").unwrap();
         assert!(std::io::Write::write_all(&mut png, b"5").is_err());
         assert_eq!(png.into_bytes(), b"1234");
+    }
+}
+
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod refresh_tests {
+    use super::*;
+
+    #[test]
+    fn a_refresh_reaches_only_the_displays_its_own_session_watches() {
+        let camera = VideoSource::Camera(7);
+        let mut server = Server {
+            connections: Default::default(),
+            services: Default::default(),
+            #[cfg(target_os = "linux")]
+            camera_pool: Default::default(),
+            #[cfg(target_os = "linux")]
+            camera_connections: Default::default(),
+            #[cfg(target_os = "linux")]
+            retiring_camera_services: Vec::new(),
+        };
+        let mut services = Vec::new();
+        for (source, display, viewers) in [
+            (VideoSource::Monitor, 0, vec![1, 2]),
+            (VideoSource::Monitor, 1, vec![1]),
+            (VideoSource::Monitor, 10, vec![2]),
+            (camera, 0, vec![3]),
+            (VideoSource::Camera(8), 0, vec![]),
+        ] {
+            let service = GenericService::new(get_service_name(source, display), true);
+            for viewer in viewers {
+                service.on_subscribe(ConnInner::new(viewer, None, None));
+            }
+            server.add_service(Box::new(service.clone()));
+            services.push(service);
+        }
+        let refreshed = |source, conn_id, display: Option<usize>| {
+            refresh_watched(&server, source, conn_id, |watched| {
+                display.map_or(true, |display| display == watched)
+            });
+            let mut names = Vec::new();
+            for service in &services {
+                if service.is_option_true(OPTION_REFRESH) {
+                    service.set_option_bool(OPTION_REFRESH, false);
+                    names.push(service.name());
+                }
+            }
+            names
+        };
+
+        assert_eq!(refreshed(camera, 3, None), ["camera7-0"]);
+        assert_eq!(
+            refreshed(VideoSource::Monitor, 1, None),
+            ["monitor0", "monitor1"]
+        );
+        assert_eq!(refreshed(VideoSource::Monitor, 1, Some(1)), ["monitor1"]);
+        assert!(refreshed(VideoSource::Monitor, 1, Some(10)).is_empty());
+        assert!(refreshed(VideoSource::Monitor, 3, None).is_empty());
+        assert!(refreshed(VideoSource::Camera(8), 3, None).is_empty());
     }
 }

@@ -160,8 +160,6 @@ use ipc_fs::{
     check_existing_listener, scrub_secure_ipc_parent_dir,
     should_scrub_parent_entries_after_listener_check,
 };
-#[cfg(target_os = "linux")]
-use ipc_fs::{prepare_ipc_listener_bind, probe_existing_listener};
 use parity_tokio_ipc::{Connection as Conn, ConnectionClient as ConnClient};
 #[cfg(not(windows))]
 use parity_tokio_ipc::{Endpoint, Incoming, SecurityAttributes};

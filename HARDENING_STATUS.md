@@ -6028,12 +6028,16 @@ reasoning only; the argument is in the 2026-12-21 "Windows service namespace" en
 
 - Files: at start the service itself makes `ProgramData\<Product>` and `config` trustworthy. It puts the
   ACL of an administrator's directory right in place, and moves a link or another account's directory
-  aside and replaces it. It restores changed permissions on the configuration while it runs. Logs and
+  aside and replaces it. The same happens to a `config` that others could change, because an old password
+  file could have been put back; remote access is then off until an administrator sets a new password.
+  While the service runs, it replaces such a `config` with a new directory written from memory. Logs and
   recordings use directories held without sharing delete access; flexi_logger is unchanged and writes
-  by path below them. Users may list these directories, except `config`, but no longer read what is in
-  them.
+  by path below them. Users may list these directories, except `config`, but not read what the service
+  writes in them. Recordings of earlier releases are made private shortly after the start, up to 100,000
+  entries; old logs stay readable in the directories that are moved aside.
 - Installer: it creates, secures and removes nothing in ProgramData, and the build checks the finished MSI
-  for that. Stored credentials, logs and recordings survive upgrade, rollback, repair and uninstall.
+  for that. Stored credentials, logs and recordings survive upgrade, rollback, repair and uninstall, except
+  that the service does not reuse a credential which others could have exchanged.
 - Pipes: the five service endpoints, and the main endpoint of the service-owned server, are named
   below `ProtectedPrefix\Administrators`. Listeners are never recreated and their ACL follows the
   logged-on user. A failed bind of `_service`, `_service_sas` or `_service_password` is retried; a failed
@@ -6041,10 +6045,13 @@ reasoning only; the argument is in the 2026-12-21 "Windows service namespace" en
   relaunched, so remote access is down meanwhile.
 - Elevated processes: profile ACLs are checked and set by handle; links, foreign owners and
   unfixed paths are refused; logs go to an administrator-only `log-elevated`.
-- Accepted limit: a user who creates `ProgramData\<Product>` before the first installation and keeps a file in it
-  open, or the directory itself without sharing delete access, blocks the first service start. It shows
-  as a failed installation and ends with that program or at the next boot. A second, recorded location
-  was considered and rejected in the audit entry.
+- Accepted limit: a user who creates `ProgramData\<Product>` before the first installation can block the first
+  service start with a program that keeps a file in it open, keeps the directory itself open without sharing
+  delete access, or creates the name again whenever it is moved. The installation then fails and is rolled
+  back, and nothing starts after a reboot: the owner must install again while that program is not running. A
+  second, recorded location was considered and rejected in the audit entry.
+- Accepted limit: an account that an administrator gave control of the product directory, and that keeps a
+  handle to it, can put an older `config` back while the service is stopped.
 - Linux's service-role home selection was traced to the effective UID's passwd home; its log
   directory and leaf safety are not established.
 
@@ -6053,8 +6060,9 @@ service accepted, when creating a name below the protected pipe prefix. It must 
 existing logs, recordings and a stored password and keep that password, do the same with the upgrade rolled
 back after the new service has run, switch sessions while a user holds a pipe open, log on after a cold
 boot, rotate logs, open every service directory in Explorer as a non-elevated administrator and see no
-"Continue", grant and revoke ACLs on the configuration, and start over a planted junction and a planted
-directory.
+"Continue", grant and revoke ACLs on the configuration while the service runs and while it is stopped, start over
+a planted junction and a planted directory, plant a directory and a link under a credential file's name, and
+find earlier recordings closed to a standard user.
 
 **Retired TCP-disable query (`658d5270`).** The unused
 `is_disable_tcp_listen()` resolver is deleted. Both former rendezvous callers

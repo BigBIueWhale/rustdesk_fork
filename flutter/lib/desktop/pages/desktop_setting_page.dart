@@ -623,13 +623,22 @@ class _RecordingState extends State<_Recording>
   Widget build(BuildContext context) {
     super.build(context);
     final showRootDir = isWindows && bind.mainIsInstalled();
+    // Windows can refuse to say whether a directory exists. That only costs its link.
+    Future<bool> directoryExists(String directory) async {
+      try {
+        return await Directory(directory).exists();
+      } catch (error) {
+        debugPrint('Failed to check recording directory: $error');
+        return false;
+      }
+    }
+
     return futureBuilder(future: () async {
       String user_dir = bind.mainVideoSaveDirectory(root: false);
       String root_dir =
           showRootDir ? bind.mainVideoSaveDirectory(root: true) : '';
-      bool user_dir_exists = await Directory(user_dir).exists();
-      bool root_dir_exists =
-          showRootDir ? await Directory(root_dir).exists() : false;
+      bool user_dir_exists = await directoryExists(user_dir);
+      bool root_dir_exists = showRootDir && await directoryExists(root_dir);
       return {
         'user_dir': user_dir,
         'root_dir': root_dir,

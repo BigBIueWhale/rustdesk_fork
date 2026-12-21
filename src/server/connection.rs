@@ -9184,10 +9184,10 @@ impl Connection {
                 return false;
             }
 
-            // R-S18: dropped the always-true `os_login.username is empty` clause (the field is
-            // deleted) — the prelogin guard now rests solely on terminal + is_prelogin().
-            #[cfg(target_os = "windows")]
-            if self.terminal && crate::platform::is_prelogin() {
+            // R-X8: nobody is logged in whose terminal this could be. On macOS the agent that serves
+            // the login window runs as root, so a terminal would be a root shell.
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            if self.terminal && Self::is_before_logon() {
                 self.send_login_error(
                     "No active console user logged on, please connect and logon first.",
                 )
@@ -10758,10 +10758,31 @@ impl Connection {
         true
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    fn is_before_logon() -> bool {
+        crate::platform::is_prelogin()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn is_before_logon() -> bool {
+        // The user of this process cannot change under the check, but the console user can.
+        crate::platform::is_root() || crate::platform::is_prelogin()
+    }
+
+    #[cfg(target_os = "linux")]
     fn select_terminal_launch_authority(
         &self,
     ) -> ResultType<terminal_service::TerminalLaunchAuthority> {
+        Ok(terminal_service::process_owner_launch_authority())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn select_terminal_launch_authority(
+        &self,
+    ) -> ResultType<terminal_service::TerminalLaunchAuthority> {
+        if Self::is_before_logon() {
+            bail!("no user is logged in whose terminal this could be");
+        }
         Ok(terminal_service::process_owner_launch_authority())
     }
 

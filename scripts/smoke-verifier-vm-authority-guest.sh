@@ -3475,6 +3475,9 @@ generate_focused_rust_flutter_bridge() {
         || fail 'cannot extract the exact focused Rust source for bridge generation'
     chown -R 1000:1000 "$codegen_source" "$codegen_work" "$bridge_root"
     chmod 0700 "$codegen_work" "$bridge_root"
+    # Pub writes bookkeeping into its cache root; only the package trees are authenticated.
+    install -d -o 1000 -g 1000 -m 0700 "$codegen_work/pub-cache" \
+        "$codegen_work/pub-cache/hosted" "$codegen_work/pub-cache/hosted-hashes" "$codegen_work/pub-cache/git"
 
     load_output="$(
         setpriv --reuid=1000 --regid=1000 --clear-groups \
@@ -3518,7 +3521,10 @@ generate_focused_rust_flutter_bridge() {
             --mount "type=bind,source=$codegen_source,target=/source" \
             --mount "type=bind,source=$codegen_work,target=/work" \
             --mount "type=bind,source=$bridge_root,target=/bridge" \
-            --mount "type=bind,source=$pub_cache,target=/online/pub-cache,readonly" \
+            --mount "type=bind,source=$codegen_work/pub-cache,target=/online/pub-cache" \
+            --mount "type=bind,source=$pub_cache/hosted,target=/online/pub-cache/hosted,readonly" \
+            --mount "type=bind,source=$pub_cache/hosted-hashes,target=/online/pub-cache/hosted-hashes,readonly" \
+            --mount "type=bind,source=$pub_cache/git,target=/online/pub-cache/git,readonly" \
             --mount "type=bind,source=$inputs/cargo-vendor,target=/online/cargo-vendor,readonly" \
             --mount "type=bind,source=$inputs/rust-1.75.tar.xz,target=/inputs/rust.tar.xz,readonly" \
             --mount "type=bind,source=$flutter_archive,target=/inputs/flutter.tar.xz,readonly" \

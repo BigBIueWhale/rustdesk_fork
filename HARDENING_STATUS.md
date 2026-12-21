@@ -525,6 +525,16 @@ each with three parser controls. Capsules `plugin-screenshot-d8d31d75-retry.json
 and `plugin-recording-60af9de8.json` bind production-source execution, zero host
 listener deltas and joined VM/RAM retirement. Those component cases use picker
 and native-setting doubles; both Linux selector workflows now have actual UI evidence.
+The shared bridge generator of the focused Rust modes (`generate_focused_rust_flutter_bridge`,
+twelve `--android-rust-lifecycle-tests` profiles) kept Flutter 3.24.5 and the older cache after
+`d8d31d75`, so offline resolution failed there before any Rust compiled. It now uses this SDK and
+cache, with a private writable Pub root over the read-only package trees. Support so far is source
+comparison with the passing model tests; no VM run has generated a bridge this way yet (**OPEN**).
+`--android-rust-target-check` (`scripts/android-rust-check.sh`), `--android-emulator-app`,
+`build-debian.sh` and `build-android.sh` still select 3.24.5 and the older cache and stop at the same
+resolution. A passing `--option-ack-tests` run would prove the generator, the option-ack Dart client
+and that profile's tests only. The `integration` profile, the file-listing Dart client and the tests
+of the other ten profiles have not compiled since `d8d31d75`.
 Full Linux application compilation passes at `fd93151b`, TUF `awTE6V9BH8`.
 Offline enforced-lock resolution, nine native plugin inputs, thirteen Dart
 view-mode cases and two Rust command cases pass with the immutable published cache.

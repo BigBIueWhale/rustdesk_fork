@@ -3664,7 +3664,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ]; then
         [ -d "$FLUTTER_MODEL_PUB_CACHE" ] && [ ! -L "$FLUTTER_MODEL_PUB_CACHE" ] \
             && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$FLUTTER_MODEL_PUB_CACHE")" = \
                  "$HOST_UID:$HOST_GID:500" ] \
-            || fail 'sealed Pub-cache root metadata differs'
+            || fail "sealed Pub cache is absent or its metadata differs: $FLUTTER_MODEL_PUB_CACHE"
     fi
 elif [ "$MODE" = android-rust-target-check ]; then
     [ -d "$ONLINE_INPUTS" ] && [ ! -L "$ONLINE_INPUTS" ] \

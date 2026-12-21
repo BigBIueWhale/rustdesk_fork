@@ -6651,7 +6651,7 @@ elif [ "$MODE" = libyuv-port-tests ]; then
     libyuv_port_result="$(/usr/bin/grep -Eo 'libyuv port: ok functions=[0-9]+ identical_shapes=[0-9]+ overflows_before=[0-9]+ overflows_after=0 null_writes_before=4 null_writes_after=0 arch=x64' "$SERIAL_LOG")" \
         && [ "$(/usr/bin/wc -l <<<"$libyuv_port_result")" -eq 1 ] \
         || fail 'patched libyuv port result is absent or duplicated'
-    libyuv_port_compiler="$(/usr/bin/grep -Eo 'LIBYUV_PORT_COMPILER=g[+][+]-8 [ -~]+' "$SERIAL_LOG")" \
+    libyuv_port_compiler="$(/usr/bin/grep -Eo 'LIBYUV_PORT_COMPILER=g[+][+]-8 [[:print:]]+' "$SERIAL_LOG")" \
         && [ "$(/usr/bin/wc -l <<<"$libyuv_port_compiler")" -eq 1 ] \
         || fail 'libyuv port compiler identity is absent or duplicated'
     libyuv_port_cpu="$(/usr/bin/grep -Eo 'LIBYUV_PORT_TESTS_VM=pass uid=4000 gid=4000 caps=none nnp=yes image=sha256:[0-9a-f]{64} avx2=(yes|no) avx512bw=(yes|no) source=readonly network=none docker=retired scratch=retired cleanup=joined' "$SERIAL_LOG")" \

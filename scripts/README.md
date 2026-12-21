@@ -41,7 +41,8 @@ themselves and wait up to six hours for the job that holds it. **Do not hold tha
 lock around a launcher**: it cannot get a slot that its own caller holds, so it
 refuses at once. Exit status 75 means that the slot, RAM or disk was not available
 and nothing was tested; any other failure is a real one. Run anything that may
-queue detached.
+queue detached, and leave the worktree unchanged until it ends: the commit is fixed
+before the wait, and later changes make the run fail.
 
 Follow [AGENTS.md](../AGENTS.md) before launching a VM. Separate media and Windows
 VM paths require equivalent storage admission, limits, isolation and joined

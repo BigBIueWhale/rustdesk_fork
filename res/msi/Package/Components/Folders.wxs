@@ -7,29 +7,10 @@
 			<Directory Id="App.InstallFolder" Name="$(var.Product)" />
 		</StandardDirectory>
 
-		<StandardDirectory Id="CommonAppDataFolder">
-			<Directory Id="App.Data.Folder" Name="$(var.Product)">
-				<Directory Id="App.MachineConfigFolder" Name="config" />
-			</Directory>
-		</StandardDirectory>
-
 		<StandardDirectory Id="ProgramMenuFolder">
 			<Directory Id="App.StartMenu" Name="$(var.Product)" />
 		</StandardDirectory>
 
 		<StandardDirectory Id="DesktopFolder" />
-	</Fragment>
-
-	<Fragment>
-		<!-- Only the final ACL, not its proof: users can create names in ProgramData, so the service checks
-			this directory and its parent itself. Users may list it so that Explorer never offers to take it over. -->
-		<DirectoryRef Id="App.MachineConfigFolder">
-			<Component Id="App.MachineConfigFolder" Guid="2ED9DF43-C560-488F-BF28-A5D049504A37">
-				<CreateFolder>
-					<PermissionEx Sddl="O:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;;;BU)" />
-				</CreateFolder>
-				<RegistryValue Root="HKLM" Key="Software\$(var.Product)" Name="MachineConfigRoot" Type="string" Value="[App.MachineConfigFolder]" KeyPath="yes" />
-			</Component>
-		</DirectoryRef>
 	</Fragment>
 </Wix>

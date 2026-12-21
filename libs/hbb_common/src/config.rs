@@ -190,15 +190,15 @@ fn windows_service_owned_config_root_from(program_data: &Path, app_name: &str) -
 
 #[cfg(windows)]
 mod windows_machine_config {
-    use super::{config_temp_file_name, windows_config_acl, ConfigStoreFault};
+    use super::{config_temp_file_name, windows_config_acl, ConfigStoreFault, UserListing};
     use anyhow::{anyhow, Result};
     use ntapi::ntioapi::{
-        FileAttributeTagInformation, FileDispositionInformation, FileRenameInformation,
-        NtCreateFile, NtFlushBuffersFile, NtQueryInformationFile, NtSetInformationFile,
-        FILE_ATTRIBUTE_TAG_INFORMATION, FILE_CREATE, FILE_DELETE_ON_CLOSE, FILE_DIRECTORY_FILE,
-        FILE_DISPOSITION_INFORMATION, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
-        FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION,
-        FILE_SYNCHRONOUS_IO_NONALERT, FILE_WRITE_THROUGH, IO_STATUS_BLOCK,
+        FileAttributeTagInformation, FileBasicInformation, FileDispositionInformation,
+        FileRenameInformation, NtCreateFile, NtFlushBuffersFile, NtQueryInformationFile,
+        NtSetInformationFile, FILE_ATTRIBUTE_TAG_INFORMATION, FILE_BASIC_INFORMATION, FILE_CREATE,
+        FILE_DELETE_ON_CLOSE, FILE_DIRECTORY_FILE, FILE_DISPOSITION_INFORMATION,
+        FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_REPARSE_POINT,
+        FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT, FILE_WRITE_THROUGH, IO_STATUS_BLOCK,
     };
     use std::{
         collections::HashMap,
@@ -233,12 +233,13 @@ mod windows_machine_config {
             handleapi::INVALID_HANDLE_VALUE,
             winbase::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT},
             winnt::{
-                DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_NORMAL,
-                FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD, FILE_GENERIC_READ,
-                FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_PERSISTENT_ACLS,
-                FILE_READ_ATTRIBUTES, FILE_READ_ONLY_VOLUME, FILE_SHARE_DELETE, FILE_SHARE_READ,
-                FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES, GENERIC_WRITE,
-                READ_CONTROL, SYNCHRONIZE, WRITE_DAC, WRITE_OWNER,
+                DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_HIDDEN,
+                FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM,
+                FILE_DELETE_CHILD, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
+                FILE_PERSISTENT_ACLS, FILE_READ_ATTRIBUTES, FILE_READ_ONLY_VOLUME,
+                FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+                FILE_WRITE_ATTRIBUTES, GENERIC_WRITE, READ_CONTROL, SYNCHRONIZE, WRITE_DAC,
+                WRITE_OWNER,
             },
         },
     };
@@ -472,7 +473,7 @@ mod windows_machine_config {
         Ok(handle)
     }
 
-    fn require_ordinary(handle: HANDLE) -> io::Result<()> {
+    fn attributes(handle: HANDLE) -> io::Result<u32> {
         let mut tag: FILE_ATTRIBUTE_TAG_INFORMATION = unsafe { zeroed() };
         let mut query_status: IO_STATUS_BLOCK = unsafe { zeroed() };
         let status = unsafe {
@@ -484,13 +485,48 @@ mod windows_machine_config {
                 FileAttributeTagInformation,
             )
         };
-        if !NT_SUCCESS(status) || tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(io::Error::new(
+        if !NT_SUCCESS(status) {
+            return Err(nt_error(status));
+        }
+        Ok(tag.FileAttributes)
+    }
+
+    fn require_ordinary(handle: HANDLE) -> io::Result<()> {
+        match attributes(handle) {
+            Ok(attributes) if attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 => Ok(()),
+            _ => Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "path component is a reparse point or could not be proven ordinary",
-            ));
+            )),
         }
-        Ok(())
+    }
+
+    /// Marks the configuration directory Hidden and System. Explorer offers to give an account
+    /// full control of a folder it may not read, unless the folder carries both marks.
+    fn hide_from_explorer(handle: HANDLE) -> io::Result<()> {
+        const MARKS: u32 = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
+        let current = attributes(handle)?;
+        if current & MARKS == MARKS {
+            return Ok(());
+        }
+        // Times that are zero are left as they are.
+        let mut information: FILE_BASIC_INFORMATION = unsafe { zeroed() };
+        information.FileAttributes = current | MARKS;
+        let mut status_block: IO_STATUS_BLOCK = unsafe { zeroed() };
+        let status = unsafe {
+            NtSetInformationFile(
+                handle,
+                &mut status_block,
+                (&mut information as *mut FILE_BASIC_INFORMATION).cast(),
+                size_of::<FILE_BASIC_INFORMATION>() as u32,
+                FileBasicInformation,
+            )
+        };
+        if NT_SUCCESS(status) {
+            Ok(())
+        } else {
+            Err(nt_error(status))
+        }
     }
 
     fn directory_access(write_authority: bool) -> u32 {
@@ -631,6 +667,7 @@ mod windows_machine_config {
             access,
             SHARE_ALL,
             Contents::Checked,
+            UserListing::Allowed,
         )?;
         let config = secure_directory(
             product.handle.as_raw_handle() as HANDLE,
@@ -639,7 +676,14 @@ mod windows_machine_config {
             access,
             SHARE_ALL,
             Contents::Checked,
+            UserListing::Denied,
         )?;
+        if let Err(err) = hide_from_explorer(config.handle.as_raw_handle() as HANDLE) {
+            windows_config_acl::report_event(&format!(
+                "'{}' could not be hidden from Explorer: {err}",
+                path.display()
+            ));
+        }
         if let Some(displaced) = product.displaced {
             if let Err(err) = recover_configuration(
                 displaced.as_raw_handle() as HANDLE,
@@ -678,9 +722,6 @@ mod windows_machine_config {
 
     /// Opens or creates a directory that only SYSTEM and Administrators can change.
     ///
-    /// Users may list it, because Explorer otherwise offers to "permanently get access", which
-    /// gives the account that accepts full control of everything inside.
-    ///
     /// If an administrator owns the directory, its ACL is put right in place. Anything else that
     /// has the name is moved aside untouched, whether it is a link or a directory somebody
     /// prepared: its owner may hold a handle that can undo a new ACL. A replacement is created
@@ -692,8 +733,9 @@ mod windows_machine_config {
         access: u32,
         share: u32,
         contents: Contents,
+        listing: UserListing,
     ) -> io::Result<SecuredDirectory> {
-        let descriptor = windows_config_acl::private_directory_descriptor()?;
+        let descriptor = windows_config_acl::private_directory_descriptor(listing)?;
         let mut displaced = None;
         for _ in 0..4 {
             let open = |disposition, descriptor| {
@@ -709,7 +751,7 @@ mod windows_machine_config {
                     )
                 })
             };
-            let reason = match examine(parent, name, path, contents)? {
+            let reason = match examine(parent, name, path, contents, listing)? {
                 Examined::Absent => match open(FILE_CREATE, descriptor.as_ptr()) {
                     Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
                     created => {
@@ -740,6 +782,7 @@ mod windows_machine_config {
         name: &[u16],
         path: &Path,
         contents: Contents,
+        listing: UserListing,
     ) -> io::Result<Examined> {
         // An owner always has these rights, so an administrator's directory answers here even if
         // its ACL shuts this process out.
@@ -775,8 +818,8 @@ mod windows_machine_config {
                 return Ok(Examined::Foreign(reason));
             }
         }
-        if !security.is_private_directory() {
-            windows_config_acl::make_directory_private(handle, false)?;
+        if !security.is_private_directory(listing) {
+            windows_config_acl::make_directory_private(handle, listing, false)?;
             if security.others_can_change() {
                 report_restored(path);
             }
@@ -988,6 +1031,7 @@ mod windows_machine_config {
                     FILE_LIST_DIRECTORY | FILE_TRAVERSE,
                     SHARE_PINNED,
                     *contents,
+                    UserListing::Allowed,
                 )?;
                 components.push(directory.handle);
             }
@@ -1164,7 +1208,8 @@ mod windows_machine_config {
         let Ok(mut durable) = DURABLE.try_lock() else {
             return Ok(());
         };
-        restore_configuration(root, durable.get_or_insert_with(HashMap::new))
+        restore_configuration(root, durable.get_or_insert_with(HashMap::new))?;
+        hide_from_explorer(root.handle.as_raw_handle() as HANDLE)
     }
 
     /// Rewrites, from what this process last read or stored, every file that programs of another
@@ -1245,16 +1290,16 @@ mod windows_machine_config {
     fn restore_directories(root: &Root) -> io::Result<bool> {
         let product_path = root.path.parent().unwrap_or(&root.path);
         let mut exposed = false;
-        for (directory, path) in [
-            (&root.product, product_path),
-            (&root.handle, root.path.as_path()),
+        for (directory, path, listing) in [
+            (&root.product, product_path, UserListing::Allowed),
+            (&root.handle, root.path.as_path(), UserListing::Denied),
         ] {
             let handle = directory.as_raw_handle() as HANDLE;
             let security = windows_config_acl::object_security(handle)?;
-            if security.is_private_directory() {
+            if security.is_private_directory(listing) {
                 continue;
             }
-            windows_config_acl::make_directory_private(handle, true)?;
+            windows_config_acl::make_directory_private(handle, listing, true)?;
             if security.distrust().is_some() {
                 report_restored(path);
                 exposed = true;
@@ -2238,6 +2283,21 @@ struct WindowsAce {
     sid: String,
 }
 
+/// Whether users may see the names in a private directory of the service. They can never read or
+/// change what is inside.
+///
+/// Explorer offers a user who may not read a folder to "permanently get access", and then gives the
+/// account full control of the folder and its files. A folder users can list never gets that far.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum UserListing {
+    Allowed,
+    /// For the configuration, which is hidden from Explorer instead. Releases that let Windows
+    /// Installer create it accept no other entry than these two, and an upgrade that is rolled
+    /// back returns to one of them.
+    Denied,
+}
+
 /// Who owns a Windows file or directory and what its ACL says.
 #[cfg(any(windows, test))]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2260,12 +2320,15 @@ impl WindowsObjectSecurity {
     const PROPAGATE: u8 = 0x03;
     const INHERIT_ONLY: u8 = 0x08;
 
-    /// The ACL of every directory the service keeps to itself, and the only one that
-    /// `is_private_directory` accepts. The last entry lets users list the directory itself. It is
-    /// not inherited, so it opens no file and no subdirectory.
+    /// The ACLs `is_private_directory` accepts. The entry for users is not inherited, so it opens
+    /// no file and no subdirectory.
     #[cfg(windows)]
-    const PRIVATE_DIRECTORY_SDDL: &'static str =
-        "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;;;BU)";
+    fn private_directory_sddl(listing: UserListing) -> &'static str {
+        match listing {
+            UserListing::Allowed => "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;;;BU)",
+            UserListing::Denied => "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
+        }
+    }
 
     fn is_privileged(sid: &str) -> bool {
         sid.eq_ignore_ascii_case(Self::SYSTEM) || sid.eq_ignore_ascii_case(Self::ADMINISTRATORS)
@@ -2297,23 +2360,24 @@ impl WindowsObjectSecurity {
         }
     }
 
-    fn is_private_directory(&self) -> bool {
+    fn is_private_directory(&self, listing: UserListing) -> bool {
         let entry = |sid: &str, flags, mask| WindowsAce {
             allow: true,
             flags,
             mask,
             sid: sid.to_owned(),
         };
+        let mut expected = vec![
+            entry(Self::SYSTEM, Self::PROPAGATE, Self::FULL),
+            entry(Self::ADMINISTRATORS, Self::PROPAGATE, Self::FULL),
+        ];
+        if listing == UserListing::Allowed {
+            expected.push(entry(Self::USERS, 0, Self::LIST));
+        }
         self.owner_is_privileged()
             && self.protected
-            && self.aces.len() == 3
-            && [
-                entry(Self::SYSTEM, Self::PROPAGATE, Self::FULL),
-                entry(Self::ADMINISTRATORS, Self::PROPAGATE, Self::FULL),
-                entry(Self::USERS, 0, Self::LIST),
-            ]
-            .iter()
-            .all(|expected| self.aces.contains(expected))
+            && self.aces.len() == expected.len()
+            && expected.iter().all(|entry| self.aces.contains(entry))
     }
 
     fn is_private_file(&self) -> bool {
@@ -2349,7 +2413,7 @@ mod windows_config_acl {
     use super::{
         same_windows_dacl, windows_config_acl_sddl,
         windows_machine_config::{self, Contents},
-        WindowsAce, WindowsObjectSecurity, APP_NAME,
+        UserListing, WindowsAce, WindowsObjectSecurity, APP_NAME,
     };
     use anyhow::{anyhow, Result};
     use std::{
@@ -2754,20 +2818,26 @@ mod windows_config_acl {
         })
     }
 
-    pub(super) fn private_directory_descriptor() -> io::Result<SecurityDescriptor> {
-        SecurityDescriptor::from_sddl(WindowsObjectSecurity::PRIVATE_DIRECTORY_SDDL)
+    pub(super) fn private_directory_descriptor(
+        listing: UserListing,
+    ) -> io::Result<SecurityDescriptor> {
+        SecurityDescriptor::from_sddl(WindowsObjectSecurity::private_directory_sddl(listing))
             .map_err(|err| io::Error::new(io::ErrorKind::Other, format!("{err:#}")))
     }
 
     /// Gives a directory the service's private ACL and, if asked, makes Administrators its owner.
-    pub(super) fn make_directory_private(handle: HANDLE, take_ownership: bool) -> io::Result<()> {
+    pub(super) fn make_directory_private(
+        handle: HANDLE,
+        listing: UserListing,
+        take_ownership: bool,
+    ) -> io::Result<()> {
         let owner = if take_ownership {
             OWNER_SECURITY_INFORMATION
         } else {
             0
         };
-        set_security(handle, owner, &private_directory_descriptor()?)?;
-        if object_security(handle)?.is_private_directory() {
+        set_security(handle, owner, &private_directory_descriptor(listing)?)?;
+        if object_security(handle)?.is_private_directory(listing) {
             Ok(())
         } else {
             Err(io::Error::new(
@@ -7548,7 +7618,8 @@ unrelated = "preserved"
     #[test]
     fn windows_private_directory_accepts_exactly_the_listing_entry() {
         let private = windows_private_directory();
-        assert!(private.is_private_directory());
+        assert!(private.is_private_directory(UserListing::Allowed));
+        assert!(!private.is_private_directory(UserListing::Denied));
         assert_eq!(private.distrust(), None);
 
         // An inherited listing entry would let users read what is inside.
@@ -7567,8 +7638,27 @@ unrelated = "preserved"
             .aces
             .push(windows_ace("S-1-5-21-1-2-3-1001", 3, 0x001f_01ff));
         for changed in [inherited, wider, unprotected, missing, repeated, extra] {
-            assert!(!changed.is_private_directory(), "{:?}", changed);
+            assert!(
+                !changed.is_private_directory(UserListing::Allowed),
+                "{:?}",
+                changed
+            );
         }
+    }
+
+    #[test]
+    fn windows_configuration_directory_stays_acceptable_to_earlier_releases() {
+        let mut config = windows_private_directory();
+        config.aces.pop();
+        assert!(config.is_private_directory(UserListing::Denied));
+        assert!(!config.is_private_directory(UserListing::Allowed));
+        // Their check, which runs again after an upgrade is rolled back: a protected ACL in which
+        // every entry gives full control and is inherited by files and directories.
+        assert!(config.protected);
+        assert!(config
+            .aces
+            .iter()
+            .all(|ace| ace.allow && ace.mask == 0x001f_01ff && ace.flags & 3 == 3));
     }
 
     #[test]
@@ -7611,7 +7701,7 @@ unrelated = "preserved"
         let mut foreign = windows_private_directory();
         foreign.owner = USER.to_owned();
         assert!(foreign.distrust().is_some());
-        assert!(!foreign.is_private_directory());
+        assert!(!foreign.is_private_directory(UserListing::Allowed));
     }
 
     #[test]

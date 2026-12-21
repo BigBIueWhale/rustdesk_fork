@@ -154072,8 +154072,8 @@ This corrects the libyuv entry above. The review confirmed the patches, ranges a
 
 ## 2026-12-21 — Windows service namespace: files, pipes and elevated profile access
 
-Commits `2a27745b` and `c9260f22`; the second corrects the first after independent review. Evidence:
-source reasoning and vendor documentation. Nothing was compiled or run on Windows. Line numbers under
+Commits `2a27745b`, `c9260f22` and the one that removes the installer component; the later ones correct the
+first after independent review. Evidence: source reasoning and vendor documentation. Nothing was compiled or run on Windows. Line numbers under
 "Verified claims" refer to `eeb1e377`.
 
 ### Verified claims
@@ -154128,20 +154128,46 @@ data shared among users (10.3). It would also mean copying the only credential d
 Windows Installer may still roll back. Since the service replaces what it cannot trust, a junction or a
 retained handle from before the installation no longer has an effect worth that risk.
 
-**Windows Installer.** The page for the table this package uses, MsiLockPermissionsEx, does not say what
-happens to a directory that already exists; only the page for the older LockPermissions table says that
-it receives the listed descriptor. Nothing here depends on the answer. The MSI still creates `config`. If
-a user planted a junction at `ProgramData\<Product>` before the first installation, the installer may
-therefore create `config` in the junction's target or change the ACL of an existing `config` there. That
-is as before this slice. It ends when the component is deleted, which the service no longer needs;
-`scripts/build-windows.ps1` and R-S11f/R-S11h still demand it.
+**Windows Installer** no longer touches ProgramData. It used to create `config` with an ACL, by path, so a
+junction planted at `ProgramData\<Product>` could have led it to a `config` elsewhere. The page for the table
+it used, MsiLockPermissionsEx, does not even say what happens to a directory that already exists; only
+the page for the older LockPermissions table does. The build now reads the finished MSI and fails if its
+Directory table refers to ProgramData or if it has a permissions table.
+
+- *Upgrade from a package that owned the component.* The old product is removed first, inside the same
+  transaction, after its service has stopped. RemoveFolders removes a component's folder "only if" it is
+  empty, and RemoveFiles removes only files that package installed or lists; the old package lists none in
+  ProgramData. The credential is a file in `config` that the service wrote, so a `config` with a credential is
+  not empty and stays with its contents. An empty one may go; the service creates it again. The registry
+  value that named the root had no reader.
+- *Rollback.* Services start near the end of an installation, so the new service may have run before a
+  rollback restores the old package. Releases so far refuse a `config` whose ACL has any entry other than
+  inheritable full control. Therefore `config` keeps exactly that ACL and is not listable; anything else would
+  have left the restored service unable to start. The files keep names, owner and ACL that the old release
+  accepts, and it does not check the product directory. If the new service had to replace a foreign product
+  directory, the configuration moved to the same path, where the old release finds it.
+- *Repair* does nothing there. The service secures its directories at every start, so none is needed.
+- *Uninstall* leaves everything, as before: the credential, logs and recordings stay, and a later
+  installation uses them again. This was not documented; R-S11f now says it.
 
 **Explorer's "Continue".** KB 950934: Explorer offers it for a folder the user has no Read permission
 for, and on accepting gives the account Full Control of the folder, its subfolders and its files. After
-that, every program of the account can read the stored credential, which no repair undoes. So users may
-list each of these directories, through one entry that is not inherited and opens no file; then the
-condition for the offer is not met for the product directory, `config`, `log`, `log\service`,
-`log\server` or `recording`. Standard users see file names there, including the times of recordings.
+that, every program of the account can read the stored credential, which no repair undoes. The article
+names two conditions, and each directory fails one of them:
+
+- Users may list the product directory, `log`, `log\service`, `log\server` and `recording`, through one entry
+  that is not inherited and opens no file. Standard users see file names there, including the times of
+  recordings.
+- `config` is marked both Hidden and System, for which the article excludes the offer. The service restores
+  the marks along with the ACL.
+
+**Another name for a blocked root: rejected.** A user who plants the product directory and keeps a file in it
+open can still block the first start. The service could then choose a sibling directory and record it in
+HKLM. The name would have to be random, because a known one can be planted too. The server child, the
+recorder and the settings page would all need it, and the last two take `ProgramData\<Product>\recording`
+from `src/ui_interface.rs`. The machine would keep a second location for good, and losing the registry value
+would lose the credential. That is a high price for a condition that shows during the installation and
+ends with the user's program or at the next boot.
 
 **An administrator changes an ACL anyway**, with `icacls` or the Security tab:
 
@@ -154173,7 +154199,7 @@ that the pipe's owner is SYSTEM or Administrators.
 | When | Attempt | Result |
 | --- | --- | --- |
 | Before install | Create the product directory or `config`, keep a handle that can change its ACL | Moved aside at the first start. The handle refers to the old directory. |
-| Before install | Make the product directory a junction | The junction is moved aside. For the installer's part see above. |
+| Before install | Make the product directory a junction | The installer does not touch it. The service moves the junction aside. |
 | Before install | As above, and keep a program running that has a file in it open, or the directory itself without sharing delete access | It cannot be moved, so the service does not start and the installation reports that. It works once the program has ended; after a reboot the service starts before anyone logs on. |
 | Before upgrade | Add names or links to `log\service` | Set aside; nothing inside is opened. |
 | Before upgrade | Add files to `recording` | Kept. The recorder only creates new, unpredictable names. |

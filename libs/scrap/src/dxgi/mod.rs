@@ -47,6 +47,7 @@ pub struct Capturer {
     context: ComPtr<ID3D11DeviceContext>,
     duplication: ComPtr<IDXGIOutputDuplication>,
     fastlane: bool,
+    rotation: DXGI_MODE_ROTATION,
     surface: ComPtr<IDXGISurface>,
     texture: ComPtr<ID3D11Texture2D>,
     width: usize,
@@ -65,8 +66,7 @@ impl Capturer {
         let mut device = ptr::null_mut();
         let mut context = ptr::null_mut();
         let mut duplication = ptr::null_mut();
-        #[allow(invalid_value)]
-        let mut desc = unsafe { mem::MaybeUninit::uninit().assume_init() };
+        let mut desc: DXGI_OUTDUPL_DESC = unsafe { mem::zeroed() };
         #[allow(invalid_value)]
         let mut adapter_desc1 = unsafe { mem::MaybeUninit::uninit().assume_init() };
         let mut gdi_capturer = None;
@@ -162,6 +162,7 @@ impl Capturer {
             context,
             duplication: ComPtr(duplication),
             fastlane: desc.DesktopImageInSystemMemory == TRUE,
+            rotation: desc.Rotation,
             surface: ComPtr(ptr::null_mut()),
             texture: ComPtr(ptr::null_mut()),
             width: display.width() as usize,
@@ -341,30 +342,53 @@ impl Capturer {
             return Err(std::io::ErrorKind::WouldBlock.into());
         }
 
+        let mut texture: *mut ID3D11Texture2D = ptr::null_mut();
+        wrap_hresult((*frame.0).QueryInterface(
+            &IID_ID3D11Texture2D,
+            &mut texture as *mut *mut _ as *mut *mut _,
+        ))?;
+        let texture = ComPtr(texture);
+        let mut texture_desc: D3D11_TEXTURE2D_DESC = mem::zeroed();
+        (*texture.0).GetDesc(&mut texture_desc);
+        // Duplicated surfaces are never rotated. The display can change size between its
+        // enumeration and its duplication, and the old size would read past the new surface.
+        let (width, height) = match self.rotation {
+            DXGI_MODE_ROTATION_ROTATE90 | DXGI_MODE_ROTATION_ROTATE270 => (self.height, self.width),
+            _ => (self.width, self.height),
+        };
+        if (texture_desc.Width as usize, texture_desc.Height as usize) != (width, height) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "The display surface is {}x{}, not {width}x{height}",
+                    texture_desc.Width, texture_desc.Height
+                ),
+            ));
+        }
+
         #[allow(invalid_value)]
         let mut rect = mem::MaybeUninit::uninit().assume_init();
         if self.fastlane {
             wrap_hresult((*self.duplication.0).MapDesktopSurface(&mut rect))?;
         } else {
-            self.surface = ComPtr(self.ohgodwhat(frame.0)?);
+            self.surface = ComPtr(self.ohgodwhat(&texture, texture_desc)?);
             wrap_hresult((*self.surface.0).Map(&mut rect, DXGI_MAP_READ))?;
+        }
+        if rect.pBits.is_null() || rect.Pitch < 0 || (rect.Pitch as usize) < width * 4 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("The mapped display surface has a pitch of {} bytes", rect.Pitch),
+            ));
         }
         Ok((rect.pBits, rect.Pitch))
     }
 
     // copy from GPU memory to system memory
-    unsafe fn ohgodwhat(&mut self, frame: *mut IDXGIResource) -> io::Result<*mut IDXGISurface> {
-        let mut texture: *mut ID3D11Texture2D = ptr::null_mut();
-        (*frame).QueryInterface(
-            &IID_ID3D11Texture2D,
-            &mut texture as *mut *mut _ as *mut *mut _,
-        );
-        let texture = ComPtr(texture);
-
-        #[allow(invalid_value)]
-        let mut texture_desc = mem::MaybeUninit::uninit().assume_init();
-        (*texture.0).GetDesc(&mut texture_desc);
-
+    unsafe fn ohgodwhat(
+        &mut self,
+        texture: &ComPtr<ID3D11Texture2D>,
+        mut texture_desc: D3D11_TEXTURE2D_DESC,
+    ) -> io::Result<*mut IDXGISurface> {
         texture_desc.Usage = D3D11_USAGE_STAGING;
         texture_desc.BindFlags = 0;
         texture_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -426,7 +450,7 @@ impl Capturer {
                 } else {
                     self.unmap();
                     let r = self.load_frame(timeout)?;
-                    let rotate = match self.display.rotation() {
+                    let rotate = match self.rotation {
                         DXGI_MODE_ROTATION_IDENTITY | DXGI_MODE_ROTATION_UNSPECIFIED => kRotate0,
                         DXGI_MODE_ROTATION_ROTATE90 => kRotate90,
                         DXGI_MODE_ROTATION_ROTATE180 => kRotate180,

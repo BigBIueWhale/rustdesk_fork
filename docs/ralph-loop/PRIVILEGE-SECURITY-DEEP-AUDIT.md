@@ -154496,7 +154496,106 @@ account can delay a password change there. `src/server/connection.rs:7645`, `:76
 macOS-only generation reads from when a read refreshed the replica; the callback next to each now decides
 alone, so they can be deleted.
 
-<<<<<<< HEAD
+## 2026-12-21 — connection authority over shared video, session admission and the file clipboard
+
+Source audit and correction, from base `fa8ea631`. Line numbers refer to the base commit. The support is
+reasoning over the source and the Linux unit tests listed at the end.
+
+**1. Codec preferences outlived their session (LOW to MEDIUM; confirmed, but not with the reported
+effect).** `update_options` entered any session's `supported_decoding` into the shared negotiation
+(`connection.rs:11258`), and only Remote and ViewCamera sessions removed theirs (`:15055-15059`). A
+FileTransfer or Terminal entry therefore counted until the process ended. The report said that an all-zero
+entry stops video for everybody. It does not: `setup_encoder` refused the unknown codec
+(`video_service.rs:1619-1622`), but `run` caught that error, forced VP9 and tried again (`:1141-1172`). The
+real effects are a codec that all later viewers inherit, for example VP8 from a VP8-only entry; I444 off
+after any left-over I420 entry, which an ordinary viewer leaves when a rendering option changes, because it
+sends the update to every open session (`flutter_ffi.rs:1296-1308`); and a refusal, added in `4d65539b` for
+viewers without a decoder, that never worked.
+
+Correction. Access is now a value and not a connection ID. `AuthConnType::watches_video` decides once, at
+authorization, whether the session gets a `VideoPeer`, which holds a codec lease and the QoS entry. No
+function changes the codec declarations without that lease, so close, error, cancellation and failed login
+need no cleanup of their own: each drops the connection and with it the lease. Negotiation takes the peers
+in the order in which each last changed what it can decode, and leaves out one that shares no codec with
+those before it. A viewer that is left out is shown a message. Hence:
+
+- the result is unknown exactly when no live viewer decodes any codec this host encodes, because the first
+  viewer that does is always served; VP9 is then encoded only for an incoming recording and is sent to
+  nobody;
+- a new declaration can narrow the choice of the viewers before it, but cannot take their last codec.
+
+One encoder cannot serve viewers that share no codec, so the later one gets no video. If three viewers are
+pairwise incompatible, the departure of one can still change which of the others is served. That needs
+viewers whose VP8 or VP9 decoder failed to start. `set_fallback` stored the codec of a new encoder
+unconditionally, so it could replace a negotiation that had finished since the codec was read, and nothing
+corrected it until the next one. It now stores only if the codec it read still stands; otherwise the capture
+loop sees the difference and starts over.
+
+**2. Failed GDI fallback (confirmed).** `set_gdi` reports failure (`dxgi/mod.rs:318`), and the loop ignored
+it and continued without waiting (`video_service.rs:1522-1526`). It repeated a display enumeration and a log
+line on every pass. This needs only that the captured index is gone: `check_display_changed` finds nothing
+to compare and lets the loop go on (`display_service.rs:107`). The same holds for the magnifier, which has
+no GDI form. The error now leaves `run`, and the service waits before each attempt, 30 ms at first and up to
+1 s.
+
+**3. Refresh of every video service (LOW, confirmed).** `RefreshVideo` set the refresh option on all monitor
+and camera services (`connection.rs:10262`, `server.rs:1097-1114`), and so did the server's own reaction to
+a display change (`:7133`). A named display was not checked against the caller's subscriptions either. All
+three now reach only the subscriptions of the calling session. Requests from the peer, including the one
+behind a screenshot, are granted at once and then every 500 ms per display; a request in between waits and
+is not lost, so a viewer that needs a second key frame gets it at most 500 ms late. Two other messages
+restart every encoder without having been reported, a codec change and `ClientRecordStatus`
+(`video_qos_apply.rs:18`). They have the same limit. The server's own request for a viewer that fell behind
+has no limit, because delaying it would add up to 500 ms to the age of a slower viewer's frames (R-F5). It
+follows a delivered frame, but a peer can provoke it by delaying receipts. A viewer can also restart the
+displays of its own source by dropping and renewing its subscription. Both are recorded as open.
+
+**4. Keyed sessions that never log in (LOW, confirmed).** The cap counted only logged-in sessions
+(`connection.rs:7621`), and any message, such as a `TestDelay`, renewed the 30-second silence limit
+(`:6932`, `:7214`). The place is now taken before anything else in `Connection::start` and is released after
+the connection and its registry entry are gone, so logged-in sessions can never exceed it. A session that
+has not logged in ends after 30 seconds whatever it sends. That is the time a silent peer already had, so no
+viewer that could log in before is refused now. A login in progress is not interrupted. Tunnels whose target
+is still being dialled now count too.
+
+**5. Repeated login (LOW, confirmed).** A second `LoginRequest` replaced version, name, platform and options
+of an authorized session (`connection.rs:8889-8892`). It now ends the session. No fork viewer sends one: the
+login follows keying in `Client::start` (`client.rs:429`), and no Dart code calls the other sender. The one
+path that kept a refused login open, the headless desktop error, is pinned off and now closes as well. Every
+login therefore authorizes the connection or ends it, and the session type is set only once.
+
+**6. File clipboard.** `handle_file_clip` sent replies and file requests even when the file clipboard was
+disabled, and sent announcements to a session that had disabled its clipboard. It now uses
+`can_sub_file_clipboard_service`, the gate for the opposite direction. On Windows, FileTransfer messages
+reached the clipboard broker although its answers went to Remote sessions only (`connection.rs:6878`), so a
+paste of what such a peer offered could never complete. A FileTransfer session now has no clipboard
+authority on any platform, and R-S19(c) says so: viewers register a file-clipboard route only for Remote
+sessions (`io_loop.rs:1390`), so nothing used it. Announcing files in one call, and deleting the two
+remaining `Files` arms, depend on the shared clipboard change under review and are left out.
+
+**7. Reported, not changed.** These belong to a separate slice; `HARDENING_STATUS.md` lists them. A
+voice call switches the one shared input for all subscribers (`audio_service.rs:323-338`). Privacy mode only
+notifies the other sessions (`video_service.rs:1792-1807`). The macOS agent also loads at the login window
+(`agent.plist:10-15`), where Apple documents agents as running as root (TN2083, execution context summary);
+`select_terminal_launch_authority` gives the process owner's shell there (`connection.rs:10561`).
+
+**Session types.** What each type could do before remains, except for the FileTransfer clipboard and the
+defects named above.
+
+| Type | Shared video | Effect on other sessions |
+| --- | --- | --- |
+| Remote | codec, quality, rate, own refresh, screenshot | shares codec and rate; a refresh restarts displays it watches |
+| ViewCamera | the same, for its camera | shares codec and rate; monitors restart only for a codec or recording change |
+| FileTransfer, Terminal, PortForward | none | none; opening, options and closing leave video alone |
+
+**Tests.** The lane commit `91af1a9c` ran in the verifier VM through the `--viewer-video-tests` lane. A
+scratch commit on top, `9b8d3d7c`, changed only two runner scripts: it added this slice's tests and compiled
+with `unix-file-copy-paste`, which the lane's printed feature list does not show. The library compiled with
+Rust 1.75, and 13 tests of this slice, 14 codec tests of `scrap` and the lane's own 27 passed. The log and the
+runner patch are in `evidence/connection-authority/` on the SSD. Not compiled: Windows, macOS, Android and
+the Flutter feature. The Windows branch around the GDI decision and the Windows clipboard sink are therefore
+unproved beyond reasoning. No test logs in through the connection manager or uses a real capturer.
+
 ### Viewer files and clipboard against a hostile controlled machine
 
 Principal: the machine being controlled, keyed with the correct password and otherwise free to send
@@ -154641,104 +154740,3 @@ Still source reasoning, with nothing compiled or run.
 Tests, unrun: `a_late_list_is_not_taken_for_the_next_one` now covers a third paste, a slow host, a
 paste cut short and a request never sent. `a_paste_works_after_an_earlier_one_met_the_option_switched_off`
 drives both session-loop handlers. No test covers the Windows teardown; it needs a Windows run.
-=======
-## 2026-12-21 — connection authority over shared video, session admission and the file clipboard
-
-Source audit and correction, from base `fa8ea631`. Line numbers refer to the base commit. The support is
-reasoning over the source and the Linux unit tests listed at the end.
-
-**1. Codec preferences outlived their session (LOW to MEDIUM; confirmed, but not with the reported
-effect).** `update_options` entered any session's `supported_decoding` into the shared negotiation
-(`connection.rs:11258`), and only Remote and ViewCamera sessions removed theirs (`:15055-15059`). A
-FileTransfer or Terminal entry therefore counted until the process ended. The report said that an all-zero
-entry stops video for everybody. It does not: `setup_encoder` refused the unknown codec
-(`video_service.rs:1619-1622`), but `run` caught that error, forced VP9 and tried again (`:1141-1172`). The
-real effects are a codec that all later viewers inherit, for example VP8 from a VP8-only entry; I444 off
-after any left-over I420 entry, which an ordinary viewer leaves when a rendering option changes, because it
-sends the update to every open session (`flutter_ffi.rs:1296-1308`); and a refusal, added in `4d65539b` for
-viewers without a decoder, that never worked.
-
-Correction. Access is now a value and not a connection ID. `AuthConnType::watches_video` decides once, at
-authorization, whether the session gets a `VideoPeer`, which holds a codec lease and the QoS entry. No
-function changes the codec declarations without that lease, so close, error, cancellation and failed login
-need no cleanup of their own: each drops the connection and with it the lease. Negotiation takes the peers
-in the order in which each last changed what it can decode, and leaves out one that shares no codec with
-those before it. A viewer that is left out is shown a message. Hence:
-
-- the result is unknown exactly when no live viewer decodes any codec this host encodes, because the first
-  viewer that does is always served; VP9 is then encoded only for an incoming recording and is sent to
-  nobody;
-- a new declaration can narrow the choice of the viewers before it, but cannot take their last codec.
-
-One encoder cannot serve viewers that share no codec, so the later one gets no video. If three viewers are
-pairwise incompatible, the departure of one can still change which of the others is served. That needs
-viewers whose VP8 or VP9 decoder failed to start. `set_fallback` stored the codec of a new encoder
-unconditionally, so it could replace a negotiation that had finished since the codec was read, and nothing
-corrected it until the next one. It now stores only if the codec it read still stands; otherwise the capture
-loop sees the difference and starts over.
-
-**2. Failed GDI fallback (confirmed).** `set_gdi` reports failure (`dxgi/mod.rs:318`), and the loop ignored
-it and continued without waiting (`video_service.rs:1522-1526`). It repeated a display enumeration and a log
-line on every pass. This needs only that the captured index is gone: `check_display_changed` finds nothing
-to compare and lets the loop go on (`display_service.rs:107`). The same holds for the magnifier, which has
-no GDI form. The error now leaves `run`, and the service waits before each attempt, 30 ms at first and up to
-1 s.
-
-**3. Refresh of every video service (LOW, confirmed).** `RefreshVideo` set the refresh option on all monitor
-and camera services (`connection.rs:10262`, `server.rs:1097-1114`), and so did the server's own reaction to
-a display change (`:7133`). A named display was not checked against the caller's subscriptions either. All
-three now reach only the subscriptions of the calling session. Requests from the peer, including the one
-behind a screenshot, are granted at once and then every 500 ms per display; a request in between waits and
-is not lost, so a viewer that needs a second key frame gets it at most 500 ms late. Two other messages
-restart every encoder without having been reported, a codec change and `ClientRecordStatus`
-(`video_qos_apply.rs:18`). They have the same limit. The server's own request for a viewer that fell behind
-has no limit, because delaying it would add up to 500 ms to the age of a slower viewer's frames (R-F5). It
-follows a delivered frame, but a peer can provoke it by delaying receipts. A viewer can also restart the
-displays of its own source by dropping and renewing its subscription. Both are recorded as open.
-
-**4. Keyed sessions that never log in (LOW, confirmed).** The cap counted only logged-in sessions
-(`connection.rs:7621`), and any message, such as a `TestDelay`, renewed the 30-second silence limit
-(`:6932`, `:7214`). The place is now taken before anything else in `Connection::start` and is released after
-the connection and its registry entry are gone, so logged-in sessions can never exceed it. A session that
-has not logged in ends after 30 seconds whatever it sends. That is the time a silent peer already had, so no
-viewer that could log in before is refused now. A login in progress is not interrupted. Tunnels whose target
-is still being dialled now count too.
-
-**5. Repeated login (LOW, confirmed).** A second `LoginRequest` replaced version, name, platform and options
-of an authorized session (`connection.rs:8889-8892`). It now ends the session. No fork viewer sends one: the
-login follows keying in `Client::start` (`client.rs:429`), and no Dart code calls the other sender. The one
-path that kept a refused login open, the headless desktop error, is pinned off and now closes as well. Every
-login therefore authorizes the connection or ends it, and the session type is set only once.
-
-**6. File clipboard.** `handle_file_clip` sent replies and file requests even when the file clipboard was
-disabled, and sent announcements to a session that had disabled its clipboard. It now uses
-`can_sub_file_clipboard_service`, the gate for the opposite direction. On Windows, FileTransfer messages
-reached the clipboard broker although its answers went to Remote sessions only (`connection.rs:6878`), so a
-paste of what such a peer offered could never complete. A FileTransfer session now has no clipboard
-authority on any platform, and R-S19(c) says so: viewers register a file-clipboard route only for Remote
-sessions (`io_loop.rs:1390`), so nothing used it. Announcing files in one call, and deleting the two
-remaining `Files` arms, depend on the shared clipboard change under review and are left out.
-
-**7. Reported, not changed.** These belong to a separate slice; `HARDENING_STATUS.md` lists them. A
-voice call switches the one shared input for all subscribers (`audio_service.rs:323-338`). Privacy mode only
-notifies the other sessions (`video_service.rs:1792-1807`). The macOS agent also loads at the login window
-(`agent.plist:10-15`), where Apple documents agents as running as root (TN2083, execution context summary);
-`select_terminal_launch_authority` gives the process owner's shell there (`connection.rs:10561`).
-
-**Session types.** What each type could do before remains, except for the FileTransfer clipboard and the
-defects named above.
-
-| Type | Shared video | Effect on other sessions |
-| --- | --- | --- |
-| Remote | codec, quality, rate, own refresh, screenshot | shares codec and rate; a refresh restarts displays it watches |
-| ViewCamera | the same, for its camera | shares codec and rate; monitors restart only for a codec or recording change |
-| FileTransfer, Terminal, PortForward | none | none; opening, options and closing leave video alone |
-
-**Tests.** The lane commit `91af1a9c` ran in the verifier VM through the `--viewer-video-tests` lane. A
-scratch commit on top, `9b8d3d7c`, changed only two runner scripts: it added this slice's tests and compiled
-with `unix-file-copy-paste`, which the lane's printed feature list does not show. The library compiled with
-Rust 1.75, and 13 tests of this slice, 14 codec tests of `scrap` and the lane's own 27 passed. The log and the
-runner patch are in `evidence/connection-authority/` on the SSD. Not compiled: Windows, macOS, Android and
-the Flutter feature. The Windows branch around the GDI decision and the Windows clipboard sink are therefore
-unproved beyond reasoning. No test logs in through the connection manager or uses a real capturer.
->>>>>>> origin/master

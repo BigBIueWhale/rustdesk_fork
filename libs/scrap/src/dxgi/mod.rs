@@ -442,7 +442,7 @@ impl Capturer {
                         slice::from_raw_parts(r.0, r.1 as usize * self.height)
                     } else {
                         self.rotated.resize(self.width * self.height * 4, 0);
-                        crate::common::ARGBRotate(
+                        let result = crate::common::ARGBRotate(
                             r.0,
                             r.1,
                             self.rotated.as_mut_ptr(),
@@ -459,6 +459,12 @@ impl Capturer {
                             } as _,
                             rotate,
                         );
+                        if result != 0 {
+                            return Err(io::Error::new(
+                                io::ErrorKind::Other,
+                                format!("Failed to rotate the captured frame: {result}"),
+                            ));
+                        }
                         &self.rotated[..]
                     }
                 }

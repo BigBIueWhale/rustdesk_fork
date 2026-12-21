@@ -52,12 +52,8 @@ class NativeSpec:
     libraries: frozenset[str]
 
 
-COMMON_HEADERS = frozenset(
+HEADERS = frozenset(
     {
-        "jconfig.h",
-        "jerror.h",
-        "jmorecfg.h",
-        "jpeglib.h",
         "libyuv.h",
         "libyuv/basic_types.h",
         "libyuv/compare.h",
@@ -87,7 +83,6 @@ COMMON_HEADERS = frozenset(
         "opus/opus_multistream.h",
         "opus/opus_projection.h",
         "opus/opus_types.h",
-        "turbojpeg.h",
         "vpx/vp8.h",
         "vpx/vp8cx.h",
         "vpx/vp8dx.h",
@@ -101,47 +96,10 @@ COMMON_HEADERS = frozenset(
         "vpx/vpx_tpl.h",
     }
 )
-OBOE_HEADERS = frozenset(
-    {
-        "oboe/AudioStream.h",
-        "oboe/AudioStreamBase.h",
-        "oboe/AudioStreamBuilder.h",
-        "oboe/AudioStreamCallback.h",
-        "oboe/Definitions.h",
-        "oboe/FifoBuffer.h",
-        "oboe/FifoControllerBase.h",
-        "oboe/FullDuplexStream.h",
-        "oboe/LatencyTuner.h",
-        "oboe/Oboe.h",
-        "oboe/OboeExtensions.h",
-        "oboe/ResultWithValue.h",
-        "oboe/StabilizedCallback.h",
-        "oboe/Utilities.h",
-        "oboe/Version.h",
-    }
-)
-COMMON_LIBRARIES = frozenset(
-    {"libjpeg.a", "libopus.a", "libturbojpeg.a", "libvpx.a", "libyuv.a"}
-)
+LIBRARIES = frozenset({"libopus.a", "libsodium.a", "libvpx.a", "libyuv.a"})
 SPECS = {
-    "x64-linux": NativeSpec(
-        "x64-linux",
-        62,
-        COMMON_HEADERS,
-        COMMON_LIBRARIES,
-    ),
-    "arm64-android": NativeSpec(
-        "arm64-android",
-        183,
-        COMMON_HEADERS | OBOE_HEADERS,
-        COMMON_LIBRARIES | {"liboboe.a"},
-    ),
-    "x64-android": NativeSpec(
-        "x64-android",
-        62,
-        COMMON_HEADERS | OBOE_HEADERS,
-        COMMON_LIBRARIES | {"liboboe.a"},
-    ),
+    kind: NativeSpec(kind, machine, HEADERS, LIBRARIES)
+    for kind, machine in (("x64-linux", 62), ("arm64-android", 183), ("x64-android", 62))
 }
 AUDITED_STALE_LEGACY_OUTPUTS = {
     "x64-linux": (

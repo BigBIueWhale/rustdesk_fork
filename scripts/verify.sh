@@ -381,21 +381,6 @@ else
   echo "  ok  R-S11cz archive-retirement fixtures passed; package signatures, Windows restore and MSI behavior require separate native execution"
 fi
 
-echo "== (0j-local) committed libvpx local-output authority (R-S11cv/R-S11e-114) =="
-r_s11cv=
-if ! /usr/bin/python3 -I -S scripts/online-libvpx-local-output.py self-test; then
-  r_s11cv="$r_s11cv transaction-self-test-failed"
-fi
-if ! /usr/bin/python3 -I -S scripts/verify-online-fetch-libvpx-local-output-authority.py --repo . --self-test; then
-  r_s11cv="$r_s11cv authority-or-mutation-self-test-failed"
-fi
-if [ -n "$r_s11cv" ]; then
-  echo "  FAIL R-S11cv committed libvpx local-output authority:$r_s11cv"
-  rc=1
-else
-  echo "  ok  R-S11cv the exact committed patch and native-input receipt use one clean source identity, private recoverable staging, stable no-follow validation, and durable no-clobber publication"
-fi
-
 echo "== (0j-cargo) exact Cargo vendor output authority (R-S11cw/R-S11e-115) =="
 r_s11cw=
 if ! /usr/bin/python3 -I -S scripts/online-cargo-vendor-output.py self-test; then
@@ -503,14 +488,11 @@ r_s11cp=
 if ! /usr/bin/python3 -I -S scripts/online-vcpkg-native-output.py self-test; then
   r_s11cp="$r_s11cp transaction-self-test-failed"
 fi
-if ! /usr/bin/python3 -I -S scripts/verify-online-fetch-vcpkg-native-output-authority.py --repo .; then
-  r_s11cp="$r_s11cp authority-source-contract-failed"
-fi
 if [ -n "$r_s11cp" ]; then
   echo "  FAIL R-S11cp online-fetch vcpkg native output authority:$r_s11cp"
   rc=1
 else
-  echo "  ok  R-S11cp both networked native builders see read-only inputs, write one private exact consumer projection, validate every header and archive ABI, and publish recoverably without clobber"
+  echo "  ok  R-S11cp vcpkg native output transaction fixtures passed; the native builds and their reproduction need the acquisition VM"
 fi
 
 echo "== (0o) online-fetch Android NDK output authority (R-S11cq/R-S11e-109) =="
@@ -12990,8 +12972,8 @@ fi
 # R-R2b (native deps): the vcpkg manifest must not pull the hardware-codec native
 # libraries — ffmpeg (the amf/nvcodec/qsv hwaccel backend) and mfx-dispatch (Intel
 # MediaSDK/QSV) — nor their hwaccel override pins (ffnvcodec, amd-amf). The fork's
-# vcpkg.json carries ONLY the CPU-only software set: libvpx libyuv opus
-# libjpeg-turbo (+ android oboe/cpu-features). This locks the prune so a manifest edit
+# vcpkg.json carries ONLY the CPU-only software set: libsodium libvpx libyuv opus.
+# This locks the prune so a manifest edit
 # can't silently re-introduce the GPU/hardware-codec native attack surface — and the
 # multi-hour ffmpeg build that made the §12.2 Windows VM build infeasible. (The
 # hwcodec gate above covers the Rust/feature side; this covers the native-dep side.)

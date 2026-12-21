@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index bc641685..42e72a39 100644
+index bc64168..1c48ca5 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -1,19 +1,22 @@
@@ -27,7 +27,7 @@ index bc641685..42e72a39 100644
  FILE ( GLOB_RECURSE	ly_source_files ${ly_src_dir}/*.cc )
  LIST ( SORT			ly_source_files )
  
-@@ -28,27 +31,20 @@ endif()
+@@ -28,29 +31,15 @@ endif()
  
  # this creates the static library (.a)
  ADD_LIBRARY				( ${ly_lib_static} STATIC ${ly_source_files} )
@@ -49,19 +49,19 @@ index bc641685..42e72a39 100644
  # this creates the yuvconstants tool
 -ADD_EXECUTABLE      ( yuvconstants ${ly_base_dir}/util/yuvconstants.c )
 -TARGET_LINK_LIBRARIES  ( yuvconstants ${ly_lib_static} )
+-
+-find_package ( JPEG )
+-if (JPEG_FOUND)
+-  include_directories( ${JPEG_INCLUDE_DIR} )
+-  target_link_libraries( ${ly_lib_shared} ${JPEG_LIBRARY} )
+-  add_definitions( -DHAVE_JPEG )
+-endif()
 +ADD_EXECUTABLE          ( yuvconstants ${ly_base_dir}/util/yuvconstants.c )
 +TARGET_LINK_LIBRARIES   ( yuvconstants ${ly_lib_static} )
  
- find_package ( JPEG )
- if (JPEG_FOUND)
--  include_directories( ${JPEG_INCLUDE_DIR} )
--  target_link_libraries( ${ly_lib_shared} ${JPEG_LIBRARY} )
-+  include_directories( ${JPEG_INCLUDE_DIR})
-+  target_link_libraries(${ly_lib_static} PUBLIC ${JPEG_LIBRARY})
-   add_definitions( -DHAVE_JPEG )
- endif()
- 
-@@ -89,12 +85,11 @@ if(TEST)
+ if(TEST)
+   find_library(GTEST_LIBRARY gtest)
+@@ -89,12 +78,11 @@ if(TEST)
    endif()
  endif()
  

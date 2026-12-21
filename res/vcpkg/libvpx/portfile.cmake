@@ -1,34 +1,30 @@
 vcpkg_check_linkage(ONLY_STATIC_LIBRARY)
 
-set(_libvpx_source_ref "v1.15.2")
-set(_libvpx_fix_commit "d5f35ac8d93cba7f7a3f7ddb8f9dc8bd28f785e1")
-set(_libvpx_distfiles_native "$ENV{RUSTDESK_VCPKG_DISTFILES_DIR}")
-if(_libvpx_distfiles_native STREQUAL "")
-    message(FATAL_ERROR "RUSTDESK_VCPKG_DISTFILES_DIR is required; libvpx source must come from the verified offline capture")
+# The build recipe is vcpkg's port of the same version. The source comes only from the pinned offline capture.
+if("$ENV{RUSTDESK_VCPKG_DISTFILES_DIR}" STREQUAL "")
+    message(FATAL_ERROR "RUSTDESK_VCPKG_DISTFILES_DIR is required: it holds the pinned source archive")
 endif()
-file(TO_CMAKE_PATH "${_libvpx_distfiles_native}" _libvpx_distfiles)
+file(TO_CMAKE_PATH "$ENV{RUSTDESK_VCPKG_DISTFILES_DIR}" DISTFILES_DIR)
 if(CMAKE_HOST_WIN32)
-    set(_libvpx_file_url "file:///")
-else()
-    set(_libvpx_file_url "file://")
+    set(DISTFILES_DIR "/${DISTFILES_DIR}")
 endif()
 
-vcpkg_download_distfile(_libvpx_archive
-    URLS "${_libvpx_file_url}${_libvpx_distfiles}/libvpx-${_libvpx_source_ref}.tar.gz"
-    FILENAME "libvpx-${_libvpx_source_ref}.tar.gz"
-    SHA512 824fe8719e4115ec359ae0642f5e1cea051d458f09eb8c24d60858cf082f66e411215e23228173ab154044bafbdfbb2d93b589bb726f55b233939b91f928aae0
-)
-vcpkg_download_distfile(_libvpx_security_patch
-    URLS "${_libvpx_file_url}${_libvpx_distfiles}/libvpx-${_libvpx_fix_commit}.patch"
-    FILENAME "libvpx-${_libvpx_fix_commit}.patch"
-    SHA512 2980e0504e207047d55e6c98dcc55c2a3c06315b4ec04d59c42d786657e03ba0e1c73a0718ac6635990aac25fc642b204a1d56e13501ce2bd9625996ad0310d8
+vcpkg_download_distfile(ARCHIVE
+    URLS "file://${DISTFILES_DIR}/libvpx-v${VERSION}.tar.gz"
+    FILENAME "libvpx-v${VERSION}.tar.gz"
+    SHA512 be98d1b913575e538fefefe657c9944df85118fe2d0558361495a72c75ac6a2251048cb645fca49e60d6941c823a923f31d4ebc4de9b778008c267c42805b339
 )
 vcpkg_extract_source_archive(SOURCE_PATH
-    ARCHIVE "${_libvpx_archive}"
+    ARCHIVE "${ARCHIVE}"
     PATCHES
-        "${_libvpx_security_patch}"
         0003-add-uwp-v142-and-v143-support.patch
         0004-remove-library-suffixes.patch
+        # --enable-external-build skips the compiler probes, so GCC flags reach the project generator.
+        0005-gen-vcxproj-ignore-unknown-flags.patch
+        # Upstream fixes made after this release. Each patch names its commits.
+        0006-vp8-decoder-errors.patch
+        0007-vp9-decoder-reference-counts.patch
+        0008-vp9-encoder-reused-partition-mv.patch
 )
 
 if(CMAKE_HOST_WIN32)
@@ -42,13 +38,21 @@ endif()
 
 find_program(BASH NAME bash HINTS ${MSYS_ROOT}/usr/bin REQUIRED NO_CACHE)
 
-vcpkg_find_acquire_program(NASM)
-get_filename_component(NASM_EXE_PATH ${NASM} DIRECTORY)
-vcpkg_add_to_path(${NASM_EXE_PATH})
+if (VCPKG_TARGET_ARCHITECTURE STREQUAL "x86" OR VCPKG_TARGET_ARCHITECTURE STREQUAL "x64")
+    vcpkg_find_acquire_program(NASM)
+    get_filename_component(NASM_EXE_PATH ${NASM} DIRECTORY)
+    vcpkg_add_to_path(${NASM_EXE_PATH})
+endif()
 
 if(VCPKG_TARGET_IS_WINDOWS AND NOT VCPKG_TARGET_IS_MINGW)
 
     file(REMOVE_RECURSE "${CURRENT_BUILDTREES_DIR}/${TARGET_TRIPLET}-tmp")
+    # Remove stale vpx-* dist directories from previous builds to avoid picking old artifacts.
+    file(GLOB _vpx_stale_dirs "${CURRENT_BUILDTREES_DIR}/${TARGET_TRIPLET}-rel/vpx-*")
+    if(_vpx_stale_dirs)
+        file(REMOVE_RECURSE ${_vpx_stale_dirs})
+    endif()
+
 
     if(VCPKG_CRT_LINKAGE STREQUAL static)
         set(LIBVPX_CRT_LINKAGE --enable-static-msvcrt)
@@ -87,14 +91,22 @@ if(VCPKG_TARGET_IS_WINDOWS AND NOT VCPKG_TARGET_IS_MINGW)
         set(LIBVPX_TARGET_VS "vs15")
     endif()
 
-    set(OPTIONS "--disable-examples --disable-tools --disable-docs --enable-pic")
+    set(OPTIONS --disable-examples --disable-tools --disable-docs --enable-pic --disable-dependency-tracking)
 
-    if("realtime" IN_LIST FEATURES)
-        set(OPTIONS "${OPTIONS} --enable-realtime-only")
+    # Force VS generation to avoids Unix-style rules that break with cl/ar semantics
+    list(APPEND OPTIONS --enable-external-build)
+
+   # Disable SVE/SVE2 probe to avoids missing `<arm_sve.h>` in pure-MSVC.
+    if(VCPKG_TARGET_ARCHITECTURE STREQUAL arm64)
+        vcpkg_cmake_get_vars(_libvpx_cmake_vars_file)
+        include("${_libvpx_cmake_vars_file}")
+        if(VCPKG_DETECTED_CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+            list(APPEND OPTIONS --disable-sve --disable-sve2)
+        endif()
     endif()
 
     if("highbitdepth" IN_LIST FEATURES)
-        set(OPTIONS "${OPTIONS} --enable-vp9-highbitdepth")
+        list(APPEND OPTIONS --enable-vp9-highbitdepth)
     endif()
 
     message(STATUS "Generating makefile")
@@ -122,13 +134,18 @@ if(VCPKG_TARGET_IS_WINDOWS AND NOT VCPKG_TARGET_IS_MINGW)
         PROJECT_SUBPATH vpx.vcxproj
     )
 
-    if (VCPKG_TARGET_ARCHITECTURE STREQUAL arm64)
-        set(LIBVPX_INCLUDE_DIR "${CURRENT_BUILDTREES_DIR}/${TARGET_TRIPLET}-rel/vpx-vp8-vp9-nopost-nodocs-${LIBVPX_TARGET_ARCH}${LIBVPX_CRT_SUFFIX}-${LIBVPX_TARGET_VS}-v${VERSION}/include/vpx")
-    elseif (VCPKG_TARGET_ARCHITECTURE STREQUAL arm)
-        set(LIBVPX_INCLUDE_DIR "${CURRENT_BUILDTREES_DIR}/${TARGET_TRIPLET}-rel/vpx-vp8-vp9-nopost-nomt-nodocs-${LIBVPX_TARGET_ARCH}${LIBVPX_CRT_SUFFIX}-${LIBVPX_TARGET_VS}-v${VERSION}/include/vpx")
-    else()
-        set(LIBVPX_INCLUDE_DIR "${CURRENT_BUILDTREES_DIR}/${TARGET_TRIPLET}-rel/vpx-vp8-vp9-nodocs-${LIBVPX_TARGET_ARCH}${LIBVPX_CRT_SUFFIX}-${LIBVPX_TARGET_VS}-v${VERSION}/include/vpx")
+    # libvpx's make dist creates a directory with the pattern:
+    #   vpx-[CODEC_FEATURES]-[ARCH][CRT]-[VS]-v[VERSION]
+    # GLOB to find the actual directory.
+    file(GLOB LIBVPX_INCLUDE_DIR_CANDIDATES
+        "${CURRENT_BUILDTREES_DIR}/${TARGET_TRIPLET}-rel/vpx-*${LIBVPX_TARGET_ARCH}${LIBVPX_CRT_SUFFIX}-${LIBVPX_TARGET_VS}-v${VERSION}/include/vpx")
+    list(LENGTH LIBVPX_INCLUDE_DIR_CANDIDATES _vpx_n)
+    if(_vpx_n EQUAL 0)
+        message(FATAL_ERROR "libvpx: no dist include directory found under ${CURRENT_BUILDTREES_DIR}/${TARGET_TRIPLET}-rel/")
+    elseif(_vpx_n GREATER 1)
+        message(FATAL_ERROR "libvpx: found ${_vpx_n} candidate dist directories; expected exactly one")
     endif()
+    list(GET LIBVPX_INCLUDE_DIR_CANDIDATES 0 LIBVPX_INCLUDE_DIR)
     file(
         INSTALL
             "${LIBVPX_INCLUDE_DIR}"
@@ -148,36 +165,34 @@ if(VCPKG_TARGET_IS_WINDOWS AND NOT VCPKG_TARGET_IS_MINGW)
 
 else()
 
-    set(OPTIONS "--disable-examples --disable-tools --disable-docs --disable-unit-tests --enable-pic")
+    set(OPTIONS --disable-examples --disable-tools --disable-docs --disable-unit-tests --enable-pic)
 
-    set(OPTIONS_DEBUG "--enable-debug-libs --enable-debug --prefix=${CURRENT_PACKAGES_DIR}/debug")
-    set(OPTIONS_RELEASE "--prefix=${CURRENT_PACKAGES_DIR}")
-    set(AS_NASM "--as=nasm")
+    set(OPTIONS_DEBUG --enable-debug-libs --enable-debug --prefix=${CURRENT_PACKAGES_DIR}/debug)
+    set(OPTIONS_RELEASE --prefix=${CURRENT_PACKAGES_DIR})
+    set(AS_NASM --as=nasm)
 
     if(VCPKG_LIBRARY_LINKAGE STREQUAL "dynamic")
-        set(OPTIONS "${OPTIONS} --disable-static --enable-shared")
+        list(APPEND OPTIONS --disable-static --enable-shared)
     else()
-        set(OPTIONS "${OPTIONS} --enable-static --disable-shared")
-    endif()
-
-    if("realtime" IN_LIST FEATURES)
-        set(OPTIONS "${OPTIONS} --enable-realtime-only")
+        list(APPEND OPTIONS --enable-static --disable-shared)
     endif()
 
     if("highbitdepth" IN_LIST FEATURES)
-        set(OPTIONS "${OPTIONS} --enable-vp9-highbitdepth")
+        list(APPEND OPTIONS --enable-vp9-highbitdepth)
     endif()
 
-    if(VCPKG_TARGET_ARCHITECTURE STREQUAL x86)
+    if(VCPKG_TARGET_ARCHITECTURE STREQUAL "x86")
         set(LIBVPX_TARGET_ARCH "x86")
-    elseif(VCPKG_TARGET_ARCHITECTURE STREQUAL x64)
+    elseif(VCPKG_TARGET_ARCHITECTURE STREQUAL "x64")
         set(LIBVPX_TARGET_ARCH "x86_64")
-    elseif(VCPKG_TARGET_ARCHITECTURE STREQUAL arm)
+    elseif(VCPKG_TARGET_ARCHITECTURE STREQUAL "arm")
         set(LIBVPX_TARGET_ARCH "armv7")
-    elseif(VCPKG_TARGET_ARCHITECTURE STREQUAL arm64)
+    elseif(VCPKG_TARGET_ARCHITECTURE STREQUAL "arm64")
         set(LIBVPX_TARGET_ARCH "arm64")
+    elseif(VCPKG_TARGET_ARCHITECTURE MATCHES "^(loongarch32|loongarch64|mips64|ppc64le)$")
+        set(LIBVPX_TARGET_ARCH "${VCPKG_TARGET_ARCHITECTURE}")
     else()
-        message(FATAL_ERROR "libvpx does not support architecture ${VCPKG_TARGET_ARCHITECTURE}")
+        set(LIBVPX_TARGET_ARCH "")
     endif()
 
     vcpkg_cmake_get_vars(cmake_vars_file)
@@ -192,7 +207,7 @@ else()
         set(ENV{CC} ${VCPKG_DETECTED_CMAKE_C_COMPILER})
         set(ENV{CXX} ${VCPKG_DETECTED_CMAKE_CXX_COMPILER})
         set(ENV{AR} ${VCPKG_DETECTED_CMAKE_AR})
-        set(ENV{LD} ${VCPKG_DETECTED_CMAKE_LINKER})
+        set(ENV{LD} ${VCPKG_DETECTED_CMAKE_CXX_COMPILER})
         set(ENV{RANLIB} ${VCPKG_DETECTED_CMAKE_RANLIB})
         set(ENV{STRIP} ${VCPKG_DETECTED_CMAKE_STRIP})
     endif()
@@ -201,27 +216,34 @@ else()
         if(LIBVPX_TARGET_ARCH STREQUAL "x86")
             set(LIBVPX_TARGET "x86-win32-gcc")
         else()
-            set(LIBVPX_TARGET "x86_64-win64-gcc")
+            set(LIBVPX_TARGET "${LIBVPX_TARGET_ARCH}-win64-gcc")
         endif()
+    elseif(VCPKG_TARGET_IS_EMSCRIPTEN)
+        # WASM use target generic-gnu
+        set(LIBVPX_TARGET "generic-gnu")
     elseif(VCPKG_TARGET_IS_LINUX)
-        set(LIBVPX_TARGET "${LIBVPX_TARGET_ARCH}-linux-gcc")
+        if(LIBVPX_TARGET_ARCH)
+            set(LIBVPX_TARGET "${LIBVPX_TARGET_ARCH}-linux-gcc")
+        else()
+            set(LIBVPX_TARGET "generic-gnu")
+        endif()
     elseif(VCPKG_TARGET_IS_ANDROID)
         set(LIBVPX_TARGET "generic-gnu")
         # Settings
         if(VCPKG_TARGET_ARCHITECTURE STREQUAL x86)
-            set(OPTIONS "${OPTIONS} --disable-sse4_1 --disable-avx --disable-avx2 --disable-avx512")
+            list(APPEND OPTIONS --disable-sse4_1 --disable-avx --disable-avx2 --disable-avx512)
         elseif(VCPKG_TARGET_ARCHITECTURE STREQUAL x64)
-            set(OPTIONS "${OPTIONS} --disable-avx --disable-avx2 --disable-avx512")
+            list(APPEND OPTIONS --disable-avx --disable-avx2 --disable-avx512)
         elseif(VCPKG_TARGET_ARCHITECTURE STREQUAL arm)
-            set(OPTIONS "${OPTIONS} --enable-thumb --disable-neon")
+            list(APPEND OPTIONS --enable-thumb --disable-neon)
         elseif(VCPKG_TARGET_ARCHITECTURE STREQUAL arm64)
-            set(OPTIONS "${OPTIONS} --enable-thumb")
+            list(APPEND OPTIONS --enable-thumb)
         endif()
         # Set environment variables for configure
         set(ENV{AS} ${VCPKG_DETECTED_CMAKE_C_COMPILER})
         set(ENV{LDFLAGS} "${LDFLAGS} --target=${VCPKG_DETECTED_CMAKE_C_COMPILER_TARGET}")
         # Set clang target
-        set(OPTIONS "${OPTIONS} --extra-cflags=--target=${VCPKG_DETECTED_CMAKE_C_COMPILER_TARGET} --extra-cxxflags=--target=${VCPKG_DETECTED_CMAKE_CXX_COMPILER_TARGET}")
+        list(APPEND OPTIONS --extra-cflags=--target=${VCPKG_DETECTED_CMAKE_C_COMPILER_TARGET} --extra-cxxflags=--target=${VCPKG_DETECTED_CMAKE_CXX_COMPILER_TARGET})
         # Unset nasm and let AS do its job
         unset(AS_NASM)
     elseif(VCPKG_TARGET_IS_OSX)
@@ -245,7 +267,7 @@ else()
         set(LIBVPX_TARGET "generic-gnu") # use default target
     endif()
 
-    if (VCPKG_HOST_IS_OPENBSD OR VCPKG_HOST_IS_FREEBSD)
+    if (VCPKG_HOST_IS_BSD)
         set(MAKE_BINARY "gmake")
     else()
         set(MAKE_BINARY "make")
@@ -333,4 +355,12 @@ endif()
 
 configure_file("${CMAKE_CURRENT_LIST_DIR}/unofficial-libvpx-config.cmake.in" "${CURRENT_PACKAGES_DIR}/share/unofficial-libvpx/unofficial-libvpx-config.cmake" @ONLY)
 
-vcpkg_install_copyright(FILE_LIST "${SOURCE_PATH}/LICENSE")
+vcpkg_install_copyright(
+    COMMENT [[
+The first LICENSE below is the libvpx license (BSD-3-Clause).
+The second LICENSE below is the license of the bundled third_party/x86inc assembly macros (ISC), which are assembled into libvpx on x86 and x64 targets.
+]]
+    FILE_LIST
+        "${SOURCE_PATH}/LICENSE"
+        "${SOURCE_PATH}/third_party/x86inc/LICENSE"
+)

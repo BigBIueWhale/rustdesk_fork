@@ -313,14 +313,12 @@ def validate_manifest_shape(specs: Sequence[ArchiveSpec]) -> None:
                 "vcpkg/Xvfb/AT-SPI source"
             )
         return
-    if len(specs) == 33:
+    if len(specs) == 35:
         source_names = tuple(
             name
             for name in names
             if len(validate_name(name)) == 2
             and validate_name(name)[0] == "vcpkg-distfiles"
-            and validate_name(name)[1].startswith("libvpx-")
-            and validate_name(name)[1].endswith(".tar.gz")
         )
         tool_names = tuple(
             name
@@ -328,10 +326,17 @@ def validate_manifest_shape(specs: Sequence[ArchiveSpec]) -> None:
             if len(validate_name(name)) == 3
             and validate_name(name)[:2] == ("vcpkg-distfiles", "windows-tools")
         )
-        if len(source_names) != 1 or len(tool_names) != 32:
+        if (
+            len(source_names) != 3
+            or not all(
+                name.startswith(f"vcpkg-distfiles/{port}-") and name.endswith(".tar.gz")
+                for name, port in zip(source_names, ("libsodium", "libvpx", "opus"))
+            )
+            or len(tool_names) != 32
+        ):
             fail(
-                "the vcpkg distfile manifest must contain one libvpx archive "
-                "and exactly 32 windows-tools/ archives"
+                "the vcpkg distfile manifest must contain one libsodium, one libvpx "
+                "and one opus archive and exactly 32 windows-tools/ archives"
             )
         return
     fail(
@@ -342,7 +347,7 @@ def validate_manifest_shape(specs: Sequence[ArchiveSpec]) -> None:
         "nine Flutter candidate SDK/Maven/Gradle/Build Tools entries, "
         "an admitted ten-entry Linux full-peer source, "
         "14 toolchain entries, "
-        "or 33 vcpkg distfile entries, "
+        "or 35 vcpkg distfile entries, "
         f"got {len(specs)}"
     )
 
@@ -1461,10 +1466,11 @@ def test_specs() -> tuple[ArchiveSpec, ...]:
 
 def test_vcpkg_specs() -> tuple[ArchiveSpec, ...]:
     records: list[list[str]] = []
-    for index in range(33):
-        if index == 0:
-            name = "vcpkg-distfiles/libvpx-v1.2.3.tar.gz"
-        elif index == 1:
+    for index in range(35):
+        if index < 3:
+            port = ("libsodium", "libvpx", "opus")[index]
+            name = f"vcpkg-distfiles/{port}-v1.2.3.tar.gz"
+        elif index == 3:
             name = (
                 "vcpkg-distfiles/windows-tools/"
                 "mingw-w64-x86_64-pkgconf-1~2.4.3-1-any.pkg.tar.zst"

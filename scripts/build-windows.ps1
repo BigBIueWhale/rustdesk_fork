@@ -55,13 +55,6 @@ $WIX_PACKAGES = @(
 )
 $SRC = $env:RUSTDESK_SOURCE_ROOT
 $script:OFFLINE = $null
-$VCPKG_BASELINE = '120deac3062162151622ca4860575a33844ba10b'
-$LIBVPX_SOURCE_REF = 'v1.15.2'
-$LIBVPX_SOURCE_SHA512 = '824fe8719e4115ec359ae0642f5e1cea051d458f09eb8c24d60858cf082f66e411215e23228173ab154044bafbdfbb2d93b589bb726f55b233939b91f928aae0'
-$LIBVPX_FIX_COMMIT = 'd5f35ac8d93cba7f7a3f7ddb8f9dc8bd28f785e1'
-$LIBVPX_PATCH_SHA512 = '2980e0504e207047d55e6c98dcc55c2a3c06315b4ec04d59c42d786657e03ba0e1c73a0718ac6635990aac25fc642b204a1d56e13501ce2bd9625996ad0310d8'
-$LIBYUV_COMMIT = '0faf8dd0e004520a61a603a4d2996d5ecc80dc3f'
-$LIBYUV_SHA512 = 'be6b343ab6c62e8f2d1571fedf25f5facbf7cd7fe8e1cc4949dab7549ad15f962c91ea43bf567785e54382d7689514f6b66d61bd56b3f38ba54ef51c5fd0da9b'
 
 function Die($msg) { Write-Error "[harness:FATAL] $msg"; exit 1 }
 function Assert-Version($expect, $actual, $what) {
@@ -822,34 +815,6 @@ function Assert-MachineCredentialDesign {
     Write-Host '[harness] machine credential root/secret source gates OK'
 }
 
-function Get-LibvpxNativeKey($root) {
-    $overlayRoot = (Get-Item -LiteralPath (Join-Path $root 'res\vcpkg\libvpx')).FullName
-    $lines = @(
-        "VCPKG_BASELINE=$VCPKG_BASELINE",
-        "LIBVPX_SOURCE_REF=$LIBVPX_SOURCE_REF",
-        "SHA512_LIBVPX_SOURCE=$LIBVPX_SOURCE_SHA512",
-        "LIBVPX_FIX_COMMIT=$LIBVPX_FIX_COMMIT",
-        "SHA512_LIBVPX_PATCH=$LIBVPX_PATCH_SHA512"
-    )
-    $files = Get-ChildItem -LiteralPath $overlayRoot -Recurse -File | ForEach-Object {
-        [PSCustomObject]@{
-            FullName = $_.FullName
-            Relative = ('res/vcpkg/libvpx/' + $_.FullName.Substring($overlayRoot.Length + 1).Replace('\','/'))
-        }
-    } | Sort-Object -Property Relative -CaseSensitive
-    foreach ($file in $files) {
-        $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        $lines += "$hash  $($file.Relative)"
-    }
-    $bytes = [Text.Encoding]::UTF8.GetBytes(($lines -join "`n") + "`n")
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try {
-        return (($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') }) -join '')
-    } finally {
-        $sha.Dispose()
-    }
-}
-
 function Preflight {
     Assert-BuildIdentity
     Assert-PowerShellSourceParsing
@@ -940,51 +905,31 @@ function Build {
     if ([string]::IsNullOrEmpty($offline)) { Die 'OFFLINE media identity was not established during preflight' }
     Write-Host "[harness] offline caches on $offline (cargo-vendor + pub-cache)"
 
-    $vpxMedia = Join-Path $offline 'vcpkg-distfiles'
-    $vpxSource = Join-Path $vpxMedia "libvpx-$LIBVPX_SOURCE_REF.tar.gz"
-    $vpxPatch = Join-Path $vpxMedia "libvpx-$LIBVPX_FIX_COMMIT.patch"
-    $vpxKeyFile = Join-Path $vpxMedia 'libvpx-native-key.txt'
-    $yuvSource = Join-Path $vpxMedia "libyuv-$LIBYUV_COMMIT.tar.gz"
-    foreach ($required in @($vpxSource, $vpxPatch, $vpxKeyFile, $yuvSource)) {
-        if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { Die "offline codec input missing: $required" }
-    }
-    if ((Get-FileHash -LiteralPath $yuvSource -Algorithm SHA512).Hash.ToLowerInvariant() -ne $LIBYUV_SHA512) { Die 'offline libyuv source SHA512 mismatch' }
-    if ((Get-FileHash -LiteralPath $vpxSource -Algorithm SHA512).Hash.ToLowerInvariant() -ne $LIBVPX_SOURCE_SHA512) { Die 'offline libvpx source SHA512 mismatch' }
-    if ((Get-FileHash -LiteralPath $vpxPatch -Algorithm SHA512).Hash.ToLowerInvariant() -ne $LIBVPX_PATCH_SHA512) { Die 'offline libvpx security patch SHA512 mismatch' }
-    $expectedVpxKey = (Get-Content -LiteralPath $vpxKeyFile -Raw).Trim()
-    if ($expectedVpxKey -notmatch '^[0-9a-f]{64}$') { Die "offline libvpx native key is malformed: $expectedVpxKey" }
-    $actualVpxKey = Get-LibvpxNativeKey $SRC
-    if ($actualVpxKey -ne $expectedVpxKey) { Die "libvpx overlay/source key mismatch: media=$expectedVpxKey source=$actualVpxKey" }
-
-    $vpxDistfiles = 'C:\vcpkg-distfiles'
-    if (Test-Path -LiteralPath $vpxDistfiles) { Remove-Item -LiteralPath $vpxDistfiles -Recurse -Force }
-    New-Item -ItemType Directory -Path $vpxDistfiles | Out-Null
-    Copy-Item -LiteralPath $vpxSource -Destination $vpxDistfiles
-    Copy-Item -LiteralPath $vpxPatch -Destination $vpxDistfiles
-    Copy-Item -LiteralPath $yuvSource -Destination $vpxDistfiles
-    $env:RUSTDESK_VCPKG_DISTFILES_DIR = $vpxDistfiles
-    $env:VCPKG_KEEP_ENV_VARS = 'RUSTDESK_VCPKG_DISTFILES_DIR'
+    # The offline manifest has authenticated these files, and each port checks its archive's SHA512 again.
+    # Origins are blocked, so every archive must already be cached under the name its port asks for.
+    $nativeMedia = Join-Path $offline 'vcpkg-distfiles'
+    $nativePorts = [ordered]@{ 'libsodium' = 'libsodium.lib'; 'libvpx' = 'vpx.lib'; 'libyuv' = 'yuv.lib'; 'opus' = 'opus.lib' }
+    $env:RUSTDESK_VCPKG_DISTFILES_DIR = $nativeMedia
     $env:VCPKG_BINARY_SOURCES = 'clear'
     $env:X_VCPKG_ASSET_SOURCES = 'clear;x-block-origin'
     $env:VCPKG_DOWNLOADS = 'C:\vcpkg-build-downloads'
     if (Test-Path -LiteralPath $env:VCPKG_DOWNLOADS) { Remove-Item -LiteralPath $env:VCPKG_DOWNLOADS -Recurse -Force }
     New-Item -ItemType Directory -Path $env:VCPKG_DOWNLOADS | Out-Null
-    Copy-Item -LiteralPath $vpxSource -Destination (Join-Path $env:VCPKG_DOWNLOADS (Split-Path -Leaf $vpxSource))
-    Copy-Item -LiteralPath $vpxPatch -Destination (Join-Path $env:VCPKG_DOWNLOADS (Split-Path -Leaf $vpxPatch))
-    # Origins are blocked, so the cached name must be the FILENAME that the libyuv port requests.
-    Copy-Item -LiteralPath $yuvSource -Destination (Join-Path $env:VCPKG_DOWNLOADS "libyuv-$($LIBYUV_COMMIT.Substring(0, 8)).tar.gz")
-    $vpxToolManifest = Join-Path $SRC 'res\vcpkg\libvpx\windows-tools.sha512'
-    $vpxToolMedia = Join-Path $vpxMedia 'windows-tools'
-    $toolEntries = Get-Content -LiteralPath $vpxToolManifest | Where-Object { $_ -notmatch '^\s*$' }
-    if ($toolEntries.Count -ne 32) { Die "libvpx Windows tool manifest must contain exactly 32 entries, found $($toolEntries.Count)" }
+    foreach ($port in $nativePorts.Keys) {
+        $sources = @(Get-ChildItem -LiteralPath $nativeMedia -File -Filter "$port-*.tar.gz")
+        if ($sources.Count -ne 1) { Die "offline media must hold exactly one $port source archive, found $($sources.Count)" }
+        Copy-Item -LiteralPath $sources[0].FullName -Destination $env:VCPKG_DOWNLOADS
+    }
+    $toolEntries = Get-Content -LiteralPath (Join-Path $SRC 'res\vcpkg\libvpx\windows-tools.sha512') | Where-Object { $_ -notmatch '^\s*$' }
+    if ($toolEntries.Count -ne 32) { Die "Windows build tool manifest must contain exactly 32 entries, found $($toolEntries.Count)" }
     foreach ($entry in $toolEntries) {
         $toolMatch = [regex]::Match($entry, '^([0-9a-f]{128})  ([A-Za-z0-9._~+-]+)$')
-        if (-not $toolMatch.Success) { Die "malformed libvpx Windows tool manifest entry: $entry" }
+        if (-not $toolMatch.Success) { Die "malformed Windows build tool manifest entry: $entry" }
         $toolHash = $toolMatch.Groups[1].Value
         $toolName = $toolMatch.Groups[2].Value
-        $toolSource = Join-Path $vpxToolMedia $toolName
-        if (-not (Test-Path -LiteralPath $toolSource -PathType Leaf)) { Die "offline libvpx build tool missing: $toolName" }
-        if ((Get-FileHash -LiteralPath $toolSource -Algorithm SHA512).Hash.ToLowerInvariant() -ne $toolHash) { Die "offline libvpx build tool SHA512 mismatch: $toolName" }
+        $toolSource = Join-Path $nativeMedia "windows-tools\$toolName"
+        if (-not (Test-Path -LiteralPath $toolSource -PathType Leaf)) { Die "offline Windows build tool missing: $toolName" }
+        if ((Get-FileHash -LiteralPath $toolSource -Algorithm SHA512).Hash.ToLowerInvariant() -ne $toolHash) { Die "offline Windows build tool SHA512 mismatch: $toolName" }
         $cacheName = $toolName
         if ($toolName -ceq 'mingw-w64-x86_64-pkgconf-1~2.4.3-1-any.pkg.tar.zst') {
             $cacheName = "msys2-$toolName"
@@ -993,76 +938,27 @@ function Build {
         }
         Copy-Item -LiteralPath $toolSource -Destination (Join-Path $env:VCPKG_DOWNLOADS $cacheName)
     }
-    Write-Host '[harness] libvpx offline acquisition closure verified: 25 MSYS2 runtime packages + MinGW pkgconf + pinned NASM/CMake/Ninja/7-Zip/PowerShell Core tools'
 
-    $vpxInstalledKey = 'C:\vcpkg\installed\x64-windows-static\.rustdesk-libvpx-native-key'
-    $vpxLib = 'C:\vcpkg\installed\x64-windows-static\lib\vpx.lib'
-    $vpxAbi = 'C:\vcpkg\installed\x64-windows-static\share\libvpx\vcpkg_abi_info.txt'
-    Write-Host "[harness] rebuilding libvpx 1.15.2#1 from verified offline source + $LIBVPX_FIX_COMMIT"
-    & 'C:\vcpkg\vcpkg.exe' remove --recurse 'libvpx:x64-windows-static' --classic
-    if ($LASTEXITCODE -ne 0) { Die "vcpkg remove stale libvpx failed ($LASTEXITCODE)" }
-    foreach ($stale in @(
-        'C:\vcpkg\buildtrees\libvpx',
-        'C:\vcpkg\packages\libvpx_x64-windows-static',
-        'C:\vcpkg\installed\x64-windows-static\include\vpx',
-        'C:\vcpkg\installed\x64-windows-static\lib\vpx.lib',
-        'C:\vcpkg\installed\x64-windows-static\debug\lib\vpx.lib',
-        'C:\vcpkg\installed\x64-windows-static\share\libvpx',
-        'C:\vcpkg\installed\x64-windows-static\share\unofficial-libvpx',
-        $vpxInstalledKey
-    )) {
-        if (Test-Path -LiteralPath $stale) {
-            Remove-Item -LiteralPath $stale -Recurse -Force
-        }
+    # The golden image supplies tools, never libraries. Without its installed tree and vcpkg's record of it,
+    # everything the application links is built here, from the ports in this source.
+    foreach ($stale in @('C:\vcpkg\installed', 'C:\vcpkg\packages', 'C:\vcpkg\buildtrees')) {
+        if (Test-Path -LiteralPath $stale) { Remove-Item -LiteralPath $stale -Recurse -Force }
+        if (Test-Path -LiteralPath $stale) { Die "compiled native libraries of the golden image remain: $stale" }
     }
-    if ((Test-Path -LiteralPath $vpxLib -PathType Leaf) -or
-        (Test-Path -LiteralPath $vpxAbi -PathType Leaf)) {
-        Die 'stale compiled libvpx bytes remain after mandatory removal'
-    }
-    & 'C:\vcpkg\vcpkg.exe' install "--overlay-ports=$SRC\res\vcpkg" --triplet x64-windows-static libvpx --classic
-    if ($LASTEXITCODE -ne 0) { Die "offline vcpkg libvpx rebuild failed ($LASTEXITCODE)" }
-    if (-not (Test-Path -LiteralPath $vpxLib -PathType Leaf) -or
-        -not (Test-Path -LiteralPath $vpxAbi -PathType Leaf)) {
-        Die 'vcpkg reported success without a rebuilt libvpx library and ABI metadata'
-    }
-    Set-Content -LiteralPath $vpxInstalledKey -Value $expectedVpxKey -Encoding ASCII -NoNewline
-    if ((Get-Content -LiteralPath $vpxInstalledKey -Raw).Trim() -ne $expectedVpxKey) { Die 'installed libvpx native key does not match the verified overlay/source key' }
-
-    # The golden image compiled libyuv from the port it was provisioned with. Rebuild it from this source.
-    $yuvLib = 'C:\vcpkg\installed\x64-windows-static\lib\yuv.lib'
-    $yuvAbi = 'C:\vcpkg\installed\x64-windows-static\share\libyuv\vcpkg_abi_info.txt'
-    Write-Host "[harness] rebuilding libyuv 1857#1 from verified offline source + overlay patches"
-    & 'C:\vcpkg\vcpkg.exe' remove --recurse 'libyuv:x64-windows-static' --classic
-    if ($LASTEXITCODE -ne 0) { Die "vcpkg remove stale libyuv failed ($LASTEXITCODE)" }
-    foreach ($stale in @(
-        'C:\vcpkg\buildtrees\libyuv',
-        'C:\vcpkg\packages\libyuv_x64-windows-static',
-        'C:\vcpkg\installed\x64-windows-static\include\libyuv',
-        'C:\vcpkg\installed\x64-windows-static\include\libyuv.h',
-        'C:\vcpkg\installed\x64-windows-static\lib\yuv.lib',
-        'C:\vcpkg\installed\x64-windows-static\debug\lib\yuvd.lib',
-        'C:\vcpkg\installed\x64-windows-static\share\libyuv'
-    )) {
-        if (Test-Path -LiteralPath $stale) {
-            Remove-Item -LiteralPath $stale -Recurse -Force
-        }
-    }
-    if ((Test-Path -LiteralPath $yuvLib -PathType Leaf) -or
-        (Test-Path -LiteralPath $yuvAbi -PathType Leaf)) {
-        Die 'stale compiled libyuv bytes remain after mandatory removal'
-    }
-    # The port compiles with clang-cl. vcpkg searches LLVMInstallDir before every other source, but
+    # The libyuv port compiles with clang-cl. vcpkg searches LLVMInstallDir before every other source, but
     # clears it from the build environment unless it is named here.
     foreach ($compiler in @('C:\Program Files\LLVM\bin\clang.exe', 'C:\Program Files\LLVM\bin\clang-cl.exe')) {
         [void](Get-OrdinaryPathItem $compiler $true)
     }
     $env:LLVMInstallDir = 'C:\Program Files\LLVM'
     $env:VCPKG_KEEP_ENV_VARS = 'RUSTDESK_VCPKG_DISTFILES_DIR;LLVMInstallDir'
-    & 'C:\vcpkg\vcpkg.exe' install "--overlay-ports=$SRC\res\vcpkg" --triplet x64-windows-static libyuv --classic
-    if ($LASTEXITCODE -ne 0) { Die "offline vcpkg libyuv rebuild failed ($LASTEXITCODE)" }
-    if (-not (Test-Path -LiteralPath $yuvLib -PathType Leaf) -or
-        -not (Test-Path -LiteralPath $yuvAbi -PathType Leaf)) {
-        Die 'vcpkg reported success without a rebuilt libyuv library and ABI metadata'
+    Write-Host "[harness] building the native libraries from verified offline sources: $(@($nativePorts.Keys) -join ', ')"
+    & 'C:\vcpkg\vcpkg.exe' install "--overlay-ports=$SRC\res\vcpkg" --triplet x64-windows-static --classic @($nativePorts.Keys)
+    if ($LASTEXITCODE -ne 0) { Die "offline native library build failed ($LASTEXITCODE)" }
+    foreach ($library in $nativePorts.Values) {
+        $built = "C:\vcpkg\installed\x64-windows-static\lib\$library"
+        if (-not (Test-Path -LiteralPath $built -PathType Leaf)) { Die "vcpkg reported success without $built" }
+        Write-Host "[harness] built $library SHA256=$((Get-FileHash -LiteralPath $built -Algorithm SHA256).Hash.ToLowerInvariant())"
     }
     Remove-Item -LiteralPath Env:LLVMInstallDir
 

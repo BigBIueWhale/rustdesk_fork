@@ -4972,7 +4972,6 @@ timings, hashes, and confinement narration remain in Git history.
 | --- | --- |
 | R-S11cu/R-S11e-113 retained-identity systemd image consumer authority | The systemd image consumer retains the nonzero host UID/GID selected through absolute `/usr/bin/id` before repository use and admits only the retained-owner 0400/0444 metadata profile before publisher SHA-512 and `qemu-img` checks. |
 | R-S11cl/R-S11e-104 umask-independent Gradle SDK fixture authority | The synthetic SDK self-test uses and restores a private construction umask; the production SDK validator continues to reject group/world-writable input rather than normalizing it. |
-| R-S11cv/R-S11e-114 umask-independent libvpx self-test source authority | The synthetic committed-source fixture is explicitly mode 0700 before nested creation; production source-root ownership and write-bit refusal are unchanged. |
 | R-S11e-155 current same-user connection-manager launch-gate authority | The gate follows the unconditional Linux parent-death-bound CM launch, the macOS/Windows same-principal launch with exact proof environment, and transfer of the child into retained ownership. |
 | R-S11e-156 recursive Windows Amyuni absence-scan authority | The complete `res/msi` absence scan is recursive and preserves the distinction between clean no-match and scanner operational failure. |
 | R-S11e-157 Windows custom-action ignore-surface excision | The three inert `CustomActions` ignore rules left after deletion of the authored MSI custom-action project are absent; active package-output ignores remain. |
@@ -12121,25 +12120,37 @@ generations, sustained resources and installed/platform/release acceptance remai
 The separate mobile route's six Navigator regressions retain their named `8243b218` pass;
 they do not close those wider terminal obligations.
 
-**R-B13 / Appendix C #129 — CVE-2026-1861 / CVE-2026-2447 libvpx remediation — SOURCE CLOSED; ARTIFACT EVIDENCE IS OWNED BY THE EXACT-COMMIT R-B2 TRANSACTION.**
-The advisory affects the VP9 encoder's `write_superframe_index` path, not the
-VP8/VP9 viewer decoder. The prior decoder characterization was incorrect.
-libvpx v1.15.2 and v1.16.0 both predate the fix. The fork retains v1.15.2 and
-applies canonical upstream commit
-`d5f35ac8d93cba7f7a3f7ddb8f9dc8bd28f785e1` as overlay port revision 1. The
-source archive and exact patch bytes are independently SHA512-pinned and captured
-for offline builds. Linux x64 and Android arm64 staged native trees are keyed to
-the baseline plus complete libvpx source/overlay identity. Windows verifies the
-same inputs and an exact 25-package MSYS2 plus pinned native-tool acquisition closure, disables
-binary caching, and rebuilds changed libvpx in each clean offline build overlay;
-it cannot silently retain the vulnerable library from the golden image.
-R-B13 and Appendix C #129 are the normative pin, cache-identity, forced-rebuild,
-encoder-finding, and accepted-decoder-residual disposition.
-`scripts/native-codec-watch.sh` rejects pin/patch/ref drift, network source
-fallback, existence-only Linux/Android caches, missing Windows rebuild plumbing,
-or any unresolved advisory ledger entry. Its checker/self-test execution after documentary
-decoupling has not been replayed in isolation and remains **OPEN**; source inspection does not
-establish scanner, native-codec or release acceptance.
+**R-B13 — native libraries from pinned source — SOURCE CHANGED; rebuild, Windows build and native checks OPEN.**
+All four native libraries now come from ports in `res/vcpkg` and pinned captures:
+
+- libvpx moves from 1.15.2 to 1.17.0 with five later upstream fixes. The release contains the fix for CVE-2026-1861 /
+  CVE-2026-2447 (Appendix C #129), which is in the VP9 encoder, not the viewer's decoder.
+- libsodium 1.0.22 is new. Until now, the Windows build linked a prebuilt libsodium 1.0.18 that came inside a crate, and
+  the other targets built that crate's own copy. `libs/libsodium-sys` replaces the crate, contains no library, and stops
+  a build that lacks ours. The development and Apple conformance images still use their system's libsodium and select
+  it with `SODIUM_USE_PKG_CONFIG`.
+- opus stays at 1.5.2 and libyuv at 1857. Windows now rebuilds opus too, instead of taking it from the golden image.
+- libjpeg-turbo, cpu-features and the vcpkg oboe port are gone. Nothing used the first two. The Android build linked the
+  third next to the complete oboe 1.8.1 that `oboe-sys` compiles itself, so audio now uses only that one.
+
+Android libraries are now built for API 21, the level the application links against, instead of vcpkg's 28.
+[The codec watch](docs/NATIVE-CODEC-WATCH.md) holds the versions, reasons and limits.
+
+All of this is reasoning over sources, plus digest comparisons. No port has been compiled since the change.
+
+OPEN, in this order: rebuild and reproduce the `x64-linux`, `arm64-android` and `x64-android` trees, and pin their digests.
+Until then no Debian, Android or Flutter Linux build works, because the cached trees lack `libsodium.a`. Then prove with a
+symbol check that the application links the new code, and run a Windows build. The new libvpx changes encoded bytes and rate
+control, so check picture quality and latency natively.
+
+**libsodium runs without `sodium_init()` — OPEN.** No Rust code calls `sodiumoxide::init()`. Two consequences follow in both
+the old and the new version. libsodium keeps its default implementations and never selects the faster ones for the CPU. And
+the first use of its random numbers is not guarded against another thread: on arm64, a second thread could see the source marked
+ready before its file descriptor is, and libsodium would then abort. It cannot produce weak random numbers this way.
+No single call covers every process: the library alone has about 25 FFI and JNI entry points that any thread may enter first,
+next to two binaries, the examples and the unit tests. A static constructor would run under the Windows loader lock. The fix
+is to stop re-exporting `sodiumoxide` from `hbb_common` and to offer the few operations the fork uses from one module that
+initializes the library first.
 
 **R-R3 libyuv arithmetic finding — SOURCE CORRECTED; release libraries and artifacts OPEN.**
 The port in `res/vcpkg/libyuv` now carries two in-tree patches on the unchanged 1857 pin.
@@ -12169,8 +12180,7 @@ The narrowed binding and the shared `scrap` code compile and link for Linux x86_
 (`--linux-service-artifact-build`). That build uses the builder image's Debian `libyuv-dev`, not the
 patched port, and compiles no test code.
 
-OPEN: the cached Linux and Android libraries predate the patches. Both release builds now refuse
-them, so no Debian or Android release can be built until they are rebuilt and re-pinned. NEON, AVX-512
+OPEN: the cached Linux and Android libraries predate the patches and must be rebuilt (R-B13 above). NEON, AVX-512
 and every shipped library remain unexecuted, and no Windows build has run. The watcher's
 `OPEN ADVISORY` stays and keeps refusing release.
 
@@ -12182,10 +12192,9 @@ still discards libyuv results, and the second cannot compile against the narrowe
 every platform. Those two errors in `libs/hbb_common/src/fs.rs` stopped every Windows build. No
 Windows compile has run since.
 
-**Windows golden provisioning — OPEN.** `win-guest-setup.ps1` also installs `opus`, `libjpeg-turbo`
-and `cpu-features`, whose ports download their sources from GitHub. The guest has no network, and the
-provisioning media carry only the libvpx and libyuv sources and the build tools, so a new golden image
-cannot be built until those archives are pinned and staged.
+**Windows golden provisioning — OPEN.** The golden image no longer builds native libraries, so it needs none of their sources.
+A new image still cannot be built in the guest, which has no network: `bootstrap-vcpkg.bat` downloads `vcpkg.exe`. Pin and stage
+that program. `rustup-init.exe`, which the preflight requires, is also missing from `online/inputs/win`.
 
 **The remaining native-decode residual is distinct (recorded 2026-07-05 under the universal-deployment re-rating).**
 The in-process VP8/VP9, image, audio, clipboard, and compression decode paths on
@@ -14507,22 +14516,12 @@ sandbox implementation and checker-repair history remain in Git.
   Flutter/Pub/WiX and maintenance producers,
   stable signing/golden/operator assets, exact R-B2/R-B10 artifacts, native/device/performance/
   resource/soak behavior, independent reproduction and R-V3 external review.
-- **R-S11cv/R-S11e-114 — committed libvpx patch/native-key publication.**
-  Source owner: `scripts/online-fetch.sh::stage_libvpx_distfiles` and
-  `scripts/online-libvpx-local-output.py`. One clean commit/tree/blob and whole-overlay key
-  bind a private committed patch source. The locked publisher validates exact occupied
-  files without replacement, stages missing outputs privately, records source/inode/byte
-  authority, and publishes patch before key through durable no-replace renames. Recovery
-  and read-only consumers reject unresolved or contradictory state.
-  Historical nonroot, networkless helper fixtures cover cold/mixed publication, exact
-  occupied inode reuse, wrong-output preservation, interrupted recovery, source/staging
-  symlinks, external hardlinks, xattrs and mismatched recorded authority. They establish
-  component observations, not current clean acquisition or final-artifact acceptance.
-  The executable filesystem self-test and supplementary source guard remain in the shared
-  gate; source-text mutation rejection is not native publication evidence.
-  Current exact-source acquisition, R-B2/R-B10 artifacts, native/device behavior, independent
-  distribution and R-V3 review remain OPEN. Cargo vendoring, Windows Flutter/Pub/WiX and
-  maintenance-image producers retain their separate acceptance obligations.
+- **R-S11cv/R-S11e-114 — committed native recipe authority.**
+  Source owner: `scripts/online-fetch.sh::prepare_libvpx_source_authority`. The native producers read the
+  overlay ports, including the fork's patches, directly from one clean committed tree. Commit, tree, clean state and
+  the live libvpx key are proved before a native build and again before its output may publish. The separate copy of
+  a security patch and key in the offline inputs, its publisher and its source-text gate are deleted.
+  A run of the changed acquisition and the R-B2/R-B10 artifacts remain OPEN.
 
 - **R-S11cw/R-S11e-115 — Cargo vendor acquisition/output authority.**
   Source owner: `scripts/online-fetch.sh::vendor_cargo` and

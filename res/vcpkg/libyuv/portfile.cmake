@@ -28,7 +28,7 @@ if(NOT _libyuv_archive STREQUAL "")
     endif()
     vcpkg_download_distfile(_libyuv_tgz
         URLS "${_libyuv_file_url}${_libyuv_archive}"
-        FILENAME "libyuv-0faf8dd0.tar.gz"
+        FILENAME "${_libyuv_archive_name}"
         SHA512 be6b343ab6c62e8f2d1571fedf25f5facbf7cd7fe8e1cc4949dab7549ad15f962c91ea43bf567785e54382d7689514f6b66d61bd56b3f38ba54ef51c5fd0da9b
     )
     vcpkg_extract_source_archive(SOURCE_PATH

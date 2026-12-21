@@ -1,14 +1,11 @@
 # Native Codec Advisory Watch
 
-Native-Codec-Watch-Version: 1
+This ledger covers the native C/C++ libraries in `vcpkg.json`: the codecs and libsodium.
+Cargo/RustSec and Dart/OSV gates do not see them, so this watch is separate from
+`scripts/audit.sh` and `scripts/dart-audit.sh`.
 
-This ledger covers the native C/C++ codec and media-adjacent libraries pulled by
-`vcpkg.json`. Cargo/RustSec and Dart/OSV gates do not cover these vcpkg C/C++
-libraries, so this watch is separate from `scripts/audit.sh` and
-`scripts/dart-audit.sh`.
-
-`scripts/native-codec-watch.sh` checks the package inventory, source pins and
-recorded advisory blockers offline. Advisory freshness requires a separate review.
+`scripts/native-codec-watch.sh` checks offline that the manifest, ports, pins, archive list and
+this ledger agree, and that no advisory is recorded as open. Advisory freshness requires a separate review.
 Appendix C #2b accepts the general in-process native-decoder residual and recommends
 sandboxing; the previous worker sandbox was removed. That disposition does not
 clear a specific advisory or establish decoder safety. Current evidence and missing
@@ -16,56 +13,81 @@ acceptance are recorded in [the hardening ledger](../HARDENING_STATUS.md#appendi
 
 ## Source Set
 
-The root vcpkg manifest currently allows only these native packages:
-
-- Package: cpu-features
-- Package: libjpeg-turbo
-- Package: libvpx
-- Package: libyuv
-- Package: oboe
-- Package: opus
+The root vcpkg manifest allows only libsodium, libvpx, libyuv and opus. All four are overlay ports
+in `res/vcpkg`.
 
 Forbidden native decoder expansion remains: no `ffmpeg`, no `mfx-dispatch`, no
 `ffnvcodec`, and no `amd-amf` in `vcpkg.json`.
 
 VCPKG_BASELINE: 120deac3062162151622ca4860575a33844ba10b
 
-## Overlay-Pinned Libraries
+## Libraries
+
+Package: libsodium
+Status: reviewed 2026-12-22; no release library has been built from it yet
+Disposition: the session cipher, the credential hash and the random numbers use it, so treat an
+advisory in a function listed below as release-blocking.
+libsodium version: 1.0.22
+libsodium port-version: 0
+libsodium SHA512: 8f392de781f09578d9a32000a4198e8d199ab910743017af3b3c5cae8053f745bcc885a9417fcaffb03b832400d829aef3a93c065bbb77b92598d882b6dcf187
+Watch sources: jedisct1/libsodium releases and `stable` branch, NVD/CVE, OSV, distro security trackers.
+
+`libs/libsodium-sys` replaces the crates.io crate and links only this library. That crate built
+libsodium 1.0.18 from its own copy, and on Windows linked a prebuilt binary that it contained.
+
+**What the fork calls**, through sodiumoxide: `crypto_secretbox` (XSalsa20-Poly1305), Argon2id key
+derivation, HMAC-SHA-256, SHA-256, base64, `randombytes`, `sodium_memcmp` and `sodium_memzero`.
+SHA-512, HKDF and ristretto255 come from Rust crates. The sources of those functions were compared
+between 1.0.18 and 1.0.22: the results are the same, so the wire format and stored credentials do not
+change. On arm64, 1.0.22 fills the Argon2id memory with a NEON implementation of the same function.
+
+**Why not 1.0.23.** It appeared on 2026-12-21, one day before this review. It adds AVX-512 code to
+Salsa20, which carries every session byte, and changes nothing that the fork needs. Review it again once
+it has been in use for a while. CVE-2025-69277 is fixed since 1.0.21, in a function that the fork does
+not call.
+
+The Linux port runs libsodium's own test suite on the library it has just built. The Android and Windows
+builders cannot run it. Android ports are built for the API level that the application links against
+(`ANDROID_NDK_API`). At vcpkg's own level, libsodium would import `getrandom`, which that level lacks.
+
+Nothing calls `sodium_init()`. See HARDENING_STATUS.md.
 
 Package: libvpx
-Status: source remediated 2026-07-13; current .6 cold artifact validation has not run
-Disposition: R-B13 / Appendix C #129 source-pinned, security-backported overlay; monitor upstream libvpx
-advisories and treat applicable encoder or decoder memory-safety advisories as
-release-blocking until patched or isolated as appropriate.
-libvpx version: 1.15.2
+Status: OPEN ADVISORY
+Disposition: source corrected on 2026-12-22. The entry stays open until the release libraries are rebuilt.
+A hostile host controls the decoder's input, so treat applicable decoder and encoder memory-safety
+advisories as release-blocking until patched or isolated.
+libvpx version: 1.17.0
 libvpx port-version: 1
-LIBVPX_SOURCE_REF: v1.15.2
-libvpx SHA512: 824fe8719e4115ec359ae0642f5e1cea051d458f09eb8c24d60858cf082f66e411215e23228173ab154044bafbdfbb2d93b589bb726f55b233939b91f928aae0
-LIBVPX_FIX_COMMIT: d5f35ac8d93cba7f7a3f7ddb8f9dc8bd28f785e1
-libvpx patch SHA512: 2980e0504e207047d55e6c98dcc55c2a3c06315b4ec04d59c42d786657e03ba0e1c73a0718ac6635990aac25fc642b204a1d56e13501ce2bd9625996ad0310d8
+libvpx SHA512: be98d1b913575e538fefefe657c9944df85118fe2d0558361495a72c75ac6a2251048cb645fca49e60d6941c823a923f31d4ebc4de9b778008c267c42805b339
 Watch sources: webmproject/libvpx release/security notes, NVD/CVE, OSV, distro
 security trackers.
-CVE-2026-1861, also assigned CVE-2026-2447 by Ubuntu, is a heap-buffer overflow
-in the VP9 encoder's `write_superframe_index` path. It is not evidence of a
-viewer decoder vulnerability. Upstream commit
-`d5f35ac8d93cba7f7a3f7ddb8f9dc8bd28f785e1` fixes the full-buffer and off-by-one
-checks and returns zero when no superframe index fits. Both v1.15.2 and v1.16.0
-predate that fix. This fork conservatively retains v1.15.2 and applies the exact
-upstream patch as port revision 1.
 
-The v1.15.2 archive, upstream patch bytes, and the complete Windows vcpkg acquisition
-closure are SHA512-verified captures. The libvpx port accepts only the captured
-`file://` inputs. Linux x64 and Android arm64 staged native trees carry a key over
-the baseline, source/ref hashes, and complete libvpx overlay; a key mismatch
-forces replacement rather than an existence-only skip. Each offline Windows
-build verifies the same key and inputs, clears binary caching, removes a stale
-installed libvpx, and rebuilds port revision 1 before Rust compilation. The
-golden image supplies the toolchain but is not trusted to supply the compiled
-libvpx or its acquisition archives.
+The build recipe is vcpkg's own port of 1.17.0, without the patches for platforms that the fork does not
+build. Release 1.17.0 contains the fix for CVE-2026-1861, also assigned CVE-2026-2447, and decoder fixes for
+a negative reference index, VP8 partition 0 and inter frames after a size change. The port adds five later
+upstream fixes, each named in its patch:
+
+| Patch | Upstream commits | Why it matters here |
+| --- | --- | --- |
+| `0006-vp8-decoder-errors.patch` | `5e680f30`, `ed2a5b57`, `d2413e2c` | A damaged VP8 frame was shown with stale pixels; a failed decoder restart led to a heap overflow; chroma could stay unwritten |
+| `0007-vp9-decoder-reference-counts.patch` | `9f57624e` | A VP9 decode error released a frame buffer that was still in use |
+| `0008-vp9-encoder-reused-partition-mv.patch` | `61cd1343` | The encoder could read past its motion vector cost table at the speed that `vpxcodec.rs` sets (7) |
+
+Upstream's other commits up to `98963ebe` were reviewed by title, and by content where they change the decoder.
+They concern fragment input, postprocessing, reference controls, SVC, resizing, high bit depth, odd external image
+sizes or two-pass encoding, which the fork does not use, or they are optimizations. `a6d2b2afa` corrects a stride in
+the encoder's 4x4 intra search. Source and reconstruction buffers have the same width and border here, so their
+strides are equal and the mistake has no effect.
+
+**Encoder output changes.** The API that `libs/scrap` uses is the same, but encoded bytes and rate control are
+not. After a moderate scene change, one-pass CBR now raises the quantizer halfway to its maximum instead of all
+the way, when its buffer allows it. Such a frame looks better and is larger. Picture quality and latency
+therefore need a native check on the rebuilt libraries. None has run.
 
 The broader Appendix C #2b in-process decoder residual remains separately
-accepted and SHOULD-sandbox. Closing this encoder CVE makes no claim that VP8/VP9
-decoder memory-safety risk has been removed.
+accepted and SHOULD-sandbox. These fixes make no claim that VP8/VP9 decoder
+memory-safety risk has been removed.
 
 CVE-2025-5283, a libvpx encoder double-free in WebRTC's `enc_init_multi`, remains
 N/A because the WebRTC path is excised (R-SV4).
@@ -75,7 +97,7 @@ Status: OPEN ADVISORY
 Disposition: source corrected by in-tree port patches on 2026-12-21. The entry stays open
 until the release libraries are rebuilt from the patched port and re-pinned.
 libyuv version: 1857
-libyuv port-version: 1
+libyuv port-version: 2
 LIBYUV_COMMIT: 0faf8dd0e004520a61a603a4d2996d5ecc80dc3f
 libyuv SHA512: be6b343ab6c62e8f2d1571fedf25f5facbf7cd7fe8e1cc4949dab7549ad15f962c91ea43bf567785e54382d7689514f6b66d61bd56b3f38ba54ef51c5fd0da9b
 Watch sources: chromium libyuv changes/security notes, NVD/CVE, OSV, distro
@@ -163,69 +185,40 @@ compiled by that compiler for x64, on a CPU with AVX2 and without AVX-512. It do
 AVX-512 kernel, Windows, the application, or any library that ships: the native trees still have to
 be rebuilt.
 
-**Which builds get the patches.**
-
-- `build-debian.sh` and `build-android.sh` compare the `.rustdesk-vcpkg-native-output-key-v1` of
-  their native tree with its pin. The cached trees predate the patches, so both release builds
-  refuse to run until those trees are rebuilt. That is intended: shipping the old library is a
-  release blocker.
-- `android-rust-check.sh` checks the arm64 tree against the same pin, so the focused Android
-  compile check refuses in every lane until the rebuild.
-- `online-fetch.sh` stops on a stale tree instead of replacing it, so move the old tree aside
-  before rebuilding it: `online/inputs/vcpkg/installed/` holds `x64-linux` and `arm64-android`, and
-  `online/candidates/android-emulator/vcpkg/installed/` holds `x64-android`.
-- `build-windows.ps1` rebuilds libyuv from the port on every build instead of linking the golden
-  image's copy.
-- Lanes that authenticate a native tree only by its `..._CLOSURE_V1` digest, such as the Flutter
-  peer and Android emulator lanes, still link the old library.
-- Every `linux-pkg-config` build links Debian's unpatched `libyuv-dev`
-  (`scripts/Dockerfile.devcheck`). No result from one says anything about this port.
-
-**Remaining.** Rebuild the three native trees in the pinned builders, then re-pin
-`SHA256_ONLINE_CLOSURE_V1` and the two `..._CLOSURE_V1` native digests. Run the port test in the
-verifier VM, and a Windows build. Nothing uses `libjpeg-turbo` now that MJPEG is gone; removing it
-also changes the native set listed in `requirements.html`, so do that before the rebuild.
+Its CMake file no longer looks for JPEG. With the MJPEG sources gone the lookup had no use, but it could still
+have linked a JPEG library that happened to be installed.
 
 Package: opus
 Status: reviewed
-Disposition: source-pinned overlay; monitor upstream Opus advisories and treat
+Disposition: monitor upstream Opus advisories and treat
 audio decoder-memory-safety advisories as release-blocking until patched or
 isolated by the decoder sandbox.
 opus version: 1.5.2
+opus port-version: 0
 opus SHA512: 4ffefd9c035671024f9720c5129bfe395dea04f0d6b730041c2804e89b1db6e4d19633ad1ae58855afc355034233537361e707f26dc53adac916554830038fab
 Watch sources: xiph/opus release/security notes, NVD/CVE, OSV, distro security
 trackers.
 
-## Baseline-Resolved Libraries
+## How the Libraries Reach a Build
 
-Package: libjpeg-turbo
-Baseline version: 3.1.1
-Status: reviewed
-Disposition: vcpkg-baseline-resolved dependency; monitor libjpeg-turbo
-advisories and treat image-decoder memory-safety advisories as release-blocking
-until patched or isolated by the decoder sandbox.
-Baseline source: VCPKG_BASELINE
-Watch sources: libjpeg-turbo upstream release/security notes, NVD/CVE, OSV,
-distro security trackers.
+- `online-fetch.sh --vcpkg-distfiles` captures the release archives of libsodium, libvpx and opus, and the Windows
+  build tools. libyuv is captured from its Git commit. The ports check each SHA-512 again.
+- `online-fetch.sh` builds the `x64-linux`, `arm64-android` and `x64-android` trees in the acquisition VM. Each tree
+  carries the key of its recipe: the ports, sources, producer script, builder image and, for Android, the NDK and API
+  level. It stops on a tree with another key instead of replacing it, so move the old tree aside first:
+  `online/inputs/vcpkg/installed/` holds the first two, `online/candidates/android-emulator/vcpkg/installed/` the third.
+- `--maintenance-reproduce-vcpkg-x64`, `--maintenance-reproduce-vcpkg-arm64-android` and
+  `--maintenance-reproduce-vcpkg-x64-android` build a tree again, compare it with the published one and print its digest
+  for `pins.env`.
+- `build-debian.sh`, `build-android.sh` and `android-rust-check.sh` refuse a tree with another key. The Flutter peer and
+  Android emulator lanes check only the tree's digest, but every build needs `libsodium.a`, which older trees lack.
+- `build-windows.ps1` deletes the libraries in the golden image and builds all four ports on every build. The golden image
+  no longer builds any.
+- `linux-pkg-config` builds use Debian's packages instead (`scripts/Dockerfile.devcheck`), and that image sets
+  `SODIUM_USE_PKG_CONFIG` to say so for libsodium. No result from one says anything about these ports.
 
-Package: oboe
-Baseline version: 1.8.0
-Status: reviewed
-Disposition: Android-only vcpkg-baseline-resolved audio I/O dependency; monitor
-upstream Oboe advisories and Android platform security notes before Android
-artifact release.
-Baseline source: VCPKG_BASELINE
-Watch sources: google/oboe release/security notes, NVD/CVE, OSV, Android
-security bulletins.
-
-Package: cpu-features
-Baseline version: 0.10.1
-Status: reviewed
-Disposition: Android-only vcpkg-baseline-resolved CPU feature detection helper;
-monitor upstream android/cpu_features advisories before Android artifact release.
-Baseline source: VCPKG_BASELINE
-Watch sources: google/cpu_features release/security notes, NVD/CVE, OSV,
-Android security bulletins.
+**Remaining.** The trees in `online/` predate this set. Rebuild all three, pin their digests and
+`SHA256_ONLINE_CLOSURE_V1` in `pins.env`, clear the two open entries above, and run a Windows build.
 
 ## Release Rule
 

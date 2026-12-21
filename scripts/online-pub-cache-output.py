@@ -1870,7 +1870,29 @@ def optional_identity(path: Path) -> tuple[int, int] | None:
         return None
 
 
+def is_unrecorded(online: Path, staging: Path, uid: int, gid: int) -> bool:
+    """Whether `prepare` was killed before it wrote the state record.
+
+    The record comes before anything fills or publishes the output, so such staging holds at most an
+    empty output directory and an unfinished record.
+    """
+    validate_root(online, "online root", {(uid, gid)})
+    validate_root(staging, "Pub-cache staging", {(uid, gid)})
+    if staging.parent != online or STAGING_PATTERN.fullmatch(staging.name) is None:
+        fail("Pub-cache staging is outside its reserved online namespace")
+    names = {entry.name for entry in staging.iterdir()}
+    if names & {STATE_NAME, LEGACY_STATE_NAME}:
+        return False
+    if "output" in names:
+        output = staging / "output"
+        if not stat.S_ISDIR(os.lstat(output).st_mode) or any(output.iterdir()):
+            return False
+    return names <= {"output", f"{STATE_NAME}.part"}
+
+
 def recover(online: Path, staging: Path, uid: int, gid: int) -> str:
+    if is_unrecorded(online, staging, uid, gid):
+        return "unpublished"
     state = load_state(online, staging, uid, gid)
     output = decode_identity(state.get("output_identity"), "Pub-cache output")
     private_output = optional_identity(staging / "output")
@@ -2456,6 +2478,22 @@ def self_test() -> None:
             fail("self-test exact existing Pub-cache is not complete")
         remove_stage(exact_output)
         exact_online.rmdir()
+
+        unrecorded = Path(temporary) / "unrecorded-online"
+        unrecorded.mkdir(mode=0o700)
+        unrecorded_staging = make_stage(unrecorded)
+        for step in (lambda: None, (unrecorded_staging / "output").mkdir,
+                     (unrecorded_staging / f"{STATE_NAME}.part").touch):
+            step()
+            if recover(unrecorded, unrecorded_staging, uid, gid) != "unpublished":
+                fail("self-test did not recover staging that was killed before its state record")
+        (unrecorded_staging / "output/hosted").mkdir()
+        try:
+            recover(unrecorded, unrecorded_staging, uid, gid)
+        except PubCacheError:
+            pass
+        else:
+            fail("self-test recovered filled staging without a state record")
 
         (
             new_crash_online,

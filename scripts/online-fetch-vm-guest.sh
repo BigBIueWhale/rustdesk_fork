@@ -278,6 +278,7 @@ for identity in "$ACQUISITION_UID" "$ACQUISITION_GID"; do
 done
 case "$REQUEST" in
     --maintenance-stage-flutter-plugin-cache|--maintenance-probe-android-candidate-gradle|\
+    --maintenance-stage-next-flutter|--maintenance-discover-gradle-dependencies|\
     --maintenance-discover-flutter-plugin-archives|--maintenance-discover-android-gradle|--flutter-peer-archives|--fixed-archives|\
     __full__|--rust-test-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--libvpx-distfiles|--wix-nuget-packages|--dart-audit-inputs|--maintenance-discover-osv-pub-database|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-discover-flutter-android-maven|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|--maintenance-stage-vcpkg-x64-android|--maintenance-stage-flutter-presentation-candidate|--maintenance-discover-flutter-presentation-pub|\
     --maintenance-build-deb-builder-bootstrap-candidate|\

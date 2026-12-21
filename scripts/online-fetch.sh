@@ -477,6 +477,20 @@ readonly -a FLUTTER_PRESENTATION_CANDIDATE_FIXED_ARCHIVE_ARGS=(
     "$SHA256_ANDROID_CANDIDATE_GRADLE_BIN"
     "github.com,release-assets.githubusercontent.com,objects.githubusercontent.com"
 )
+readonly -a NEXT_FLUTTER_FIXED_ARCHIVE_ARGS=(
+    --entry
+    "flutter-${NEXT_FLUTTER_VERSION}.tar.xz"
+    "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${NEXT_FLUTTER_VERSION}-stable.tar.xz"
+    "$SIZE_NEXT_FLUTTER_LINUX"
+    "$SHA256_NEXT_FLUTTER_LINUX"
+    "storage.googleapis.com"
+    --entry
+    "flutter-windows-${NEXT_FLUTTER_VERSION}.zip"
+    "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_${NEXT_FLUTTER_VERSION}-stable.zip"
+    "$SIZE_NEXT_FLUTTER_WINDOWS"
+    "$SHA256_NEXT_FLUTTER_WINDOWS"
+    "storage.googleapis.com"
+)
 readonly -a ANDROID_EMULATOR_FIXED_ARCHIVE_ARGS=(
     --entry
     "emulator-linux_x64-${ANDROID_EMULATOR_ARCHIVE_BUILD}.zip"
@@ -2071,6 +2085,7 @@ archive_bundle_tool() {
         flutter-peer) archive_args=("${FLUTTER_PEER_FIXED_ARCHIVE_ARGS[@]}") ;;
         flutter-presentation-candidate) archive_args=("${FLUTTER_PRESENTATION_CANDIDATE_FIXED_ARCHIVE_ARGS[@]}") ;;
         flutter-test) archive_args=("${FLUTTER_TEST_FIXED_ARCHIVE_ARGS[@]}") ;;
+        next-flutter) archive_args=("${NEXT_FLUTTER_FIXED_ARCHIVE_ARGS[@]}") ;;
         rust-android-x86) archive_args=("${RUST_ANDROID_X86_FIXED_ARCHIVE_ARGS[@]}") ;;
         rust-test) archive_args=("${RUST_TEST_FIXED_ARCHIVE_ARGS[@]}") ;;
         systemd) archive_args=("${SYSTEMD_SMOKE_IMAGE_ARGS[@]}") ;;
@@ -3115,6 +3130,85 @@ PY
     printf 'FLUTTER_PLUGIN_CACHE_STAGE=pass %s lock_sha256=%s seed_sha256=%s publication=%s\n' \
         "$cache_receipt" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PROJECT_LOCK" \
         "$SHA256_FLUTTER_PRESENTATION_SEED_PUB_CACHE" "$publication"
+}
+
+# The SDKs that replace FLUTTER_VERSION, beside the old ones until every builder has moved.
+maintenance_stage_next_flutter() {
+    stage_archive_bundle next-flutter "$ONLINE_DIR" .rustdesk-next-flutter-archives \
+        "pinned Flutter $NEXT_FLUTTER_VERSION SDKs for Linux and Windows"
+}
+
+# Learn which files Gradle needs and publish their authenticated list, never the files.
+maintenance_discover_gradle_dependencies() {
+    local builder="$ANDROID_BUILDER_CONFIG_ID" runtime status=0
+    local sdk="$ONLINE_DIR/flutter-$NEXT_FLUTTER_VERSION.tar.xz"
+    local cache_root="$ONLINE_CANDIDATE_ROOT/flutter-plugin-migration"
+    local work="$ONLINE_FETCH_TMP/gradle-discovery" checks="$ONLINE_FETCH_TMP/gradle-checks"
+    local pub="$ONLINE_FETCH_TMP/gradle-discovery-pub" output="$ONLINE_CANDIDATE_ROOT/gradle-dependencies"
+    local maven=cargo-vendor/rustls-platform-verifier-android-0.1.1/maven
+    local -a sdk_args=()
+    verify_or_load_android_builder_image
+    require_online_fetch_builder_image android-builder "$builder"
+    assert_online_fetch_source_tools
+    runtime="$(online_fetch_builder_runtime_ref "$builder")"
+    prepare_gradle_source
+    verify_sha256 "$sdk" "$SHA256_NEXT_FLUTTER_LINUX"
+    verify_sha256 "$ONLINE_DIR/rust-$RUST_VERSION.tar.xz" "$SHA256_RUST_1_75"
+    verify_sha256 "$ONLINE_DIR/llvm-$LLVM_VERSION.tar.xz" "$SHA256_LLVM_15_0_6"
+    [ "$(pub_cache_output_tool check-complete --online "$cache_root" \
+          --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID")" = \
+      "sha256=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" ] \
+        || die "the Pub cache for Gradle discovery differs from its pin: $cache_root/pub-cache"
+    mapfile -d '' sdk_args < <(android_sdk_output_args "$builder")
+    prepare_gradle_jvm_input_projections "${sdk_args[@]}"
+    /usr/bin/install -d -m 0700 "$work" "$checks" "$pub" "$pub/hosted" "$pub/hosted-hashes" "$pub/git"
+    online_docker run --rm --pull=never --network=bridge --read-only \
+        --user "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID" \
+        --cap-drop=ALL --security-opt=no-new-privileges \
+        --pids-limit=2048 --memory=5g --memory-swap=5g --cpus=4 \
+        --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=512m \
+        --mount "type=bind,source=$ONLINE_DIR,target=/online,readonly,bind-recursive=disabled" \
+        --mount "type=bind,source=$pub,target=/online/pub-cache,bind-recursive=disabled" \
+        --mount "type=bind,source=$cache_root/pub-cache/hosted,target=/online/pub-cache/hosted,readonly,bind-recursive=disabled" \
+        --mount "type=bind,source=$cache_root/pub-cache/hosted-hashes,target=/online/pub-cache/hosted-hashes,readonly,bind-recursive=disabled" \
+        --mount "type=bind,source=$cache_root/pub-cache/git,target=/online/pub-cache/git,readonly,bind-recursive=disabled" \
+        --mount "type=bind,source=$GRADLE_MAVEN_PROJECTION,target=/online/$maven,readonly,bind-recursive=disabled" \
+        --mount "type=bind,source=$GRADLE_SDK_PROJECTION,target=/sdk,readonly,bind-recursive=disabled" \
+        --mount "type=bind,source=$sdk,target=/inputs/flutter.tar.xz,readonly" \
+        --mount "type=bind,source=$ONLINE_DIR/rust-$RUST_VERSION.tar.xz,target=/inputs/rust.tar.xz,readonly" \
+        --mount "type=bind,source=$ONLINE_DIR/llvm-$LLVM_VERSION.tar.xz,target=/inputs/llvm.tar.xz,readonly" \
+        --mount "type=bind,source=$GRADLE_SOURCE_AUTHORITY,target=/source,readonly,bind-recursive=disabled" \
+        --mount "type=bind,source=$GRADLE_SOURCE_AUTHORITY/scripts/discover-gradle-dependencies.sh,target=/authority/discover.sh,readonly" \
+        --mount "type=bind,source=$GRADLE_SOURCE_AUTHORITY/scripts/pins.env,target=/authority/pins.env,readonly" \
+        --mount "type=bind,source=$work,target=/work,bind-recursive=disabled" \
+        --workdir /work "$runtime" \
+        /usr/bin/timeout --signal=TERM --kill-after=10s 2400 \
+        /bin/bash --noprofile --norc /authority/discover.sh || status=$?
+    [ "$status" -eq 0 ] || die "Gradle discovery build failed with status $status"
+    # The cache is data from here on: this container runs nothing that Gradle downloaded.
+    online_docker_run_archive_acquisition \
+        --mount "type=bind,source=$GRADLE_SOURCE_AUTHORITY/scripts/authenticate-gradle-dependencies.py,target=/authority/authenticate.py,readonly" \
+        --mount "type=bind,source=$work/gradle-home/caches/modules-2/files-2.1,target=/cache,readonly,bind-recursive=disabled" \
+        --mount "type=bind,source=$GRADLE_MAVEN_PROJECTION,target=/maven,readonly,bind-recursive=disabled" \
+        --mount "type=bind,source=$checks,target=/checks,bind-recursive=disabled" \
+        "$runtime" /usr/bin/python3 -I -S /authority/authenticate.py --cache /cache --work /checks/work \
+            --pinned rustls:rustls-platform-verifier:0.1.1 \
+            /maven/rustls/rustls-platform-verifier/0.1.1/rustls-platform-verifier-0.1.1.aar \
+            "$SHA256_RUSTLS_PLATFORM_VERIFIER_AAR" \
+            "crates.io checksum of rustls-platform-verifier-android 0.1.1 in Cargo.lock" \
+            --output /checks/verification-metadata.xml \
+        || die "a Gradle dependency could not be authenticated"
+    verify_gradle_source_unchanged
+    retire_gradle_source_build
+    verify_gradle_jvm_input_projections "${sdk_args[@]}" \
+        || die "Gradle discovery inputs changed"
+    retire_gradle_jvm_input_projections
+    /usr/bin/install -d -m 0700 "$output"
+    /usr/bin/install -m 0400 "$checks/verification-metadata.xml" "$output/.verification-metadata.xml.new"
+    /usr/bin/sync -- "$output/.verification-metadata.xml.new"
+    /usr/bin/mv -T -- "$output/.verification-metadata.xml.new" "$output/verification-metadata.xml"
+    printf 'GRADLE_DEPENDENCIES=pass sha256=%s path=online/candidates/gradle-dependencies/verification-metadata.xml\n' \
+        "$(/usr/bin/sha256sum "$output/verification-metadata.xml" | /usr/bin/awk '{print $1}')"
 }
 
 maintenance_probe_android_candidate_gradle() {
@@ -9097,6 +9191,16 @@ main() {
             [ "$#" -eq 1 ] \
                 || die "--maintenance-stage-flutter-plugin-cache takes no arguments"
             maintenance_stage_flutter_plugin_cache
+            return 0
+            ;;
+        --maintenance-stage-next-flutter)
+            [ "$#" -eq 1 ] || die "--maintenance-stage-next-flutter takes no arguments"
+            maintenance_stage_next_flutter
+            return 0
+            ;;
+        --maintenance-discover-gradle-dependencies)
+            [ "$#" -eq 1 ] || die "--maintenance-discover-gradle-dependencies takes no arguments"
+            maintenance_discover_gradle_dependencies
             return 0
             ;;
         --maintenance-probe-android-candidate-gradle)

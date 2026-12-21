@@ -8,7 +8,8 @@ checks every cached file in two independent ways, as R-B12 requires, and records
   2. Something that the repository does not control must confirm the file: the publisher's detached
      signature, or else identical bytes at a separately operated mirror.
 
-A file that the repository publishes no digest for needs the signature. The record names the
+A file that the repository publishes no digest for needs the signature. Flutter publishes only the MD5
+that Google Storage keeps for each object, so its engine files also need the mirror. The record names the
 signing key but cannot say who owns it: anybody can publish a key under any name. Review the diff of
 the output, and above all a key that is new for its group.
 
@@ -36,6 +37,8 @@ CENTRAL = "https://repo.maven.apache.org/maven2"
 PORTAL = "https://plugins.gradle.org/m2"
 JITPACK = "https://jitpack.io"
 JITPACK_MODULES = {("com.github.getActivity", "XXPermissions")}
+FLUTTER = "https://storage.googleapis.com/download.flutter.io"
+FLUTTER_MIRROR = "https://storage.flutter-io.cn/download.flutter.io"
 KEYSERVER = "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x"
 # Each mirror is run by another operator than the repository that it copies.
 MIRRORS = {GOOGLE: ("Aliyun", "https://maven.aliyun.com/repository/google"),
@@ -70,6 +73,15 @@ def fetch(url, limit=SIDECAR_LIMIT):
             if attempt == 4:
                 raise
         time.sleep(2 ** attempt)
+
+
+def storage_md5(url):
+    """Return the MD5 that Google Storage reports for an object."""
+    request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "gradle-dependency-check"})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        hashes = ",".join(response.headers.get_all("x-goog-hash") or ())
+    match = re.search(r"md5=([A-Za-z0-9+/]{22}==)", hashes)
+    return base64.b64decode(match.group(1)).hex() if match else None
 
 
 def published(base, path, kind, length):
@@ -175,6 +187,13 @@ def authenticate(work, group, name, version, source):
     data = source.read_bytes()
     sha256, sha1 = hashlib.sha256(data).hexdigest(), hashlib.sha1(data).hexdigest()
     path = f"{group.replace('.', '/')}/{name}/{version}/{source.name}"
+    if group == "io.flutter":
+        if storage_md5(f"{FLUTTER}/{path}") != hashlib.md5(data).hexdigest():
+            return sha256, None, "Google Storage reports another MD5, or none"
+        copy = fetch(f"{FLUTTER_MIRROR}/{path}", FILE_LIMIT)
+        if copy is None or hashlib.sha256(copy).hexdigest() != sha256:
+            return sha256, None, "the Flutter mirror does not confirm the file"
+        return sha256, "mirror", "Google Storage MD5, same bytes at the China Flutter User Group's mirror"
     bases = [JITPACK] if (group, name) in JITPACK_MODULES else [GOOGLE, CENTRAL, PORTAL]
     refusals = []
     for base in bases:

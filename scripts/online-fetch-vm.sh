@@ -28,6 +28,7 @@ case "$#:${1:-}" in
         REQUEST=$1
         ;;
     1:--maintenance-stage-flutter-plugin-cache|1:--maintenance-probe-android-candidate-gradle|\
+    1:--maintenance-stage-next-flutter|1:--maintenance-discover-gradle-dependencies|\
     1:--maintenance-discover-flutter-plugin-archives|1:--maintenance-discover-android-gradle|1:--fixed-archives|\
     1:--rust-test-inputs|1:--flutter-test-inputs|1:--flutter-peer-inputs|1:--android-build-inputs|1:--libvpx-distfiles|1:--wix-nuget-packages|1:--dart-audit-inputs|1:--maintenance-discover-osv-pub-database|1:--maintenance-discover-android-emulator-inputs|1:--maintenance-discover-rust-android-x86-input|1:--maintenance-discover-flutter-android-maven|1:--maintenance-stage-android-emulator-inputs|1:--maintenance-stage-rust-android-x86-input|1:--maintenance-stage-vcpkg-x64-android|1:--maintenance-stage-flutter-presentation-candidate|1:--maintenance-discover-flutter-presentation-pub|\
     1:--maintenance-build-deb-builder-bootstrap-candidate|\
@@ -138,6 +139,17 @@ elif [ "$REQUEST" = --maintenance-stage-flutter-plugin-cache ]; then
     readonly VM_TIMEOUT_SECONDS=1200
     readonly OVERLAY_SIZE=12G
     readonly VM_MEMORY=3072
+elif [ "$REQUEST" = --maintenance-stage-next-flutter ]; then
+    # Two archives stream to disk; nothing is unpacked.
+    readonly VM_TIMEOUT_SECONDS=1200
+    readonly OVERLAY_SIZE=8G
+    readonly VM_MEMORY=2048
+elif [ "$REQUEST" = --maintenance-discover-gradle-dependencies ]; then
+    # Toolchains, SDK, Gradle home and outputs are on the guest's disk. The build container is
+    # limited to 5 GiB: a 1 GiB Gradle heap, and the Dart compiler that Gradle starts and awaits.
+    readonly VM_TIMEOUT_SECONDS=3600
+    readonly OVERLAY_SIZE=24G
+    readonly VM_MEMORY=6144
 elif [ "$REQUEST" = --maintenance-probe-android-candidate-gradle ]; then
     readonly VM_TIMEOUT_SECONDS=900
     readonly OVERLAY_SIZE=8G

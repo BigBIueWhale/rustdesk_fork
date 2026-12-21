@@ -6511,11 +6511,12 @@ a configuration file is inert. A named backend is used exactly or refused, and a
 request gets the platform default. The Remote activation path, the advertised backends
 and the pinned privacy-mode row are unchanged.
 
-Support is source reasoning. The selection-rule unit test
-`backend_is_the_exact_supported_request_or_the_platform_default` has not run, and the
-change has not been compiled. The rendered settings fixture returns an empty backend list
-(`settings_navigation_cases.dart.inc`), so no test renders the pinned "Enable privacy
-mode" row. Installed Windows activation, refusal and restart evidence remains OPEN.
+Support is source reasoning, plus one Linux compile of `src/privacy_mode.rs` at `c030adf7`
+(`--linux-service-artifact-build`). That build has no `flutter` feature, so the FFI and Dart
+removals and all Windows code remain uncompiled, and the selection-rule unit test
+`backend_is_the_exact_supported_request_or_the_platform_default` has not run. The rendered
+settings fixture returns an empty backend list (`settings_navigation_cases.dart.inc`), so no
+test renders the pinned "Enable privacy mode" row. Installed Windows activation, refusal and restart evidence remains OPEN.
 
 **Windows privacy mode has no working backend on a clean install — R-S0 defect OPEN.**
 Both default backends, exclude-from-capture and magnifier, share
@@ -12204,6 +12205,10 @@ mapped pitch, and takes the rotation from the duplication. A mismatch is a captu
 refreshes the display list and restarts capture, or falls back to GDI. It is uncompiled because no
 Windows compile has run yet.
 
+The narrowed binding and the shared `scrap` code compile and link for Linux x86_64 at `c030adf7`
+(`--linux-service-artifact-build`). That build uses the builder image's Debian `libyuv-dev`, not the
+patched port, and compiles no test code.
+
 OPEN: the cached Linux and Android libraries predate the patches. Both release builds now refuse
 them, so no Debian or Android release can be built until they are rebuilt and re-pinned. NEON, AVX-512
 and every shipped library remain unexecuted, and no Windows build has run. The watcher's
@@ -12245,7 +12250,7 @@ sandbox implementation and checker-repair history remain in Git.
 
 ## Open residuals (tracked, not regressions)
 
-- **Linux wallpaper restoration — OPEN; corrected in source, no compile or native evidence yet.**
+- **Linux wallpaper restoration — OPEN; corrected in source and compiled for Linux; no test or native evidence yet.**
   The pinned wallpaper.rs saved the first Xfce `last-image` and wrote it to every monitor and
   workspace, its GNOME and Plasma paths were lossy too, dark-picture errors were dropped and
   restoration errors reached only the debug log. Nothing survived a crash. In installed service mode
@@ -12269,11 +12274,12 @@ sandbox implementation and checker-repair history remain in Git.
     resolutions first, then the background within three seconds. A failed restoration is logged and
     kept in the record; it does not latch final cleanup, which would refuse later Remotes.
 
-  Supported by source reasoning over the product and the upstream desktop sources, plus `rustfmt`.
+  Supported by source reasoning over the product and the upstream desktop sources, plus `rustfmt` and
+  the Linux x86_64 product compile at `c030adf7` (`--linux-service-artifact-build`).
   Unit tests of the record and of the hide, lost-reply, restore and recovery sequence are written
-  but have not run.
-  Still open: independent review, the Linux compile and those tests; recovery at server start (it
-  now runs at the next Remote login or removal, so a crash without a reconnect leaves the background
+  but have not been compiled or run.
+  Still open: independent review and those tests; recovery at server start (it now runs at the next
+  Remote login or removal, so a crash without a reconnect leaves the background
   hidden until then); and native runs of the installed unit on Xfce with distinct backgrounds and on
   GNOME with a dark picture, covering disconnect, SIGKILL, logout and a change made by the user.
   Known limits: a picture that Xfce 4.20 draws for a never-configured monitor or workspace stays
@@ -12283,8 +12289,8 @@ sandbox implementation and checker-repair history remain in Git.
   see the option in the one that is not served.
 
 - **Pre-key admission and the macOS credential replica (R-T1/R-T12/R-S9/R-S10/R-P14b) — source corrected;
-  compile and native acceptance OPEN.** Unauthenticated connections no longer cause credential IPC or
-  change credential state on any platform.
+  Linux product compiled; tests, other targets and native acceptance OPEN.** Unauthenticated
+  connections no longer cause credential IPC or change credential state on any platform.
   - *macOS credential.* One timer-driven owner in the LaunchAgent renews the replica
     (`src/ipc/credential_replica.rs`). It is a lease that ends 5 seconds after it was requested; `Config`
     enforces the end wherever a credential is read or an authorization is committed. The root service
@@ -12339,7 +12345,10 @@ sandbox implementation and checker-repair history remain in Git.
     that `smoke-verifier-vm-authority*.sh` pins.
   - *Inherent.* A flood from 17 or more sources, or an attacker behind the owner's own address, can still
     deny logins.
-  - *Required evidence.* Linux, Windows, Android and macOS compiles; the focused tests; an owner login under
+  - *Compiled so far.* The Linux x86_64 product build at `c030adf7` (`--linux-service-artifact-build`)
+    compiles the accept loop, slots, server and CPace changes. It does not compile
+    `src/ipc/credential_replica.rs`, which only macOS and the Linux tests include.
+  - *Required evidence.* Windows, Android and macOS compiles; the focused tests; an owner login under
     one-source and distributed floods; connect-and-reset on Windows; and, on macOS, password change, console
     switch, service restart, renewal failure and descriptor limit with the signed artifacts.
 

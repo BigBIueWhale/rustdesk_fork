@@ -31,10 +31,26 @@ fn main() -> Result<(), Box<dyn Error>> {
             io::Error::new(io::ErrorKind::NotFound, "OUT_DIR is not set")
         })?);
         installer_package::generate(&msi, &output)?;
+        if env::var("CARGO_CFG_TARGET_ENV")? == "msvc" {
+            restrict_dll_search();
+        }
     }
     #[cfg(windows)]
     compile_windows_resource()?;
     Ok(())
+}
+
+/// Setup runs as administrator from a folder that others can write to, such as Downloads. Windows looks
+/// there before System32 for each imported DLL that is not in its KnownDLLs list.
+fn restrict_dll_search() {
+    // From Windows 10 version 1607, this makes the loader resolve the imports in System32 only.
+    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+    // Older versions ignore that flag. These are the imports of setup and of the Rust standard library that
+    // are not KnownDLLs. They load at their first use, after main has called SetDefaultDllDirectories.
+    for dll in ["msi", "bcrypt", "userenv"] {
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}.dll");
+    }
+    println!("cargo:rustc-link-arg-bins=delayimp.lib");
 }
 
 #[cfg(windows)]

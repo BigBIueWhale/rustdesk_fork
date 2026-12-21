@@ -2,6 +2,7 @@ use super::{CursorData, ResultType};
 mod native_context;
 mod service_child_process;
 mod systemd;
+mod wallpaper;
 mod xrandr_query;
 mod xrandr_command;
 mod window_focus;
@@ -9,9 +10,9 @@ mod x11_context;
 mod x11_cursor;
 use desktop::Desktop;
 use service_child_process::{ServiceChildProcess, ServiceChildProcesses};
+pub use wallpaper::WallPaperRemover;
 pub use hbb_common::platform::linux::*;
 use hbb_common::{
-    allow_err,
     anyhow::anyhow,
     bail,
     config::{keys::OPTION_ALLOW_LINUX_HEADLESS, Config},
@@ -42,7 +43,6 @@ use std::{
     sync::{mpsc, Arc, OnceLock},
     time::{Duration, Instant},
 };
-use wallpaper;
 #[cfg(test)]
 use std::process::Child;
 
@@ -6092,52 +6092,6 @@ pub fn check_autostart_config() -> ResultType<()> {
         }
         */
     Ok(())
-}
-
-pub struct WallPaperRemover {
-    old_path: String,
-    old_path_dark: Option<String>, // ubuntu 22.04 light/dark theme have different uri
-}
-
-impl WallPaperRemover {
-    pub fn new() -> ResultType<Self> {
-        let start = std::time::Instant::now();
-        let old_path = wallpaper::get().map_err(|e| anyhow!(e.to_string()))?;
-        let old_path_dark = wallpaper::get_dark().ok();
-        if old_path.is_empty() && old_path_dark.clone().unwrap_or_default().is_empty() {
-            bail!("already solid color");
-        }
-        wallpaper::set_from_path("").map_err(|e| anyhow!(e.to_string()))?;
-        wallpaper::set_dark_from_path("").ok();
-        log::info!(
-            "created wallpaper remover,  old_path: {:?}, old_path_dark: {:?}, elapsed: {:?}",
-            old_path,
-            old_path_dark,
-            start.elapsed(),
-        );
-        Ok(Self {
-            old_path,
-            old_path_dark,
-        })
-    }
-
-    pub fn support() -> bool {
-        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-        if wallpaper::gnome::is_compliant(&desktop) || desktop.as_str() == "XFCE" {
-            return wallpaper::get().is_ok();
-        }
-        false
-    }
-}
-
-impl Drop for WallPaperRemover {
-    fn drop(&mut self) {
-        allow_err!(wallpaper::set_from_path(&self.old_path).map_err(|e| anyhow!(e.to_string())));
-        if let Some(old_path_dark) = &self.old_path_dark {
-            allow_err!(wallpaper::set_dark_from_path(old_path_dark.as_str())
-                .map_err(|e| anyhow!(e.to_string())));
-        }
-    }
 }
 
 // R-X12 (§8): the capture+input backend is pinned to X11. is_x11() is a compile-time `true` — the §17

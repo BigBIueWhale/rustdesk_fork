@@ -28,6 +28,8 @@ use screenshot_png::BoundedScreenshotPng;
 use super::incoming_recording::{IncomingRecording, RecordingWorkers};
 #[cfg(all(test, target_os = "linux"))]
 mod incoming_recording_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod recording_only_tests;
 #[cfg(target_os = "linux")]
 use crate::common::SimpleCallOnReturn;
 #[cfg(target_os = "linux")]
@@ -300,6 +302,10 @@ lazy_static::lazy_static! {
     static ref SCREENSHOTS: Mutex<PendingScreenshots> = Default::default();
     static ref SCREENSHOT_ENCODER: Result<ScreenshotEncoder, String> = ScreenshotEncoder::new();
 }
+
+// Tests that change the negotiated codec or the shared QoS state take turns.
+#[cfg(test)]
+pub(super) static SHARED_VIDEO_TEST: Mutex<()> = Mutex::new(());
 
 struct PendingScreenshotRequest {
     source: VideoSource,
@@ -777,6 +783,40 @@ pub fn get_service_name(source: VideoSource, idx: usize) -> String {
     }
 }
 
+/// The display that `name` serves, if it is a video service of `source`.
+fn service_display(source: VideoSource, name: &str) -> Option<usize> {
+    let display = match source {
+        VideoSource::Monitor => name.strip_prefix("monitor")?.parse().ok()?,
+        VideoSource::Camera(generation) => name
+            .strip_prefix("camera")?
+            .strip_prefix(&format!("{generation}-"))?
+            .parse()
+            .ok()?,
+    };
+    (get_service_name(source, display) == name).then_some(display)
+}
+
+/// Restarts the capture of each display of `source` that `conn_id` is watching and `select` accepts.
+pub(super) fn refresh_watched(
+    server: &Server,
+    source: VideoSource,
+    conn_id: i32,
+    mut select: impl FnMut(usize) -> bool,
+) {
+    for (name, service) in &server.services {
+        if !service.is_subed(conn_id) {
+            continue;
+        }
+        if let Some(display) = service_display(source, name).filter(|display| select(*display)) {
+            server.set_video_service_opt(
+                Some((source, display)),
+                OPTION_REFRESH,
+                super::service::SERVICE_OPTION_VALUE_TRUE,
+            );
+        }
+    }
+}
+
 pub fn new(
     source: VideoSource,
     idx: usize,
@@ -1138,36 +1178,16 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
     );
     let client_record = video_qos.record();
     drop(video_qos);
-    let (mut encoder, encoder_cfg, codec_format, use_i444) = match setup_encoder(
+    let (mut encoder, encoder_cfg, codec_format, use_i444) = setup_encoder(
         &c,
         sp.name(),
         quality,
         client_record,
         record_incoming,
         vs.source,
-    ) {
-        Ok(result) => result,
-        Err(err) => {
-            log::error!("Failed to create encoder: {err:?}, fallback to VP9");
-            Encoder::set_fallback(&EncoderCfg::VPX(VpxEncoderConfig {
-                width: c.width as _,
-                height: c.height as _,
-                #[cfg(target_os = "android")]
-                android_scale: c.android_scale,
-                quality,
-                codec: VpxVideoCodecId::VP9,
-                keyframe_interval: None,
-            }));
-            setup_encoder(
-                &c,
-                sp.name(),
-                quality,
-                client_record,
-                record_incoming,
-                vs.source,
-            )?
-        }
-    };
+    )?;
+    // Without a codec for any viewer, only the recording gets the frames.
+    let viewers_can_decode = codec_format != CodecFormat::Unknown;
     let mut recorder = get_recorder(record_incoming, display_idx, source.is_camera(), recordings);
     #[cfg(feature = "vram")]
     c.set_output_texture(encoder.input_texture());
@@ -1426,6 +1446,7 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
                         &mut first_frame,
                         capture_width,
                         capture_height,
+                        viewers_can_decode,
                         &mut presentation_trace,
                     )? else {
                         return Ok(());
@@ -1451,9 +1472,10 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
                 #[cfg(windows)]
                 if try_gdi > 0 && !c.is_gdi() {
                     if try_gdi > 3 {
-                        c.set_gdi();
+                        if c.set_gdi() {
+                            log::info!("No image, fall back to gdi");
+                        }
                         try_gdi = 0;
-                        log::info!("No image, fall back to gdi");
                     }
                     try_gdi += 1;
                 }
@@ -1495,6 +1517,7 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
                         &mut first_frame,
                         capture_width,
                         capture_height,
+                        viewers_can_decode,
                         &mut presentation_trace,
                     )? else {
                         return Ok(());
@@ -1520,11 +1543,12 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
                 }
 
                 #[cfg(windows)]
-                if !c.is_gdi() {
-                    c.set_gdi();
-                    log::info!("dxgi error, fall back to gdi: {:?}", err);
+                {
+                    let is_gdi = c.is_gdi();
+                    retry_through_gdi(is_gdi, || c.set_gdi(), err)?;
                     continue;
                 }
+                #[cfg(not(windows))]
                 return Err(err.into());
             }
             _ => {
@@ -1572,6 +1596,21 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
     Ok(())
 }
 
+/// Succeeds if the capturer now captures through GDI after `err`. Otherwise the error stands, and the
+/// service waits before it tries again. A display that is gone has no GDI capturer.
+#[cfg(any(windows, test))]
+fn retry_through_gdi(
+    is_gdi: bool,
+    set_gdi: impl FnOnce() -> bool,
+    err: std::io::Error,
+) -> std::io::Result<()> {
+    if is_gdi || !set_gdi() {
+        return Err(err);
+    }
+    log::info!("dxgi error, fall back to gdi: {err:?}");
+    Ok(())
+}
+
 struct Raii {
     name: String,
     generation: super::video_qos::DisplayGeneration,
@@ -1603,47 +1642,17 @@ impl Drop for Raii {
     }
 }
 
+/// Starts an encoder for the negotiated codec, or for VP9 if that one does not start. The returned
+/// codec is the negotiated one as long as this encoder is the right one. It is unknown if no viewer can
+/// decode anything; then an encoder starts only for the incoming recording.
 fn setup_encoder(
-    c: &CapturerInfo,
-    name: String,
-    quality: f32,
-    client_record: bool,
-    record_incoming: bool,
-    source: VideoSource,
-) -> ResultType<(
-    Encoder,
-    EncoderCfg,
-    CodecFormat,
-    bool,
-)> {
-    let codec_format = Encoder::negotiated_codec();
-    if codec_format == CodecFormat::Unknown {
-        bail!("no mutually supported video codec; refusing to start video encoder");
-    }
-    let encoder_cfg = get_encoder_config(
-        &c,
-        name.to_string(),
-        quality,
-        client_record || record_incoming,
-        source,
-    );
-    Encoder::set_fallback(&encoder_cfg);
-    let codec_format = Encoder::negotiated_codec();
-    if codec_format == CodecFormat::Unknown {
-        bail!("no mutually supported video codec after fallback; refusing to start video encoder");
-    }
-    let use_i444 = Encoder::use_i444(&encoder_cfg);
-    let encoder = Encoder::new(encoder_cfg.clone(), use_i444)?;
-    Ok((encoder, encoder_cfg, codec_format, use_i444))
-}
-
-fn get_encoder_config(
     c: &CapturerInfo,
     _name: String,
     quality: f32,
-    record: bool,
+    client_record: bool,
+    record_incoming: bool,
     _source: VideoSource,
-) -> EncoderCfg {
+) -> ResultType<(Encoder, EncoderCfg, CodecFormat, bool)> {
     #[cfg(all(windows, feature = "vram"))]
     if c.is_gdi() || _source.is_camera() {
         log::info!("gdi:{}", c.is_gdi());
@@ -1651,13 +1660,40 @@ fn get_encoder_config(
     }
     #[cfg(feature = "vram")]
     Encoder::update(scrap::codec::EncodingUpdate::Check);
+    let negotiated = Encoder::negotiated_codec();
+    let record = client_record || record_incoming;
+    if negotiated == CodecFormat::Unknown {
+        if !record_incoming {
+            bail!("no viewer can decode a codec that this computer encodes");
+        }
+        let encoder_cfg = get_encoder_config(c, CodecFormat::VP9, quality, record);
+        let encoder = Encoder::new(encoder_cfg.clone(), false)?;
+        return Ok((encoder, encoder_cfg, negotiated, false));
+    }
+    let start = |encoder_cfg: EncoderCfg| -> ResultType<(Encoder, EncoderCfg, CodecFormat, bool)> {
+        let codec_format = Encoder::set_fallback(negotiated, &encoder_cfg);
+        let use_i444 = Encoder::use_i444(&encoder_cfg);
+        let encoder = Encoder::new(encoder_cfg.clone(), use_i444)?;
+        Ok((encoder, encoder_cfg, codec_format, use_i444))
+    };
+    start(get_encoder_config(c, negotiated, quality, record)).or_else(|err| {
+        log::error!("Failed to create encoder: {err:?}, fallback to VP9");
+        start(get_encoder_config(c, CodecFormat::VP9, quality, record))
+    })
+}
+
+fn get_encoder_config(
+    c: &CapturerInfo,
+    codec: CodecFormat,
+    quality: f32,
+    record: bool,
+) -> EncoderCfg {
     // https://www.wowza.com/community/t/the-correct-keyframe-interval-in-obs-studio/95162
     let keyframe_interval = if record { Some(240) } else { None };
-    let negotiated_codec = Encoder::negotiated_codec();
-    match negotiated_codec {
+    match codec {
         CodecFormat::H264 | CodecFormat::H265 => {
             #[cfg(feature = "vram")]
-            if let Some(feature) = VRamEncoder::try_get(&c.device(), negotiated_codec) {
+            if let Some(feature) = VRamEncoder::try_get(&c.device(), codec) {
                 return EncoderCfg::VRAM(VRamEncoderConfig {
                     device: c.device(),
                     width: c.width,
@@ -1668,7 +1704,7 @@ fn get_encoder_config(
                 });
             }
             #[cfg(feature = "hwcodec")]
-            if let Some(hw) = HwRamEncoder::try_get(negotiated_codec) {
+            if let Some(hw) = HwRamEncoder::try_get(codec) {
                 return EncoderCfg::HWRAM(HwRamEncoderConfig {
                     name: hw.name,
                     mc_name: hw.mc_name,
@@ -1818,8 +1854,8 @@ fn check_privacy_mode_changed(
     Ok(ControlFlow::Continue(()))
 }
 
-/// Continues with whether an encoded frame was handed to current subscribers,
-/// or requests reconfiguration before encoding for a changed subscriber set.
+/// Continues with whether a frame was encoded and handed to the recording and to the current
+/// subscribers that can decode it, or requests reconfiguration for a changed subscriber set.
 #[inline]
 fn handle_one_frame(
     display: usize,
@@ -1833,6 +1869,7 @@ fn handle_one_frame(
     first_frame: &mut bool,
     width: usize,
     height: usize,
+    viewers_can_decode: bool,
     presentation_trace: &mut Option<PresentationVideoTrace>,
 ) -> ResultType<ControlFlow<(), bool>> {
     let mut reconfigure = false;
@@ -1866,14 +1903,18 @@ fn handle_one_frame(
                     *recorder = None;
                 }
             }
-            let mut msg = Message::new();
-            msg.set_video_frame(vf);
-            sp.send_video_frame_with_targets(
-                msg,
-                frame_controller.key.source,
-                frame_controller.key.display_idx,
-                |connection_ids, generation| frame_controller.prepare(connection_ids, generation),
-            )?;
+            if viewers_can_decode {
+                let mut msg = Message::new();
+                msg.set_video_frame(vf);
+                sp.send_video_frame_with_targets(
+                    msg,
+                    frame_controller.key.source,
+                    frame_controller.key.display_idx,
+                    |connection_ids, generation| {
+                        frame_controller.prepare(connection_ids, generation)
+                    },
+                )?;
+            }
             return Ok(ControlFlow::Continue(true));
         }
         Ok(None) => *encode_fail_counter = 0,
@@ -2683,5 +2724,74 @@ mod screenshot_ownership_tests {
         std::io::Write::write_all(&mut png, b"1234").unwrap();
         assert!(std::io::Write::write_all(&mut png, b"5").is_err());
         assert_eq!(png.into_bytes(), b"1234");
+    }
+}
+
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod refresh_tests {
+    use super::*;
+
+    #[test]
+    fn a_refresh_reaches_only_the_displays_its_own_session_watches() {
+        let camera = VideoSource::Camera(7);
+        let mut server = Server {
+            connections: Default::default(),
+            services: Default::default(),
+            #[cfg(target_os = "linux")]
+            camera_pool: Default::default(),
+            #[cfg(target_os = "linux")]
+            camera_connections: Default::default(),
+            #[cfg(target_os = "linux")]
+            retiring_camera_services: Vec::new(),
+        };
+        let mut services = Vec::new();
+        for (source, display, viewers) in [
+            (VideoSource::Monitor, 0, vec![1, 2]),
+            (VideoSource::Monitor, 1, vec![1]),
+            (VideoSource::Monitor, 10, vec![2]),
+            (camera, 0, vec![3]),
+            (VideoSource::Camera(8), 0, vec![]),
+        ] {
+            let service = GenericService::new(get_service_name(source, display), true);
+            for viewer in viewers {
+                service.on_subscribe(ConnInner::new(viewer, None, None));
+            }
+            server.add_service(Box::new(service.clone()));
+            services.push(service);
+        }
+        let refreshed = |source, conn_id, display: Option<usize>| {
+            refresh_watched(&server, source, conn_id, |watched| {
+                display.map_or(true, |display| display == watched)
+            });
+            let mut names = Vec::new();
+            for service in &services {
+                if service.is_option_true(OPTION_REFRESH) {
+                    service.set_option_bool(OPTION_REFRESH, false);
+                    names.push(service.name());
+                }
+            }
+            names
+        };
+
+        assert_eq!(refreshed(camera, 3, None), ["camera7-0"]);
+        assert_eq!(
+            refreshed(VideoSource::Monitor, 1, None),
+            ["monitor0", "monitor1"]
+        );
+        assert_eq!(refreshed(VideoSource::Monitor, 1, Some(1)), ["monitor1"]);
+        assert!(refreshed(VideoSource::Monitor, 1, Some(10)).is_empty());
+        assert!(refreshed(VideoSource::Monitor, 3, None).is_empty());
+        assert!(refreshed(VideoSource::Camera(8), 3, None).is_empty());
+    }
+
+    #[test]
+    fn a_capture_error_stands_unless_gdi_takes_over() {
+        let lost = || std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+
+        assert!(retry_through_gdi(false, || true, lost()).is_ok());
+        let error = retry_through_gdi(false, || false, lost()).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset);
+        let error = retry_through_gdi(true, || panic!("already GDI"), lost()).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset);
     }
 }

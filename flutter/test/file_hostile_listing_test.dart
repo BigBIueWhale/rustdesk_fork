@@ -108,6 +108,11 @@ Entry _entry(String path, {bool directory = false}) => Entry()
   ..name = path.split('/').last
   ..path = path;
 
+class _FailedJob extends JobProgress {
+  @override
+  String display() => 'Error';
+}
+
 void main() {
   test('a listing with a name that is not one component is refused', () async {
     for (final name in [
@@ -192,6 +197,16 @@ void main() {
     expect(harness.created.map((call) => call['nested']),
         ['/srv/d/bad', '/srv/d/good']);
     expect(harness.jobs.jobTable.first.state, JobState.error);
+  });
+
+  test('a failed transfer says which name stopped it', () {
+    final job = _FailedJob()
+      ..type = JobType.transfer
+      ..state = JobState.error
+      ..fileCount = 2
+      ..err = '"i2c/aux.c" cannot be transferred';
+    expect(job.getStatus(),
+        'Error: "i2c/aux.c" cannot be transferred, 0/2 files');
   });
 
   test('joinName never leaves its directory', () {

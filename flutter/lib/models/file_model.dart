@@ -2813,7 +2813,8 @@ class JobProgress {
       if (state != JobState.inProgress && state != JobState.none) {
         res += display();
       }
-      if (state == JobState.paused && err.isNotEmpty) {
+      if ((state == JobState.paused || state == JobState.error) &&
+          err.isNotEmpty) {
         res += ': $err';
       }
       if (filesStr.isNotEmpty) {

@@ -22,6 +22,8 @@ use thiserror::Error;
 pub mod context_send;
 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
 mod exchange;
+#[cfg(any(target_os = "windows", test))]
+mod paste_names;
 pub mod platform;
 #[cfg(any(
     target_os = "windows",
@@ -530,12 +532,18 @@ impl Drop for ClipboardFileRouteLease {
         // Native callbacks take the route lock while the context is locked.
         drop(routes);
         #[cfg(target_os = "windows")]
-        if let Err(error) = ContextSend::proc(|context| {
-            context.release_files(self.conn_id);
-            Ok(())
-        }) {
-            log::error!("failed to release a connection's clipboard file list: {error}");
-        }
+        release_native_files(self.conn_id);
+    }
+}
+
+/// Forgets the native copy of the list a connection was sent.
+#[cfg(target_os = "windows")]
+fn release_native_files(conn_id: i32) {
+    if let Err(error) = ContextSend::proc(|context| {
+        context.release_files(conn_id);
+        Ok(())
+    }) {
+        log::error!("failed to release a connection's clipboard file list: {error}");
     }
 }
 
@@ -692,10 +700,16 @@ pub fn record_direct_request(conn_id: i32, message: &ClipboardFile) -> Result<()
     Ok(())
 }
 
-/// The announced files `conn_id`'s peer fetched, and the only ones it may read.
+/// Takes the list announced to `conn_id` to send it. From then on its peer may read those files.
 #[cfg(feature = "unix-file-copy-paste")]
-pub fn fetched_files(conn_id: i32) -> Option<platform::unix::serv_files::SharedFileList> {
-    route_exchange(conn_id)?.lock().unwrap().fetched_files()
+pub fn serve_announced_files(conn_id: i32) -> Option<platform::unix::serv_files::SharedFileList> {
+    route_exchange(conn_id)?.lock().unwrap().serve()
+}
+
+/// The list `conn_id` was last sent, which holds the only files its peer may read.
+#[cfg(feature = "unix-file-copy-paste")]
+pub fn served_files(conn_id: i32) -> Option<platform::unix::serv_files::SharedFileList> {
+    route_exchange(conn_id)?.lock().unwrap().served_files()
 }
 
 /// Files were copied and `conn_id` was not told.
@@ -704,13 +718,19 @@ pub fn retire_file_announcement(conn_id: i32) {
     if let Some(exchange) = route_exchange(conn_id) {
         exchange.lock().unwrap().retire_announcement();
     }
+    #[cfg(target_os = "windows")]
+    release_native_files(conn_id);
 }
 
 /// The file clipboard was withdrawn from a live connection. Returns whether a local paste was
 /// waiting for its peer.
 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
 pub fn retire_file_exchange(conn_id: i32) -> bool {
-    route_exchange(conn_id).map_or(false, |exchange| exchange.lock().unwrap().retire())
+    let paste_waiting =
+        route_exchange(conn_id).map_or(false, |exchange| exchange.lock().unwrap().retire());
+    #[cfg(target_os = "windows")]
+    release_native_files(conn_id);
+    paste_waiting
 }
 
 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -1071,22 +1091,26 @@ mod tests {
 
             for refused in [later, controlled, 0] {
                 assert!(admit_peer_message(refused, &FETCH).is_err());
-                assert!(fetched_files(refused).is_none());
+                assert!(serve_announced_files(refused).is_none());
             }
-            assert!(fetched_files(told).is_none(), "announcing is not fetching");
-            admit_peer_message(told, &FETCH).unwrap();
-            assert!(Arc::ptr_eq(&fetched_files(told).unwrap(), &first));
+            let fetch = || {
+                admit_peer_message(told, &FETCH)?;
+                assert!(served_files(told).is_none(), "a request is not an answer");
+                Ok::<_, CliprdrError>(serve_announced_files(told).unwrap())
+            };
+            assert!(served_files(told).is_none(), "announcing is not sending");
+            assert!(Arc::ptr_eq(&fetch().unwrap(), &first));
 
-            // A paste in progress keeps its list until the peer fetches the newer one.
+            // A paste in progress keeps its list until the peer asks for the newer one.
             let second = second_file.list();
             announce_files_to_viewers(second.clone(), formats());
-            assert!(Arc::ptr_eq(&fetched_files(told).unwrap(), &first));
-            admit_peer_message(told, &FETCH).unwrap();
-            assert!(Arc::ptr_eq(&fetched_files(told).unwrap(), &second));
+            assert!(Arc::ptr_eq(&served_files(told).unwrap(), &first));
+            assert!(Arc::ptr_eq(&fetch().unwrap(), &second));
+            assert!(Arc::ptr_eq(&served_files(told).unwrap(), &second));
 
             retire_file_announcement(told);
-            assert!(admit_peer_message(told, &FETCH).is_err());
-            assert!(fetched_files(told).is_none());
+            assert!(fetch().is_err());
+            assert!(served_files(told).is_none());
         }
 
         #[test]
@@ -1096,9 +1120,10 @@ mod tests {
             let (old, receiver, lease) = register_cliprdr_viewer("exchange-round");
             announce_files_to_viewers(file.list(), formats());
             admit_peer_message(old, &FETCH).unwrap();
+            assert!(serve_announced_files(old).is_some());
             drop(receiver);
             drop(lease);
-            assert!(fetched_files(old).is_none());
+            assert!(served_files(old).is_none());
             let (new, _receiver, _lease) = register_cliprdr_viewer("exchange-round");
             assert!(admit_peer_message(new, &FETCH).is_err());
         }

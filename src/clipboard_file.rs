@@ -438,7 +438,7 @@ pub mod unix_file_clip {
                 requested_format_id,
             } => {
                 log::debug!("requested format id: {}", requested_format_id);
-                let Some(files) = clipboard::fetched_files(conn_id) else {
+                let Some(files) = clipboard::serve_announced_files(conn_id) else {
                     return refusal_msg(&clip).into_iter().collect();
                 };
                 let format_data = files.lock().file_list_pdu();
@@ -486,7 +486,7 @@ pub mod unix_file_clip {
                 ..
             } => {
                 log::debug!("file contents request: stream_id: {}, list_index: {}, dw_flags: {}, n_position_low: {}, n_position_high: {}, cb_requested: {}", stream_id, list_index, dw_flags, n_position_low, n_position_high, cb_requested);
-                let Some(files) = clipboard::fetched_files(conn_id) else {
+                let Some(files) = clipboard::served_files(conn_id) else {
                     return refusal_msg(&clip).into_iter().collect();
                 };
                 return match serv_files::read_file_contents(

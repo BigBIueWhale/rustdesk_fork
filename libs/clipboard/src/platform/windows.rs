@@ -8,6 +8,7 @@
 use crate::{
     admit_peer_message,
     exchange::{descriptor_format_id, FILE_CONTENTS_FORMAT, FILE_GROUP_DESCRIPTOR_FORMAT},
+    paste_names::check_descriptor_names,
     send_data, send_data_exclude, ClipboardFile, CliprdrError, CliprdrServiceContext,
     ResultType, ERR_CODE_INVALID_PARAMETER, ERR_CODE_SEND_MSG,
     ERR_CODE_SERVER_FUNCTION_NONE,
@@ -647,43 +648,6 @@ fn refusal(msg: &ClipboardFile) -> Option<ClipboardFile> {
         }
         _ => None,
     }
-}
-
-const DESCRIPTOR_BYTES: usize = 592;
-const DESCRIPTOR_NAME_OFFSET: usize = 72;
-
-/// Explorer creates pasted files at the names in a FILEGROUPDESCRIPTORW, relative to the folder the
-/// user pasted into, and does not reject names that leave it. Unix peers separate components with
-/// `/`, so both separators split a name here.
-fn check_descriptor_names(format_data: &[u8]) -> Result<(), String> {
-    let (count, descriptors) = match format_data.get(..4) {
-        Some(count) => (
-            u32::from_le_bytes([count[0], count[1], count[2], count[3]]) as usize,
-            &format_data[4..],
-        ),
-        None => return Err("the file list is truncated".to_owned()),
-    };
-    if descriptors.len() / DESCRIPTOR_BYTES < count {
-        return Err("the file list is truncated".to_owned());
-    }
-    for descriptor in descriptors.chunks_exact(DESCRIPTOR_BYTES).take(count) {
-        let name: Vec<u16> = descriptor[DESCRIPTOR_NAME_OFFSET..]
-            .chunks_exact(2)
-            .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
-            .collect();
-        let length = name
-            .iter()
-            .position(|unit| *unit == 0)
-            .ok_or("a file name is not terminated")?;
-        let name = String::from_utf16(&name[..length])
-            .map_err(|_| "a file name is not valid Unicode".to_owned())?;
-        for component in name.split(['\\', '/']) {
-            hbb_common::path_style::PathStyle::Windows
-                .check_name(component)
-                .map_err(|error| error.to_string())?;
-        }
-    }
-    Ok(())
 }
 
 pub fn server_clip_file(

@@ -7,10 +7,16 @@
 use crate::{message_proto::FileEntry, ResultType};
 use thiserror::Error;
 
-/// ext4, APFS and NTFS all stop at or below this many UTF-16 units. A file system with a lower
-/// limit reports its own error.
-const MAX_NAME_UTF16: usize = 255;
-const MAX_REPORTED_NAME_CHARS: usize = 80;
+const MAX_WINDOWS_NAME_UTF16: usize = 255;
+/// `NAME_MAX` on Linux. Apple defines the same constant but documents that HFS and APFS may support
+/// longer names, so on every other system the file system is left to report its own limit. Both ends
+/// of a transfer from Linux are covered: a name it stores always fits.
+const MAX_UNIX_NAME_BYTES: usize = if cfg!(any(target_os = "linux", target_os = "android")) {
+    255
+} else {
+    usize::MAX
+};
+const MAX_REPORTED_CHARS: usize = 200;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PathStyle {
@@ -26,12 +32,22 @@ pub enum PathError {
         system: &'static str,
         reason: &'static str,
     },
+    #[error("\"{path}\" cannot be transferred: {error}")]
+    Listed { path: String, error: Box<PathError> },
     #[error("the transferred item has no name")]
     Unnamed,
     #[error("no destination directory is open")]
     NoDirectory,
     #[error("the other computer listed a directory outside the transferred one")]
     Outside,
+}
+
+/// Escaped, because a supplied name can contain text that rearranges the message around it.
+fn reported(name: &str) -> String {
+    name.chars()
+        .take(MAX_REPORTED_CHARS)
+        .flat_map(char::escape_debug)
+        .collect()
 }
 
 impl PathStyle {
@@ -68,8 +84,11 @@ impl PathStyle {
             _ if name == "." || name == ".." => "it refers to a directory",
             _ if name.contains('\0') => "it contains a null character",
             _ if name.contains(self.separators()) => "it contains a path separator",
-            _ if name.encode_utf16().count() > MAX_NAME_UTF16 => "it is too long",
+            Self::Unix if name.len() > MAX_UNIX_NAME_BYTES => "it is too long",
             Self::Unix => return Ok(()),
+            Self::Windows if name.encode_utf16().count() > MAX_WINDOWS_NAME_UTF16 => {
+                "it is too long"
+            }
             Self::Windows if name.contains(|c: char| c < ' ') => "it contains a control character",
             Self::Windows if name.contains(['<', '>', ':', '"', '|', '?', '*']) => {
                 "it contains one of < > : \" | ? *"
@@ -79,12 +98,7 @@ impl PathStyle {
             Self::Windows => return Ok(()),
         };
         Err(PathError::Name {
-            // Escaped, because the name can contain text that rearranges the message around it.
-            name: name
-                .chars()
-                .take(MAX_REPORTED_NAME_CHARS)
-                .flat_map(char::escape_debug)
-                .collect(),
+            name: reported(name),
             system: match self {
                 Self::Unix => "this system",
                 Self::Windows => "Windows",
@@ -171,7 +185,11 @@ pub fn check_listed_files(files: &[FileEntry], from: PathStyle, to: PathStyle) -
     }
     for file in files {
         for name in file.name.split(from.separators()) {
-            to.check_name(name)?;
+            // One name stops the whole item, so say which file it belongs to.
+            to.check_name(name).map_err(|error| PathError::Listed {
+                path: reported(&file.name),
+                error: Box::new(error),
+            })?;
         }
     }
     Ok(())
@@ -210,10 +228,16 @@ mod tests {
             assert_eq!(Unix.check_name(name), Ok(()), "{name:?}");
         }
         for name in ["", ".", "..", "/", "a/b", "/etc/passwd", "a\0b"] {
-            assert!(Unix.check_name(name).is_err(), "{name:?}");
+            assert!(Unix.check_name(name).is_err(), "{:?}", name);
         }
         assert!(Unix.check_name(&"x".repeat(255)).is_ok());
-        assert!(Unix.check_name(&"x".repeat(256)).is_err());
+        assert_eq!(
+            Unix.check_name(&"x".repeat(256)).is_err(),
+            cfg!(any(target_os = "linux", target_os = "android"))
+        );
+        // 128 characters, 256 UTF-16 units.
+        assert!(Windows.check_name(&"\u{1f4c4}".repeat(127)).is_ok());
+        assert!(Windows.check_name(&"\u{1f4c4}".repeat(128)).is_err());
     }
 
     #[test]
@@ -250,7 +274,7 @@ mod tests {
             "COM¹",
             "CONIN$",
         ] {
-            assert!(Windows.check_name(name).is_err(), "{name:?}");
+            assert!(Windows.check_name(name).is_err(), "{:?}", name);
         }
         for name in [
             "report.txt",
@@ -304,7 +328,8 @@ mod tests {
         ] {
             assert!(
                 item_destination(source, from, directory, to).is_err(),
-                "{source:?}"
+                "{:?}",
+                source
             );
         }
     }
@@ -323,12 +348,13 @@ mod tests {
             "/srv/item/../../x",
             "/srv/item/./x",
         ] {
-            assert!(destination(nested).is_err(), "{nested:?}");
+            assert!(destination(nested).is_err(), "{:?}", nested);
         }
         for nested in ["D:\\x", "C:\\srv\\..\\x"] {
             assert!(
                 nested_destination("C:\\srv", nested, Windows, "E:\\dl", Windows).is_err(),
-                "{nested:?}"
+                "{:?}",
+                nested
             );
         }
         assert!(nested_destination("/srv", "/srv/C:\\Windows", Unix, "E:\\dl", Windows).is_err());
@@ -352,20 +378,29 @@ mod tests {
             &["../a"],
             &["d/"],
         ] {
-            assert!(!check(names, Unix, Unix), "{names:?}");
+            assert!(!check(names, Unix, Unix), "{:?}", names);
         }
         for name in ["d/a\\..\\..\\b", "d/a:b", "d/NUL", "d. /a", "C:/a"] {
-            assert!(!check(&[name], Unix, Windows), "{name:?}");
+            assert!(!check(&[name], Unix, Windows), "{:?}", name);
         }
     }
 
     #[test]
     fn reported_names_are_escaped_and_bounded() {
         let error = Windows
-            .check_name(&format!("\u{202e}\n{}:", "x".repeat(200)))
+            .check_name(&format!("\u{202e}\n{}:", "x".repeat(1000)))
             .unwrap_err()
             .to_string();
-        assert!(error.starts_with("\"\\u{202e}\\n"), "{error}");
-        assert!(error.chars().count() < 200, "{error}");
+        assert!(error.starts_with("\"\\u{202e}\\n"), "{}", error);
+        assert!(error.chars().count() < 400, "{}", error);
+
+        let error = check_listed_files(&[entry("ok"), entry("drivers/i2c/aux.c")], Unix, Windows)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.starts_with("\"drivers/i2c/aux.c\" cannot be transferred: \"aux.c\""),
+            "{}",
+            error
+        );
     }
 }

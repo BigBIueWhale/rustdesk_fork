@@ -16951,25 +16951,28 @@ or release closure follows.
 
 ### R-S19/R-S8 — a viewer's files and clipboard against a hostile controlled machine
 
-**SOURCE CORRECTED; NOT COMPILED OR RUN; NATIVE WINDOWS/macOS/LINUX EVIDENCE AND INDEPENDENT
-REVIEW OPEN.**
+**SOURCE CORRECTED AFTER ONE INDEPENDENT REVIEW; NOT COMPILED OR RUN; NATIVE WINDOWS/macOS/LINUX
+EVIDENCE OPEN.**
 Downloads: a name listed by the host can no longer choose where a file lands. Dart passes the
 chosen directory and the source path; `libs/hbb_common/src/path_style.rs` takes one component from
 the source, checks it against the rules of the system that will create it, and joins it. Nested
 empty directories and every component of a recursive listing pass the same check. Ordinary Unix
-names (`a:b`, `a\b`, newlines, `aux`) still transfer to Unix; Windows refuses them by name.
+names (`a:b`, `a\b`, newlines, `aux`) still transfer to Unix. Windows refuses them, and one such
+name (`aux.c`) stops a whole folder; the job now shows which file it was.
 
 Clipboard: only a Remote session with the live view-only, option and host-permission state open
 exchanges anything, for every CLIPRDR variant and for text in both directions. Each file-clipboard
 route owns its exchange (`libs/clipboard/src/exchange.rs`): the list announced to that connection,
-the list its peer fetched, and the requests this computer still has outstanding. The process-wide
-Unix file list and the shared Windows list are gone; Windows serves no other clipboard format. The
-controlled side runs the same exchange. On macOS a paste target is used once, by the connection the
-paste belongs to. On Windows a pasted file list whose names leave the target folder is refused.
+the list it was last sent, and the requests this computer still has outstanding. The process-wide
+Unix file list and the shared Windows list are gone. A withdrawn list is released in the C code too,
+and Windows serves no other clipboard format. Every content request has its own id, so a late answer
+cannot fill a later one. The controlled side runs the same exchange. On macOS a paste target is used
+once, by the connection the paste belongs to. On Windows a pasted file list whose names leave the
+target folder is refused (`paste_names.rs`), and only the clipboard thread touches the offered object.
 
 Open: compile and focused tests on Linux, Windows (C and Rust) and macOS; installed file copy in
-both directions with a hostile peer on each; the harness and `src/server` follow-ups named in the
-audit entry. Following the host's current display and the terminal-tab limit are separate work.
+both directions with a hostile peer on each; the `src/server` follow-ups named in the audit entry.
+Following the host's current display and the terminal-tab limit are separate work.
 
 ### R-S11ha/R-S11e-239 — exact-command CM file-job log ownership (2026-08-20)
 

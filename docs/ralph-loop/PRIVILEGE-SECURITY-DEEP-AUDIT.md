@@ -154070,7 +154070,7 @@ Every value the host supplies that reaches the viewer's files or clipboard, afte
 | Format list | clipboard offer | open Remote session in focus; two known formats on Windows |
 | File list | FUSE tree, macOS paste, Explorer | one outstanding request; relative names only |
 | File contents | the waiting read | matching connection, stream and requested size |
-| Requested format, index, offset | local reads | list announced to and fetched by that connection |
+| Requested format, index, offset | local reads | list announced to and last sent to that connection |
 | Text and images | clipboard | open Remote session, permission revision (R-S11ec) |
 
 Ownership. A route is minted per network round and never reused, so its exchange cannot outlive the
@@ -154094,11 +154094,44 @@ Not done here, and why:
 - `src/flutter.rs` `send_clipboard_msg` keeps an unreachable file branch.
 - `flutter/lib/web/bridge.dart` lacks `sessionCreateTransferredDir`, as it already lacks four other
   functions shared code calls. There is no `flutter/web` target.
-- `scripts/test-fuse-response-dispatch.rs` drives an unsolicited file list and must first send a
-  format list on a registered route. `scripts/run-linux-fuse-read-test.py` pins the hash of the
-  removed process-wide list and needs that comparison retired.
 - A queued Linux SetFiles write has no permission revision, unlike text: a file offer admitted just
   before the option closes can still be published.
 - File names are shown unescaped, so a bidirectional override can disguise an extension.
 
 FollowCurrentDisplay and the terminal-tab limit from the same audit moved to other lanes.
+
+#### Independent review of that slice, and the corrections
+
+Verified against the code; still source reasoning, with nothing compiled or run.
+
+1. Windows, blocking. Retirement cleared only the Rust state, and a request was marked fetched before
+   the C code had built anything. Copy X and let the host fetch it, turn the option off and on, copy
+   Y, then copy text: the next list request failed in C and index 0 still read X. Both retirement
+   paths and the start of every request now release the C list. A list becomes readable only when its
+   successful answer is sent, which the C code does after publishing the list.
+2. A content answer that arrived after its request timed out could fill a later request, because
+   Windows sent the truncated stream pointer and macOS the list index as the id. Each request now has
+   its own id. File list answers have no id in the protocol. The connection is ordered and each
+   request gets one answer, so an abandoned request stays queued for 30 seconds to take its own.
+   A peer that never answers therefore costs at most the next paste within that window.
+3. Windows, use after free. A stop during `CliprdrDataObject_GetData` empties the clipboard, which
+   drops our reference and the one OLE called on (Wine's `render_format` shows OLE taking no other).
+   `GetData` now holds its own. `CliprdrStream_Read` is the only other object method that waits; its
+   caller owns the reference that `GetData` added for the medium, so the same stop cannot free it.
+4. The other three Windows faults had one cause: several threads used `data_obj`. Only the clipboard
+   thread does now. `empty_cliprdr` posts to it, and the shared named mutex is gone. It empties the
+   clipboard only when the clipboard's owner window belongs to that thread, so something the local
+   user copied is left alone. A failed `init_cliprdr` is now released once, by the context's owner.
+5. `msg_flags` 0x10001 skipped the length check and was success to C, which keeps 16 bits. Only an
+   exact failure is exempt now.
+6. `check_descriptor_names` moved to `paste_names.rs`, where Linux tests can run it. In edition 2018
+   a lone literal in `assert!` is not formatted, so the `path_style` messages now pass arguments. The
+   APFS length claim was wrong: Apple documents that HFS and APFS may exceed `NAME_MAX`.
+7. `verify.sh` counted source lines next to `is_default()` as proof of the clipboard gate. That check
+   is deleted. The FUSE dispatch comparison embedded a copy of the old dispatcher, and the serving
+   comparison pinned a hash of the old file list; neither can build against the new library, so both
+   are deleted and the cases now contrast requested with unrequested answers.
+
+Tests added or strengthened, all unrun: the clipboard library lane selects 27 cases, the FUSE process
+lane 44 and the file-navigation lane 132. `dart-verify.sh` runs the `path_style`, hostile-host and
+dispatcher cases, because only it builds the main crate with `unix-file-copy-paste`.

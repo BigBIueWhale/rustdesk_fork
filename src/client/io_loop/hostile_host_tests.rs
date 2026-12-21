@@ -229,13 +229,20 @@ async fn copied_files_answer_only_an_open_remote_session() {
 async fn a_listing_with_an_escaping_name_ends_its_download() {
     let fixture = Fixture::new();
     let (mut viewer, mut host) = keyed_pair().await;
+    let long = "x".repeat(256);
     for names in [
         &["/etc/passwd"][..],
         &["../outside"],
         &["ok", "nested/../../outside"],
-        &["nested//file"],
         &["nul\0byte"],
         &["ok", ""],
+        // The checks on the receive job alone accept each of these.
+        &["./file"],
+        &["nested/./file"],
+        &["nested//file"],
+        &["nested/"],
+        &["ok", "nested/."],
+        &[long.as_str()],
     ] {
         let mut remote = remote(ConnType::FILE_TRANSFER);
         remote.write_jobs.push(fs::TransferJob::new_write(

@@ -112,7 +112,7 @@ fn a_host_reads_only_files_announced_to_its_session() {
         assert_eq!(send(conn_id, read_request()), refused_read());
     }
 
-    // Reading by index means nothing before the list was fetched, and no other format is offered.
+    // Reading by index means nothing before the list was sent, and no other format is offered.
     assert_eq!(send(told, read_request()), refused_read());
     for format in [1, 13, FILECONTENTS_FORMAT_ID] {
         assert_eq!(send(told, list_request(format)), refused_list());
@@ -153,22 +153,50 @@ fn controlled_announcements_stay_on_the_controlled_side() {
     assert_eq!(fetch(ClipboardSide::Client, viewer), refused_list());
 }
 
+/// Preparing the clipboard filesystem creates its mount point, with or without a FUSE device, so
+/// the directory shows whether a file list got that far.
 #[test]
-fn an_unsolicited_file_list_never_reaches_the_clipboard_filesystem() {
+fn only_a_requested_file_list_reaches_the_clipboard_filesystem() {
+    use clipboard::platform::unix::{
+        fuse::{get_exclude_paths, uninit_fuse_context},
+        get_local_format,
+    };
+
     let _turn = ROUTES.lock().unwrap();
-    use clipboard::platform::unix::fuse::is_fuse_context_inited;
-    let (viewer, _receiver, _route) = register_cliprdr_viewer("file-exchange-unsolicited");
-    assert!(!is_fuse_context_inited(true));
+    let mount_point = std::path::PathBuf::from(get_exclude_paths(true).as_str());
+    assert!(!mount_point.exists(), "another test left {mount_point:?}");
+    let (viewer, _receiver, _route) = register_cliprdr_viewer("file-exchange-requested");
+    let send =
+        |conn_id, clip| unix_file_clip::serve_clip_messages(ClipboardSide::Client, clip, conn_id);
+    let list = ClipboardFile::FormatDataResponse {
+        msg_flags: 1,
+        format_data: vec![0; 4],
+    };
     for conn_id in [viewer, 0] {
-        let replies = unix_file_clip::serve_clip_messages(
-            ClipboardSide::Client,
-            ClipboardFile::FormatDataResponse {
-                msg_flags: 1,
-                format_data: vec![0; 4],
-            },
-            conn_id,
-        );
-        assert!(replies.is_empty());
+        assert!(send(conn_id, list.clone()).is_empty());
+        assert!(!mount_point.exists());
     }
-    assert!(!is_fuse_context_inited(true));
+
+    let formats = [FILEDESCRIPTOR_FORMAT_ID, FILECONTENTS_FORMAT_ID]
+        .map(|id| (id, get_local_format(id).unwrap()));
+    let request = send(
+        viewer,
+        ClipboardFile::FormatList {
+            format_list: formats.to_vec(),
+        },
+    );
+    assert_eq!(
+        request,
+        vec![clip_2_msg(list_request(FILEDESCRIPTOR_FORMAT_ID))]
+    );
+    assert!(!mount_point.exists());
+    assert!(send(viewer, list.clone()).is_empty());
+    let reached = mount_point.exists();
+    uninit_fuse_context(true);
+    if reached {
+        std::fs::remove_dir(&mount_point).unwrap();
+    }
+    assert!(reached, "the answer to a request is used");
+    assert!(send(viewer, list).is_empty());
+    assert!(!mount_point.exists(), "one request takes one answer");
 }

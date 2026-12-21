@@ -9,12 +9,17 @@ import argparse
 import datetime
 import subprocess
 import re
+import runpy
 import platform
 from pathlib import Path
 import shutil
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
 g_indent_unit = "\t"
+# Both come from FORK_VERSION (docs/VERSIONING.md) through init_global_vars().
 g_version = ""
+g_fork_version = ""
 APP_NAME_IDENTIFIER_RE = re.compile(r"^[A-Za-z](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?$")
 # Placeholder only: init_global_vars() overwrites this with the built exe's deterministic --build-date
 # (SOURCE_DATE_EPOCH-derived) before any consumer reads it. Kept wall-clock-free so no build-day value
@@ -47,7 +52,7 @@ def _reproducible_epoch():
     # R-B2: wall-clock time must NEVER enter the .msi bytes. Honor SOURCE_DATE_EPOCH (the same epoch the
     # Debian + Android builds pin, exported by build-windows.ps1); fall back to now() only for a
     # non-reproducible dev build (build-windows.ps1 warns when SDE is unset). Single source of truth for
-    # every date/revision the .msi embeds, so no ad-hoc datetime.now() can re-introduce a build-day leak.
+    # every date the .msi embeds, so no ad-hoc datetime.now() can re-introduce a build-day leak.
     sde = os.environ.get("SOURCE_DATE_EPOCH")
     return int(sde) if sde else int(datetime.datetime.now().timestamp())
 
@@ -59,11 +64,6 @@ def _reproducible_utc_date(fmt="%Y%m%d"):
         _reproducible_epoch(), datetime.timezone.utc
     ).strftime(fmt)
 
-
-def default_revision_version():
-    # R-B2 reproducibility: honor SOURCE_DATE_EPOCH (epoch seconds) instead of the wall-clock now(), so the .msi's
-    # revision version (and thus its bytes) is deterministic across builds. build-windows.ps1 sets SOURCE_DATE_EPOCH.
-    return int(_reproducible_epoch() / 60)
 
 def make_parser():
     parser = argparse.ArgumentParser(description="Msi preprocess script.")
@@ -91,12 +91,6 @@ def make_parser():
     )
     parser.add_argument(
         "--app-name", type=str, default="RustDesk", help="The app name."
-    )
-    parser.add_argument(
-        "-v", "--version", type=str, default="", help="The app version."
-    )
-    parser.add_argument(
-        "--revision-version", type=int, default=default_revision_version(), help="The revision version."
     )
     parser.add_argument(
         "-m",
@@ -182,11 +176,9 @@ def gen_auto_component(app_name, dist_dir):
 def gen_pre_vars(args, dist_dir):
     def func(lines, index_start):
         upgrade_code = uuid.uuid5(uuid.NAMESPACE_OID, app_name + ".exe")
-        # ProductCode: WiX 4 auto-generates a *new random* ProductCode on every build when the
-        # <Package> element omits it -> a same-version rebuild yields different .msi bytes and the
-        # recorded-SHA bar (R-B2) cannot be met. Pin it to a deterministic uuid5 of name+version:
-        # stable for a given version (byte-reproducible), yet still distinct per version so the
-        # major-upgrade path (Fragments/Upgrades.wxs) still detects + replaces the older install.
+        # A major upgrade needs a new ProductCode, or Windows Installer refuses it with error 1638.
+        # WiX 4 generates a random one when <Package> omits it, which breaks reproducible builds
+        # (R-B2). g_version is unique to the fork release, so this code is too, and a rebuild repeats it.
         product_code = uuid.uuid5(uuid.NAMESPACE_OID, app_name + "-" + g_version + ".msi")
 
         indent = g_indent_unit * 1
@@ -238,7 +230,7 @@ def gen_upgrade_info():
         upgrade_id = uuid.uuid5(uuid.NAMESPACE_OID, app_name + ".exe")
         to_insert_lines = [
             f'{indent}<Upgrade Id="{upgrade_id}">\n',
-            f'{indent}{g_indent_unit}<UpgradeVersion Property="OLD_VERSION_FOUND" Minimum="{major}.0.0" Maximum="{major}.99.99" IncludeMinimum="yes" IncludeMaximum="yes" OnlyDetect="no" IgnoreRemoveFailure="yes" MigrateFeatures="yes" />\n',
+            f'{indent}{g_indent_unit}<UpgradeVersion Property="OLD_VERSION_FOUND" Minimum="{major}.0.0" Maximum="{g_version}" IncludeMinimum="yes" IncludeMaximum="yes" OnlyDetect="no" IgnoreRemoveFailure="yes" MigrateFeatures="yes" />\n',
             f"{indent}</Upgrade>\n",
         ]
 
@@ -345,7 +337,7 @@ def gen_custom_ARPSYSTEMCOMPONENT_True(args, dist_dir):
             f'{indent}<RegistryValue Type="string" Name="DisplayIcon" Value="[App.InstallFolder]{args.app_name}.exe" />\n'
         )
         lines_new.append(
-            f'{indent}<RegistryValue Type="string" Name="DisplayVersion" Value="{g_version}" />\n'
+            f'{indent}<RegistryValue Type="string" Name="DisplayVersion" Value="{g_fork_version}" />\n'
         )
         lines_new.append(
             f'{indent}<RegistryValue Type="string" Name="Publisher" Value="{args.manufacturer}" />\n'
@@ -354,7 +346,7 @@ def gen_custom_ARPSYSTEMCOMPONENT_True(args, dist_dir):
         # DATE-granular non-determinism that PASSES an in-run double-build (both halves run the same
         # calendar day) yet breaks the recorded-SHA bar ACROSS days -- proven when a Jul-2 vs Jul-3
         # rebuild of byte-identical source diverged here, and here alone. Derive it from
-        # SOURCE_DATE_EPOCH like the revision version. (Windows Installer still records the REAL install
+        # SOURCE_DATE_EPOCH. (Windows Installer still records the REAL install
         # date into the ARP key when the user installs; this static value is only the build stamp.)
         installDate = _reproducible_utc_date("%Y%m%d")
         lines_new.append(
@@ -467,7 +459,7 @@ def prepare_resources():
         return False
 
 
-def init_global_vars(dist_dir, app_name, args):
+def init_global_vars(dist_dir, app_name):
     dist_app = dist_dir.joinpath(app_name + ".exe")
 
     def read_process_output(args):
@@ -481,19 +473,17 @@ def init_global_vars(dist_dir, app_name, args):
         return output.decode("utf-8").strip()
 
     global g_version
+    global g_fork_version
     global g_build_date
-    g_version = args.version.replace("-", ".")
-    if g_version == "":
-        g_version = read_process_output("--version")
-    version_pattern = re.compile(r"\d+\.\d+\.\d+.*")
-    if not version_pattern.match(g_version):
-        print(f"Error: version {g_version} not found in {dist_app}")
-        return False
-    if g_version.count(".") == 2:
-        # https://github.com/dotnet/runtime/blob/5535e31a712343a63f5d7d796cd874e563e5ac14/src/libraries/System.Private.CoreLib/src/System/Version.cs
-        if args.revision_version < 0 or args.revision_version > 2147483647:
-            raise ValueError(f"Invalid revision version: {args.revision_version}")    
-        g_version = f"{g_version}.{args.revision_version}"
+    identity = runpy.run_path(str(REPO_ROOT / "scripts/package-identity.py"))["load"](REPO_ROOT)
+    # The package must not name a release that its application does not.
+    for option, field in (("--version", "base_version"), ("--fork-version", "fork_version")):
+        reported = read_process_output(option)
+        if reported != identity[field]:
+            print(f"Error: {dist_app} {option} reports {reported!r}, not {identity[field]!r}")
+            return False
+    g_version = identity["msi_version"]
+    g_fork_version = identity["fork_version"]
 
     g_build_date = read_process_output("--build-date")
     build_date_pattern = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}")
@@ -557,7 +547,7 @@ if __name__ == "__main__":
     if not prepare_resources():
         sys.exit(-1)
 
-    if not init_global_vars(dist_dir, app_name, args):
+    if not init_global_vars(dist_dir, app_name):
         sys.exit(-1)
 
     update_license_file(app_name)

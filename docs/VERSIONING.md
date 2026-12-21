@@ -4,8 +4,8 @@ The hardened fork carries **two** version identities, deliberately kept separate
 
 | Identity | Value | Lives in | Purpose |
 |---|---|---|---|
-| **App / wire / package version** | `1.4.7` | `Cargo.toml` `version` (Cargo exposes it as `CARGO_PKG_VERSION`; `build.rs` emits `OUT_DIR/version.rs`; `flutter/pubspec.yaml`; the `.deb`/`.apk`/`.exe`/`.msi` package version) | The upstream RustDesk base the fork derives from. It is the **wire/protocol version** peers exchange for feature-negotiation (`hbb_common::get_version_number`), so it must track the upstream base. The root build script generates `VERSION` and `BUILD_DATE` only under Cargo's target-owned build-script `OUT_DIR`, never as Rust source in the checkout. **Do not** change it to encode fork releases. |
-| **Fork release** | `1.4.7-hardened.N` | `FORK_VERSION` (repo root — the single source of truth) | The fork's own release identity, distinguishing successive releases built on the same upstream base. It is the human-readable NAME of a release: the release title, the `CHANGELOG.md` heading, the `dist/SHA256SUMS` header, and `rustdesk --fork-version` (embedded via `build.rs` → `RUSTDESK_FORK_VERSION`). The build script requires one canonical newline-terminated value whose base equals `CARGO_PKG_VERSION`; missing, unreadable, empty, multiline, malformed, or mismatched input aborts every platform build. The canonical GitHub release tag is `fork-version-<version>-commit-<full-sha>`; it binds the fork identity and exact source commit in one ref. `rustdesk --version` prints the **app** version (`1.4.7`) — the machine/tooling contract (e.g. the MSI build). |
+| **App / wire version** | `1.4.7` | `Cargo.toml` `version` (Cargo exposes it as `CARGO_PKG_VERSION`; `build.rs` emits `OUT_DIR/version.rs`), and the version name in `flutter/pubspec.yaml` | The upstream RustDesk base the fork derives from. It is the **wire/protocol version** peers exchange for feature-negotiation (`hbb_common::get_version_number`), so it must track the upstream base. `rustdesk --version` prints it, always numeric. The root build script generates `VERSION` and `BUILD_DATE` only under Cargo's target-owned build-script `OUT_DIR`, never as Rust source in the checkout. **Do not** change it to encode fork releases. |
+| **Fork release** | `1.4.7-hardened.N` | `FORK_VERSION` (repo root — the single source of truth) | The fork's own release identity, distinguishing successive releases built on the same upstream base. It is the release title, the `CHANGELOG.md` heading, the `dist/SHA256SUMS` header, and `rustdesk --fork-version` (embedded via `build.rs` → `RUSTDESK_FORK_VERSION`). Every [package version](#package-versions) derives from it. The build script requires one canonical newline-terminated value whose base equals `CARGO_PKG_VERSION`; missing, unreadable, empty, multiline, malformed, or mismatched input aborts every platform build. The canonical GitHub release tag is `fork-version-<version>-commit-<full-sha>`; it binds the fork identity and exact source commit in one ref. |
 
 ## The fork-release string
 
@@ -28,6 +28,58 @@ Why two identities: the wire version must stay a plain upstream `M.m.p` so peer 
 keeps working, while releases of the fork on that same base still need to be told apart. Encoding the
 fork release into the wire version would either break negotiation or make two different builds
 indistinguishable — so they are separate, and `FORK_VERSION` is the one you bump.
+
+## Package versions
+
+Each package manager decides by its own version whether a package is an update. `scripts/package-identity.py`
+derives all of them from `FORK_VERSION`, and nothing else sets one. For `<major>.<minor>.<patch>-hardened.<N>`:
+
+| Package | Version | Why this form |
+|---|---|---|
+| Debian `Version` | the fork release itself, `1.4.7-hardened.7` | `hardened.7` is the Debian revision. A version with a revision [sorts after](https://manpages.debian.org/bookworm/dpkg-dev/deb-version.7.en.html) the same version without one, and numbers inside it compare as numbers. |
+| MSI `ProductVersion` | `<major>.<minor>.<patch × 1000 + N>`, `1.4.7007` | Windows Installer [compares only the first three fields](https://learn.microsoft.com/en-us/windows/win32/msi/productversion), with maxima 255, 255 and 65535. |
+| MSI `ProductCode` | a UUID of the name and `ProductVersion` | A major upgrade [needs a new code](https://learn.microsoft.com/en-us/windows/win32/msi/major-upgrades). With the old one, Windows Installer stops with error 1638. The `UpgradeCode` never changes. |
+| Android `versionCode` | the digits `M mm pp A NNN`: major, minor, patch, ABI, N; `104072007` for arm64 | Android allows [at most 2100000000](https://developer.android.com/studio/publish/versioning). Flutter adds the ABI digit to each split APK, 2 for arm64 and 4 for x86_64. `versionName` is the fork release. |
+
+These forms hold up to major 20, minor 99, patch 64 and N 999. The packaging scripts refuse a larger
+`FORK_VERSION`; a fork that needs one must first choose a new form that still sorts after every older release.
+
+The build number after `+` in `flutter/pubspec.yaml` is not a release number. On Windows it is the fourth
+field of the file version of `rustdesk.exe`, and it must not go down while the base stays the same:
+Windows Installer keeps an installed file whose version is higher.
+
+### Upgrades
+
+`hardened.1` to `hardened.6` all carry the same package versions, so they do not reliably replace one
+another. Every later release replaces every earlier one:
+
+| From → to | Debian `Version` | MSI `ProductVersion` | Android `versionCode` (arm64) |
+|---|---|---|---|
+| released `1.4.7-hardened.1` … `.6` → `1.4.7-hardened.7` | `1.4.7` → `1.4.7-hardened.7` | `1.4.7` → `1.4.7007` | `2065` → `104072007` |
+| `1.4.7-hardened.7` → `1.4.7-hardened.8` | `1.4.7-hardened.7` → `1.4.7-hardened.8` | `1.4.7007` → `1.4.7008` | `104072007` → `104072008` |
+| `1.4.7-hardened.8` → `1.4.8-hardened.1` | `1.4.7-hardened.8` → `1.4.8-hardened.1` | `1.4.7008` → `1.4.8001` | `104072008` → `104082001` |
+| `1.4.8-hardened.1` → `1.5.0-hardened.1` | `1.4.8-hardened.1` → `1.5.0-hardened.1` | `1.4.8001` → `1.5.1` | `104082001` → `105002001` |
+
+`scripts/test-package-identity.py` checks this order for many more pairs, under each platform's own rules.
+
+One Windows case needs a manual step. Up to `hardened.5`, `rustdesk-setup.exe` copied the application itself
+instead of installing the MSI, so Windows Installer does not know that installation. The interactive setup
+detects it and asks you to uninstall it first. `--silent-install` does not detect it, so uninstall it before a
+silent installation.
+
+### Downgrades
+
+| Platform | Installing an older release over a newer one |
+|---|---|
+| Debian | `apt` asks first, and refuses with `-y` unless `--allow-downgrades` is given. From `hardened.7` on, the package itself refuses in its `preinst` script, and the installed release starts again. The packages up to `hardened.6` have no such check: `dpkg -i` only warns, and `apt` installs them if you confirm. |
+| Windows | Refused with "A newer version of RustDesk is already installed", for the packages up to `hardened.6` as well. |
+| Android | Refused by the system, for the packages up to `hardened.6` as well. |
+
+To go back on purpose, remove the installed release first. Removing keeps the host password on Debian and
+Windows ([deployment guide](DEPLOYMENT.md#operational-notes)); on Android it deletes all app data.
+
+Two builds that share one `FORK_VERSION` are the same release to every package manager. On Windows the
+second one stops with error 1638, so uninstall the first when you test unreleased builds.
 
 ## Preparing a release
 
@@ -84,5 +136,5 @@ policy. It verifies all uploaded assets before publishing and revalidates the im
 result. A failure retains its tag/draft state for reconciliation. Build and verification
 do not authorize publication.
 
-Read the fork identity through `scripts/fork-version.sh` (`fork_version`) rather than
-hardcoding it in downstream tools.
+Read the fork identity through `scripts/fork-version.sh` (`fork_version`), and package versions through
+`scripts/package-identity.py`, rather than hardcoding them in downstream tools.

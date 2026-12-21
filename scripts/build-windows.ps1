@@ -1509,6 +1509,12 @@ if /I "%~1"=="build" (
         }
         $zeroRows = @(Read-MsiRows $database "SELECT ``File`` FROM ``File`` WHERE ``File`` = '__rustdesk_absent__'" @('string'))
         if ($zeroRows.Count -ne 0) { Die 'MSI query zero-row behavior is invalid' }
+        $identityVersion = [string](& $PYTHON_EXE -I -S scripts\package-identity.py msi_version)
+        if ($LASTEXITCODE -ne 0) { Die 'FORK_VERSION has no Windows Installer version' }
+        $versionRows = @(Read-MsiRows $database "SELECT ``Value`` FROM ``Property`` WHERE ``Property`` = 'ProductVersion'" @('string'))
+        if ($versionRows.Count -ne 1 -or $versionRows[0].Values[0] -cne $identityVersion) {
+            Die 'MSI ProductVersion differs from FORK_VERSION'
+        }
         $cabinetReference = $mediaRows[0].Values[2]
         if ($cabinetReference -cnotmatch '^#[A-Za-z_][A-Za-z0-9_.]{0,61}$') {
             Die 'MSI Media table cabinet is not one canonical case-sensitive embedded stream reference'

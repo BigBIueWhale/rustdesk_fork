@@ -14,22 +14,13 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
 }
 
-def localProperties = new Properties()
-def localPropertiesFile = rootProject.file('local.properties')
-if (localPropertiesFile.exists()) {
-    localPropertiesFile.withReader('UTF-8') { reader ->
-        localProperties.load(reader)
-    }
-}
-
-def flutterVersionCode = localProperties.getProperty('flutter.versionCode')
-if (flutterVersionCode == null) {
-    flutterVersionCode = '1'
-}
-
-def flutterVersionName = localProperties.getProperty('flutter.versionName')
-if (flutterVersionName == null) {
-    flutterVersionName = '1.0'
+// FORK_VERSION is the one source of the package version (docs/VERSIONING.md).
+String packageIdentity(String field) {
+    def repository = rootProject.file("../..")
+    return providers.exec {
+        it.workingDir = repository
+        commandLine("python3", "-I", "-S", "scripts/package-identity.py", field)
+    }.standardOutput.asText.get().trim()
 }
 
 // Add rustls-platform-verifier Android support
@@ -106,8 +97,9 @@ android {
         applicationId "com.carriez.flutter_hbb"
         minSdkVersion 24
         targetSdkVersion 33
-        versionCode flutterVersionCode.toInteger()
-        versionName flutterVersionName
+        // Flutter adds 1000 * ABI to the versionCode of each split APK.
+        versionCode packageIdentity("android_version_code").toInteger()
+        versionName packageIdentity("fork_version")
         testInstrumentationRunner "com.carriez.flutter_hbb.ControlledCmStopInstrumentation"
     }
 

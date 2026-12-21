@@ -9682,7 +9682,8 @@ if [ -n "$r1a" ]; then echo "  FAIL R1(a) pre-key first-step short deadline:$r1a
 # FORK_VERSION file; assert (a) it exists + is well-formed + its base equals Cargo.toml's version (no
 # drift between the fork release string and the app/wire/package version), (b) CHANGELOG.md's top
 # '## <version>' entry names it, (c) the binary can report it (build.rs emits RUSTDESK_FORK_VERSION and
-# --fork-version prints it; --version stays the numeric app version), and (d) the scheme doc exists.
+# --fork-version prints it; --version stays the numeric app version), (d) the scheme doc exists, and
+# (e) the package versions derived from it grow with every release under each platform's own order.
 ver_gate=
 fork_ver="$(fork_version 2>/dev/null)" || ver_gate="$ver_gate FORK_VERSION-missing-or-malformed"
 [ -f CHANGELOG.md ] || ver_gate="$ver_gate CHANGELOG.md-missing"
@@ -9698,12 +9699,13 @@ grep -qF 'env!("RUSTDESK_FORK_VERSION")' src/core_main.rs || ver_gate="$ver_gate
 if grep -qF 'option_env!("RUSTDESK_FORK_VERSION")' src/core_main.rs; then
   ver_gate="$ver_gate --fork-version-runtime-fallback"
 fi
-# res/msi/preprocess.py runs `rustdesk --version` and needs a NUMERIC version embedded in the binary
-# (it becomes the WiX ProductVersion); so --version MUST print crate::VERSION verbatim (the app
-# version), never the fork string. The MSI packaging depends on this numeric --version; the fork
-# identity lives on the separate `--fork-version` so the two never collide.
+# res/msi/preprocess.py runs `rustdesk --version` and requires the base version of FORK_VERSION, so
+# --version MUST print crate::VERSION verbatim (the app version), never the fork string. The fork
+# identity lives on the separate `--fork-version`, which preprocess.py checks as well.
 grep -qF 'println!("{}", crate::VERSION);' src/core_main.rs || ver_gate="$ver_gate --version-not-numeric"
 [ -f docs/VERSIONING.md ]                           || ver_gate="$ver_gate docs/VERSIONING.md-missing"
+python3 -I -B -S scripts/test-package-identity.py >/dev/null 2>&1 || ver_gate="$ver_gate package-versions-not-monotonic"
+python3 -I -B -S scripts/package-identity.py msi_version >/dev/null || ver_gate="$ver_gate FORK_VERSION-has-no-package-version"
 if [ -n "$ver_gate" ]; then
   echo "  FAIL fork-versioning (docs/VERSIONING.md):$ver_gate"; rc=1
 else
@@ -13737,7 +13739,7 @@ fi
 echo "== (6) .msi generator determinism (R-B2) =="
 # The WiX .msi generator (res/msi/preprocess.py) MUST emit DETERMINISTIC GUIDs + a sorted component
 # order, so a same-host same-version .msi rebuild is byte-identical (the recorded-SHA bar, R-B2). Every
-# GUID is a uuid5 of a STABLE key (ProductCode=name+version, components=relpath, UpgradeCode/upgrade-id=
+# GUID is a uuid5 of a STABLE key (ProductCode=name+release version, components=relpath, UpgradeCode/upgrade-id=
 # name) and the dist glob is sorted; NO uuid.uuid4() call (random per build) survives -- incl. the
 # rename-path replace_component_guids_in_wxs. Package.wxs pins the ProductCode attr (else WiX 4
 # auto-generates a fresh ProductCode each build). Guards the f2f7eb2 + line-541 determinism fixes.
@@ -13748,8 +13750,8 @@ grep -qF 'comp_guid = uuid.uuid5' res/msi/preprocess.py                 || r_b2m
 grep -qF 'sorted(path.glob' res/msi/preprocess.py                       || r_b2msi="$r_b2msi glob-not-sorted"
 grep -qF 'upgrade_id = uuid.uuid5' res/msi/preprocess.py                || r_b2msi="$r_b2msi upgradeid-not-uuid5"
 grep -qF 'ProductCode="$(var.ProductCode)"' res/msi/Package/Package.wxs || r_b2msi="$r_b2msi wxs-ProductCode-unpinned"
-# R-B2 (2026-07-03 InstallDate fix): NO wall-clock date may enter the .msi. The ARP InstallDate and the
-# MSI revision version MUST derive from SOURCE_DATE_EPOCH -- a wall-clock date is DATE-granular, so it
+# R-B2 (2026-07-03 InstallDate fix): NO wall-clock date may enter the .msi. The ARP InstallDate
+# MUST derive from SOURCE_DATE_EPOCH -- a wall-clock date is DATE-granular, so it
 # slips PAST the in-run double-build (both halves run the same calendar day) yet breaks the recorded-SHA
 # bar ACROSS days (proven: a Jul-2 vs Jul-3 rebuild of byte-identical source diverged in this ONE field).
 grep -qF 'installDate = _reproducible_utc_date' res/msi/preprocess.py         || r_b2msi="$r_b2msi InstallDate-not-SDE-derived"
@@ -13766,13 +13768,12 @@ import preprocess
 epoch = int(os.environ['SOURCE_DATE_EPOCH'])
 expected_date = datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).strftime('%Y%m%d')
 assert preprocess._reproducible_utc_date('%Y%m%d') == expected_date
-assert preprocess.default_revision_version() == epoch // 60
 PY
 else
   echo "  note R-B2 .msi date behavioral proof skipped (python3 absent on this host); token guards still enforced"
 fi
 if [ -n "$r_b2msi" ]; then echo "  FAIL R-B2 .msi-generator determinism:$r_b2msi"; rc=1; else
-  echo "  ok  R-B2 .msi generator -> deterministic GUIDs+order (ProductCode/component/upgrade uuid5, sorted glob, no uuid4 calls, Package.wxs pins ProductCode; InstallDate+revision from SOURCE_DATE_EPOCH, no wall-clock date)"; fi
+  echo "  ok  R-B2 .msi generator -> deterministic GUIDs+order (ProductCode/component/upgrade uuid5, sorted glob, no uuid4 calls, Package.wxs pins ProductCode; InstallDate from SOURCE_DATE_EPOCH, no wall-clock date)"; fi
 
 echo "== (6b) R-B2 post-process canonicalizers (.exe + .msi) =="
 r_b2post=

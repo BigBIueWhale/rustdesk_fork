@@ -1313,6 +1313,7 @@ readonly MEDIA_GUEST_SOURCE="$SCRIPT_DIR/verifier-media-guest.py"
 readonly MEDIA_KERNEL_PACKAGE="$INPUT_CHECKOUT/online/candidates/verifier-media-kernel/linux-image-6.1.0-50-amd64_6.1.176-1_amd64.deb"
 readonly VM_HOST_NETWORK_SOURCE="$SCRIPT_DIR/vm-host-network.py"
 readonly VM_HOST_NETWORK_TEST="$SCRIPT_DIR/test-vm-host-network.py"
+readonly VM_RUN_SOCKETS_SOURCE="$SCRIPT_DIR/vm-run-sockets.py"
 readonly LEDGER_TOKENIZER_ARCHIVE="$INPUT_CHECKOUT/online/candidates/ledger-tokenizer/ledger-tokenizer-inputs.tar.gz"
 readonly BOOT_DERIVER="$SCRIPT_DIR/derive-verifier-vm-boot-assets.sh"
 readonly CAPTURE_HELPER="$SCRIPT_DIR/bounded-unix-stream-capture.py"
@@ -3291,11 +3292,11 @@ if [ "$MODE" = media-kernel-tests ] || [ "$FLUTTER_CAMERA_NATIVE" -eq 1 ]; then
     fi
     media_inputs_before="$(/usr/bin/sha256sum "${media_sources[@]}")"
 fi
-for source in "$VM_HOST_NETWORK_SOURCE" "$VM_HOST_NETWORK_TEST"; do
+for source in "$VM_HOST_NETWORK_SOURCE" "$VM_HOST_NETWORK_TEST" "$VM_RUN_SOCKETS_SOURCE"; do
     [ -f "$source" ] && [ ! -L "$source" ] || fail 'host network source is absent or ambiguous'
     verify_committed_test_source "$source"
 done
-host_network_sources_before="$(/usr/bin/sha256sum "$VM_HOST_NETWORK_SOURCE" "$VM_HOST_NETWORK_TEST")"
+host_network_sources_before="$(/usr/bin/sha256sum "$VM_HOST_NETWORK_SOURCE" "$VM_HOST_NETWORK_TEST" "$VM_RUN_SOCKETS_SOURCE")"
 if [ "$MODE" = dependency-inventory ]; then
     inventory_sources=(
         scripts/dependency-inventory.py Cargo.lock flutter/pubspec.yaml flutter/pubspec.lock
@@ -5165,6 +5166,7 @@ elif [ "$MODE" = host-network-tests ]; then
     payload_identity=(-uid 4000 -gid 4000)
     lifecycle_payload_grafts=(
         "repo/scripts/test-vm-host-network.py=$VM_HOST_NETWORK_TEST"
+        "repo/scripts/vm-run-sockets.py=$VM_RUN_SOCKETS_SOURCE"
     )
 elif [ "$MODE" = linux-service-receiver-tests ]; then
     payload_identity=(-uid 1000 -gid 1000)
@@ -10582,7 +10584,7 @@ if [ "$MODE" = android-frame-tests ] || [ "$MODE" = x11-display-tests ]; then
 fi
 [ "$(/usr/bin/sha256sum "$LINUX_FLUTTER_ARTIFACT_SOURCE" "$LINUX_FLUTTER_ARTIFACT_TEST")" = "$linux_flutter_sources_before" ] \
     || fail 'Linux app-capsule source changed during execution'
-[ "$(/usr/bin/sha256sum "$VM_HOST_NETWORK_SOURCE" "$VM_HOST_NETWORK_TEST")" = "$host_network_sources_before" ] \
+[ "$(/usr/bin/sha256sum "$VM_HOST_NETWORK_SOURCE" "$VM_HOST_NETWORK_TEST" "$VM_RUN_SOCKETS_SOURCE")" = "$host_network_sources_before" ] \
     || fail 'host network policy or fixture source changed'
 if [ "$MODE" = dependency-inventory ]; then
     [ "$(

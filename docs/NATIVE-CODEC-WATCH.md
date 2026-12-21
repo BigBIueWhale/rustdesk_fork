@@ -91,7 +91,18 @@ upstream fixes, each named in its patch:
 that. Both decoders now refuse more than 41,943,040 pixels before the first allocation, with `VPX_CODEC_UNSUP_FEATURE`, which
 no other decoder error uses. That is what `GoogleImage::to` converts at most. 7680x4320 and 15360x2160 displays fit.
 `libs/scrap/tests/frame_size_limit.rs` checks it for key and intra-only frames, first and later, for inter frames, and for the
-second frame of a packet. A limit of this size still admits up to twelve VP9 buffers of 60 MiB each, or 120 MiB with 4:4:4 color.
+second frame of a packet.
+
+The limit still allows much memory for one display. VP9 can hold nine buffers, for eight references and the current frame. Each has
+61 to 66 MiB, or 122 to 132 MiB with 4:4:4 color, and 7.5 MiB of motion vectors. With 51 to 55 MiB for the rest of the decoder, that
+is about 670 to 720 MiB, or 1.2 to 1.3 GiB with 4:4:4, and 160 MiB for the converted picture. A host may use 16 displays. The viewer
+needs a budget for all of them together, which is open in HARDENING_STATUS.md.
+
+`0010-vp8-decoder-status.patch` is the fork's own, too. When VP8 could not allocate the buffers for a new frame size, `vp8_decode`
+returned -1, which is no `vpx_codec_err_t`. Rust reads that type as an enum, so the value was undefined behavior, and a host could
+cause it when memory was short. It now returns the error that was recorded. Upstream still has this at `98963ebe`. All other statuses
+that the fork can receive from both decoders and both encoders are values of the enum. The control `VP9E_SET_ROI_MAP` can also return
+-1; do not call it without the same correction.
 
 Of upstream's later commits up to `98963ebe`, those that change the decoder were read in full and the others by title.
 Most are optimizations, or concern postprocessing, reference controls, fragment input, SVC, high bit depth, odd external
@@ -243,22 +254,31 @@ trackers.
 the old ones go first. Their destination is another filesystem and the trees are read-only, so `mv` would copy a tree and then
 fail to delete it.
 
-1. Copy these six out of `online/`, to `evidence/old-native-libraries/` on the SSD: the three trees named above, and
+1. Make sure that nobody needs the old trees. The VM launcher of every worktree reads `online/` of the main checkout, whatever commit
+   it tests.
+   - Ask the lanes to start nothing new, and stop scripts that still have runs to start. The checks below cannot see those.
+   - `pgrep -af -- '--norc -p -s -- .*/scripts '` must print no launcher. It runs under that command line, not under its file name.
+     `pgrep -af online-fetch` must print nothing either. This check decides, because a launcher need not wait for a slot yet.
+   - `grep ":$(stat -c %i LOCK) " /proc/locks` must print nothing, where `LOCK` is `locks/heavy.lock` on the SSD. It lists the run
+     that holds the slot and every run that waits for it. Check every other slot lock that scripts/README.md names in the same way.
+   - Delete the old trees (step 2) only under `flock -n LOCK`, so that no run can start in between.
+2. Copy these six out of `online/`, to `evidence/old-native-libraries/` on the SSD: the three trees named above, and
    `libvpx-v1.15.2.tar.gz`, `libvpx-d5f35ac8d93cba7f7a3f7ddb8f9dc8bd28f785e1.patch` and `libvpx-native-key.txt` from
    `online/inputs/vcpkg-distfiles/`, which nothing reads any more. Compare each tree with its copy with
    `online-input-provenance.py maintenance-print-root --tree`, and each file by SHA-256, and keep the digests there. Only then
    make the originals writable with `chmod -R u+w` and delete them.
-2. Run `online-fetch.sh` once with each of these, in this order: `--vcpkg-distfiles`, `--flutter-peer-inputs` (x64-linux),
-   `--android-build-inputs` (arm64-android) and `--maintenance-stage-vcpkg-x64-android`. Without an argument it never builds
-   the x64-android tree, and it ends with an error at the missing `win/rustup-init.exe`.
-3. Run the three `--maintenance-reproduce-…` commands. Each must pass; `pin=differs` is right at this point.
-4. Pin the three digests they print: `SHA256_FLUTTER_PEER_VCPKG_X64_LINUX_CLOSURE_V1`, `SHA256_VCPKG_ARM64_ANDROID_CLOSURE_V1`
+3. In the main checkout, at the landed commit and with a clean tree, run `online-fetch.sh` once with each of these, in this order:
+   `--vcpkg-distfiles`, `--flutter-peer-inputs` (x64-linux), `--android-build-inputs` (arm64-android) and
+   `--maintenance-stage-vcpkg-x64-android`. Without an argument it never builds the x64-android tree, and it ends with an error at
+   the missing `win/rustup-init.exe`.
+4. Run the three `--maintenance-reproduce-…` commands there. Each must pass; `pin=differs` is right at this point.
+5. Pin the three digests they print: `SHA256_FLUTTER_PEER_VCPKG_X64_LINUX_CLOSURE_V1`, `SHA256_VCPKG_ARM64_ANDROID_CLOSURE_V1`
    and `SHA256_ANDROID_EMULATOR_VCPKG_X64_ANDROID_CLOSURE_V1`. Clear the two open entries above.
 
 **Afterwards, when the Windows inputs are back.** `SHA256_ONLINE_CLOSURE_V1` covers all of `online/inputs`. On 2026-12-22
 `wix-nuget-packages`, `flutter-windows-engine.tar.gz` and `win/rustup-init.exe` were missing there, and a digest without them
-would pin an incomplete set. The golden Windows image `.harness-state/win11-golden.qcow2` was missing too. Restore them, pin that digest with
-`--maintenance-print-online-closure`, and run a Windows build. Until then everything that authenticates the whole of
+would pin an incomplete set. The golden Windows image `.harness-state/win11-golden.qcow2` was missing too. Restore them, pin that
+digest with `--maintenance-print-online-closure`, and run a Windows build. Until then everything that authenticates the whole of
 `online/inputs` refuses to run, whatever the state of the native trees:
 
 - builders: `build-debian.sh`, `build-android.sh`, `build-windows-vm.sh`, `provision-windows-vm.sh` and `build-release.sh`;
@@ -266,7 +286,7 @@ would pin an incomplete set. The golden Windows image `.harness-state/win11-gold
   for its focused target check.
 
 The Flutter peer build, the Android emulator lane and that focused check authenticate only the inputs they use, so they work
-after step 4. `dart-verify.sh` is the only gate that tests the release libsodium and libvpx, so those tests wait as well.
+after step 5. `dart-verify.sh` is the only gate that tests the release libsodium and libvpx, so those tests wait as well.
 
 ## Release Rule
 

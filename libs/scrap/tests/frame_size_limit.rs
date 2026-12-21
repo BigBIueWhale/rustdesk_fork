@@ -5,7 +5,7 @@
 
 use scrap::codec::{EncoderApi, EncoderCfg};
 use scrap::vpxcodec::{VpxDecoder, VpxDecoderConfig, VpxEncoder, VpxEncoderConfig, VpxVideoCodecId};
-use scrap::{Error, GoogleImage};
+use scrap::{libc, Error, GoogleImage};
 use VpxVideoCodecId::{VP8, VP9};
 
 const MIB: usize = 1024 * 1024;
@@ -106,7 +106,18 @@ fn assert_decodes(decoder: &mut VpxDecoder, packet: &[u8], width: usize, height:
     assert_eq!((image.width(), image.height()), (width, height));
 }
 
-// One test, because `growth` counts the whole process.
+/// Runs `decode` while this process can get at most 32 MiB more memory.
+fn without_memory<T>(decode: impl FnOnce() -> T) -> T {
+    let mut old = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_AS, &mut old) }, 0);
+    let limit = libc::rlimit { rlim_cur: (address_space("VmSize:") + 32 * MIB) as _, ..old };
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_AS, &limit) }, 0);
+    let result = decode();
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_AS, &old) }, 0);
+    result
+}
+
+// One test, because `growth` and `without_memory` concern the whole process.
 #[test]
 fn a_larger_frame_is_refused_before_it_is_allocated() {
     for &(width, height) in &[(8192, 5121), (16383, 16383)] {
@@ -151,5 +162,17 @@ fn a_larger_frame_is_refused_before_it_is_allocated() {
             let ((), grown) = growth(|| assert_decodes(&mut decoder, &packet, width, height));
             assert!(grown > 47 * MIB, "{:?} {}x{} grew by {} MiB", codec, width, height, grown / MIB);
         }
+    }
+
+    // A frame of an accepted size can still fail for lack of memory. That must be a defined error, too
+    // (0010-vp8-decoder-status.patch), and the decoder must recover.
+    for &codec in &[VP8, VP9] {
+        let (small, large) = (key_frame(codec, 1024, 1024), key_frame(codec, 8192, 5120));
+        let mut decoder = decoder(codec);
+        assert_decodes(&mut decoder, &small, 1024, 1024);
+        let error = without_memory(|| decoder.decode(&large).err()).expect("this picture was decoded without memory for it");
+        assert!(error.to_string().contains("VPX_CODEC_MEM_ERROR"), "{:?}: {}", codec, error);
+        assert_decodes(&mut decoder, &small, 1024, 1024);
+        assert_decodes(&mut decoder, &large, 8192, 5120);
     }
 }

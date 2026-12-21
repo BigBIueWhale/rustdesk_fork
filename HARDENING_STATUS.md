@@ -12229,7 +12229,7 @@ selects. `libs/libsodium-sys/tests/vectors.rs` compares both sets with fixed res
 Debian's libsodium and `dart-verify.sh` with the pinned one.
 
 **Frame size that a hostile host declares — DECODER CORRECTED; viewer reaction and native evidence OPEN.** A VP9 frame can
-declare 65536x65536 pixels, about 6 GiB for one buffer of up to twelve, and libvpx allocated that before it read the picture. The
+declare 65536x65536 pixels, about 6 GiB for one buffer of up to nine, and libvpx allocated that before it read the picture. The
 port now refuses more than 41,943,040 pixels first, and `VpxDecoder::decode` and `GoogleImage::to` return
 `scrap::Error::FrameTooLarge`.
 
@@ -12237,6 +12237,13 @@ port now refuses more than 41,943,040 pixels first, and `VpxDecoder::decode` and
   therefore stay frozen while the viewer asks forever. For `FrameTooLarge` it must release that display's decoder, show one
   message on that display that its resolution is not supported, and drop frames without asking again. The host sends a key frame
   when its resolution changes, so the first one that decodes must clear the message. Other displays must go on.
+- *Memory for all displays, OPEN.* The limit holds for one frame. A host can still make one decoder hold about 720 MiB, or 1.3 GiB
+  with 4:4:4 color, and `accept_peer_video_display` admits 16 displays by their index alone. Decided: the viewer creates decoders
+  only for displays that it has asked for, refuses 4:4:4 color that it did not ask for, and keeps the sum of the declared pixels of
+  all displays within one fixed budget.
+- *A failed allocation.* VP8 answered it with a value outside `vpx_codec_err_t`, which was undefined behavior in Rust. The port
+  returns a defined error now. `VpxEncoder` also built its configuration from zeros, which is no valid bit depth, before libvpx
+  filled it; it now waits for libvpx's defaults.
 - *Other sizes from the peer.* Shipped builds have no other video decoder: AV1 is refused, and `hwcodec`, `vram` and `mediacodec`
   are not compiled. Cursors, raw clipboard images and the Opus format are checked before they are allocated. PNG clipboard data is
   passed on without decoding on Linux and Windows.

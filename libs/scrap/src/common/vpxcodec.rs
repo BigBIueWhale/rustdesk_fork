@@ -78,8 +78,10 @@ impl EncoderApi for VpxEncoder {
                     VpxVideoCodecId::VP8 => call_vpx_ptr!(vpx_codec_vp8_cx()),
                     VpxVideoCodecId::VP9 => call_vpx_ptr!(vpx_codec_vp9_cx()),
                 };
-                let mut c = unsafe { std::mem::MaybeUninit::zeroed().assume_init() };
-                call_vpx!(vpx_codec_enc_config_default(i, &mut c, 0));
+                let mut c = std::mem::MaybeUninit::<vpx_codec_enc_cfg_t>::zeroed();
+                call_vpx!(vpx_codec_enc_config_default(i, c.as_mut_ptr(), 0));
+                // Only libvpx's defaults make this a valid value: `g_bit_depth` has no variant for zero.
+                let mut c = unsafe { c.assume_init() };
 
                 // https://www.webmproject.org/docs/encoder-parameters/
                 // default: c.rc_min_quantizer = 0, c.rc_max_quantizer = 63

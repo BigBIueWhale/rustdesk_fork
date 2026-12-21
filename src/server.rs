@@ -276,30 +276,33 @@ pub(crate) fn query_windows_credential_replica() -> crate::ipc::WindowsCredentia
     }
 }
 
+/// Whether this process may no longer authenticate with the credential replica it holds. Only the
+/// macOS replica expires: its owner renews it from the root service on a timer.
+fn credential_replica_is_expired() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        crate::common::is_service_owned_server_process()
+            && !crate::ipc::macos_credential_replica_is_live()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+/// The credential state that decides whether the public listener may be bound.
+///
+/// This and the snapshot below run for every accepted connection, so they only read memory. They
+/// never contact the credential's owner and never change the credential or its generation.
 pub async fn effective_permanent_password_prs_status() -> PermanentPasswordPrsRead {
-    effective_permanent_password_credential_snapshot()
-        .await
-        .into_parts()
-        .0
+    if credential_replica_is_expired() {
+        return PermanentPasswordPrsRead::Empty;
+    }
+    Config::read_permanent_password_prs()
 }
 
 pub async fn effective_permanent_password_credential_snapshot(
 ) -> PermanentPasswordCredentialSnapshot {
-    #[cfg(target_os = "macos")]
-    if crate::common::is_service_owned_server_process() {
-        match crate::ipc::refresh_macos_service_owned_permanent_password_snapshot(1_000).await {
-            Ok(_) => return Config::read_permanent_password_credential_snapshot(),
-            Err(err) => {
-                log::debug!("Failed to refresh macOS service-owned password snapshot: {err}");
-                if let Err(clear_err) = Config::set_permanent_password_storage_for_runtime("", "") {
-                    log::warn!(
-                        "Failed to clear stale macOS service-owned password snapshot: {clear_err}"
-                    );
-                }
-                return Config::read_permanent_password_credential_snapshot();
-            }
-        }
-    }
     Config::read_permanent_password_credential_snapshot()
 }
 
@@ -373,27 +376,12 @@ mod connection_id_allocator_tests {
 }
 
 // ── R-T1 / R-T0 / R-T12: DMZ connection-flood bound + flood-safe observability ────────────
-/// R-T1(b): a global bound on concurrent PRE-KEY CPace handshakes. An unauthenticated
-/// connection flood would otherwise spawn unbounded handshake tasks (each holding an fd and
-/// up to ~36s of half-open state) and exhaust the host (R-D3 "defensible without a
-/// firewall"). The slot is acquired with a non-blocking try-acquire in the accept loop
-/// BEFORE the task is spawned and before any per-connection server lock is taken (R-T0
-/// rule 2: a shed connection costs accept+close, not spawn+lock); it is a global CAPACITY
-/// shed, NEVER a per-source ban (R-S10 cardinal rule: a CGNAT-shared attacker must not lock
-/// the owner out). The budget is generous — a single-user box never has hundreds of
-/// concurrent NEW handshakes, so a legitimate connection always finds a slot — while a
-/// flood is capped at this many concurrent half-opens, each self-expiring via the R-P14b
-/// per-step timeout. The permit is held only across the handshake and released before the
-/// unbounded Connection::start session.
-const PREKEY_HANDSHAKE_BUDGET: usize = 256;
 /// R-T0 rule 1 / R-T12: a per-event log on the shed / rate-limit / key-confirmation hot
 /// paths is itself a log-amplification DoS under the very flood it reports, so events are
 /// counted lock-free and a single summary line is emitted at most once per this interval.
 const SECURITY_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 
 lazy_static::lazy_static! {
-    pub static ref PREKEY_HANDSHAKE_SLOTS: std::sync::Arc<tokio::sync::Semaphore> =
-        std::sync::Arc::new(tokio::sync::Semaphore::new(PREKEY_HANDSHAKE_BUDGET));
     static ref SEC_SHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     static ref SEC_RATE_LIMITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     static ref SEC_KEY_CONFIRM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -420,7 +408,7 @@ lazy_static::lazy_static! {
 /// R-T12 security-event categories whose hot-path observability is rate-limited (R-T0 rule 1).
 #[derive(Clone, Copy)]
 pub enum SecurityEvent {
-    /// R-T1(b): an inbound connection shed because the pre-key handshake budget is saturated.
+    /// R-T1(b): an inbound connection refused by `PREKEY_HANDSHAKE_SLOTS`.
     Shed,
     /// R-S10: a source shed because it exceeded the online-guess rate.
     RateLimited,
@@ -765,11 +753,10 @@ pub async fn create_tcp_connection(
     stream: Stream,
     addr: SocketAddr,
     control_permissions: Option<ControlPermissions>,
-    // R-T1(b): the pre-key handshake slot, acquired in the accept loop before this task was
-    // spawned. Held only across the handshake below; explicitly dropped on the keyed path
-    // before Connection::start (and auto-dropped on any earlier fail-closed bail), so the
-    // bound caps the attacker-reachable half-open population, not authenticated sessions.
-    prekey_permit: tokio::sync::OwnedSemaphorePermit,
+    // R-T1(b): the pre-key handshake slot, claimed in the accept loop before this task was
+    // spawned. It covers only the handshake below, so it bounds unauthenticated peers and not
+    // authenticated sessions.
+    prekey_permit: crate::direct_service::PrekeyPermit,
     // Android binds every controlled callback to the exact foreground-service/listener
     // generation that accepted it. Other targets always pass None.
     android_generation: Option<u64>,
@@ -786,14 +773,21 @@ pub async fn create_tcp_connection(
     // identity keys (R-P5), no alternate keying path to select, and no downgrade
     // (R-P11). With the rendezvous/relay paths neutralized (6920db9) the box only
     // serves direct connections, which always key via CPace below.
-    let credential_generation = tokio::select! {
+    let authenticated = tokio::select! {
         biased;
         _ = cancellation.cancelled() => return Ok(()),
-        result = authenticate_tcp_stream(&mut stream, addr) => result?,
+        result = authenticate_tcp_stream(&mut stream, addr) => result,
     };
-    // R-T1(b): keying succeeded — release the pre-key handshake slot now, before the
-    // unbounded Connection::start session, so the bound governs only the half-open
-    // (attacker-reachable) population. (A fail-closed bail above auto-drops it on return.)
+    let credential_generation = match authenticated {
+        Ok(generation) => generation,
+        Err(err) => {
+            // Close the connection first; only the slot stays behind for its minimum hold.
+            drop(stream);
+            prekey_permit.retire(&cancellation).await;
+            return Err(err);
+        }
+    };
+    // Keying succeeded: the session that follows has its own cap.
     drop(prekey_permit);
     // Allocate a session id only after CPace succeeds. Failed pre-key attempts are attacker input
     // and must not mutate authenticated-session accounting or drive an unbounded id counter.
@@ -841,6 +835,9 @@ async fn authenticate_tcp_stream(stream: &mut Stream, addr: SocketAddr) -> Resul
         if windows_credential_authentication_is_quiesced() {
             bail!("Permanent password transition is in progress");
         }
+        if credential_replica_is_expired() {
+            bail!("Refusing connection: the service-owned credential replica is not current");
+        }
         let credential = effective_permanent_password_credential_snapshot().await;
         let (prs_status, credential_generation) = credential.into_parts();
         let prs = match prs_status {
@@ -852,12 +849,6 @@ async fn authenticate_tcp_stream(stream: &mut Stream, addr: SocketAddr) -> Resul
                 bail!("Refusing connection: permanent password storage is undecryptable (R-S9)")
             }
         };
-        // R-S10 / R-P14c: shed a source that has exceeded the online-guess rate
-        // BEFORE the expensive scalar-mult — checked here, before run_responder.
-        if !hbb_common::cpace::guess_limiter_allows(addr.ip()) {
-            note_security_event(SecurityEvent::RateLimited, addr.ip());
-            bail!("R-S10: source rate-limited after too many failed password attempts");
-        }
         let handshake = {
             let Some(fs) = stream.as_framed_tcp_mut() else {
                 bail!("CPace handshake requires a TCP stream at the choke point");
@@ -880,9 +871,9 @@ async fn authenticate_tcp_stream(stream: &mut Stream, addr: SocketAddr) -> Resul
         if windows_credential_authentication_is_quiesced() {
             bail!("Permanent password transition interrupted the handshake");
         }
-        // On macOS this refreshes the LaunchAgent's runtime snapshot again. On every platform
-        // the generation comparison is made after CPace key confirmation and before the keys
-        // become usable by an application stream.
+        // A credential replaced during the handshake is refused before anything else is done for
+        // the peer. The comparison that decides is repeated below, under the generation lock and
+        // together with the key installation.
         let confirmed_generation = effective_permanent_password_credential_snapshot()
             .await
             .generation();
@@ -897,6 +888,9 @@ async fn authenticate_tcp_stream(stream: &mut Stream, addr: SocketAddr) -> Resul
             Config::with_current_permanent_password_generation(credential_generation, || {
                 #[cfg(target_os = "windows")]
                 if windows_credential_authentication_is_quiesced() {
+                    return false;
+                }
+                if credential_replica_is_expired() {
                     return false;
                 }
                 stream.set_session_keys(keys);
@@ -1252,6 +1246,15 @@ pub async fn start_server() {
                 log::error!("Linux service recording policy failed before admission: {err}");
                 std::process::exit(1);
             }
+        }
+    }
+    // Until the root service has released the credential, this process has none. Without the
+    // explicit empty replica the user's own stored credential would stand in for it (R-S11b).
+    #[cfg(target_os = "macos")]
+    if crate::common::is_service_owned_server_process() {
+        if let Err(err) = Config::set_permanent_password_prs_for_runtime("") {
+            log::error!("macOS service-owned credential could not be withheld: {err}");
+            std::process::exit(1);
         }
     }
     // R-A4 is a pre-admission invariant on desktop: prove it before any authority-bearing

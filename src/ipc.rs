@@ -8,6 +8,13 @@ use framed::IpcFrameReader;
 mod clipboard_non_file;
 #[cfg(target_os = "windows")]
 pub use clipboard_non_file::ClipboardNonFile;
+#[cfg(any(target_os = "macos", all(target_os = "linux", test)))]
+#[path = "ipc/credential_replica.rs"]
+mod credential_replica;
+#[cfg(target_os = "macos")]
+pub(crate) use credential_replica::{
+    macos_credential_replica_is_live, start_macos_credential_replica_owner,
+};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "ipc/uid_policy.rs"]
 mod uid_policy;
@@ -1083,6 +1090,9 @@ struct LinuxServiceOwnedCredentialRuntimePrsAdmission {
 }
 
 #[cfg(target_os = "macos")]
+const MACOS_CREDENTIAL_FINAL_PROOF_RESERVE_MS: u64 = 250;
+
+#[cfg(target_os = "macos")]
 struct MacosServiceOwnedCredentialReplicaReceiver {
     stream: ConnClient,
     server: ipc_auth::MacosServiceServerAuthorization,
@@ -1240,6 +1250,11 @@ impl MacosServiceOwnedCredentialReplicaReceiver {
         let value =
             password::receive_credential_replica_unix(&mut self.stream, operation_id, deadline)
                 .await?;
+        // A proof that starts is process-fatal at the deadline. A late reply is only a failed
+        // renewal, so refuse it instead of starting a proof that may not finish.
+        if password::remaining_millis(deadline)? < MACOS_CREDENTIAL_FINAL_PROOF_RESERVE_MS {
+            bail!("macOS service credential reply left no time for the final server proof");
+        }
         let refreshed = ipc_auth::macos_service_server_authorization_snapshot(
             &self.stream,
             "macOS service credential server",
@@ -1966,6 +1981,10 @@ fn spawn_password_mutation(
                 IpcMutationResult::InternalFailure
             }
         };
+        #[cfg(target_os = "macos")]
+        if kind == PasswordMutationKind::ServiceOwned && result == IpcMutationResult::Applied {
+            credential_replica::note_credential_commit();
+        }
         completion.result = result;
         result
     })
@@ -4639,6 +4658,13 @@ async fn handle_sensitive_macos_service_ipc_transaction(
         }) => resolve_macos_service_owned_unattended_password_status(operation_id, status).await,
         None => PasswordMutationStatus::Complete(IpcMutationResult::Rejected),
     };
+    if status == PasswordMutationStatus::Complete(IpcMutationResult::Applied) {
+        // The change is durable. It has taken effect once no server can still hold the former
+        // password, so that is when it is reported.
+        credential_replica::superseded_replicas_expired().await;
+    }
+    let deadline = tokio::time::Instant::now()
+        + std::time::Duration::from_millis(SERVICE_IPC_REQUEST_TIMEOUT_MS);
     if let Err(err) = password::send_status_unix(&mut stream, operation_id, status, deadline).await
     {
         log::trace!("macOS service password status could not be returned: {err}");
@@ -7326,26 +7352,9 @@ fn macos_launch_agent_owns_service_owned_server_pid(
 
 #[cfg(target_os = "macos")]
 async fn permanent_password_is_set_for_current_process() -> bool {
-    if crate::common::is_service_owned_server_process() {
-        return refresh_macos_service_owned_permanent_password_snapshot_for_status().await;
-    }
-    Config::has_permanent_password()
-}
-
-#[cfg(target_os = "macos")]
-async fn refresh_macos_service_owned_permanent_password_snapshot_for_status() -> bool {
-    match refresh_macos_service_owned_permanent_password_snapshot(1_000).await {
-        Ok(is_set) => is_set,
-        Err(err) => {
-            log::debug!("Failed to refresh macOS service-owned password status snapshot: {err}");
-            if let Err(clear_err) = Config::set_permanent_password_prs_for_runtime("") {
-                log::warn!(
-                    "Failed to clear macOS service-owned runtime PRS after snapshot refresh failure: {clear_err}"
-                );
-            }
-            false
-        }
-    }
+    crate::server::effective_permanent_password_prs_status()
+        .await
+        .is_available()
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -9133,10 +9142,9 @@ async fn set_service_owned_unattended_password_with_ack(
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(ms_timeout);
         #[cfg(target_os = "linux")]
         let authorization: Option<password::SensitiveAuthorization> = None;
-        #[cfg(target_os = "linux")]
+        // The service replies when the change has taken effect. Giving up earlier would only
+        // repeat the operation, and on macOS ask the administrator again.
         let status_deadline = recovery_deadline;
-        #[cfg(target_os = "macos")]
-        let status_deadline = deadline;
 
         let mut stream =
             match connect_sensitive_unix(deadline, password::SERVICE_PASSWORD_IPC_POSTFIX).await

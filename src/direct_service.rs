@@ -4,7 +4,9 @@ use hbb_common::{
     config::{self, Config, PermanentPasswordPrsRead},
     log, sleep, tokio, ResultType,
 };
-#[cfg(target_os = "linux")]
+mod prekey_admission;
+pub use prekey_admission::{PrekeyPermit, PREKEY_HANDSHAKE_SLOTS};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod resource_limits;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "android")]
@@ -709,7 +711,19 @@ async fn own_controlled_server_lifecycle(
     let mut direct_listener = server.map(|server| {
         let listener_cancellation = shutdown.clone();
         tokio::spawn(async move {
+            // The listener is bound only while this owner keeps the credential replica live, and
+            // the owner stops with the listener.
+            #[cfg(target_os = "macos")]
+            let credential_replica =
+                crate::ipc::start_macos_credential_replica_owner(listener_cancellation.clone())
+                    .await;
             direct_server(server, None, listener_cancellation).await;
+            #[cfg(target_os = "macos")]
+            if let Some(owner) = credential_replica {
+                if let Err(err) = owner.await {
+                    log::error!("macOS credential replica owner failed: {err}");
+                }
+            }
         })
     });
     // It is ok to run xdesktop manager when the headless function is not allowed.
@@ -793,7 +807,7 @@ pub async fn start_direct_only(
         }
         return;
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     match resource_limits::enforce_fd_ceiling() {
         Ok(limits) => log::info!(
             "R-T1(a): file-descriptor soft limit {} (hard ceiling {} preserved)",
@@ -1075,12 +1089,9 @@ async fn direct_server(
         // Either way the bind block below stays skipped until a password is set, when it
         // re-binds and re-runs assert_socket_surface. The per-connection gate (server.rs,
         // R-S9) already refuses every connection in this window, so no listener is ever an
-        // access path without a password — the socket simply tracks the credential.
-        let prs_status = tokio::select! {
-            biased;
-            _ = connection_cancellation.cancelled() => break 'admission,
-            status = crate::server::effective_permanent_password_prs_status() => status,
-        };
+        // access path without a password — the socket simply tracks the credential. This loop runs
+        // once per accepted connection, so the status is read from memory (server.rs).
+        let prs_status = crate::server::effective_permanent_password_prs_status().await;
         if !prs_status.is_available() {
             if listener.is_some() {
                 match prs_status {
@@ -1211,30 +1222,23 @@ async fn direct_server(
             match accepted {
                 Ok(Ok((stream, addr))) => {
                     accept_err_streak = 0; // R-T12: a successful accept resets the error back-off
-                    // R-T1(b) / R-T0 rule 2 ("shed cheaply, early"): acquire the pre-key handshake
-                    // slot FIRST — before ANY per-socket setup, the task spawn, or the server lock —
-                    // so a SHED connection (semaphore full under a flood) costs accept+close, not
-                    // accept+setsockopt(×2)+close. Under a sustained flood — including a malicious
-                    // router opening connections faster than handshakes complete — the shed path is
-                    // the hot path, so it must touch no resource the connection will not use. The
-                    // permit moves into the spawned task and is released after keying (server.rs),
-                    // bounding only the attacker-reachable half-open population.
-                    let permit = match crate::server::PREKEY_HANDSHAKE_SLOTS
-                        .clone()
-                        .try_acquire_owned()
-                    {
-                        Ok(p) => p,
-                        Err(_) => {
-                            crate::server::note_security_event(
-                                crate::server::SecurityEvent::Shed,
-                                addr.ip(),
-                            );
-                            // R-T1: damp the accept-and-drop CPU spin under a sustained flood
-                            // without materially delaying a legitimate connection (the kernel
-                            // backlog absorbs the burst); dropping `stream` here closes the fd.
-                            sleep(0.002).await;
-                            continue;
-                        }
+                    // R-T0 rule 2: refuse before anything is spent on the socket, a task or a lock
+                    // that sessions use. Both refusals cost accept+close. They must not wait: this
+                    // loop also serves the owner, so a delay per refused connection would let that
+                    // many connections per second fill the kernel backlog and shut the owner out.
+                    if !hbb_common::cpace::guess_limiter_allows(addr.ip()) {
+                        crate::server::note_security_event(
+                            crate::server::SecurityEvent::RateLimited,
+                            addr.ip(),
+                        );
+                        continue;
+                    }
+                    let Some(permit) = PREKEY_HANDSHAKE_SLOTS.try_acquire_owned(addr.ip()) else {
+                        crate::server::note_security_event(
+                            crate::server::SecurityEvent::Shed,
+                            addr.ip(),
+                        );
+                        continue;
                     };
                     // Permit held — this connection WILL be handled, so set up its socket now (a
                     // shed connection skipped all of the below).

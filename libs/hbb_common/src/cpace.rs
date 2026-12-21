@@ -25,22 +25,26 @@ use pake::{Initiator, PakeError, Responder, Step1, Step2, Step3, Step4, CI_PORT}
 use protobuf::Message as _;
 use sodiumoxide::crypto::secretbox::{self, Key, Nonce};
 
-/// Per-step bounded-read deadline (R-P14b). Matches the inherited
-/// CONNECT_TIMEOUT/READ_TIMEOUT of 18 s; the timeout is the sole bound on a peer
-/// that opens the connection and then stalls (the codec returns no error on a
-/// dribbled frame).
+/// Per-step bounded I/O deadline (R-P14b). Matches the inherited
+/// CONNECT_TIMEOUT/READ_TIMEOUT of 18 s. It alone bounds the initiator's waits; the
+/// responder's steps are additionally bounded by [`RESPONDER_HANDSHAKE_TIMEOUT_MS`].
 const HANDSHAKE_STEP_TIMEOUT_MS: u64 = 18_000;
-/// R1(a) DoS hardening — a SHORTER deadline for the responder's FIRST inbound step
-/// (WAIT_1) ONLY. A legitimate viewer prepares its credential before acquiring the socket and
-/// sends CPace step ① as the very first frame immediately after TCP connect, so 5 s does not reject
-/// a real first step even over a high-latency/lossy link (worst realistic case ~1–3 s incl.
-/// TCP retransmits). But it slashes the pre-key silent-hold: an attacker who opens a
-/// connection and then sends nothing pins its R-T1 handshake permit for 5 s, not 18 s
-/// (~3.6× less capacity consumed per slot → ~3.6× the flood rate to saturate). Every
-/// LATER step keeps the full 18 s — post-step-① progress legitimately involves crypto
-/// plus a network round-trip, so it must not be rushed. Responder WAIT_1 is the only
-/// recv an UNAUTHENTICATED internet attacker drives, so it is the only one shortened.
+/// The responder's deadline for step ①. A viewer derives its credential before it opens the
+/// socket and sends step ① as its first frame, so this wait covers one flight and its
+/// retransmission, not computation.
 const HANDSHAKE_FIRST_STEP_TIMEOUT_MS: u64 = 5_000;
+/// One absolute deadline for the whole responder handshake (R-P14b), and therefore the longest
+/// time one unauthenticated connection can hold its R-T1 pre-key slot.
+///
+/// Both responder waits are driven by an unauthenticated peer: step ① needs no password, so
+/// anyone can send a valid one and then withhold step ③. A per-step deadline alone would let
+/// such a peer hold the slot for the sum of the steps.
+///
+/// An honest viewer needs one round trip plus two scalar multiplications between step ① and
+/// step ③; its Argon2id derivation finished before it connected. With RFC 6298's first
+/// retransmission timeout of three round-trip times, losing one segment in each direction costs
+/// about seven round trips, so 10 s carries a 1 s mobile round trip with margin.
+pub const RESPONDER_HANDSHAKE_TIMEOUT_MS: u64 = 10_000;
 /// The pre-key frame cap (R-S7 / R-P14b). Each CPace step is ≤ ~120 B; this bounds
 /// the only attacker-reachable parser before keying.
 const MAX_CPACE_PACKET: usize = 4096;
@@ -209,8 +213,8 @@ async fn send_cpace(stream: &mut FramedStream, msg: Cpace) -> HResult<()> {
     // MALICIOUS ROUTER manipulating TCP flow control (a forged zero-window advertisement, or dropping
     // the peer's ACKs) can stall ANY send regardless of frame size, leaving `poll_write` Pending
     // forever. Without this deadline the responder/initiator would block inside `send` indefinitely,
-    // holding its R-T1 handshake permit (+ task + fd); 256 such stalled connections exhaust the
-    // semaphore and deny legitimate handshakes, and keepalive cannot help (the router ACKs probes
+    // holding its R-T1 handshake slot (+ task + fd); enough such stalled connections exhaust the
+    // slots and deny legitimate handshakes, and keepalive cannot help (the router ACKs probes
     // while holding the window at zero). The bound is therefore the DEADLINE, not the frame size. A
     // timeout aborts the handshake fail-closed (HandshakeError::Io); the stream is then dropped, so
     // the partially-flushed pre-key frame is discarded (no cipher is engaged yet, so no nonce state).
@@ -246,15 +250,30 @@ pub async fn run_responder(stream: &mut FramedStream, password: &str) -> HResult
 /// PLUS the [`Transcript`] (`sid`/`Ya`/`Yb`) that binds this PAKE session. Caller
 /// installs the keys and passes any failure to [`record_handshake_failure`],
 /// which alone owns the R-P14c limiter taxonomy.
+///
+/// The complete exchange, sends included, ends within [`RESPONDER_HANDSHAKE_TIMEOUT_MS`].
+/// Expiry drops the pake state, whose secrets are wiped by their owners, and is an
+/// [`HandshakeError::Io`] abort that never feeds the limiter.
 pub async fn run_responder_with_transcript(
+    stream: &mut FramedStream,
+    password: &str,
+) -> HResult<(DirectionalKeys, Transcript)> {
+    crate::timeout(
+        RESPONDER_HANDSHAKE_TIMEOUT_MS,
+        drive_responder(stream, password),
+    )
+    .await
+    .unwrap_or(Err(HandshakeError::Io))
+}
+
+async fn drive_responder(
     stream: &mut FramedStream,
     password: &str,
 ) -> HResult<(DirectionalKeys, Transcript)> {
     stream.set_max_packet_length(MAX_CPACE_PACKET); // R-S7, before the first byte
     let responder = Responder::new(password, CI_PORT)?;
 
-    // WAIT_1: accept ONLY step ① (R-P14a). Shorter deadline (R1(a)) — this is the only
-    // recv an unauthenticated internet attacker drives; a real viewer's step ① is immediate.
+    // WAIT_1: accept ONLY step ① (R-P14a). A real viewer's step ① is immediate.
     let step1 = match recv_cpace(stream, HANDSHAKE_FIRST_STEP_TIMEOUT_MS).await?.union {
         Some(CpaceUnion::Step1(s)) => to_step1(&s)?,
         _ => return Err(HandshakeError::Protocol),
@@ -262,7 +281,8 @@ pub async fn run_responder_with_transcript(
     let (responder, step2) = responder.recv_step1(&step1)?;
     send_cpace(stream, from_step2(&step2)).await?;
 
-    // WAIT_3: accept ONLY step ③. Full deadline — the initiator did crypto + a round-trip.
+    // WAIT_3: accept ONLY step ③. The peer is still unauthenticated here; the whole-handshake
+    // deadline is what bounds this wait.
     let step3 = match recv_cpace(stream, HANDSHAKE_STEP_TIMEOUT_MS).await?.union {
         Some(CpaceUnion::Step3(s)) => to_step3(&s)?,
         _ => return Err(HandshakeError::Protocol),
@@ -706,9 +726,22 @@ mod seal_tests {
 // NOT increment it, or a malformed-frame flood would trip the owner's own block).
 
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+/// The accounting identity of a peer address, shared by the online-guess limiter and pre-key
+/// admission (R-S10/R-T1). An IPv4-mapped address is its IPv4 host. Every loopback address is this
+/// one host: any local process may bind any of 127.0.0.0/8, so counting them apart would give it a
+/// fresh budget per address.
+pub fn accounting_source(source: IpAddr) -> IpAddr {
+    let source = source.to_canonical();
+    if source.is_loopback() {
+        IpAddr::V4(Ipv4Addr::LOCALHOST)
+    } else {
+        source
+    }
+}
 
 /// Fixed (tumbling) per-source window for the online-guess limiter — NOT sliding: the window
 /// start is not advanced per failure (see `record_handshake_failure`). A retained entry blocks
@@ -731,10 +764,10 @@ lazy_static::lazy_static! {
 }
 
 /// True if `source` may attempt a handshake; false if it has exceeded the online-
-/// guess rate within the current window (R-S10). MUST be called before the
-/// scalar-mult (R-P14c) so a blocked source costs almost nothing.
+/// guess rate within the current window (R-S10). The accept loop asks before it
+/// claims a pre-key slot or spawns a task, so a blocked source costs one lookup.
 pub fn guess_limiter_allows(source: IpAddr) -> bool {
-    let source = source.to_canonical();
+    let source = accounting_source(source);
     let map = GUESS_FAILURES.lock().unwrap();
     match map.get(&source) {
         Some(&(count, start)) if start.elapsed() < GUESS_WINDOW => count < MAX_GUESSES_PER_WINDOW,
@@ -752,7 +785,7 @@ pub fn record_handshake_failure(source: IpAddr, error: HandshakeError) -> bool {
         return false;
     }
 
-    let source = source.to_canonical();
+    let source = accounting_source(source);
     let mut map = GUESS_FAILURES.lock().unwrap();
     let now = Instant::now();
     match map.get_mut(&source) {
@@ -793,7 +826,6 @@ pub fn guess_limiter_tracked_count() -> usize {
 #[cfg(test)]
 mod guess_limiter_tests {
     use super::*;
-    use std::net::Ipv4Addr;
 
     static TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -882,6 +914,31 @@ mod guess_limiter_tests {
         println!("GUESS_LIMITER_ALIAS=cases:4 blocked:{blocked_cases} entries:{entries}");
         assert_eq!(blocked_cases, 4, "both representations must share the same failure budget");
         assert_eq!(entries, 4, "one source must occupy exactly one map entry");
+        drop(map);
+
+        // Every loopback alias is this one host, and no routable address is folded into it.
+        let loopback = |index: u8| match index % 3 {
+            0 => IpAddr::V4(Ipv4Addr::new(127, index, 0, 1)),
+            1 => IpAddr::V6(Ipv4Addr::new(127, 0, index, 9).to_ipv6_mapped()),
+            _ => IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+        };
+        for index in 0..10 {
+            assert!(guess_limiter_allows(loopback(index)));
+            assert!(record_handshake_failure(
+                loopback(index),
+                HandshakeError::Confirmation
+            ));
+        }
+        for index in 0..=255 {
+            assert!(!guess_limiter_allows(loopback(index)));
+        }
+        for outside in [
+            Ipv4Addr::new(126, 255, 255, 255),
+            Ipv4Addr::new(128, 0, 0, 1),
+        ] {
+            assert_eq!(accounting_source(IpAddr::V4(outside)), IpAddr::V4(outside));
+            assert!(guess_limiter_allows(IpAddr::V4(outside)));
+        }
     }
 
     #[test]

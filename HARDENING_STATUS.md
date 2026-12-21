@@ -12118,6 +12118,23 @@ sandbox implementation and checker-repair history remain in Git.
   change, native reproduction or privilege-escalation claim is made. See the audit
   journal's screenshot-capacity investigation for the pinned dependency reference.
 
+- **Pre-key admission and the macOS credential replica (R-T1/R-S9/R-S10/R-P14b) — source corrected;
+  compile and native acceptance OPEN.** Unauthenticated connections no longer cause credential IPC or
+  change credential state on any platform. The macOS LaunchAgent has one timer-driven replica owner
+  (`src/ipc/credential_replica.rs`) with a 5-second lease; accepted connections, the accept loop and the
+  status query only read memory. The root service reports a password change one lease after storing it,
+  when no server can still hold the former password. Pre-key slots stay at 256, but one source can hold
+  at most 128, sources above 8 are refused while 128 or fewer are free, a slot is held for at most
+  10 seconds and a failed handshake keeps it for at least 1 second
+  (`src/direct_service/prekey_admission.rs`). Refusals no longer delay the accept loop, a guess-limited
+  source is refused before it gets a slot, all loopback addresses are one source, and the macOS server
+  raises its 256-descriptor soft limit. No accept-rate bucket exists: a source-agnostic one would let one
+  host drain it for everybody. A flood from 17 or more sources, and an attacker behind the owner's own
+  address, can still deny logins. **Still required:** Linux, Windows, Android and macOS compiles; the
+  focused tests; the three limiter harnesses that use `127.0.0.2` as an unrelated source; an owner login
+  under one-source and distributed floods; and, on macOS, password change, console switch, service
+  restart, renewal failure and descriptor-limit behaviour with the signed artifacts.
+
 - **Linux service-child lifecycle ownership — OPEN.** Source topology and release-gate
   wiring are implemented; exact-current installed/cold-artifact acceptance remains OPEN.
   The current source uses one init-independent ownership protocol:

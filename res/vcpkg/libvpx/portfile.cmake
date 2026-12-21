@@ -25,6 +25,8 @@ vcpkg_extract_source_archive(SOURCE_PATH
         0006-vp8-decoder-errors.patch
         0007-vp9-decoder-reference-counts.patch
         0008-vp9-encoder-reused-partition-mv.patch
+        # The fork's own limit on the frame size that a stream may declare.
+        0009-decoder-pixel-limit.patch
 )
 
 if(CMAKE_HOST_WIN32)

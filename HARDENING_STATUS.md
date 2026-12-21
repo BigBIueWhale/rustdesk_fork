@@ -12203,10 +12203,16 @@ Android libraries are now built for API 21, the level the application links agai
 
 All of this is reasoning over sources, plus digest comparisons. No port has been compiled since the change.
 
-OPEN, in this order: rebuild and reproduce the `x64-linux`, `arm64-android` and `x64-android` trees, and pin their digests.
-Until then no Debian, Android or Flutter Linux build works, because the cached trees lack `libsodium.a`. Then prove with a
-symbol check that the application links the new code, and run a Windows build. The new libvpx changes encoded bytes and rate
-control, so check picture quality and latency natively.
+OPEN, in this order: rebuild and reproduce the `x64-linux`, `arm64-android` and `x64-android` trees, and pin their digests. Until
+then no Flutter peer, Android emulator or focused Android build works, because the cached trees lack `libsodium.a`. Then prove
+with a symbol check that the application links the new code. The new libvpx changes encoded bytes and rate control, so check
+picture quality and latency natively.
+
+**Release builds need more than the native trees — OPEN.** `build-debian.sh`, `build-android.sh`, the Windows builders and the gates
+`verify.sh` and `dart-verify.sh` authenticate all of `online/inputs` with one digest. On 2026-12-22 that directory lacked the
+WiX packages, the Flutter Windows engine archive and `rustup-init.exe`, and the golden Windows image was missing as well. So
+these refuse to run even with new trees. [The codec watch](docs/NATIVE-CODEC-WATCH.md) lists each of them and
+the order of the rebuild.
 
 **libsodium is initialized before use — SOURCE CHANGED; arm64, Windows and AVX-512 results OPEN.** Nothing called
 `sodium_init()`. So libsodium kept its default implementations, and the first use of its random numbers was not guarded
@@ -12215,19 +12221,29 @@ a second thread could have seen the generator marked ready before its file descr
 aborted. It could not produce weak random numbers this way.
 
 All calls go through `libs/libsodium-sys`, and each of its 603 functions now runs the initialization once per process before
-anything else. The bare functions are declared only inside those, so no binary, FFI entry, thread or test can go around it, and
-a failed initialization stops the call. [The codec watch](docs/NATIVE-CODEC-WATCH.md) lists the implementations that this
+anything else. The bare functions are declared only inside those, and the crate exports nothing else of the library. So every
+binary, FFI entry, thread and test that calls libsodium through Rust is covered; only code that declares the C function itself
+would not be, as `tests/vectors.rs` does on purpose. A failed initialization stops the call. [The codec watch](docs/NATIVE-CODEC-WATCH.md) lists the implementations that this
 selects. `libs/libsodium-sys/tests/vectors.rs` compares both sets with fixed results from independent implementations, and
 `libs/config_it/tests/prs_derivation.rs` does the same for the production password derivation. `verify.sh` runs them with
 Debian's libsodium and `dart-verify.sh` with the pinned one.
 
-**A hostile host can make the viewer allocate very large frames — OPEN, follow-up.** The viewer limits the compressed
-bytes, but not the frame size that they announce. `GoogleImage::to` refuses more than 160 MiB of converted pixels, which is after
-libvpx has allocated its own buffers. A VP9 frame can announce 65536x65536 pixels: about 6 GiB for one buffer, of up to twelve.
-Proposed: refuse before decoding what the conversion refuses anyway, 41,943,040 pixels. A 7680x4320 display (33.2 million) and
-three 4K monitors joined into one surface (11520x2160, 24.9 million) fit. 10240x4320 (44.2 million) does not, and is not shown
-today either. `vpx_codec_peek_stream_info` gives the size of VP8 frames and VP9 key frames, but a VP9 inter frame can also change
-it. That case needs libvpx's own `--size-limit`, together with upstream `ac888d610` for VP8.
+**Frame size that a hostile host declares — DECODER CORRECTED; viewer reaction and native evidence OPEN.** A VP9 frame can
+declare 65536x65536 pixels, about 6 GiB for one buffer of up to twelve, and libvpx allocated that before it read the picture. The
+port now refuses more than 41,943,040 pixels first, and `VpxDecoder::decode` and `GoogleImage::to` return
+`scrap::Error::FrameTooLarge`.
+
+- *Viewer, OPEN.* `start_video_thread` answers every decode error with a request for a new key frame. An oversized display would
+  therefore stay frozen while the viewer asks forever. For `FrameTooLarge` it must release that display's decoder, show one
+  message on that display that its resolution is not supported, and drop frames without asking again. The host sends a key frame
+  when its resolution changes, so the first one that decodes must clear the message. Other displays must go on.
+- *Other sizes from the peer.* Shipped builds have no other video decoder: AV1 is refused, and `hwcodec`, `vram` and `mediacodec`
+  are not compiled. Cursors, raw clipboard images and the Opus format are checked before they are allocated. PNG clipboard data is
+  passed on without decoding on Linux and Windows.
+- *Avatar, OPEN.* The connection window shows the picture from a login request with Flutter's own image decoder
+  (`buildAvatarWidget`) and gives it no size limit, so a small file that declares a very large picture may cost much memory. This
+  is from reading our code; the decoder was not tested. The sender has passed CPace by then. Decode the picture at the size it is
+  shown, and refuse large dimensions.
 
 **R-R3 libyuv arithmetic finding — SOURCE CORRECTED; release libraries and artifacts OPEN.**
 The port in `res/vcpkg/libyuv` now carries two in-tree patches on the unchanged 1857 pin.

@@ -2661,12 +2661,6 @@ initialized! {
 initialized! {
     pub fn randombytes_implementation_name() -> *const libc::c_char;
 }
-extern "C" {
-    pub static mut randombytes_internal_implementation: randombytes_implementation;
-}
-extern "C" {
-    pub static mut randombytes_sysrandom_implementation: randombytes_implementation;
-}
 initialized! {
     pub fn sodium_runtime_has_neon() -> libc::c_int;
 }

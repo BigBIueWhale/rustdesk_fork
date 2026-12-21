@@ -518,6 +518,8 @@ PY
     echo "  == pinned libsodium: link refusals and fixed key-derivation and session-cipher vectors =="
     cargo test --offline --locked -p libsodium-sys -p config_it \
       --test pinned --test vectors --test prs_derivation
+    echo "  == pinned libvpx: frame size limit of the decoders =="
+    cargo test --offline --locked -p scrap --test frame_size_limit
     echo "  == R-S11eb generated-bridge mobile session lifecycle regressions =="
     cargo test --offline --locked --lib --features flutter,unix-file-copy-paste \
       flutter::mobile_session_lifecycle_tests:: -- --test-threads=1

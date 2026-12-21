@@ -52,11 +52,12 @@ builders cannot run it. Android ports are built for the API level that the appli
 (`ANDROID_NDK_API`). At vcpkg's own level, libsodium would import `getrandom`, which that level lacks.
 
 **Initialization.** `libs/libsodium-sys` runs `sodium_init()` once before the first call. Before 2026-12-22 nothing did, and
-libsodium kept its defaults. Of the functions above, the choice affects three:
+libsodium kept its defaults. The choice affects three of the functions above, and BLAKE2b, which Argon2id uses:
 
 | Function | Default | Selected on x64 | Selected on arm64 |
 | --- | --- | --- | --- |
 | Argon2id | Portable C; NEON on arm64 | AVX-512F, AVX2 or SSSE3 | NEON, unchanged |
+| BLAKE2b | Portable C | AVX2, SSE4.1 or SSSE3 | Portable C, unchanged |
 | Poly1305 | Portable C | SSE2; portable C on Windows | Portable C, unchanged |
 | Salsa20 | SSE2 assembly on Linux and Android x64; portable C elsewhere | AVX2, else SSE2 | Portable C, unchanged |
 
@@ -86,6 +87,12 @@ upstream fixes, each named in its patch:
 | `0007-vp9-decoder-reference-counts.patch` | `9f57624e` | A VP9 decode error released a frame buffer that was still in use |
 | `0008-vp9-encoder-reused-partition-mv.patch` | `61cd1343` | The encoder could read past its motion vector cost table at the speed that `vpxcodec.rs` sets (7) |
 
+`0009-decoder-pixel-limit.patch` is the fork's own. A stream declares its frame size, and libvpx allocates its buffers from
+that. Both decoders now refuse more than 41,943,040 pixels before the first allocation, with `VPX_CODEC_UNSUP_FEATURE`, which
+no other decoder error uses. That is what `GoogleImage::to` converts at most. 7680x4320 and 15360x2160 displays fit.
+`libs/scrap/tests/frame_size_limit.rs` checks it for key and intra-only frames, first and later, for inter frames, and for the
+second frame of a packet. A limit of this size still admits up to twelve VP9 buffers of 60 MiB each, or 120 MiB with 4:4:4 color.
+
 Of upstream's later commits up to `98963ebe`, those that change the decoder were read in full and the others by title.
 Most are optimizations, or concern postprocessing, reference controls, fragment input, SVC, high bit depth, odd external
 image sizes or two-pass encoding, which the fork does not use. Three others were left out for a reason:
@@ -93,8 +100,7 @@ image sizes or two-pass encoding, which the fork does not use. Three others were
 - `7e000a41a` clears stale block pointers after an encoder gets smaller. The fork never changes the size of a running encoder.
 - `a6d2b2afa` corrects a stride in the encoder's 4x4 intra search. Source and reconstruction buffers have the same width and
   border here, so their strides are equal.
-- `ac888d610` rejects VP8 frames above a configured size limit. The fork does not configure one yet. See the follow-up on frame
-  sizes in HARDENING_STATUS.md.
+- `ac888d610` rejects VP8 frames above a limit for each side, which `--size-limit` sets. The fork limits the area instead.
 
 **Encoder output changes.** The API that `libs/scrap` uses is the same, but encoded bytes and rate control are
 not. After a moderate scene change, one-pass CBR now raises the quantizer halfway to its maximum instead of all
@@ -233,11 +239,34 @@ trackers.
 - `linux-pkg-config` builds use Debian's packages instead (`scripts/Dockerfile.devcheck`), and that image sets
   `SODIUM_USE_PKG_CONFIG` to say so for libsodium. No result from one says anything about these ports.
 
-**Remaining.** The trees in `online/` predate this set. Record their digests and move all three out of `online/`, to
-`evidence/old-native-libraries/` on the SSD, together with three inputs of the old libvpx port that nothing reads any more:
-`libvpx-v1.15.2.tar.gz`, `libvpx-d5f35ac8d93cba7f7a3f7ddb8f9dc8bd28f785e1.patch` and `libvpx-native-key.txt` in
-`online/inputs/vcpkg-distfiles/`. The digest of the complete inputs would otherwise cover them. Rebuild the trees, pin their digests and
-`SHA256_ONLINE_CLOSURE_V1` in `pins.env`, clear the two open entries above, and run a Windows build.
+**Rebuild.** The trees in `online/` predate this set. The commands that build a tree stop when one with another key is there, so
+the old ones go first. Their destination is another filesystem and the trees are read-only, so `mv` would copy a tree and then
+fail to delete it.
+
+1. Copy these six out of `online/`, to `evidence/old-native-libraries/` on the SSD: the three trees named above, and
+   `libvpx-v1.15.2.tar.gz`, `libvpx-d5f35ac8d93cba7f7a3f7ddb8f9dc8bd28f785e1.patch` and `libvpx-native-key.txt` from
+   `online/inputs/vcpkg-distfiles/`, which nothing reads any more. Compare each tree with its copy with
+   `online-input-provenance.py maintenance-print-root --tree`, and each file by SHA-256, and keep the digests there. Only then
+   make the originals writable with `chmod -R u+w` and delete them.
+2. Run `online-fetch.sh` once with each of these, in this order: `--vcpkg-distfiles`, `--flutter-peer-inputs` (x64-linux),
+   `--android-build-inputs` (arm64-android) and `--maintenance-stage-vcpkg-x64-android`. Without an argument it never builds
+   the x64-android tree, and it ends with an error at the missing `win/rustup-init.exe`.
+3. Run the three `--maintenance-reproduce-…` commands. Each must pass; `pin=differs` is right at this point.
+4. Pin the three digests they print: `SHA256_FLUTTER_PEER_VCPKG_X64_LINUX_CLOSURE_V1`, `SHA256_VCPKG_ARM64_ANDROID_CLOSURE_V1`
+   and `SHA256_ANDROID_EMULATOR_VCPKG_X64_ANDROID_CLOSURE_V1`. Clear the two open entries above.
+
+**Afterwards, when the Windows inputs are back.** `SHA256_ONLINE_CLOSURE_V1` covers all of `online/inputs`. On 2026-12-22
+`wix-nuget-packages`, `flutter-windows-engine.tar.gz` and `win/rustup-init.exe` were missing there, and a digest without them
+would pin an incomplete set. The golden Windows image `.harness-state/win11-golden.qcow2` was missing too. Restore them, pin that digest with
+`--maintenance-print-online-closure`, and run a Windows build. Until then everything that authenticates the whole of
+`online/inputs` refuses to run, whatever the state of the native trees:
+
+- builders: `build-debian.sh`, `build-android.sh`, `build-windows-vm.sh`, `provision-windows-vm.sh` and `build-release.sh`;
+- gates: `verify.sh`, `dart-verify.sh`, `frb-codegen.sh`, `test-android-gradle-cache.sh`, and `android-rust-check.sh` except
+  for its focused target check.
+
+The Flutter peer build, the Android emulator lane and that focused check authenticate only the inputs they use, so they work
+after step 4. `dart-verify.sh` is the only gate that tests the release libsodium and libvpx, so those tests wait as well.
 
 ## Release Rule
 

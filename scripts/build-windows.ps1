@@ -1051,12 +1051,20 @@ function Build {
         (Test-Path -LiteralPath $yuvAbi -PathType Leaf)) {
         Die 'stale compiled libyuv bytes remain after mandatory removal'
     }
+    # The port compiles with clang-cl. vcpkg searches LLVMInstallDir before every other source, but
+    # clears it from the build environment unless it is named here.
+    foreach ($compiler in @('C:\Program Files\LLVM\bin\clang.exe', 'C:\Program Files\LLVM\bin\clang-cl.exe')) {
+        [void](Get-OrdinaryPathItem $compiler $true)
+    }
+    $env:LLVMInstallDir = 'C:\Program Files\LLVM'
+    $env:VCPKG_KEEP_ENV_VARS = 'RUSTDESK_VCPKG_DISTFILES_DIR;LLVMInstallDir'
     & 'C:\vcpkg\vcpkg.exe' install "--overlay-ports=$SRC\res\vcpkg" --triplet x64-windows-static libyuv --classic
     if ($LASTEXITCODE -ne 0) { Die "offline vcpkg libyuv rebuild failed ($LASTEXITCODE)" }
     if (-not (Test-Path -LiteralPath $yuvLib -PathType Leaf) -or
         -not (Test-Path -LiteralPath $yuvAbi -PathType Leaf)) {
         Die 'vcpkg reported success without a rebuilt libyuv library and ABI metadata'
     }
+    Remove-Item -LiteralPath Env:LLVMInstallDir
 
     $olefileWheel = Join-Path $offline 'python-wheels\olefile-0.47-py2.py3-none-any.whl'
     if (-not (Test-Path -LiteralPath $olefileWheel -PathType Leaf)) { Die "offline olefile wheel missing: $olefileWheel" }

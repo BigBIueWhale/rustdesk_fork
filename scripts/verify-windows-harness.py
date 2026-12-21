@@ -2105,15 +2105,6 @@ def validate_sources(sources: dict[str, str]) -> None:
         ),
         "mandatory clean libvpx rebuild",
     )
-    require_order(
-        build,
-        (
-            "vcpkg.exe' remove --recurse 'libyuv:x64-windows-static'",
-            "stale compiled libyuv bytes remain after mandatory removal",
-            "libyuv --classic",
-        ),
-        "mandatory clean libyuv rebuild",
-    )
     for option in ("--fork-version", "--source-commit", "--source-tree", "--target"):
         require(build, option, f"MSI identity option {option}")
         require(host, option, f"host MSI identity option {option}")

@@ -4184,14 +4184,10 @@ impl<T: InvokeUiSession> Remote<T> {
                 hbb_common::config::bound_peer_config_string(&impl_key)
             };
             // R-S15 / Appendix C #19: REJECT a peer-supplied impl_key that is not in the compile-time
-            // get_supported_privacy_mode_impl() set — a keyed-but-hostile host must not persist an
-            // arbitrary privacy-mode-impl-key to our PeerConfig (the bound above is belt-and-suspenders).
-            // On the Linux fork that set is empty (privacy mode is Windows/macOS-only), so no impl_key
-            // is persisted here; on Windows/macOS only a recognized compile-time constant passes.
-            if crate::privacy_mode::get_supported_privacy_mode_impl()
-                .iter()
-                .any(|(k, _)| *k == impl_key.as_str())
-            {
+            // set of names — a keyed-but-hostile host must not persist an arbitrary
+            // privacy-mode-impl-key to our PeerConfig (the bound above is belt-and-suspenders). The set
+            // is the same on every viewer: without the name, the switch would show "off".
+            if crate::privacy_mode::is_impl_of_any_host(&impl_key) {
                 config
                     .options
                     .insert("privacy-mode-impl-key".to_string(), impl_key);
@@ -4298,7 +4294,16 @@ impl<T: InvokeUiSession> Remote<T> {
                 );
             }
             back_notification::PrivacyModeState::PrvOffUnknown => {
-                self.peer_notification_msgbox("custom-error", "Privacy mode", "Turned off", "");
+                self.peer_notification_msgbox(
+                    "custom-error",
+                    "Privacy mode",
+                    if details.is_empty() {
+                        "Turned off"
+                    } else {
+                        &details
+                    },
+                    "",
+                );
                 // log::error!("Privacy mode is turned off with unknown reason");
                 self.persist_privacy_mode_response_if_admitted(admission, impl_key, false);
             }

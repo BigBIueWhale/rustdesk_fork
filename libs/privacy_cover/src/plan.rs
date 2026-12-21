@@ -64,6 +64,28 @@ pub fn reconcile(covered: &[Rect], screens: &[Rect]) -> Change {
     Change { missing, stale }
 }
 
+/// The band of topmost windows whose process has the UIAccess flag. Windows sorts windows into bands
+/// and never mixes them; an ordinary topmost window is below the Start menu, notifications and Task
+/// Manager, and this band is above them all.
+pub const HIGHEST_BAND: u32 = 2;
+
+/// What a window above the cover says.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Above {
+    /// It shares the band, so another program put it there, and the cover can go back on top.
+    Competitor,
+    /// Windows itself ranks it higher, and nothing the cover does can change that.
+    HigherBand,
+}
+
+/// Blames Windows only on evidence: an unknown band proves nothing.
+pub fn judge_above(cover_band: Option<u32>, other_band: Option<u32>) -> Above {
+    match (cover_band, other_band) {
+        (Some(cover), Some(other)) if cover != other => Above::HigherBand,
+        _ => Above::Competitor,
+    }
+}
+
 /// Judges repeated checks. A failure counts four times as much as a success, so a window that comes
 /// back again and again is noticed although the cover wins in between. Separate losses are counted
 /// as well, because each of them shows something, however rare they are among many checks.
@@ -173,6 +195,16 @@ mod tests {
         assert!(!screen.intersects(&rect(0, 1080, 1920, 1120)));
         assert!(!screen.intersects(&rect(10, 10, 10, 500)));
         assert!(!rect(5, 5, 5, 5).intersects(&screen));
+    }
+
+    #[test]
+    fn only_a_window_of_another_band_is_blamed_on_windows() {
+        let cover = Some(HIGHEST_BAND);
+        assert_eq!(judge_above(cover, Some(18)), Above::HigherBand);
+        // The On-Screen Keyboard and Magnifier share the band of the cover.
+        assert_eq!(judge_above(cover, cover), Above::Competitor);
+        assert_eq!(judge_above(cover, None), Above::Competitor);
+        assert_eq!(judge_above(None, Some(18)), Above::Competitor);
     }
 
     #[test]

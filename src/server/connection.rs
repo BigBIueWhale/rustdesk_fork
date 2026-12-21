@@ -8075,7 +8075,7 @@ impl Connection {
         }
         #[cfg(target_os = "windows")]
         {
-            privacy_mode::wait_for_running_trial().await;
+            privacy_mode::settle_offer().await;
             platform_additions.insert(
                 "is_installed".into(),
                 json!(crate::platform::is_installed()),
@@ -11762,6 +11762,7 @@ impl Connection {
                 self.cm_auth_token.clone(),
             )
             .await;
+            let impl_key = privacy_mode::chosen_impl_key(impl_key);
             match turn_on_res {
                 Some(Ok(res)) => {
                     if res {
@@ -11812,7 +11813,7 @@ impl Connection {
                         );
                     }
                     crate::common::make_privacy_mode_msg_with_details(
-                        back_notification::PrivacyModeState::PrvOnFailed,
+                        privacy_mode::state_of_failed_request(&e),
                         e.to_string(),
                         impl_key,
                     )

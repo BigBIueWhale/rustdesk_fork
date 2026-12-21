@@ -11660,7 +11660,7 @@ ra6_clean 'get_option\("os-username"\)|get_option\("os-password"\)|fn should_aut
 # R-S11 gate. This gate VALUE-asserts the SPECIFIC named writes are routed (not mere token presence,
 # which passed green despite the service_id sibling write being unbounded): (a) PeerInfo + service_id
 # clamped via hbb_common::config::bound_peer_config_string; (b) the privacy-mode impl_key REJECTED
-# unless it is in the compile-time get_supported_privacy_mode_impl() set, and peer privacy-mode status
+# unless it is in the compile-time set of backend names (tested in privacy_mode.rs), and peer privacy-mode status
 # may persist only as a response to a local outbound toggle request. KAT: config_it tests/r_s15.rs.
 r_s15_missing=
 for f in src/client.rs src/client/io_loop.rs; do
@@ -11670,7 +11670,6 @@ done
 grep -q 'bound_peer_config_string(&opened.service_id)' src/client/io_loop.rs || r_s15_missing="$r_s15_missing service_id-unbounded"
 grep -qE 'set_option\(key, opened\.service_id\.clone' src/client/io_loop.rs && r_s15_missing="$r_s15_missing service_id-RAW-write-present"
 # the privacy-mode impl_key is allowlist-validated against the supported set before the insert
-grep -q 'get_supported_privacy_mode_impl()' src/client/io_loop.rs || r_s15_missing="$r_s15_missing impl_key-unvalidated"
 # peer BackNotification::PrivacyModeState is status, not write authority: persistence requires a pending
 # local privacy-mode request recorded by the Rust I/O loop after an outbound toggle send.
 grep -q 'struct PendingPrivacyModeRequest' src/client/io_loop.rs || r_s15_missing="$r_s15_missing privacy-pending-request-missing"

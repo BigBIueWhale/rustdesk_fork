@@ -32,11 +32,13 @@ pub enum CoverExit {
     WindowFailed = 0x5250_0007,
     CaptureExclusionFailed = 0x5250_0008,
     BandUnavailable = 0x5250_0009,
+    /// Windows of the cover's own band displaced it. Any program that may use that band can do so.
     Overlaid = 0x5250_000A,
     Unresponsive = 0x5250_000B,
     /// A trial with invisible covers succeeded.
     Probed = 0x5250_000C,
-    SecureDesktopLost = 0x5250_000D,
+    /// Windows placed a window of another band above the cover.
+    Outranked = 0x5250_000D,
     /// The desktop of another program, such as a password manager.
     VisitedDesktopFailed = 0x5250_000E,
     DesktopUnknown = 0x5250_000F,
@@ -56,7 +58,7 @@ impl CoverExit {
         Self::Overlaid,
         Self::Unresponsive,
         Self::Probed,
-        Self::SecureDesktopLost,
+        Self::Outranked,
         Self::VisitedDesktopFailed,
         Self::DesktopUnknown,
     ];
@@ -70,7 +72,8 @@ impl CoverExit {
     }
 
     /// Whether a real cover that ends for this reason shows that this machine does not allow what a
-    /// trial seemed to prove. What another program's desktop refuses says nothing about the machine.
+    /// trial seemed to prove. What another program does says nothing about the machine: otherwise a
+    /// person could withdraw the offer by opening and closing the On-Screen Keyboard.
     pub fn withdraws_offer(self) -> bool {
         matches!(
             self,
@@ -78,7 +81,7 @@ impl CoverExit {
                 | Self::DesktopUnavailable
                 | Self::CaptureExclusionFailed
                 | Self::BandUnavailable
-                | Self::SecureDesktopLost
+                | Self::Outranked
         )
     }
 
@@ -96,12 +99,10 @@ impl CoverExit {
                 "Windows did not leave the cover out of the captured picture"
             }
             Self::BandUnavailable => "Windows did not place the cover above system windows",
-            Self::Overlaid => "other windows kept appearing above the cover",
+            Self::Overlaid => "other windows kept displacing the cover",
             Self::Unresponsive => "a part of the cover stopped responding",
             Self::Probed => "it was only a trial",
-            Self::SecureDesktopLost => {
-                "other windows kept appearing above the cover on the secure desktop"
-            }
+            Self::Outranked => "Windows kept another window above the cover",
             Self::VisitedDesktopFailed => "the desktop of another program could not be covered",
             Self::DesktopUnknown => "Windows did not say which desktop is on the screens",
         }
@@ -126,7 +127,7 @@ mod tests {
             CoverExit::CaptureExclusionFailed,
             CoverExit::BandUnavailable,
             CoverExit::DesktopUnavailable,
-            CoverExit::SecureDesktopLost,
+            CoverExit::Outranked,
         ] {
             assert!(exit.withdraws_offer(), "{exit:?}");
         }

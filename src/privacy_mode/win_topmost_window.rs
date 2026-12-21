@@ -79,9 +79,11 @@ const READY_DEADLINE: Duration = Duration::from_millis(4_000);
 const READY_POLL_MS: DWORD = 20;
 const STOP_DEADLINE_MS: DWORD = 2_000;
 /// A trial can fail for a passing reason, such as a session without a screen or a slow start of
-/// Windows, so it is repeated after a pause that doubles up to the longest one.
+/// Windows, so it is repeated after a pause that doubles. After this many failures, about half a
+/// minute, it is repeated only when a login or a request asks: every trial puts invisible windows
+/// over the screens, which a machine that cannot pass should not see for ever.
+const TRIALS_WITHOUT_REQUEST: u32 = 5;
 const FIRST_TRIAL_PAUSE: Duration = Duration::from_secs(2);
-const LONGEST_TRIAL_PAUSE: Duration = Duration::from_secs(60);
 
 // `winapi` does not define these.
 const PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY: usize = 0x0002_0007;
@@ -103,7 +105,7 @@ enum Capability {
     Untried,
     /// A trial is running.
     Trying,
-    /// No trial has succeeded yet. The next one follows after a pause.
+    /// No trial has succeeded yet. The next one follows after a pause or a request.
     Failing,
     Works,
     /// A real cover failed where every trial had succeeded, so a trial proves nothing here. This
@@ -113,12 +115,14 @@ enum Capability {
 
 struct Trials {
     capability: Capability,
-    /// Someone waits for the answer, so the pause before the next trial ends at once.
+    failures: u32,
+    /// Someone asks for the next trial, so the pause before it ends at once.
     is_wanted: bool,
 }
 
 static TRIALS: Mutex<Trials> = Mutex::new(Trials {
     capability: Capability::Untried,
+    failures: 0,
     is_wanted: false,
 });
 static TRIALS_CHANGED: Condvar = Condvar::new();
@@ -439,23 +443,56 @@ pub(super) fn is_undecided() -> bool {
     )
 }
 
-pub(super) fn is_trial_running() -> bool {
-    TRIALS.lock().unwrap().capability == Capability::Trying
-}
-
-/// Lets an explicit request have the answer of a trial that is running or due.
-pub(super) fn wait_until_decided(limit: Duration) {
-    let mut trials = TRIALS.lock().unwrap();
-    let is_undecided =
-        |trials: &mut Trials| matches!(trials.capability, Capability::Trying | Capability::Failing);
-    if is_undecided(&mut *trials) {
-        trials.is_wanted = true;
-        TRIALS_CHANGED.notify_all();
-        let _ = TRIALS_CHANGED.wait_timeout_while(trials, limit, is_undecided);
+/// Whether it is too early to call the machine unable.
+pub(super) fn is_not_ready_yet() -> bool {
+    let trials = TRIALS.lock().unwrap();
+    match trials.capability {
+        Capability::Trying => true,
+        Capability::Failing => trials.failures < TRIALS_WITHOUT_REQUEST,
+        _ => false,
     }
 }
 
-/// Repeats the trial in the background until the first success.
+/// The end of the trial that is running or was asked for.
+#[derive(Clone, Copy)]
+pub(super) struct NextTrial {
+    failures_before: u32,
+}
+
+impl NextTrial {
+    /// Ends the pause before the next trial, if there is one. Returns `None` if nothing is left to
+    /// find out.
+    pub(super) fn ask() -> Option<Self> {
+        let mut trials = TRIALS.lock().unwrap();
+        match trials.capability {
+            Capability::Trying => {}
+            Capability::Failing => {
+                trials.is_wanted = true;
+                TRIALS_CHANGED.notify_all();
+            }
+            _ => return None,
+        }
+        Some(Self {
+            failures_before: trials.failures,
+        })
+    }
+
+    fn is_pending(self, trials: &Trials) -> bool {
+        matches!(trials.capability, Capability::Trying | Capability::Failing)
+            && trials.failures == self.failures_before
+    }
+
+    pub(super) fn has_ended(self) -> bool {
+        !self.is_pending(&TRIALS.lock().unwrap())
+    }
+
+    pub(super) fn wait(self, limit: Duration) {
+        let trials = TRIALS.lock().unwrap();
+        let _ = TRIALS_CHANGED.wait_timeout_while(trials, limit, |trials| self.is_pending(trials));
+    }
+}
+
+/// Finds out in the background whether this machine lets the cover do its work.
 pub(super) fn start_trials() {
     let mut trials = TRIALS.lock().unwrap();
     if trials.capability != Capability::Untried || !has_authority() {
@@ -470,31 +507,37 @@ pub(super) fn start_trials() {
     }
 }
 
+/// Ends with the first success. The thread sleeps when it has to be asked for another trial.
 fn run_trials() {
-    let mut pause = FIRST_TRIAL_PAUSE;
     let mut last_failure = String::new();
     loop {
         let result = CoverProcess::try_out();
         let mut trials = TRIALS.lock().unwrap();
-        trials.capability = match &result {
-            Ok(()) => Capability::Works,
-            Err(_) => Capability::Failing,
-        };
-        TRIALS_CHANGED.notify_all();
         let Err(error) = result else {
+            trials.capability = Capability::Works;
+            TRIALS_CHANGED.notify_all();
             return;
         };
+        trials.capability = Capability::Failing;
+        trials.failures = trials.failures.saturating_add(1);
+        TRIALS_CHANGED.notify_all();
         let failure = error.to_string();
         if failure != last_failure {
             log::warn!("Privacy mode is not offered, because its trial failed: {failure}");
             last_failure = failure;
         }
-        let (mut trials, _) = TRIALS_CHANGED
-            .wait_timeout_while(trials, pause, |trials| !trials.is_wanted)
-            .unwrap();
+        let is_idle = |trials: &mut Trials| !trials.is_wanted;
+        let mut trials = if trials.failures < TRIALS_WITHOUT_REQUEST {
+            let pause = FIRST_TRIAL_PAUSE * 2u32.pow(trials.failures - 1);
+            let (trials, _) = TRIALS_CHANGED
+                .wait_timeout_while(trials, pause, is_idle)
+                .unwrap();
+            trials
+        } else {
+            TRIALS_CHANGED.wait_while(trials, is_idle).unwrap()
+        };
         trials.is_wanted = false;
         trials.capability = Capability::Trying;
-        pause = (pause * 2).min(LONGEST_TRIAL_PAUSE);
     }
 }
 

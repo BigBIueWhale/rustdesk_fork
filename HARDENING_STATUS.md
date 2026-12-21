@@ -6604,28 +6604,31 @@ executable. The process is the cover: it is started to blank the screens and end
   the keyboard, Windows accepts only Ctrl+Alt+Del, so the cover always shows both ways, and the peer cannot
   block again for 15 seconds after a release.
 - *Offer.* The server advertises privacy mode only after a trial with invisible covers has succeeded on
-  that machine. It repeats a failed trial until the first success, and logins and requests wait briefly for
-  a running one. A real cover that fails because of the band, the capture exclusion or the secure desktop
-  withdraws the offer until the server restarts. A portable run never offers it.
+  that machine. After five failures in about half a minute it tries again only when a login or a request
+  asks, and those wait briefly for the result. A real cover that fails because of the band, the capture
+  exclusion or the entry to a desktop withdraws the offer until the server restarts. Windows that share the
+  cover's band, such as the On-Screen Keyboard, end the cover but do not withdraw the offer. A portable run
+  never offers it.
 - *Virtual display.* This backend is deleted. Its driver is not shipped, R-S16 pins that driver off, and
   a crash left the physical screens detached.
 
-Nothing has been compiled or run. Installed Windows evidence for all of the above is OPEN; the audit lists
-what only a native run can settle. Known limits: a new screen is bare for up to 100 ms, Ctrl+P needs the
+The Linux compile (`--linux-service-artifact-build`) covers almost none of this slice: only the shared parts
+of `privacy_mode.rs`, `ipc.rs`, `ui_cm_interface.rs`, `connection.rs`, `client.rs` and `io_loop.rs`. The cover,
+`win_topmost_window.rs`, `win_mag.rs`, the Windows parts of the shared files and the packaging still need the
+Windows build. Nothing has been run, and installed Windows evidence for all of the above is OPEN; the audit
+lists what only a native run can settle. Known limits: a new screen is bare for up to 100 ms, Ctrl+P needs the
 user's desktop, screen readers still speak, Keyboard Filter on some Windows editions can suppress
 Ctrl+Alt+Del, and a Ctrl+P typed by the remote user is expected to end privacy mode too, as before.
 
-**Viewer privacy-mode state and saved backend — R-S0 defect OPEN.** There are two causes.
-The viewer stores a host's backend name only if its own `get_supported_privacy_mode_impl()`
-lists it (`src/client/io_loop.rs`). That list is empty on Linux, Android and iOS, holds
-only the macOS backend on macOS, and on Windows depends on that machine's OS version and
-installed service. Separately, for a request that names no backend the host echoes the
-empty name instead of the backend it chose, and the viewer substitutes
-`privacy_mode_impl_mag`, which may be wrong. When no name is stored, the toolbar shows
-privacy mode off while it is on and cannot turn it off, and a reconnect loses the chosen
-backend. R-S15 prescribes this viewer check and calls that machine-dependent list a
-compile-time set, so the correction must change the requirement text as well as the code.
-This is source evidence; no viewer has been run.
+**Viewer privacy-mode state and saved backend — corrected in source; no viewer has been run (R-S0, R-S15).**
+The viewer stored a host's backend name only if its own machine's list held it. That list was empty on
+Linux, Android and iOS, so the switch showed "off" while privacy mode was on and could not turn it off. The
+viewer now checks one compile-time set of names that is the same everywhere. A host now answers a request
+that names no backend with the one it chose, instead of an empty name that the viewer replaced by
+`privacy_mode_impl_mag`. The switch is shown whenever privacy mode is on, also when the host had offered
+nothing at login, and turning it off no longer needs Display 1. A request that comes before the host knows
+its answer leaves the saved setting alone. OPEN: the Dart change has not been analyzed or run, and no real
+viewer has met a host.
 
 **Desktop About metadata (`199d5fd7`).** The empty custom-server metadata getter,
 its native/web bridge methods and the About request are removed. Version, build

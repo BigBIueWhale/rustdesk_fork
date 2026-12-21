@@ -154668,14 +154668,17 @@ desktop is on the screens counts as a failed check, whatever its reason.
 
 **Offer.** At its start the server runs the same executable hidden, which makes it create fully transparent covers on
 both desktops, pass every check, including the exclusion from captures on the secure desktop while it is not shown, and
-end with its own exit code. A failed trial is repeated after 2 seconds, then after pauses that double up to a minute,
-until the first success. "Not yet known" is not a no. A login that meets a running trial waits for it up to 2 seconds,
-because the viewer learns the offer only then and could not turn privacy mode off without it. A request waits up to 3
-seconds, inside its deadline of 7.5, and ends the pause before the next trial.
+end with its own exit code. A failed trial is repeated after 2, 4, 8 and 16 seconds. After the fifth failure it is
+repeated only when a login or a request asks, because every trial puts invisible topmost windows over the screens for up
+to 2.5 seconds. "Not yet known" is not a no: a login wakes a due trial and waits up to 2 seconds, and a request up to 3,
+inside its deadline of 7.5. If the answer is still open then, the request is reported as too early, with the state "off,
+no reason given", and the viewer keeps its saved choice. After the fifth failure the answer is a refusal.
 
 A trial cannot see everything: the secure desktop is not on the screens while it runs. So when a real cover fails because
-of the band, the capture exclusion, the entry to a desktop or other windows on the secure desktop, the same trial would
-only succeed again. The offer then stays withdrawn until the server restarts.
+of the band, the capture exclusion or the entry to a desktop, the same trial would only succeed again, and the offer stays
+withdrawn until the server restarts. A window above the cover is blamed on Windows only if `GetWindowBand` puts it in
+another band. A window in the same band is a competitor: otherwise a person at the machine could withdraw the offer by
+opening and closing the On-Screen Keyboard over a covered lock screen. The cover still ends and reports.
 
 **Failure and races.** The server's crash closes the only job handle and ends the cover; so does the end of the
 service's own job. A cover that ends by itself wakes a watcher thread. It turns the mode off and tells the owner
@@ -154692,6 +154695,9 @@ message, its handler and its response are deleted from `ipc.rs`, `ui_cm_interfac
 **The viewer.** It took an unrequested notice for no answer and changed nothing, so its switch still said "on" and a
 reconnect asked again. R-S15 forbids saving such a notice, not showing it. A flag of the session now makes the switch
 say "off" and stops the automatic request. The saved choice is unchanged, and the next successful request clears the flag.
+The switch also failed in the other direction. A viewer on Linux, Android or iOS never stored the backend's name, because
+it compared the name with what its own machine could offer, and then showed "off" while privacy mode was on. It now uses
+one compile-time set. The toolbar shows the switch whenever privacy mode is on, whatever the host offered at login.
 
 **Virtual display backend.** Deleted. It detached the physical screens with `CDS_UPDATEREGISTRY`, so a crash left them
 off. Its driver is not shipped and R-S16 pins that surface off. R-S11j now forbids topology changes by privacy mode.
@@ -154717,7 +154723,9 @@ off. Its driver is not shipped and R-S16 pins that surface off. R-S11j now forbi
 13. Whether MSCTF, the text framework, still loads into the cover despite `ImmDisableIME` and disabled extension points.
 14. How long trials take during a slow start of Windows, compared with the waits of 2 and 3 seconds.
 
-The trial covers 1, 3, 4 and 6 on each machine. Also needed: several screens with mixed densities, a killed and a hung
+On each machine the trial covers 3 and 4. It covers 1 only through `GetWindowBand`, an exported function without
+documentation; if the function is missing or fails, the trial fails and privacy mode is not offered, because a cover that
+cannot read bands could not tell what is above it. It cannot cover 6: transparent covers do not show how opaque ones behave. Also needed: several screens with mixed densities, a killed and a hung
 server, sign-out, RDP, and refusal for a standard user who starts the cover.
 
 **Not covered by design.** The mouse pointer is visible. Narrator and other screen readers still speak what the remote
@@ -154725,13 +154733,15 @@ user opens. A program that already runs as the logged-on user can record the ses
 every capture. A remote Ctrl+P is expected to end the mode, because `RegisterHotKey` is not known to ignore injected
 input; R-S19a fixes this chord.
 
-**Corrections after two independent reviews.** The first version reset its count whenever a repair worked, so a window that
+**Corrections after three independent reviews.** The first version reset its count whenever a repair worked, so a window that
 kept returning was never reported. It sent the report through the connection manager with one attempt of one second,
 exempted "Disconnect", ignored most errors about the visible desktop, and called hotkeys sufficient under input blocking.
 It advertised privacy mode without a trial, kept Administrators enabled, and named covers by position alone. The second
 version offered privacy mode again a minute after the secure desktop had refused it, because its trial could not see that
-failure; it answered "no" while a trial was still running, and it called a lesser account impossible. This entry describes
-the corrected design.
+failure; it answered "no" while a trial was still running, and it called a lesser account impossible. The third could leave
+the viewer without a switch while privacy mode was on, let a person at the machine withdraw the offer, and repeated its
+trials for ever. This entry describes the corrected design.
 
-**Support.** Source reasoning, the cited sources and the `winapi` 0.3.9 signatures. `rustfmt --check` parses all
-changed Rust files. Nothing was compiled, no test has run, and there is no Windows evidence.
+**Support.** Source reasoning, the cited sources and the `winapi` 0.3.9 signatures. `rustfmt --check` parses the new and
+rewritten Rust files. A Linux compile of this slice covers only the shared files; the cover and `win_topmost_window.rs`
+need the Windows build. No test has run, and there is no Windows evidence.

@@ -17,7 +17,7 @@ use hbb_common::{
 use std::{
     collections::HashMap,
     ffi::{CString, OsStr, OsString},
-    io::{self, prelude::*},
+    io,
     mem,
     os::{
         raw::c_ulong,

@@ -1,6 +1,7 @@
 use crate::contract::{cover_title, CoverExit, CAPTURE_EXCLUSION_BUILD, READY_CLASS};
 use crate::plan::{
-    needs_visiting_cover, reconcile, same_desktop, Listener, Rect, Tally, STANDING_DESKTOPS,
+    judge_above, needs_visiting_cover, reconcile, same_desktop, Above, Listener, Rect, Tally,
+    HIGHEST_BAND, STANDING_DESKTOPS,
 };
 use std::{
     cell::Cell,
@@ -122,7 +123,6 @@ impl DesktopKind {
     fn reason(self, fault: CoverExit) -> CoverExit {
         match (self, fault) {
             (Self::Visited, _) => CoverExit::VisitedDesktopFailed,
-            (Self::Secure, CoverExit::Overlaid) => CoverExit::SecureDesktopLost,
             _ => fault,
         }
     }
@@ -368,16 +368,26 @@ fn hold_screens(
     let screens = screens().ok_or(CoverExit::WindowFailed)?;
     let covered: Vec<Rect> = covers.iter().map(|cover| cover.screen).collect();
     let change = reconcile(&covered, &screens);
-    // Every screen gets its turn, whatever happens to the others.
-    let mut fault = None;
+    // Every screen gets its turn, whatever happens to the others. Of several faults, one of the
+    // machine is the one to report.
+    let mut fault: Option<CoverExit> = None;
+    let mut note = |reason: CoverExit| {
+        if !fault.map_or(false, CoverExit::withdraws_offer) {
+            fault = Some(reason);
+        }
+    };
+    let mut all_created = true;
     for screen in change.missing {
         match create_cover(screen, kind, opacity) {
             Ok(cover) => covers.push(cover),
-            Err(reason) => fault = Some(reason),
+            Err(reason) => {
+                all_created = false;
+                note(reason);
+            }
         }
     }
     // Old covers come down only after all new ones are up, so a changed layout is not bare.
-    if fault.is_none() {
+    if all_created {
         covers.retain(|cover| {
             let stale = change.stale.contains(&cover.screen);
             if stale {
@@ -387,12 +397,12 @@ fn hold_screens(
         });
     }
     for cover in covers.iter_mut() {
-        if !hold(cover, is_visible) {
-            fault = fault.or(Some(CoverExit::Overlaid));
+        if let Err(reason) = hold(cover, is_visible) {
+            note(reason);
         }
         cover.excluded = cover.excluded || exclude_from_capture(cover.window);
         if must_be_excluded && !cover.excluded {
-            fault = fault.or(Some(CoverExit::CaptureExclusionFailed));
+            note(CoverExit::CaptureExclusionFailed);
         }
     }
     fault.map_or(Ok(!covers.is_empty()), Err)
@@ -495,7 +505,8 @@ fn show_cover(
     if !raise(window, screen) {
         return Err(CoverExit::WindowFailed);
     }
-    if !is_in_highest_band(window) {
+    // An unreadable band is not accepted either: later the cover could not tell what is above it.
+    if window_band(window) != Some(HIGHEST_BAND) {
         return Err(CoverExit::BandUnavailable);
     }
     unsafe { UpdateWindow(window) };
@@ -516,17 +527,21 @@ fn exclude_from_capture(window: HWND) -> bool {
     }
 }
 
-/// Puts the cover back if necessary, and returns whether it was in place until now. The success of
+/// Puts the cover back if necessary. An error says what had displaced it until now. The success of
 /// the repair does not count: a window that always comes back would otherwise never be noticed.
-fn hold(cover: &Cover, is_visible: bool) -> bool {
-    let held = is_in_place(cover)
-        && !is_overlaid(cover)
+fn hold(cover: &Cover, is_visible: bool) -> Result<(), CoverExit> {
+    let result = match window_above(cover) {
+        Some(Above::HigherBand) => Err(CoverExit::Outranked),
+        Some(Above::Competitor) => Err(CoverExit::Overlaid),
+        None if !is_in_place(cover) => Err(CoverExit::Overlaid),
         // Windows may cloak every window of a desktop that is not on the screens.
-        && !(is_visible && is_cloaked(cover.window));
-    if !held {
+        None if is_visible && is_cloaked(cover.window) => Err(CoverExit::Overlaid),
+        None => Ok(()),
+    };
+    if result.is_err() {
         raise(cover.window, &cover.screen);
     }
-    held
+    result
 }
 
 /// Shows the window over its screen, in front of every window of its band.
@@ -548,14 +563,16 @@ fn is_in_place(cover: &Cover) -> bool {
     has_visible_style(cover.window) && window_rect(cover.window) == Some(cover.screen)
 }
 
-/// Whether a visible window of another process lies above any part of the cover.
-fn is_overlaid(cover: &Cover) -> bool {
+/// Looks for visible windows of other processes above any part of the cover.
+fn window_above(cover: &Cover) -> Option<Above> {
     const MOST_WINDOWS_ABOVE: usize = 1024;
+    let cover_band = window_band(cover.window);
+    let mut found = None;
     let mut above = cover.window;
     for _ in 0..MOST_WINDOWS_ABOVE {
         above = unsafe { GetWindow(above, GW_HWNDPREV) };
         if above.is_null() {
-            return false;
+            return found;
         }
         let mut process_id = 0;
         unsafe { GetWindowThreadProcessId(above, &mut process_id) };
@@ -564,10 +581,13 @@ fn is_overlaid(cover: &Cover) -> bool {
             && !is_cloaked(above)
             && window_rect(above).map_or(false, |rect| rect.intersects(&cover.screen))
         {
-            return true;
+            found = Some(judge_above(cover_band, window_band(above)));
+            if found == Some(Above::HigherBand) {
+                return found;
+            }
         }
     }
-    true
+    Some(Above::Competitor)
 }
 
 /// Reads the window's own style. `IsWindowVisible` also asks about its parents, and the answer for
@@ -603,27 +623,24 @@ fn from_native(rect: &RECT) -> Rect {
     }
 }
 
-/// Windows sorts windows into bands and never mixes them. The topmost windows of a UIAccess process
-/// are in the highest band; an ordinary topmost window is below the Start menu, notifications and
-/// Task Manager. The function that reads the band is exported but not documented, so its absence is
-/// not a failure: `is_overlaid` watches the result in any case.
-fn is_in_highest_band(window: HWND) -> bool {
-    const ZBID_UIACCESS: DWORD = 2;
+/// The band of a window, or `None` if Windows does not say. The function is exported but not
+/// documented.
+fn window_band(window: HWND) -> Option<DWORD> {
     type GetWindowBand = unsafe extern "system" fn(HWND, *mut DWORD) -> BOOL;
 
     let user32 = wide("user32.dll");
     unsafe {
         let module = GetModuleHandleW(user32.as_ptr());
         if module.is_null() {
-            return true;
+            return None;
         }
         let function = GetProcAddress(module, b"GetWindowBand\0".as_ptr() as _);
         if function.is_null() {
-            return true;
+            return None;
         }
         let get_window_band: GetWindowBand = mem::transmute(function);
         let mut band = 0;
-        get_window_band(window, &mut band) == FALSE || band == ZBID_UIACCESS
+        (get_window_band(window, &mut band) != FALSE).then_some(band)
     }
 }
 

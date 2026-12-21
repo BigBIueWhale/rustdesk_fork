@@ -36,8 +36,21 @@ const LOGIN_WAITS_FOR_TRIAL: Duration = Duration::from_millis(2_000);
 pub const PRIVACY_MODE_IMPL_WIN_MAG: &str = "privacy_mode_impl_mag";
 pub const PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE: &str =
     "privacy_mode_impl_exclude_from_capture";
+pub const PRIVACY_MODE_IMPL_MACOS: &str = "privacy_mode_impl_macos";
 /// No host offers this backend any more; the viewer still recognizes the name.
 pub const PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY: &str = "privacy_mode_impl_virtual_display";
+
+/// Every name that a host of any platform can report. A viewer saves no other (R-S15), whatever
+/// its own machine could offer.
+const IMPLS_OF_ANY_HOST: [&str; 3] = [
+    PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE,
+    PRIVACY_MODE_IMPL_WIN_MAG,
+    PRIVACY_MODE_IMPL_MACOS,
+];
+
+pub fn is_impl_of_any_host(impl_key: &str) -> bool {
+    IMPLS_OF_ANY_HOST.contains(&impl_key)
+}
 
 /// Why privacy mode ended without a request from its owner.
 #[derive(Clone, Copy, Debug)]
@@ -729,7 +742,12 @@ fn turn_on_privacy_sync(
 ) -> Option<ResultType<bool>> {
     // Before the lock, so that nobody else waits for a trial.
     #[cfg(windows)]
-    win_topmost_window::wait_until_decided(REQUEST_WAITS_FOR_TRIAL);
+    if let Some(trial) = win_topmost_window::NextTrial::ask() {
+        trial.wait(REQUEST_WAITS_FOR_TRIAL);
+        if win_topmost_window::is_not_ready_yet() {
+            return Some(Err(NotReadyYet.into()));
+        }
+    }
     let result = turn_on_privacy_sync_inner(impl_key, owner);
     let privacy_mode = PRIVACY_MODE.lock().unwrap();
     publish_privacy_owner(
@@ -920,9 +938,8 @@ fn notify_connection(conn_id: i32, state: PrivacyModeState, impl_key: &str) {
     }
 }
 
-/// The backends that this process may name. The controlled side advertises this list and accepts no
-/// other name, so there it holds only what works on this machine now. A viewer or settings process
-/// uses it to recognize the names that a host of this platform can report.
+/// The controlled side advertises this list and accepts no other name, so there it holds only what
+/// works on this machine now. In a settings process it holds what this platform can offer at all.
 pub fn get_supported_privacy_mode_impl() -> Vec<(&'static str, &'static str)> {
     #[cfg(target_os = "windows")]
     {
@@ -1013,13 +1030,52 @@ pub fn is_privacy_mode_requestable() -> bool {
     is_privacy_mode_supported()
 }
 
-/// Lets a login that meets a running trial report its result instead of a premature no. The peer
-/// learns what this server offers only once, at login.
+/// Lets a login report the result of a trial that is running or due instead of a premature no. The
+/// peer learns what this server offers only once, at login.
 #[cfg(windows)]
-pub async fn wait_for_running_trial() {
+pub async fn settle_offer() {
+    let Some(trial) = win_topmost_window::NextTrial::ask() else {
+        return;
+    };
     let deadline = tokio::time::Instant::now() + LOGIN_WAITS_FOR_TRIAL;
-    while win_topmost_window::is_trial_running() && tokio::time::Instant::now() < deadline {
+    while !trial.has_ended() && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// A request came before the server knew whether it can offer privacy mode.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug)]
+struct NotReadyYet;
+
+impl std::fmt::Display for NotReadyYet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Privacy mode is not ready yet. Try again in a moment.")
+    }
+}
+
+impl std::error::Error for NotReadyYet {}
+
+/// What to tell the owner of a request that failed. A refusal makes the viewer give up its saved
+/// choice. "Not ready yet" is no refusal: privacy mode is off, and nothing else is said.
+pub fn state_of_failed_request(
+    error: &hbb_common::anyhow::Error,
+) -> hbb_common::message_proto::back_notification::PrivacyModeState {
+    use hbb_common::message_proto::back_notification::PrivacyModeState::*;
+    if error.is::<NotReadyYet>() {
+        PrvOffUnknown
+    } else {
+        PrvOnFailed
+    }
+}
+
+/// The backend to name in the answer. The viewer saves this name, so a request that named none must
+/// learn which one was chosen.
+pub fn chosen_impl_key(requested: String) -> String {
+    if requested.is_empty() {
+        get_cur_impl_key().unwrap_or_default()
+    } else {
+        requested
     }
 }
 
@@ -1056,7 +1112,8 @@ pub fn is_in_privacy_mode() -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        run_privacy_activation, run_privacy_retirement_requests, select_impl,
+        get_supported_privacy_mode_impl, is_impl_of_any_host, run_privacy_activation,
+        run_privacy_retirement_requests, select_impl, state_of_failed_request, NotReadyYet,
         PrivacyModeConnectionOwner, PrivacyRetirementRequest,
     };
     use hbb_common::tokio;
@@ -1087,6 +1144,27 @@ mod tests {
         assert!(select_impl("", &supported[1..], "primary").is_err());
         assert!(select_impl("", &supported, "").is_err());
         assert!(select_impl("", &[], "").is_err());
+    }
+
+    #[test]
+    fn a_viewer_knows_the_names_of_every_host_and_no_others() {
+        assert!(is_impl_of_any_host("privacy_mode_impl_exclude_from_capture"));
+        assert!(is_impl_of_any_host("privacy_mode_impl_mag"));
+        assert!(is_impl_of_any_host("privacy_mode_impl_macos"));
+        for (name, _) in get_supported_privacy_mode_impl() {
+            assert!(is_impl_of_any_host(name), "{name}");
+        }
+        assert!(!is_impl_of_any_host(""));
+        assert!(!is_impl_of_any_host("privacy_mode_impl_mag2"));
+    }
+
+    #[test]
+    fn a_request_that_came_too_early_is_not_reported_as_a_refusal() {
+        use hbb_common::message_proto::back_notification::PrivacyModeState::*;
+        let early: hbb_common::anyhow::Error = NotReadyYet.into();
+        assert_eq!(state_of_failed_request(&early), PrvOffUnknown);
+        let refusal = hbb_common::anyhow::anyhow!("Unsupported privacy mode");
+        assert_eq!(state_of_failed_request(&refusal), PrvOnFailed);
     }
 
     #[tokio::test(flavor = "current_thread")]

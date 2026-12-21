@@ -574,6 +574,7 @@ cleanup() {
     case "$retired" in
         0) ;;
         2) [ "$status" -ne 0 ] || status=1 ;;
+        75) status=75 ;;
         *) cleanup_failed=1 ;;
     esac
     if [ -n "$RUN" ] && [ -d "$RUN" ] && [ ! -L "$RUN" ] \
@@ -672,6 +673,8 @@ admit_source() {
 # Refuse a wrong source before the wait for the slot, and one that changed during it. The
 # request's own checks then run after the wait.
 admit_source
+# The guest writes to online/ and the boot cache may be published, both of which verifier runs read.
+VM_WRITES_INPUTS=1
 vm_storage_preflight
 admit_source
 if [ "$REQUEST" = --maintenance-acquire-verifier-media-kernel ]; then
@@ -1077,7 +1080,7 @@ vm_storage_check
 vm_bound /usr/bin/timeout --signal=TERM --kill-after=10s "$((VM_TIMEOUT_SECONDS + VM_STORAGE_SECONDS))s" \
     /usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" run --memory-mib "$VM_MEMORY" \
     --storage-profile "$VM_STORAGE_PROFILE" \
-    --run "$RUN" --qmp "$QMP_SOCKET" --qemu \
+    --ticket "$VM_TICKET" --run "$RUN" --qmp "$QMP_SOCKET" --qemu \
     /usr/bin/qemu-system-x86_64 \
         -name rustdesk-online-fetch-acquisition \
         -machine q35 \

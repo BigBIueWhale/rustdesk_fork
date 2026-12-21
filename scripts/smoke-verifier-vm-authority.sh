@@ -120,6 +120,9 @@ ANDROID_STORAGE_TESTS=0
 ANDROID_RUNTIME_PEER_COMMIT=
 ANDROID_RUNTIME_PEER_MANIFEST_SHA256=
 case "$#:${1:-}" in
+    1:--queue)
+        exec /usr/bin/python3 -I -S "$SCRIPT_DIR/vm-transient-storage.py" queue
+        ;;
     1:--base-readonly-test)
         [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
             || { echo 'base read-only test input/run overrides are forbidden' >&2; exit 2; }
@@ -1579,7 +1582,6 @@ ARTIFACT_OUTPUT_FD=
 ARTIFACT_OUTPUT_PARENT=
 ARTIFACT_OUTPUT_PARENT_ID=
 ARTIFACT_PUBLISHED=0
-ARTIFACT_STATE_ROOT_CREATED=0
 ARTIFACT_STATE_ROOT_ID=
 FLUTTER_APP_BUILD_CONTEXT=
 FLUTTER_APP_RECIPE_SHA256=
@@ -1636,10 +1638,11 @@ else
 fi
 readonly RUN_ROOT="${VERIFIER_VM_RUN_ROOT:-$VM_RUN_ROOT}"
 
-# Diagnostics live under the run root. The shared input root holds the lock and an empty
-# marker of the same name, which also exclude the acquisition launcher.
+# Diagnostics live under the run root. The shared input root holds an empty marker of the same
+# name, which the acquisition launcher refuses, and the lock that keeps its writers alone.
 reserve_verifier_run() {
     local descriptor root_id entry allocated acquisition_root shared_descriptor shared_id
+    local lock_mode=--shared
     [ "$RUN_ROOT" != "$INPUT_ROOT" ] \
         || fail 'the run root must differ from the shared verifier inputs'
     [ -d "$RUN_ROOT" ] && [ ! -L "$RUN_ROOT" ] \
@@ -1660,8 +1663,11 @@ reserve_verifier_run() {
         && [ "$(/usr/bin/stat -Lc '%d:%i:%u:%g:%a' -- \
              "/proc/$$/fd/$shared_descriptor")" = "$shared_id:$HOST_UID:$HOST_GID:700" ] \
         || fail 'retained shared verifier-VM run-root authority differs'
-    /usr/bin/flock --exclusive --nonblock "$shared_descriptor" \
-        || fail 'another verifier run is active or reserving'
+    # Runs that only read the shared inputs may overlap. The queue keeps a writer alone; this
+    # lock makes the kernel enforce it, also against the acquisition launcher.
+    if [ "$VM_WRITES_INPUTS" -eq 1 ]; then lock_mode=--exclusive; fi
+    /usr/bin/flock "$lock_mode" --nonblock "$shared_descriptor" \
+        || fail 'another run is changing or using the shared verifier inputs'
     root_id=$(/usr/bin/stat -c '%d:%i' -- "$RUN_ROOT") \
         || fail 'cannot identify the verifier-VM run root'
     exec {descriptor}<"$RUN_ROOT" \
@@ -1670,8 +1676,6 @@ reserve_verifier_run() {
         && [ "$(/usr/bin/stat -Lc '%d:%i:%u:%g:%a' -- \
              "/proc/$$/fd/$descriptor")" = "$root_id:$HOST_UID:$HOST_GID:700" ] \
         || fail 'retained verifier-VM run-root authority differs'
-    /usr/bin/flock --exclusive --nonblock "$descriptor" \
-        || fail 'another verifier run is active or reserving'
     if [ "${MODE:-}" = linux-flutter-engine-build ] && { [ -e "$FLUTTER_ENGINE_STATE_ROOT" ] || [ -L "$FLUTTER_ENGINE_STATE_ROOT" ]; }; then
         [ -d "$FLUTTER_ENGINE_STATE_ROOT" ] && [ ! -L "$FLUTTER_ENGINE_STATE_ROOT" ] \
             && [ "$(/usr/bin/readlink -f -- "$FLUTTER_ENGINE_STATE_ROOT")" = "$FLUTTER_ENGINE_STATE_ROOT" ] \
@@ -1693,6 +1697,8 @@ reserve_verifier_run() {
             || fail 'Android peer artifact state authority differs'
     fi
     for entry in "/proc/$$/fd/$shared_descriptor"/run.*; do
+        # A run removes its entries before it gives up its ticket, so look again after that.
+        if vm_run_is_live "${entry##*/}"; then continue; fi
         [ -e "$entry" ] || [ -L "$entry" ] || continue
         fail "earlier verifier run remains: $INPUT_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/README.md describes"
     done
@@ -1708,10 +1714,13 @@ reserve_verifier_run() {
         done
     fi
     for entry in "/proc/$$/fd/$descriptor"/run.*; do
+        # A run removes its entries before it gives up its ticket, so look again after that.
+        if vm_run_is_live "${entry##*/}"; then continue; fi
         [ -e "$entry" ] || [ -L "$entry" ] || continue
         fail "earlier verifier run remains: $RUN_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/README.md describes"
     done
-    allocated=$(/usr/bin/mktemp -d "/proc/$$/fd/$shared_descriptor/run.XXXXXXXXXX") \
+    allocated="/proc/$$/fd/$shared_descriptor/$VM_RUN_NAME"
+    /usr/bin/mkdir -m 0700 -- "$allocated" \
         || fail 'cannot reserve the shared verifier-VM run marker'
     RUN_MARKER="$INPUT_ROOT/${allocated##*/}"
     RUN_MARKER_ID=$(/usr/bin/stat -c '%d:%i' -- "$allocated") \
@@ -3040,6 +3049,7 @@ cleanup() {
     case "$retired" in
         0) ;;
         2) [ "$status" -ne 0 ] || status=1 ;;
+        75) status=75 ;;
         *) cleanup_failed=1 ;;
     esac
     if [ "$ARTIFACT_PUBLISHED" -eq 0 ] && [ -n "$ARTIFACT_OUTPUT_PARENT" ]; then
@@ -3059,14 +3069,6 @@ cleanup() {
         else
             cleanup_failed=1
         fi
-    fi
-    if [ "$ARTIFACT_PUBLISHED" -eq 0 ] \
-       && [ "$ARTIFACT_STATE_ROOT_CREATED" -eq 1 ] \
-       && [ ! -e "$ARTIFACT_OUTPUT_PARENT" ] && [ ! -L "$ARTIFACT_OUTPUT_PARENT" ]; then
-        /usr/bin/python3 -I -S "$CLEANUP_HELPER" \
-            --remove-empty-private-root "$ARTIFACT_PUBLICATION_STATE_ROOT" \
-            --expected-identity "$ARTIFACT_STATE_ROOT_ID" \
-            || cleanup_failed=1
     fi
     if [ -n "$RUN" ] && [ -d "$RUN" ] && [ ! -L "$RUN" ] \
        && [ "$(/usr/bin/stat -c '%d:%i' -- "$RUN" 2>/dev/null)" = "$RUN_ID" ]; then
@@ -3181,6 +3183,11 @@ admit_source() {
         verify_committed_test_source "$source"
     done
 }
+# Only the main checkout publishes the shared boot cache, and it runs alone while it does.
+if [ "$REPO_ROOT" = "$INPUT_CHECKOUT" ] && [ "$BASE_READONLY_TEST" -eq 0 ] \
+   && [ ! -d "$INPUT_ROOT/direct-boot-${VERIFIER_VM_KERNEL_RELEASE}" ]; then
+    VM_WRITES_INPUTS=1
+fi
 if [ "$MODE" = debian-systemd-lifecycle ]; then
     vm_storage_preflight
 else
@@ -4178,8 +4185,7 @@ readonly ANDROID_EMULATOR_OBSERVER_DEPENDENCIES_SHA256
 [ "$MODE" = authority-smoke ] || [ "$MODE" = debian-systemd-lifecycle ] \
     || [ -x "$VIRTIOFSD_LAUNCHER" ] \
     || fail 'sealed-input virtiofsd launcher must be executable'
-# Only the main checkout publishes the shared boot cache, from landed source.
-[ "$REPO_ROOT" = "$INPUT_CHECKOUT" ] || [ "$base_derivation_root" != "$INPUT_ROOT" ] || [ -d "$BOOT_ROOT" ] \
+[ "$VM_WRITES_INPUTS" -eq 1 ] || [ "$base_derivation_root" != "$INPUT_ROOT" ] || [ -d "$BOOT_ROOT" ] \
     || fail 'the main checkout has no boot cache for this kernel; derive it there, or test a changed deriver with --base-readonly-test'
 VERIFIER_VM_INPUT_ROOT="$base_derivation_root" \
     VERIFIER_VM_TRANSIENT_ROOT="$VM_TRANSIENT" VERIFIER_VM_TRANSIENT_ID="$VM_TRANSIENT_ID" \
@@ -4671,16 +4677,15 @@ if [ "$MODE" = android-emulator-app ] || [ "$MODE" = android-peer-build ] \
             || fail 'artifact state root metadata differs'
     else
         /usr/bin/install -d -m 0700 -- "$ARTIFACT_PUBLICATION_STATE_ROOT"
-        ARTIFACT_STATE_ROOT_CREATED=1
     fi
     ARTIFACT_STATE_ROOT_ID="$(/usr/bin/stat -c '%d:%i' -- "$ARTIFACT_PUBLICATION_STATE_ROOT")"
     [ -z "$(/usr/bin/findmnt -rn -o TARGET --submounts "$ARTIFACT_PUBLICATION_STATE_ROOT")" ] \
         || fail 'artifact state root contains a descendant mount'
     vm_artifact_cache_admit "$ARTIFACT_PUBLICATION_STATE_ROOT" "$ARTIFACT_STATE_ROOT_ID" \
         || fail 'retained build cache admission failed before artifact creation'
-    [ ! -e "$VM_RESULT_ROOT" ] && [ ! -L "$VM_RESULT_ROOT" ] \
+    # Creating the directory decides which of two builds of one commit owns it.
+    /usr/bin/mkdir -m 0700 -- "$VM_RESULT_ROOT" \
         || fail "commit-bound artifact output already exists: $VM_RESULT_ROOT"
-    /usr/bin/install -d -m 0700 -- "$VM_RESULT_ROOT"
     # Cleanup owns the output only from here on, never another run's artifact.
     ARTIFACT_OUTPUT_PARENT_ID="$(/usr/bin/stat -c '%d:%i' -- "$VM_RESULT_ROOT")"
     ARTIFACT_OUTPUT_PARENT=$VM_RESULT_ROOT
@@ -6147,7 +6152,7 @@ vm_storage_check
 vm_bound /usr/bin/timeout --signal=TERM --kill-after=10s "$((VM_TIMEOUT_SECONDS + VM_STORAGE_SECONDS))s" \
     /usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" run --memory-mib "$VM_MEMORY" \
     --storage-profile "$VM_STORAGE_PROFILE" \
-    --run "$RUN" --qmp "$QMP_SOCKET" --qemu \
+    --ticket "$VM_TICKET" --run "$RUN" --qmp "$QMP_SOCKET" --qemu \
     /usr/bin/qemu-system-x86_64 \
         -name rustdesk-verifier-authority \
         -machine q35 \
@@ -6801,21 +6806,25 @@ elif [ "$MODE" = ledger-token-count ]; then
         'VM storage profile limits and guest binding'
     require_exact_fixed_receipt 'VM_TRANSIENT_RAM_ADMISSION=pass cases=3 scratch=excluded insufficient_ram=refused' \
         'RAM admission arithmetic and refusal'
-    require_exact_fixed_receipt 'VM_TRANSIENT_STORAGE_ADMISSION=pass free_space=native insufficient_storage=refused status=75' \
+    require_exact_fixed_receipt 'VM_TRANSIENT_STORAGE_ADMISSION=pass free_space=native insufficient_storage=refused' \
         'native disk admission refusal and its status'
-    require_exact_fixed_receipt 'VM_TRANSIENT_ABSENT_STORAGE=pass operations=5 mount=absent created=none' \
+    require_exact_fixed_receipt 'VM_TRANSIENT_ABSENT_STORAGE=pass operations=6 mount=absent created=none' \
         'refusal of absent VM storage without a fallback'
     require_exact_fixed_receipt 'VM_TRANSIENT_WORKLOAD_ADMISSION=pass allocation=not-entered' \
         'VM workload class selection and unconfigured workload refusal'
-    require_exact_fixed_receipt 'VM_TRANSIENT_ROOT_REFUSAL=pass operations=9 principal=root qemu=not-started' \
+    require_exact_fixed_receipt 'VM_TRANSIENT_ROOT_REFUSAL=pass operations=10 principal=root qemu=not-started' \
         'VM storage root refusal'
     require_exact_fixed_receipt 'VM_TRANSIENT_WAIT_REFUSAL=pass principal=4000 sigchld=ignored qemu=not-started' \
         'VM storage child-wait refusal'
-    require_exact_fixed_receipt 'VM_TRANSIENT_WATCH=pass cases=9 disappeared=3 refusals=6 filesystem=native schedule=controlled memory=fixed qemu=not-started children=joined' \
+    require_exact_fixed_receipt 'VM_TRANSIENT_WATCH=pass cases=10 disappeared=3 refusals=6 older_yields=1 filesystem=native schedule=controlled memory=fixed qemu=not-started children=joined' \
         'VM storage monitor filesystem lifetime and refusal cases'
-    require_exact_fixed_receipt 'VM_TRANSIENT_LOCKS=pass held=refused caller_held=refused waited=admitted expired=refused helper_exit=retained release=admitted replaced=refused' \
-        'VM storage lock ownership and non-waiting refusal'
-    require_exact_fixed_receipt 'VM_TRANSIENT_RECOVERY=pass reserve=private retained=refused live=refused foreign=refused reconciled=removed readmission=pass' \
+    require_exact_fixed_receipt 'VM_TRANSIENT_ACCOUNTING=pass guest_memory=native-memfd counted=once stranger=ignored' \
+        'VM memory reservation against real guest memory'
+    require_exact_fixed_receipt 'VM_TRANSIENT_QUEUE=pass overlap=2 third=waits memory=reserved order=arrival pass=bounded unfit=not-blocking writer=alone outside=exclusive expired=75 caller_held=2' \
+        'VM run queue order, overlap and exclusion'
+    require_exact_fixed_receipt 'VM_TRANSIENT_QUEUE_KILLS=pass waiting=left admitting=unlocked running=reserved-until-last-process' \
+        'VM run queue after killed processes'
+    require_exact_fixed_receipt 'VM_TRANSIENT_RECOVERY=pass reserve=named retained=refused live=kept foreign=refused outside=refused reconciled=removed readmission=pass' \
         'interrupted VM workspace refusal and reconciliation'
     require_exact_fixed_receipt 'VM_TRANSIENT_SUPERVISOR=pass cases=3 normal=joined graceful=joined stubborn=killed-joined signals=pidfd qmp=fixture qemu=not-started' \
         'VM storage supervisor native child cancellation and joins'
@@ -6895,7 +6904,7 @@ elif [ "$MODE" = fixed-archive-tests ]; then
 elif [ "$MODE" = linux-flutter-artifact-tests ]; then
     linux_flutter_test_receipt='LINUX_FLUTTER_ARTIFACT=pass fixture=system-elf-and-assets cases=24 publication=noclobber admission=exact execution=guest-only cleanup=joined'
     require_exact_fixed_receipt \
-        'VERIFIER_VM_RUN_ADMISSION=pass retained=refused file=refused symlink=refused lock=refused unsafe=refused concurrent=16 winners=1 cross_root_marker=refused active_lock=retained engine_capsule=refused cleanup=joined' \
+        'VERIFIER_VM_RUN_ADMISSION=pass retained=refused file=refused symlink=refused lock=refused unsafe=refused concurrent=16 winners=1 overlap=2 writer=alone cross_root_marker=refused active_lock=retained engine_capsule=refused cleanup=joined' \
         'Linux app build/run admission result'
     linux_flutter_vm_receipt="LINUX_FLUTTER_ARTIFACT_TESTS_VM=pass cases=24 uid=4000 gid=4000 root=refused foreign=refused materializer=refused-before-files test_sha256=$(/usr/bin/sha256sum "$LINUX_FLUTTER_ARTIFACT_TEST" | /usr/bin/awk '{ print $1 }') helper_sha256=$(/usr/bin/sha256sum "$LINUX_FLUTTER_ARTIFACT_SOURCE" | /usr/bin/awk '{ print $1 }') source=readonly docker=retired network=none cleanup=joined"
     require_exact_fixed_receipt "$linux_flutter_test_receipt" 'native Linux app-capsule result'
@@ -7350,9 +7359,9 @@ require_exact_fixed_receipt \
     'numeric-nonroot Android pair publication filesystem cases'
 printf 'VERIFIER_VM_ARTIFACT_PUBLICATION=pass android_pair=atomic checksums=both tamper=refused cleanup=joined\n'
 require_exact_fixed_receipt \
-    'VERIFIER_VM_RUN_ADMISSION=pass retained=refused file=refused symlink=refused lock=refused unsafe=refused concurrent=16 winners=1 cross_root_marker=refused active_lock=retained engine_capsule=refused cleanup=joined' \
+    'VERIFIER_VM_RUN_ADMISSION=pass retained=refused file=refused symlink=refused lock=refused unsafe=refused concurrent=16 winners=1 overlap=2 writer=alone cross_root_marker=refused active_lock=retained engine_capsule=refused cleanup=joined' \
     'verifier-VM run admission result'
-printf 'VERIFIER_VM_RUN_ADMISSION=pass retained=refused file=refused symlink=refused lock=refused unsafe=refused concurrent=16 winners=1 cross_root_marker=refused active_lock=retained engine_capsule=refused cleanup=joined\n'
+printf 'VERIFIER_VM_RUN_ADMISSION=pass retained=refused file=refused symlink=refused lock=refused unsafe=refused concurrent=16 winners=1 overlap=2 writer=alone cross_root_marker=refused active_lock=retained engine_capsule=refused cleanup=joined\n'
 for entry in smoke-verifier-vm-authority online-fetch-vm; do
     require_exact_fixed_receipt \
         "VERIFIER_VM_LISTENER_INVENTORY_NATIVE=pass entry=$entry families=ipv4,ipv6 protocols=tcp,udp paired_ports=2 additions=4 queue_changes=4 inventory=stable uid=nonroot cleanup=joined" \
@@ -9190,7 +9199,7 @@ elif [ "$MODE" = android-owner-tests ]; then
 elif [ "$MODE" = android-peer-build ]; then
     if [ "$SERVER_GUESS_LIMITER" -eq 1 ]; then
         require_exact_fixed_receipt \
-            'VERIFIER_VM_RUN_ADMISSION=pass retained=refused file=refused symlink=refused lock=refused unsafe=refused concurrent=16 winners=1 cross_root_marker=refused active_lock=retained engine_capsule=refused cleanup=joined' \
+            'VERIFIER_VM_RUN_ADMISSION=pass retained=refused file=refused symlink=refused lock=refused unsafe=refused concurrent=16 winners=1 overlap=2 writer=alone cross_root_marker=refused active_lock=retained engine_capsule=refused cleanup=joined' \
             'native run-admission and cache-preservation regression'
         require_exact_fixed_receipt \
             'SERVER_GUESS_LIMITER=pass auth=cpace eof=12 threshold=10 unrelated=keyed checkpoints=0,20,40 recovered=64s server=same listener=same cleanup=server-joined' \

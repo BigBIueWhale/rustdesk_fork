@@ -1405,38 +1405,33 @@ if (module['RESULT_LIMIT'], module['DIAGNOSTIC_LIMIT']) != (3 * gib, gib):
 print(f'VM_TRANSIENT_PROFILE_CASES=profiles={profile_cases} refusals={refusal_cases}')
 print('VM_TRANSIENT_PROFILE_LIMITS=pass ledger_guest_mib=2048 scratch_gib=4 overlay_gib=1 headroom_gib=6 overhead_gib=1 storage_headroom_gib=64 share_gib=3 diagnostics_gib=1')
 # This 2 GiB guest cannot admit any of them. Scratch is on the SSD, so it is not in the sum.
-for memory, required in ((2048, 9216), (10240, 17408), (20480, 27648)):
-    try:
-        module['require_memory'](memory)
-    except ValueError as error:
-        if not str(error).startswith(f'VM refused: RAM requires {required} MiB including overhead and headroom;'):
-            raise
-    else:
+def misfit(memory_mib, disk, available, free):
+    ticket = {'name': 'probe', 'started': None, 'writer': False, 'disk': disk,
+              'memory': memory_mib * module['MIB'] + module['OVERHEAD']}
+    return module['misfit'](ticket, [], {}, available, free)
+
+for memory in (2048, 10240, 20480):
+    if misfit(memory, 0, module['available_memory'](), 1 << 60) != (
+            f'it needs {memory + 1024} MiB; 0 MiB are left after other reservations and headroom'):
         raise SystemExit('RAM admission accepted a guest that cannot fit')
 print('VM_TRANSIENT_RAM_ADMISSION=pass cases=3 scratch=excluded insufficient_ram=refused')
-# The guest disk is smaller than the headroom alone, so the real free space must refuse, and
-# the command must report that nothing was tested.
-probe = subprocess.run([sys.executable, '-B', '-I', '-S', '-c', '''
-import os, runpy, sys
-helper = runpy.run_path(sys.argv[1])
-try:
-    helper['require_storage'](os.open('/var/tmp', os.O_RDONLY), 4 * 1024 ** 3)
-except helper['NotAdmitted'] as refusal:
-    print(refusal, file=sys.stderr)
-    sys.exit(helper['NOT_ADMITTED'])
-''', sys.argv[1]], capture_output=True, text=True, timeout=5)
-if (probe.returncode != 75 or probe.stdout
-        or not probe.stderr.startswith('VM refused: the SSD requires 69632 MiB free including headroom;')):
-    raise SystemExit('disk admission accepted a disk that is too full: ' + probe.stderr)
-print('VM_TRANSIENT_STORAGE_ADMISSION=pass free_space=native insufficient_storage=refused status=75')
+# The guest disk is smaller than the headroom alone, so the real free space must refuse.
+disk = os.open('/var/tmp', os.O_RDONLY)
+if (misfit(2048, 4 * gib, 1 << 60, module['available_storage'](disk))
+        != 'the SSD lacks room for its scratch and the headroom'
+        or misfit(2048, 4 * gib, 1 << 60, 1 << 60) is not None):
+    raise SystemExit('disk admission accepted a disk that is too full')
+os.close(disk)
+print('VM_TRANSIENT_STORAGE_ADMISSION=pass free_space=native insufficient_storage=refused')
 # The host SSD does not exist in here, which is exactly the unmounted case.
 mount = module['STORAGE_MOUNT']
 if mount.exists():
     raise SystemExit('the guest has the host SSD path')
-operations = ('locate', 'preflight', 'reserve', 'check', 'reconcile')
+operations = ('locate', 'preflight', 'reserve', 'check', 'reconcile', 'queue')
 for operation in operations:
     cli = subprocess.run([sys.executable, '-B', '-I', '-S', sys.argv[1], operation,
                           '--memory-mib', '2048', '--storage-profile', 'ledger-token-count',
+                          '--ticket', '/nonexistent/ticket.aaaaaaaaaa', '--ticket-fd', '0',
                           '--slot-fd', '0', '--root-fd', '0', '--parent', str(os.getpid())],
                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
     if (cli.returncode != 1 or cli.stdout or len(cli.stderr) > 4096
@@ -1549,7 +1544,7 @@ if controls + refusals != len(cases):
     raise SystemExit('VM workload resource admission cases failed')
 print('VM_TRANSIENT_WORKLOAD_ADMISSION=pass allocation=not-entered')
 PY
-    for operation in locate preflight reserve check watch run bound joined reconcile; do
+    for operation in locate preflight reserve check watch run bound joined reconcile queue; do
         root_status=0
         /usr/bin/python3 -B -I -S "$storage_helper" "$operation" --memory-mib 2048 \
             --storage-profile ledger-token-count \
@@ -1559,7 +1554,7 @@ PY
             && grep -Fxq 'ValueError: host root is forbidden' "$ROOT/storage-root-$operation.out" \
             || fail "VM storage helper did not refuse root for $operation"
     done
-    printf 'VM_TRANSIENT_ROOT_REFUSAL=pass operations=9 principal=root qemu=not-started\n'
+    printf 'VM_TRANSIENT_ROOT_REFUSAL=pass operations=10 principal=root qemu=not-started\n'
     local wait_status=0
     setpriv --reuid=4000 --regid=4000 --clear-groups \
         /usr/bin/python3 -B -I -S -c '
@@ -16189,7 +16184,7 @@ run_admission_output="$(
         /bin/bash "$VERIFY_REPO/scripts/test-verifier-vm-run-admission.sh"
 )" || fail 'numeric-nonroot verifier-VM run admission test failed'
 [ "$run_admission_output" = \
-  'VERIFIER_VM_RUN_ADMISSION=pass retained=refused file=refused symlink=refused lock=refused unsafe=refused concurrent=16 winners=1 cross_root_marker=refused active_lock=retained engine_capsule=refused cleanup=joined' ] \
+  'VERIFIER_VM_RUN_ADMISSION=pass retained=refused file=refused symlink=refused lock=refused unsafe=refused concurrent=16 winners=1 overlap=2 writer=alone cross_root_marker=refused active_lock=retained engine_capsule=refused cleanup=joined' ] \
     || fail "verifier-VM run admission result differs: $run_admission_output"
 printf '%s\n' "$run_admission_output"
 

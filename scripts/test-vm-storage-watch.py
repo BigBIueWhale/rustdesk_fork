@@ -8,9 +8,11 @@ import io
 import json
 import os
 from pathlib import Path
+import random
 import select
 import signal
 import socket
+import string
 import subprocess
 import sys
 import tempfile
@@ -47,11 +49,31 @@ def load(helper, base):
     spec.loader.exec_module(subject)
     subject.storage_device = lambda: base.stat().st_dev
     subject.STORAGE_PROJECT = subject.WORKSPACE_ROOT = base
-    subject.available_memory = lambda: 64 * subject.GIB
+    subject.QUEUE_ROOT, subject.HEAVY_SLOT = base / 'queue', base / 'slot'
+    subject.POLL_SECONDS = 0.05
+    memory = base / 'available'
+    subject.available_memory = lambda: (int(memory.read_text()) if memory.exists()
+                                        else 64 * subject.GIB)
     subject.available_storage = lambda descriptor: 128 * subject.GIB
     # The fixture itself takes the place of the deadline process.
     subject.deadline_owner = os.getppid
     return subject
+
+
+def open_ticket(subject, **fields):
+    """Hold a queue ticket as a launcher does; the run lives while the descriptor is open."""
+    os.close(subject.private_root(subject.QUEUE_ROOT, subject.storage_device()))
+    alphabet = string.ascii_letters + string.digits
+    path = subject.QUEUE_ROOT / ('ticket.' + ''.join(random.choices(alphabet, k=10)))
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+    if fields:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        now = subject.uptime()
+        subject.write_ticket(descriptor, {
+            'arrived': now, 'first_since': None, 'started': now, 'qemu': None, 'launcher': os.getpid(),
+            'label': 'fixture', 'checkout': 'fixture', 'writer': False,
+            'memory': 3 * subject.GIB, 'disk': subject.GIB, **fields})
+    return path, descriptor
 
 
 def record_monitor(subject, base, pid):
@@ -100,6 +122,20 @@ def worker(helper, base, scenario):
         -1 if scenario == 'headroom' else 64 * 1024 ** 2)
     subject.available_storage = lambda descriptor: subject.STORAGE_HEADROOM + (
         -1 if scenario == 'storage-headroom' else 64 * 1024 ** 2)
+    ticket, _ = open_ticket(subject, label='older')
+    if scenario == 'older-yields':
+        # Memory is short for as long as the younger guest lives.
+        held = open_ticket(subject, label='younger', qemu=[1, 1])[1]
+        began = time.monotonic()
+
+        def recovering():
+            nonlocal held
+            if held is not None and time.monotonic() - began > 0.5:
+                os.close(held)
+                held = None
+            return subject.HEADROOM + (64 * 1024 ** 2 if held is None else -1)
+
+        subject.available_memory = recovering
     if scenario == 'result-budget':
         subject.RESULT_LIMIT = 4096
     if scenario == 'diagnostic-budget':
@@ -112,7 +148,8 @@ def worker(helper, base, scenario):
             memory_mib=2048, storage_profile='ledger-token-count',
             workspace=str(workspace), identity=f'{identity.st_dev}:{identity.st_ino}',
             parent=os.getppid(), run=str(run), ready=str(base / 'ready'),
-            stop=str(run / 'stop'), receipt=str(base / 'receipt'), results=str(base / 'results')))
+            stop=str(run / 'stop'), receipt=str(base / 'receipt'), results=str(base / 'results'),
+            ticket=os.environ.get('FIXTURE_TICKET', str(ticket))))
     finally:
         os.walk = original_walk
 
@@ -206,6 +243,7 @@ def supervisor_worker(helper, base, scenario):
     try:
         result = subject.run_qemu(SimpleNamespace(
             memory_mib=2048, storage_profile='ledger-token-count',
+            ticket=str(open_ticket(subject, label='supervised')[0]),
             run=str(Path(base) / 'run'), qmp=str(Path(base) / 'run/qmp.sock'),
             qemu=['/usr/bin/qemu-system-x86_64']))
         raise SystemExit(result if result >= 0 else 128 - result)
@@ -419,8 +457,10 @@ def run_case(helper, scenario):
                  str(base), scenario], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             ready = wait_for(base / 'ready', child)
             second_sample = False
-            if scenario in ('socket', 'regular', 'workspace-permission', 'workspace-retired'):
+            if scenario in ('socket', 'regular', 'workspace-permission', 'workspace-retired', 'older-yields'):
                 second_sample = wait_for(base / 'second-sample', child)
+                if scenario == 'older-yields':
+                    time.sleep(1)
                 if second_sample:
                     # This tests receipt consumption, not a QEMU launch/wait.
                     fixture = {'qemu_pid': os.getpid(), 'returncode': 0, 'write_bytes': 0}
@@ -436,11 +476,16 @@ def run_case(helper, scenario):
                           and receipt['qemu_io'] == fixture
                           and receipt['qemu_io_source'] == 'supervisor-waited-child-rusage'
                           and receipt['durable_run_peak_allocated_bytes'] >= minimum_allocation)
+            elif scenario == 'older-yields':
+                passed = (ready and child.returncode == 0 and not terms
+                          and receipt['reason'] == 'completed'
+                          and receipt['minimum_mem_available_bytes'] < receipt['headroom_bytes'])
             else:
                 permission = scenario in ('permission', 'workspace-permission')
                 expected = ('PermissionError:' if permission else
                             'memory-headroom' if scenario == 'headroom' else scenario)
-                passed = (ready and child.returncode != 0 and terms == [signal.SIGTERM]
+                status = 75 if scenario in ('headroom', 'storage-headroom') else 1
+                passed = (ready and child.returncode == status and terms == [signal.SIGTERM]
                           and receipt['reason'].startswith(expected)
                           and receipt['qemu_io'] is None
                           and (fault if permission else not fault))
@@ -478,76 +523,282 @@ def refused(operation, *arguments):
     return ''
 
 
-def slot_worker(helper, base, seconds):
-    subject = load(helper, Path(base))
-    subject.HEAVY_SLOT = Path(base) / 'slot'
-    subject.SLOT_WAIT_SECONDS = int(seconds)
+def take(descriptor):
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def queued_run(helper, base, label, memory_mib, options):
+    """Stand in for a launcher: queue, announce the start, and run until told to finish."""
+    base = Path(base)
+    subject = load(helper, base)
+    options = json.loads(options)
+    subject.PASS_SECONDS = options.get('pass', 60)
+    subject.WAIT_SECONDS = options.get('wait', 60)
+    if options.get('lock'):
+        with subject.queue_lock():
+            publish(base / f'started.{label}', {'pid': os.getpid()})
+            signal.pause()
+    path, ticket = open_ticket(subject)
     slot = os.open(subject.HEAVY_SLOT, os.O_RDONLY)
     try:
-        subject.hold(slot, subject.HEAVY_SLOT, '', subject.wait_for_slot)
+        subject.preflight(SimpleNamespace(
+            memory_mib=int(memory_mib), storage_profile='standard', ticket=str(path),
+            ticket_fd=ticket, slot_fd=slot, parent=os.getpid(), label=label, checkout='fixture',
+            writer=options.get('writer', False)))
     except subject.NotAdmitted as refusal:
-        print(refusal.status, refusal)
-    else:
-        print('admitted')
+        publish(base / f'refused.{label}', {'status': refusal.status, 'reason': str(refusal)})
+        return
+    if options.get('child'):
+        os.set_inheritable(ticket, True)
+        child = subprocess.Popen(['/usr/bin/sleep', '60'], close_fds=False)
+        publish(base / f'child.{label}', {'pid': child.pid})
+    publish(base / f'started.{label}', {'pid': os.getpid()})
+    while not (base / f'finish.{label}').exists():
+        time.sleep(0.02)
 
 
-def run_lock_cases(helper):
-    with tempfile.TemporaryDirectory(prefix='storage-lock.', dir=SCRATCH) as name:
+class Queue:
+    """Drive several stand-in launchers against one queue."""
+
+    def __init__(self, helper, base, available_gib):
+        self.helper, self.base, self.runs = helper, base, {}
+        self.subject = load(helper, base)
+        (base / 'slot').touch(mode=0o600)
+        self.memory(available_gib)
+
+    def memory(self, gib):
+        """Set MemAvailable to the headroom plus this much."""
+        temporary = self.base / 'available.new'
+        temporary.write_text(str(int((6 + gib) * 1024 ** 3)))
+        os.replace(temporary, self.base / 'available')
+
+    def spawn(self, label, memory_mib=2048, **options):
+        self.runs[label] = subprocess.Popen(
+            [sys.executable, '-B', '-I', '-S', __file__, '--queued', self.helper, str(self.base),
+             label, str(memory_mib), json.dumps(options)], stderr=subprocess.DEVNULL)
+
+    def add(self, label, *memory_mib, **options):
+        known = len(self.tickets())
+        self.spawn(label, *memory_mib, **options)
+        deadline = time.monotonic() + 5
+        while len(self.tickets()) <= known and self.runs[label].poll() is None:
+            assert time.monotonic() < deadline, f'{label} did not queue'
+            time.sleep(0.01)
+
+    def tickets(self):
+        with self.subject.queue_lock():
+            return self.subject.read_tickets()
+
+    def started(self, label):
+        return (self.base / f'started.{label}').exists()
+
+    def starts(self, label):
+        assert wait_for(self.base / f'started.{label}', self.runs[label]), f'{label} did not start'
+
+    def waits(self, *labels):
+        time.sleep(0.4)
+        for label in labels:
+            assert not self.started(label), f'{label} started too early'
+            assert self.runs[label].poll() is None, f'{label} gave up'
+
+    def finish(self, label):
+        publish(self.base / f'finish.{label}', {})
+        self.runs[label].wait(timeout=3)
+
+    def close(self):
+        for run in self.runs.values():
+            if run.poll() is None:
+                run.kill()
+            run.wait(timeout=3)
+
+
+@contextlib.contextmanager
+def queue_of(helper, available_gib):
+    with tempfile.TemporaryDirectory(prefix='storage-queue.', dir=SCRATCH) as name:
+        queue = Queue(helper, Path(name), available_gib)
+        try:
+            yield queue
+        finally:
+            queue.close()
+
+
+def run_queue_cases(helper):
+    # Every small run reserves 3 GiB and the big one 9 GiB, overhead included.
+    with queue_of(helper, 40) as queue:
+        for label in ('a', 'b', 'c'):
+            queue.add(label)
+        queue.starts('a')
+        queue.starts('b')
+        queue.waits('c')
+        queue.finish('a')
+        queue.starts('c')
+
+    with queue_of(helper, 5) as queue:
+        queue.add('a')
+        queue.starts('a')
+        queue.add('b')
+        queue.waits('b')  # 5 GiB are available, but 3 of them are reserved and not yet used
+        queue.memory(6)
+        queue.starts('b')
+
+    with queue_of(helper, 10) as queue:
+        queue.add('a')
+        queue.starts('a')
+        queue.add('big', 8192)
+        queue.add('small')
+        queue.starts('small')  # it may pass for a while
+        queue.finish('a')
+        queue.waits('big')
+        queue.finish('small')
+        queue.starts('big')
+
+    with queue_of(helper, 10) as queue:
+        queue.add('a', **{'pass': 0})
+        queue.starts('a')
+        queue.add('big', 8192, **{'pass': 0})
+        queue.add('small', **{'pass': 0})
+        queue.waits('big', 'small')  # nobody may pass the big run any more
+        queue.finish('a')
+        queue.starts('big')
+        queue.waits('small')
+        queue.finish('big')
+        queue.starts('small')
+
+    with queue_of(helper, 6) as queue:
+        queue.add('a', **{'pass': 0})
+        queue.starts('a')
+        queue.add('big', 8192, **{'pass': 0})
+        queue.add('small', **{'pass': 0})
+        queue.starts('small')  # the big run would not fit alone either, so it is not delayed
+        queue.waits('big')
+
+    with queue_of(helper, 40) as queue:
+        queue.add('a', **{'pass': 0})
+        queue.starts('a')
+        queue.add('writer', writer=True, **{'pass': 0})
+        queue.add('b', **{'pass': 0})
+        queue.waits('writer', 'b')
+        queue.finish('a')
+        queue.starts('writer')
+        queue.waits('b')
+        queue.finish('writer')
+        queue.starts('b')
+
+    with queue_of(helper, 40) as queue:
+        queue.add('a')
+        queue.starts('a')
+        done = queue.base / 'outside.done'
+        outside = subprocess.Popen(['/usr/bin/flock', str(queue.base / 'slot'), '/bin/sh', '-c',
+                                    'sleep 0.5; [ ! -e "$1" ] && touch "$2"', 'sh',
+                                    str(queue.base / 'started.b'), str(done)])
+        while not queue.subject.outside_waiters():
+            time.sleep(0.01)
+        queue.add('b')
+        queue.waits('b')  # a place is free, but an older job waits for the whole machine
+        assert not done.exists(), 'an exclusive job overlapped a run'
+        queue.finish('a')
+        assert outside.wait(timeout=5) == 0 and done.exists(), 'a run overlapped an exclusive job'
+        queue.starts('b')
+
+    with queue_of(helper, 40) as queue:
+        queue.add('a', wait=0.3)
+        queue.starts('a')
+        queue.add('b')
+        queue.starts('b')
+        queue.add('c', wait=0.3)
+        assert wait_for(queue.base / 'refused.c', queue.runs['c'])
+        assert json.loads((queue.base / 'refused.c').read_bytes())['status'] == 75
+        slot = os.open(queue.base / 'slot', os.O_RDONLY)
+        for label in ('a', 'b'):
+            queue.finish(label)
+        fcntl.flock(slot, fcntl.LOCK_EX)
+        queue.add('called')
+        queue.runs['called'].wait(timeout=3)
+        assert json.loads((queue.base / 'refused.called').read_bytes())['status'] == 2
+        os.close(slot)
+
+
+def run_queue_kill_cases(helper):
+    with queue_of(helper, 40) as queue:
+        queue.add('a', child=True)
+        queue.starts('a')
+        queue.add('b')
+        queue.starts('b')
+        queue.add('dies')
+        queue.add('c')
+        queue.waits('dies', 'c')
+        queue.runs['dies'].kill()  # a waiting launcher leaves the queue
+        queue.runs['dies'].wait(timeout=3)
+        assert len(queue.tickets()) == 3
+        queue.spawn('holder', lock=True)  # a helper that dies in the middle of an admission
+        queue.starts('holder')
+        lock = os.open(queue.subject.QUEUE_ROOT, os.O_RDONLY)
+        assert not take(lock), 'the queue lock was not held'
+        queue.runs['holder'].kill()
+        queue.runs['holder'].wait(timeout=3)
+        assert take(lock), 'a dead helper kept the queue lock'
+        os.close(lock)
+        queue.runs['a'].kill()  # a running one keeps its reservation while a child is left
+        queue.runs['a'].wait(timeout=3)
+        queue.waits('c')
+        os.kill(json.loads((queue.base / 'child.a').read_bytes())['pid'], signal.SIGKILL)
+        queue.starts('c')
+
+
+def run_accounting_case(helper):
+    """Real guest-like memory moves from the reservation to MemAvailable exactly once."""
+    size = 128 * 1024 ** 2
+    with tempfile.TemporaryDirectory(prefix='storage-memory.', dir=SCRATCH) as name:
         base = Path(name)
-        hold = load(helper, base).hold
-        slot = base / 'slot'
-        slot.touch(mode=0o600)
-
-        def request(seconds):
-            began = time.monotonic()
-            result = subprocess.run([sys.executable, '-B', '-I', '-S', __file__, '--slot', helper,
-                                     name, str(seconds)], stdout=subprocess.PIPE,
-                                    stderr=subprocess.DEVNULL, text=True, check=True, timeout=10)
-            return result.stdout.strip(), time.monotonic() - began
-
-        first, second = (os.open(slot, os.O_RDONLY) for _ in range(2))
-        # As in the launcher, a short-lived helper locks the descriptor it inherited.
-        subprocess.run([sys.executable, '-B', '-I', '-S', '-c',
-                        'import runpy, sys; runpy.run_path(sys.argv[1])["hold"]'
-                        '(int(sys.argv[2]), sys.argv[3], "busy")', helper, str(first), str(slot)],
-                       pass_fds=(first,), check=True, timeout=5)
-        assert refused(hold, second, slot, 'busy') == 'busy', 'the lock ended with its helper'
-        # This fixture holds the slot and calls the requester, which must not wait for it.
-        answer, elapsed = request(60)
-        assert answer.startswith('2 VM refused: a caller of this command holds'), answer
-        assert elapsed < 5, elapsed
-        os.close(first)
-        for hold_seconds, wait_seconds, expected in ((1, 30, 'admitted'), (4, 1, '75 VM refused:')):
-            holder = subprocess.Popen(['/usr/bin/flock', str(slot), '/usr/bin/sleep', str(hold_seconds)])
-            while not refused(hold, second, slot, 'busy'):
-                # Taken too early: give the slot back until the other job has it.
-                fcntl.flock(second, fcntl.LOCK_UN)
-                time.sleep(0.02)
-            answer, _ = request(wait_seconds)
-            assert answer.startswith(expected), answer
-            holder.wait(timeout=10)
-        assert not refused(hold, second, slot, 'busy'), 'a released lock was refused'
-        (base / 'other').touch(mode=0o600)
-        os.replace(base / 'other', slot)
-        assert 'is not the file that was locked' in refused(hold, second, slot, 'busy')
-        os.close(second)
+        subject = load(helper, base)
+        program = ('import mmap, os, sys; f = os.memfd_create("guest"); n = int(sys.argv[1]); '
+                   'os.ftruncate(f, n); m = mmap.mmap(f, n); print("ready", flush=True); input(); '
+                   '[m.__setitem__(i, 1) for i in range(0, n, 4096)]; print("used", flush=True); input()')
+        guest = subprocess.Popen([sys.executable, '-I', '-S', '-c', program, str(size)],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            assert guest.stdout.readline() == 'ready\n'
+            ticket = {'name': 'x', 'memory': 2 * size,
+                      'qemu': [guest.pid, subject.process_start(guest.pid)]}
+            meminfo = lambda: int(next(line for line in Path('/proc/meminfo').read_text().splitlines()
+                                       if line.startswith('MemAvailable:')).split()[1]) * 1024
+            before, left = subject.resident(ticket), meminfo()
+            guest.stdin.write('\n')
+            guest.stdin.flush()
+            assert guest.stdout.readline() == 'used\n'
+            taken, gone = subject.resident(ticket) - before, left - meminfo()
+            tolerance = size // 5
+            assert abs(taken - size) < tolerance, taken
+            assert abs(gone - taken) < tolerance, (gone, taken)
+            assert subject.unclaimed(ticket, {'x': 0}) == 2 * size
+            assert subject.unclaimed(ticket, {'x': 3 * size}) == 0
+            ticket['qemu'][1] += 1
+            assert subject.resident(ticket) == 0, 'another process was counted as the guest'
+        finally:
+            guest.kill()
+            guest.wait(timeout=3)
 
 
 def launcher_worker(helper, base):
-    """Stand in for a launcher: lock the workspace root and leave three children behind."""
-    root = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
-    fcntl.flock(root, fcntl.LOCK_EX)
-    os.set_inheritable(root, True)
+    """Stand in for a launcher: hold a ticket and leave three children behind."""
+    subject = load(helper, Path(base))
+    path, ticket = open_ticket(subject, label='launcher')
+    os.set_inheritable(ticket, True)
     python = [sys.executable, '-B', '-I', '-S']
     bound = subprocess.Popen([*python, helper, 'bound', '--parent', str(os.getpid()),
                               '--command', '/usr/bin/sleep', '60'], close_fds=False)
     foreground = subprocess.Popen(['/usr/bin/sleep', '60'], close_fds=False)
     monitor = subprocess.Popen([*python, __file__, '--worker', helper, base, 'owner-killed'],
-                               close_fds=False)
+                               close_fds=False, env={'FIXTURE_TICKET': str(path)})
     assert wait_for(Path(base) / 'ready', monitor), 'the monitor did not start'
     while Path(f'/proc/{bound.pid}/comm').read_text() != 'sleep\n':
         time.sleep(0.01)
-    publish(Path(base) / 'children', [bound.pid, foreground.pid, monitor.pid])
+    publish(Path(base) / 'children', {'pids': [bound.pid, foreground.pid, monitor.pid],
+                                      'ticket': str(path)})
     signal.pause()
 
 
@@ -556,60 +807,82 @@ def run_launcher_case(helper):
         base = Path(name)
         for child in ('run', 'workspace'):
             (base / child).mkdir(mode=0o700)
+        # Another run overlaps, and nothing of it may be touched.
+        other = open_ticket(load(helper, base), label='other')[1]
+        os.set_inheritable(other, True)
+        bystander = subprocess.Popen(['/usr/bin/sleep', '60'], close_fds=False)
+        os.set_inheritable(other, False)
         launcher = subprocess.Popen([sys.executable, '-B', '-I', '-S', __file__,
                                      '--launcher', helper, name], stderr=subprocess.DEVNULL)
-        assert wait_for(base / 'children', launcher), 'the launcher did not start'
-        children = [os.pidfd_open(pid) for pid in json.loads((base / 'children').read_bytes())]
-        launcher.kill()
-        launcher.wait(timeout=3)
-        for child in children:
-            assert select.select([child], [], [], 5)[0], 'a child outlived its launcher'
-            os.close(child)
-        # Nothing holds the lock any more, and the monitor saw it through to the end.
-        root = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
-        fcntl.flock(root, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        os.close(root)
-        assert json.loads((base / 'receipt').read_bytes())['reason'] == 'harness-owner-exited'
+        try:
+            assert wait_for(base / 'children', launcher), 'the launcher did not start'
+            record = json.loads((base / 'children').read_bytes())
+            children = [os.pidfd_open(pid) for pid in record['pids']]
+            launcher.kill()
+            launcher.wait(timeout=3)
+            for child in children:
+                assert select.select([child], [], [], 5)[0], 'a child outlived its launcher'
+                os.close(child)
+            # Nothing holds the ticket any more, and the monitor saw it through to the end.
+            ticket = os.open(record['ticket'], os.O_RDONLY)
+            fcntl.flock(ticket, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            os.close(ticket)
+            assert json.loads((base / 'receipt').read_bytes())['reason'] == 'harness-owner-exited'
+            assert bystander.poll() is None, 'the monitor killed a process of another run'
+        finally:
+            bystander.kill()
+            bystander.wait(timeout=3)
+            os.close(other)
 
 
 def run_recovery_cases(helper):
     with tempfile.TemporaryDirectory(prefix='storage-recovery.', dir=SCRATCH) as name:
         base = Path(name)
         subject = load(helper, base)
+        subject.WORKSPACE_ROOT = base / 'workspaces'
+        subject.WORKSPACE_ROOT.mkdir(mode=0o700)
+        subject.HEAVY_SLOT.touch(mode=0o600)
+        root = os.open(subject.WORKSPACE_ROOT, os.O_RDONLY | os.O_DIRECTORY)
 
-        def reserve(root):
+        def reserve(path):
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
-                subject.reserve(2048, 'ledger-token-count', root)
-            path, identity, seconds = output.getvalue().splitlines()
-            assert seconds == '8', 'the deadline allowance differs'
-            metadata = Path(path).lstat()
-            assert Path(path).parent == base and metadata.st_mode & 0o7777 == 0o700
-            assert identity == f'{metadata.st_dev}:{metadata.st_ino}'
-            return Path(path)
+                subject.reserve(SimpleNamespace(memory_mib=2048, storage_profile='ledger-token-count',
+                                                ticket=str(path), root_fd=root))
+            workspace, identity, seconds = output.getvalue().splitlines()
+            workspace, metadata = Path(workspace), Path(workspace).lstat()
+            assert workspace.parent == subject.WORKSPACE_ROOT and metadata.st_mode & 0o7777 == 0o700
+            assert workspace.name.partition('.')[2] == path.name.partition('.')[2]
+            assert identity == f'{metadata.st_dev}:{metadata.st_ino}' and seconds == '8'
+            return workspace
 
-        live = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
-        workspace = reserve(live)
-        (workspace / 'overlay.qcow2').write_bytes(b'x' * 8192)
-        (workspace / 'nested').mkdir(mode=0o700)
-        assert 'an earlier workspace remains' in refused(subject.reserve, 2048, 'ledger-token-count', live)
-        assert 'a live VM run still owns' in refused(subject.reconcile)
-        assert (workspace / 'overlay.qcow2').exists(), 'a refusal changed the live workspace'
-        # Closing the last descriptor is what a killed run or a reboot does to the lock.
-        os.close(live)
-        later = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
-        assert 'an earlier workspace remains' in refused(subject.reserve, 2048, 'ledger-token-count', later)
-        os.close(later)
-        (base / 'evidence').mkdir(mode=0o700)
-        assert 'not workspaces' in refused(subject.reconcile)
-        assert (workspace / 'overlay.qcow2').exists(), 'a refused recovery deleted a workspace'
-        (base / 'evidence').rmdir()
+        (first, held_first), (second, held_second) = (open_ticket(subject, label=l) for l in 'ab')
+        dead, live = reserve(first), reserve(second)
+        (dead / 'overlay.qcow2').write_bytes(b'x' * 8192)
+        (dead / 'nested').mkdir(mode=0o700)
         with contextlib.redirect_stdout(io.StringIO()):
             subject.reconcile()
-        assert not os.listdir(base), 'reconciliation left the workspace'
-        later = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
-        reserve(later).rmdir()
-        os.close(later)
+        assert dead.exists() and live.exists(), 'recovery deleted a live workspace'
+        # Closing the last descriptor is what a killed run or a reboot does to the lock.
+        os.close(held_first)
+        third, held_third = open_ticket(subject, label='c')
+        assert 'an earlier workspace remains' in refused(reserve, third)
+        (subject.WORKSPACE_ROOT / 'evidence').mkdir(mode=0o700)
+        assert 'not workspaces' in refused(subject.reconcile)
+        (subject.WORKSPACE_ROOT / 'evidence').rmdir()
+        assert (dead / 'overlay.qcow2').exists(), 'a refused recovery deleted a workspace'
+        old = subject.WORKSPACE_ROOT / 'run.old_name'
+        old.mkdir(mode=0o700)
+        slot = os.open(subject.HEAVY_SLOT, os.O_RDONLY)
+        fcntl.flock(slot, fcntl.LOCK_EX)
+        assert 'outside the queue holds' in refused(subject.reconcile)
+        os.close(slot)
+        with contextlib.redirect_stdout(io.StringIO()):
+            subject.reconcile()
+        assert not dead.exists() and not old.exists() and live.exists()
+        reserve(third).rmdir()
+        for descriptor in (held_second, held_third, root):
+            os.close(descriptor)
 
 
 def main():
@@ -621,8 +894,8 @@ def main():
     if len(sys.argv) == 5 and sys.argv[1] == '--supervise':
         supervisor_worker(*sys.argv[2:])
         return
-    if len(sys.argv) == 5 and sys.argv[1] == '--slot':
-        slot_worker(*sys.argv[2:])
+    if len(sys.argv) == 7 and sys.argv[1] == '--queued':
+        queued_run(*sys.argv[2:])
         return
     if len(sys.argv) == 4 and sys.argv[1] == '--launcher':
         launcher_worker(*sys.argv[2:])
@@ -634,20 +907,24 @@ def main():
         raise SystemExit('expected one production storage helper')
     results = [run_case(sys.argv[1], case)
                for case in ('socket', 'regular', 'permission', 'headroom', 'storage-headroom',
-                            'result-budget', 'diagnostic-budget',
+                            'older-yields', 'result-budget', 'diagnostic-budget',
                             'workspace-permission', 'workspace-retired')]
     for result in results:
         print('VM_TRANSIENT_WATCH_CASE=' + json.dumps(result, sort_keys=True), flush=True)
     if not all(result['passed'] for result in results):
         raise SystemExit('production storage watch regression failed')
-    print('VM_TRANSIENT_WATCH=pass cases=9 disappeared=3 refusals=6 filesystem=native '
+    print('VM_TRANSIENT_WATCH=pass cases=10 disappeared=3 refusals=6 older_yields=1 filesystem=native '
           'schedule=controlled memory=fixed qemu=not-started children=joined')
-    run_lock_cases(sys.argv[1])
-    print('VM_TRANSIENT_LOCKS=pass held=refused caller_held=refused waited=admitted expired=refused '
-          'helper_exit=retained release=admitted replaced=refused')
+    run_accounting_case(sys.argv[1])
+    print('VM_TRANSIENT_ACCOUNTING=pass guest_memory=native-memfd counted=once stranger=ignored')
+    run_queue_cases(sys.argv[1])
+    print('VM_TRANSIENT_QUEUE=pass overlap=2 third=waits memory=reserved order=arrival pass=bounded '
+          'unfit=not-blocking writer=alone outside=exclusive expired=75 caller_held=2')
+    run_queue_kill_cases(sys.argv[1])
+    print('VM_TRANSIENT_QUEUE_KILLS=pass waiting=left admitting=unlocked running=reserved-until-last-process')
     run_recovery_cases(sys.argv[1])
-    print('VM_TRANSIENT_RECOVERY=pass reserve=private retained=refused live=refused foreign=refused '
-          'reconciled=removed readmission=pass')
+    print('VM_TRANSIENT_RECOVERY=pass reserve=named retained=refused live=kept foreign=refused '
+          'outside=refused reconciled=removed readmission=pass')
     results = [run_supervisor_case(sys.argv[1], case)
                for case in ('normal', 'graceful', 'stubborn')]
     for result in results:

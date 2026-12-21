@@ -154069,3 +154069,80 @@ This corrects the libyuv entry above. The review confirmed the patches, ranges a
   acquired texture's size and the mapped pitch now decide, and the rotation comes from the duplication.
 - GDI capture turns every frame by 180 degrees, so its null write on a failed allocation was reachable
   on any Windows display that falls back to GDI, not only on rotated ones.
+
+## 2026-12-21 — Windows service namespace: files, pipes and elevated profile access (`2a27745b`)
+
+Evidence: source reasoning and vendor documentation. Nothing was compiled or run on Windows.
+Line numbers under "Verified claims" refer to `eeb1e377`.
+
+### Verified claims
+
+1. SYSTEM file logging, HIGH, confirmed from source. Only `config` had a protected ACL
+   (`Folders.wxs:24`), `log_path` chose its sibling (`config.rs:3430`), and flexi_logger 0.28.0 (not
+   0.27.4, as the ledger said) creates, truncates, renames and deletes there by path. ProgramData lets
+   users create names. Recording had the same gap, reachable only if an administrator had enabled it in
+   the machine configuration.
+2. Elevated ACL rewrite, MEDIUM, confirmed, with one addition: Microsoft documents that
+   `SetSecurityInfo` also propagates inheritable ACEs to existing children, so a hard link inside
+   the directory was exposed as well as the directory path.
+3. Service stop through a pipe name, MEDIUM, confirmed and easier than reported. No name has to be
+   won. A pipe instance lasts until its last handle closes, on either end, so a permitted client that
+   kept one `_service` handle open across a session change made the service's own first-instance
+   create fail, which ended the loop. The same applied to the main pipe at each child relaunch.
+4. Stale pipe ACL, functional, confirmed for `_service` and also for the main pipe, which the UI
+   uses for status. The ACL was computed once, before anyone had logged on.
+5. `set_path_permission` and `user_accessible_folder` had no callers. All of `acl.rs` existed for the
+   former and is deleted.
+
+One further defect: a client that connected and left before the first accept made the
+`_service_password` listener fail closed, which stopped the service. It is now an ordinary
+refused client.
+
+### Design
+
+One rule for files and pipes: a service name is created where only administrators can create names,
+or it is not used; and once held, it is held until the process exits.
+
+- Holding a directory without `FILE_SHARE_DELETE` stops anyone opening it for delete access, which
+  rename needs too, and Windows refuses to turn a nonempty directory into a junction. With every
+  component held, a path below them cannot be redirected, whatever happens to ACLs later.
+- Adoption is refused because re-ACLing a directory does not revoke handles its creator already has.
+  The MSI does re-ACL existing directories (documented for LockPermissions), so an exact ACL on
+  the product directory does not prove that nobody else holds a handle to it.
+- `ProtectedPrefix\Administrators` is not described in the Microsoft pages consulted. The evidence is
+  WireGuard and Tailscale, which rely on it; Tailscale states that only administrators may create
+  names there, and grants ordinary users access through the pipe ACL. The listener also checks
+  that the pipe's owner is SYSTEM or Administrators.
+
+### Scenarios: a standard user, unless stated
+
+| When | Attempt | Result |
+| --- | --- | --- |
+| Before install | Create the product directory or `config` and keep a handle | The MSI re-ACLs it. The handle can later loosen the ACL, so the service refuses its next start. Configuration is still read and written only through objects whose own owner and ACL pass; logs and recordings use directories the service made. |
+| Before install | Make the product directory a junction | The no-follow walk refuses it; the service does not start. |
+| Before upgrade | Prepare `log` or `recording` as a directory, junction or with links inside | Renamed aside as an entry; nothing inside is opened. |
+| Before upgrade | Keep a file open inside it so that it cannot be renamed | No file log or no recording until a start after the handle closes. The service runs. |
+| Start, stop | Take a pipe name while the service is down | Not permitted below the protected prefix. |
+| Start, stop | Keep an old client end open | The new listener joins the name and corrects its ACL. `_service_password` allows one instance, so after an abnormal exit it is retried every 10 seconds; only password changes wait. |
+| Session switch | Hold `_service` open | Nothing is recreated. |
+| Logon after boot | — | The ACL follows within about a second; accept-time checks are unchanged. |
+| Elevated process, same user | Swap a profile directory or plant a link | The path is fixed before use; links and foreign owners are refused; the log directory is administrator-only. |
+
+### Availability cost of each refusal
+
+- Product directory or `config` not exactly protected: the service does not start (R-S11h forbids
+  runtime repair). A user can cause this only by having created the directory before the product
+  was installed. Recovery is an MSI repair once that user's processes have ended.
+- Log or recording directory unavailable: that function only, reported in the Application event log.
+- A listener cannot be bound: that endpoint only, retried.
+- Elevated process with a redirected, linked or network profile: it runs with default preferences and
+  cannot save them. Password and RDP-sharing changes go through the service and still work.
+- MSI failure actions were not added: Appendix C #125 excludes them.
+
+### Limits
+
+The recorder treats an empty directory as its working directory (`libs/scrap/src/common/record.rs:43`);
+the service no longer reaches that case, because recording is switched off when its directory is
+unavailable. `_cm`, `_url` and whiteboard pipes belong to user processes and keep shared names, so
+another local user can still deny those helpers. Remapping the drive letters of an elevated logon
+session was not examined.

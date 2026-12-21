@@ -6010,31 +6010,27 @@ multiple-process/log-family behavior, filesystem permissions/races, actual daily
 rollover, native other-platform, flood/soak, R-S0/R-F5 and release acceptance remain OPEN.
 The single-record bounding follow-up is unfinished; the pivot continues with input behavior.
 
-**Windows service log namespace — OPEN by user pivot; native exploitability unverified.**
-The LocalSystem service calls `Config::initialize_windows_service_owned_root` and
-then `init_log(false, "service")` (`src/platform/windows.rs:2970`). The retained,
-ACL-checked root is `ProgramData/<app>/config`, but `Config::log_path` takes its
-parent and selects the sibling `log`; `init_log` appends `service`. The MSI's
-protected SYSTEM/Administrators `PermissionEx` applies to `App.MachineConfigFolder`,
-not that sibling. `windows_machine_config::initialize` no-reparse walks its config
-path and validates the final config handle's owner/DACL; that proof is neither a
-log-directory proof nor a retained authority for later log pathname operations.
-The pinned flexi_logger 0.27.4 builder uses `create_dir_all` and following metadata;
-its writer uses ordinary create/truncate opens, timestamp rotation uses pathname
-rename, and retention removes pathname matches. These operations have no connection
-to the retained configuration handle. The source gap is established; default installed
-ACLs, a non-admin-controlled parent/log entry and actual protected-file effects have
-not been exercised on Windows, so no completed LPE or native refusal is claimed.
-The planned `service-log-authority-53724d08.json` capsule was not finalized before
-the user pivot;  Future work must establish one retained privileged logging
-namespace across creation, reopen, rotation and cleanup, preserving authorized logging
-and retention. Installed Windows acceptance must observe legitimate logging/restart/
-rotation and foreign-owner, reparse, hard-link and replacement refusals without changing
-protected sentinels. A path-selection-only patch or relabeling pre-existing untrusted
-contents would not establish that contract. Windows VM storage acceptance and native
-execution remain open; no Windows VM or unfinished single-record work ran here. Linux's
-service-role home selection was also traced to the effective UID's passwd home, without
-establishing native log-directory/leaf safety. R-S0 remain OPEN.
+**Windows service namespace (`2a27745b`) — OPEN: not compiled or run on Windows.** Source
+reasoning only; the argument is in the 2026-12-21 "Windows service namespace" entry of the deep audit.
+
+- Files: the MSI protects `ProgramData\<Product>` as well as `config`, and
+  `windows_machine_config::initialize` refuses to start on one that is not exactly protected. Service
+  logs and recordings use directories the service creates with their final ACL and holds without
+  sharing delete access; an existing directory that fails the check is renamed aside, never adopted.
+  flexi_logger is unchanged and writes by path below the held directories.
+- Pipes: the five service endpoints, and the main endpoint of the service-owned server, are named
+  below `ProtectedPrefix\Administrators`. Listeners are never recreated, their ACL follows the
+  logged-on user, and a listener that cannot be bound is retried without stopping the service.
+- Elevated processes: profile ACLs are checked and set by handle; links, foreign owners and
+  unfixed paths are refused; logs go to an administrator-only `log-elevated`.
+- Linux's service-role home selection was traced to the effective UID's passwd home; its log
+  directory and leaf safety are not established.
+
+Still needed: a Windows compile; then an installed run that upgrades over an unprotected `log`,
+switches sessions while a user holds a pipe open, logs on after a cold boot, rotates logs, and shows a
+standard user refused at the directory, junction, hard-link and pipe-name steps. That run must also
+confirm that the MSI re-ACLs an existing product directory; if it does not, the service will not
+start and the upgrade rolls back.
 
 **Retired TCP-disable query (`658d5270`).** The unused
 `is_disable_tcp_listen()` resolver is deleted. Both former rendezvous callers

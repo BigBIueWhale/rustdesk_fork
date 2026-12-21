@@ -30,8 +30,6 @@ class PermissionRequestTransparentActivity: Activity() {
         if (requestCode == REQ_REQUEST_MEDIA_PROJECTION) {
             if (resultCode == RESULT_OK && data != null) {
                 launchService(data)
-            } else {
-                setResult(RES_FAILED)
             }
         }
 

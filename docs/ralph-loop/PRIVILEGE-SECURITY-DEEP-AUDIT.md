@@ -154595,3 +154595,68 @@ Rust 1.75, and 13 tests of this slice, 14 codec tests of `scrap` and the lane's 
 runner patch are in `evidence/connection-authority/` on the SSD. Not compiled: Windows, macOS, Android and
 the Flutter feature. The Windows branch around the GDI decision and the Windows clipboard sink are therefore
 unproved beyond reasoning. No test logs in through the connection manager or uses a real capturer.
+
+## 2026-12-22 — Android entry from other apps: engine, instances and tasks (R-X6)
+
+Lines without a marker belong to `93cde5cc`. Kotlin files are in
+`flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/`. "Flutter" is the Android embedding 3.24.5;
+3.47.9, the version of the pending migration, reads the same extras. "AOSP" is `android-14.0.0_r1` and was
+compared with 11 and 16 where the result depends on it.
+
+**1. The caller's Intent reached the engine (HIGH, confirmed).** Principal: any installed app, and probably a
+web link through an `intent:` URI. `MainActivity` was exported (`AndroidManifest.xml:77`) and called
+`super.onCreate` with the received Intent (`MainActivity.kt:136`). Flutter reads it in
+`FlutterActivity.java:1035` (engine flags), `:1046` and `:1057` (cached engine and engine group), `:1072-1079`,
+`:1102`, `:1125` (entry point and its arguments), `:1179` (route), `:1211` (bundle path, debuggable builds),
+`:1262` (`BackgroundMode.valueOf`) and `:1446`, and hands it to every plugin in `onNewIntent` (`:920`). An
+unknown engine ID throws `IllegalStateException` in `setUpFlutterEngine`, and an unknown background mode
+throws `IllegalArgumentException`. The service shares the process. The saved instance state comes only from
+our own process, nothing here or in Flutter reads the referrer, and clip data and categories were passed on
+only as part of the Intent.
+
+**2. Any number of instances (HIGH, new).** `singleTop` with `FLAG_ACTIVITY_MULTIPLE_TASK` gave each start a
+new `MainActivity` with its own Flutter engine, which can exhaust the memory of the process. The audit
+proposed `singleTask`, which is not enough. `getReusableTask` ignores existing tasks when the start expects a
+result (`putIntoExistingTask &= ... resultTo == null`), and `computeTargetTask` then returns the caller's own
+task (`ActivityStarter.java`, the same in 11, 14 and 16). `startActivityForResult` from another app therefore
+still created a second instance, whose `onCreate` ends all viewer sessions. `FLAG_ACTIVITY_CLEAR_TASK` would
+also have destroyed the running one (`complyActivityFlags`).
+
+**Design.** Both follow from exporting the component that owns the engine, so that is what changed.
+`LaunchActivity` is exported, has no window (`Theme.NoDisplay`) and holds nothing. It passes
+`externalLink(action, data)` to `MainActivity.startIntent` and finishes in `onCreate`. `checkComponentPermission`
+admits only root, the system and our own uid to a component that is not exported, so a caller's extras, flags,
+clip data and task end at `LaunchActivity`.
+
+**One instance.** Our own starts of `MainActivity` are `LaunchActivity` and the service notification. Both use
+`startIntent`, expect no result and set `FLAG_ACTIVITY_NEW_TASK`. With `singleTask`, `findTask` finds the
+existing task by its root component, clears what is above `MainActivity` and delivers the Intent to it. The
+application's empty affinity becomes null (`buildTaskAffinityName`), and a null affinity never matches, so
+`MainActivity` is always the root of its own task and nothing joins it by affinity. If an instance is
+finishing, a new one is created and the session-owner generations order the two, as before.
+
+**Links.** Android gives a recreated Activity its first Intent again, and `uni_links` read the link from it
+again. `MainActivity` now drops it when there is a saved state or `FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`. A link
+that arrives while the Activity is destroyed is not lost: it is delivered to the new instance by `onNewIntent`.
+
+**Consequences of the separate tasks.**
+
+- `singleTask` closes a pending capture prompt whenever the app is opened again. Dart answered a cancelled
+  prompt with `stopService` (`server_page.dart:672`), so any app could have stopped the service by opening
+  ours. The report and the Stop are deleted.
+- The prompt that the service opens now has its own task, which is excluded from Recents. Android trims such a
+  task once it is behind the home screen (`RecentTasks.isTrimmable`), and a trimmed task that still exists is
+  reported to the service (`onRecentTaskRemoved`, `cleanUpServices`). `onTaskRemoved` would have ended the
+  viewer sessions of a merely stopped `MainActivity`. It now checks the root component.
+
+**Restart after a crash: `START_NOT_STICKY` stays.** Without consent a restarted service could safely offer
+exactly what it offers after a boot, the password-gated listener. That does not justify a restart. Capture,
+the reason to leave a phone unattended, cannot come back without a person. Without the battery exemption the
+restarted service may not call `startForeground` on Android 12 and later and would crash again
+(`ActiveServices.java:2282-2297`). A process that a hostile input ended would offer the same input again, and a
+service that the person or the system ended would return unasked. The cause is removed instead. After a crash
+from another cause, a person has to open the app and start sharing; a reboot restores the listener if the
+battery exemption was granted.
+
+**Limits.** Any app can still bring RustDesk to the front or show the confirmation for a link; it cannot answer
+it. Nothing here was compiled or run on a device. `HARDENING_STATUS.md` lists the emulator checks.

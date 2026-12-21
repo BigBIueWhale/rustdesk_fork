@@ -12286,6 +12286,32 @@ sandbox implementation and checker-repair history remain in Git.
   absent from this machine on 2026-12-21. Until both are fixed, `src/flutter*.rs` is not compiled by any
   Rust test profile.
 
+- **Android entry from other apps (R-X6) — OPEN; corrected in source; not compiled, no device evidence yet.**
+  `MainActivity` was exported and handed the caller's Intent to Flutter. An unknown `cached_engine_id`, a
+  wrong `background_mode` or a refused engine flag in its extras ended the process, and the unattended
+  service with it. An app could also start any number of instances, each with its own engine. The first of
+  them ended every running viewer session.
+  - `LaunchActivity` is now the only exported component. It has no window and no Flutter code, takes a
+    `rustdesk://` link of at most 512 characters, and opens `MainActivity` with an Intent of our own.
+  - `MainActivity` is not exported, is `singleTask`, and is started without a result, so it has one instance.
+    `singleTask` alone would not do: Android puts an Activity that is started for a result into the caller's
+    task, whatever its launch mode is.
+  - A recreated `MainActivity`, or one opened from Recents, no longer offers its first link again.
+  - Refusing or dismissing the capture prompt changes nothing. It used to stop the service.
+  - `MainService.onTaskRemoved` ends viewer sessions only when the task of `MainActivity` was removed. The
+    capture prompt now has a task of its own, and Android removes that one when the person leaves it.
+  - `START_NOT_STICKY` stays. A restarted service could offer only the listener, because capture needs new
+    consent, and without the battery exemption Android 12 and later refuse the restarted foreground service.
+
+  Supported by reasoning over the code, the Flutter embedding 3.24.5 and 3.47.9 and AOSP 11, 14 and 16; see the
+  2026-12-22 entry of the deep audit. Still open: independent review, the Android compile, and these checks in
+  an emulator: the launcher icon, a link and the notification each reach the one `MainActivity`, with the app
+  closed, open, and holding a viewer session; the former crash extras sent to `LaunchActivity` leave process
+  and service unchanged; `am start -n` on `MainActivity` is refused; a link is offered once across recreation
+  and Recents; leaving or refusing the capture prompt keeps service, listener and viewer sessions; and a cold
+  start through the windowless Activity looks acceptable on Android 12 and later.
+  The emulator scripts still start `.MainActivity` as the launcher and must use `.LaunchActivity`.
+
 - **Linux wallpaper restoration — OPEN; corrected in source; unit tests pass on Linux; no native evidence yet.**
   The pinned wallpaper.rs saved the first Xfce `last-image` and wrote it to every monitor and
   workspace, its GNOME and Plasma paths were lossy too, dark-picture errors were dropped and

@@ -37,7 +37,8 @@
         android:label="RustDesk"
         android:networkSecurityConfig="@xml/network_security_config"
         android:roundIcon="@mipmap/ic_launcher"
-        android:supportsRtl="true"><!-- R-X6: allowBackup=false (the app-private
+        android:supportsRtl="true"
+        android:taskAffinity=""><!-- R-X6: allowBackup=false (the app-private
         config and OS-wrapped mobile at-rest envelope carry connect-equivalent PRS state — block backup exfil);
         networkSecurityConfig denies cleartext (defense-in-depth, §18); the upstream
         requestLegacyExternalStorage is removed (targetSdk 33 scoped storage). -->
@@ -71,14 +72,12 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
+        <!-- R-X6: the only exported component. It passes on the link, never the caller's Intent. -->
         <activity
-            android:name=".MainActivity"
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode|navigation"
+            android:name=".LaunchActivity"
+            android:excludeFromRecents="true"
             android:exported="true"
-            android:hardwareAccelerated="true"
-            android:launchMode="singleTop"
-            android:theme="@style/LaunchTheme"
-            android:windowSoftInputMode="adjustResize">
+            android:theme="@android:style/Theme.NoDisplay">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 
@@ -93,6 +92,16 @@
                 <data android:scheme="rustdesk" />
             </intent-filter>
         </activity>
+
+        <!-- Not exported and singleTask: one instance, which owns the engine and the sessions. -->
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode|navigation"
+            android:exported="false"
+            android:hardwareAccelerated="true"
+            android:launchMode="singleTask"
+            android:theme="@style/LaunchTheme"
+            android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name=".PermissionRequestTransparentActivity"

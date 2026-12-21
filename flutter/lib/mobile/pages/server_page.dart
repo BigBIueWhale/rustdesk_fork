@@ -669,11 +669,6 @@ void androidChannelInit() {
             AndroidPermissionManager.complete(type, id, result);
             break;
           }
-        case "on_media_projection_canceled":
-          {
-            gFFI.serverModel.stopService();
-            break;
-          }
         case "msgbox":
           {
             var type = arguments["type"] as String;

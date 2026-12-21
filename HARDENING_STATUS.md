@@ -12096,28 +12096,45 @@ or any unresolved advisory ledger entry. Its checker/self-test execution after d
 decoupling has not been replayed in isolation and remains **OPEN**; source inspection does not
 establish scanner, native-codec or release acceptance.
 
-**R-R3 libyuv arithmetic finding — OPEN; native source reproduction confirmed.**
-The SHA512-authenticated `0faf8dd0` / version-1857 archive lacks the changes in
-upstream [`ef08f21f`](https://fuchsia.googlesource.com/third_party/libyuv/+/ef08f21f6d94addd69e5ae521d0f75f14cb644ed%5E%21/).
-`docs/NATIVE-CODEC-WATCH.md` now records `OPEN ADVISORY`, which the existing
-watcher rejects. At `05d1f560`, TUF `9GtnJ3EWGg` builds the authenticated source
-with UBSan and runs seventeen native cases: ten valid pixel controls pass;
-all three scaling APIs produce SIGFPE at both 32,768 and 32,769 source rows;
-`ARGBAffineRow_C` produces signed stride-multiplication overflow. The affine
-fixture reserves virtual space and commits one page, not a 2-GiB pixel buffer.
-The no-network run completes in 31.462 seconds with joined cleanup and three
-zero endpoint deltas; bounded evidence is
-`.harness-state/verifier-vm/libyuv-arithmetic-baseline-05d1f560-native.json`.
-No direct fork calls to those APIs were found; transitive/application-artifact
-reachability remains unproved. The older scaling API returns `void`; a backport
-must preserve explicit failure propagation. The original dimension guard alone
-does not cover the reproduced 32,768 boundary. Upstream `0b9e5c92` separately
-corrects fixed-point overflow and that boundary. Next: review/authenticate a
-candidate containing the required corrections and compare native behavior,
-then rebuild affected artifact closures. Remediation or exact-artifact
-unreachability evidence is required before clearing the entry. Broader advisory
-freshness, watcher replay and final native/release acceptance remain OPEN.
-This reproduces dependency behavior, not a product exploit.
+**R-R3 libyuv arithmetic finding — SOURCE CORRECTED; release libraries and artifacts OPEN.**
+The port in `res/vcpkg/libyuv` now carries two in-tree patches on the unchanged 1857 pin.
+`0001-remove-uncalled-code.patch` deletes the scalers, `ARGBAffineRow`, MJPEG and the other
+code that the fork never calls, which includes all seven faults reproduced at `05d1f560`.
+`0002-bound-called-conversions.patch` removes `int` overflow, null writes after a failed
+allocation, and undeclared register use from the fourteen functions that it does call.
+`libs/scrap/build.rs` binds only those fourteen, and every caller in a selected build now reports
+failure; decode and Windows capture previously discarded it.
+[The codec watch](docs/NATIVE-CODEC-WATCH.md) holds the range proof, call map and limits.
+
+Everything below is reasoning over the source; there is no accepted execution evidence.
+No scaling fault was reachable, and the overflows in called functions need frames near 2 GiB,
+which the decode path cannot produce. The reachable defects were the discarded results, and null
+writes under memory exhaustion: 16-bit X11 capture, Windows displays rotated by 180 degrees, and
+every frame that Windows captures through GDI, which turns each one by 180 degrees.
+
+DXGI capture also sized its reads from an earlier display enumeration, so a resolution drop before
+duplication could read past the mapped surface. It now checks the acquired texture's size and the
+mapped pitch, and takes the rotation from the duplication. A mismatch is a capture error, which
+refreshes the display list and restarts capture, or falls back to GDI. It is uncompiled because no
+Windows compile has run yet.
+
+OPEN: the cached Linux and Android libraries predate the patches. Both release builds now refuse
+them, so no Debian or Android release can be built until they are rebuilt and re-pinned. The port
+test needs an accepted run in the verifier VM, and no Windows build has run. The watcher's
+`OPEN ADVISORY` stays and keeps refusing release.
+
+OPEN: delete `mediacodec.rs`, `hwcodec.rs` and their feature code. No build selects them, the first
+still discards libyuv results, and the second cannot compile against the narrowed binding.
+
+**Windows compilation of `hbb_common` — SOURCE CORRECTED; native compile OPEN.** `2dbc4839` imports
+`LOCKFILE_*` from the `winapi` module that defines them and makes `io_invalid_input` available on
+every platform. Those two errors in `libs/hbb_common/src/fs.rs` stopped every Windows build. No
+Windows compile has run since.
+
+**Windows golden provisioning — OPEN.** `win-guest-setup.ps1` also installs `opus`, `libjpeg-turbo`
+and `cpu-features`, whose ports download their sources from GitHub. The guest has no network, and the
+provisioning media carry only the libvpx and libyuv sources and the build tools, so a new golden image
+cannot be built until those archives are pinned and staged.
 
 **The remaining native-decode residual is distinct (recorded 2026-07-05 under the universal-deployment re-rating).**
 The in-process VP8/VP9, image, audio, clipboard, and compression decode paths on

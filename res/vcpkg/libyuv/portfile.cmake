@@ -36,6 +36,8 @@ if(NOT _libyuv_archive STREQUAL "")
         NO_REMOVE_ONE_LEVEL
         PATCHES
             fix-cmakelists.patch
+            0001-remove-uncalled-code.patch
+            0002-bound-called-conversions.patch
     )
 else()
     vcpkg_from_git(
@@ -45,6 +47,8 @@ else()
         # Check https://chromium.googlesource.com/libyuv/libyuv/+/refs/heads/main/include/libyuv/version.h for a version!
         PATCHES
             fix-cmakelists.patch
+            0001-remove-uncalled-code.patch
+            0002-bound-called-conversions.patch
     )
 endif()
 

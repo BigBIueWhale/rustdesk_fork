@@ -1005,6 +1005,7 @@ preflight() {
     verify_sha256 "$ONLINE_DIR/olefile-${OLEFILE_VERSION}-py2.py3-none-any.whl" "$SHA256_OLEFILE_0_47"
     verify_sha512_file "$ONLINE_DIR/vcpkg-distfiles/libvpx-${LIBVPX_SOURCE_REF}.tar.gz" "$SHA512_LIBVPX_SOURCE"
     verify_sha512_file "$ONLINE_DIR/vcpkg-distfiles/libvpx-${LIBVPX_FIX_COMMIT}.patch" "$SHA512_LIBVPX_PATCH"
+    verify_sha512_file "$ONLINE_DIR/libyuv-${LIBYUV_COMMIT}.tar.gz" "$SHA512_LIBYUV"
     verify_libvpx_windows_tools
     [ -f "$ONLINE_DIR/vcpkg-distfiles/libvpx-native-key.txt" ] \
         && [ ! -L "$ONLINE_DIR/vcpkg-distfiles/libvpx-native-key.txt" ] \
@@ -1328,6 +1329,7 @@ write_offline_manifest() {
         --olefile-version "$OLEFILE_VERSION" \
         --libvpx-source-ref "$LIBVPX_SOURCE_REF" \
         --libvpx-fix-commit "$LIBVPX_FIX_COMMIT" \
+        --libyuv-commit "$LIBYUV_COMMIT" \
         --output "$output"
 }
 
@@ -1353,6 +1355,7 @@ build_offline_media() {
             "/vcpkg-distfiles/libvpx-${LIBVPX_SOURCE_REF}.tar.gz=/online/vcpkg-distfiles/libvpx-${LIBVPX_SOURCE_REF}.tar.gz" \
             "/vcpkg-distfiles/libvpx-${LIBVPX_FIX_COMMIT}.patch=/online/vcpkg-distfiles/libvpx-${LIBVPX_FIX_COMMIT}.patch" \
             /vcpkg-distfiles/libvpx-native-key.txt=/online/vcpkg-distfiles/libvpx-native-key.txt \
+            "/vcpkg-distfiles/libyuv-${LIBYUV_COMMIT}.tar.gz=/online/libyuv-${LIBYUV_COMMIT}.tar.gz" \
             /vcpkg-distfiles/windows-tools=/online/vcpkg-distfiles/windows-tools \
             "/python-wheels/olefile-${OLEFILE_VERSION}-py2.py3-none-any.whl=/online/olefile-${OLEFILE_VERSION}-py2.py3-none-any.whl" \
             /wix-nuget-packages=/online/wix-nuget-packages \

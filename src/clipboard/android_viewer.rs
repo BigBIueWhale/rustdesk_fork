@@ -40,7 +40,9 @@ impl PartialEq for ClipboardSession {
 
 /// Follows the sessions after one has logged in or a permission has changed.
 pub(crate) fn sessions_changed() {
-    // Asked before the lock is taken, because another process answers.
+    // The sessions are listed before the phone is asked, so that no clip copied before a login can
+    // be missing from the answer. The lock is taken later, because another process answers.
+    let logged_in = crate::flutter::clipboard_sessions();
     let clip_on_phone = match scrap::android::call_clipboard_manager_clip_time() {
         Ok(copied_at) => copied_at,
         Err(error) => {
@@ -48,7 +50,15 @@ pub(crate) fn sessions_changed() {
             None
         }
     };
-    follow_sessions(&mut VIEWER_CLIP.lock().unwrap(), clip_on_phone);
+    let mut clip = VIEWER_CLIP.lock().unwrap();
+    let allowed = crate::flutter::clipboard_sessions();
+    clip.keep_only(&allowed);
+    let now = clock_millis();
+    for session in logged_in {
+        if allowed.contains(&session) {
+            clip.open(session, clip_on_phone, now);
+        }
+    }
 }
 
 /// Forgets the clip of a connection round that has ended.
@@ -91,18 +101,6 @@ pub(crate) fn poll() {
     }
 }
 
-fn follow_sessions(
-    clip: &mut ViewerClip<ClipboardSession, MultiClipboards>,
-    clip_on_phone: Option<i64>,
-) {
-    let sessions = crate::flutter::clipboard_sessions();
-    clip.keep_only(&sessions);
-    let now = clock_millis();
-    for session in sessions {
-        clip.open(session, clip_on_phone, now);
-    }
-}
-
 /// The clock by which Android records when a clip was copied.
 fn clock_millis() -> i64 {
     SystemTime::now()
@@ -120,8 +118,7 @@ pub extern "system" fn Java_ffi_FFI_admitViewerClip(
     copied_at: jlong,
 ) -> jlong {
     let mut clip = VIEWER_CLIP.lock().unwrap();
-    // To a session that was not open yet, this clip is one that was already on the phone.
-    follow_sessions(&mut clip, Some(copied_at));
+    clip.keep_only(&crate::flutter::clipboard_sessions());
     clip.admit(copied_at, clock_millis())
         .and_then(|id| jlong::try_from(id).ok())
         .unwrap_or(0)

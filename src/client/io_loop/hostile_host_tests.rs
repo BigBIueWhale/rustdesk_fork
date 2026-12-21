@@ -1,0 +1,372 @@
+//! The viewer's loop driven by a host that sends whatever it likes.
+
+use super::*;
+use clipboard::platform::unix::{serv_files::list_local_files, FILEDESCRIPTOR_FORMAT_ID};
+use hbb_common::{
+    cpace::{run_initiator, run_responder},
+    tokio::net::{TcpListener, TcpStream},
+};
+
+type TestRemote = Remote<crate::flutter::FlutterHandler>;
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "hostile-host-{}-{:016x}",
+            std::process::id(),
+            hbb_common::rand::random::<u64>()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+fn remote(conn_type: ConnType) -> TestRemote {
+    let handler = Session::<crate::flutter::FlutterHandler>::default();
+    {
+        let mut lc = handler.lc.write().unwrap();
+        lc.conn_type = conn_type;
+        lc.version = hbb_common::get_version_number("1.4.7");
+        lc.get_config().enable_file_copy_paste.v = true;
+    }
+    for permission in [
+        &handler.server_keyboard_enabled,
+        &handler.server_file_transfer_enabled,
+        &handler.server_clipboard_enabled,
+    ] {
+        *permission.write().unwrap() = true;
+    }
+    let (sender, receiver) = client::viewer_command_channel();
+    let (_, refresh) = viewer_video_refresh_channel();
+    let mut remote = Remote::new(handler, receiver, sender, refresh);
+    remote.is_connected = true;
+    remote
+}
+
+async fn keyed_pair() -> (Stream, Stream) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
+    let mut viewer = Stream::from(client.unwrap(), address);
+    let mut host = Stream::from(accepted.unwrap().0, address);
+    let (initiator, responder) = tokio::join!(
+        run_initiator(viewer.as_framed_tcp_mut().unwrap(), "hostile-host-test"),
+        run_responder(host.as_framed_tcp_mut().unwrap(), "hostile-host-test")
+    );
+    viewer.set_session_keys(initiator.unwrap());
+    host.set_session_keys(responder.unwrap());
+    (viewer, host)
+}
+
+/// Delivers `message` from the host and returns everything the viewer sent back.
+async fn exchange(
+    remote: &mut TestRemote,
+    viewer: &mut Stream,
+    host: &mut Stream,
+    message: &Message,
+) -> Vec<Message> {
+    let bytes = message.write_to_bytes().unwrap();
+    assert!(
+        remote
+            .handle_msg_from_peer(&bytes, std::time::Instant::now(), viewer, None)
+            .await
+    );
+    let mut barrier = Message::new();
+    barrier.set_test_delay(TestDelay {
+        time: 371,
+        ..Default::default()
+    });
+    viewer.send(&barrier).await.unwrap();
+    viewer.flush_writer().await.unwrap();
+    let mut sent = Vec::new();
+    loop {
+        let bytes = host.next_timeout(2000).await.unwrap().unwrap();
+        let received = Message::parse_from_bytes(&bytes).unwrap();
+        if received == barrier {
+            return sent;
+        }
+        sent.push(received);
+    }
+}
+
+fn clip(clip: clipboard::ClipboardFile) -> Message {
+    crate::clipboard_file::clip_2_msg(clip)
+}
+
+fn list_request() -> Message {
+    clip(clipboard::ClipboardFile::FormatDataRequest {
+        requested_format_id: FILEDESCRIPTOR_FORMAT_ID,
+    })
+}
+
+fn refused_list() -> Message {
+    clip(clipboard::ClipboardFile::FormatDataResponse {
+        msg_flags: 2,
+        format_data: Vec::new(),
+    })
+}
+
+fn listing(id: i32, names: &[&str]) -> Message {
+    let mut response = FileResponse::new();
+    response.set_dir(FileDirectory {
+        id,
+        path: "/srv".to_owned(),
+        entries: names
+            .iter()
+            .map(|name| FileEntry {
+                name: (*name).to_owned(),
+                entry_type: FileType::File.into(),
+                size: 1,
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    });
+    let mut message = Message::new();
+    message.set_file_response(response);
+    message
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn copied_files_answer_only_an_open_remote_session() {
+    let _turn = crate::clipboard::file_exchange_tests::ROUTES
+        .lock()
+        .unwrap();
+    let fixture = Fixture::new();
+    let copied = fixture.0.join("copied");
+    std::fs::write(&copied, b"copied").unwrap();
+    let (mut viewer, mut host) = keyed_pair().await;
+
+    let close: [(ConnType, fn(&mut TestRemote), bool); 7] = [
+        (ConnType::FILE_TRANSFER, |_| {}, false),
+        (ConnType::VIEW_CAMERA, |_| {}, false),
+        (ConnType::TERMINAL, |_| {}, false),
+        (
+            ConnType::DEFAULT_CONN,
+            |remote| {
+                let mut lc = remote.handler.lc.write().unwrap();
+                lc.get_config().view_only.v = true;
+            },
+            true,
+        ),
+        (
+            ConnType::DEFAULT_CONN,
+            |remote| {
+                let mut lc = remote.handler.lc.write().unwrap();
+                lc.get_config().enable_file_copy_paste.v = false;
+            },
+            true,
+        ),
+        (
+            ConnType::DEFAULT_CONN,
+            |remote| *remote.handler.server_file_transfer_enabled.write().unwrap() = false,
+            true,
+        ),
+        (
+            ConnType::DEFAULT_CONN,
+            |remote| remote.is_connected = false,
+            true,
+        ),
+    ];
+    for (conn_type, close, answered) in close {
+        let mut remote = remote(conn_type);
+        // Only a remote session owns a route. Giving every type one shows the session gate itself.
+        let (conn_id, _receiver, _route) = clipboard::register_cliprdr_viewer("hostile-host");
+        remote.client_conn_id = conn_id;
+        clipboard::announce_files_to_viewers(
+            list_local_files(&[copied.to_string_lossy().into_owned()]).unwrap(),
+            unix_file_clip::get_format_list(),
+        );
+        close(&mut remote);
+        let sent = exchange(&mut remote, &mut viewer, &mut host, &list_request()).await;
+        let expected = if answered {
+            vec![refused_list()]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(sent, expected, "{conn_type:?}");
+    }
+
+    let mut remote = remote(ConnType::DEFAULT_CONN);
+    let (conn_id, _receiver, _route) = clipboard::register_cliprdr_viewer("hostile-host");
+    remote.client_conn_id = conn_id;
+    let sent = exchange(&mut remote, &mut viewer, &mut host, &list_request()).await;
+    assert_eq!(
+        sent,
+        [refused_list()],
+        "nothing was copied during this session"
+    );
+    clipboard::announce_files_to_viewers(
+        list_local_files(&[copied.to_string_lossy().into_owned()]).unwrap(),
+        unix_file_clip::get_format_list(),
+    );
+    let sent = exchange(&mut remote, &mut viewer, &mut host, &list_request()).await;
+    assert_eq!(sent.len(), 1);
+    assert_ne!(sent[0], refused_list());
+
+    // Turning the option off withdraws the files even if it is on again before the next request.
+    let mut option = Misc::new();
+    option.set_option(OptionMessage {
+        enable_file_transfer: BoolOption::No.into(),
+        ..Default::default()
+    });
+    let mut message = Message::new();
+    message.set_misc(option);
+    remote.apply_clipboard_options(&message);
+    let sent = exchange(&mut remote, &mut viewer, &mut host, &list_request()).await;
+    assert_eq!(sent, [refused_list()]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_listing_with_an_escaping_name_ends_its_download() {
+    let fixture = Fixture::new();
+    let (mut viewer, mut host) = keyed_pair().await;
+    for names in [
+        &["/etc/passwd"][..],
+        &["../outside"],
+        &["ok", "nested/../../outside"],
+        &["nested//file"],
+        &["nul\0byte"],
+        &["ok", ""],
+    ] {
+        let mut remote = remote(ConnType::FILE_TRANSFER);
+        remote.write_jobs.push(fs::TransferJob::new_write(
+            371,
+            fs::JobType::Generic,
+            "/srv".to_owned(),
+            fixture.0.join("item"),
+            0,
+            false,
+            true,
+            true,
+        ));
+        let sent = exchange(&mut remote, &mut viewer, &mut host, &listing(371, names)).await;
+        assert!(remote.write_jobs.is_empty(), "{names:?}");
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [Message {
+                    union: Some(message::Union::FileAction(FileAction {
+                        union: Some(file_action::Union::Cancel(FileTransferCancel {
+                            id: 371,
+                            ..
+                        })),
+                        ..
+                    })),
+                    ..
+                }]
+            ),
+            "{names:?}: {sent:?}"
+        );
+        assert_eq!(std::fs::read_dir(&fixture.0).unwrap().count(), 0);
+    }
+
+    let mut remote = remote(ConnType::FILE_TRANSFER);
+    remote.write_jobs.push(fs::TransferJob::new_write(
+        371,
+        fs::JobType::Generic,
+        "/srv".to_owned(),
+        fixture.0.join("item"),
+        0,
+        false,
+        true,
+        true,
+    ));
+    let names = ["a:b", "back\\slash", "nested/new\nline", "aux", "ends."];
+    let sent = exchange(&mut remote, &mut viewer, &mut host, &listing(371, &names)).await;
+    assert!(sent.is_empty(), "{sent:?}");
+    assert_eq!(remote.write_jobs[0].files().len(), names.len());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_host_cannot_choose_the_files_of_a_local_deletion() {
+    let (mut viewer, mut host) = keyed_pair().await;
+    for is_remote in [false, true] {
+        let mut remote = remote(ConnType::FILE_TRANSFER);
+        remote.remove_jobs.insert(
+            9,
+            RemoveJob::new(Vec::new(), "/local".to_owned(), "/", is_remote),
+        );
+        exchange(
+            &mut remote,
+            &mut viewer,
+            &mut host,
+            &listing(9, &["../../victim"]),
+        )
+        .await;
+        assert_eq!(remote.remove_jobs[&9].files.len(), usize::from(is_remote));
+    }
+}
+
+#[test]
+fn transfers_land_in_the_chosen_directory_under_the_listed_name() {
+    let remote = remote(ConnType::FILE_TRANSFER);
+    let session = &remote.handler;
+    assert_eq!(
+        session
+            .transfer_destination("/home/u/.config/autostart/x.desktop", "/dl", true)
+            .unwrap(),
+        "/dl/x.desktop"
+    );
+    assert!(session
+        .transfer_destination("/srv/..", "/dl", true)
+        .is_err());
+    assert_eq!(
+        session
+            .nested_transfer_destination("/srv/item", "/srv/item/empty", "/dl", true)
+            .unwrap(),
+        "/dl/item/empty"
+    );
+    assert!(session
+        .nested_transfer_destination("/srv/item", "/srv/item/../../x", "/dl", true)
+        .is_err());
+
+    session.lc.write().unwrap().get_config().info.platform = "Windows".to_owned();
+    assert_eq!(
+        session
+            .transfer_destination("/home/u/report.txt", "D:\\in", false)
+            .unwrap(),
+        "D:\\in\\report.txt"
+    );
+    let error = session
+        .transfer_destination("/home/u/12:30.txt", "D:\\in", false)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("12:30.txt") && error.contains("Windows"),
+        "{error}"
+    );
+}
+
+#[test]
+fn clipboard_text_is_shared_only_by_an_open_remote_session() {
+    for (conn_type, view_only, disabled, expected) in [
+        (ConnType::DEFAULT_CONN, false, false, true),
+        (ConnType::DEFAULT_CONN, true, false, false),
+        (ConnType::DEFAULT_CONN, false, true, false),
+        (ConnType::FILE_TRANSFER, false, false, false),
+        (ConnType::VIEW_CAMERA, false, false, false),
+        (ConnType::TERMINAL, false, false, false),
+        (ConnType::PORT_FORWARD, false, false, false),
+    ] {
+        let remote = remote(conn_type);
+        {
+            let mut lc = remote.handler.lc.write().unwrap();
+            lc.get_config().view_only.v = view_only;
+            lc.get_config().disable_clipboard.v = disabled;
+        }
+        assert_eq!(
+            remote.handler.is_text_clipboard_required(),
+            expected,
+            "{conn_type:?} view_only={view_only} disabled={disabled}"
+        );
+    }
+}

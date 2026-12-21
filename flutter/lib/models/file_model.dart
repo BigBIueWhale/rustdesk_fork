@@ -55,6 +55,8 @@ typedef ReadLocalDirectory = Future<String> Function(
     SessionID sessionId, String path, bool showHidden);
 typedef ReadRemoteDirectoryTree = Future<void> Function(SessionID sessionId,
     int actionId, String path, bool isRemote, bool showHidden);
+// Transfers the entry at `path` into the directory `to`, keeping its name. On
+// the web `to` already ends with that name.
 typedef SendFilesRequest = Future<void> Function(
     SessionID sessionId,
     int actionId,
@@ -70,6 +72,15 @@ typedef RemoveEmptyDirectoriesRequest = Future<void> Function(
     SessionID sessionId, int actionId, String path, bool isRemote);
 typedef CreateDirectoryRequest = Future<void> Function(
     SessionID sessionId, int actionId, String path, bool isRemote);
+// Creates `nested`, an empty directory inside the transferred entry at `path`,
+// at its place under the directory `to`.
+typedef CreateTransferredDirectoryRequest = Future<void> Function(
+    SessionID sessionId,
+    int actionId,
+    String path,
+    String nested,
+    String to,
+    bool isRemote);
 typedef RenameFileRequest = Future<void> Function(SessionID sessionId,
     int actionId, String path, String newName, bool isRemote);
 typedef CancelJobRequest = Future<void> Function(
@@ -132,6 +143,7 @@ class FileControllerRequests {
     required this.removeFile,
     required this.removeEmptyDirectories,
     required this.createDirectory,
+    required this.createTransferredDirectory,
     required this.renameFile,
   });
 
@@ -139,6 +151,7 @@ class FileControllerRequests {
   final RemoveFileRequest removeFile;
   final RemoveEmptyDirectoriesRequest removeEmptyDirectories;
   final CreateDirectoryRequest createDirectory;
+  final CreateTransferredDirectoryRequest createTransferredDirectory;
   final RenameFileRequest renameFile;
 
   static final native = FileControllerRequests(
@@ -172,6 +185,15 @@ class FileControllerRequests {
             actId: actionId,
             path: path,
             isRemote: isRemote),
+    createTransferredDirectory:
+        (sessionId, actionId, path, nested, to, isRemote) =>
+            bind.sessionCreateTransferredDir(
+                sessionId: sessionId,
+                actId: actionId,
+                path: path,
+                nested: nested,
+                to: to,
+                isRemote: isRemote),
     renameFile: (sessionId, actionId, path, newName, isRemote) =>
         bind.sessionRenameFile(
             sessionId: sessionId,
@@ -562,7 +584,7 @@ class FileModel {
         handleIndex: handleIndex,
         actId: jobID,
         path: entry.path,
-        to: PathUtil.join(toPath, entry.name, isWindows),
+        to: PathUtil.joinName(toPath, entry.name, isWindows),
         fileNum: 0,
         includeHidden: showHidden,
         isRemote: false,
@@ -877,6 +899,7 @@ class FileController {
       final fd = await fileFetcher.fetchDirectory(path, isLocal, showHidden,
           expectedSessionId: selectedSessionId);
       if (!_isCurrentSession(selectedSessionId)) return false;
+      if (!isLocal) fd.checkEntryNames(isWindows);
       fd.format(isWindows, sort: sortBy.value, ascending: sortAscending);
       selectedItems.clear();
       directory.value = fd;
@@ -966,6 +989,7 @@ class FileController {
           jobController.jobTable.refresh();
         }
       } else if (options.value.home.isEmpty) {
+        if (!isLocal) fd.checkEntryNames(options.value.isWindows);
         options.value.home = fd.path;
         debugPrint("init remote home: ${fd.path}");
         selectedItems.clear();
@@ -992,55 +1016,76 @@ class FileController {
     final toPath = otherSideData.directory.path;
     final isPeerWindows = otherSideData.options.isWindows;
     final showHidden = otherSideData.options.showHidden;
-    final sourceRootPath = directory.value.path;
-    final isSourceWindows = options.value.isWindows;
     final enumerateEmptyDirectories =
         !isWeb && (isLocal || comparePeerVersion('1.3.3') >= 0);
 
+    // A name the destination cannot hold fails its own entry, not the others.
+    Object? firstError;
+    StackTrace? firstStackTrace;
+    final sent = <_FileOperationEntry>[];
     for (final from in entries) {
       if (!_isCurrentSession(selectedSessionId)) return;
       final jobID = jobController.addTransferJob(
           from.toEntry(), isRemoteToLocal, selectedSessionId);
       if (jobID == null) return;
-      final destination =
-          PathUtil.join(toPath, from.name, isPeerWindows);
       try {
+        final destination = isWeb
+            ? PathUtil.joinName(toPath, from.name, isPeerWindows)
+            : toPath;
         await _requests.sendFiles(selectedSessionId, jobID, from.path,
             destination, 0, showHidden, isRemoteToLocal, from.isDirectory);
-      } catch (error) {
+        sent.add(from);
+      } catch (error, stackTrace) {
         if (!_isCurrentSession(selectedSessionId)) return;
         jobController.updateJobStatus(selectedSessionId, jobID,
             error: error.toString(), state: JobState.error);
-        rethrow;
+        firstError ??= error;
+        firstStackTrace ??= stackTrace;
       }
       if (!_isCurrentSession(selectedSessionId)) return;
-      debugPrint('path: ${from.path}, to: $destination');
+      debugPrint('path: ${from.path}, to: $toPath');
     }
 
-    if (!enumerateEmptyDirectories) {
-      return;
-    }
-    final createRemotely = isLocal;
-    for (final item in entries) {
-      if (!_isCurrentSession(selectedSessionId)) return;
-      if (!item.isDirectory) {
-        continue;
-      }
-      final emptyDirs = await fileFetcher.readEmptyDirs(
-          item.path, isLocal, showHidden,
-          expectedSessionId: selectedSessionId);
-      if (!_isCurrentSession(selectedSessionId)) return;
-      if (emptyDirs.isEmpty) {
-        continue;
-      }
-      for (final emptyDir in emptyDirs) {
-        final target = PathUtil.getOtherSidePath(sourceRootPath,
-            emptyDir.path, isSourceWindows, toPath, isPeerWindows);
-        final created = await createDirWithRemote(target, createRemotely,
+    if (enumerateEmptyDirectories) {
+      for (final item in sent) {
+        if (!_isCurrentSession(selectedSessionId)) return;
+        if (!item.isDirectory) {
+          continue;
+        }
+        final emptyDirs = await fileFetcher.readEmptyDirs(
+            item.path, isLocal, showHidden,
             expectedSessionId: selectedSessionId);
-        if (!created) return;
+        if (!_isCurrentSession(selectedSessionId)) return;
+        for (final emptyDir in emptyDirs) {
+          try {
+            final created = await _createTransferredDirectory(
+                item.path, emptyDir.path, toPath, selectedSessionId);
+            if (!created) return;
+          } catch (error, stackTrace) {
+            if (!_isCurrentSession(selectedSessionId)) return;
+            firstError ??= error;
+            firstStackTrace ??= stackTrace;
+          }
+        }
       }
     }
+    if (firstError != null) {
+      Error.throwWithStackTrace(
+          firstError, firstStackTrace ?? StackTrace.current);
+    }
+  }
+
+  Future<bool> _createTransferredDirectory(String path, String nested,
+      String toPath, SessionID selectedSessionId) async {
+    final actionId = jobController.allocateJobId(selectedSessionId);
+    if (actionId == null) return false;
+    await jobController.dispatchAndWaitForResult(
+        expectedSessionId: selectedSessionId,
+        actionId: actionId,
+        fileNum: 0,
+        dispatch: () => _requests.createTransferredDirectory(
+            selectedSessionId, actionId, path, nested, toPath, !isLocal));
+    return _isCurrentSession(selectedSessionId);
   }
 
   Future<bool> removeAction(SelectedItems items,
@@ -2591,6 +2636,18 @@ class FileDirectory {
     });
   }
 
+  // A directory lists its own entries, so a name that is not one path component
+  // cannot come from an honest peer, and every path built from it would point
+  // somewhere other than the row the user sees.
+  void checkEntryNames(bool isWindows) {
+    for (final entry in entries) {
+      if (!PathUtil.isSingleName(entry.name, isWindows)) {
+        throw FormatException(
+            'The other computer listed an invalid file name', entry.name);
+      }
+    }
+  }
+
   // generate full path for every entry , init sort style if need.
   format(bool isWindows, {SortBy? sort, bool ascending = true}) {
     for (var entry in entries) {
@@ -2794,22 +2851,21 @@ class PathUtil {
   static final windowsContext = path.Context(style: path.Style.windows);
   static final posixContext = path.Context(style: path.Style.posix);
 
-  static String getOtherSidePath(String mainRootPath, String mainPath,
-      bool isMainWindows, String otherRootPath, bool isOtherWindows) {
-    final mainPathUtil = isMainWindows ? windowsContext : posixContext;
-    final relativePath = mainPathUtil.relative(mainPath, from: mainRootPath);
+  /// Whether [name] is exactly one component of a path, and so names an entry
+  /// of the directory that lists it.
+  static bool isSingleName(String name, bool isWindows) =>
+      name.isNotEmpty &&
+      name != '.' &&
+      name != '..' &&
+      !name.contains(isWindows ? RegExp(r'[/\\\x00]') : RegExp(r'[/\x00]'));
 
-    final names = mainPathUtil.split(relativePath);
-
-    final otherPathUtil = isOtherWindows ? windowsContext : posixContext;
-
-    String path = otherRootPath;
-
-    for (var name in names) {
-      path = otherPathUtil.join(path, name);
+  /// Joins one name to [directory]. [join] discards [directory] when the name
+  /// is absolute, so a name from another computer must never reach it.
+  static String joinName(String directory, String name, bool isWindows) {
+    if (!isSingleName(name, isWindows) || (isWindows && name.contains(':'))) {
+      throw FormatException('Not a file name', name);
     }
-
-    return path;
+    return join(directory, name, isWindows);
   }
 
   static String join(String path1, String path2, bool isWindows) {

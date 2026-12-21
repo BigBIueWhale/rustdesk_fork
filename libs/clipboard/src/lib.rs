@@ -20,6 +20,8 @@ use thiserror::Error;
     all(target_os = "macos", feature = "unix-file-copy-paste")
 ))]
 pub mod context_send;
+#[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+mod exchange;
 pub mod platform;
 #[cfg(any(
     target_os = "windows",
@@ -56,6 +58,9 @@ pub trait CliprdrServiceContext: Send + Sync {
     fn server_clip_file(&mut self, conn_id: i32, msg: ClipboardFile) -> Result<(), CliprdrError>;
     /// cancel the paste task.
     fn cancel(&mut self);
+    /// forget the local files a retired connection was reading.
+    #[cfg(target_os = "windows")]
+    fn release_files(&mut self, conn_id: i32);
 }
 
 #[derive(Error, Debug)]
@@ -215,6 +220,8 @@ pub struct ClipboardFileEgressSender {
     state: Arc<Mutex<ClipboardFileEgressState>>,
     wake: mpsc::Sender<()>,
     limits: ClipboardFileEgressLimits,
+    #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+    exchange: Arc<Mutex<crate::exchange::FileClipboardExchange>>,
 }
 
 pub struct ClipboardFileEgressReceiver {
@@ -247,6 +254,8 @@ fn clipboard_file_egress_channel_with_limits(
             state: Arc::clone(&state),
             wake,
             limits,
+            #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+            exchange: Default::default(),
         },
         ClipboardFileEgressReceiver {
             state,
@@ -367,6 +376,8 @@ impl ClipboardFileEgressSender {
     }
 
     fn send(&self, data: ClipboardFile) -> Result<(), ClipboardFileEgressAdmissionError> {
+        #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+        self.exchange.lock().unwrap().record_local(&data);
         {
             let state = lock_clipboard_file_egress(&self.state);
             if !state.receiver_open {
@@ -516,6 +527,15 @@ impl Drop for ClipboardFileRouteLease {
         }) {
             routes.remove(index);
         }
+        // Native callbacks take the route lock while the context is locked.
+        drop(routes);
+        #[cfg(target_os = "windows")]
+        if let Err(error) = ContextSend::proc(|context| {
+            context.release_files(self.conn_id);
+            Ok(())
+        }) {
+            log::error!("failed to release a connection's clipboard file list: {error}");
+        }
     }
 }
 
@@ -636,17 +656,92 @@ pub fn register_cliprdr_controlled(
 }
 
 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+fn route_exchange(conn_id: i32) -> Option<Arc<Mutex<crate::exchange::FileClipboardExchange>>> {
+    CLIPBOARD_FILE_ROUTES
+        .read()
+        .unwrap()
+        .iter()
+        .find(|route| route.conn_id == conn_id)
+        .map(|route| Arc::clone(&route.sender.exchange))
+}
+
+/// Admits one message received from `conn_id`'s peer. Every receiver calls this exactly once per
+/// message, before the message has any effect; a connection without a live route has no authority.
+#[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+pub fn admit_peer_message(conn_id: i32, message: &ClipboardFile) -> Result<(), CliprdrError> {
+    route_exchange(conn_id)
+        .ok_or_else(|| CliprdrError::InvalidRequest {
+            description: "this connection has no file-clipboard route".to_owned(),
+        })?
+        .lock()
+        .unwrap()
+        .admit(message)
+}
+
+/// Records a request that is sent to `conn_id`'s peer without passing through its route.
+#[cfg(target_os = "linux")]
+#[cfg(feature = "unix-file-copy-paste")]
+pub fn record_direct_request(conn_id: i32, message: &ClipboardFile) -> Result<(), CliprdrError> {
+    route_exchange(conn_id)
+        .ok_or_else(|| CliprdrError::InvalidRequest {
+            description: "this connection has no file-clipboard route".to_owned(),
+        })?
+        .lock()
+        .unwrap()
+        .record_local(message);
+    Ok(())
+}
+
+/// The announced files `conn_id`'s peer fetched, and the only ones it may read.
+#[cfg(feature = "unix-file-copy-paste")]
+pub fn fetched_files(conn_id: i32) -> Option<platform::unix::serv_files::SharedFileList> {
+    route_exchange(conn_id)?.lock().unwrap().fetched_files()
+}
+
+/// Files were copied and `conn_id` was not told.
+#[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+pub fn retire_file_announcement(conn_id: i32) {
+    if let Some(exchange) = route_exchange(conn_id) {
+        exchange.lock().unwrap().retire_announcement();
+    }
+}
+
+/// The file clipboard was withdrawn from a live connection. Returns whether a local paste was
+/// waiting for its peer.
+#[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+pub fn retire_file_exchange(conn_id: i32) -> bool {
+    route_exchange(conn_id).map_or(false, |exchange| exchange.lock().unwrap().retire())
+}
+
+#[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
 #[inline]
 pub fn send_data(conn_id: i32, data: ClipboardFile) -> Result<(), CliprdrError> {
-    #[cfg(target_os = "windows")]
-    return send_data_to_channel(conn_id, data);
-    #[cfg(not(target_os = "windows"))]
+    // The controlled clipboard service announces in two steps: `serv_files::sync_files`, then this
+    // broadcast.
+    #[cfg(feature = "unix-file-copy-paste")]
     if conn_id == 0 {
-        let _ = send_data_to_all(data);
-        Ok(())
-    } else {
-        send_data_to_channel(conn_id, data)
+        let files = platform::unix::serv_files::take_synced_files().ok_or_else(|| {
+            CliprdrError::InvalidRequest {
+                description: "no copied files to announce".to_owned(),
+            }
+        })?;
+        send_data_to_all(files, data, |owner| {
+            matches!(owner, ClipboardFileRouteOwner::Controlled)
+        });
+        return Ok(());
     }
+    send_data_to_channel(conn_id, data)
+}
+
+/// Tells every viewer connection which files the local user just copied.
+#[cfg(feature = "unix-file-copy-paste")]
+pub fn announce_files_to_viewers(
+    files: platform::unix::serv_files::SharedFileList,
+    format_list: ClipboardFile,
+) {
+    send_data_to_all(files, format_list, |owner| {
+        matches!(owner, ClipboardFileRouteOwner::Viewer { .. })
+    });
 }
 
 #[inline]
@@ -686,15 +781,36 @@ pub fn send_data_exclude(conn_id: i32, data: ClipboardFile) {
 
 #[inline]
 #[cfg(feature = "unix-file-copy-paste")]
-fn send_data_to_all(data: ClipboardFile) {
+fn send_data_to_all(
+    files: platform::unix::serv_files::SharedFileList,
+    format_list: ClipboardFile,
+    is_recipient: impl Fn(&ClipboardFileRouteOwner) -> bool,
+) {
+    let ClipboardFile::FormatList {
+        format_list: formats,
+    } = &format_list
+    else {
+        log::error!("refusing a file-clipboard announcement without a format list");
+        return;
+    };
+    let Some(descriptor_format_id) = crate::exchange::descriptor_format_id(formats) else {
+        log::error!("refusing a file-clipboard announcement without a file list format");
+        return;
+    };
     let senders = CLIPBOARD_FILE_ROUTES
         .read()
         .unwrap()
         .iter()
+        .filter(|route| is_recipient(&route.owner))
         .map(|route| route.sender.clone())
         .collect::<Vec<_>>();
     for sender in senders {
-        if let Err(error) = sender.send(data.clone()) {
+        sender
+            .exchange
+            .lock()
+            .unwrap()
+            .announce(descriptor_format_id, files.clone());
+        if let Err(error) = sender.send(format_list.clone()) {
             log::error!("file-clipboard broadcast route retired: {error}");
         }
     }
@@ -704,6 +820,9 @@ fn send_data_to_all(data: ClipboardFile) {
 mod tests {
     use super::*;
     use hbb_common::tokio;
+
+    // Announcements reach every viewer route in the process, so tests that own one take turns.
+    static VIEWER_ROUTES: Mutex<()> = Mutex::new(());
 
     fn scalar(id: i32) -> ClipboardFile {
         ClipboardFile::FormatListResponse { msg_flags: id }
@@ -854,6 +973,7 @@ mod tests {
 
     #[test]
     fn r_s11gz_viewer_routes_are_fresh_negative_and_controlled_routes_are_disjoint() {
+        let _turn = VIEWER_ROUTES.lock().unwrap();
         let peer = "r-s11gz-exact-viewer-round";
         let (first_id, first_receiver, first_lease) = register_cliprdr_viewer(peer);
         let (second_id, mut second_receiver, second_lease) = register_cliprdr_viewer(peer);
@@ -886,6 +1006,123 @@ mod tests {
         drop(first_lease);
         assert_eq!(current_cliprdr_viewer_id(peer), None);
         drop(controlled_lease);
+    }
+
+    #[cfg(feature = "unix-file-copy-paste")]
+    mod exchange_routes {
+        use super::super::*;
+        use crate::platform::unix::serv_files::{list_local_files, SharedFileList};
+
+        struct Fixture(std::path::PathBuf);
+
+        impl Fixture {
+            fn new(content: &[u8]) -> Self {
+                let path = std::env::temp_dir().join(format!(
+                    "clipboard-exchange-{}-{:016x}",
+                    std::process::id(),
+                    rand::random::<u64>()
+                ));
+                std::fs::write(&path, content).unwrap();
+                Self(path)
+            }
+
+            fn list(&self) -> SharedFileList {
+                list_local_files(&[self.0.to_string_lossy().into_owned()]).unwrap()
+            }
+        }
+
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                std::fs::remove_file(&self.0).unwrap();
+            }
+        }
+
+        const FORMAT: i32 = 49334;
+
+        fn formats() -> ClipboardFile {
+            ClipboardFile::FormatList {
+                format_list: vec![
+                    (
+                        FORMAT,
+                        crate::exchange::FILE_GROUP_DESCRIPTOR_FORMAT.to_owned(),
+                    ),
+                    (49267, crate::exchange::FILE_CONTENTS_FORMAT.to_owned()),
+                ],
+            }
+        }
+
+        const FETCH: ClipboardFile = ClipboardFile::FormatDataRequest {
+            requested_format_id: FORMAT,
+        };
+
+        #[test]
+        fn announced_files_belong_to_the_viewer_connections_told_about_them() {
+            let _turn = super::VIEWER_ROUTES.lock().unwrap();
+            let first_file = Fixture::new(b"first");
+            let second_file = Fixture::new(b"second");
+            let (told, _told_receiver, _told_lease) = register_cliprdr_viewer("exchange-told");
+            let controlled = 2_000_200_001;
+            let (_controlled_receiver, _controlled_lease) =
+                register_cliprdr_controlled(controlled).unwrap();
+
+            let first = first_file.list();
+            announce_files_to_viewers(first.clone(), formats());
+            let (later, _later_receiver, _later_lease) = register_cliprdr_viewer("exchange-later");
+
+            for refused in [later, controlled, 0] {
+                assert!(admit_peer_message(refused, &FETCH).is_err());
+                assert!(fetched_files(refused).is_none());
+            }
+            assert!(fetched_files(told).is_none(), "announcing is not fetching");
+            admit_peer_message(told, &FETCH).unwrap();
+            assert!(Arc::ptr_eq(&fetched_files(told).unwrap(), &first));
+
+            // A paste in progress keeps its list until the peer fetches the newer one.
+            let second = second_file.list();
+            announce_files_to_viewers(second.clone(), formats());
+            assert!(Arc::ptr_eq(&fetched_files(told).unwrap(), &first));
+            admit_peer_message(told, &FETCH).unwrap();
+            assert!(Arc::ptr_eq(&fetched_files(told).unwrap(), &second));
+
+            retire_file_announcement(told);
+            assert!(admit_peer_message(told, &FETCH).is_err());
+            assert!(fetched_files(told).is_none());
+        }
+
+        #[test]
+        fn a_replacement_round_inherits_no_files() {
+            let _turn = super::VIEWER_ROUTES.lock().unwrap();
+            let file = Fixture::new(b"content");
+            let (old, receiver, lease) = register_cliprdr_viewer("exchange-round");
+            announce_files_to_viewers(file.list(), formats());
+            admit_peer_message(old, &FETCH).unwrap();
+            drop(receiver);
+            drop(lease);
+            assert!(fetched_files(old).is_none());
+            let (new, _receiver, _lease) = register_cliprdr_viewer("exchange-round");
+            assert!(admit_peer_message(new, &FETCH).is_err());
+        }
+
+        #[test]
+        fn one_connection_cannot_answer_another() {
+            let _turn = super::VIEWER_ROUTES.lock().unwrap();
+            let (asked, _asked_receiver, _asked_lease) = register_cliprdr_viewer("exchange-asked");
+            let (other, _other_receiver, _other_lease) = register_cliprdr_viewer("exchange-other");
+            send_data_to_channel(
+                asked,
+                ClipboardFile::FormatDataRequest {
+                    requested_format_id: 1,
+                },
+            )
+            .unwrap();
+            let list = ClipboardFile::FormatDataResponse {
+                msg_flags: 1,
+                format_data: Vec::new(),
+            };
+            assert!(admit_peer_message(other, &list).is_err());
+            admit_peer_message(asked, &list).unwrap();
+            assert!(admit_peer_message(asked, &list).is_err());
+        }
     }
 
     #[test]

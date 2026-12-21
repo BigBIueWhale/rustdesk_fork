@@ -153999,3 +153999,81 @@ OPEN. QEMU 3591156 joins zero in 30.458 seconds; private 66306:86948579 and RAM
 hosts. No owned job or source freeze remains; goal active. This audit-only append
 preserves the prior 16,360,733-byte prefix, SHA-256
 66a57bd330cb460be4f27f3212e4bc9f2a050e2a937250e806fa7f44a3c69ecd.
+
+### Viewer files and clipboard against a hostile controlled machine
+
+Principal: the machine being controlled, keyed with the correct password and otherwise free to send
+any message in any order. Source reasoning at 00daa34f; nothing in this entry was compiled or run.
+
+Confirmed at 00daa34f, worst first.
+
+1. HIGH, arbitrary new-file write. `file_model.dart:1006` joined the listed name with
+   `PathUtil.join`, which discards the chosen directory when the name is absolute; `io_loop.rs:2057`
+   made the result the trusted job base, and `io_loop.rs:3514` starts without a prompt when the
+   target is new. `file_model.dart:1037` had the same flaw for empty directories on a Windows
+   viewer; on Unix the remaining `..` was already refused by `fs::create_dir`.
+2. HIGH, clipboard and file disclosure. `io_loop.rs:4309` stopped only MonitorReady and FormatList,
+   with no session-type check. On Unix every session type was answered from the process-wide list in
+   `serv_files.rs:15`, which production code never cleared. On Windows `wf_cliprdr.c:2912` returned
+   any clipboard format to a Remote host, including text in view-only mode. For other session types
+   on Windows the answer had no route (connection id 0) and was dropped.
+3. HIGH, macOS write without a paste. `pasteboard_context.rs:610` kept the last paste's target, so an
+   unsolicited file list wrote new files into that directory, from any connection.
+4. HIGH, Windows paste traversal. The host's FILEGROUPDESCRIPTORW reached Explorer without a check of
+   its names, which are relative paths that may contain `..` or a drive.
+5. HIGH, clipboard text to every session. `flutter.rs:3058` sends each copy to every session whose
+   `is_text_clipboard_required` holds, and that predicate knew neither the session type nor view-only
+   mode. A file-transfer, camera or terminal host received text copied while any Remote session ran.
+6. MEDIUM, freed buffers on Windows. An extra answer freed `hmem` or `req_fdata` while a paste could
+   still be reading it. `CliprdrDataObject_GetData` also kept `hmem` after handing it to the caller,
+   which frees it, so the next answer freed it again. A one-byte size answer was read as eight bytes.
+7. LOW. The viewer sent the host the absolute local paths of copied files (`ClipboardFile::Files`, an
+   audit message whose consumer is gone). A FormatList could register unlimited clipboard format
+   names, which Windows never frees. A Dir reply replaced a local delete job's list
+   (`io_loop.rs:3330`), reachable only without Flutter. macOS let any connection empty the clipboard.
+
+Every value the host supplies that reaches the viewer's files or clipboard, after the correction:
+
+| Value | Reaches | Bound by |
+| --- | --- | --- |
+| Listed name, download | job base | `path_style::item_destination`: one component, destination rules |
+| Listed name, browsing | entry paths shown and sent back | `FileDirectory.checkEntryNames`, peer rules |
+| Recursive listing names | files under the job base | `check_listed_files`, then the existing `fs.rs` checks |
+| Empty-directory path | local mkdir | `nested_destination`; count limited to the file-list limit |
+| Dir reply for a delete job | delete list | remote jobs only |
+| Digest, block and done numbers | current job | unchanged `fs.rs` role, index and size checks |
+| Format list | clipboard offer | open Remote session in focus; two known formats on Windows |
+| File list | FUSE tree, macOS paste, Explorer | one outstanding request; relative names only |
+| File contents | the waiting read | matching connection, stream and requested size |
+| Requested format, index, offset | local reads | list announced to and fetched by that connection |
+| Text and images | clipboard | open Remote session, permission revision (R-S11ec) |
+
+Ownership. A route is minted per network round and never reused, so its exchange cannot outlive the
+round or reach another session. An announcement goes only to routes that exist when files are copied.
+A paste in progress keeps the list it fetched until its peer fetches a newer one. Turning the option,
+view-only mode or a host permission off retires the exchange when that message is processed, so
+turning it on again starts from the next copy. An answer consumes the request it matches. In the
+Windows C code the pending flag, connection and buffer change under one lock, so only the clipboard
+thread holds a buffer once no request is pending.
+
+Controlled side: the same exchange runs under the existing R-S19 capability checks, so a viewer reads
+only files announced to its own connection and no clipboard text through CLIPRDR.
+
+Not done here, and why:
+
+- `src/server/connection.rs` `handle_file_clip` forwards an announcement when only the file option is
+  open; it should test `can_sub_file_clipboard_service`. Inbound requests already do. Its two
+  `Files` arms can then go, with the variant.
+- `src/server/clipboard_service.rs` announces in two calls through `serv_files::sync_files`; one call
+  naming the controlled role would remove that hand-over.
+- `src/flutter.rs` `send_clipboard_msg` keeps an unreachable file branch.
+- `flutter/lib/web/bridge.dart` lacks `sessionCreateTransferredDir`, as it already lacks four other
+  functions shared code calls. There is no `flutter/web` target.
+- `scripts/test-fuse-response-dispatch.rs` drives an unsolicited file list and must first send a
+  format list on a registered route. `scripts/run-linux-fuse-read-test.py` pins the hash of the
+  removed process-wide list and needs that comparison retired.
+- A queued Linux SetFiles write has no permission revision, unlike text: a file offer admitted just
+  before the option closes can still be published.
+- File names are shown unescaped, so a bidirectional override can disguise an extension.
+
+FollowCurrentDisplay and the terminal-tab limit from the same audit moved to other lanes.

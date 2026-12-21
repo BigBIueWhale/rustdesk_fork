@@ -1,0 +1,174 @@
+//! The Unix file-clipboard dispatcher shared by the viewer and the controlled side, driven with the
+//! messages a hostile peer can send.
+
+use super::ClipboardSide;
+use crate::clipboard_file::{clip_2_msg, unix_file_clip};
+use clipboard::{
+    announce_files_to_viewers,
+    platform::unix::{
+        serv_files::{list_local_files, sync_files},
+        FILECONTENTS_FORMAT_ID, FILEDESCRIPTOR_FORMAT_ID,
+    },
+    register_cliprdr_controlled, register_cliprdr_viewer, retire_file_exchange, ClipboardFile,
+};
+use hbb_common::{message_proto::Message, rand};
+use std::sync::Mutex;
+
+// Announcements reach every route of a role in the process, so tests that own one take turns.
+pub(crate) static ROUTES: Mutex<()> = Mutex::new(());
+
+const CONTENT: &[u8] = b"only for the connection it was announced to";
+
+struct Fixture(std::path::PathBuf);
+
+impl Fixture {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "file-exchange-{}-{:016x}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::write(&path, CONTENT).unwrap();
+        Self(path)
+    }
+
+    fn urls(&self) -> Vec<String> {
+        vec![self.0.to_string_lossy().into_owned()]
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        std::fs::remove_file(&self.0).unwrap();
+    }
+}
+
+fn list_request(requested_format_id: i32) -> ClipboardFile {
+    ClipboardFile::FormatDataRequest {
+        requested_format_id,
+    }
+}
+
+fn read_request() -> ClipboardFile {
+    ClipboardFile::FileContentsRequest {
+        stream_id: 7,
+        list_index: 0,
+        dw_flags: 2,
+        n_position_low: 0,
+        n_position_high: 0,
+        cb_requested: CONTENT.len() as i32,
+        have_clip_data_id: false,
+        clip_data_id: 0,
+    }
+}
+
+fn refused_list() -> Vec<Message> {
+    vec![clip_2_msg(ClipboardFile::FormatDataResponse {
+        msg_flags: 2,
+        format_data: vec![],
+    })]
+}
+
+fn refused_read() -> Vec<Message> {
+    vec![clip_2_msg(ClipboardFile::FileContentsResponse {
+        msg_flags: 2,
+        stream_id: 7,
+        requested_data: vec![],
+    })]
+}
+
+fn served_read() -> Vec<Message> {
+    vec![clip_2_msg(ClipboardFile::FileContentsResponse {
+        msg_flags: 1,
+        stream_id: 7,
+        requested_data: CONTENT.to_vec(),
+    })]
+}
+
+#[test]
+fn a_host_reads_only_files_announced_to_its_session() {
+    let _turn = ROUTES.lock().unwrap();
+    let file = Fixture::new();
+    let send =
+        |conn_id, clip| unix_file_clip::serve_clip_messages(ClipboardSide::Client, clip, conn_id);
+    let (told, _told_receiver, _told_route) = register_cliprdr_viewer("file-exchange-told");
+    assert_eq!(
+        send(told, list_request(FILEDESCRIPTOR_FORMAT_ID)),
+        refused_list()
+    );
+
+    announce_files_to_viewers(
+        list_local_files(&file.urls()).unwrap(),
+        unix_file_clip::get_format_list(),
+    );
+    let (later, _later_receiver, _later_route) = register_cliprdr_viewer("file-exchange-later");
+
+    // Zero is every session that has no route of its own: file transfer, camera and terminal.
+    for conn_id in [later, 0] {
+        assert_eq!(
+            send(conn_id, list_request(FILEDESCRIPTOR_FORMAT_ID)),
+            refused_list()
+        );
+        assert_eq!(send(conn_id, read_request()), refused_read());
+    }
+
+    // Reading by index means nothing before the list was fetched, and no other format is offered.
+    assert_eq!(send(told, read_request()), refused_read());
+    for format in [1, 13, FILECONTENTS_FORMAT_ID] {
+        assert_eq!(send(told, list_request(format)), refused_list());
+    }
+    assert_ne!(
+        send(told, list_request(FILEDESCRIPTOR_FORMAT_ID)),
+        refused_list()
+    );
+    assert_eq!(send(told, read_request()), served_read());
+
+    retire_file_exchange(told);
+    assert_eq!(send(told, read_request()), refused_read());
+    assert_eq!(
+        send(told, list_request(FILEDESCRIPTOR_FORMAT_ID)),
+        refused_list()
+    );
+}
+
+#[test]
+fn controlled_announcements_stay_on_the_controlled_side() {
+    let _turn = ROUTES.lock().unwrap();
+    let file = Fixture::new();
+    let controlled = 2_000_300_001;
+    let (_receiver, _route) = register_cliprdr_controlled(controlled).unwrap();
+    let (viewer, _viewer_receiver, _viewer_route) = register_cliprdr_viewer("file-exchange-role");
+
+    sync_files(&file.urls()).unwrap();
+    clipboard::send_data(0, unix_file_clip::get_format_list()).unwrap();
+    assert!(
+        clipboard::send_data(0, unix_file_clip::get_format_list()).is_err(),
+        "one copy is announced once"
+    );
+
+    let fetch = |side, conn_id| {
+        unix_file_clip::serve_clip_messages(side, list_request(FILEDESCRIPTOR_FORMAT_ID), conn_id)
+    };
+    assert_ne!(fetch(ClipboardSide::Host, controlled), refused_list());
+    assert_eq!(fetch(ClipboardSide::Client, viewer), refused_list());
+}
+
+#[test]
+fn an_unsolicited_file_list_never_reaches_the_clipboard_filesystem() {
+    let _turn = ROUTES.lock().unwrap();
+    use clipboard::platform::unix::fuse::is_fuse_context_inited;
+    let (viewer, _receiver, _route) = register_cliprdr_viewer("file-exchange-unsolicited");
+    assert!(!is_fuse_context_inited(true));
+    for conn_id in [viewer, 0] {
+        let replies = unix_file_clip::serve_clip_messages(
+            ClipboardSide::Client,
+            ClipboardFile::FormatDataResponse {
+                msg_flags: 1,
+                format_data: vec![0; 4],
+            },
+            conn_id,
+        );
+        assert!(replies.is_empty());
+    }
+    assert!(!is_fuse_context_inited(true));
+}

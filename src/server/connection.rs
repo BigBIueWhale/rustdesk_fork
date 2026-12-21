@@ -9249,9 +9249,9 @@ impl Connection {
             // could inject input and capture the screen. Here input is Remote-only, and desktop
             // host mutation is Remote-only, and video observation/control is Remote-or-ViewCamera
             // (view-camera legitimately drives its own camera displays —
-            // handle_switch_display/capture_displays have `view_camera` branches). All other message
-            // families (file transfer, clipboard, chat, options, audio, …) are unaffected, so a real
-            // FileTransfer session keeps working. This is the allowlist-keyed-by-AuthConnType the
+            // handle_switch_display/capture_displays have `view_camera` branches). The other message
+            // families that a FileTransfer session uses (file transfer, chat, options) are
+            // unaffected, so it keeps working. This is the allowlist-keyed-by-AuthConnType the
             // finding's own fix direction calls for; the per-handler capability checks below stay as
             // secondary defense.
             {

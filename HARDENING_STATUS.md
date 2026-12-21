@@ -3272,6 +3272,13 @@ the last monitor. **Open defects of this area:**
 - A dead `Remote` or `ViewCamera` session limits every viewer to 2 frames per second from the third second
   until its 30-second timeout, because one overdue latency probe caps the shared rate
   (`VideoQoS::adjust_fps`). R-F5.
+- On Windows the connection manager registers a file-clipboard route for every session type
+  (`src/ui_cm_interface.rs:1626`). When files are copied locally, a session whose peer has not enabled the
+  file clipboard sets one process-wide stop flag (`:2089`), and a `Remote` session's paste that is waiting for
+  its peer is then abandoned (`wf_cliprdr.c:1733`). Only `Remote` sessions should have a route.
+- A viewer's refresh, switch or capture request for a display that has just vanished closes its connection
+  (`validate_peer_display_index` and `validate_peer_display_indexes`), although the viewer could not know yet.
+  R-F5.
 - During an accepted voice call every `Remote` session with audio enabled receives the microphone, because
   all of them share one input. The specification does not say who may hear it.
 - A `Remote` session that joined before another one turned privacy mode on is told to leave. A fork viewer

@@ -12386,8 +12386,8 @@ ft_confine_block=$(awk '/AuthConnType::FileTransfer => \{/,/AuthConnType::ViewCa
 for cleared_capability in 'self.keyboard = false;' 'self.block_input = false;' 'self.privacy_mode = false;' 'self.restart = false;' 'self.recording = false;' 'self.audio = false;'; do
   echo "$ft_confine_block" | grep -qF "$cleared_capability" || r_s11e14="$r_s11e14 filetransfer-not-clearing-${cleared_capability%% *}"
 done
-if echo "$ft_confine_block" | grep -Eq 'self\.(file|clipboard) = false'; then
-  r_s11e14="$r_s11e14 filetransfer-lost-file-or-clipboard-capability"
+if echo "$ft_confine_block" | grep -Eq 'self\.file = false'; then
+  r_s11e14="$r_s11e14 filetransfer-lost-file-capability"
 fi
 if [ -z "$r_s11e14" ]; then
   echo "  ok  R-S11e-14 Linux root/headless FileTransfer is the authenticated owner's R-S8 file authority: admitted post-CPace, CM-token-bound, file-only, and not replaced by a runtime deny/demotion/confinement branch"

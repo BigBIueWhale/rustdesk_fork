@@ -154070,6 +154070,212 @@ This corrects the libyuv entry above. The review confirmed the patches, ranges a
 - GDI capture turns every frame by 180 degrees, so its null write on a failed allocation was reachable
   on any Windows display that falls back to GDI, not only on rotated ones.
 
+## 2026-12-21 — Windows service namespace: files, pipes and elevated profile access
+
+Commits `2a27745b`, `c9260f22` and the one that removes the installer component; the later ones correct the
+first after independent review. Evidence: source reasoning and vendor documentation. Nothing was compiled or run on Windows. Line numbers under
+"Verified claims" refer to `eeb1e377`.
+
+### Verified claims
+
+1. SYSTEM file logging, HIGH, confirmed from source. Only `config` had a protected ACL
+   (`Folders.wxs:24`), `log_path` chose its sibling (`config.rs:3430`), and flexi_logger 0.28.0 (not
+   0.27.4, as the ledger said) creates, truncates, renames and deletes there by path. ProgramData lets
+   users create names. Recording had the same gap, reachable only if an administrator had enabled it in
+   the machine configuration.
+2. Elevated ACL rewrite, MEDIUM, confirmed, with one addition: Microsoft documents that
+   `SetSecurityInfo` also propagates inheritable ACEs to existing children, so a hard link inside
+   the directory was exposed as well as the directory path.
+3. Service stop through a pipe name, MEDIUM, confirmed and easier than reported. No name has to be
+   won. A pipe instance lasts until its last handle closes, on either end, so a permitted client that
+   kept one `_service` handle open across a session change made the service's own first-instance
+   create fail, which ended the loop. The same applied to the main pipe at each child relaunch.
+4. Stale pipe ACL, functional, confirmed for `_service` and also for the main pipe, which the UI
+   uses for status. The ACL was computed once, before anyone had logged on.
+5. `set_path_permission` and `user_accessible_folder` had no callers. All of `acl.rs` existed for the
+   former and is deleted.
+
+One further defect: a client that connected and left before the first accept made the
+`_service_password` listener fail closed, which stopped the service. It is now an ordinary
+refused client.
+
+### Design
+
+**Held paths.** Holding a directory without `FILE_SHARE_DELETE` stops anyone opening it for delete
+access, which rename needs too, and Windows refuses to turn a nonempty directory into a junction. With
+every component held, and a file held in the last one, a path below them cannot be redirected, whatever
+happens to ACLs later. flexi_logger and the recorder therefore keep working by path.
+
+**Who makes the directories trustworthy.** The service does, at start, from ProgramData downwards
+(`secure_directory`). It trusts an object by its owner, and then by what others could do in it:
+
+- A link, a file, or a directory owned by another account: moved aside unread and replaced with one
+  created with its final ACL. Its creator may hold a handle that could undo a new ACL, so it is not
+  adopted.
+- Owned by SYSTEM or Administrators: the ACL is put right in place, with two exceptions that are moved
+  aside as well (`Contents`):
+  - `config`, `log\service` and `log\server`, if others could change them in any way. flexi_logger trusts
+    the names of old log files, and an old credential file is one that only the service can have written,
+    so its owner and ACL do not show that somebody put it back. On an upgrade this happens once to the
+    two log directories and not to `config`, which the old package protected.
+  - The product directory and `log`, if others could exchange what is in them. The ACL that ProgramData
+    passes on lets users add names, not delete or rename those of others, so an ordinary upgrade keeps
+    both directories.
+- What is moved aside is not used again. Until this review the service took credential files along from a
+  replaced product directory. It no longer does: whoever could exchange `config` in it could have put back an old
+  one. The event then says that remote access stays off until an administrator sets a new password.
+
+The owner and ACL are read again on the handle that is returned, and a mismatch starts over. Before,
+they were read on a handle that was closed again, and the name was opened a second time. In a parent the
+user can write, such as the profile of an elevated process, another directory could take the name in
+between. The other places with that pattern: a profile's configuration file is now read through the handle
+on which its ACL was verified, and its temporary file is held without delete sharing while its ACL is set by
+path. The final rename in a profile is still by path; it moves a file of the user to a name of the same user.
+
+The Application event log names the old and the new location. Sharing violations are retried for two
+seconds, and other errors move nothing.
+
+**Location: ProgramData stays.** Moving the root below Program Files would remove the squatting problem,
+because users cannot create names there. Microsoft's certification requirements for desktop apps rule
+it out ("User data or app data must never be stored in this location", 10.1) and name ProgramData for
+data shared among users (10.3). It would also mean copying the only credential during an upgrade that
+Windows Installer may still roll back. Since the service replaces what it cannot trust, a junction or a
+retained handle from before the installation no longer has an effect worth that risk.
+
+**Recordings of earlier releases** were readable by every user. After the server child has pinned the
+recording directory, a thread makes each file private on its own handle if SYSTEM or Administrators own it
+and it has one name (`restrict_recordings`). It follows no link and opens no subdirectory. It looks at no more
+than 100,000 entries per start and reports to the event log if there are more. Until it reaches a file, that file is
+as readable as before. Old logs stay readable to users in the log directories that were moved aside.
+
+**Windows Installer** no longer touches ProgramData. It used to create `config` with an ACL, by path, so a
+junction planted at `ProgramData\<Product>` could have led it to a `config` elsewhere. The page for the table
+it used, MsiLockPermissionsEx, does not even say what happens to a directory that already exists; only
+the page for the older LockPermissions table does. The build now reads the finished MSI and fails if its
+Directory table refers to ProgramData or if it has a permissions table.
+
+- *Upgrade from a package that owned the component.* The old product is removed first, inside the same
+  transaction, after its service has stopped. RemoveFolders removes a component's folder "only if" it is
+  empty, and RemoveFiles removes only files that package installed or lists; the old package lists none in
+  ProgramData. The credential is a file in `config` that the service wrote, so a `config` with a credential is
+  not empty and stays with its contents. An empty one may go; the service creates it again. The registry
+  value that named the root had no reader.
+- *Rollback.* Services start near the end of an installation, so the new service may have run before a
+  rollback restores the old package. Releases so far refuse a `config` whose ACL has any entry other than
+  inheritable full control. Therefore `config` keeps exactly that ACL and is not listable; anything else would
+  have left the restored service unable to start. The files keep names, owner and ACL that the old release
+  accepts, and it does not check the product directory. If the new service had to replace the product
+  directory or `config`, the old release finds an empty `config` and has no password either.
+- *Repair* does nothing there. The service secures its directories at every start, so none is needed.
+- *Uninstall* leaves everything, as before: the credential, logs and recordings stay, and a later
+  installation uses them again. This was not documented; R-S11f now says it.
+
+**Explorer's "Continue".** KB 950934: Explorer offers it for a folder the user has no Read permission
+for, and on accepting gives the account Full Control of the folder, its subfolders and its files. After
+that, every program of the account can read the stored credential, which no repair undoes. The article
+names two conditions, and each directory fails one of them:
+
+- Users may list the product directory, `log`, `log\service`, `log\server` and `recording`, through one entry
+  that is not inherited and opens no file. Standard users see file names there, including the times of
+  recordings.
+- `config` is marked both Hidden and System, for which the article excludes the offer. The service restores
+  the marks along with the ACL.
+
+**Another name for a blocked root: rejected.** A user who plants the product directory and keeps a file in it
+open can still block the first start. The service could then choose a sibling directory and record it in
+HKLM. The name would have to be random, because a known one can be planted too. The server child, the
+recorder and the settings page would all need it, and the last two take `ProgramData\<Product>\recording`
+from `src/ui_interface.rs`. The machine would keep a second location for good, and losing the registry value
+would lose the credential. That is a high price for a condition that shows during the installation and
+is cured by installing again while the user's program is not running.
+
+**An administrator changes an ACL anyway**, with `icacls` or the Security tab:
+
+| Object | While the service runs | While it is stopped |
+| --- | --- | --- |
+| Product directory | ACL restored within 10 seconds, before each server launch and at stop | ACL restored at start; replaced, without its contents, if others could exchange what is in it |
+| `config`, if others can change it | ACL restored as above, then replaced with a new directory written from what the service last read or stored | replaced with an empty directory: remote access is off until an administrator sets a new password |
+| `config`, if others can only list it | ACL restored | ACL restored |
+| Configuration file others can only read | ACL restored | ACL restored |
+| Configuration file others can write | rewritten from memory | set aside: remote access is off until an administrator sets a new password |
+| Directory or link under the name of a configuration file | moved aside, and the file is rewritten from memory | moved aside: as above |
+| Log directory | unchanged until the next start | set aside at start |
+| Recording directory | unchanged until the next start | ACL restored at start |
+
+In each of these cases in which another account could have read or changed the password, the event log says
+that an administrator must set a new one. An open file in `config` prevents replacing it. While the
+service runs, it then keeps the old directory with its ACL and files restored and tries again every ten
+seconds. At start it does not run, because that would mean trusting the directory.
+
+The limits of this:
+
+- An account that was given control of a credential file can read it, and can change it and put the ACL back
+  before the service looks. That account was made an authority over the credential.
+- An account that was given control of the product directory may keep a handle that can change its ACL. The
+  directory is in use and cannot be replaced while the service runs. With that handle, the account can put an
+  older `config` back while the service is stopped and close the ACL again, and the next start does not notice.
+- While the service runs, a crash after the exposed `config` was moved aside and before the new files are
+  written loses the settings and the password. The event log names the directory that still has them.
+
+An account given control of a log directory could, if it may also create file symbolic links (Developer
+Mode), win a race at rotation and make SYSTEM write log text elsewhere, until the next service start.
+
+**`SetKernelObjectSecurity`.** Microsoft says it "should not be used when setting a security descriptor
+on file system objects" and names `SetSecurityInfo`. It is used here on purpose. `SetSecurityInfo` passes
+inheritable entries on to existing children, which is exactly what must not happen when a child may be a
+planted hard link. The missing propagation is harmless: every file is checked on its own.
+
+**Pipes.** `ProtectedPrefix\Administrators` is not described in the Microsoft pages consulted. The
+evidence is WireGuard and Tailscale, which rely on it; Tailscale states that only administrators may
+create names there, and grants ordinary users access through the pipe ACL. The listener also checks
+that the pipe's owner is SYSTEM or Administrators.
+
+### Scenarios: a standard user, unless stated
+
+| When | Attempt | Result |
+| --- | --- | --- |
+| Before install | Create the product directory or `config`, keep a handle that can change its ACL | Moved aside at the first start. The handle refers to the old directory. |
+| Before install | Make the product directory a junction | The installer does not touch it. The service moves the junction aside. |
+| Before install | As above, and keep a program running that has a file in it open, or the directory itself without sharing delete access, or that creates the name again each time it is moved | It cannot be replaced, so the service does not start and the installation fails and is rolled back. Nothing starts after a reboot, because no service is installed. The owner must install again while that program is not running. |
+| Before upgrade | The same | The new service does not start, and the installation is rolled back to the old release. The upgrade must be repeated while that program is not running. |
+| Before upgrade | Add names or links to `log\service` | Set aside; nothing inside is opened. |
+| Before upgrade | Add files or hard links to `recording` | Kept, with their ACL. The recorder only creates new, unpredictable names. |
+| Before upgrade | Read the recordings already there | Possible until shortly after the first start of the new server, which makes them private. |
+| Before upgrade | Keep a file open in a log directory that must be set aside | No file log until a start after it closes. The service runs. |
+| Start, stop | Take a pipe name while the service is down | Not permitted below the protected prefix. |
+| Start, stop | Keep an old client end open | The new listener joins the name and corrects its ACL. `_service_password` allows one instance, so after an abnormal exit only password changes wait. |
+| Session switch | Hold `_service` open | Nothing is recreated. |
+| Logon after boot | — | The ACL follows within about a second; accept-time checks are unchanged. |
+| Elevated process, same user | Swap a profile directory or plant a link | The path is held before use; links and foreign owners are refused; the log directory is administrator-only, which is checked on the handle that holds it. A program that keeps swapping it costs this process its file log. |
+
+### Availability cost of each refusal
+
+- Product directory or `config` cannot be secured: the service does not start. A user can cause this
+  only in the third and fourth rows above; an account an administrator gave control of either, also later.
+- Product directory or `config` replaced at start, or a password file set aside: the service runs and remote
+  access is off until an administrator sets a new password at the machine. An upgrade can cause this only if a
+  user owned the product directory, or an administrator had given an account control of it or of `config`.
+- `_service`, `_service_sas` or `_service_password` cannot be bound: that endpoint only, retried every
+  ten seconds.
+- The main, `_service_credential` or `_service_main_control` pipe cannot be bound: **the server child
+  ends**, and the supervisor launches another at its next tick, so remote access is down for as long as
+  it fails. No user can cause it through a name or an open client. If Windows did not honour the
+  protected prefix as described, this is how it would show, on every machine.
+- Log or recording directory unavailable: that function only, reported in the Application event log.
+- Elevated process with a redirected, linked or network profile: it runs with default preferences and
+  cannot save them. Password and RDP-sharing changes go through the service and still work.
+- Standard users can no longer read service logs or recordings, which they could before. Opening one
+  needs an administrator.
+- MSI failure actions were not added: Appendix C #125 excludes them.
+
+### Limits
+
+The recorder treats an empty directory as its working directory (`libs/scrap/src/common/record.rs:43`);
+the service no longer reaches that case, because recording is switched off when its directory is
+unavailable. `_cm`, `_url` and whiteboard pipes belong to user processes and keep shared names, so
+another local user can still deny those helpers. Remapping the drive letters of an elevated logon
+session was not examined.
+
 ## 2026-12-21 — Android raw-video slot holds the current screen (R-F5, R-S11em)
 
 **Defect, confirmed by reasoning.** `FrameRaw::take` deleted a video frame produced more than 100 ms before the

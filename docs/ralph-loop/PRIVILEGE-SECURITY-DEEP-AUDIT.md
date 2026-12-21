@@ -154160,3 +154160,83 @@ hard-coded `ANDROID_RAW_*=pass` lines and their receipts are deleted, because th
 
 **Correction after independent review.** The first version of this slice compared and copied under the slot lock, and
 this entry wrongly said that the old path did the same and held three buffers. Both are corrected above.
+
+## 2026-12-21 — Windows privacy mode without injection: one owned cover process on every desktop
+
+**Defect.** Both default Windows backends needed `WindowInjection.dll`. Nothing built or staged it, activation
+returned `Ok(false)`, and the host still advertised privacy mode.
+
+**What the DLL was.** `rustdesk-org/RustDeskTempTopMostWindow`, MIT, derived from ADeltaX's MobileShell. The deleted
+workflow built commit `53b548a5` with MSBuild. The server, as LocalSystem, copied `RuntimeBroker.exe` into the
+install directory, started the copy suspended on the logged-on user's token, and queued an APC that made it load the
+DLL. The reason was one private function: `CreateWindowInBand` with `ZBID_ABOVELOCK_UX` works only in a process
+whose image Microsoft has signed for it. The DLL then showed one click-through window that was left out of captures.
+At the pinned commit the window covered only the monitor nearest to the origin; other monitors stayed visible. It ran
+as the user, so any program of that user could end or change it. It covered nothing on the secure desktop.
+
+**Which windows an ordinary topmost window does not cover.** Windows 8 and later sort windows into bands that never
+mix. From low to high: desktop (every ordinary window, topmost included), Start menu and search, picture-in-picture,
+notifications and volume, Task Manager "always on top" and Alt+Tab, lock, above-lock, touch keyboard, "Activate
+Windows", UIAccess. An ordinary topmost window would therefore leave everything from the Start menu upward visible at
+the machine. The old band, above-lock, still left the touch keyboard visible. The UIAccess band covers all of them
+(sources: ADeltaX, "Window z-order in Windows 10"; `killtimer0/uiaccess`; Microsoft's UI Automation security overview,
+which says that such a process can be topmost "at any time"). It needs no private function: a topmost window of a
+process whose token has `TokenUIAccess` is placed there.
+
+**Why the token is the server's own.** Setting that flag needs `SeTcbPrivilege`, which the service-owned server has. A
+UIAccess token of the logged-on user would be an escalation: a program of the same user can duplicate it and automate
+elevated windows (J. Forshaw, "Accessing Access Tokens for UIAccess", 2019). So the cover runs as LocalSystem on a
+copy of the server's token, after `CreateRestrictedToken(DISABLE_MAX_PRIVILEGE)`. Standard users cannot open that
+process, and UIPI keeps their window messages out. Microsoft reserves UIAccess for assistive programs; this is guidance
+for signed manifests, not a check on the token, and it is a compatibility risk.
+
+**Design.** `libs/privacy_cover` is a separate small executable. It takes no arguments, reads no files, accepts no
+requests and links only the locked `winapi`. `src/privacy_mode/win_topmost_window.rs` owns it: fixed install path and
+reparse check, null command line, environment of its own token, no inherited handles, suspended start, assignment to an
+unnamed kill-on-close job, then resume. It is ready when the first thread of that exact process owns the ready window
+and the process is still running. Privacy on is the running process; privacy off is `TerminateJobObject` and a wait for
+its end. There is no hidden window or idle helper to adopt, replay or forget.
+
+**The secure desktop.** A window belongs to one desktop. UAC prompts, the lock screen and Ctrl+Alt+Del use `Winlogon`,
+so the old cover left them visible. That also exposed the session: the UAC prompt shows a dimmed picture of the user's
+desktop, and a window left out of captures should be missing from that picture. The cover therefore has a thread and
+windows on both desktops, which only LocalSystem can do, and it reports ready only when both are covered. Any other
+desktop that comes to the screens (a password manager's, a locked screen saver) is covered within about 100 ms.
+
+**Cases.**
+
+| Case | Result |
+| --- | --- |
+| Installed service, build 19041 and later | Covered; `WDA_EXCLUDEFROMCAPTURE` keeps the cover out of DXGI and GDI captures. |
+| Installed service, Windows 10 and Server before 19041 | Same cover. That setting would capture as black there, so the magnifier capturer leaves out the window it proves to be ours. If this fails, for example on the secure desktop, the remote user gets no picture; the machine stays covered. |
+| Portable run, elevated or not | Not offered. No `SeTcbPrivilege` and no secure desktop; taking a system token is what R-X9 removed. |
+| Another window in the UIAccess band (on-screen keyboard, Magnifier lens) | The cover returns to the top at the next check, 100 ms later. After two seconds without success it ends and reports. |
+| New, removed or resized screen | The new cover goes up before the old one comes down, at the display-change message or the next check. |
+| Capture exclusion refused | On the visible desktop: refusal, or an end with a report. |
+
+**Failure and races.** The server's crash closes the only job handle and ends the cover; so does the end of the
+service's own job. A cover that ends by itself wakes a watcher thread, which turns the mode off and tells the viewer.
+The report carries the cover's generation and is checked under the privacy lock, so it cannot end a later cover of the
+same connection. Ctrl+P lives in the cover and works while the server hangs; the former hotkey thread needed the
+server's lock. `win_privacy_hotkey.rs` is deleted. A failed stop keeps ownership for the next attempt. The mode never
+blocks local input.
+
+**Virtual display backend.** Deleted. It detached the physical screens with `CDS_UPDATEREGISTRY`, so a crash left them
+off, and R-S11j admits that there is no crash recovery. Its driver is not shipped and R-S16 pins that surface off.
+
+**Advertised capability.** In the `--server` process `get_supported_privacy_mode_impl` returns the one backend that
+works now, or none. In viewer and settings processes it returns the names that a Windows host can report, so a viewer
+does not lose names because of its own machine.
+
+**Assumptions for the first native run, most decisive first.** (1) A LocalSystem process with the flag gets the
+UIAccess band; the cover asks `GetWindowBand` and refuses if not. (2) A window on `Winlogon` can be left out of
+captures and lies above `consent.exe` and `LogonUI.exe`. (3) `CreateRestrictedToken` leaves access to `Winlogon`.
+(4) The magnifier leaves out a window of that band before 19041. Also needed: a multi-screen and mixed-density layout,
+a killed server, a hung server with Ctrl+P, sign-out, RDP, and refusal for a standard user who starts the cover.
+
+**Not covered by design.** The mouse pointer is visible. A program that already runs as the logged-on user can record
+the session, because the cover is left out of every capture. A remote Ctrl+P is expected to end the mode, because
+`RegisterHotKey` is not known to ignore injected input; R-S19a fixes this chord.
+
+**Support.** Source reasoning, the cited sources and the `winapi` 0.3.9 signatures. `rustfmt --check` parses all
+changed Rust files. Nothing was compiled, no test has run, and there is no Windows evidence.

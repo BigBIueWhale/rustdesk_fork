@@ -1,10 +1,9 @@
 #[cfg(windows)]
-use crate::{display_service, ipc::Data, platform::is_installed};
+use crate::{display_service, ipc::Data};
 use hbb_common::tokio;
 use hbb_common::{anyhow::anyhow, bail, lazy_static, log, tokio::sync::oneshot, ResultType};
 use serde_derive::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc as std_mpsc,
@@ -14,10 +13,6 @@ use std::{
 };
 
 #[cfg(windows)]
-pub mod win_exclude_from_capture;
-#[cfg(windows)]
-mod win_privacy_hotkey;
-#[cfg(windows)]
 pub mod win_mag;
 #[cfg(windows)]
 pub mod win_topmost_window;
@@ -25,20 +20,17 @@ pub mod win_topmost_window;
 #[cfg(target_os = "macos")]
 pub mod macos;
 
-#[cfg(windows)]
-mod win_virtual_display;
-
 pub const INVALID_PRIVACY_MODE_CONN_ID: i32 = 0;
 pub const OCCUPIED: &'static str = "Privacy occupied by another one.";
 pub const TURN_OFF_OTHER_OWNER: &'static str =
     "Failed to turn off privacy mode that belongs to another connection.";
-pub const NO_PHYSICAL_DISPLAYS: &'static str = "no_need_privacy_mode_no_physical_displays_tip";
 
 const PRIVACY_ACTIVATION_RESPONSE_DEADLINE: Duration = Duration::from_millis(7_500);
 
 pub const PRIVACY_MODE_IMPL_WIN_MAG: &str = "privacy_mode_impl_mag";
 pub const PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE: &str =
     "privacy_mode_impl_exclude_from_capture";
+/// No host offers this backend any more; the viewer still recognizes the name.
 pub const PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY: &str = "privacy_mode_impl_virtual_display";
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -506,86 +498,48 @@ pub trait PrivacyMode: Sync + Send {
 }
 
 lazy_static::lazy_static! {
-    static ref DEFAULT_PRIVACY_MODE_IMPL: String = {
-        #[cfg(windows)]
-        {
-            if win_exclude_from_capture::is_supported() {
-                PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE
-            } else {
-                if display_service::is_privacy_mode_mag_supported() {
-                    PRIVACY_MODE_IMPL_WIN_MAG
-                } else {
-                    if is_installed() {
-                        PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY
-                    } else {
-                        ""
-                    }
-                }
-            }.to_owned()
-        }
-        #[cfg(not(windows))]
-        {
-            #[cfg(target_os = "macos")]
-            {
-                macos::PRIVACY_MODE_IMPL.to_owned()
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                "".to_owned()
-            }
-        }
-    };
-
     static ref PRIVACY_MODE: Arc<Mutex<Option<Box<dyn PrivacyMode>>>> = {
-        let default_impl = DEFAULT_PRIVACY_MODE_IMPL.as_str();
-        let privacy_mode = PRIVACY_MODE_CREATOR
-            .lock()
-            .unwrap()
-            .get(default_impl)
-            .map(|creator| creator(default_impl));
+        let privacy_mode = get_supported_privacy_mode_impl()
+            .first()
+            .and_then(|(impl_key, _)| create_privacy_mode(impl_key));
         Arc::new(Mutex::new(privacy_mode))
     };
 }
 
-pub type PrivacyModeCreator = fn(impl_key: &str) -> Box<dyn PrivacyMode>;
-lazy_static::lazy_static! {
-    static ref PRIVACY_MODE_CREATOR: Arc<Mutex<HashMap<&'static str, PrivacyModeCreator>>> = {
-        #[cfg(not(windows))]
-        let mut map: HashMap<&'static str, PrivacyModeCreator> = HashMap::new();
+fn create_privacy_mode(impl_key: &str) -> Option<Box<dyn PrivacyMode>> {
+    match impl_key {
+        #[cfg(windows)]
+        PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE | PRIVACY_MODE_IMPL_WIN_MAG => {
+            Some(Box::new(win_topmost_window::PrivacyModeImpl::new(impl_key)))
+        }
         #[cfg(target_os = "macos")]
-        {
-            map.insert(macos::PRIVACY_MODE_IMPL, |impl_key: &str| {
-                Box::new(macos::PrivacyModeImpl::new(impl_key))
-            });
-        }
-        #[cfg(windows)]
-        let mut map: HashMap<&'static str, PrivacyModeCreator> = HashMap::new();
-        #[cfg(windows)]
-        {
-            if win_exclude_from_capture::is_supported() {
-                map.insert(win_exclude_from_capture::PRIVACY_MODE_IMPL, |impl_key: &str| {
-                    Box::new(win_exclude_from_capture::PrivacyModeImpl::new(impl_key))
-                });
-            } else {
-                map.insert(win_mag::PRIVACY_MODE_IMPL, |impl_key: &str| {
-                    Box::new(win_mag::PrivacyModeImpl::new(impl_key))
-                });
-            }
+        macos::PRIVACY_MODE_IMPL => Some(Box::new(macos::PrivacyModeImpl::new(impl_key))),
+        _ => None,
+    }
+}
 
-            map.insert(win_virtual_display::PRIVACY_MODE_IMPL, |impl_key: &str| {
-                    Box::new(win_virtual_display::PrivacyModeImpl::new(impl_key))
-                });
-        }
-        Arc::new(Mutex::new(map))
-    };
+/// The one way in which this machine can hide its screens now and still capture them, or `None`.
+#[cfg(windows)]
+fn windows_backend() -> Option<&'static str> {
+    if !win_topmost_window::is_available() {
+        return None;
+    }
+    if hbb_common::platform::windows::is_windows_version_or_greater(
+        10,
+        0,
+        win_topmost_window::contract::CAPTURE_EXCLUSION_BUILD,
+        0,
+        0,
+    ) {
+        return Some(PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE);
+    }
+    display_service::is_privacy_mode_mag_supported().then_some(PRIVACY_MODE_IMPL_WIN_MAG)
 }
 
 fn get_supported_impl(impl_key: &str) -> ResultType<String> {
-    select_impl(
-        impl_key,
-        &get_supported_privacy_mode_impl(),
-        DEFAULT_PRIVACY_MODE_IMPL.as_str(),
-    )
+    let supported = get_supported_privacy_mode_impl();
+    let platform_default = supported.first().map_or("", |(impl_key, _)| *impl_key);
+    select_impl(impl_key, &supported, platform_default)
 }
 
 /// The authenticated Remote request alone chooses the backend: a named one is used exactly or
@@ -678,7 +632,7 @@ where
     );
     let pending_owner = PendingPrivacyActivation::new(&owner);
 
-    // Display enumeration, driver readiness, and native display mutation are blocking operations.
+    // Covering and uncovering the screens are blocking operations.
     // One admission permit prevents an unbounded queue of threads behind the global privacy state.
     // The fixed reaper takes the exact JoinHandle before the start gate releases the worker. The
     // prepare/commit rendezvous then prevents publication after the connection-side future has
@@ -808,37 +762,25 @@ fn turn_on_privacy_sync_inner(
         cur_impl_key = privacy_mode.get_impl_key().to_string();
         let check_on_owner = privacy_mode.check_on_owner(&owner);
         match check_on_owner.as_ref() {
-            Ok(true) => {
-                if cur_impl_key == impl_key {
-                    // Same peer, same implementation.
-                    return Some(Ok(true));
-                } else {
-                    // Same peer, switch to new implementation.
-                }
-            }
+            // The same peer: a new implementation replaces the current one below, and the current
+            // one answers only after it has checked that it is still in effect.
+            Ok(_) => {}
             Err(_) => return Some(check_on_owner),
-            _ => {}
         }
     }
 
     if cur_impl_key != impl_key {
-        if let Some(creator) = PRIVACY_MODE_CREATOR
-            .lock()
-            .unwrap()
-            .get(&(&impl_key as &str))
-        {
-            if let Some(privacy_mode) = privacy_mode_lock.as_mut() {
-                if let Err(error) = privacy_mode.clear() {
-                    return Some(Err(anyhow!(
-                        "failed to retire the previous privacy implementation: {error}"
-                    )));
-                }
-            }
-
-            *privacy_mode_lock = Some(creator(&impl_key));
-        } else {
+        let Some(replacement) = create_privacy_mode(&impl_key) else {
             return Some(Err(anyhow!("Unsupported privacy mode: {}", impl_key)));
+        };
+        if let Some(privacy_mode) = privacy_mode_lock.as_mut() {
+            if let Err(error) = privacy_mode.clear() {
+                return Some(Err(anyhow!(
+                    "failed to retire the previous privacy implementation: {error}"
+                )));
+            }
         }
+        *privacy_mode_lock = Some(replacement);
     }
 
     // turn on privacy mode
@@ -850,12 +792,36 @@ pub(crate) fn turn_off_privacy_for_owner(
     cm_auth_token: &str,
     state: Option<PrivacyModeState>,
 ) -> Option<ResultType<()>> {
+    turn_off_privacy_for_owner_if(conn_id, cm_auth_token, state, || true)
+}
+
+/// Ends privacy mode after its cover has ended by itself. `is_current` runs under the privacy lock,
+/// so that a late report about an earlier cover cannot end a later one of the same connection.
+#[cfg(windows)]
+fn turn_off_lost_privacy(
+    conn_id: i32,
+    cm_auth_token: &str,
+    state: PrivacyModeState,
+    is_current: impl FnOnce() -> bool,
+) -> Option<ResultType<()>> {
+    turn_off_privacy_for_owner_if(conn_id, cm_auth_token, Some(state), is_current)
+}
+
+fn turn_off_privacy_for_owner_if(
+    conn_id: i32,
+    cm_auth_token: &str,
+    state: Option<PrivacyModeState>,
+    is_current: impl FnOnce() -> bool,
+) -> Option<ResultType<()>> {
     if conn_id <= 0 || cm_auth_token.is_empty() {
         return Some(Err(anyhow!(
             "privacy teardown requires an exact positive connection owner"
         )));
     }
     let mut privacy_mode = PRIVACY_MODE.lock().unwrap();
+    if !is_current() {
+        return Some(Ok(()));
+    }
     let privacy_mode = privacy_mode.as_mut()?;
     let Some(owner) = privacy_mode.connection_owner() else {
         publish_privacy_owner(None);
@@ -893,8 +859,8 @@ pub(crate) fn retire_privacy_for_owner(
 }
 
 /// Machine-local emergency teardown only: the final-Remote virtual-display reset cannot carry a
-/// network connection token. The Ctrl+P escape and every network/connection path use
-/// `turn_off_privacy_for_owner` and may never acquire this force-off authority.
+/// network connection token. The report of an ended cover and every network/connection path name
+/// their exact owner and may never acquire this force-off authority.
 pub(crate) fn force_turn_off_privacy(
     state: Option<PrivacyModeState>,
 ) -> Option<ResultType<()>> {
@@ -912,7 +878,7 @@ fn set_privacy_mode_state(
     impl_key: String,
     ms_timeout: u64,
 ) -> ResultType<()> {
-    // The only state-bearing caller is the bounded privacy escape dispatcher.
+    // The only state-bearing caller is the thread that waits for the end of the privacy cover.
     // Reuse the owning server runtime instead of nesting one here.
     if tokio::runtime::Handle::try_current().is_ok() {
         bail!("privacy callback must run outside a Tokio runtime thread");
@@ -935,30 +901,24 @@ fn set_privacy_mode_state(
     })
 }
 
+/// The backends that this process may name. The controlled side advertises this list and accepts no
+/// other name, so there it holds only what works on this machine now. A viewer or settings process
+/// uses it to recognize the names that a host of this platform can report.
 pub fn get_supported_privacy_mode_impl() -> Vec<(&'static str, &'static str)> {
     #[cfg(target_os = "windows")]
     {
-        let mut vec_impls = Vec::new();
-
-        if win_exclude_from_capture::is_supported() {
-            vec_impls.push((
-                PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE,
-                "privacy_mode_impl_mag_tip",
-            ));
+        const TIP: &str = "privacy_mode_impl_mag_tip";
+        if crate::is_server() {
+            windows_backend()
+                .map(|impl_key| (impl_key, TIP))
+                .into_iter()
+                .collect()
         } else {
-            if display_service::is_privacy_mode_mag_supported() {
-                vec_impls.push((PRIVACY_MODE_IMPL_WIN_MAG, "privacy_mode_impl_mag_tip"));
-            }
+            vec![
+                (PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE, TIP),
+                (PRIVACY_MODE_IMPL_WIN_MAG, TIP),
+            ]
         }
-
-        if is_installed() && crate::platform::windows::is_self_service_running() {
-            vec_impls.push((
-                PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY,
-                "privacy_mode_impl_virtual_display_tip",
-            ));
-        }
-
-        vec_impls
     }
     #[cfg(target_os = "macos")]
     {
@@ -1019,7 +979,7 @@ pub fn check_privacy_mode_err(
 
 #[inline]
 pub fn is_privacy_mode_supported() -> bool {
-    !DEFAULT_PRIVACY_MODE_IMPL.is_empty()
+    !get_supported_privacy_mode_impl().is_empty()
 }
 
 #[inline]

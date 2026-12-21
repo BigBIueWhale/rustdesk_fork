@@ -1,254 +1,296 @@
-use super::{PrivacyMode, PrivacyModeConnectionOwner};
-use crate::{
-    platform::windows::{get_current_process_session_id, get_user_token},
-    privacy_mode::PrivacyModeState,
+//! Windows privacy mode: every screen is covered by windows of a process that this module owns.
+//!
+//! Windows sorts windows into bands. An ordinary topmost window stays below the Start menu,
+//! notifications, Task Manager and the touch keyboard. The topmost windows of a process whose token
+//! has the UIAccess flag are above all of them, and only a holder of SeTcbPrivilege can set that flag.
+//! The service-owned server therefore starts `libs/privacy_cover` on a copy of its own LocalSystem
+//! token. It never puts the flag on a token of the logged-on user: any program of that user could
+//! copy such a token and then control elevated windows.
+//!
+//! The process is the cover. It is started to blank the screens and ended to show them again, so no
+//! hidden window or idle helper is left between sessions, and the end of either process shows the
+//! screens. A server without the service's token cannot offer privacy mode and does not advertise it.
+
+use super::{PrivacyMode, PrivacyModeConnectionOwner, PrivacyModeState};
+use crate::platform::windows::{
+    is_root, require_current_exe_is_fixed_service_runtime, require_existing_file_no_reparse,
 };
-use hbb_common::{allow_err, bail, log, ResultType};
+use contract::CoverExit;
+use hbb_common::{allow_err, anyhow::anyhow, bail, log, ResultType};
 use std::{
-    ffi::CString,
+    ffi::OsStr,
     io::Error,
     mem,
-    os::windows::ffi::OsStrExt,
-    ptr::null_mut,
+    os::windows::{
+        ffi::OsStrExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
+    path::PathBuf,
+    ptr::{null, null_mut},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
     time::{Duration, Instant},
 };
 use winapi::{
     ctypes::c_void,
     shared::{
-        minwindef::FALSE,
-        ntdef::{HANDLE, NULL},
-        winerror::WAIT_TIMEOUT,
+        minwindef::{BOOL, DWORD, FALSE, LPARAM, TRUE},
+        ntdef::HANDLE,
         windef::HWND,
+        winerror::WAIT_TIMEOUT,
     },
     um::{
-        handleapi::CloseHandle,
-        jobapi2::{AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject},
-        libloaderapi::{GetModuleHandleA, GetProcAddress},
-        memoryapi::{VirtualAllocEx, WriteProcessMemory},
-        processthreadsapi::{
-            CreateProcessAsUserW, QueueUserAPC, ResumeThread, TerminateProcess,
-            PROCESS_INFORMATION, STARTUPINFOW,
+        jobapi2::{
+            AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject, TerminateJobObject,
         },
+        processthreadsapi::{
+            CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken,
+            ResumeThread, TerminateProcess, PROCESS_INFORMATION, STARTUPINFOW,
+        },
+        securitybaseapi::{CreateRestrictedToken, DuplicateTokenEx, SetTokenInformation},
         synchapi::WaitForSingleObject,
         userenv::{CreateEnvironmentBlock, DestroyEnvironmentBlock},
-        winbase::{
-            CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS, WAIT_OBJECT_0,
-        },
+        winbase::{CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, INFINITE, WAIT_OBJECT_0},
         winnt::{
-            JobObjectExtendedLimitInformation, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, MEM_COMMIT, PAGE_READWRITE,
+            JobObjectExtendedLimitInformation, SecurityAnonymous, TokenPrimary, TokenUIAccess,
+            DISABLE_MAX_PRIVILEGE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY,
+            TOKEN_DUPLICATE, TOKEN_QUERY,
         },
-        winuser::*,
+        winuser::{EnumThreadWindows, FindWindowExW, GetClassNameW, GetWindowThreadProcessId},
     },
 };
 
-pub(super) const PRIVACY_MODE_IMPL: &str = "privacy_mode_impl_mag";
+#[allow(dead_code)]
+#[path = "../../libs/privacy_cover/src/contract.rs"]
+pub(super) mod contract;
 
-pub const INJECTED_PROCESS_EXE: &'static str = "RuntimeBroker_rustdesk.exe";
-pub(super) const PRIVACY_WINDOW_NAME: &'static str = "RustDeskPrivacyWindow";
+/// Named only by the unused RuntimeBroker copier in `platform/windows.rs`; remove them together.
+pub const INJECTED_PROCESS_EXE: &str = "RuntimeBroker_rustdesk.exe";
 
-struct PrivacyBrokerLaunchToken(HANDLE);
+const READY_DEADLINE: Duration = Duration::from_millis(4_000);
+const READY_POLL_MS: DWORD = 20;
+const STOP_DEADLINE_MS: DWORD = 2_000;
 
-impl PrivacyBrokerLaunchToken {
-    fn as_raw(&self) -> HANDLE {
-        self.0
-    }
+/// The cover that the current privacy owner has on the screens.
+struct ActiveCover {
+    generation: u64,
+    process_id: DWORD,
 }
 
-impl Drop for PrivacyBrokerLaunchToken {
-    fn drop(&mut self) {
-        unsafe {
-            if CloseHandle(self.0) == FALSE {
-                log::warn!(
-                    "Failed to close privacy broker launch token: {}",
-                    Error::last_os_error()
-                );
-            }
-        }
-    }
+static ACTIVE_COVER: Mutex<Option<ActiveCover>> = Mutex::new(None);
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// The exact process this module started. It is the only process in the job, and this is the only
+/// handle to the job: when the handle closes, for example because the server crashed, Windows ends
+/// the cover.
+struct CoverProcess {
+    job: OwnedHandle,
+    process: OwnedHandle,
+    process_id: DWORD,
+    generation: u64,
 }
 
-struct PrivacyBrokerEnvironment(*mut c_void);
+impl CoverProcess {
+    fn start() -> ResultType<Self> {
+        let cover_exe = cover_executable()?;
+        let install_dir = cover_exe
+            .parent()
+            .ok_or_else(|| anyhow!("the privacy cover has no parent directory"))?;
+        let token = cover_token()?;
+        let environment = TokenEnvironment::new(&token)?;
+        let job = create_cover_job()?;
 
-impl PrivacyBrokerEnvironment {
-    fn for_token(token: HANDLE, session_id: u32) -> ResultType<Self> {
-        let mut environment = null_mut();
-        if unsafe { CreateEnvironmentBlock(&mut environment, token, FALSE) } == FALSE {
+        let application = wide(cover_exe.as_os_str());
+        let directory = wide(install_dir.as_os_str());
+        let mut desktop = wide(OsStr::new("winsta0\\default"));
+        let mut startup: STARTUPINFOW = unsafe { mem::zeroed() };
+        startup.cb = mem::size_of::<STARTUPINFOW>() as DWORD;
+        startup.lpDesktop = desktop.as_mut_ptr();
+        let mut created: PROCESS_INFORMATION = unsafe { mem::zeroed() };
+        if unsafe {
+            CreateProcessAsUserW(
+                raw(&token),
+                application.as_ptr(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                FALSE,
+                CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+                environment.0,
+                directory.as_ptr(),
+                &mut startup,
+                &mut created,
+            )
+        } == FALSE
+        {
             bail!(
-                "Failed to create environment for privacy broker session {session_id}: {}",
+                "failed to start the privacy cover: {}",
                 Error::last_os_error()
             );
         }
-        if environment.is_null() {
-            bail!("Created null environment for privacy broker session {session_id}");
+        let (process, thread) = unsafe {
+            (
+                OwnedHandle::from_raw_handle(created.hProcess as _),
+                OwnedHandle::from_raw_handle(created.hThread as _),
+            )
+        };
+        if unsafe { AssignProcessToJobObject(raw(&job), raw(&process)) } == FALSE {
+            let error = Error::last_os_error();
+            // The job does not own the process yet, so closing it would leave the process behind.
+            unsafe { TerminateProcess(raw(&process), CoverExit::Stopped.code()) };
+            bail!("failed to own the privacy cover: {error}");
         }
-        Ok(Self(environment))
+        let cover = Self {
+            job,
+            process,
+            process_id: created.dwProcessId,
+            generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
+        };
+        let suspend_count = unsafe { ResumeThread(raw(&thread)) };
+        if suspend_count != 1 {
+            bail!("the privacy cover had the unexpected suspend count {suspend_count}");
+        }
+        cover.wait_until_ready(created.dwThreadId)?;
+        Ok(cover)
     }
 
-    fn as_ptr(&self) -> *mut c_void {
-        self.0
-    }
-}
-
-impl Drop for PrivacyBrokerEnvironment {
-    fn drop(&mut self) {
-        unsafe {
-            if DestroyEnvironmentBlock(self.0) == FALSE {
-                log::warn!(
-                    "Failed to destroy privacy broker environment: {}",
-                    Error::last_os_error()
+    /// The cover creates its ready window on its first thread, after it has covered every screen of
+    /// both standing desktops. The thread belongs to the retained process, so no other process can
+    /// supply the window.
+    fn wait_until_ready(&self, first_thread_id: DWORD) -> ResultType<()> {
+        let deadline = Instant::now() + READY_DEADLINE;
+        loop {
+            let ready = has_ready_window(first_thread_id, self.process_id);
+            if !self.is_running(READY_POLL_MS)? {
+                bail!(
+                    "The privacy cover did not start: {}",
+                    self.end_description()
                 );
             }
-        }
-    }
-}
-
-struct WindowHandlers {
-    hjob: u64,
-    hthread: u64,
-    hprocess: u64,
-    process_id: u32,
-    job_assigned: bool,
-}
-
-impl Drop for WindowHandlers {
-    fn drop(&mut self) {
-        self.reset();
-    }
-}
-
-impl WindowHandlers {
-    fn reset(&mut self) {
-        unsafe {
-            let mut job_closed = false;
-            if self.hjob != 0 {
-                if CloseHandle(self.hjob as _) == 0 {
-                    log::error!(
-                        "Failed to close privacy broker job: {}",
-                        Error::last_os_error()
-                    );
-                } else {
-                    job_closed = true;
-                }
+            if ready {
+                return Ok(());
             }
-            if self.hprocess != 0 && (!self.job_assigned || !job_closed) {
-                if TerminateProcess(self.hprocess as _, 0) == FALSE {
-                    log::warn!(
-                        "Failed to terminate exact privacy broker process: {}",
-                        Error::last_os_error()
-                    );
-                }
+            if Instant::now() >= deadline {
+                bail!("The privacy cover did not become ready in time");
             }
-            self.hjob = 0;
-            self.job_assigned = false;
-            if self.hthread != 0 {
-                if CloseHandle(self.hthread as _) == FALSE {
-                    log::warn!(
-                        "Failed to close privacy broker thread handle: {}",
-                        Error::last_os_error()
-                    );
-                }
-            }
-            self.hthread = 0;
-            if self.hprocess != 0 {
-                if CloseHandle(self.hprocess as _) == FALSE {
-                    log::warn!(
-                        "Failed to close privacy broker process handle: {}",
-                        Error::last_os_error()
-                    );
-                }
-            }
-            self.hprocess = 0;
-            self.process_id = 0;
         }
     }
 
-    fn is_default(&self) -> bool {
-        self.hjob == 0 && self.hthread == 0 && self.hprocess == 0
-    }
-
-    fn owned_live_process_id(&self) -> ResultType<u32> {
-        if self.hjob == 0
-            || self.hthread == 0
-            || self.hprocess == 0
-            || self.process_id == 0
-            || !self.job_assigned
-        {
-            bail!("Privacy broker process is not fully owned");
-        }
-        match unsafe { WaitForSingleObject(self.hprocess as _, 0) } {
-            WAIT_TIMEOUT => Ok(self.process_id),
-            WAIT_OBJECT_0 => bail!("Owned privacy broker process has exited"),
+    fn is_running(&self, wait_ms: DWORD) -> ResultType<bool> {
+        match unsafe { WaitForSingleObject(raw(&self.process), wait_ms) } {
+            WAIT_TIMEOUT => Ok(true),
+            WAIT_OBJECT_0 => Ok(false),
             _ => bail!(
-                "Failed to query owned privacy broker liveness: {}",
+                "failed to query the privacy cover process: {}",
                 Error::last_os_error()
             ),
         }
     }
-}
 
-unsafe fn create_privacy_broker_job() -> ResultType<HANDLE> {
-    let job = CreateJobObjectW(null_mut(), null_mut());
-    if job.is_null() {
-        bail!("Failed to create privacy broker job: {}", Error::last_os_error());
-    }
-    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = mem::zeroed();
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if SetInformationJobObject(
-        job,
-        JobObjectExtendedLimitInformation,
-        &mut limits as *mut _ as *mut c_void,
-        mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-    ) == FALSE
-    {
-        let err = Error::last_os_error();
-        if CloseHandle(job) == FALSE {
-            log::warn!(
-                "Failed to close unconfigured privacy broker job: {}",
+    /// Shows the screens again. The windows are gone once the process has ended.
+    fn stop(&self) -> ResultType<()> {
+        if unsafe { TerminateJobObject(raw(&self.job), CoverExit::Stopped.code()) } == FALSE {
+            bail!(
+                "failed to end the privacy cover: {}",
                 Error::last_os_error()
             );
         }
-        bail!("Failed to configure privacy broker job: {err}");
+        if self.is_running(STOP_DEADLINE_MS)? {
+            bail!("the privacy cover did not end in time");
+        }
+        Ok(())
     }
-    Ok(job)
+
+    fn end_description(&self) -> &'static str {
+        exit_reason(&self.process).map_or("it ended unexpectedly", CoverExit::describe)
+    }
+
+    /// Reports a cover that ends without being told to, because the screens are then visible while
+    /// the remote user still relies on privacy. The person at the machine ends it with Ctrl+P, which
+    /// the cover handles itself so that it works even if this server hangs.
+    fn watch(&self, owner: &PrivacyModeConnectionOwner) -> ResultType<()> {
+        let process = self.process.try_clone()?;
+        let generation = self.generation;
+        let conn_id = owner.conn_id();
+        let cm_auth_token = owner.cm_auth_token().to_owned();
+        std::thread::Builder::new()
+            .name("rustdesk-privacy-cover".to_owned())
+            .spawn(move || {
+                if unsafe { WaitForSingleObject(raw(&process), INFINITE) } != WAIT_OBJECT_0 {
+                    log::error!(
+                        "Failed to watch the privacy cover: {}",
+                        Error::last_os_error()
+                    );
+                }
+                let state = match exit_reason(&process) {
+                    Some(CoverExit::Stopped) => return,
+                    Some(CoverExit::EscapePressed) => PrivacyModeState::OffByPeer,
+                    reason => {
+                        log::error!(
+                            "The privacy cover was lost: {}",
+                            reason.map_or("it ended unexpectedly", CoverExit::describe)
+                        );
+                        PrivacyModeState::OffUnknown
+                    }
+                };
+                if let Some(Err(error)) =
+                    super::turn_off_lost_privacy(conn_id, &cm_auth_token, state, || {
+                        active_generation() == Some(generation)
+                    })
+                {
+                    log::error!("Failed to turn off privacy mode after its cover ended: {error}");
+                }
+            })
+            .map_err(|error| anyhow!("failed to watch the privacy cover: {error}"))?;
+        Ok(())
+    }
+}
+
+/// An environment block made for the cover's own token.
+struct TokenEnvironment(*mut c_void);
+
+impl TokenEnvironment {
+    fn new(token: &OwnedHandle) -> ResultType<Self> {
+        let mut environment = null_mut();
+        if unsafe { CreateEnvironmentBlock(&mut environment, raw(token), FALSE) } == FALSE {
+            bail!(
+                "failed to create the privacy cover environment: {}",
+                Error::last_os_error()
+            );
+        }
+        if environment.is_null() {
+            bail!("Windows returned no privacy cover environment");
+        }
+        Ok(Self(environment))
+    }
+}
+
+impl Drop for TokenEnvironment {
+    fn drop(&mut self) {
+        if unsafe { DestroyEnvironmentBlock(self.0) } == FALSE {
+            log::warn!(
+                "Failed to destroy the privacy cover environment: {}",
+                Error::last_os_error()
+            );
+        }
+    }
 }
 
 pub struct PrivacyModeImpl {
     impl_key: String,
     owner: Option<PrivacyModeConnectionOwner>,
-    handlers: WindowHandlers,
+    cover: Option<CoverProcess>,
 }
 
-struct TurnOnGuard<'a> {
-    privacy_mode: &'a mut PrivacyModeImpl,
-    owner: Option<PrivacyModeConnectionOwner>,
-    succeeded: bool,
-}
-
-impl TurnOnGuard<'_> {
-    fn ensure_activation_current(&self) -> ResultType<()> {
-        let Some(owner) = self.owner.as_ref() else {
-            bail!("privacy activation lost its exact pending owner");
-        };
-        owner.ensure_activation_current()
-    }
-
-    fn rollback(&mut self) -> ResultType<()> {
-        let result = self.privacy_mode.turn_off_privacy(None);
-        if result.is_err() && self.privacy_mode.owner.is_none() {
-            self.privacy_mode.owner = self.owner.take();
-        }
-        self.succeeded = true;
-        result
-    }
-}
-
-impl Drop for TurnOnGuard<'_> {
-    fn drop(&mut self) {
-        if !self.succeeded {
-            if let Err(error) = self.rollback() {
-                log::error!("Failed to roll back incomplete window privacy mode: {error}");
-            }
+impl PrivacyModeImpl {
+    pub fn new(impl_key: &str) -> Self {
+        Self {
+            impl_key: impl_key.to_owned(),
+            owner: None,
+            cover: None,
         }
     }
 }
@@ -258,97 +300,51 @@ impl PrivacyMode for PrivacyModeImpl {
         self.turn_off_privacy(None)
     }
 
-    fn turn_on_privacy(&mut self, owner: PrivacyModeConnectionOwner) -> ResultType<bool> {
-        let conn_id = owner.conn_id();
+    fn turn_on_privacy(&mut self, mut owner: PrivacyModeConnectionOwner) -> ResultType<bool> {
         if self.check_on_owner(&owner)? {
-            log::debug!("Privacy mode of conn {} is already on", conn_id);
-            return Ok(true);
-        }
-
-        let exe_file = std::env::current_exe()?;
-        if let Some(cur_dir) = exe_file.parent() {
-            if !cur_dir.join("WindowInjection.dll").exists() {
-                return Ok(false);
+            if let Some(cover) = self.cover.as_ref() {
+                if cover.is_running(0)? {
+                    return Ok(true);
+                }
             }
-        } else {
-            bail!(
-                "Invalid exe parent for {}",
-                exe_file.to_string_lossy().as_ref()
-            );
         }
+        // Retires a cover that has just ended, or one that an earlier attempt could not end.
+        self.turn_off_privacy(None)?;
 
         owner.ensure_activation_current()?;
-        let mut guard = TurnOnGuard {
-            privacy_mode: self,
-            owner: Some(owner),
-            succeeded: false,
-        };
-
-        guard.privacy_mode.start()?;
-        guard.ensure_activation_current()?;
-
-        let hwnd = wait_find_privacy_hwnd(&guard.privacy_mode.handlers, 0)?;
-        if hwnd.is_null() {
-            bail!("No privacy window created");
-        }
-        guard.ensure_activation_current()?;
-        let Some(owner) = guard.owner.as_ref() else {
-            bail!("privacy activation lost its exact pending owner");
-        };
-        super::win_privacy_hotkey::register_escape_hotkey(owner)?;
-        guard.ensure_activation_current()?;
-        unsafe {
-            ShowWindow(hwnd as _, SW_SHOW);
-        }
-        let Some(owner) = guard.owner.as_mut() else {
-            bail!("privacy activation lost its exact pending owner");
-        };
+        let cover = CoverProcess::start()?;
+        cover.watch(&owner)?;
         if let Err(activation_error) = owner.commit_activation() {
-            let rollback = guard.rollback();
-            return match rollback {
-                Ok(()) => Err(activation_error),
-                Err(rollback_error) => Err(hbb_common::anyhow::anyhow!(
-                    "{activation_error}; failed to roll back cancelled window privacy activation: {rollback_error}"
-                )),
-            };
+            return Err(match cover.stop() {
+                Ok(()) => activation_error,
+                Err(error) => anyhow!("{activation_error}; {error}"),
+            });
         }
-        let Some(owner) = guard.owner.take() else {
-            bail!("privacy activation lost its exact committed owner");
-        };
-        guard.privacy_mode.owner = Some(owner);
-        guard.succeeded = true;
+        *ACTIVE_COVER.lock().unwrap() = Some(ActiveCover {
+            generation: cover.generation,
+            process_id: cover.process_id,
+        });
+        self.cover = Some(cover);
+        self.owner = Some(owner);
         Ok(true)
     }
 
     fn turn_off_privacy(&mut self, state: Option<PrivacyModeState>) -> ResultType<()> {
-        let unregister_hotkey_result = super::win_privacy_hotkey::unregister_escape_hotkey();
-
-        match wait_find_privacy_hwnd(&self.handlers, 0) {
-            Ok(hwnd) => unsafe {
-                if !hwnd.is_null() {
-                    ShowWindow(hwnd, SW_HIDE);
-                }
-            },
-            Err(err) => {
-                log::warn!("Privacy broker was not live during privacy teardown: {err}");
-                self.handlers.reset();
-            }
+        if let Some(cover) = self.cover.as_ref() {
+            // On failure the cover stays owned, so that the next attempt can end it.
+            cover.stop()?;
         }
-
-        if unregister_hotkey_result.is_ok() {
-            if let Some(owner) = self.owner.take() {
-                if let Some(state) = state {
-                    allow_err!(super::set_privacy_mode_state(
-                        &owner,
-                        state,
-                        PRIVACY_MODE_IMPL.to_string(),
-                        1_000
-                    ));
-                }
-            }
+        self.cover = None;
+        *ACTIVE_COVER.lock().unwrap() = None;
+        if let (Some(owner), Some(state)) = (self.owner.take(), state) {
+            allow_err!(super::set_privacy_mode_state(
+                &owner,
+                state,
+                self.impl_key.clone(),
+                1_000
+            ));
         }
-
-        unregister_hotkey_result
+        Ok(())
     }
 
     #[inline]
@@ -362,273 +358,193 @@ impl PrivacyMode for PrivacyModeImpl {
     }
 }
 
-impl PrivacyModeImpl {
-    pub fn new(impl_key: &str) -> Self {
-        Self {
-            impl_key: impl_key.to_owned(),
-            owner: None,
-            handlers: WindowHandlers {
-                hjob: 0,
-                hthread: 0,
-                hprocess: 0,
-                process_id: 0,
-                job_assigned: false,
-            },
+/// Whether this process can cover the screens. A portable run, or any other server that the
+/// installed service did not start, has neither the token for the highest window band nor access to
+/// the secure desktop, where UAC prompts and the lock screen appear.
+pub(super) fn is_available() -> bool {
+    crate::common::is_service_owned_server_process() && is_root() && cover_executable().is_ok()
+}
+
+/// Whether the first window with this title on the calling thread's desktop belongs to the active
+/// cover. Windows searches from the top, where the cover is.
+pub(super) fn owns_window_titled(title: &str) -> bool {
+    let title = wide(OsStr::new(title));
+    let mut process_id = 0;
+    unsafe {
+        let window = FindWindowExW(null_mut(), null_mut(), null(), title.as_ptr());
+        if window.is_null() {
+            return false;
         }
+        GetWindowThreadProcessId(window, &mut process_id);
     }
+    process_id != 0
+        && ACTIVE_COVER
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map_or(false, |active| active.process_id == process_id)
+}
 
-    pub fn start(&mut self) -> ResultType<()> {
-        if !self.handlers.is_default() {
-            match self.handlers.owned_live_process_id() {
-                Ok(_) => return Ok(()),
-                Err(err) => {
-                    log::warn!("Replacing exited or incomplete privacy broker: {err}");
-                    self.handlers.reset();
-                }
-            }
+fn active_generation() -> Option<u64> {
+    ACTIVE_COVER
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|active| active.generation)
+}
+
+/// The cover beside the running service executable, in the directory that only administrators can
+/// change.
+fn cover_executable() -> ResultType<PathBuf> {
+    let service_exe = require_current_exe_is_fixed_service_runtime()?;
+    let cover_exe = service_exe.with_file_name(contract::COVER_EXE);
+    require_existing_file_no_reparse(&cover_exe, "Windows privacy cover")?;
+    Ok(cover_exe)
+}
+
+/// A copy of this process's LocalSystem token, without privileges and with the UIAccess flag.
+fn cover_token() -> ResultType<OwnedHandle> {
+    unsafe {
+        let mut handle: HANDLE = null_mut();
+        if OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_DUPLICATE | TOKEN_QUERY,
+            &mut handle,
+        ) == FALSE
+        {
+            bail!(
+                "failed to open the server token: {}",
+                Error::last_os_error()
+            );
         }
+        let own = OwnedHandle::from_raw_handle(handle as _);
 
-        let broker_file = crate::platform::windows::check_update_broker_process()?;
-        let Some(cur_dir) = broker_file.parent() else {
-            bail!("Privacy broker has no parent directory");
-        };
-
-        let dll_file = cur_dir.join("WindowInjection.dll");
-        crate::platform::windows::require_existing_file_no_reparse(
-            &dll_file,
-            "privacy injection DLL",
-        )?;
-
-        unsafe {
-            let broker_path_utf16: Vec<u16> = broker_file
-                .as_os_str()
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect();
-            let current_dir_utf16: Vec<u16> = cur_dir
-                .as_os_str()
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect();
-
-            let mut start_info = STARTUPINFOW {
-                cb: mem::size_of::<STARTUPINFOW>() as u32,
-                lpReserved: NULL as _,
-                lpDesktop: NULL as _,
-                lpTitle: NULL as _,
-                dwX: 0,
-                dwY: 0,
-                dwXSize: 0,
-                dwYSize: 0,
-                dwXCountChars: 0,
-                dwYCountChars: 0,
-                dwFillAttribute: 0,
-                dwFlags: 0,
-                wShowWindow: 0,
-                cbReserved2: 0,
-                lpReserved2: NULL as _,
-                hStdInput: NULL as _,
-                hStdOutput: NULL as _,
-                hStdError: NULL as _,
-            };
-            let mut proc_info = PROCESS_INFORMATION {
-                hProcess: NULL as _,
-                hThread: NULL as _,
-                dwProcessId: 0,
-                dwThreadId: 0,
-            };
-
-            let mut pending = WindowHandlers {
-                hjob: create_privacy_broker_job()? as _,
-                hthread: 0,
-                hprocess: 0,
-                process_id: 0,
-                job_assigned: false,
-            };
-
-            let session_id = privacy_broker_session_id()?;
-            let create_error = {
-                let token = get_user_token(session_id, true);
-                if token.is_null() {
-                    bail!("Failed to get token of privacy broker session {session_id}");
-                }
-                let token = PrivacyBrokerLaunchToken(token);
-                let environment =
-                    PrivacyBrokerEnvironment::for_token(token.as_raw(), session_id)?;
-                let create_res = CreateProcessAsUserW(
-                    token.as_raw(),
-                    broker_path_utf16.as_ptr() as _,
-                    NULL as _,
-                    NULL as _,
-                    NULL as _,
-                    FALSE,
-                    CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS,
-                    environment.as_ptr(),
-                    current_dir_utf16.as_ptr() as _,
-                    &mut start_info,
-                    &mut proc_info,
-                );
-                (create_res == FALSE).then(Error::last_os_error)
-            };
-            if let Some(err) = create_error {
-                bail!(
-                    "Failed to create privacy window process {}, error {}",
-                    broker_file.to_string_lossy().as_ref(),
-                    err
-                );
-            };
-
-            pending.hthread = proc_info.hThread as _;
-            pending.hprocess = proc_info.hProcess as _;
-            pending.process_id = proc_info.dwProcessId;
-            if pending.hthread == 0 || pending.hprocess == 0 || pending.process_id == 0 {
-                bail!("Privacy broker launch returned incomplete process identity");
-            }
-            if AssignProcessToJobObject(pending.hjob as _, proc_info.hProcess) == FALSE {
-                bail!(
-                    "Failed to assign privacy broker to its owned job: {}",
-                    Error::last_os_error()
-                );
-            }
-            pending.job_assigned = true;
-
-            inject_dll(
-                proc_info.hProcess,
-                proc_info.hThread,
-                dll_file.to_string_lossy().as_ref(),
-            )?;
-
-            let previous_suspend_count = ResumeThread(proc_info.hThread);
-            if previous_suspend_count == u32::MAX {
-                bail!(
-                    "Failed to create privacy window process, error {}",
-                    Error::last_os_error()
-                );
-            }
-            if previous_suspend_count != 1 {
-                bail!(
-                    "Privacy broker primary thread had unexpected suspend count {previous_suspend_count}"
-                );
-            }
-
-            let hwnd = wait_find_privacy_hwnd(&pending, 1_000)?;
-            if hwnd.is_null() {
-                bail!("Failed to get hwnd after started");
-            }
-            self.handlers = pending;
+        if DuplicateTokenEx(
+            raw(&own),
+            TOKEN_ADJUST_DEFAULT | TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY,
+            null_mut(),
+            SecurityAnonymous,
+            TokenPrimary,
+            &mut handle,
+        ) == FALSE
+        {
+            bail!(
+                "failed to copy the server token: {}",
+                Error::last_os_error()
+            );
         }
+        let copy = OwnedHandle::from_raw_handle(handle as _);
 
-        Ok(())
-    }
+        // The new handle has the access rights of the handle it is made from.
+        if CreateRestrictedToken(
+            raw(&copy),
+            DISABLE_MAX_PRIVILEGE,
+            0,
+            null_mut(),
+            0,
+            null_mut(),
+            0,
+            null_mut(),
+            &mut handle,
+        ) == FALSE
+        {
+            bail!(
+                "failed to remove the privileges of the privacy cover: {}",
+                Error::last_os_error()
+            );
+        }
+        let token = OwnedHandle::from_raw_handle(handle as _);
 
-    #[inline]
-    pub fn stop(&mut self) {
-        self.handlers.reset();
+        let mut ui_access: DWORD = 1;
+        if SetTokenInformation(
+            raw(&token),
+            TokenUIAccess,
+            &mut ui_access as *mut DWORD as _,
+            mem::size_of::<DWORD>() as DWORD,
+        ) == FALSE
+        {
+            bail!(
+                "failed to allow the privacy cover above system windows: {}",
+                Error::last_os_error()
+            );
+        }
+        Ok(token)
     }
 }
 
-impl Drop for PrivacyModeImpl {
-    fn drop(&mut self) {
-        if self.owner.is_some() {
-            allow_err!(self.turn_off_privacy(None));
+fn create_cover_job() -> ResultType<OwnedHandle> {
+    unsafe {
+        let handle = CreateJobObjectW(null_mut(), null());
+        if handle.is_null() {
+            bail!(
+                "failed to create the privacy cover job: {}",
+                Error::last_os_error()
+            );
         }
+        let job = OwnedHandle::from_raw_handle(handle as _);
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = mem::zeroed();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(
+            raw(&job),
+            JobObjectExtendedLimitInformation,
+            &mut limits as *mut _ as *mut c_void,
+            mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as DWORD,
+        ) == FALSE
+        {
+            bail!(
+                "failed to configure the privacy cover job: {}",
+                Error::last_os_error()
+            );
+        }
+        Ok(job)
     }
 }
 
-fn privacy_broker_session_id() -> ResultType<u32> {
-    let Some(session_id) = get_current_process_session_id() else {
-        bail!("Failed to get current process session id for privacy broker");
+fn has_ready_window(thread_id: DWORD, process_id: DWORD) -> bool {
+    struct Search {
+        class: Vec<u16>,
+        process_id: DWORD,
+        found: bool,
+    }
+
+    unsafe extern "system" fn visit(window: HWND, search: LPARAM) -> BOOL {
+        let search = &mut *(search as *mut Search);
+        let mut process_id = 0;
+        GetWindowThreadProcessId(window, &mut process_id);
+        let mut class = [0u16; 64];
+        let length = GetClassNameW(window, class.as_mut_ptr(), class.len() as i32);
+        search.found = process_id == search.process_id
+            && class.get(..length.max(0) as usize) == Some(search.class.as_slice());
+        if search.found {
+            FALSE
+        } else {
+            TRUE
+        }
+    }
+
+    let mut search = Search {
+        class: contract::READY_CLASS.encode_utf16().collect(),
+        process_id,
+        found: false,
     };
-    if session_id == u32::MAX {
-        bail!("Invalid current process session id for privacy broker");
-    }
-    Ok(session_id)
+    // The return value also tells whether the search was stopped, so only `found` counts.
+    unsafe { EnumThreadWindows(thread_id, Some(visit), &mut search as *mut Search as LPARAM) };
+    search.found
 }
 
-unsafe fn inject_dll<'a>(hproc: HANDLE, hthread: HANDLE, dll_file: &'a str) -> ResultType<()> {
-    let dll_file_utf16: Vec<u16> = dll_file.encode_utf16().chain(Some(0).into_iter()).collect();
-
-    let buf = VirtualAllocEx(
-        hproc,
-        NULL as _,
-        dll_file_utf16.len() * 2,
-        MEM_COMMIT,
-        PAGE_READWRITE,
-    );
-    if buf.is_null() {
-        bail!("Failed VirtualAllocEx");
+/// The reason the ended process gave, or `None` if it ended without giving one.
+fn exit_reason(process: &OwnedHandle) -> Option<CoverExit> {
+    let mut code = 0;
+    if unsafe { GetExitCodeProcess(raw(process), &mut code) } == FALSE {
+        return None;
     }
-
-    let mut written: usize = 0;
-    if 0 == WriteProcessMemory(
-        hproc,
-        buf,
-        dll_file_utf16.as_ptr() as _,
-        dll_file_utf16.len() * 2,
-        &mut written,
-    ) {
-        bail!("Failed WriteProcessMemory");
-    }
-
-    let kernel32_modulename = CString::new("kernel32")?;
-    let hmodule = GetModuleHandleA(kernel32_modulename.as_ptr() as _);
-    if hmodule.is_null() {
-        bail!("Failed GetModuleHandleA");
-    }
-
-    let load_librarya_name = CString::new("LoadLibraryW")?;
-    let load_librarya = GetProcAddress(hmodule, load_librarya_name.as_ptr() as _);
-    if load_librarya.is_null() {
-        bail!("Failed GetProcAddress of LoadLibraryW");
-    }
-
-    if 0 == QueueUserAPC(Some(std::mem::transmute(load_librarya)), hthread, buf as _) {
-        bail!("Failed QueueUserAPC");
-    }
-
-    Ok(())
+    CoverExit::from_code(code)
 }
 
-fn privacy_hwnd_for_process(window_name: &CString, process_id: u32) -> HWND {
-    let mut after = NULL as HWND;
-    loop {
-        let hwnd = unsafe {
-            FindWindowExA(
-                NULL as _,
-                after,
-                NULL as _,
-                window_name.as_ptr() as _,
-            )
-        };
-        if hwnd.is_null() {
-            return NULL as _;
-        }
-        let mut owner_process_id = 0;
-        unsafe {
-            GetWindowThreadProcessId(hwnd, &mut owner_process_id);
-        }
-        if owner_process_id == process_id {
-            return hwnd;
-        }
-        after = hwnd;
-    }
+fn raw(handle: &OwnedHandle) -> HANDLE {
+    handle.as_raw_handle() as HANDLE
 }
 
-fn wait_find_privacy_hwnd(handlers: &WindowHandlers, msecs: u128) -> ResultType<HWND> {
-    let process_id = handlers.owned_live_process_id()?;
-    let tm_begin = Instant::now();
-    let wndname = CString::new(PRIVACY_WINDOW_NAME)?;
-    loop {
-        let hwnd = privacy_hwnd_for_process(&wndname, process_id);
-        if !hwnd.is_null() {
-            handlers.owned_live_process_id()?;
-            return Ok(hwnd);
-        }
-
-        if msecs == 0 || tm_begin.elapsed().as_millis() > msecs {
-            return Ok(NULL as _);
-        }
-
-        std::thread::sleep(Duration::from_millis(100));
-    }
+fn wide(text: &OsStr) -> Vec<u16> {
+    text.encode_wide().chain(Some(0)).collect()
 }

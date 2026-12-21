@@ -1,10 +1,12 @@
-use super::win_topmost_window::PRIVACY_WINDOW_NAME;
-use hbb_common::{bail, log, ResultType};
-use std::time::Instant;
+//! Screen capture without the privacy cover on Windows versions that cannot leave a window out of
+//! ordinary captures.
 
-pub use super::win_topmost_window::PrivacyModeImpl;
+use super::win_topmost_window::{contract::cover_title, owns_window_titled};
+use hbb_common::{anyhow::anyhow, bail, log, ResultType};
+use std::time::{Duration, Instant};
 
-pub(super) const PRIVACY_MODE_IMPL: &str = super::PRIVACY_MODE_IMPL_WIN_MAG;
+/// The cover follows a changed screen layout a moment later than the capturer does.
+const COVER_DEADLINE: Duration = Duration::from_secs(5);
 
 pub fn create_capturer(
     privacy_mode_id: i32,
@@ -12,46 +14,27 @@ pub fn create_capturer(
     width: usize,
     height: usize,
 ) -> ResultType<Option<scrap::CapturerMag>> {
-    if !super::is_current_privacy_mode_impl(PRIVACY_MODE_IMPL) {
+    if !super::is_current_privacy_mode_impl(super::PRIVACY_MODE_IMPL_WIN_MAG) {
         return Ok(None);
     }
 
-    match scrap::CapturerMag::new(origin, width, height) {
-        Ok(mut c1) => {
-            let mut ok = false;
-            let check_begin = Instant::now();
-            while check_begin.elapsed().as_secs() < 5 {
-                match c1.exclude("", PRIVACY_WINDOW_NAME) {
-                    Ok(false) => {
-                        ok = false;
-                        std::thread::sleep(std::time::Duration::from_millis(500));
-                    }
-                    Err(e) => {
-                        bail!(
-                            "Failed to exclude privacy window {} - {}, err: {}",
-                            "",
-                            PRIVACY_WINDOW_NAME,
-                            e
-                        );
-                    }
-                    _ => {
-                        ok = true;
-                        break;
-                    }
-                }
-            }
-            if !ok {
-                bail!(
-                    "Failed to exclude privacy window {} - {} ",
-                    "",
-                    PRIVACY_WINDOW_NAME
-                );
-            }
-            log::debug!("Create magnifier capture for {}", privacy_mode_id);
-            Ok(Some(c1))
+    let mut capturer = scrap::CapturerMag::new(origin, width, height)
+        .map_err(|error| anyhow!("Failed to create magnifier capture {error}"))?;
+    let title = cover_title(origin.0, origin.1);
+    let deadline = Instant::now() + COVER_DEADLINE;
+    // The capturer finds the window by its title, so check on both sides of that search that the
+    // title still leads to a window of the owned cover.
+    while !(owns_window_titled(&title)
+        && capturer
+            .exclude("", &title)
+            .map_err(|error| anyhow!("Failed to exclude the privacy cover: {error}"))?
+        && owns_window_titled(&title))
+    {
+        if Instant::now() >= deadline {
+            bail!("The privacy cover of this screen was not found");
         }
-        Err(e) => {
-            bail!(format!("Failed to create magnifier capture {}", e));
-        }
+        std::thread::sleep(Duration::from_millis(100));
     }
+    log::debug!("Create magnifier capture for {privacy_mode_id}");
+    Ok(Some(capturer))
 }

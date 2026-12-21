@@ -6505,7 +6505,7 @@ offered, the non-default one is always the Amyuni virtual display, so the settin
 effect was to send a request naming no backend to a driver whose peer toggle R-S16 pins
 off. The authenticated Remote request can still name either offered backend; a
 service-owned write would have added privileged IPC for the unnamed case alone. Packaging
-is not a reason for the removal: the release stages no backend's native files (next entry).
+was not a reason for the removal: the release then staged no backend's native files.
 The card, its default-value FFI getter and both option reads are deleted; a value left in
 a configuration file is inert. A named backend is used exactly or refused, and an unnamed
 request gets the platform default. The Remote activation path, the advertised backends
@@ -6517,16 +6517,34 @@ change has not been compiled. The rendered settings fixture returns an empty bac
 (`settings_navigation_cases.dart.inc`), so no test renders the pinned "Enable privacy
 mode" row. Installed Windows activation, refusal and restart evidence remains OPEN.
 
-**Windows privacy mode has no working backend on a clean install — R-S0 defect OPEN.**
-Both default backends, exclude-from-capture and magnifier, share
-`win_topmost_window.rs`, whose activation returns `Ok(false)` when `WindowInjection.dll`
-is not beside the executable. Nothing in `build.py`, `scripts/`, `res/msi` or
-`flutter/windows` builds or stages that DLL; the inherited workflow that built it was
-already disabled when `a2e2180b` deleted it. Turning privacy mode on therefore answers
-`PrvOnFailedPlugin` ("Please install plugins"). The virtual display needs an Amyuni driver
-that is not staged either, and cannot run before Windows 10 build 19041. The host still
-advertises these backends and reports privacy mode as supported, because neither check
-looks for the DLL or the driver. This is source evidence, not an installed Windows run.
+**Windows privacy mode covers the screens without code injection — corrected in source; compile and
+installed Windows evidence OPEN (R-S0).** On a clean install no backend worked: the only one that could
+start needed `WindowInjection.dll`, which nothing built or staged, yet the host advertised privacy mode.
+The DLL and its injection into a copy of `RuntimeBroker.exe` are gone. Privacy mode now starts
+`rustdesk-privacy-cover.exe`, built from `libs/privacy_cover` and installed beside the service
+executable. The process is the cover: it is started to blank the screens and ended to show them.
+
+- *Authority.* The service-owned server starts it on a copy of its own LocalSystem token, with all
+  privileges removed and the UIAccess flag set. That flag puts its topmost windows in the highest window
+  band, above the Start menu, notifications, Task Manager and the touch keyboard. No token of the
+  logged-on user gets the flag, because any program of that user could copy it and drive elevated windows.
+- *Reach.* It covers every screen on the user's desktop and on the secure desktop (UAC, lock screen,
+  Ctrl+Alt+Del) before it reports ready, follows screen changes, and covers other desktops when they
+  appear. It checks its place ten times a second. If it cannot hold a screen for two seconds, it ends and
+  the viewer is told that privacy mode is off.
+- *Failure.* A kill-on-close job ends the cover with the server. Ctrl+P is handled in the cover process,
+  so the person at the machine can end it even if the server hangs.
+- *Advertised capability.* Only a server started by the installed service, with the cover installed,
+  reports privacy mode. A portable run reports none, because it can reach neither the highest band nor
+  the secure desktop. Builds from 19041 leave the cover out of captures; older ones use the magnifier.
+- *Virtual display.* This backend is deleted. Its driver is not shipped, R-S16 pins that driver off, and
+  a crash left the physical screens detached.
+
+Nothing has been compiled or run; the audit names the assumptions that only a native run can settle.
+Until the matching changes to `requirements.html` (R-S11v, R-S19a, Appendix C #49, #72 and #144),
+`scripts/verify.sh` and the unused broker copier in `src/platform/windows.rs` land, those still describe
+injection. Two limits remain. Ctrl+P does not work on the secure desktop, where the cover says how to
+get back. A Ctrl+P typed by the remote user is expected to end privacy mode too, as before.
 
 **Viewer privacy-mode state and saved backend — R-S0 defect OPEN.** There are two causes.
 The viewer stores a host's backend name only if its own `get_supported_privacy_mode_impl()`

@@ -735,7 +735,7 @@ impl Client {
             .name("rustdesk-viewer-clipboard".to_owned())
             .spawn(move || {
                 while !worker_stop_requested.load(Ordering::Acquire) {
-                    crate::clipboard::android_viewer::send_waiting_clip();
+                    crate::clipboard::android_viewer::poll();
                     std::thread::sleep(Duration::from_millis(CLIPBOARD_INTERVAL));
                 }
                 log::info!("Stop client clipboard loop");

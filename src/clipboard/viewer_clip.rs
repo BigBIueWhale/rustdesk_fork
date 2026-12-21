@@ -37,6 +37,12 @@ impl<S, C> ViewerClip<S, C> {
 }
 
 impl<S: PartialEq, C> ViewerClip<S, C> {
+    /// Whether the open sessions are exactly those in `allowed`.
+    pub(crate) fn follows(&self, allowed: &[S]) -> bool {
+        self.open.len() == allowed.len()
+            && self.open.iter().all(|open| allowed.contains(&open.session))
+    }
+
     /// Closes every session that is not in `allowed`, and forgets a clip that waits for one of them.
     pub(crate) fn keep_only(&mut self, allowed: &[S]) {
         self.open.retain(|open| allowed.contains(&open.session));
@@ -202,9 +208,13 @@ mod tests {
         let mut state = ViewerClip::new();
         state.open(A, Some(100), 101);
         // The user has copied something that was not looked at yet.
+        assert!(state.follows(&[A]));
         state.keep_only(&[A]);
         state.open(A, Some(110), 111);
         assert_eq!(look(&mut state, "text", 110, 112), Some((A, "text")));
+        for others in [&[][..], &[B], &[A, B]] {
+            assert!(!state.follows(others));
+        }
     }
 
     #[test]

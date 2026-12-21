@@ -26,7 +26,7 @@ static VIEWER_CLIP: Mutex<ViewerClip<ClipboardSession, MultiClipboards>> =
 pub(crate) struct ClipboardSession {
     /// The command channel of the round, which is its identity.
     pub sender: ViewerCommandSender,
-    /// View-only mode turns the clipboard off and on again without a notice to this module.
+    /// View-only mode may turn the clipboard off and on again between two looks at the permissions.
     pub view_mode_revision: u64,
     pub peer_version: String,
     pub peer_platform: String,
@@ -57,9 +57,16 @@ pub(crate) fn round_ended() {
     clip.keep_only(&crate::flutter::clipboard_sessions());
 }
 
-/// Sends the clip that waits, if its session may still get it. The viewer's clipboard worker calls
-/// this.
-pub(crate) fn send_waiting_clip() {
+/// One turn of the viewer's clipboard worker: notices a change that nobody reported, and sends the
+/// clip that waits, if its session may still get it.
+pub(crate) fn poll() {
+    let follows = VIEWER_CLIP
+        .lock()
+        .unwrap()
+        .follows(&crate::flutter::clipboard_sessions());
+    if !follows {
+        sessions_changed();
+    }
     let mut clip = VIEWER_CLIP.lock().unwrap();
     clip.keep_only(&crate::flutter::clipboard_sessions());
     let Some((session, clipboards)) = clip.take() else {

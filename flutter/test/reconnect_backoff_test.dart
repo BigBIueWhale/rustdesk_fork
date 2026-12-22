@@ -21,6 +21,15 @@ class _Input implements InputModel {
       throw StateError('Unexpected input action: ${invocation.memberName}');
 }
 
+class _Images implements ImageModel {
+  @override
+  void beginPresentationRound() {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw StateError('Unexpected image action: ${invocation.memberName}');
+}
+
 class _Session implements FFI {
   @override
   final sessionId = const Uuid().v4obj();
@@ -30,6 +39,8 @@ class _Session implements FFI {
   final connType = ConnType.portForward;
   @override
   final inputModel = _Input();
+  @override
+  final imageModel = _Images();
   @override
   late final dialogManager = OverlayDialogManager(translateText: (text) => text);
   bool current = true;

@@ -64,4 +64,4 @@ printf 'LINUX_WINDOW_CHANNEL_ARTIFACTS=pass before=%s current=%s flutter=%s unch
     "$(sha256sum "$native_work/before" | awk '{print $1}')" \
     "$(sha256sum "$native_work/current" | awk '{print $1}')" \
     "$(sha256sum "$sdk/libflutter_linux_gtk.so" | awk '{print $1}')"
-printf 'LINUX_WINDOW_CHANNEL_SCOPE=component codec=flutter-3.24.5 messenger=controlled windows=unexecuted\n'
+printf 'LINUX_WINDOW_CHANNEL_SCOPE=component codec=flutter-3.47.9 messenger=controlled windows=unexecuted\n'

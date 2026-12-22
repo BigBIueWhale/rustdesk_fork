@@ -272,9 +272,19 @@ def sandbox(setup, mounts, script, *arguments, show=print, need=2 * GIB, limit=L
         print("fast: stopped, because the machine ran short of memory; it goes on when there is room", flush=True)
 
 
-def inside(image):
+def flutter_inputs(pins):
+    """The pinned SDK archive, the Pub cache and the digest of that cache."""
+    version = pins["FLUTTER_VERSION"]
+    archive = ONLINE / f"inputs/flutter-{version}.tar.xz"
+    if archive.exists():
+        return archive, ONLINE / "inputs/pub-cache", pins["SHA256_PUB_CACHE_CLOSURE_V1"]
+    # Until `online-fetch.sh --flutter-inputs` has run for this version, both are still candidates.
+    return (ONLINE / f"candidates/flutter-sdk/flutter-{version}.tar.xz",
+            ONLINE / "candidates/flutter-plugin-migration/pub-cache", pins["SHA256_PUB_CACHE_CANDIDATE"])
+
+
+def inside(image, pub):
     """The mounts that every sandbox has: the tools, the inputs and an empty /tmp."""
-    pub = ONLINE / "candidates/flutter-plugin-migration/pub-cache"
     return ["--ro-bind", image, "/", "--proc", "/proc", "--dev", "/dev", "--perms", "0700", "--tmpfs", "/tmp",
             "--dir", "/tmp/home",
             "--ro-bind", ONLINE / "inputs", "/online", "--tmpfs", "/online/pub-cache",
@@ -287,20 +297,20 @@ def inside(image):
 def prepare_image(tree):
     """Unpack the pinned tools once; every worktree with the same pins uses them read-only."""
     pins = dict(re.findall(r'^(\w+)="([^"]*)"', (tree / "scripts/pins.env").read_text(), re.MULTILINE))
-    version = pins["FLUTTER_PRESENTATION_CANDIDATE_VERSION"]
-    flutter = ONLINE / f"candidates/flutter-presentation/flutter-{version}.tar.xz"
+    version = pins["FLUTTER_VERSION"]
+    flutter, pub, _ = flutter_inputs(pins)
     archives = {
         ONLINE / "inputs/verifier-images/devcheck.docker.tar.gz": pins["SHA256_DEV_CHECK_IMAGE_ARCHIVE"],
         ONLINE / "inputs/llvm-15.0.6.tar.xz": pins["SHA256_LLVM_15_0_6"],
         ONLINE / "inputs/rust-1.75.tar.xz": pins["SHA256_RUST_1_75"],
         ONLINE / "inputs/rust-std-1.75-aarch64-linux-android.tar.xz": pins["SHA256_RUST_STD_ANDROID_1_75"],
         ONLINE / "inputs/rust-std-1.75-x86_64-pc-windows-msvc.tar.xz": pins["SHA256_RUST_STD_WINDOWS_1_75"],
-        flutter: pins["SHA256_FLUTTER_PRESENTATION_CANDIDATE"],
+        flutter: pins["SHA256_FLUTTER_LINUX"],
     }
     recipe = "".join([*archives.values(), UNPACK, FINISH_FLUTTER])
     image = STORE / f"image-{hashlib.sha256(recipe.encode()).hexdigest()[:12]}"
     if image.exists():
-        return image
+        return image, pub
     held = lock(STORE / "images")
     if not image.exists():
         print("fast: unpacking the tools, once for all worktrees", flush=True)
@@ -316,12 +326,12 @@ def prepare_image(tree):
         tools = ["--bind", new / "root/opt/flutter", "/opt/flutter", "--ro-bind", tree, "/source"]
         if sandbox("", [*host, "--ro-bind", ONLINE / "inputs", "/online", "--ro-bind", flutter, "/flutter.tar.xz",
                         "--bind", new, "/out"], UNPACK, TOOLCHAIN) \
-                or sandbox("", [*inside(new / "root"), *tools], FINISH_FLUTTER, version,
-                           pins["SHA256_FLUTTER_PRESENTATION_CANDIDATE_TOOLS_LOCK"]):
+                or sandbox("", [*inside(new / "root", pub), *tools], FINISH_FLUTTER, version,
+                           pins["SHA256_FLUTTER_TOOLS_LOCK"]):
             sys.exit("fast: the tools could not be unpacked")
         (new / "root").rename(image)
     os.close(held)
-    return image
+    return image, pub
 
 
 def main():
@@ -337,7 +347,7 @@ def main():
     os.umask(0o022)
     queue.storage_device()  # Refuses when the SSD is not mounted.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-    image = prepare_image(tree)
+    image, pub = prepare_image(tree)
     for other in STORE.glob("*/worktree"):
         if not Path(other.read_text()).exists():
             remove(other.parent)
@@ -354,7 +364,7 @@ def main():
         setup += f"\nmkdir -p {top}/up {top}/work {top}/all; mount -t overlay overlay " \
                  f"-o userxattr,lowerdir={below},upperdir={top}/up,workdir={top}/work {top}/all"
     setup += f"\ncp -a {lane}/bridge/. {lane}/layers/source/all/"
-    mounts = [*inside(image), "--bind", lane / "layers/source/all", "/source", "--bind", lane / "bridge", "/bridge",
+    mounts = [*inside(image, pub), "--bind", lane / "layers/source/all", "/source", "--bind", lane / "bridge", "/bridge",
               "--bind", lane / "layers/flutter/all", "/opt/flutter", "--bind", lane / "target", "/cargo-target"]
 
     tests, hiding = [], False

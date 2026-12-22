@@ -1,4 +1,6 @@
 use crate::ipc::{Connection, ConnectionTmpl};
+#[cfg(windows)]
+use super::windows_program::{self, OurProgram};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::uid_policy::is_allowed_service_peer_uid;
 #[cfg(target_os = "linux")]
@@ -39,23 +41,24 @@ use std::os::unix::fs::PermissionsExt;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::os::unix::io::RawFd;
 #[cfg(windows)]
-use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
+use std::os::windows::io::AsRawHandle;
 #[cfg(windows)]
 use std::{
     collections::{BTreeSet, VecDeque},
-    ffi::{c_void, OsString},
+    ffi::c_void,
     sync::{
         atomic::{AtomicU8, Ordering},
         Arc,
     },
     time::Instant,
 };
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
 };
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+use std::sync::{Mutex, OnceLock};
 #[cfg(windows)]
 use windows::{
     core::{PCWSTR, PWSTR},
@@ -77,8 +80,8 @@ use windows::{
             },
             Threading::{
                 ExitThread, GetCurrentProcess, GetCurrentThread, GetProcessId, GetProcessTimes,
-                OpenProcess, OpenProcessToken, OpenThreadToken, QueryFullProcessImageNameW,
-                WaitForSingleObject, INFINITE, PROCESS_NAME_FORMAT,
+                OpenProcess, OpenProcessToken, OpenThreadToken,
+                WaitForSingleObject, INFINITE,
                 PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
             },
         },
@@ -230,7 +233,8 @@ pub(crate) struct WindowsProcessIdentityKey {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct WindowsProcessImmutableIdentity {
     key: WindowsProcessIdentityKey,
-    executable: PathBuf,
+    // The kernel's name, see `windows_program`.
+    executable: String,
     argv: Vec<String>,
 }
 
@@ -695,14 +699,8 @@ impl WindowsPeerProcess {
     }
 
     fn inspect_identity(&self) -> ResultType<WindowsProcessImmutableIdentity> {
-        let executable = windows_process_executable_path(self.handle.0)?;
-        let executable = fs::canonicalize(&executable).map_err(|err| {
-            anyhow::anyhow!(
-                "Failed to canonicalize Windows IPC peer executable '{}': {}",
-                executable.display(),
-                err
-            )
-        })?;
+        let executable = windows_program::kernel_name(self.handle.0)?;
+        windows_program::require_ours(&executable)?;
         let argv = windows_process_command_line_args(self.handle.0)?;
         let creation_time_after = windows_process_creation_time(self.handle.0)?;
         if creation_time_after != self.key.creation_time {
@@ -818,32 +816,6 @@ pub(crate) fn current_windows_process_identity_key() -> ResultType<WindowsProces
     let pid = std::process::id();
     let process = WindowsPeerProcess::open(pid)?;
     Ok(process.key)
-}
-
-#[cfg(windows)]
-fn windows_process_executable_path(process: HANDLE) -> ResultType<PathBuf> {
-    const PROCESS_IMAGE_PATH_BUFFER_LEN: usize = 32 * 1024;
-    let mut buffer = vec![0u16; PROCESS_IMAGE_PATH_BUFFER_LEN];
-    let mut length = PROCESS_IMAGE_PATH_BUFFER_LEN as u32;
-    unsafe {
-        QueryFullProcessImageNameW(
-            process,
-            PROCESS_NAME_FORMAT(0),
-            PWSTR(buffer.as_mut_ptr()),
-            &mut length,
-        )
-        .map_err(|err| {
-            anyhow::anyhow!("QueryFullProcessImageNameW failed for Windows IPC peer: {err}")
-        })?;
-    }
-    if length == 0 || length as usize > buffer.len() {
-        bail!(
-            "QueryFullProcessImageNameW returned an invalid length for Windows IPC peer: {}",
-            length
-        );
-    }
-    buffer.truncate(length as usize);
-    Ok(PathBuf::from(OsString::from_wide(&buffer)))
 }
 
 #[cfg(windows)]
@@ -1697,15 +1669,16 @@ pub(crate) fn preauthorize_windows_sensitive_pipe_client(
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("Windows sensitive IPC endpoint has no active principal"))?;
     let process = WindowsPeerProcess::open(windows_named_pipe_client_pid(pipe)?)?;
-    let identity = process.fresh_identity()?;
-    ensure_windows_identity_matches_current(&identity, postfix)?;
-    require_windows_sensitive_password_client_role(&identity)?;
+    // First who asks. Only then the command line, which the process can keep in a file that hangs.
     let process_token = process.live_token_proof()?;
     if process_token.principal != *expected_principal
         || (require_elevated && !process_token.authority.is_elevated)
     {
         bail!("Windows sensitive IPC client process token is not authorized for the endpoint");
     }
+    let identity = process.fresh_identity()?;
+    ensure_windows_identity_matches_current(&identity, postfix)?;
+    require_windows_sensitive_password_client_role(&identity)?;
     process.require_running("Windows sensitive IPC client")?;
     windows_sensitive_auth_deadline_live(deadline, "Windows sensitive IPC client preauthorization")
 }
@@ -2064,6 +2037,19 @@ fn macos_peer_code(
     identity: &MacosPeerProcessIdentity,
     description: &str,
 ) -> ResultType<MacosSecCode> {
+    // The proofs read the peer's program, and one that takes too long ends this process. So no
+    // proof begins for a program that lies anywhere else than ours do.
+    let path = peer_exe_canonical_path_by_pid(identity.pid)?;
+    if path != current_exe_canonical_path()?
+        && path != macos_installed_app_executable_path()
+        && path != Path::new(MACOS_PRIVILEGED_HELPER_EXEC)
+    {
+        bail!(
+            "macOS {description} peer {} runs another program: '{}'",
+            identity.pid,
+            path.display()
+        );
+    }
     let audit_token = CFData::from_buffer(&identity.audit_token);
     let mut attributes = MacosGuestAttributes::new();
     attributes.set_audit_token(audit_token.as_concrete_TypeRef());
@@ -3326,42 +3312,30 @@ where
     Ok(identity)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[inline]
 fn current_exe_canonical_path() -> ResultType<PathBuf> {
-    let current = std::env::current_exe()
-        .map_err(|err| anyhow::anyhow!("Failed to resolve current executable path: {}", err))?;
-    fs::canonicalize(&current).map_err(|err| {
-        anyhow::anyhow!(
-            "Failed to canonicalize current executable path '{}': {}",
-            current.display(),
-            err
-        )
-        .into()
-    })
+    peer_exe_canonical_path_by_pid(std::process::id())
 }
 
+/// The path by which the kernel knows a running program. Nothing opens that file: whoever started
+/// the program chose where it lies, and a file system that does not answer would keep the thread
+/// waiting that also serves everybody else.
 #[cfg(target_os = "linux")]
 #[inline]
 fn peer_exe_canonical_path_by_pid(peer_pid: u32) -> ResultType<PathBuf> {
     let proc_exe = PathBuf::from(format!("/proc/{peer_pid}/exe"));
-    let peer_exe = fs::read_link(&proc_exe).map_err(|err| {
+    fs::read_link(&proc_exe).map_err(|err| {
         anyhow::anyhow!(
             "Failed to read peer executable link '{}': {}",
             proc_exe.display(),
             err
         )
-    })?;
-    fs::canonicalize(&peer_exe).map_err(|err| {
-        anyhow::anyhow!(
-            "Failed to canonicalize peer executable path '{}': {}",
-            peer_exe.display(),
-            err
-        )
         .into()
     })
 }
 
+/// See above.
 #[cfg(target_os = "macos")]
 #[inline]
 fn peer_exe_canonical_path_by_pid(peer_pid: u32) -> ResultType<PathBuf> {
@@ -3378,43 +3352,15 @@ fn peer_exe_canonical_path_by_pid(peer_pid: u32) -> ResultType<PathBuf> {
         bail!("Failed to query peer process path from pid {}", peer_pid);
     }
     buffer.truncate(length as _);
-    let path = PathBuf::from(String::from_utf8_lossy(&buffer).to_string());
-    fs::canonicalize(&path).map_err(|err| {
-        anyhow::anyhow!(
-            "Failed to canonicalize peer executable path '{}': {}",
-            path.display(),
-            err
-        )
-        .into()
-    })
+    Ok(PathBuf::from(
+        String::from_utf8_lossy(&buffer).to_string(),
+    ))
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[inline]
 pub(crate) fn executable_paths_match(left: &Path, right: &Path) -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        // Callers pass paths resolved through fs::canonicalize() first, so NT
-        // namespace paths and 8.3 short names are expected to be resolved before
-        // this check. Keep this normalization limited to remaining Win32 spelling
-        // differences.
-        fn normalize(path: &Path) -> String {
-            let mut normalized = path.to_string_lossy().replace('/', "\\");
-            if let Some(stripped) = normalized.strip_prefix(r"\\?\") {
-                normalized = stripped.to_owned();
-            }
-            normalized.to_ascii_lowercase()
-        }
-        return normalize(left) == normalize(right);
-    }
-    #[cfg(target_os = "macos")]
-    {
-        return paths_refer_to_same_file(left, right);
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        left == right
-    }
+    left == right
 }
 
 #[cfg(target_os = "macos")]
@@ -3434,8 +3380,9 @@ fn paths_refer_to_same_file(left: &Path, right: &Path) -> bool {
 fn ensure_peer_executable_matches_current_by_pid(peer_pid: u32, postfix: &str) -> ResultType<()> {
     #[cfg(target_os = "windows")]
     {
-        let identity = WindowsPeerProcess::open(peer_pid)?.immutable_identity()?;
-        return ensure_windows_identity_matches_current(&identity, postfix);
+        let process = WindowsPeerProcess::open(peer_pid)?;
+        let executable = windows_program::kernel_name(process.handle.0)?;
+        return ensure_windows_program_is(OurProgram::current()?, &executable, peer_pid, postfix);
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -3462,21 +3409,34 @@ pub(crate) fn peer_executable_is_current_by_pid(peer_pid: u32) -> ResultType<boo
 }
 
 #[cfg(target_os = "windows")]
+fn ensure_windows_program_is(
+    program: &OurProgram,
+    executable: &str,
+    peer_pid: u32,
+    postfix: &str,
+) -> ResultType<()> {
+    if program.is(executable) {
+        return Ok(());
+    }
+    bail!(
+        "Peer executable path mismatch on ipc channel '{}': peer_pid={}, peer_exe='{}'",
+        postfix,
+        peer_pid,
+        executable
+    );
+}
+
+#[cfg(target_os = "windows")]
 fn ensure_windows_identity_matches_current(
     identity: &WindowsProcessImmutableIdentity,
     postfix: &str,
 ) -> ResultType<()> {
-    let current_exe = current_exe_canonical_path()?;
-    if executable_paths_match(&identity.executable, &current_exe) {
-        return Ok(());
-    }
-    bail!(
-        "Peer executable path mismatch on ipc channel '{}': peer_pid={}, peer_exe='{}', current_exe='{}'",
-        postfix,
+    ensure_windows_program_is(
+        OurProgram::current()?,
+        &identity.executable,
         identity.key.pid,
-        identity.executable.display(),
-        current_exe.display()
-    );
+        postfix,
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -3488,7 +3448,7 @@ fn ensure_peer_executable_matches_current_macos_identity(
     let code = macos_peer_code(identity, "IPC peer")?;
     let peer_exe = macos_peer_code_path(&code, "IPC peer")?;
     let current_exe = current_exe_canonical_path()?;
-    if executable_paths_match(&peer_exe, &current_exe) {
+    if macos_executable_matches_expected_path(&peer_exe, &current_exe) {
         if !hbb_common::config::is_service_ipc_postfix(postfix)
             || (macos_peer_code_satisfies_requirement(
                 &code,
@@ -3529,24 +3489,12 @@ fn ensure_windows_identity_matches_fixed_service(
     identity: &WindowsProcessImmutableIdentity,
     postfix: &str,
 ) -> ResultType<()> {
-    let expected_exe = crate::platform::windows::fixed_service_install_exe_path()?;
-    let expected_exe = fs::canonicalize(&expected_exe).map_err(|err| {
-        anyhow::anyhow!(
-            "Failed to canonicalize fixed Windows service executable path '{}': {}",
-            expected_exe.display(),
-            err
-        )
-    })?;
-    if executable_paths_match(&identity.executable, &expected_exe) {
-        return Ok(());
-    }
-    bail!(
-        "Peer executable path mismatch on service-owned ipc channel '{}': peer_pid={}, peer_exe='{}', expected_exe='{}'",
-        postfix,
+    ensure_windows_program_is(
+        OurProgram::service()?,
+        &identity.executable,
         identity.key.pid,
-        identity.executable.display(),
-        expected_exe.display()
-    );
+        postfix,
+    )
 }
 
 // R-X13 (§8): ensure_peer_executable_matches_current_by_fd (the FD-based exe-match used ONLY by the
@@ -4032,20 +3980,15 @@ fn authorize_windows_session_current_exe_ipc_connection(
     let Some(process) = process else {
         return false;
     };
-    let identity = match process.immutable_identity() {
-        Ok(identity) => identity,
-        Err(err) => {
-            log::warn!(
-                "Rejected unauthorized connection on {} due to identity query failure: postfix={}, peer_pid={:?}, err={}",
-                channel,
-                postfix,
-                peer_pid,
-                err
-            );
-            return false;
-        }
-    };
-    if let Err(err) = ensure_windows_identity_matches_current(&identity, postfix) {
+    let matches = windows_program::kernel_name(process.handle.0).and_then(|executable| {
+        ensure_windows_program_is(
+            OurProgram::current()?,
+            &executable,
+            process.key.pid,
+            postfix,
+        )
+    });
+    if let Err(err) = matches {
         log::warn!(
             "Rejected unauthorized connection on {} due to executable mismatch: postfix={}, peer_pid={:?}, err={}",
             channel,
@@ -5136,7 +5079,7 @@ mod tests {
         argv.extend(args.iter().map(|arg| (*arg).to_owned()));
         std::sync::Arc::new(super::WindowsProcessImmutableIdentity {
             key: super::WindowsProcessIdentityKey { pid, creation_time },
-            executable: std::path::PathBuf::from(&argv[0]),
+            executable: argv[0].to_string(),
             argv,
         })
     }
@@ -5651,14 +5594,6 @@ mod tests {
             super::WINDOWS_NAMED_PIPE_CLIENT_ACCESS_MASK & FILE_CREATE_PIPE_INSTANCE,
             0
         );
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn test_executable_paths_match_windows_normalization() {
-        let left = std::path::PathBuf::from(r"\\?\C:\Program Files\RustDesk\RustDesk.exe");
-        let right = std::path::PathBuf::from(r"c:\program files\rustdesk\rustdesk.exe");
-        assert!(super::executable_paths_match(&left, &right));
     }
 
     #[cfg(target_os = "macos")]

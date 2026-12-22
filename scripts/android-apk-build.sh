@@ -27,20 +27,17 @@ case "${APK_MODE:-}" in
 esac
 [ -z "${RUSTDESK_GRADLE_OFFLINE+x}" ] \
     || { echo "[FATAL] RUSTDESK_GRADLE_OFFLINE is build-internal" >&2; exit 1; }
+[ -z "${RUSTDESK_ANDROID_SDK_HOME+x}" ] \
+    || { echo "[FATAL] no build may redirect the read-only Android SDK" >&2; exit 1; }
 if [ "$APK_MODE" = warm ]; then
     [ "${RUSTDESK_GRADLE_WARM_HOME:-}" = /outputs/gradle-home ] \
         || { echo "[FATAL] warm Gradle output must be the exact private /outputs/gradle-home mount" >&2; exit 1; }
-    [ -z "${RUSTDESK_ANDROID_SDK_HOME+x}" ] \
-        || { echo "[FATAL] warm builds may not redirect the read-only Android SDK" >&2; exit 1; }
-    ANDROID_BUILD_SDK=/online/android-sdk
 else
     [ -z "${RUSTDESK_GRADLE_WARM_HOME+x}" ] \
         || { echo "[FATAL] RUSTDESK_GRADLE_WARM_HOME is warm-build-internal" >&2; exit 1; }
-    [ -z "${RUSTDESK_ANDROID_SDK_HOME+x}" ] \
-        || { echo "[FATAL] RUSTDESK_ANDROID_SDK_HOME is warm-build-internal" >&2; exit 1; }
-    ANDROID_BUILD_SDK=/online/android-sdk
 fi
-readonly ANDROID_BUILD_SDK
+readonly ANDROID_BUILD_SDK=/tmp/android-sdk
+source /src/scripts/pins.env
 
 ANDROID_RUST_TARGET=aarch64-linux-android
 ANDROID_JNI_ABI=arm64-v8a
@@ -130,15 +127,17 @@ prepare_offline_gradle_cache() {
 if [ "$APK_MODE" = warm ]; then
     [ -d "$RUSTDESK_GRADLE_WARM_HOME" ] && [ ! -L "$RUSTDESK_GRADLE_WARM_HOME" ] \
         || { echo "[FATAL] private warm Gradle output is not a real directory" >&2; exit 1; }
-    [ -d "$ANDROID_BUILD_SDK" ] && [ ! -L "$ANDROID_BUILD_SDK" ] \
-        || { echo "[FATAL] private warm Android SDK output is not a real directory" >&2; exit 1; }
     export GRADLE_USER_HOME="$RUSTDESK_GRADLE_WARM_HOME"
+fi
+
+if [ "$APK_MODE" != rust-check ]; then
+    bash /src/scripts/link-android-sdk.sh /online/android-sdk /online/android-ndk "$ANDROID_BUILD_SDK"
 fi
 
 if [ "$APK_MODE" = emulator-test ]; then
     python3 -I -B -S /src/scripts/test-android-backup-apk.py \
-        --aapt2 "$ANDROID_BUILD_SDK/build-tools/34.0.0/aapt2" \
-        --android-jar "$ANDROID_BUILD_SDK/platforms/android-34/android.jar"
+        --aapt2 "$ANDROID_BUILD_SDK/build-tools/$ANDROID_BUILD_TOOLS/aapt2" \
+        --android-jar "$ANDROID_BUILD_SDK/platforms/android-$ANDROID_COMPILE_SDK/android.jar"
 fi
 
 TC=/tmp/tc; mkdir -p "$TC"
@@ -158,7 +157,7 @@ if [ -e "$RUST_INSTALLER_ROOT" ] || [ -L "$RUST_INSTALLER_ROOT" ] \
     exit 1
 fi
 
-tar -C "$TC" -xf /online/flutter-3.24.5.tar.xz
+tar -C "$TC" --exclude=flutter/.pub-preload-cache -xf "/online/flutter-${RUSTDESK_FLUTTER_VERSION:?}.tar.xz"
 tar -C "$TC" -xf /online/llvm-15.0.6.tar.xz
 LLVM_ROOT="$TC/clang+llvm-15.0.6-x86_64-linux-gnu-ubuntu-18.04"
 [ -d "$TC/flutter" ] && [ -d "$LLVM_ROOT" ] \
@@ -167,7 +166,7 @@ if [ "$APK_MODE" = emulator-test ]; then
     [ -f "$TC/flutter/bin/internal/engine.version" ] \
         && [ ! -L "$TC/flutter/bin/internal/engine.version" ] \
         && [ "$(tr -d '\n' <"$TC/flutter/bin/internal/engine.version")" = \
-             "${RUSTDESK_FLUTTER_ANDROID_ENGINE_REVISION:?}" ] \
+             "${RUSTDESK_FLUTTER_ENGINE_REVISION:?}" ] \
         || { echo "[FATAL] Flutter SDK engine revision differs from the local Maven closure" >&2; exit 1; }
 fi
 export LIBCLANG_PATH="$LLVM_ROOT/lib"
@@ -275,20 +274,22 @@ cd flutter && flutter build apk --release --target-platform "$FLUTTER_TARGET_PLA
 # Android accepts an update only with a higher versionCode, so check what the APK really carries.
 apk_version_code="$(python3 -I -S ../scripts/package-identity.py "android_version_code:$ANDROID_JNI_ABI")"
 apk_version_name="$(python3 -I -S ../scripts/package-identity.py fork_version)"
-apk_badging="$("$ANDROID_BUILD_SDK/build-tools/34.0.0/aapt2" dump badging \
+apk_badging="$("$ANDROID_BUILD_SDK/build-tools/$ANDROID_BUILD_TOOLS/aapt2" dump badging \
     "build/app/outputs/flutter-apk/app-$ANDROID_JNI_ABI-release.apk")"
 apk_badging="${apk_badging%%$'\n'*}"
 [[ "$apk_badging" == *" versionCode='$apk_version_code' versionName='$apk_version_name'"* ]] \
     || { echo "[FATAL] APK version differs from FORK_VERSION: $apk_badging" >&2; exit 1; }
 if [ "$APK_MODE" = emulator-test ]; then
     mapfile -t gradle_binaries < <(find \
-        "$GRADLE_USER_HOME/wrapper/dists/gradle-8.7-all" \
-        -type f -path '*/gradle-8.7/bin/gradle' -print)
+        "$GRADLE_USER_HOME/wrapper/dists/gradle-$ANDROID_GRADLE_WRAPPER-bin" \
+        -type f -path "*/gradle-$ANDROID_GRADLE_WRAPPER/bin/gradle" -print)
     [ "${#gradle_binaries[@]}" -eq 1 ] \
         || { echo '[FATAL] the exact offline Gradle executable is ambiguous' >&2; exit 1; }
     # The direct test-APK invocation must keep Flutter's x86_64-only dependency closure;
     # without this property the plugin defaults to ARM artifacts absent from the offline cache.
+    # The Flutter tool passes the two others itself; without them the plugin adds a CMake build.
     ( cd android && "${gradle_binaries[0]}" --offline --no-daemon \
         "-Ptarget-platform=$FLUTTER_TARGET_PLATFORM" \
+        "-Pflutter.androidSdkRoot=$ANDROID_BUILD_SDK" "-Pflutter.installedNdkVersions=$ANDROID_NDK_REVISION" \
         :app:assembleReleaseAndroidTest )
 fi

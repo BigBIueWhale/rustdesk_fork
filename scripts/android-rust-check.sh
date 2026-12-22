@@ -82,7 +82,7 @@ verify_focused_android_inputs() {
     verify_online_shas \
         "rust-${RUST_VERSION}.tar.xz" "$SHA256_RUST_1_75" \
         "rust-std-${RUST_VERSION}-aarch64-linux-android.tar.xz" "$SHA256_RUST_STD_ANDROID_1_75" \
-        "flutter-${FLUTTER_VERSION}.tar.xz" "$SHA256_FLUTTER_3_24_5" \
+        "flutter-${FLUTTER_VERSION}.tar.xz" "$SHA256_FLUTTER_LINUX" \
         "llvm-${LLVM_VERSION}.tar.xz" "$SHA256_LLVM_15_0_6" \
         "android-ndk-${ANDROID_NDK_VERSION}.zip" "$SHA256_ANDROID_NDK_R28C" \
         android-cmdline-tools.zip "$SHA256_ANDROID_CMDLINE_TOOLS" \
@@ -118,12 +118,11 @@ verify_focused_android_inputs() {
         --builder "$ANDROID_BUILDER_CONFIG_ID" \
         --package-pin "cmdline-tools=$SHA256_ANDROID_CMDLINE_TOOLS" \
         --package-pin "platform-tools=$SHA256_ANDROID_PLATFORM_TOOLS_37_0_1" \
-        --package-pin "build-tools-30.0.3=$SHA256_ANDROID_BUILD_TOOLS_30_0_3" \
-        --package-pin "build-tools-34.0.0=$SHA256_ANDROID_BUILD_TOOLS_34_0_0" \
+        --package-pin "build-tools-35.0.0=$SHA256_ANDROID_BUILD_TOOLS_35_0_0" \
         --package-pin "platform-31=$SHA256_ANDROID_PLATFORM_31" \
-        --package-pin "platform-32=$SHA256_ANDROID_PLATFORM_32" \
         --package-pin "platform-33=$SHA256_ANDROID_PLATFORM_33" \
-        --package-pin "platform-34=$SHA256_ANDROID_PLATFORM_34"
+        --package-pin "platform-34=$SHA256_ANDROID_PLATFORM_34" \
+        --package-pin "platform-36=$SHA256_ANDROID_PLATFORM_36"
     printf 'ANDROID_RUST_FOCUSED_INPUTS=verified vendor=%s pub_cache=%s\n' \
         "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_PUB_CACHE_CLOSURE_V1"
 }
@@ -244,6 +243,7 @@ online="$(/usr/bin/readlink -f -- "$ONLINE_DIR")" \
     || die "cannot resolve the canonical online closure"
 [ "$online" = "$ONLINE_DIR" ] || die "online closure must be canonical"
 
+mapfile -d '' pub_cache_mounts < <(pub_cache_mount_args "$online/pub-cache" /online/pub-cache "$BUILD_UID" "$BUILD_GID")
 if ! verifier_vm_docker run --rm --pull=never --network=none --read-only \
     --user "$BUILD_UID:$BUILD_GID" \
     --cap-drop=ALL --security-opt=no-new-privileges \
@@ -259,6 +259,7 @@ if ! verifier_vm_docker run --rm --pull=never --network=none --read-only \
     --mount "type=bind,source=$BUILD_SOURCE,target=/src,bind-recursive=disabled" \
     --mount "type=bind,source=$SOURCE_AUTHORITY/scripts/android-apk-build.sh,target=/authority/android-apk-build.sh,readonly,bind-recursive=disabled" \
     --mount "type=bind,source=$online,target=/online,readonly,bind-recursive=disabled" \
+    "${pub_cache_mounts[@]}" \
     --workdir /src \
     "$ANDROID_BUILDER_CONFIG_ID" \
     /bin/bash /authority/android-apk-build.sh; then

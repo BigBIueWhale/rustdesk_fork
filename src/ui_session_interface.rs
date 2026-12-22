@@ -359,11 +359,24 @@ impl SessionPermissionConfig {
             && self.lc.read().unwrap().text_clipboard_allowed()
     }
 
-    #[cfg(feature = "unix-file-copy-paste")]
+    #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
     pub fn is_file_clipboard_required(&self) -> bool {
         *self.server_keyboard_enabled.read().unwrap()
             && *self.server_file_transfer_enabled.read().unwrap()
             && self.lc.read().unwrap().file_clipboard_allowed()
+    }
+
+    /// Whether the peer gets anything of a copy, or without `file_peers`, anything but files.
+    pub fn waits_for_copy(&self, file_peers: bool) -> bool {
+        #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+        let files = self.is_file_clipboard_required();
+        #[cfg(not(any(target_os = "windows", feature = "unix-file-copy-paste")))]
+        let files = false;
+        if files {
+            file_peers
+        } else {
+            self.is_text_clipboard_required()
+        }
     }
 }
 
@@ -2177,6 +2190,8 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn cancel_msgbox(&self, tag: &str);
     // R-X9 (slices 2-4): `portable_service_running` (the viewer-side portable-service
     // status callback for the excised proto field 20) is removed from the Interface.
+    /// A short hint that goes away by itself.
+    fn toast(&self, _text: &str) {}
     fn on_voice_call_started(&self);
     fn on_voice_call_closed(&self, reason: &str);
     fn on_voice_call_waiting(&self);

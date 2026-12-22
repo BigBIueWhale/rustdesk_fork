@@ -685,6 +685,7 @@ impl Client {
             .spawn(move || {
                 let mut handler = ClientClipboardHandler {
                     ctx: None,
+                    is_announced: false,
                     #[cfg(not(feature = "flutter"))]
                     client_clip_ctx: context,
                 };
@@ -851,6 +852,8 @@ impl ClipboardState {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 struct ClientClipboardHandler {
     ctx: Option<crate::clipboard::ClipboardContext>,
+    /// The peers were told of a copy, and not yet what came of it.
+    is_announced: bool,
     #[cfg(not(feature = "flutter"))]
     client_clip_ctx: Option<ClientClipboardContext>,
 }
@@ -886,16 +889,34 @@ impl ClientClipboardHandler {
         }
     }
 
+    /// Something was copied. The peers hear of that at once, because it can take seconds to read it, and the
+    /// user may press the keys for pasting before. What a peer has copied and we have put here is no news.
     fn check_clipboard(&mut self) {
+        let changes = clipboard_listener::changes();
+        if !crate::clipboard::is_set_by_us(&mut self.ctx) {
+            self.tell_all(clipboard_news::Kind::Copied, true);
+            self.is_announced = true;
+        }
+        let announced_files = self.send_clipboard();
+        // If it has changed again, a paste goes on waiting for what comes now. That can also be a clip that
+        // we have put here ourselves, and then the announcement before it still needs an answer.
+        if self.is_announced && clipboard_listener::changes() == changes {
+            self.tell_all(clipboard_news::Kind::Nothing, !announced_files);
+            self.is_announced = false;
+        }
+    }
+
+    /// Returns whether files were announced. Whoever may have them waits for them now.
+    fn send_clipboard(&mut self) -> bool {
         #[cfg(feature = "unix-file-copy-paste")]
         if let Some(urls) = check_clipboard_files(&mut self.ctx, ClipboardSide::Client, false) {
             if !urls.is_empty() {
                 #[cfg(target_os = "macos")]
                 if crate::clipboard::is_file_url_set_by_rustdesk(&urls) {
-                    return;
+                    return false;
                 }
                 if self.is_file_required() {
-                    crate::clipboard::found_copy();
+                    crate::clipboard::found_copy(None);
                     match clipboard::platform::unix::serv_files::list_local_files(&urls) {
                         Ok(files) => clipboard::announce_files_to_viewers(
                             files,
@@ -903,9 +924,10 @@ impl ClientClipboardHandler {
                         ),
                         Err(e) => {
                             log::error!("Failed to list clipboard files: {}", e);
+                            return false;
                         }
                     }
-                    return;
+                    return true;
                 }
             }
         }
@@ -913,6 +935,21 @@ impl ClientClipboardHandler {
         if let Some(msg) = check_clipboard(&mut self.ctx, ClipboardSide::Client, false) {
             if self.is_text_required() {
                 self.send_msg(msg);
+            }
+        }
+        false
+    }
+
+    /// Tells the peers about a copy, also those that may have files if `file_peers` is set.
+    fn tell_all(&self, kind: clipboard_news::Kind, file_peers: bool) {
+        #[cfg(feature = "flutter")]
+        crate::flutter::tell_about_copy(kind, file_peers);
+        #[cfg(not(feature = "flutter"))]
+        if let Some(ctx) = &self.client_clip_ctx {
+            if ctx.cfg.waits_for_copy(file_peers) {
+                if let Err(err) = ctx.tx.send(Data::Message(wire::news(kind))) {
+                    log::debug!("clipboard news outlived its viewer round: {err}");
+                }
             }
         }
     }
@@ -4095,6 +4132,8 @@ pub enum Data {
     KeyboardInput(KeyboardInputCommand),
     /// The clip in `ViewerCommandControl` is ready.
     LargeClip,
+    /// The user is in this session, so the peer should have what was copied on another one.
+    OfferClip,
     RenameFile((i32, String, String, bool)),
     TakeScreenshot((i32, String)),
 }
@@ -4139,9 +4178,8 @@ impl KeyboardInputCommand {
 // continuing could strand remote input state or corrupt a multi-step operation. Clean close uses
 // the same out-of-band terminal plane, so it cannot wait behind a full command queue.
 const VIEWER_COMMAND_QUEUE_CAPACITY: usize = 256;
-/// Up to this size a clip keeps its place before the input that follows it, so that a paste right
-/// after the copy brings the new clip. The input does not wait for a larger one.
-pub(crate) const WHOLE_CLIP_BYTES: usize = 8 * 1024 * 1024;
+/// A larger clip has its own place beside the queue, whose limits it could exceed.
+const LARGE_CLIP_BYTES: usize = 1024 * 1024;
 const VIEWER_COMMAND_MAX_PAYLOAD_BYTES: usize =
     hbb_common::cpace::MAX_SESSION_PACKET - hbb_common::sodiumoxide::crypto::secretbox::MACBYTES;
 const VIEWER_COMMAND_QUEUE_MAX_BYTES: usize = hbb_common::cpace::MAX_SESSION_PACKET * 2
@@ -4317,6 +4355,7 @@ impl Data {
             | Self::NewVoiceCall
             | Self::CloseVoiceCall
             | Self::LargeClip
+            | Self::OfferClip
             | Self::ResetDecoder(_) => Some(0),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             Self::RequestRdpLaunch(_) => Some(0),
@@ -4370,7 +4409,7 @@ impl ViewerCommandSender {
     pub(crate) fn send(&self, data: Data) -> Result<(), ViewerCommandAdmissionError> {
         let data = match data {
             Data::Message(clip)
-                if wire::is_clip(&clip) && clip.compute_size() > WHOLE_CLIP_BYTES as u64 =>
+                if wire::is_clip(&clip) && clip.compute_size() > LARGE_CLIP_BYTES as u64 =>
             {
                 return self.send_with_commit(Data::LargeClip, || {
                     *self.control.large_clip.lock().unwrap() = Some(clip);

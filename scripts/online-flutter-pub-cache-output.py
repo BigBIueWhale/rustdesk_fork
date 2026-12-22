@@ -44,7 +44,7 @@ RENAME_NOREPLACE = 1
 ARCHIVE_MTIME = 1_700_000_000
 MAX_MEMBER_PATH_BYTES = 181
 MAX_MEMBER_DEPTH = 16
-HOSTED_LOCK_RECORDS = 95
+HOSTED_LOCK_RECORDS = 101
 
 SPECIAL_MODES = frozenset(
     {
@@ -55,6 +55,8 @@ SPECIAL_MODES = frozenset(
 EMPTY_FILES = frozenset(
     {
         "hosted/pub.dev/archive-3.6.1/test/tests/res/emptyfile.txt",
+        "hosted/pub.dev/coverage-1.15.1/test/test_coverage_options/empty.yaml",
+        "hosted/pub.dev/coverage-1.15.1/test/test_file_locator/pkg1/coverage_options.yaml",
     }
 )
 
@@ -90,26 +92,26 @@ class HostedLockRecord:
 
 
 PRODUCTION_CONTRACT = ArchiveContract(
-    member_count=7_778,
-    directory_count=1_054,
-    file_count=6_724,
-    total_bytes=86_925_556,
+    member_count=11_608,
+    directory_count=1_396,
+    file_count=10_212,
+    total_bytes=114_675_568,
     metadata_sha256=(
-        "fa1189aa532a4444dcd2c0643030e7a41dae0421968843fa2ee48c258ac69c80"
+        "658bc3618e7c887b1a0eab9cd9a5965518ea3ef006feeee29732c4f11712e789"
     ),
     payload_sha256=(
-        "a57b1bf257350624e3cd5610121f0ce84a601cfb090f7490fa9073be086f7478"
+        "df3cb68e2b6852c4fc5e1bc9989ac7ea7307caf88cdb5e2ad1a7fce2900a39ae"
     ),
     named_file_sha256=(
-        "d9b7aa737bea93d62fb46cfa1e2a49339040f8f594c8ac1d61459b3e895106e8"
+        "764350e87101cadeca20d2bf8815e7649ac08487a4776add31a99a22edabcb96"
     ),
-    mode_counts=((0o644, 6_712), (0o754, 2), (0o755, 1_064)),
+    mode_counts=((0o644, 10_199), (0o754, 2), (0o755, 1_407)),
     empty_files=EMPTY_FILES,
     special_modes=SPECIAL_MODES,
-    hosted_members=7_681,
-    hosted_hash_members=97,
-    package_directories=95,
-    hash_records=95,
+    hosted_members=11_505,
+    hosted_hash_members=103,
+    package_directories=101,
+    hash_records=101,
     cache_records=0,
 )
 
@@ -598,7 +600,7 @@ def validate_archive_semantics(
             )
     if contract is PRODUCTION_CONTRACT:
         for required in (
-            "hosted/pub.dev/test-1.25.7/pubspec.yaml",
+            "hosted/pub.dev/test-1.31.1/pubspec.yaml",
         ):
             if required not in names:
                 fail(
@@ -1674,7 +1676,7 @@ def run_self_test() -> None:
     gid = os.getgid()
     if uid <= 0 or gid <= 0:
         fail("self-test refuses UID or primary GID zero")
-    version = "3.24.5"
+    version = "3.47.9"
     builder = "sha256:" + "1" * 64
     source_digest = "2" * 64
     flutter_source_sha256 = "3" * 64
@@ -1682,16 +1684,16 @@ def run_self_test() -> None:
     entries = [
         ("hosted", None, 0o755),
         ("hosted/pub.dev", None, 0o755),
-        ("hosted/pub.dev/test-1.25.7", None, 0o755),
+        ("hosted/pub.dev/test-1.31.1", None, 0o755),
         (
-            "hosted/pub.dev/test-1.25.7/pubspec.yaml",
-            b"name: test\nversion: 1.25.7\n",
+            "hosted/pub.dev/test-1.31.1/pubspec.yaml",
+            b"name: test\nversion: 1.31.1\n",
             0o644,
         ),
         ("hosted-hashes", None, 0o755),
         ("hosted-hashes/pub.dev", None, 0o755),
         (
-            "hosted-hashes/pub.dev/test-1.25.7.sha256",
+            "hosted-hashes/pub.dev/test-1.31.1.sha256",
             b"f" * 64,
             0o644,
         ),
@@ -1750,7 +1752,7 @@ def run_self_test() -> None:
         changed_entries = list(entries)
         changed_entries[3] = (
             changed_entries[3][0],
-            b"name: wrong\nversion: 1.25.7\n",
+            b"name: wrong\nversion: 1.31.1\n",
             0o644,
         )
         bad_fixture = make_fixture(changed_entries)

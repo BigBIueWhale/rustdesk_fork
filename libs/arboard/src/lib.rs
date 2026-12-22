@@ -204,6 +204,14 @@ impl Clipboard {
 		self.get().platform.formats(Some(item::Mark { name: mark, is_ours }), formats)
 	}
 
+	/// Whether the application itself has set the clipboard, with the special format `mark`. This asks
+	/// only the system and reads nothing, so the answer is there at once.
+	///
+	/// On Windows and Wayland, which do not tell the owner, it is whether the clipboard has the format.
+	pub fn is_set_by_us(&mut self, mark: &str) -> bool {
+		self.platform.is_set_by_us(mark)
+	}
+
 	pub fn set_formats(&mut self, data: &[ClipboardData]) -> Result<(), Error> {
 		self.set().formats(data)
 	}

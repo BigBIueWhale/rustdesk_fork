@@ -10249,9 +10249,7 @@ impl Connection {
                                     return true;
                                 }
                                 let files = r.files.to_vec();
-                                let base = PathBuf::from(&r.path);
                                 if let Err(err) = fs::validate_transfer_file_list(
-                                    Some(&base),
                                     &files,
                                     crate::ui_cm_interface::get_max_validated_files(),
                                 ) {
@@ -12409,7 +12407,6 @@ impl Connection {
                 return Err("unexpected connection manager drive entry".to_owned());
             }
             fs::validate_transfer_file_list(
-                None,
                 &entries,
                 crate::ui_cm_interface::get_max_validated_files(),
             )

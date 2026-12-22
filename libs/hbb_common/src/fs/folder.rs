@@ -20,15 +20,7 @@ impl Folder {
     }
 
     pub(super) fn create_file(&self, name: &OsStr) -> io::Result<File> {
-        use std::os::unix::io::{AsRawFd, FromRawFd};
-        let name = super::cstring_from_os_str(name, "received file")?;
-        // The permissions are those of any new file: the umask or the directory's default ACL decide.
-        let fd = unsafe {
-            libc::openat(self.0.as_raw_fd(), name.as_ptr(), libc::O_RDWR | libc::O_CREAT | libc::O_EXCL
-                | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NOCTTY, 0o666 as libc::c_uint)
-        };
-        if fd < 0 { return Err(io::Error::last_os_error()); }
-        Ok(unsafe { File::from_raw_fd(fd) })
+        create_new_file(&self.0, &super::cstring_from_os_str(name, "received file")?)
     }
 
     pub(super) fn open_file(&self, name: &OsStr) -> io::Result<File> {
@@ -103,6 +95,18 @@ impl Folder {
         let names = super::unix_directory_entry_names(&self.0, &mut Default::default())?;
         Ok(names.into_iter().map(|name| std::ffi::OsString::from_vec(name.into_bytes())).collect())
     }
+}
+
+/// The file gets the permissions of any new file: the umask or the directory's default ACL decide.
+#[cfg(unix)]
+fn create_new_file(folder: &File, name: &std::ffi::CStr) -> io::Result<File> {
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+    let fd = unsafe {
+        libc::openat(folder.as_raw_fd(), name.as_ptr(), libc::O_RDWR | libc::O_CREAT | libc::O_EXCL
+            | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NOCTTY, 0o666 as libc::c_uint)
+    };
+    if fd < 0 { return Err(io::Error::last_os_error()); }
+    Ok(unsafe { File::from_raw_fd(fd) })
 }
 
 #[cfg(windows)]

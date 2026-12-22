@@ -433,7 +433,7 @@ def main():
         declaration(fs_source, r"^pub const DEFAULT_FILE_TRANSFER_MAX_FILES: usize = [0-9_]+;$")
         + between(fs_source, "pub fn validate_file_name_no_traversal(",
                   "#[inline]\nfn validate_fs_path_argument(")
-        + between(fs_source, "fn is_symlink_or_reparse_point(", "fn join_validated_path("))
+        + between(fs_source, "fn is_symlink_or_reparse_point(", "#[cfg(unix)]\nfn cstring_from_os_str("))
     snippets["cm-proto-config.rs"] = (
         "lazy_static::lazy_static! {\n"
         + declaration(config_source, r"^    pub static ref BUILTIN_SETTINGS: RwLock<HashMap<String, String>> = Default::default\(\);$")

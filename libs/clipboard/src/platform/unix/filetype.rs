@@ -201,8 +201,9 @@ impl FileDescription {
     }
 
     /// Reject peer-supplied descriptor names that try to escape the paste target
-    /// directory (absolute, parent/current-dir, drive-style, NUL, separator, or
-    /// overlong components) before any parent-process filesystem use.
+    /// directory (absolute, parent/current-dir, NUL, separator, or overlong
+    /// components) before any parent-process filesystem use. `:` is an ordinary
+    /// character in a Unix file name, so it does not make a name unsafe here.
     pub fn sanitize_relative_names(mut files: Vec<Self>) -> Result<Vec<Self>, CliprdrError> {
         for file in &mut files {
             file.name = Self::normalize_relative_name(&file.name)?;
@@ -224,11 +225,8 @@ impl FileDescription {
                     if bytes.contains(&0) {
                         return Err(unsafe_name_error(name, "embedded NUL byte"));
                     }
-                    if bytes.contains(&b'\\') || bytes.contains(&b':') {
-                        return Err(unsafe_name_error(
-                            name,
-                            "platform separator or drive-prefix character",
-                        ));
+                    if bytes.contains(&b'\\') {
+                        return Err(unsafe_name_error(name, "platform separator"));
                     }
                     if bytes.len() > MAX_NAME_LEN {
                         return Err(unsafe_name_error(name, "path component too long"));
@@ -326,8 +324,6 @@ mod tests {
             "../escape",
             "safe/../escape",
             "/absolute",
-            "C:/windows",
-            "safe/C:/windows",
             "safe\\windows",
             "bad\0name",
         ];
@@ -343,6 +339,11 @@ mod tests {
             FileDescription::normalize_relative_name(Path::new("safe/sub/file.txt"))
                 .expect("safe relative path"),
             PathBuf::from("safe/sub/file.txt")
+        );
+        assert_eq!(
+            FileDescription::normalize_relative_name(Path::new("logs/12:30.txt"))
+                .expect("a colon is valid in a Unix file name"),
+            PathBuf::from("logs/12:30.txt")
         );
     }
 }

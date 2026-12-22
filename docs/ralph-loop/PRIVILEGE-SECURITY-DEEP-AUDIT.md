@@ -155196,6 +155196,163 @@ events carry neither press nor release and still do.
 
 **Limits.** Nothing here was compiled or run on a device. `HARDENING_STATUS.md` lists the emulator checks.
 
+### Viewer files and clipboard against a hostile controlled machine
+
+Principal: the machine being controlled, keyed with the correct password and otherwise free to send
+any message in any order. Source reasoning at 00daa34f; nothing in this entry was compiled or run.
+
+Confirmed at 00daa34f, worst first.
+
+1. HIGH, arbitrary new-file write. `file_model.dart:1006` joined the listed name with
+   `PathUtil.join`, which discards the chosen directory when the name is absolute; `io_loop.rs:2057`
+   made the result the trusted job base, and `io_loop.rs:3514` starts without a prompt when the
+   target is new. `file_model.dart:1037` had the same flaw for empty directories on a Windows
+   viewer; on Unix the remaining `..` was already refused by `fs::create_dir`.
+2. HIGH, clipboard and file disclosure. `io_loop.rs:4309` stopped only MonitorReady and FormatList,
+   with no session-type check. On Unix every session type was answered from the process-wide list in
+   `serv_files.rs:15`, which production code never cleared. On Windows `wf_cliprdr.c:2912` returned
+   any clipboard format to a Remote host, including text in view-only mode. For other session types
+   on Windows the answer had no route (connection id 0) and was dropped.
+3. HIGH, macOS write without a paste. `pasteboard_context.rs:610` kept the last paste's target, so an
+   unsolicited file list wrote new files into that directory, from any connection.
+4. HIGH, Windows paste traversal. The host's FILEGROUPDESCRIPTORW reached Explorer without a check of
+   its names, which are relative paths that may contain `..` or a drive.
+5. HIGH, clipboard text to every session. `flutter.rs:3058` sends each copy to every session whose
+   `is_text_clipboard_required` holds, and that predicate knew neither the session type nor view-only
+   mode. A file-transfer, camera or terminal host received text copied while any Remote session ran.
+6. MEDIUM, freed buffers on Windows. An extra answer freed `hmem` or `req_fdata` while a paste could
+   still be reading it. `CliprdrDataObject_GetData` also kept `hmem` after handing it to the caller,
+   which frees it, so the next answer freed it again. A one-byte size answer was read as eight bytes.
+7. LOW. The viewer sent the host the absolute local paths of copied files (`ClipboardFile::Files`, an
+   audit message whose consumer is gone). A FormatList could register unlimited clipboard format
+   names, which Windows never frees. A Dir reply replaced a local delete job's list
+   (`io_loop.rs:3330`), reachable only without Flutter. macOS let any connection empty the clipboard.
+
+Every value the host supplies that reaches the viewer's files or clipboard, after the correction:
+
+| Value | Reaches | Bound by |
+| --- | --- | --- |
+| Listed name, download | job base | `path_style::item_destination`: one component, destination rules |
+| Listed name, browsing | entry paths shown and sent back | `FileDirectory.checkEntryNames`, peer rules |
+| Recursive listing names | files under the job base | `check_listed_files`, then the existing `fs.rs` checks |
+| Empty-directory path | local mkdir | `nested_destination`; count limited to the file-list limit |
+| Dir reply for a delete job | delete list | remote jobs only |
+| Digest, block and done numbers | current job | unchanged `fs.rs` role, index and size checks |
+| Format list | clipboard offer | open Remote session in focus; two known formats on Windows |
+| File list | FUSE tree, macOS paste, Explorer | one outstanding request; relative names only |
+| File contents | the waiting read | matching connection, stream and requested size |
+| Requested format, index, offset | local reads | list announced to and last sent to that connection |
+| Text and images | clipboard | open Remote session, permission revision (R-S11ec) |
+
+Ownership. A route is minted per network round and never reused, so its exchange cannot outlive the
+round or reach another session. An announcement goes only to routes that exist when files are copied.
+A paste in progress keeps the list it fetched until its peer fetches a newer one. Turning the option,
+view-only mode or a host permission off retires the exchange when that message is processed, so
+turning it on again starts from the next copy. An answer consumes the request it matches. In the
+Windows C code the pending flag, connection and buffer change under one lock, so only the clipboard
+thread holds a buffer once no request is pending.
+
+Controlled side: the same exchange runs under the existing R-S19 capability checks, so a viewer reads
+only files announced to its own connection and no clipboard text through CLIPRDR.
+
+Not done here, and why:
+
+- `src/server/connection.rs` `handle_file_clip` forwards an announcement when only the file option is
+  open; it should test `can_sub_file_clipboard_service`. Inbound requests already do. Its two
+  `Files` arms can then go, with the variant.
+- `src/server/clipboard_service.rs` announces in two calls through `serv_files::sync_files`; one call
+  naming the controlled role would remove that hand-over.
+- `src/flutter.rs` `send_clipboard_msg` keeps an unreachable file branch.
+- `flutter/lib/web/bridge.dart` lacks `sessionCreateTransferredDir`, as it already lacks four other
+  functions shared code calls. There is no `flutter/web` target.
+- A queued Linux SetFiles write has no permission revision, unlike text: a file offer admitted just
+  before the option closes can still be published.
+- File names are shown unescaped, so a bidirectional override can disguise an extension.
+
+FollowCurrentDisplay and the terminal-tab limit from the same audit moved to other lanes.
+
+#### Independent review of that slice, and the corrections
+
+Verified against the code; still source reasoning, with nothing compiled or run.
+
+1. Windows, blocking. Retirement cleared only the Rust state, and a request was marked fetched before
+   the C code had built anything. Copy X and let the host fetch it, turn the option off and on, copy
+   Y, then copy text: the next list request failed in C and index 0 still read X. Both retirement
+   paths and the start of every request now release the C list. A list becomes readable only when its
+   successful answer is sent, which the C code does after publishing the list.
+2. A content answer that arrived after its request timed out could fill a later request, because
+   Windows sent the truncated stream pointer and macOS the list index as the id. Each request now has
+   its own id. File list answers have no id in the protocol, so an abandoned request stays queued
+   for 30 seconds to take its own late answer. The second review below corrects this rule.
+3. Windows, use after free. A stop during `CliprdrDataObject_GetData` empties the clipboard, which
+   drops our reference and the one OLE called on (Wine's `render_format` shows OLE taking no other).
+   `GetData` now holds its own. `CliprdrStream_Read` is the only other object method that waits; its
+   caller owns the reference that `GetData` added for the medium, so the same stop cannot free it.
+4. The other three Windows faults had one cause: several threads used `data_obj`. Only the clipboard
+   thread does now. `empty_cliprdr` posts to it, and the shared named mutex is gone. It empties the
+   clipboard only when the clipboard's owner window belongs to that thread, so something the local
+   user copied is left alone. A failed `init_cliprdr` is now released once, by the context's owner.
+5. `msg_flags` 0x10001 skipped the length check and was success to C, which keeps 16 bits. Only an
+   exact failure is exempt now.
+6. `check_descriptor_names` moved to `paste_names.rs`, where Linux tests can run it. In edition 2018
+   a lone literal in `assert!` is not formatted, so the `path_style` messages now pass arguments. The
+   APFS length claim was wrong: Apple documents that HFS and APFS may exceed `NAME_MAX`.
+7. `verify.sh` counted source lines next to `is_default()` as proof of the clipboard gate. That check
+   is deleted. The FUSE dispatch comparison embedded a copy of the old dispatcher, and the serving
+   comparison pinned a hash of the old file list; neither can build against the new library, so both
+   are deleted and the cases now contrast requested with unrequested answers.
+
+Tests added or strengthened, all unrun: the clipboard library lane selects 27 cases, the FUSE process
+lane 44 and the file-navigation lane 132. `dart-verify.sh` runs the `path_style`, hostile-host and
+dispatcher cases, because only it builds the main crate with `unix-file-copy-paste`.
+
+#### Second independent review, and the corrections
+
+Still source reasoning, with nothing compiled or run.
+
+1. Blocking, and introduced by point 2 above. That rule assumed that every recorded list request
+   gets one answer that reaches `admit`. Three cases break it: the session loop drops a request
+   because the file clipboard closed, the answer arrives while it is closed, or the host never
+   answers. One spare entry then took the answer to the next paste, which ran out and became the
+   next spare entry, so every paste within the window failed after 30 seconds. Now a dropped request
+   is removed, answers stop the waiting paste and spend its request even while the clipboard is
+   closed, and `exchange.rs` remembers when an abandoned request took an answer that a live one was
+   waiting for. If the live one then runs out too, the queue is cleared. The last rule also covers
+   the requests that the connection manager and the controlled side can drop. Limits: a host that
+   never answered one request still costs one later paste, if that follows within 30 seconds of the
+   first one ending. Switching the option off and on while that later paste is failing costs one
+   more paste each time, because retirement forgets the doubt. A host that takes more than 30
+   seconds for two answers in a row can have the second taken for the third paste. That list is the
+   host's own and passes the same checks, but it may be older than the files then read.
+2. Windows teardown could wait forever. `wf_cliprdr_uninit` ends the clipboard thread with a message
+   to its window, and sent none if the window did not exist yet; it runs with the clipboard locks
+   held, so every later Remote session would block. `wf_cliprdr_init` now returns only once the
+   window exists or has failed, and fails with it. The same wait had a second cause, which a host
+   could trigger: each announcement posts a message, so while a paste waits for the host, 10,000 of
+   them fill the queue (the default limit, from Microsoft's `PostMessage` page) and the quit message
+   is lost. It is now posted until it is accepted or the thread has ended.
+3. Windows, smaller. A request that began just after `uninit` cleared the stop flag; teardown has its
+   own flag now, which nothing clears. Buffers left by an answer after its paste gave up are freed. A
+   new offer replaces the old one only after `OleSetClipboard` succeeds, so an offer that stays on
+   the clipboard can still be withdrawn. The unused `streamid` parameter stays: the stand-in for this
+   function in `scripts/test-windows-cliprdr-read.c` requires it.
+
+Tests, unrun: `a_late_list_is_not_taken_for_the_next_one` now covers a third paste, a slow host, a
+paste cut short and a request never sent. `a_paste_works_after_an_earlier_one_met_the_option_switched_off`
+drives both session-loop handlers. No test covers the Windows teardown; it needs a Windows run.
+
+#### First compile and test evidence, 2026-12-22
+
+This replaces "nothing compiled or run" above for Linux x86_64 only. `HARDENING_STATUS.md` lists the
+runs. The queue rules of `exchange.rs`, including the third paste and the request never sent, pass in
+the clipboard library tests. The session-loop handlers compile with `unix-file-copy-paste`, but the
+test that drives them needs the `flutter` feature and has not been compiled. No Windows or macOS code
+of this slice has been compiled.
+
+The FUSE test first failed because its generated package resolved `protobuf` from the registry, while
+the product has used `libs/protobuf` since `087f5e99`. It and the control-egress harness now apply the
+same patch as the root manifest. The FUSE test passes with it; the control-egress run is still open.
+
 ## 2026-12-22 — sessions that the host ends, the microphone, and the macOS login window
 
 Source audit and correction, from base `968d9e74`. Line numbers refer to the base commit. The support is

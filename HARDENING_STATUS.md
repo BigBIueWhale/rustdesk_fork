@@ -17592,6 +17592,64 @@ Unattributed endpoint changes remain untouched. Mounted FUSE, PAKE, native clipb
 viewer/CM/installed and other-platform acceptance remain OPEN; no broader privilege
 or release closure follows.
 
+### R-S19/R-S8 — a viewer's files and clipboard against a hostile controlled machine
+
+**SOURCE CORRECTED AFTER TWO INDEPENDENT REVIEWS; LINUX COMPILED AND ITS COMPONENT TESTS PASS;
+FLUTTER, WINDOWS, macOS AND NATIVE EVIDENCE OPEN.**
+Downloads: a name listed by the host can no longer choose where a file lands. Dart passes the
+chosen directory and the source path; `libs/hbb_common/src/path_style.rs` takes one component from
+the source, checks it against the rules of the system that will create it, and joins it. Nested
+empty directories and every component of a recursive listing pass the same check. Ordinary Unix
+names (`a:b`, `a\b`, newlines, `aux`) still transfer to Unix. Windows refuses them, and one such
+name (`aux.c`) stops a whole folder; the job now shows which file it was. See the next item.
+
+Clipboard: only a Remote session with the live view-only, option and host-permission state open
+exchanges anything, for every CLIPRDR variant and for text in both directions. Each file-clipboard
+route owns its exchange (`libs/clipboard/src/exchange.rs`): the list announced to that connection,
+the list it was last sent, and the requests this computer still has outstanding. The process-wide
+Unix file list and the shared Windows list are gone. A withdrawn list is released in the C code too,
+and Windows serves no other clipboard format. Every content request has its own id, so a late answer
+cannot fill a later one. File list answers have no id: a late one is refused by order, and a request
+that is never answered costs one later paste, plus one more each time the option is switched off and
+on while that paste is failing. The controlled side runs the same exchange. On macOS a paste target
+is used once, by the connection the paste belongs to. On Windows a pasted file list whose names leave
+the target folder is refused (`paste_names.rs`), and only the clipboard thread touches the offered
+object.
+
+Passed in the verifier VM, Linux x86_64: at `200a56f0` the product build without the file clipboard
+(`--linux-service-artifact-build`), 27 clipboard library tests and 44 FUSE tests; at `5d27686c` 42
+tests of the main library with `unix-file-copy-paste`: the shared dispatcher against hostile
+messages, the message limits and the existing viewer-loop tests; at `0930b526` the main library with
+`flutter`, including `src/flutter_ffi.rs` (`--option-ack-tests`, whose 14 tests cover other code).
+
+Open: the tests in `src/client/io_loop/hostile_host_tests.rs` need `flutter` and
+`unix-file-copy-paste` together, which only `scripts/dart-verify.sh` builds, so no test has yet driven
+the viewer loop with a hostile host or switched the option during a paste. Also open: the FUSE read, control-egress, CLIPRDR read, Dart
+file-navigation and `path_style` runs; a compile and focused tests on Windows (C and Rust) and macOS;
+installed file copy in both directions with a hostile peer on each; the `src/server` follow-ups named
+in the audit entry.
+Following the host's current display and the terminal-tab limit are separate work.
+
+### R-S11c-4 — transfer the rest of a folder when the destination refuses some names
+
+**OPEN; NOT STARTED; FOLLOWS THE RECEIVE-LAYOUT LANE.**
+Copying a folder to Windows stops completely when one name in it cannot exist there (`aux.c`,
+`a:b`, a trailing dot). The user should get every other file and one report that lists the refused
+names. This holds for uploads and downloads. A name that would leave the chosen folder must still end
+the job, because no honest host lists one.
+
+- Upload: the file list sent to the host must have the same indexes as `job.files()`, so the refused
+  entries have to leave the job before that list is sent (`src/client/io_loop.rs`).
+- Download: the receiver answers `Skip` for each refused file. `inspect_receive_digest` in
+  `libs/hbb_common/src/fs.rs` also commits the previous file and advances `file_num`, and `confirm`
+  rejects a skip for any other file number. A refused entry must therefore still go through it, and
+  only the inspection of its path is left out. The job keeps the set of refused indexes: `set_files`
+  accepts those entries without treating them as paths, `write` refuses blocks for them, and the
+  totals leave them out.
+
+Done when both directions deliver the rest, name every refused file, and never report the whole
+folder as complete.
+
 ### R-S11ha/R-S11e-239 — exact-command CM file-job log ownership (2026-08-20)
 
 **SOURCE IMPLEMENTED; TWO EXECUTABLE RUST REGRESSIONS RETAINED AND WIRED;

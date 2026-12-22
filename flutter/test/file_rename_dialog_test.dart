@@ -52,6 +52,7 @@ class _RenameHarness {
         removeFile: (_, __, ___, ____, _____) async {},
         removeEmptyDirectories: (_, __, ___, ____) async {},
         createDirectory: (_, __, ___, ____) async {},
+        createTransferredDirectory: (_, __, ___, ____, _____, ______) async {},
         renameFile: (session, id, path, name, isRemote) {
           final call = _RenameCall(session, id, path, name, isRemote);
           calls.add(call);

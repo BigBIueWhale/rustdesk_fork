@@ -3308,7 +3308,8 @@ pass; other compiles and native acceptance OPEN (R-S9, R-S19(d), R-S11bq, R-X8).
 - *macOS.* Terminal is refused while nobody is logged in and whenever the receiver runs as root.
 
 At `8edb94d5` the library compiled for Linux with the file clipboard and without Flutter, and 61 tests of
-this area and four `config_it` tests passed in the verifier VM. They run the session loop and a tunnel's relay
+this area and four `config_it` tests passed in the verifier VM. The Linux server built there too
+(`--linux-service-artifact-build`), but nothing ran it. The tests run the session loop and a tunnel's relay
 over loopback sockets with changed, repeated and removed passwords, a user switch, a silent owner until its
 time is over, a peer that never leaves, and privacy mode with every session type next to it. They also cover
 the subscriptions of a call, the late release of its lease, and the device that each audio service requests

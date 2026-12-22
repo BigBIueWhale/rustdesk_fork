@@ -179,32 +179,6 @@ async fn close_authenticated_cm(
     stream.send(&Data::Close).await
 }
 
-fn connect_exact_cm_pipe_until_ready(
-    runtime: &hbb_common::tokio::runtime::Runtime,
-    expected_identity: ipc::WindowsProcessIdentityKey,
-) -> ResultType<ipc::ConnectionTmpl<parity_tokio_ipc::ConnectionClient>> {
-    let deadline = Instant::now() + WORKER_START_TIMEOUT;
-    let mut last_error = "connection-manager pipe was not attempted".to_owned();
-    loop {
-        match runtime.block_on(ipc::connect(CM_PIPE_CONNECT_ATTEMPT_TIMEOUT_MS, "_cm")) {
-            Ok(stream) => {
-                ipc::authenticate_windows_cm_endpoint(&stream, "--cm", expected_identity).map_err(
-                    |err| anyhow!("ready CM pipe had the wrong process identity: {err:#}"),
-                )?;
-                return Ok(stream);
-            }
-            Err(err) => last_error = format!("{err:#}"),
-        }
-        if Instant::now() >= deadline {
-            bail!(
-                "exact connection-manager pipe did not become ready within {} ms: {last_error}",
-                WORKER_START_TIMEOUT.as_millis()
-            );
-        }
-        thread::sleep(CM_PIPE_RETRY_DELAY);
-    }
-}
-
 fn connect_authenticated_cm_until_ready(
     runtime: &hbb_common::tokio::runtime::Runtime,
     attempt: u8,

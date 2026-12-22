@@ -2,8 +2,8 @@ use super::*;
 use std::time::Instant;
 use tokio::sync::oneshot;
 
-// Linux x86_64 UAPI: observe fsync entry, then let the original syscall execute.
-// This is a timing fixture, not an authorization filter or an emulated sync.
+// Linux x86_64 UAPI: observe the entry of unlinkat, then let the original syscall execute.
+// This is a timing fixture, not an authorization filter.
 #[repr(C)]
 #[derive(Default)]
 struct Syscall { nr: i32, arch: u32, ip: u64, args: [u64; 6] }
@@ -53,7 +53,7 @@ impl Observer {
                 if ready == 0 { continue; }
                 let mut notification = Notification::default();
                 assert_eq!(unsafe { libc::ioctl(fd.as_raw_fd(), 0xc050_2100u64, &mut notification) }, 0);
-                assert_eq!((notification.data.nr, notification.data.arch), (libc::SYS_fsync as i32, 0xc000_003e));
+                assert_eq!((notification.data.nr, notification.data.arch), (libc::SYS_unlinkat as i32, 0xc000_003e));
                 let mut report = None;
                 if let Some(active) = gate.as_mut() {
                     let meta = std::fs::metadata(format!("/proc/thread-self/fd/{}", notification.data.args[0])).unwrap();
@@ -91,7 +91,7 @@ impl Observer {
             libc::sock_filter { code: 0x15, jt: 1, jf: 0, k: 0xc000_003e },
             stmt(0x06, 0x8000_0000),
             stmt(0x20, 0), // syscall number
-            libc::sock_filter { code: 0x15, jt: 0, jf: 1, k: libc::SYS_fsync as u32 },
+            libc::sock_filter { code: 0x15, jt: 0, jf: 1, k: libc::SYS_unlinkat as u32 },
             stmt(0x06, 0x7fc0_0000),
             stmt(0x06, 0x7fff_0000),
         ];
@@ -102,7 +102,7 @@ impl Observer {
             let error = std::io::Error::last_os_error();
             drop(send_fd);
             thread.join().unwrap();
-            panic!("cannot observe native fsync: {error}");
+            panic!("cannot observe the native removal: {error}");
         }
         send_fd.send(unsafe { std::fs::File::from_raw_fd(fd as i32) }).unwrap();
         Self { commands, stop, thread: Some(thread) }
@@ -129,7 +129,6 @@ fn stalled_receive_retirement_keeps_control_and_exact_cleanup_ownership() {
         for (phase, abandon) in [("completed", false), ("completed", true),
             ("cancel", false), ("cancel", true), ("mismatch", false), ("mismatch", true)] {
             let fixture = ReceiveFixture::new(phase == "cancel");
-            let digest = std::fs::read(&fixture.digest).unwrap();
             let job = fixture.job(724).await;
             let mut owner = FileConfirmations::default();
             let after_read = if phase == "completed" {
@@ -140,8 +139,8 @@ fn stalled_receive_retirement_keeps_control_and_exact_cleanup_ownership() {
                     }
                 }).await.unwrap();
                 None
-            } else { Some((job, AccessWatch::new(&fixture.payload))) };
-            let meta = std::fs::metadata(fixture.lease.parent().unwrap()).unwrap();
+            } else { Some((job, AccessWatch::new(&fixture.part))) };
+            let meta = std::fs::metadata(&fixture.directory.0).unwrap();
             let (armed, ready) = oneshot::channel();
             let (held, mut notification) = oneshot::channel();
             let (release, released) = mpsc::sync_channel(1);
@@ -155,7 +154,7 @@ fn stalled_receive_retirement_keeps_control_and_exact_cleanup_ownership() {
             ready.await.unwrap();
             if let Some(job) = job {
                 if phase == "cancel" {
-                    let mut watch = AccessWatch::new(&fixture.payload);
+                    let mut watch = AccessWatch::new(&fixture.part);
                     owner.prepare(&mut vec![job], 724, 0, fixture.offset).unwrap();
                     watch.wait().await;
                     assert!(!owner.pending[0].join.as_ref().unwrap().task.is_finished());
@@ -217,11 +216,9 @@ fn stalled_receive_retirement_keeps_control_and_exact_cleanup_ownership() {
                     tokio::time::sleep(Duration::from_millis(1)).await;
                 }
             }).await.unwrap();
-            fixture.assert_preserved(&digest);
-            let mut lease = super::super::super::ReceivePathLease::acquire(&fixture.target, false).unwrap();
-            lease.retire().unwrap();
-            drop((lease, fixture));
-            println!("FILE_CONFIRMATION_SYNC=observed phase={phase} abandon={abandon} responsive={responsive} explicit_release={explicit} permits=returned partial=preserved lease=reacquired");
+            fixture.assert_retired(false);
+            drop(fixture);
+            println!("FILE_CONFIRMATION_REMOVAL=observed phase={phase} abandon={abandon} responsive={responsive} explicit_release={explicit} permits=returned part=removed");
             observations.push(responsive && explicit);
         }
         observations
@@ -239,23 +236,17 @@ fn fresh_receive_cancellation_joins_native_preparation_and_retirement() {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let main_tid = unsafe { libc::syscall(libc::SYS_gettid) } as u32;
     runtime.block_on(async {
-        for (retired, prepare, abandon) in [(false, false, false), (false, false, true),
-            (false, true, false), (false, true, true), (true, false, false), (true, false, true),
-            (true, true, false), (true, true, true)] {
+        for (prepare, abandon) in [(false, false), (false, true), (true, false), (true, true)] {
             let fixture = ReceiveFixture::new(false);
-            let digest = std::fs::read(&fixture.digest).unwrap();
             let mut jobs = vec![fixture.job(732).await];
-            let parent = fixture.lease.parent().unwrap();
-            let meta = std::fs::metadata(parent).unwrap();
+            let meta = std::fs::metadata(&fixture.directory.0).unwrap();
             let (armed, ready) = oneshot::channel();
             let (held, notification) = oneshot::channel();
             let (release, released) = mpsc::sync_channel(1);
             let (finished, continued) = oneshot::channel();
-            // A digest read distinguishes old-pair retirement from earlier
-            // enrollment barriers without depending on a syscall ordinal.
-            let after_read = retired.then(|| AccessWatch::new(&fixture.digest));
+            // A fresh start first removes the earlier part.
             observer.commands.send((Some(Gate { identity: (meta.dev(), meta.ino()),
-                after_read, held, release: released, finished }), armed)).unwrap();
+                after_read: None, held, release: released, finished }), armed)).unwrap();
             assert!(ready.await.unwrap());
             let mut owner = FileConfirmations::default();
             if prepare { owner.prepare(&mut jobs, 732, 0, 0).unwrap(); }
@@ -269,13 +260,7 @@ fn fresh_receive_cancellation_joins_native_preparation_and_retirement() {
             assert_ne!(tid, main_tid);
             assert!(!owner.pending[0].join.as_ref().unwrap().task.is_finished());
             assert_eq!(owner.metas().count(), 1);
-            if retired {
-                assert!(!fixture.payload.exists() && !fixture.digest.exists());
-                assert!(fixture.lease.exists());
-            } else {
-                assert_eq!(std::fs::read(&fixture.payload).unwrap(), b"abc");
-                assert_eq!(std::fs::read(&fixture.digest).unwrap(), digest);
-            }
+            assert_eq!(std::fs::read(&fixture.part).unwrap(), b"abc");
             assert_eq!(std::fs::read(&fixture.target).unwrap(), b"original");
             if !abandon {
                 assert!(owner.cancel(732));
@@ -321,19 +306,9 @@ fn fresh_receive_cancellation_joins_native_preparation_and_retirement() {
                     tokio::time::sleep(Duration::from_millis(1)).await;
                 }
             }).await.unwrap();
-            assert_eq!(std::fs::read(&fixture.target).unwrap(), b"original");
-            assert!(!fixture.payload.exists() && !fixture.digest.exists() && !fixture.lease.exists());
-            for entry in std::fs::read_dir("/proc/thread-self/fd").unwrap() {
-                match std::fs::read_link(entry.unwrap().path()) {
-                    Ok(path) => assert!(!path.starts_with(parent), "retained receive handle: {path:?}"),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => panic!("cannot inspect fresh receive handles: {error}"),
-                }
-            }
-            let mut lease = super::super::super::ReceivePathLease::acquire(&fixture.target, false).unwrap();
-            lease.retire().unwrap();
-            drop((lease, outgoing, incoming, listener, fixture));
-            println!("FILE_CONFIRMATION_FRESH_CANCEL=pass retired={retired} prepare={prepare} abandon={abandon} control_us={control_us} wait=cancelled native=joined permits=returned artifacts=retired final=preserved lease=reacquired");
+            fixture.assert_retired(false);
+            drop((outgoing, incoming, listener, fixture));
+            println!("FILE_CONFIRMATION_FRESH_CANCEL=pass prepare={prepare} abandon={abandon} control_us={control_us} wait=cancelled native=joined permits=returned part=removed final=preserved");
         }
     });
     drop(runtime);
@@ -351,7 +326,6 @@ fn admission_refusal_preserves_the_original_receive_owner() {
         for reason in ["closed", "file", "capacity"] {
             let fixture = Fixture::new();
             let target = fixture.0.join("received.zip");
-            std::fs::write(&target, b"original").unwrap();
             let mut job = TransferJob::new_write(730, JobType::Generic, String::new(),
                 fixture.0.clone(), 0, false, false, false)
                 .with_files(vec![FileEntry { name: "received.zip".into(), size: 6,
@@ -359,11 +333,10 @@ fn admission_refusal_preserves_the_original_receive_owner() {
             job.write(FileTransferBlock { id: 730, file_num: 0,
                 data: b"abc".to_vec().into(), ..Default::default() }).await.unwrap();
             assert!(!job.file_confirmed());
-            let path = |file: &std::fs::File| std::fs::read_link(format!("/proc/thread-self/fd/{}", file.as_raw_fd())).unwrap();
-            let claim = job.receive_write_claim.as_ref().unwrap();
-            let (payload, digest, lease) = (path(&claim.download_file), path(&claim.digest_file), path(&claim._lease.file));
-            let digest_before = std::fs::read(&digest).unwrap();
-            let parent = std::fs::metadata(lease.parent().unwrap()).unwrap();
+            // Somebody else saves a file with this name meanwhile.
+            std::fs::write(&target, b"original").unwrap();
+            let part = ReceiveFixture::part(&fixture.0).unwrap();
+            let parent = std::fs::metadata(&fixture.0).unwrap();
             let expected_meta = serde_json::to_value(job.gen_meta()).unwrap();
             let mut jobs = vec![job];
             let mut owner = FileConfirmations::default();
@@ -398,14 +371,12 @@ fn admission_refusal_preserves_the_original_receive_owner() {
             }), "{error}");
             let (disarm, disarmed) = oneshot::channel();
             observer.commands.send((None, disarm)).unwrap();
-            let no_sync = disarmed.await.unwrap();
-            if !no_sync { assert!(!continued.await.unwrap()); }
+            let no_removal = disarmed.await.unwrap();
+            if !no_removal { assert!(!continued.await.unwrap()); }
             assert!(owner.is_empty());
             let retained = jobs.len() == 1
                 && serde_json::to_value(jobs[0].gen_meta()).unwrap() == expected_meta
-                && std::fs::read(&payload).ok().as_deref() == Some(b"abc")
-                && std::fs::read(&digest).ok().as_deref() == Some(digest_before.as_slice())
-                && lease.exists();
+                && std::fs::read(&part).ok().as_deref() == Some(b"abc");
             assert_eq!(std::fs::read(&target).unwrap(), b"original");
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let (outgoing, incoming) = tokio::join!(TcpStream::connect(listener.local_addr().unwrap()), listener.accept());
@@ -423,12 +394,12 @@ fn admission_refusal_preserves_the_original_receive_owner() {
                     data: b"def".to_vec().into(), ..Default::default() }).await.unwrap();
                 job.finalize_write(1).await.unwrap();
                 assert_eq!(std::fs::read(&target).unwrap(), b"abcdef");
-                assert!(!payload.exists() && !digest.exists() && !lease.exists());
+                assert!(!part.exists());
             }
             drop((jobs, owner, other, outgoing, incoming, listener, fixture));
             assert_eq!(drain().unwrap().capacity.available_permits(), DRAIN_CAPACITY);
-            println!("FILE_CONFIRMATION_ADMISSION=observed reason={reason} responsive={responsive} no_sync={no_sync} original_job_retained={retained} original_transfer_completed={retained} permits=returned");
-            observations.push(responsive && no_sync && retained);
+            println!("FILE_CONFIRMATION_ADMISSION=observed reason={reason} responsive={responsive} no_removal={no_removal} original_job_retained={retained} original_transfer_completed={retained} permits=returned");
+            observations.push(responsive && no_removal && retained);
         }
         observations
     });

@@ -2201,6 +2201,8 @@ pub enum Data {
     VoiceCallCommand(CmVoiceCallCommand),
     FileTransferLog((String, String)),
     CmErr(String),
+    /// The connection manager is gone, and the session waits for another one.
+    CmLost,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

@@ -230,10 +230,13 @@ control only. (tested on Linux; read elsewhere)
   seconds. (compiled; the rule is tested)
 - While nobody is logged in there is no connection manager, and a session goes on without one. It learns the rest when somebody
   has logged in. (used on Windows: a login after two minutes at the login screen, then a paste of what was copied before connecting)
-- If the connection manager does not start, control, camera, terminal and tunnels go on without it. The viewer is told once, and every
-  half minute the server tries again. Meanwhile there are no chat, no calls and, on Windows, no clipboard from there, and
-  somebody at the computer sees the number of connections only at the tray icon and can end none. A file transfer needs the manager,
-  which reads and writes with the rights of the user, and ends. (tested)
+- If the connection manager does not start or is lost, control, camera, terminal and tunnels go on without it, and a running call ends.
+  The viewer is told once, and the server tries again after half a minute, or after a second if the manager had worked for longer.
+  Meanwhile there are no chat, no calls and, on Windows, no clipboard from there and no pasting of files into it, and somebody at the
+  computer sees the number of connections only at the tray icon and can end none. A file transfer needs the manager, which reads and
+  writes with the rights of the user, and ends. (tested)
+- A manager that cannot be reached for 45 seconds is ended before the next one starts, also under other sessions. On Linux one that
+  hangs after its start still seems to be reached. (tested)
 - A request for a display that has just been unplugged waits for it and does not end the session.
 - When the main monitor is unplugged or switched off, the next session begins with the one that is left. With a host up to `hardened.6`,
   which goes on naming the former one, the viewer asks for the first. (tested on Linux with displays that do not exist; not with real
@@ -631,6 +634,9 @@ about the network that were corrected and have not run again. The rest of this l
 4. A folder in `ProgramData` that somebody has planted before the installation, with links or open handles, and a planted `msi.dll` beside the
    setup.
 5. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
+6. For `hardened.8`: a Ctrl+P that the remote user types, for example to print, ends privacy mode. The screen of the computer is then
+   visible to everybody there, and the program does not get the keys.
+7. For `hardened.8`: if the server process is killed while the wallpaper is hidden, the desktop stays black.
 
 Known limits:
 
@@ -642,8 +648,8 @@ Known limits:
 - A package that is given to `msiexec` by hand in the RustDesk terminal depends on the terminal, which ends with the service.
 - A user who creates the folder in `ProgramData` before the first installation and keeps it open can make that installation
   fail. He gains nothing else.
-- In privacy mode a new screen is bare for up to 0.1 seconds, the mouse pointer stays visible, screen readers still speak, a program of
-  the logged-in user can record the session, and a Ctrl+P that the remote user types ends it too.
+- In privacy mode a new screen is bare for up to 0.1 seconds, the mouse pointer stays visible, screen readers still speak, and a program of
+  the logged-in user can record the session.
 
 ## macOS and iOS
 

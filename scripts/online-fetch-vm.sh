@@ -132,9 +132,12 @@ elif [ "$REQUEST" = --maintenance-stage-polkit-runtime-candidate ] \
     readonly OVERLAY_SIZE=8G
     readonly VM_MEMORY=4096
 elif [ "$REQUEST" = --maintenance-stage-flutter-plugin-cache ]; then
-    readonly VM_TIMEOUT_SECONDS=900
+    # The SDK, the project and both caches are on the guest's disk. Memory holds one container
+    # that is limited to 2 GiB, tmpfs included, and 1 GiB for the kernel, Docker and BuildKit.
+    # Model tests do more with the same SDK image and cache in smaller guests.
+    readonly VM_TIMEOUT_SECONDS=1200
     readonly OVERLAY_SIZE=12G
-    readonly VM_MEMORY=12288
+    readonly VM_MEMORY=3072
 elif [ "$REQUEST" = --maintenance-probe-android-candidate-gradle ]; then
     readonly VM_TIMEOUT_SECONDS=900
     readonly OVERLAY_SIZE=8G

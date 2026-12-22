@@ -10163,7 +10163,7 @@ ra6_clean 'pam::Client|try_start_x_session|start_x_session|start_x11|add_xauth_c
 # (login_failure_check.rs DELETED: FailureScope / TerminalOsLogin / evaluate_os_credential_policy /
 # record_os_credential_failure / try_acquire_os_credential_login_gate, plus the connection.rs
 # check_failure / update_failure_with_scope shims — R-T15b had already excised LOGIN_FAILURES, so
-# CPace GUESS_FAILURES (R-P14c) is the sole online-guess limiter). CreateProcessWithLogonW is R-X9.
+# direct_service::guesses (R-S10) is the sole online-guess limiter). CreateProcessWithLogonW is R-X9.
 ra6_clean 'should_use_terminal_os_login_scope|prepare_terminal_login_for_authorization|handle_administrator_check|get_logon_user_token|is_user_token_admin|LogonUserW|FailureScope|TerminalOsLogin|TERMINAL_OS_LOGIN_FAILED_MSG|try_acquire_os_credential_login_gate|evaluate_os_credential_policy|record_os_credential_failure|update_failure_with_scope|check_failure_with_scope' 'R-X8 terminal OS-login second-credential + its FailureScope/login_failure_check limiter subsystem' || rc=1
 # R-X9: the peer-triggered elevation feature is FULLY excised — a connected peer can no longer ask
 # the controlled box to spawn a SYSTEM service. BOTH routes are gone: the OS-credential path (peer
@@ -11935,37 +11935,15 @@ if [ -n "$r_t10_missing" ]; then
 else
   echo "  ok  R-T10 TCP keepalive set on accepted peer sockets (SockRef + TcpKeepalive, app deadline primary)"
 fi
-# R-T15(b) / R-S10: the inherited LOGIN_FAILURES limiter — unbounded-growth / never-decaying /
-# full-IPv6-keyed, and on dead paths (the legacy unkeyed/salted-hash login is gone) — MUST be
-# excised so the live online-guess limiter is unambiguously the bounded, decaying, per-v4-source
-# GUESS_FAILURES in cpace.rs (R-P14c). Gate: no LOGIN_FAILURES reference remains in CODE (the
-# excision-documenting comments are allowed), and GUESS_FAILURES (the live limiter) is still present.
+# R-T15(b) / R-S10: the inherited LOGIN_FAILURES limiter, which grew without bound, must stay out.
 r_t15b_missing=
 grep -q 'static ref LOGIN_FAILURES' src/server/connection.rs && r_t15b_missing="$r_t15b_missing static-present!"
 grep -q 'fn check_failure_ipv6_prefix' src/server/connection.rs && r_t15b_missing="$r_t15b_missing ipv6-helper-present!"
 grep -q 'fn get_ipv6_prefixes' src/server/connection.rs && r_t15b_missing="$r_t15b_missing prefixes-helper-present!"
-grep -q 'GUESS_FAILURES' libs/hbb_common/src/cpace.rs || r_t15b_missing="$r_t15b_missing guess-failures-MISSING!"
 if [ -z "$r_t15b_missing" ]; then
-  echo "  ok  R-T15(b) LOGIN_FAILURES limiter excised (GUESS_FAILURES remains the live limiter)"
+  echo "  ok  R-T15(b) LOGIN_FAILURES limiter excised"
 else
   echo "  FAIL R-T15(b): excision incomplete:$r_t15b_missing"; rc=1
-fi
-# R-S10(b): the live online-guess limiter (GUESS_FAILURES, cpace.rs) MUST be bounded by VALUE, not just
-# present — a HARD entry-count ceiling (MAX_TRACKED_SOURCES) with oldest-window eviction ON TOP of the
-# time-eviction, plus a finite per-source threshold and window. Value-assert the named constants + the
-# eviction path + the flood-cap KAT (cpace_it/tests/guess_limiter_cap.rs, run under -p cpace_it above),
-# so a regression to unbounded / never-decaying tracking fails closed (presence-only would not catch it).
-r_s10b=
-grep -qE '^const MAX_TRACKED_SOURCES: usize = 8192;'                  libs/hbb_common/src/cpace.rs || r_s10b="$r_s10b no-8192-cap"
-grep -qE 'while map\.len\(\) > MAX_TRACKED_SOURCES'                   libs/hbb_common/src/cpace.rs || r_s10b="$r_s10b no-cap-eviction"
-grep -qE '^const MAX_GUESSES_PER_WINDOW: u32 = 10;'                   libs/hbb_common/src/cpace.rs || r_s10b="$r_s10b no-threshold-value"
-grep -qE '^const GUESS_WINDOW: Duration = Duration::from_secs\(60\);' libs/hbb_common/src/cpace.rs || r_s10b="$r_s10b no-window-value"
-grep -qE 'map\.retain'                                               libs/hbb_common/src/cpace.rs || r_s10b="$r_s10b no-time-eviction"
-[ -f libs/cpace_it/tests/guess_limiter_cap.rs ]                                                   || r_s10b="$r_s10b no-cap-KAT"
-if [ -z "$r_s10b" ]; then
-  echo "  ok  R-S10(b) online-guess limiter bounded by value (8192-source cap + oldest-eviction + 10/60s + KAT)"
-else
-  echo "  FAIL R-S10(b): limiter bound weakened:$r_s10b"; rc=1
 fi
 # R-T4 (§20): per-connection cleanup and external notification MUST run on cancellation, so the
 # synchronous cleanup lives in Connection::Drop (which Rust runs when the run-loop future is dropped

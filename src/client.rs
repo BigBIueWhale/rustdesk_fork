@@ -506,7 +506,13 @@ impl Client {
 
         // to-do: remember the port for each peer, so that we can retry easier
         let mut stream = connect_tcp_local(target, None, CONNECT_TIMEOUT).await?;
-        Self::key_initiator(&derived_prs, &mut stream).await?;
+        let id = interface.get_lch().read().unwrap().id.clone();
+        let ticket = PeerConfig::load(&id).ticket();
+        if let Some(next) = Self::key_initiator(&derived_prs, ticket, &mut stream).await? {
+            if let Err(error) = PeerConfig::set_ticket(&id, next) {
+                log::warn!("The next connection will be one of a stranger until it is keyed: {error}");
+            }
+        }
         if onboarding {
             // R-S9/R-P1/R-S16: stage the DERIVED Argon2id PRS (never the plaintext) so the peer-info
             // save path persists the memory-hard viewer twin — and a fresh re-entry OVERWRITES a stale
@@ -554,20 +560,26 @@ impl Client {
     /// any application message. All memory-hard credential preparation has already completed, so
     /// the responder's first-frame deadline measures transport/peer progress rather than local
     /// Argon2id work.
-    async fn key_initiator(prs: &str, conn: &mut Stream) -> Result<(), ViewerKeyingError> {
+    ///
+    /// `ticket` is what this returned after an earlier connection to the same computer.
+    async fn key_initiator(
+        prs: &str,
+        ticket: Option<hbb_common::cpace::Ticket>,
+        conn: &mut Stream,
+    ) -> Result<Option<hbb_common::cpace::Ticket>, ViewerKeyingError> {
         if prs.is_empty() {
             return Err(ViewerKeyingError::MissingCredential);
         }
-        let keys = {
+        let (keys, next_ticket) = {
             let Some(fs) = conn.as_framed_tcp_mut() else {
                 return Err(ViewerKeyingError::UnsupportedTransport);
             };
-            hbb_common::cpace::run_initiator(fs, prs)
+            hbb_common::cpace::run_initiator_with_ticket(fs, prs, ticket)
                 .await
                 .map_err(ViewerKeyingError::Handshake)?
         };
         conn.set_session_keys(keys);
-        Ok(())
+        Ok(next_ticket)
     }
 
     #[inline]

@@ -30,6 +30,7 @@ use pake::{
 };
 use protobuf::Message as _;
 use sodiumoxide::crypto::secretbox::{self, Key, Nonce};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Per-step bounded I/O deadline (R-P14b). Matches the inherited
@@ -114,6 +115,23 @@ impl From<PakeError> for HandshakeError {
 
 type HResult<T> = Result<T, HandshakeError>;
 
+/// What a viewer gets once it has proved the password, and shows when it comes back. The controlled
+/// side then knows it before the proof, so the wrong passwords of others do not count against it
+/// (R-S10). It is no credential, and it goes over the network in the clear: it is not part of the
+/// CPace transcript, and without it the handshake is the same.
+pub type Ticket = [u8; 48];
+
+fn to_ticket(bytes: &[u8]) -> HResult<Option<Ticket>> {
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    exact(bytes).map(Some)
+}
+
+fn from_ticket(ticket: Option<Ticket>) -> Bytes {
+    ticket.map_or_else(Bytes::new, |ticket| Bytes::copy_from_slice(&ticket))
+}
+
 /// The completed handshake's transcript: the full 32-byte `sid` (`sid_a ‖ sid_b`)
 /// and both ephemeral public elements `Ya`, `Yb`. Reconstructed from the `Step`
 /// messages the driver already exchanged — the pake state machine needs no extra
@@ -174,11 +192,12 @@ fn to_step4(p: &CpaceStep4) -> HResult<Step4> {
     })
 }
 
-fn from_step1(s: &Step1) -> Cpace {
+fn from_step1(s: &Step1, ticket: Option<Ticket>) -> Cpace {
     Cpace {
         union: Some(CpaceUnion::Step1(CpaceStep1 {
             sid_a: Bytes::copy_from_slice(&s.sid_a),
             ad_a: Bytes::copy_from_slice(&s.ada),
+            ticket: from_ticket(ticket),
             ..Default::default()
         })),
         ..Default::default()
@@ -205,10 +224,11 @@ fn from_step3(s: &Step3) -> Cpace {
         ..Default::default()
     }
 }
-fn from_step4(s: &Step4) -> Cpace {
+fn from_step4(s: &Step4, ticket: Option<Ticket>) -> Cpace {
     Cpace {
         union: Some(CpaceUnion::Step4(CpaceStep4 {
             tb: Bytes::copy_from_slice(&s.tb),
+            ticket: from_ticket(ticket),
             ..Default::default()
         })),
         ..Default::default()
@@ -299,7 +319,10 @@ async fn write_stranger(stream: &mut (impl AsyncWrite + Unpin), message: Cpace) 
 }
 
 /// A viewer's step ①. It proves nothing, and answering it costs a scalar multiplication.
-pub struct Greeting(Step1);
+pub struct Greeting {
+    step1: Step1,
+    pub ticket: Option<Ticket>,
+}
 
 /// Wait for step ① of a connection that was just accepted.
 pub async fn receive_greeting(stream: &mut (impl AsyncRead + Unpin)) -> HResult<Greeting> {
@@ -307,7 +330,10 @@ pub async fn receive_greeting(stream: &mut (impl AsyncRead + Unpin)) -> HResult<
         .await
         .unwrap_or(Err(HandshakeError::Io))?;
     match first.union {
-        Some(CpaceUnion::Step1(step1)) => to_step1(&step1).map(Greeting),
+        Some(CpaceUnion::Step1(step1)) => Ok(Greeting {
+            ticket: to_ticket(&step1.ticket)?,
+            step1: to_step1(&step1)?,
+        }),
         _ => Err(HandshakeError::Protocol),
     }
 }
@@ -326,7 +352,7 @@ pub struct Proof(Step3);
 pub async fn answer_greeting(
     stream: &mut (impl AsyncWrite + Unpin),
     password: &str,
-    Greeting(step1): Greeting,
+    Greeting { step1, .. }: Greeting,
 ) -> HResult<Challenge> {
     let (responder, step2) = Responder::new(password, CI_PORT)?.recv_step1(&step1)?;
     write_stranger(stream, from_step2(&step2)).await?;
@@ -345,19 +371,35 @@ impl Challenge {
         }
     }
 
-    /// Verify the viewer's tag (R-P3) before producing step ④, and return the two role-oriented keys
-    /// (the controlled side seals with `k_s2c` and opens with `k_c2s`) and the transcript that binds
-    /// this PAKE session. The caller passes any failure to [`record_handshake_failure`], which alone
-    /// owns the R-P14c limiter taxonomy.
-    pub async fn check(
+    /// Verify the viewer's tag (R-P3) before producing step ④. Only the failure of this is an online
+    /// password guess (R-P14c), and only if [`HandshakeError::is_password_guess`] says so.
+    pub fn check(self, Proof(step3): Proof) -> HResult<Confirmation> {
+        let (keys, step4) = self.responder.recv_step3(&step3)?;
+        Ok(Confirmation {
+            keys,
+            step4,
+            transcript: Transcript::from_steps(&self.step1, &self.step2, &step3),
+        })
+    }
+}
+
+/// The responder knows that the viewer has the password.
+pub struct Confirmation {
+    keys: DirectionalKeys,
+    step4: Step4,
+    transcript: Transcript,
+}
+
+impl Confirmation {
+    /// Send step ④, and return the two role-oriented keys (the controlled side seals with `k_s2c`
+    /// and opens with `k_c2s`) and the transcript that binds this PAKE session.
+    pub async fn send(
         self,
         stream: &mut (impl AsyncWrite + Unpin),
-        Proof(step3): Proof,
+        ticket: Option<Ticket>,
     ) -> HResult<(DirectionalKeys, Transcript)> {
-        let (keys, step4) = self.responder.recv_step3(&step3)?;
-        write_stranger(stream, from_step4(&step4)).await?;
-        let transcript = Transcript::from_steps(&self.step1, &self.step2, &step3);
-        Ok((keys, transcript))
+        write_stranger(stream, from_step4(&self.step4, ticket)).await?;
+        Ok((self.keys, self.transcript))
     }
 }
 
@@ -386,7 +428,7 @@ pub async fn run_responder_with_transcript(
         let greeting = receive_greeting(stream).await?;
         let challenge = answer_greeting(stream, password, greeting).await?;
         let proof = challenge.receive_proof(stream).await?;
-        challenge.check(stream, proof).await
+        challenge.check(proof)?.send(stream, None).await
     })
     .await
     .unwrap_or(Err(HandshakeError::Io))
@@ -395,9 +437,21 @@ pub async fn run_responder_with_transcript(
 /// Drive the initiator handshake and return only the keys — a convenience over
 /// [`run_initiator_with_transcript`] for callers that need no transcript.
 pub async fn run_initiator(stream: &mut FramedStream, password: &str) -> HResult<DirectionalKeys> {
-    run_initiator_with_transcript(stream, password)
+    initiate(stream, password, None)
         .await
-        .map(|(keys, _)| keys)
+        .map(|(keys, ..)| keys)
+}
+
+/// Drive the initiator handshake with the ticket of an earlier session, if there is one, and return
+/// the keys and the next ticket.
+pub async fn run_initiator_with_ticket(
+    stream: &mut FramedStream,
+    password: &str,
+    ticket: Option<Ticket>,
+) -> HResult<(DirectionalKeys, Option<Ticket>)> {
+    initiate(stream, password, ticket)
+        .await
+        .map(|(keys, _, ticket)| (keys, ticket))
 }
 
 /// Drive the initiator (viewer) handshake to completion and return the two
@@ -407,13 +461,23 @@ pub async fn run_initiator_with_transcript(
     stream: &mut FramedStream,
     password: &str,
 ) -> HResult<(DirectionalKeys, Transcript)> {
+    initiate(stream, password, None)
+        .await
+        .map(|(keys, transcript, _)| (keys, transcript))
+}
+
+async fn initiate(
+    stream: &mut FramedStream,
+    password: &str,
+    ticket: Option<Ticket>,
+) -> HResult<(DirectionalKeys, Transcript, Option<Ticket>)> {
     stream.set_max_packet_length(MAX_CPACE_PACKET);
     // The responder starts its deadline when it accepts, and its close takes a flight to reach us.
     // A close seen before this much time has passed therefore has another cause.
     let started = Instant::now();
     let responder_deadline = Duration::from_millis(RESPONDER_HANDSHAKE_TIMEOUT_MS);
     let (initiator, step1) = Initiator::new(password, CI_PORT)?;
-    send_cpace(stream, from_step1(&step1)).await?;
+    send_cpace(stream, from_step1(&step1, ticket)).await?;
 
     // WAIT_2: accept ONLY step ②. Initiator side (viewer, not the exposed server) — full 18 s.
     let step2 = match recv_cpace(stream, HANDSHAKE_STEP_TIMEOUT_MS).await?.union {
@@ -441,8 +505,8 @@ pub async fn run_initiator_with_transcript(
         }
         Some(Err(_)) | None => return Err(HandshakeError::Io),
     };
-    let step4 = match step4_message.union {
-        Some(CpaceUnion::Step4(s)) => to_step4(&s)?,
+    let (step4, ticket) = match step4_message.union {
+        Some(CpaceUnion::Step4(s)) => (to_step4(&s)?, to_ticket(&s.ticket)?),
         _ => return Err(HandshakeError::Protocol),
     };
     let keys = initiator.recv_step4(&step4)?;
@@ -450,7 +514,7 @@ pub async fn run_initiator_with_transcript(
     // for the controlled side.
     stream.set_max_packet_length(MAX_SESSION_PACKET);
     let transcript = Transcript::from_steps(&step1, &step2, &step3);
-    Ok((keys, transcript))
+    Ok((keys, transcript, ticket))
 }
 
 // ── two-key directional cipher (R-P2/R-P10) ──────────────────────────────────
@@ -820,230 +884,6 @@ mod seal_tests {
             assert_eq!(seal.write_seq, u64::MAX);
         }
         println!("CIPHER_SEAL_ALLOCATION=pass cases=3 refusals=3 nonce=preserved retries=exact wire=unchanged exhaustion=refused");
-    }
-}
-
-// ── per-source online-guess limiter (R-S10 / R-P14c) ─────────────────────────
-//
-// The PAKE permits exactly one online password guess per connection, so an
-// attacker's only lever is connection volume. This per-IP limiter caps the rate
-// of *key-confirmation failures* (the sole online-guess event, R-P14c) — checked
-// before the expensive scalar-mult so a blocked source is shed cheaply, and fed
-// ONLY by a confirmation mismatch (decode/order/AD/identity/timeout aborts MUST
-// NOT increment it, or a malformed-frame flood would trip the owner's own block).
-
-use std::collections::HashMap;
-use std::net::IpAddr;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
-
-/// Fixed (tumbling) per-source window for the online-guess limiter — NOT sliding: the window
-/// start is not advanced per failure (see `record_handshake_failure`). A retained entry blocks
-/// new admission after `MAX_GUESSES_PER_WINDOW` confirmation failures until its window expires.
-/// Already-admitted handshakes may finish afterward, and capacity eviction may retire an unexpired
-/// block. This is bounded flood shedding (R-S10), not a strict password-guess budget or authentication.
-const GUESS_WINDOW: Duration = Duration::from_secs(60);
-/// Confirmation failures allowed from one source within a window before it is shed.
-const MAX_GUESSES_PER_WINDOW: u32 = 10;
-/// R-S10(b): a HARD ceiling on the number of distinct source IPs tracked, backstopping the
-/// time-eviction in `record_handshake_failure` — so even a flood of distinct sources within one window
-/// (each must complete a PAKE and fail R-P3 to be recorded here, and v4-only per R-D5 bounds the
-/// keyspace) cannot grow the map without bound. Over the cap, the oldest-window entry is evicted,
-/// whether or not its block has expired; an evicted source is eligible for admission again.
-const MAX_TRACKED_SOURCES: usize = 8192;
-
-lazy_static::lazy_static! {
-    static ref GUESS_FAILURES: Mutex<HashMap<IpAddr, (u32, Instant)>> =
-        Mutex::new(HashMap::new());
-}
-
-/// True if `source` may attempt a handshake; false if it has exceeded the online-
-/// guess rate within the current window (R-S10). The accept loop asks before it
-/// admits the connection or spawns a task, so a blocked source costs one lookup.
-pub fn guess_limiter_allows(source: IpAddr) -> bool {
-    let source = source.to_canonical();
-    let map = GUESS_FAILURES.lock().unwrap();
-    match map.get(&source) {
-        Some(&(count, start)) if start.elapsed() < GUESS_WINDOW => count < MAX_GUESSES_PER_WINDOW,
-        _ => true, // no record, or the window has expired
-    }
-}
-
-/// Account for a failed handshake and report whether it was an online password
-/// guess. This is the only public mutation edge for the limiter: accepting the
-/// typed [`HandshakeError`] here makes the R-P14c rule structural, so a caller
-/// cannot accidentally charge malformed input, timeout, EOF, or any other
-/// non-confirmation abort against the owner's source address.
-pub fn record_handshake_failure(source: IpAddr, error: HandshakeError) -> bool {
-    if !error.is_password_guess() {
-        return false;
-    }
-
-    let source = source.to_canonical();
-    let mut map = GUESS_FAILURES.lock().unwrap();
-    let now = Instant::now();
-    match map.get_mut(&source) {
-        Some(entry) if entry.1.elapsed() < GUESS_WINDOW => entry.0 = entry.0.saturating_add(1),
-        _ => {
-            map.insert(source, (1, now));
-        }
-    }
-    // Bounded memory: drop entries whose window has long since lapsed.
-    map.retain(|_, (_, start)| start.elapsed() < GUESS_WINDOW.saturating_mul(2));
-    // R-S10(b): a hard entry-count ceiling backstops the time-eviction — under a distinct-source
-    // flood, evict the single oldest-window entry (closest to lapsing; any past GUESS_WINDOW is
-    // already un-blocked) whenever an insert pushes the map over the cap. The scan is bounded by
-    // the table capacity; it does not preserve every live block during a distinct-source flood.
-    while map.len() > MAX_TRACKED_SOURCES {
-        let oldest = map
-            .iter()
-            .min_by_key(|(_, &(_, start))| start)
-            .map(|(ip, _)| *ip);
-        match oldest {
-            Some(ip) => {
-                map.remove(&ip);
-            }
-            None => break,
-        }
-    }
-    true
-}
-
-/// Test-support introspection (R-S10(b)): how many source IPs the online-guess limiter currently
-/// tracks. Exposed (not cfg(test) — `cpace_it` is a separate crate) so the cap test can assert the
-/// MAX_TRACKED_SOURCES ceiling holds; benign in production (a count, leaks no source identity).
-#[doc(hidden)]
-pub fn guess_limiter_tracked_count() -> usize {
-    GUESS_FAILURES.lock().unwrap().len()
-}
-
-#[cfg(test)]
-mod guess_limiter_tests {
-    use super::*;
-    use std::net::Ipv4Addr;
-
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    #[test]
-    fn expired_window_recovers_without_success_or_restart() {
-        let _serial = TEST_LOCK.lock().unwrap();
-        let address = Ipv4Addr::new(198, 51, 100, 250);
-        let forms = [IpAddr::V4(address), IpAddr::V6(address.to_ipv6_mapped())];
-        let other = Ipv4Addr::new(198, 51, 100, 251);
-        let unrelated = [IpAddr::V4(other), IpAddr::V6(other.to_ipv6_mapped())];
-        for attempt in 0..10 {
-            assert!(forms.iter().all(|source| guess_limiter_allows(*source)));
-            assert!(record_handshake_failure(forms[attempt % 2], HandshakeError::Confirmation));
-        }
-        let blocked_at = Instant::now();
-        for checkpoint in 0..3 {
-            if checkpoint != 0 {
-                std::thread::sleep(Duration::from_secs(20));
-            }
-            for source in forms {
-                assert!(!guess_limiter_allows(source));
-                for error in [HandshakeError::Io, HandshakeError::Protocol,
-                    HandshakeError::Pake, HandshakeError::PeerConfirmationUnavailable] {
-                    assert!(!record_handshake_failure(source, error));
-                }
-            }
-            assert!(unrelated.iter().all(|source| guess_limiter_allows(*source)));
-            println!("GUESS_LIMITER_EXPIRY_STAGE=checkpoint:{checkpoint} elapsed_ms:{} blocked:true unrelated:allowed",
-                blocked_at.elapsed().as_millis());
-        }
-        std::thread::sleep(Duration::from_millis(20_020));
-        let elapsed = blocked_at.elapsed();
-        assert!(elapsed >= Duration::from_secs(60));
-        assert!(forms.iter().all(|source| guess_limiter_allows(*source)),
-            "a blocked source must recover without success or process restart");
-        for attempt in 0..10 {
-            assert!(forms.iter().all(|source| guess_limiter_allows(*source)),
-                "an expired counter must start a fresh failure budget");
-            assert!(record_handshake_failure(forms[(attempt + 1) % 2], HandshakeError::Confirmation));
-        }
-        assert!(forms.iter().all(|source| !guess_limiter_allows(*source)));
-        assert!(unrelated.iter().all(|source| guess_limiter_allows(*source)));
-        println!("GUESS_LIMITER_EXPIRY=pass elapsed_ms:{} non_guesses:24 recovered:both fresh_budget:10 reblocked:both unrelated:allowed clock:real",
-            elapsed.as_millis());
-    }
-
-    #[test]
-    fn mapped_sources_share_one_guess_budget() {
-        let _serial = TEST_LOCK.lock().unwrap();
-        let mut blocked_cases = 0;
-        for mode in 0..4 {
-            let address = Ipv4Addr::new(198, 51, 100, 220 + mode);
-            let forms = [IpAddr::V4(address), IpAddr::V6(address.to_ipv6_mapped())];
-            let other = Ipv4Addr::new(198, 51, 100, 240 + mode);
-            let unrelated = [IpAddr::V4(other), IpAddr::V6(other.to_ipv6_mapped())];
-            assert!(forms.iter().all(|source| guess_limiter_allows(*source)));
-            for attempt in 0..9 {
-                let index = match mode {
-                    0 => 0,
-                    1 => 1,
-                    2 => attempt % 2,
-                    _ => (attempt + 1) % 2,
-                };
-                assert!(record_handshake_failure(forms[index], HandshakeError::Confirmation));
-            }
-            for source in forms {
-                for error in [HandshakeError::Io, HandshakeError::Protocol,
-                    HandshakeError::Pake, HandshakeError::PeerConfirmationUnavailable] {
-                    assert!(!record_handshake_failure(source, error));
-                }
-                assert!(guess_limiter_allows(source), "non-guess errors consumed the tenth slot");
-            }
-            let final_index = match mode { 0 | 3 => 0, _ => 1 };
-            assert!(record_handshake_failure(forms[final_index], HandshakeError::Confirmation));
-            let blocked = forms.iter().all(|source| !guess_limiter_allows(*source));
-            blocked_cases += usize::from(blocked);
-            assert!(unrelated.iter().all(|source| guess_limiter_allows(*source)));
-            println!("GUESS_LIMITER_ALIAS_CASE=mode:{mode} failures:10 both_blocked:{blocked} non_guesses:8 unrelated:allowed");
-        }
-        let map = GUESS_FAILURES.lock().unwrap();
-        let entries = (220..224).map(|last| {
-            let address = Ipv4Addr::new(198, 51, 100, last);
-            [IpAddr::V4(address), IpAddr::V6(address.to_ipv6_mapped())]
-                .iter().filter(|source| map.contains_key(*source)).count()
-        }).sum::<usize>();
-        println!("GUESS_LIMITER_ALIAS=cases:4 blocked:{blocked_cases} entries:{entries}");
-        assert_eq!(blocked_cases, 4, "both representations must share the same failure budget");
-        assert_eq!(entries, 4, "one source must occupy exactly one map entry");
-    }
-
-    #[test]
-    fn distinct_source_flood_bounds_retained_state() {
-        let _serial = TEST_LOCK.lock().unwrap();
-        let started = Instant::now();
-        let oldest = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 200));
-        let unrelated = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 200));
-        for _ in 0..10 {
-            assert!(record_handshake_failure(oldest, HandshakeError::Confirmation));
-        }
-        assert!(!guess_limiter_allows(oldest));
-        let mut peak = guess_limiter_tracked_count();
-        let source = |index: u32| IpAddr::V4(Ipv4Addr::from(0x0a00_0000 + index));
-        for index in 0..9000 {
-            assert!(record_handshake_failure(source(index), HandshakeError::Confirmation));
-            let retained = guess_limiter_tracked_count();
-            peak = peak.max(retained);
-            assert!(retained <= 8192, "source {index} exceeded the retained-entry cap");
-            assert!(guess_limiter_allows(unrelated));
-        }
-        assert_eq!(guess_limiter_tracked_count(), 8192);
-        // Observe eviction separately from expiry; no test clock or map state is substituted.
-        assert!(started.elapsed() < Duration::from_secs(60));
-        let evicted_block_allows = guess_limiter_allows(oldest);
-        let recent = source(8999);
-        for _ in 1..10 {
-            assert!(guess_limiter_allows(recent));
-            assert!(record_handshake_failure(recent, HandshakeError::Confirmation));
-        }
-        assert!(!guess_limiter_allows(recent));
-        assert!(guess_limiter_allows(unrelated));
-        assert_eq!(guess_limiter_tracked_count(), 8192);
-        println!("GUESS_LIMITER_CAPACITY=pass sources:9000 peak:{peak} retained:8192 evicted_block_allows:{evicted_block_allows} recent:blocked unrelated:allowed elapsed_ms:{}",
-            started.elapsed().as_millis());
     }
 }
 

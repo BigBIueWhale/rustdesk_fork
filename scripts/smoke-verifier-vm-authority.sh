@@ -69,7 +69,6 @@ X11_CURSOR_IMAGE_ONLY=0
 LINUX_RECEIVER_PROFILE=focused
 PEER_BUILD_PROFILE=default
 SERVICE_ARTIFACT_ONLY=0
-SERVER_GUESS_LIMITER=0
 CM_DIRECTORY_DOWNLOAD=0
 LIFECYCLE_ARTIFACT=
 LIFECYCLE_ARTIFACT_SHA256=
@@ -138,7 +137,7 @@ case "$#:${1:-}" in
             && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
             || { echo 'verifier-VM input/run overrides are lifecycle-internal' >&2; exit 2; }
         ;;
-    1:--hbb-common-fs|1:--linux-logind-tests|1:--linux-fuse-read-tests|1:--file-send-digest-tests|1:--file-send-log-tests|1:--file-metadata-tests|1:--writer-retirement-tests|1:--version-number-tests|1:--nfc-conformance-tests|1:--prs-derivation-tests|1:--guess-limiter-tests|1:--config-options-tests|1:--compression-tests|1:--file-logging-tests|1:--protobuf-parser-tests|1:--tcp-key-transition-tests)
+    1:--hbb-common-fs|1:--linux-logind-tests|1:--linux-fuse-read-tests|1:--file-send-digest-tests|1:--file-send-log-tests|1:--file-metadata-tests|1:--writer-retirement-tests|1:--version-number-tests|1:--nfc-conformance-tests|1:--prs-derivation-tests|1:--config-options-tests|1:--compression-tests|1:--file-logging-tests|1:--protobuf-parser-tests|1:--tcp-key-transition-tests)
         [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
             && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
             || { echo 'focused Rust-test input/run overrides are forbidden' >&2; exit 2; }
@@ -161,8 +160,6 @@ case "$#:${1:-}" in
             RUST_TEST_PROFILE=nfc-conformance
         elif [ "$1" = --prs-derivation-tests ]; then
             RUST_TEST_PROFILE=prs-derivation
-        elif [ "$1" = --guess-limiter-tests ]; then
-            RUST_TEST_PROFILE=guess-limiter
         elif [ "$1" = --config-options-tests ]; then
             RUST_TEST_PROFILE=config-options
         elif [ "$1" = --compression-tests ]; then
@@ -624,7 +621,7 @@ case "$#:${1:-}" in
             || { echo 'host network test input/run overrides are forbidden' >&2; exit 2; }
         MODE=host-network-tests
         ;;
-    5:--linux-service-receiver-tests|5:--linux-service-convergence-failure-tests|5:--linux-service-notification-failure-tests|5:--linux-service-network-drain-tests|5:--linux-service-authorization-timeout-tests|5:--linux-service-committed-requester-exit-tests|5:--linux-service-startup-tests|5:--linux-service-incumbent-tests|5:--linux-service-collision-tests|5:--linux-service-exclusive-tests|5:--linux-service-desktop-exclusive-tests|5:--linux-service-crash-tests|5:--linux-service-child-crash-tests|5:--linux-service-parent-death-tests|5:--linux-service-handoff-tests|5:--linux-service-stopped-child-tests|5:--linux-service-record-cleanup-tests|5:--linux-service-recovery-refusal-tests|5:--linux-service-openrc-tests|5:--linux-service-limiter-tests)
+    5:--linux-service-receiver-tests|5:--linux-service-convergence-failure-tests|5:--linux-service-notification-failure-tests|5:--linux-service-network-drain-tests|5:--linux-service-authorization-timeout-tests|5:--linux-service-committed-requester-exit-tests|5:--linux-service-startup-tests|5:--linux-service-incumbent-tests|5:--linux-service-collision-tests|5:--linux-service-exclusive-tests|5:--linux-service-desktop-exclusive-tests|5:--linux-service-crash-tests|5:--linux-service-child-crash-tests|5:--linux-service-parent-death-tests|5:--linux-service-handoff-tests|5:--linux-service-stopped-child-tests|5:--linux-service-record-cleanup-tests|5:--linux-service-recovery-refusal-tests|5:--linux-service-openrc-tests)
         [ "$2" = --peer-commit ] && [ "$4" = --peer-manifest-sha256 ] \
             && [[ "$3" =~ ^[0-9a-f]{40}$ ]] && [[ "$5" =~ ^[0-9a-f]{64}$ ]] \
             && [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
@@ -660,8 +657,6 @@ case "$#:${1:-}" in
             LINUX_RECEIVER_PROFILE=handoff
         elif [ "$1" = --linux-service-openrc-tests ]; then
             LINUX_RECEIVER_PROFILE=openrc
-        elif [ "$1" = --linux-service-limiter-tests ]; then
-            LINUX_RECEIVER_PROFILE=limiter
         elif [ "$1" = --linux-service-stopped-child-tests ]; then
             LINUX_RECEIVER_PROFILE=stopped-child
         elif [ "$1" = --linux-service-record-cleanup-tests ]; then
@@ -714,7 +709,7 @@ case "$#:${1:-}" in
             *) echo 'unknown X11 shard' >&2; exit 2 ;;
         esac
         ;;
-    1:--android-peer-build|1:--linux-service-build|1:--linux-service-artifact-build|1:--linux-server-limiter-tests)
+    1:--android-peer-build|1:--linux-service-build|1:--linux-service-artifact-build)
         [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
             && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
             || { echo 'Android peer-build input/run overrides are forbidden' >&2; exit 2; }
@@ -722,9 +717,7 @@ case "$#:${1:-}" in
         if [ "$1" != --android-peer-build ]; then
             PEER_BUILD_PROFILE=bounded
         fi
-        if [ "$1" = --linux-server-limiter-tests ]; then
-            SERVER_GUESS_LIMITER=1
-        elif [ "$1" = --linux-service-artifact-build ]; then
+        if [ "$1" = --linux-service-artifact-build ]; then
             SERVICE_ARTIFACT_ONLY=1
         fi
         ;;
@@ -980,7 +973,6 @@ case "$#:${1:-}" in
         printf 'Focused macOS cursor adapter compilation: %s --apple-conform --cursor-compile\n' "${0##*/}" >&2
         printf 'Focused macOS file-mode compilation: %s --apple-conform --file-mode-compile\n' "${0##*/}" >&2
         printf 'Current-source CM file replay: %s --cm-file-replay [--directory-download]\n' "${0##*/}" >&2
-        printf 'Current-source native server limiter: %s --linux-server-limiter-tests\n' "${0##*/}" >&2
         printf 'Focused production frame-queue runtime: %s --flutter-model-tests --frame-queue\n' "${0##*/}" >&2
         printf 'Focused direct-address validation: %s --flutter-model-tests --direct-address\n' "${0##*/}" >&2
         printf 'Focused password keyboard policy: %s --flutter-model-tests --password-fields\n' "${0##*/}" >&2
@@ -1026,7 +1018,6 @@ case "$#:${1:-}" in
         printf 'Installed Linux authorization deadline: %s --linux-service-authorization-timeout-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
         printf 'Installed Linux admitted requester exit: %s --linux-service-committed-requester-exit-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
         printf 'Installed-layout OpenRC lifecycle: %s --linux-service-openrc-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
-        printf 'Installed-service limiter recovery: %s --linux-service-limiter-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
         printf 'Installed Linux IPC startup: %s --linux-service-startup-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
         printf 'Bounded Linux service artifacts (compile only): %s --linux-service-artifact-build\n' "${0##*/}" >&2
         printf 'Installed Linux live IPC preservation: %s --linux-service-incumbent-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
@@ -1052,7 +1043,6 @@ case "$#:${1:-}" in
         printf 'Optimized peer version arithmetic: %s --version-number-tests\n' "${0##*/}" >&2
         printf 'Unicode 15.1 NFC conformance: %s --nfc-conformance-tests\n' "${0##*/}" >&2
         printf 'Independent password derivation: %s --prs-derivation-tests\n' "${0##*/}" >&2
-        printf 'Source limiter admission and real-time recovery: %s --guess-limiter-tests\n' "${0##*/}" >&2
         printf 'Buffered TCP key transition: %s --tcp-key-transition-tests\n' "${0##*/}" >&2
         printf 'Shared and file-block decompression: %s --compression-tests\n' "${0##*/}" >&2
         printf 'Ordinary option persistence: %s --config-options-tests [--service-root]\n' "${0##*/}" >&2
@@ -5728,8 +5718,6 @@ elif [ "$MODE" = linux-service-receiver-tests ]; then
         linux_receiver_guest_flag=--linux-service-handoff-tests
     elif [ "$LINUX_RECEIVER_PROFILE" = openrc ]; then
         linux_receiver_guest_flag=--linux-service-openrc-tests
-    elif [ "$LINUX_RECEIVER_PROFILE" = limiter ]; then
-        linux_receiver_guest_flag=--linux-service-limiter-tests
     elif [ "$LINUX_RECEIVER_PROFILE" = stopped-child ]; then
         linux_receiver_guest_flag=--linux-service-stopped-child-tests
     elif [ "$LINUX_RECEIVER_PROFILE" = record-cleanup ]; then
@@ -5779,8 +5767,6 @@ elif [ "$MODE" = hbb-common-fs ]; then
         guest_invocation+=' --nfc-conformance'
     elif [ "$RUST_TEST_PROFILE" = prs-derivation ]; then
         guest_invocation+=' --prs-derivation'
-    elif [ "$RUST_TEST_PROFILE" = guess-limiter ]; then
-        guest_invocation+=' --guess-limiter'
     elif [ "$RUST_TEST_PROFILE" = compression ]; then
         guest_invocation+=' --compression'
     elif [ "$RUST_TEST_PROFILE" = file-logging ]; then
@@ -5833,9 +5819,7 @@ elif [ "$MODE" = android-owner-tests ]; then
     guest_invocation+=" --android-owner-tests /mnt/rustdesk-verifier-inputs/source.tar $ANDROID_OWNER_SOURCE_COMMIT $ANDROID_OWNER_SOURCE_TREE $ANDROID_OWNER_SOURCE_ARCHIVE_SHA256"
 elif [ "$MODE" = android-peer-build ]; then
     guest_invocation+=" --android-peer-build /mnt/rustdesk-verifier-inputs/source.tar $ANDROID_EMULATOR_SOURCE_COMMIT $ANDROID_EMULATOR_SOURCE_TREE $ANDROID_EMULATOR_SOURCE_ARCHIVE_SHA256"
-    if [ "$SERVER_GUESS_LIMITER" -eq 1 ]; then
-        guest_invocation+=" --linux-server-limiter-tests"
-    elif [ "$SERVICE_ARTIFACT_ONLY" -eq 1 ]; then
+    if [ "$SERVICE_ARTIFACT_ONLY" -eq 1 ]; then
         guest_invocation+=" --linux-service-artifact-build"
     elif [ "$PEER_BUILD_PROFILE" = bounded ]; then
         guest_invocation+=" --linux-service-build"
@@ -6557,10 +6541,7 @@ elif [ "$MODE" = linux-service-receiver-tests ]; then
     linux_receiver_binary_sha=$(/usr/bin/sha256sum "$ANDROID_PEER_INPUT_ROOT/rustdesk" | /usr/bin/awk '{print $1}')
     linux_receiver_probe_sha=$(/usr/bin/sha256sum "$ANDROID_PEER_INPUT_ROOT/probe_client" | /usr/bin/awk '{print $1}')
     require_exact_fixed_receipt 'verify-linux-service-password-ipc: source checks passed' 'supplementary password IPC source checks'
-    if [ "$LINUX_RECEIVER_PROFILE" = limiter ]; then
-        require_exact_fixed_receipt "LINUX_SERVICE_LIMITER_NATIVE=pass cases=21 logins=9 live_roundtrips=45 eof=12 threshold=10 checkpoints=0,20,40 recovered=64s source=$ANDROID_RUNTIME_PEER_COMMIT binary_sha256=$linux_receiver_binary_sha probe_sha256=$linux_receiver_probe_sha fixture=installed-layout unit=shipped logind=actual generation=unchanged credential=preserved cleanup=joined" 'installed service limiter recovery'
-        require_exact_fixed_receipt 'LINUX_SERVICE_DESKTOP_SESSION=retired logind=actual x11=owned users=removed' 'owned desktop session retirement'
-    elif [ "$LINUX_RECEIVER_PROFILE" = openrc ]; then
+    if [ "$LINUX_RECEIVER_PROFILE" = openrc ]; then
         for generation in 1 2; do
             require_exact_fixed_receipt "LINUX_OPENRC_LOGIN=pass generation=$generation uid=4002 cpace=mutual remote=peer-info probe_sha256=$linux_receiver_probe_sha" 'OpenRC owned service login'
         done
@@ -7631,8 +7612,6 @@ elif [ "$MODE" = hbb-common-fs ]; then
         hbb_receipt_kind=NFC_CONFORMANCE_VM
     elif [ "$RUST_TEST_PROFILE" = prs-derivation ]; then
         hbb_receipt_kind=PRS_DERIVATION_VM
-    elif [ "$RUST_TEST_PROFILE" = guess-limiter ]; then
-        hbb_receipt_kind=GUESS_LIMITER_VM
     elif [ "$RUST_TEST_PROFILE" = config-options ]; then
         hbb_receipt_kind=CONFIG_OPTIONS_VM
     elif [ "$RUST_TEST_PROFILE" = compression ]; then
@@ -7686,7 +7665,7 @@ elif [ "$MODE" = hbb-common-fs ]; then
             'VERSION_NUMBER_RANGE=observed cases=7 mismatches=0 controls=14' \
             'optimized peer version arithmetic'
     fi
-    if [ "$HBB_LOGIND_NATIVE" -eq 0 ] && [ "$HBB_FUSE_READ_TESTS" -eq 0 ] && [ "$HBB_SEND_DIGEST_TESTS" -eq 0 ] && [ "$RUST_TEST_PROFILE" != file-metadata ] && [ "$RUST_TEST_PROFILE" != writer-retirement ] && [ "$RUST_TEST_PROFILE" != version-number ] && [ "$RUST_TEST_PROFILE" != nfc-conformance ] && [ "$RUST_TEST_PROFILE" != prs-derivation ] && [ "$RUST_TEST_PROFILE" != guess-limiter ] && [ "$RUST_TEST_PROFILE" != config-options ] && [ "$RUST_TEST_PROFILE" != compression ] && [ "$RUST_TEST_PROFILE" != file-logging ] && [ "$RUST_TEST_PROFILE" != file-send-log ] && [ "$RUST_TEST_PROFILE" != protobuf-parser ] && [ "$RUST_TEST_PROFILE" != tcp-key-transition ]; then
+    if [ "$HBB_LOGIND_NATIVE" -eq 0 ] && [ "$HBB_FUSE_READ_TESTS" -eq 0 ] && [ "$HBB_SEND_DIGEST_TESTS" -eq 0 ] && [ "$RUST_TEST_PROFILE" != file-metadata ] && [ "$RUST_TEST_PROFILE" != writer-retirement ] && [ "$RUST_TEST_PROFILE" != version-number ] && [ "$RUST_TEST_PROFILE" != nfc-conformance ] && [ "$RUST_TEST_PROFILE" != prs-derivation ] && [ "$RUST_TEST_PROFILE" != config-options ] && [ "$RUST_TEST_PROFILE" != compression ] && [ "$RUST_TEST_PROFILE" != file-logging ] && [ "$RUST_TEST_PROFILE" != file-send-log ] && [ "$RUST_TEST_PROFILE" != protobuf-parser ] && [ "$RUST_TEST_PROFILE" != tcp-key-transition ]; then
         mapfile -t peer_probe_artifacts < <(
             /usr/bin/grep -Eo 'FILE_PEER_PROBE_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/examples/probe_client-[0-9a-f]{16} tests=5 unchanged=before-after' "$SERIAL_LOG"
         )
@@ -9229,14 +9208,7 @@ elif [ "$MODE" = android-owner-tests ]; then
         'VERIFIER_VM_CLOUD_INIT=pass' \
         'focused Android owner-state cloud-init completion marker'
 elif [ "$MODE" = android-peer-build ]; then
-    if [ "$SERVER_GUESS_LIMITER" -eq 1 ]; then
-        require_exact_fixed_receipt \
-            'VERIFIER_VM_RUN_ADMISSION=pass retained=refused file=refused symlink=refused lock=refused unsafe=refused concurrent=16 winners=1 overlap=2 writer=alone cross_root_marker=refused active_lock=retained engine_capsule=refused cleanup=joined' \
-            'native run-admission and cache-preservation regression'
-        require_exact_fixed_receipt \
-            'SERVER_GUESS_LIMITER=pass auth=cpace eof=12 threshold=10 unrelated=keyed checkpoints=0,20,40 recovered=64s server=same listener=same cleanup=server-joined' \
-            'native server limiter threshold, source isolation and real-window recovery'
-    elif [ "$SERVICE_ARTIFACT_ONLY" -eq 1 ]; then
+    if [ "$SERVICE_ARTIFACT_ONLY" -eq 1 ]; then
         require_exact_fixed_receipt \
             'LINUX_SERVICE_ARTIFACT_BUILD=pass files=7 product=not-run' \
             'bounded Linux service artifact compilation'
@@ -10764,12 +10736,7 @@ elif [ "$MODE" = ledger-token-count ]; then
     printf 'LEDGER_TOKEN_COUNT_OUTER=pass host_uid=%s commit=%s tree=%s input_sha256=%s recipe_sha256=%s network=none listeners=no-harness-addition inputs=readonly product=unexecuted cleanup=joined elapsed_seconds=%s\n' \
         "$HOST_UID" "$FOCUSED_TEST_COMMIT" "$FOCUSED_TEST_TREE" "$ledger_input_sha" "$ledger_recipe_sha" "$vm_elapsed_seconds"
 elif [ "$MODE" = linux-service-receiver-tests ]; then
-    if [ "$LINUX_RECEIVER_PROFILE" = limiter ]; then
-        printf 'LINUX_SERVICE_LIMITER_VM_OUTER=pass host_uid=%s harness=%s harness_tree=%s peer_commit=%s peer_tree=%s manifest_sha256=%s binary_sha256=%s cases=21 logins=9 live_roundtrips=45 eof=12 fixture=installed-layout unit=shipped logind=actual network=none listeners=no-harness-addition inputs=readonly-landlocked docker=retired cleanup=joined elapsed_seconds=%s\n' \
-            "$HOST_UID" "$FOCUSED_TEST_COMMIT" "$FOCUSED_TEST_TREE" \
-            "$ANDROID_RUNTIME_PEER_COMMIT" "$ANDROID_RUNTIME_PEER_TREE" \
-            "$ANDROID_RUNTIME_PEER_MANIFEST_SHA256" "$linux_receiver_binary_sha" "$vm_elapsed_seconds"
-    elif [ "$LINUX_RECEIVER_PROFILE" = openrc ]; then
+    if [ "$LINUX_RECEIVER_PROFILE" = openrc ]; then
         printf 'LINUX_OPENRC_VM_OUTER=pass host_uid=%s harness=%s harness_tree=%s peer_commit=%s peer_tree=%s manifest_sha256=%s binary_sha256=%s generations=2 restarts=1 stops=1 logins=2 fixture=installed-layout manager=openrc script=shipped logind=actual network=none listeners=no-harness-addition inputs=readonly-landlocked docker=retired cleanup=joined elapsed_seconds=%s\n' \
             "$HOST_UID" "$FOCUSED_TEST_COMMIT" "$FOCUSED_TEST_TREE" \
             "$ANDROID_RUNTIME_PEER_COMMIT" "$ANDROID_RUNTIME_PEER_TREE" \
@@ -10931,10 +10898,6 @@ elif [ "$MODE" = hbb-common-fs ]; then
             "$HBB_COMMON_FS_ARTIFACT_SHA256" "$vm_elapsed_seconds"
     elif [ "$RUST_TEST_PROFILE" = prs-derivation ]; then
         printf 'PRS_DERIVATION_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=1 artifact_sha256=%s scope=production-password-derivation network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
-            "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" \
-            "$HBB_COMMON_FS_ARTIFACT_SHA256" "$vm_elapsed_seconds"
-    elif [ "$RUST_TEST_PROFILE" = guess-limiter ]; then
-        printf 'GUESS_LIMITER_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=3 artifact_sha256=%s scope=source-accounting-capacity-and-real-time-recovery network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
             "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" \
             "$HBB_COMMON_FS_ARTIFACT_SHA256" "$vm_elapsed_seconds"
     elif [ "$RUST_TEST_PROFILE" = file-logging ]; then

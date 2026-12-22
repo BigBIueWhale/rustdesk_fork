@@ -2144,6 +2144,9 @@ pub struct PeerConfig {
     // Feed it to CPace without re-derivation; empty means no remembered credential.
     #[serde(default)]
     pub password_prs: Vec<u8>,
+    /// What the computer gave this viewer after the password (`cpace::Ticket`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ticket: Vec<u8>,
     #[serde(default)]
     pub size: Size,
     #[serde(default)]
@@ -2295,6 +2298,7 @@ impl Default for PeerConfig {
     fn default() -> Self {
         Self {
             password_prs: Default::default(), // R-S16 viewer twin
+            ticket: Default::default(),
             size: Default::default(),
             size_ft: Default::default(),
             size_pf: Default::default(),
@@ -5687,6 +5691,16 @@ impl PeerConfig {
             return Ok(());
         }
         config.password_prs.clear();
+        config.store(id)
+    }
+
+    pub fn ticket(&self) -> Option<crate::cpace::Ticket> {
+        std::convert::TryInto::try_into(&self.ticket[..]).ok()
+    }
+
+    pub fn set_ticket(id: &str, ticket: crate::cpace::Ticket) -> crate::ResultType<()> {
+        let mut config = Self::load_for_write(id)?;
+        config.ticket = ticket.to_vec();
         config.store(id)
     }
 

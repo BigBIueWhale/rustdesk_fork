@@ -747,6 +747,7 @@ message TestDelay {
 message CpaceStep1 {
   bytes sid_a = 1; // initiator's fresh 16-byte sid nonce (R-P1/R-P8)
   bytes ad_a = 2;  // associated data, fixed b"viewer" — sender-bound (R-P5)
+  bytes ticket = 3; // from step 4 of an earlier session, or empty; it proves nothing (R-S10)
 }
 message CpaceStep2 {
   bytes sid_b = 1; // responder's fresh 16-byte sid nonce
@@ -759,6 +760,7 @@ message CpaceStep3 {
 }
 message CpaceStep4 {
   bytes tb = 1; // responder key-confirmation tag, HMAC-SHA512 (64B) (R-P3)
+  bytes ticket = 2; // to be shown in step 1 next time (R-S10)
 }
 message Cpace {
   oneof union {

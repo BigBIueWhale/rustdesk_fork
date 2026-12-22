@@ -1,0 +1,352 @@
+//! Who may try a password, and how often (R-S10).
+//!
+//! Before the proof is checked, a wrong password looks like the right one. Whoever may be refused
+//! for the wrong passwords of others can therefore be kept out by them. An address alone does not
+//! tell the owner from his neighbour behind the same router, so there are two kinds of guessers:
+//!
+//! - A viewer that has proved the password before. It got a ticket then and shows it when it comes
+//!   back (`cpace::Ticket`). Only its own wrong passwords count against it.
+//! - An address, for everybody without a ticket.
+//!
+//! Five wrong passwords are free, because the owner may mistype. After them there is a pause after
+//! each one, until there was none for a day. The more guessers of a kind there are, the longer is the
+//! pause. One address can try some 2,900 passwords a day, 200 of them together some 28,800, and
+//! 5,000 of them 720,000.
+//!
+//! A ticket opens nothing, it only gives the right to try. It goes over the network in the clear.
+//! Whoever steals one can use up its guesses, and the viewer counts for its address then. It stays
+//! valid after a change of the password. A viewer that still has the former one, a forgotten tunnel for
+//! example, would otherwise use up the guesses of its address, and with them those of the owner.
+
+use super::prekey_admission::source_of;
+use hbb_common::{
+    config::Config,
+    cpace::{HandshakeError, Ticket},
+    log,
+    sodiumoxide::{
+        base64,
+        crypto::auth::hmacsha256::{self, Key, Tag},
+        randombytes::randombytes,
+    },
+};
+use std::{
+    collections::HashMap,
+    net::IpAddr,
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+
+const FREE_GUESSES: u32 = 5;
+const SHORTEST_PAUSE: Duration = Duration::from_secs(30);
+const LONGEST_PAUSE: Duration = Duration::from_secs(600);
+/// The pause is so much for each guesser of the same kind that has used up its free guesses.
+const PAUSE_FOR_EACH: Duration = Duration::from_secs(3);
+const FORGOTTEN_AFTER: Duration = Duration::from_secs(24 * 3600);
+const TIDY_EVERY: Duration = Duration::from_secs(600);
+/// Only a proof with a wrong password makes an entry.
+const MOST_ENTRIES: usize = 1 << 16;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum Guesser {
+    /// A viewer with a ticket, by the name in it.
+    Viewer([u8; NAME_BYTES]),
+    Address(IpAddr),
+}
+
+impl Guesser {
+    fn kind(self) -> usize {
+        usize::from(matches!(self, Self::Address(_)))
+    }
+}
+
+struct Wrong {
+    guesses: u32,
+    last: Instant,
+}
+
+#[derive(Default)]
+struct Guesses {
+    wrong: HashMap<Guesser, Wrong>,
+    /// How many viewers, and how many addresses, have used up their free guesses.
+    paused: [u32; 2],
+    tidied: Option<Instant>,
+}
+
+impl Guesses {
+    fn may_try(&self, guesser: Guesser, now: Instant) -> bool {
+        let pause = PAUSE_FOR_EACH * self.paused[guesser.kind()];
+        let pause = pause.clamp(SHORTEST_PAUSE, LONGEST_PAUSE);
+        self.wrong.get(&guesser).map_or(true, |wrong| {
+            wrong.guesses < FREE_GUESSES || now.duration_since(wrong.last) >= pause
+        })
+    }
+
+    fn was_wrong(&mut self, guesser: Guesser, now: Instant) {
+        let guesses = match self.wrong.get(&guesser) {
+            Some(before) if now.duration_since(before.last) < FORGOTTEN_AFTER => before.guesses,
+            _ => 0,
+        };
+        let wrong = Wrong {
+            guesses: guesses.saturating_add(1),
+            last: now,
+        };
+        self.set(guesser, Some(wrong));
+        let tidied = *self.tidied.get_or_insert(now);
+        if self.wrong.len() > MOST_ENTRIES || now.duration_since(tidied) >= TIDY_EVERY {
+            self.tidy(now);
+        }
+    }
+
+    fn was_right(&mut self, guesser: Guesser) {
+        self.set(guesser, None);
+    }
+
+    fn set(&mut self, guesser: Guesser, wrong: Option<Wrong>) {
+        let is_paused = |wrong: &Wrong| u32::from(wrong.guesses >= FREE_GUESSES);
+        let paused = &mut self.paused[guesser.kind()];
+        *paused += wrong.as_ref().map_or(0, is_paused);
+        let before = match wrong {
+            Some(wrong) => self.wrong.insert(guesser, wrong),
+            None => self.wrong.remove(&guesser),
+        };
+        *paused -= before.as_ref().map_or(0, is_paused);
+    }
+
+    fn tidy(&mut self, now: Instant) {
+        let mut forgotten = FORGOTTEN_AFTER;
+        if self.wrong.len() > MOST_ENTRIES {
+            let since = |wrong: &Wrong| now.duration_since(wrong.last);
+            let mut ages: Vec<_> = self.wrong.values().map(since).collect();
+            let middle = ages.len() / 2;
+            forgotten = forgotten.min(*ages.select_nth_unstable(middle).1);
+        }
+        self.wrong
+            .retain(|_, wrong| now.duration_since(wrong.last) < forgotten);
+        self.paused = [0; 2];
+        for (guesser, wrong) in &self.wrong {
+            self.paused[guesser.kind()] += u32::from(wrong.guesses >= FREE_GUESSES);
+        }
+        self.tidied = Some(now);
+    }
+}
+
+static GUESSES: OnceLock<Mutex<Guesses>> = OnceLock::new();
+
+/// Who a connection counts for, or `None` while it may not try.
+pub fn guesser(address: IpAddr, ticket: Option<&Ticket>) -> Option<Guesser> {
+    let viewer = ticket.and_then(name_in).map(Guesser::Viewer);
+    let guesses = GUESSES.get_or_init(Default::default).lock().unwrap();
+    viewer
+        .into_iter()
+        .chain([Guesser::Address(source_of(address))])
+        .find(|guesser| guesses.may_try(*guesser, Instant::now()))
+}
+
+/// Checks a proof, or returns `None` if `guesser` has used up its guesses in the meantime.
+///
+/// Nobody else checks one at the same time. A guesser could otherwise open a thousand connections
+/// first and learn a thousand results before the first one counts.
+pub fn check<T>(
+    guesser: Guesser,
+    check: impl FnOnce() -> Result<T, HandshakeError>,
+) -> Option<Result<T, HandshakeError>> {
+    let mut guesses = GUESSES.get_or_init(Default::default).lock().unwrap();
+    if !guesses.may_try(guesser, Instant::now()) {
+        return None;
+    }
+    let result = check();
+    match &result {
+        Ok(_) => guesses.was_right(guesser),
+        Err(error) if error.is_password_guess() => guesses.was_wrong(guesser, Instant::now()),
+        Err(_) => {}
+    }
+    Some(result)
+}
+
+const NAME_BYTES: usize = 16;
+
+/// A ticket is a random name and a tag that only this server can make.
+pub fn new_ticket() -> Ticket {
+    let mut ticket = [0; 48];
+    let (name, tag) = ticket.split_at_mut(NAME_BYTES);
+    name.copy_from_slice(&randombytes(NAME_BYTES));
+    tag.copy_from_slice(&hmacsha256::authenticate(name, own_secret()).0);
+    ticket
+}
+
+fn name_in(ticket: &Ticket) -> Option<[u8; NAME_BYTES]> {
+    let (name, tag) = ticket.split_at(NAME_BYTES);
+    hmacsha256::verify(&Tag::from_slice(tag)?, name, own_secret())
+        .then(|| name.try_into().ok())
+        .flatten()
+}
+
+/// A random secret that never leaves this computer. It is stored, so that tickets outlive a restart.
+fn own_secret() -> &'static Key {
+    const OPTION: &str = "ticket-secret";
+    static SECRET: OnceLock<Key> = OnceLock::new();
+    SECRET.get_or_init(|| {
+        let stored = base64::decode(Config::get_option(OPTION), base64::Variant::Original);
+        if let Some(stored) = stored.ok().and_then(|stored| Key::from_slice(&stored)) {
+            return stored;
+        }
+        let new = hmacsha256::gen_key();
+        let encoded = base64::encode(new.0, base64::Variant::Original);
+        if let Err(error) = Config::set_option(OPTION.to_owned(), encoded) {
+            log::error!("Tickets will not outlive a restart: {error}");
+        }
+        new
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    fn address(index: u32) -> Guesser {
+        Guesser::Address(Ipv4Addr::from(0x0a00_0000 + index).into())
+    }
+
+    fn after(start: Instant, seconds: u64) -> Instant {
+        start + Duration::from_secs(seconds)
+    }
+
+    #[test]
+    fn a_few_wrong_passwords_are_free_and_then_each_needs_a_pause() {
+        for guesser in [address(1), Guesser::Viewer([1; NAME_BYTES])] {
+            let mut guesses = Guesses::default();
+            let start = Instant::now();
+            for _ in 0..FREE_GUESSES {
+                assert!(guesses.may_try(guesser, start));
+                guesses.was_wrong(guesser, start);
+            }
+            for n in 0..100 {
+                assert!(!guesses.may_try(guesser, after(start, 30 * n + 29)));
+                assert!(guesses.may_try(guesser, after(start, 30 * n + 30)));
+                guesses.was_wrong(guesser, after(start, 30 * n + 30));
+            }
+            assert!(
+                guesses.may_try(address(2), start),
+                "nobody else is affected"
+            );
+            // The right password, or a day without a wrong one, makes them free again.
+            guesses.was_right(guesser);
+            assert!(guesses.may_try(guesser, start));
+            assert_eq!(guesses.paused, [0; 2]);
+            for _ in 0..FREE_GUESSES {
+                guesses.was_wrong(guesser, start);
+            }
+            let next_day = after(start, 24 * 3600);
+            guesses.was_wrong(guesser, next_day);
+            assert!(guesses.may_try(guesser, next_day));
+            assert_eq!(guesses.wrong[&guesser].guesses, 1);
+        }
+    }
+
+    /// What a password has to withstand in a day.
+    #[test]
+    fn many_addresses_together_try_little_more_than_a_few() {
+        for (addresses, most) in [(1, 2_900), (200, 30_000), (5_000, 750_000)] {
+            let mut guesses = Guesses::default();
+            let start = Instant::now();
+            let mut tried = 0;
+            // They come back every ten seconds and never miss the end of a pause by more.
+            for now in (0..24 * 3600 / 6)
+                .step_by(10)
+                .map(|second| after(start, second))
+            {
+                for index in 0..addresses {
+                    while guesses.may_try(address(index), now) {
+                        guesses.was_wrong(address(index), now);
+                        tried += 1;
+                    }
+                }
+            }
+            let in_a_day = (tried - addresses * FREE_GUESSES) * 6 + addresses * FREE_GUESSES;
+            assert!(in_a_day <= most, "{addresses} addresses: {in_a_day}");
+        }
+    }
+
+    #[test]
+    fn the_memory_is_bounded_and_keeps_the_newest() {
+        let mut guesses = Guesses::default();
+        let start = Instant::now();
+        let addresses = 3 * MOST_ENTRIES as u32;
+        for index in 0..addresses {
+            let now = start + Duration::from_millis(index.into());
+            for _ in 0..FREE_GUESSES {
+                guesses.was_wrong(address(index), now);
+            }
+            assert!(guesses.wrong.len() <= MOST_ENTRIES);
+        }
+        let now = start + Duration::from_millis(addresses.into());
+        assert!(!guesses.may_try(address(addresses - 1), now));
+        assert_eq!(guesses.paused, [0, guesses.wrong.len() as u32]);
+        guesses.tidy(after(now, 24 * 3600));
+        assert!(guesses.wrong.is_empty() && guesses.paused == [0; 2]);
+    }
+
+    #[test]
+    fn a_thousand_connections_at_once_have_no_more_guesses_than_one() {
+        let guesser = address(77);
+        let checked = std::sync::atomic::AtomicU32::new(0);
+        std::thread::scope(|threads| {
+            for _ in 0..16 {
+                threads.spawn(|| {
+                    for _ in 0..64 {
+                        check::<()>(guesser, || {
+                            checked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            Err(HandshakeError::Confirmation)
+                        });
+                    }
+                });
+            }
+        });
+        assert_eq!(checked.into_inner(), FREE_GUESSES);
+        // What is no guess does not count.
+        let other = address(78);
+        for _ in 0..100 {
+            let result = check::<()>(other, || Err(HandshakeError::Protocol));
+            assert_eq!(result, Some(Err(HandshakeError::Protocol)));
+        }
+        assert_eq!(check(other, || Ok(1)), Some(Ok(1)));
+    }
+
+    #[test]
+    fn a_viewer_with_a_ticket_does_not_pay_for_its_neighbours() {
+        let neighbour: IpAddr = Ipv4Addr::new(198, 51, 100, 9).into();
+        let ticket = new_ticket();
+        assert_ne!(ticket, new_ticket());
+        let viewer = guesser(neighbour, Some(&ticket)).unwrap();
+        assert!(matches!(viewer, Guesser::Viewer(name) if name == ticket[..NAME_BYTES]));
+
+        let of_the_address = guesser(neighbour, None).unwrap();
+        for _ in 0..FREE_GUESSES {
+            check::<()>(of_the_address, || Err(HandshakeError::Confirmation));
+        }
+        assert_eq!(guesser(neighbour, None), None);
+        assert_eq!(guesser(neighbour, Some(&ticket)), Some(viewer));
+        // Its own wrong passwords only make it one of the address.
+        for _ in 0..FREE_GUESSES {
+            check::<()>(viewer, || Err(HandshakeError::Confirmation));
+        }
+        assert_eq!(guesser(neighbour, Some(&ticket)), None);
+        let elsewhere = Ipv4Addr::new(198, 51, 100, 10).into();
+        assert_eq!(
+            guesser(elsewhere, Some(&ticket)),
+            Some(Guesser::Address(elsewhere))
+        );
+    }
+
+    #[test]
+    fn a_forged_ticket_is_none() {
+        let ticket = new_ticket();
+        assert!(name_in(&ticket).is_some());
+        for index in 0..ticket.len() {
+            let mut forged = ticket;
+            forged[index] ^= 1;
+            assert_eq!(name_in(&forged), None);
+        }
+    }
+}

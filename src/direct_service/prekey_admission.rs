@@ -7,17 +7,19 @@
 //!
 //! 1. Silent: it has not sent its first message. It costs a socket and a small task.
 //! 2. In line: it has greeted. The answer costs a scalar multiplication, so the turns come at a
-//!    limited rate. First comes whoever's source had its last turn the longest ago. The last in line
-//!    gives way.
+//!    limited rate. First comes whoever's source had its last turn the longest ago, and a viewer that
+//!    has proved the password before is ahead of the others. The last in line gives way.
 //! 3. Answered: it has to prove the password now. Checking the proof costs the same again, and
 //!    cannot happen more often than there were turns.
 //!
-//! In the first and the last stage the oldest connection of the source that has the most gives way.
+//! A source is an address, or once it has greeted a viewer with a ticket (`Guesser`). In the first and
+//! the last stage the oldest connection of the source that has the most gives way.
 //! A source with only one keeps it as long as the sources are no more than the places.
 //!
 //! In line, an address of a flood goes to the end after its turn, and the owner was not there before,
 //! or longer ago. So each address is ahead of him at most once. A thousand of them take a second.
 
+use super::guesses::Guesser;
 use hbb_common::tokio::{
     self,
     sync::{oneshot, Notify},
@@ -67,7 +69,7 @@ impl Room {
 /// Who a connection counts for. An IPv4-mapped address is its IPv4 host, and one host can use every
 /// address of its IPv6 network. Any local process may use any loopback address, so all of them are
 /// one source.
-fn source_of(address: IpAddr) -> IpAddr {
+pub(super) fn source_of(address: IpAddr) -> IpAddr {
     match address.to_canonical() {
         host if host.is_loopback() => Ipv4Addr::LOCALHOST.into(),
         IpAddr::V6(host) => Ipv6Addr::from(u128::from(host) >> 64 << 64).into(),
@@ -81,15 +83,15 @@ type Notice = oneshot::Sender<()>;
 /// The connections of the first or the last stage. Each is known by its source and its age.
 #[derive(Default)]
 struct Crowd {
-    sources: HashMap<IpAddr, BTreeMap<u64, Notice>>,
+    sources: HashMap<Guesser, BTreeMap<u64, Notice>>,
     /// The sources by the number of their connections, and then by the age of the oldest one.
-    order: BTreeSet<(usize, Reverse<u64>, IpAddr)>,
+    order: BTreeSet<(usize, Reverse<u64>, Guesser)>,
     len: usize,
 }
 
 impl Crowd {
     /// Returns the source of the connection that had to give way.
-    fn enter(&mut self, source: IpAddr, age: u64, notice: Notice, room: usize) -> Option<IpAddr> {
+    fn enter(&mut self, source: Guesser, age: u64, notice: Notice, room: usize) -> Option<Guesser> {
         self.change(source, |ages| ages.insert(age, notice));
         self.len += 1;
         if self.len <= room {
@@ -101,7 +103,7 @@ impl Crowd {
         Some(heaviest)
     }
 
-    fn leave(&mut self, source: IpAddr, age: u64) {
+    fn leave(&mut self, source: Guesser, age: u64) {
         if self.change(source, |ages| ages.remove(&age)).is_some() {
             self.len -= 1;
         }
@@ -109,7 +111,7 @@ impl Crowd {
 
     fn change<T>(
         &mut self,
-        source: IpAddr,
+        source: Guesser,
         change: impl FnOnce(&mut BTreeMap<u64, Notice>) -> T,
     ) -> T {
         let position = |ages: &BTreeMap<u64, Notice>| {
@@ -133,7 +135,7 @@ impl Crowd {
     }
 }
 
-/// The place of a connection in line: the last turn of its source when it came, and its age.
+/// The place of a connection in line: by the last turn of its source when it came, and by its age.
 type Rank = (u64, u64);
 
 #[derive(Default)]
@@ -145,9 +147,9 @@ struct Visitor {
 
 #[derive(Default)]
 struct Line {
-    waiting: BTreeMap<Rank, (IpAddr, Notice)>,
+    waiting: BTreeMap<Rank, (Guesser, Notice)>,
     /// The sources that wait or had one of the last turns.
-    visitors: HashMap<IpAddr, Visitor>,
+    visitors: HashMap<Guesser, Visitor>,
     /// The number of turns that were given.
     turn: u64,
 }
@@ -156,17 +158,18 @@ impl Line {
     /// Returns the rank of the new connection, and the source of the one that had to give way.
     fn enter(
         &mut self,
-        source: IpAddr,
+        source: Guesser,
         age: u64,
         notice: Notice,
         room: usize,
-    ) -> (Rank, Option<IpAddr>) {
+    ) -> (Rank, Option<Guesser>) {
         let visitor = self.visitors.entry(source).or_default();
-        // While one of a source waits, its others stand behind every source that had a turn by now.
-        let after = if visitor.waiting == 0 {
-            visitor.last_turn
-        } else {
-            self.turn + 1
+        let after = match source {
+            // While one of a source waits, its others stand behind every source that had a turn by now.
+            _ if visitor.waiting > 0 => self.turn + 2,
+            // A viewer that is known comes before everybody else who had a turn lately.
+            Guesser::Viewer(_) => (visitor.last_turn + 1).saturating_sub(REMEMBERED_TURNS),
+            Guesser::Address(_) => visitor.last_turn + 1,
         };
         visitor.waiting += 1;
         let rank = (after, age);
@@ -184,7 +187,7 @@ impl Line {
 
     /// Whoever leaves without a turn owes nothing. Somebody behind the same router could otherwise
     /// send the owner's address to the end by coming and going.
-    fn leave(&mut self, rank: Rank) -> Option<(IpAddr, Notice)> {
+    fn leave(&mut self, rank: Rank) -> Option<(Guesser, Notice)> {
         let (source, notice) = self.waiting.remove(&rank)?;
         if let Some(visitor) = self.visitors.get_mut(&source) {
             visitor.waiting -= 1;
@@ -267,9 +270,11 @@ impl Strangers {
         };
         let mut stranger = Stranger {
             all: Arc::clone(self),
-            source,
+            address,
+            source: Guesser::Address(source),
             held: None,
         };
+        let source = stranger.source;
         stranger.enter(|state, age, notice, room| {
             let displaced = state.silent.enter(source, age, notice, room.silent);
             (Place::Silent(age), displaced)
@@ -310,7 +315,8 @@ struct Held {
 /// One connection that has not proved the password. Its place ends when this is dropped.
 pub struct Stranger {
     all: Arc<Strangers>,
-    source: IpAddr,
+    address: IpAddr,
+    source: Guesser,
     held: Option<Held>,
 }
 
@@ -330,8 +336,9 @@ impl Stranger {
     }
 
     /// Waits in line until the connection may be answered. Returns false if it had to give way.
-    pub async fn turn(&mut self) -> bool {
-        let source = self.source;
+    pub async fn turn(&mut self, source: Guesser) -> bool {
+        self.leave();
+        self.source = source;
         self.enter(|state, age, notice, room| {
             let (rank, displaced) = state.line.enter(source, age, notice, room.in_line);
             (Place::InLine(rank), displaced)
@@ -361,7 +368,7 @@ impl Stranger {
 
     fn enter(
         &mut self,
-        stage: impl FnOnce(&mut State, u64, Notice, &Room) -> (Place, Option<IpAddr>),
+        stage: impl FnOnce(&mut State, u64, Notice, &Room) -> (Place, Option<Guesser>),
     ) {
         self.leave();
         let (sender, notice) = oneshot::channel();
@@ -371,8 +378,12 @@ impl Stranger {
         let (place, displaced) = stage(&mut state, age, sender, &self.all.room);
         drop(state);
         self.held = Some(Held { place, notice });
-        if let Some(source) = displaced {
-            crate::server::note_security_event(crate::server::SecurityEvent::Shed, source);
+        if let Some(displaced) = displaced {
+            let address = match displaced {
+                Guesser::Address(address) => address,
+                Guesser::Viewer(_) => self.address,
+            };
+            crate::server::note_security_event(crate::server::SecurityEvent::Shed, address);
         }
     }
 
@@ -415,6 +426,14 @@ mod tests {
 
     fn source(index: u32) -> IpAddr {
         Ipv4Addr::from(0xc633_6400 + index).into()
+    }
+
+    /// From a million on they have a ticket.
+    fn who(index: u32) -> Guesser {
+        match index {
+            0..=999_999 => Guesser::Address(source(index)),
+            _ => Guesser::Viewer(u128::from(index).to_be_bytes()),
+        }
     }
 
     fn gave_way(stranger: &mut Stranger) -> bool {
@@ -489,7 +508,7 @@ mod tests {
     /// Stands in line without waiting for the turn.
     fn greet(all: &Arc<Strangers>, index: u32) -> (u32, Stranger) {
         let mut stranger = all.admit(source(index));
-        let turn = stranger.turn().now_or_never();
+        let turn = stranger.turn(who(index)).now_or_never();
         assert!(matches!(turn, None | Some(false)));
         (index, stranger)
     }
@@ -561,6 +580,16 @@ mod tests {
     }
 
     #[test]
+    fn a_viewer_with_a_ticket_is_ahead_of_every_address() {
+        const VIEWER: u32 = 1_000_000;
+        let all = Strangers::new(ROOM);
+        let mut waiting: Vec<_> = [1, 2, VIEWER, 3, VIEWER].map(|n| greet(&all, n)).into();
+        assert_eq!(turns(&all, &mut waiting), [VIEWER, 1, 2, 3, VIEWER]);
+        let mut waiting: Vec<_> = [1, VIEWER].map(|n| greet(&all, n)).into();
+        assert_eq!(turns(&all, &mut waiting), [VIEWER, 1]);
+    }
+
+    #[test]
     fn coming_and_going_sends_nobody_at_the_same_address_to_the_end() {
         let all = Strangers::new(ROOM);
         for n in 1..=5 {
@@ -605,12 +634,16 @@ mod tests {
         });
         let started = Instant::now();
         let mut waiting: Vec<_> = (0..3 * 1024).map(|n| all.admit(source(n))).collect();
-        hbb_common::futures::future::join_all(waiting.iter_mut().map(Stranger::turn)).await;
+        let turns = waiting
+            .iter_mut()
+            .zip(0..)
+            .map(|(stranger, n)| stranger.turn(who(n)));
+        hbb_common::futures::future::join_all(turns).await;
         let took = started.elapsed();
         assert!((2.9..4.0).contains(&took.as_secs_f32()), "{took:?}");
         // Without a crowd nobody waits.
         let started = Instant::now();
-        assert!(all.admit(source(1)).turn().await);
+        assert!(all.admit(source(1)).turn(who(1)).await);
         assert!(started.elapsed() < Duration::from_millis(20));
         server.abort();
     }

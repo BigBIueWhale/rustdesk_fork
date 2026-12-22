@@ -6,8 +6,8 @@
 
 use hbb_common::bytes::{Bytes, BytesMut};
 use hbb_common::cpace::{
-    guess_limiter_allows, record_handshake_failure, run_initiator, run_responder,
-    DirectionalCipher, DirectionalKeys, HandshakeError,
+    answer_greeting, receive_greeting, run_initiator, run_initiator_with_ticket, run_responder,
+    DirectionalCipher, DirectionalKeys, HandshakeError, Ticket,
 };
 use hbb_common::futures::task::AtomicWaker;
 use hbb_common::message_proto::{cpace::Union as CpaceUnion, Cpace, CpaceStep1, CpaceStep3};
@@ -15,7 +15,7 @@ use hbb_common::protobuf::Message as _;
 use hbb_common::tcp::FramedStream;
 use std::{
     io,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::SocketAddr,
     pin::Pin,
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -116,47 +116,6 @@ fn err_of<T>(r: Result<T, HandshakeError>) -> HandshakeError {
         Ok(_) => panic!("expected a handshake error, got Ok"),
         Err(e) => e,
     }
-}
-
-/// Prime one TEST-NET-2 source to one failure below the production threshold.
-/// Passing a negative test's actual error through the production accounting
-/// choke can then prove, without race-prone global-map introspection, whether it
-/// consumed the tenth and blocking slot.
-fn prime_guess_limiter(last_octet: u8) -> IpAddr {
-    let source = IpAddr::V4(Ipv4Addr::new(198, 51, 100, last_octet));
-    for _ in 0..9 {
-        assert!(record_handshake_failure(
-            source,
-            HandshakeError::Confirmation,
-        ));
-    }
-    assert!(
-        guess_limiter_allows(source),
-        "nine confirmation failures must remain below the production threshold"
-    );
-    source
-}
-
-fn assert_failure_does_not_feed_limiter(error: HandshakeError, last_octet: u8) {
-    let source = prime_guess_limiter(last_octet);
-    assert!(
-        !record_handshake_failure(source, error),
-        "{error:?} must not be classified as an online password guess"
-    );
-    assert!(
-        guess_limiter_allows(source),
-        "{error:?} must not consume the tenth limiter slot"
-    );
-}
-
-fn assert_confirmation_feeds_limiter(error: HandshakeError, last_octet: u8) {
-    let source = prime_guess_limiter(last_octet);
-    assert_eq!(error, HandshakeError::Confirmation);
-    assert!(record_handshake_failure(source, error));
-    assert!(
-        !guess_limiter_allows(source),
-        "the tenth confirmation failure must block the source"
-    );
 }
 
 /// Connected loopback TCP sockets (127.0.0.1, ephemeral port).
@@ -448,7 +407,7 @@ async fn responder_rejects_oversize_pre_pake_frame() {
         HandshakeError::Io,
         "R-S7/R-P14b: an oversize pre-PAKE frame must abort at the cap, never buffer"
     );
-    assert_failure_does_not_feed_limiter(error, 21);
+    assert!(!error.is_password_guess());
 }
 
 /// A slow link may deliver a message in pieces. A viewer never says more than one thing at a time.
@@ -529,7 +488,7 @@ async fn partial_prekey_frame_times_out_without_key_or_guess_charge() {
 
     let error = err_of(result);
     assert_eq!(error, HandshakeError::Io);
-    assert_failure_does_not_feed_limiter(error, 22);
+    assert!(!error.is_password_guess());
 
     let mut byte = [0u8; 1];
     let read = tokio::time::timeout(std::time::Duration::from_secs(1), attacker.read(&mut byte))
@@ -575,7 +534,7 @@ async fn initiator_rejects_oversize_pre_pake_frame() {
         !secured,
         "an oversize pre-key frame must not install viewer keys"
     );
-    assert_failure_does_not_feed_limiter(error, 23);
+    assert!(!error.is_password_guess());
 }
 
 #[tokio::test]
@@ -595,7 +554,7 @@ async fn wrong_password_aborts_at_confirmation() {
     // The responder verifies Ta first → the sole online-guess event (R-P14c).
     let responder_error = err_of(jr.await.unwrap());
     assert_eq!(responder_error, HandshakeError::Confirmation);
-    assert_confirmation_feeds_limiter(responder_error, 24);
+    assert!(responder_error.is_password_guess());
 
     let (initiator_result, initiator_secured) = ji.await.unwrap();
     let initiator_error = err_of(initiator_result);
@@ -608,7 +567,7 @@ async fn wrong_password_aborts_at_confirmation() {
         !initiator_secured,
         "wrong-password failure must not install initiator keys"
     );
-    assert_failure_does_not_feed_limiter(initiator_error, 28);
+    assert!(!initiator_error.is_password_guess());
 }
 
 #[tokio::test]
@@ -636,7 +595,7 @@ async fn initiator_eof_before_step2_remains_plain_io() {
         "an abort before the peer has received a confirmation attempt is not a credential-replacement signal"
     );
     assert!(!secured, "early EOF must not install initiator keys");
-    assert_failure_does_not_feed_limiter(error, 29);
+    assert!(!error.is_password_guess());
 }
 
 #[tokio::test]
@@ -702,25 +661,29 @@ async fn initiator_invalid_step4_tag_remains_confirmation() {
     );
 }
 
-#[test]
-fn guess_limiter_blocks_after_threshold() {
-    // R-S10 / R-P14c: a source is shed after too many online-guess (confirmation)
-    // failures within the window; other sources are unaffected (a per-IP block,
-    // not a global one — so a flood from one IP can't lock everyone out).
-    let ip: IpAddr = "198.51.100.7".parse().unwrap(); // TEST-NET-2, unique to this test
-    let other: IpAddr = "198.51.100.8".parse().unwrap();
-    assert!(guess_limiter_allows(ip), "a fresh source is allowed");
-    for _ in 0..10 {
-        assert!(record_handshake_failure(
-            ip,
-            HandshakeError::Confirmation,
-        ));
+/// A viewer shows the ticket of its last session, and the responder sees it before the proof.
+#[tokio::test]
+async fn a_ticket_comes_back_with_the_next_greeting() {
+    const FIRST: Ticket = [1; 48];
+    const SECOND: Ticket = [2; 48];
+    for (shown, given) in [(None, Some(FIRST)), (Some(FIRST), Some(SECOND)), (Some(SECOND), None)] {
+        let (mut viewer, mut responder) = viewer_and_responder().await;
+        let served = async {
+            let greeting = receive_greeting(&mut responder).await?;
+            assert_eq!(greeting.ticket, shown);
+            let challenge = answer_greeting(&mut responder, "ticket password", greeting).await?;
+            let proof = challenge.receive_proof(&mut responder).await?;
+            challenge.check(proof)?.send(&mut responder, given).await
+        };
+        let (keyed, served) = tokio::join!(
+            run_initiator_with_ticket(&mut viewer, "ticket password", shown),
+            served,
+        );
+        let (keys, received) = keyed.unwrap_or_else(|error| panic!("{error:?}"));
+        let (served, _) = served.unwrap_or_else(|error| panic!("{error:?}"));
+        assert_eq!(received, given);
+        assert!(keys.send == served.recv && keys.recv == served.send);
     }
-    assert!(!guess_limiter_allows(ip), "blocked after 10 online-guess failures");
-    assert!(
-        guess_limiter_allows(other),
-        "a different source is independent (R-P14c)"
-    );
 }
 
 #[test]
@@ -796,7 +759,7 @@ async fn responder_rejects_out_of_order_first_frame() {
     let result = jr.await.unwrap();
     let error = err_of(result);
     assert_eq!(error, HandshakeError::Protocol);
-    assert_failure_does_not_feed_limiter(error, 25);
+    assert!(!error.is_password_guess());
     drop(si);
 }
 
@@ -828,7 +791,7 @@ async fn responder_rejects_duplicate_first_frame() {
     let result = jr.await.unwrap();
     let error = err_of(result);
     assert_eq!(error, HandshakeError::Protocol);
-    assert_failure_does_not_feed_limiter(error, 26);
+    assert!(!error.is_password_guess());
     drop(si);
 }
 
@@ -862,7 +825,7 @@ async fn responder_rejects_malformed_length_field() {
     let result = jr.await.unwrap();
     let error = err_of(result);
     assert_eq!(error, HandshakeError::Protocol);
-    assert_failure_does_not_feed_limiter(error, 27);
+    assert!(!error.is_password_guess());
     drop(si);
 }
 

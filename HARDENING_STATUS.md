@@ -12889,7 +12889,8 @@ sandbox implementation and checker-repair history remain in Git.
 
 - **Linux viewer: who gets the keyboard (R-F5, R-S11es) — corrected; open points below.**
   A window only records that the pointer entered or left its picture. One thread (`src/keyboard/grab.rs`) holds the X11
-  grab, reads the keys and sends each to the session that has the keyboard at that moment, or to nobody. Before, the
+  grab, reads the keys and sends each to the session that has the keyboard at that moment, or to nobody. That is the
+  session under the pointer, and only while its window has the X11 focus. Before, the
   Dart thread slept 50 to 150 ms for each change, what was typed locally after a short visit went to the remote
   computer, and a refused grab left the keyboard dead.
   - *Touch.* Flutter reports no enter for a finger, so a touched picture had no keyboard. Each pointer event in the picture
@@ -12904,8 +12905,9 @@ sandbox implementation and checker-repair history remain in Git.
 
   **OPEN on Windows and macOS:** if the new window reports first, the keys that are down on the old session are released on
   the new one; and choosing input source 1 enters the session even if the pointer is not in its picture.
-  Also there, with input source 1 a view-only session takes the keyboard and sends the keys. The peer drops them, but
-  what is typed over such a picture leaves this computer. Linux and input source 2 do not send them.
+  *Focus.* Windows ties the keyboard to the focus of the page, and the hook now also asks for each key whether a window of
+  this process is in the foreground. macOS decided by the pointer alone; its page now gives the keyboard back when its
+  window stops being the main one. Both are type-checked or read only, not tried on such a computer: **OPEN**.
   **OPEN, Linux:** upstream reports a loop of pointer leave and enter on MATE that the grab itself causes
   (rustdesk/rustdesk#14836). No path for it was found, and a brake limits it to ten rounds per second; it has not been tried on MATE.
 

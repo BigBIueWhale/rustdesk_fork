@@ -420,9 +420,9 @@ sessions take no keys.
   less, git, htop, tmux and others)
 - Every letter arrives once in the terminal, however fast it is typed, with input methods and with keyboards on a screen.
   (tested)
-- A pasted text cannot end the paste by itself and run as a command. A program that does not know pastes, such as the command
-  prompt of Windows, gets a line break only after a question that shows the text and says how many lines it has. The same holds for a
-  clipboard that a keyboard on the screen inserts. (tested, not yet used)
+- A pasted text cannot end the paste by itself and run as a command. A program that does not know pastes, such as the
+  command prompt of Windows, gets a line break only after a question that shows the text and says how many lines it has. The
+  same holds for a clipboard that a keyboard on the screen inserts. (tested, not yet used)
 - A chat message of the host opens the chat in its own tab and is counted there. The window, the tab and the keyboard stay
   where they are. (tested, not yet used)
 - During a voice call the other sessions keep the sound of the computer. The microphone goes only to the callers.

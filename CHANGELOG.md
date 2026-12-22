@@ -17,10 +17,10 @@ is back, the session goes on where it was: picture, files, terminal, tunnels, a 
 **Files.** Copying works to and from every place that the account may use: FAT, exFAT, NTFS, network drives, linked folders. Folders can have
 any size and depth. One bad file no longer ends the job, an interrupted copy goes on, and nothing is replaced without a question.
 
-**Copy and paste.** Clips up to 256 MiB, any number of files, what you had copied on your own computer before connecting, and from one
-remote computer to the next. A
-large clip no longer ends the session. A paste waits for the copy that belongs to it. Before several lines go to a program in the terminal
-that would run each at once, such as the command prompt of Windows, the viewer shows them and asks. On Windows, programs that read a pasted file in very large pieces work.
+**Copy and paste.** Clips up to 256 MiB, any number of files, what you had copied on your own computer before connecting, and from one remote
+computer to the next. A large clip no longer ends the session. A paste waits for the copy that belongs to it. Before several lines go to a
+program in the terminal that would run each at once, such as the command prompt of Windows, the viewer shows them and asks. On Windows, programs
+that read a pasted file in very large pieces work.
 
 **Picture and input.** A picture that stayed frozen while input worked is corrected. The keyboard goes only to the window that you look at.
 Touch screens and viewers in virtual machines work.

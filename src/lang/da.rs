@@ -288,7 +288,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Restart remote device", "Genstart fjernenhed"),
         ("Are you sure you want to restart", "Er du sikker på at du vil genstarte"),
         ("Restarting remote device", "Genstarter fjernenhed"),
-        ("remote_restarting_tip", "Enheden genstarter - Lukker denne besked ned, og tilslutter igen om et øjeblik"),
         ("Copied", "Kopieret"),
         ("Exit Fullscreen", "Afslut fuldskærm"),
         ("Fullscreen", "Fuld skærm"),

@@ -1590,12 +1590,13 @@ fn bind_initial_display_owner(
             display_count
         );
     }
-    if handlers
-        .values()
-        .flat_map(|handler| handler.displays.iter())
-        .any(|owned_display| *owned_display >= display_count)
-    {
-        bail!("an explicit UI display owner is outside the new peer inventory");
+    // After a new connection every window shows what it showed before. A display may be gone since then, for example because
+    // its monitor was switched off. The window then shows the rest, or the display that the host names.
+    for handler in handlers.values_mut().filter(|handler| !handler.displays.is_empty()) {
+        handler.displays.retain(|shown| *shown < display_count);
+        if handler.displays.is_empty() {
+            handler.displays.push(display);
+        }
     }
     let pending = handlers
         .iter()
@@ -1608,9 +1609,6 @@ fn bind_initial_display_owner(
         if handlers.is_empty() || handlers.values().any(|handler| handler.displays.is_empty()) {
             bail!("no explicit UI owner exists for the initial peer display");
         }
-        // A reconnect or an already-connected existing-window route retains explicit native
-        // display ownership. Validate the new round's raw peer claim above, but never overwrite
-        // that committed UI selection implicitly.
         return Ok(());
     };
     if handlers.iter().any(|(other_session_id, handler)| {
@@ -5433,21 +5431,6 @@ mod mobile_session_lifecycle_tests {
         .is_err());
         assert!(missing.get(&first).unwrap().displays.is_empty());
 
-        let mut stale_explicit = HashMap::from([(
-            first,
-            SessionHandler {
-                displays: vec![2],
-                ..Default::default()
-            },
-        )]);
-        assert!(bind_initial_display_owner(
-            &mut stale_explicit,
-            peer_info.current_display,
-            peer_info.displays.len(),
-        )
-        .is_err());
-        assert_eq!(stale_explicit.get(&first).unwrap().displays, vec![2]);
-
         let mut unmarked_empty = HashMap::from([
             (
                 first,
@@ -5543,6 +5526,30 @@ mod mobile_session_lifecycle_tests {
         assert!(handlers
             .values()
             .all(|handler| !handler.awaiting_initial_display));
+    }
+
+    #[test]
+    fn windows_go_on_when_the_host_comes_back_with_fewer_displays() {
+        let windows: Vec<_> = [vec![2], vec![0, 1, 2], vec![0]]
+            .into_iter()
+            .map(|displays| {
+                let handler = SessionHandler {
+                    displays,
+                    ..Default::default()
+                };
+                (SessionID::new_v4(), handler)
+            })
+            .collect();
+        let ids: Vec<_> = windows.iter().map(|(id, _)| *id).collect();
+        let mut handlers: HashMap<_, _> = windows.into_iter().collect();
+        let shown = |handlers: &HashMap<SessionID, SessionHandler>| -> Vec<Vec<usize>> {
+            ids.iter().map(|id| handlers[id].displays.clone()).collect()
+        };
+
+        bind_initial_display_owner(&mut handlers, 1, 2).unwrap();
+        assert_eq!(shown(&handlers), [vec![1], vec![0, 1], vec![0]]);
+        bind_initial_display_owner(&mut handlers, 0, 1).unwrap();
+        assert_eq!(shown(&handlers), [vec![0], vec![0], vec![0]]);
     }
 
     #[test]

@@ -288,7 +288,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Restart remote device", "Taaskäivita kaugseade"),
         ("Are you sure you want to restart", "Kas oled kindel, et soovid taaskäivitada"),
         ("Restarting remote device", "Kaugseadme taaskäivitamine"),
-        ("remote_restarting_tip", "Kaugseade taaskäivitub, palun sulge see sõnumikast ja ühendu mõne aja pärast uuesti püsiva parooliga."),
         ("Copied", "Kopeeritud"),
         ("Exit Fullscreen", "Välju täisekraanist"),
         ("Fullscreen", "Täisekraan"),

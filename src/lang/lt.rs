@@ -288,7 +288,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Restart remote device", "Paleisti nuotolinį kompiuterį iš naujo"),
         ("Are you sure you want to restart", "Ar tikrai norite paleisti iš naujo?"),
         ("Restarting remote device", "Nuotolinio įrenginio paleidimas iš naujo"),
-        ("remote_restarting_tip", "Nuotolinis įrenginys paleidžiamas iš naujo. Uždarykite šį pranešimą ir po kurio laiko vėl prisijunkite naudodami nuolatinį slaptažodį."),
         ("Copied", "Nukopijuota"),
         ("Exit Fullscreen", "Išeiti iš pilno ekrano"),
         ("Fullscreen", "Per visą ekraną"),

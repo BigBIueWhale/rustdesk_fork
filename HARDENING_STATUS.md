@@ -60,12 +60,19 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
 - the viewer's own pointer on the remote screen
 - five wrong passwords, the pause after them, and a viewer that knows the password during that pause
 - a second and a third monitor, plugged in and out
+- connecting by an IPv4 address, an IPv6 address with and without a port, and a name with addresses of both kinds, also with a viewer
+  without IPv6 and with a remote computer whose system has none; two tabs, one of each kind, and files over IPv6
+- 20 connections a second to the public port during an update from this version on, a killed service, a killed server process and a
+  restart of the service: none was refused
+- the chat in both directions with long, Hebrew and multi-line messages, copying out of it, and the restart from the viewer
 
 What was found there and is still wrong:
 
 - While a text console is in front on the remote computer, its picture is black, without a word.
+- On a computer with 1 GB of memory and no swap, the system ended the viewer twice in ordinary use, at 510 and 570 MB.
 
-Corrected since, and not used again yet: the list of suggestions covered the Connect button.
+Corrected since, and not used again yet: the list of suggestions covered the Connect button; a window ended for good when the remote
+computer came back with fewer monitors; after a restart from the viewer one had to connect again by hand.
 
 An earlier build of this year ran longer in test computers, with Linux on both sides:
 
@@ -103,8 +110,9 @@ directions.
   families is tried in turns, ten of them at most, so a network without IPv6 costs a quarter of a second. Looking up a
   name counts against the 18 seconds of a connection and ends with the session. A saved computer is found again however its
   address is written. (tested without a real name server)
-- A false computer learns little from a forgotten window: after five proofs of the password in a row that led to nothing, the
-  window proves it once in five minutes only. Whoever sits there can enter the password or open a new window. (tested)
+- A false computer learns no more from a forgotten window than a stranger from a host: some 2,900 guesses a day. A window has
+  a store of 20 proofs of the password that may lead to nothing, and gets one more every 30 seconds. On a train, where the
+  network often goes away in the middle of the exchange, it does not stand still. (tested)
 - The viewer says in plain words why a connection failed and how long to wait, and tries again by itself when the reason
   was the network.
 - A changed password ends every session of the former one, tunnels included. Its terminals stop after ten minutes. (tested
@@ -177,8 +185,11 @@ control only. (tested on Linux; read elsewhere)
 
 - A viewer that was restarted does not take over its dead sessions. They stay for 30 seconds, or 5 minutes for files and
   terminals. The one that has been silent for the longest time ends sooner if a new session needs its place.
-- With a round trip of 600 ms the limit of 2.5 seconds after an outage is not kept: connecting, the password and the question
-  take four round trips. The question could travel with the last message of the exchange.
+- With a round trip of 600 ms the limit of 2.5 seconds after an outage is not kept. The first picture needs four round trips
+  (one to connect, two for the password, one for the question whether the session goes on), the first answered key five, and
+  up to half a second passes before the next attempt. So the limit holds up to 500 ms for the picture and 400 ms for the keys
+  (calculated; it fits all measured times). The question could travel with the proof of the password, but then it would have
+  to be asked before the host has proved anything, and several attempts at once would each ask.
 - A tunnel whose viewer is gone for good keeps its place for up to 20 minutes, and gives way to another one only after its
   connection has broken.
 - What waits for a new connection stays readable in the memory of the program for up to 5 minutes.

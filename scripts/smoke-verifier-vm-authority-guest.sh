@@ -1289,6 +1289,7 @@ import re
 import runpy
 import subprocess
 import sys
+import tempfile
 
 module = runpy.run_path(sys.argv[1])
 limits = module['storage_limits']
@@ -1463,6 +1464,24 @@ for profile in sorted(profiles):
     if cli.returncode != 1 or f'ValueError: VM refused: {mount} is not mounted;' not in cli.stderr:
         raise SystemExit(f'the storage helper does not know the profile {profile}: {cli.stderr[:4096]}')
 print(f'VM_TRANSIENT_PROFILE_NAMES=pass selected={len(profiles)} parser=accepted')
+# A request names the run in the queue, and most requests begin with `--`. Each must get past the
+# command line of the helper, which then refuses because the SSD is absent.
+requests = ('--maintenance-stage-ledger-tokenizer', '--fixed-archives', '__full__', '')
+for request in requests:
+    with tempfile.TemporaryDirectory(prefix='queue-label.') as queue:
+        (Path(queue) / 'slot').touch(mode=0o600)
+        cli = subprocess.run(['/bin/bash', '-euo', 'pipefail', '-c', '''
+fail() { printf '%s\\n' "$*" >&2; exit 1; }
+source "$SCRIPT_DIR/vm-transient-storage.sh"
+VM_WORKSPACE_ROOT=$REPO_ROOT VM_QUEUE_ROOT=$REPO_ROOT VM_HEAVY_SLOT=$REPO_ROOT/slot
+vm_storage_preflight
+'''], env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C', 'SCRIPT_DIR': str(shell.parent), 'MODE': 'transaction',
+        'REQUEST': request, 'REPO_ROOT': queue, 'VM_MEMORY': '4096'},
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+    if (cli.returncode != 1 or f'ValueError: VM refused: {mount} is not mounted;' not in cli.stderr
+            or not cli.stderr.endswith('VM admission failed\n')):
+        raise SystemExit(f'the queue does not accept the request {request!r}: {cli.stderr[:4096]}')
+print(f'VM_TRANSIENT_QUEUE_LABELS=pass requests={len(requests)} parser=accepted')
 modes = set()
 for caller in ('smoke-verifier-vm-authority.sh', 'online-fetch-vm.sh'):
     modes.update(re.findall(r'\bMODE=([a-z][a-z0-9-]*)', shell.with_name(caller).read_text()))

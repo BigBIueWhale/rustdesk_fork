@@ -626,6 +626,8 @@ class FfiModel with ChangeNotifier {
     } else if (name == 'set_multiple_windows_session') {
       handleMultipleWindowsSession(evt, sessionId);
     } else if (name == 'peer_info') {
+      // Only now has the login succeeded.
+      _reconnects = 1;
       await handlePeerInfo(evt, peerId, false, sessionId);
     } else if (name == 'sync_peer_info') {
       await handleSyncPeerInfo(evt, sessionId, peerId);
@@ -643,7 +645,7 @@ class FfiModel with ChangeNotifier {
       _timer?.cancel();
       _timer = null;
       _reconnectScheduleAuthority.acceptConnected();
-      _reconnects = 1;
+      // The peer can still refuse the login, so the delay before the next attempt stays as it is.
       setConnectionType(peerId, evt['stream_type'] ?? '');
     } else if (name == 'switch_display') {
       // switch display is kept for backward compatibility

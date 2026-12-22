@@ -6,13 +6,9 @@
 //! against its header. It is decoded in safe Rust and never given to GDI, which would read
 //! wherever the header points.
 
-use crate::common::{Error, ImageData};
-use image::{codecs::bmp::BmpDecoder, DynamicImage, ImageDecoder};
-use std::{borrow::Cow, io::Cursor};
-
-/// The largest image that is read, in RGBA bytes. The receiver of a RustDesk clipboard refuses a
-/// larger one (`MAX_NATIVE_CLIPBOARD_PAYLOAD_BYTES`).
-const MAX_RGBA_BYTES: u64 = 64 * 1024 * 1024;
+use crate::{common::Error, item::Room, pixels, ImageData};
+use image::codecs::bmp::BmpDecoder;
+use std::io::Cursor;
 
 const BITMAPV5HEADER_LEN: usize = 124;
 const BIT_COUNT: usize = 14;
@@ -30,19 +26,11 @@ const BI_BITFIELDS: u32 = 3;
 const PROFILE_LINKED: u32 = 0x4c49_4e4b;
 const PROFILE_EMBEDDED: u32 = 0x4d42_4544;
 
-pub(crate) fn read_cf_dibv5(mut dibv5: Vec<u8>) -> Result<ImageData<'static>, Error> {
+pub(crate) fn read_cf_dibv5(mut dibv5: Vec<u8>, room: Room) -> Result<ImageData<'static>, Error> {
 	correct_known_layouts(&mut dibv5).ok_or(Error::ConversionFailure)?;
 	let decoder = BmpDecoder::new_without_file_header(Cursor::new(&dibv5))
 		.map_err(|_| Error::ConversionFailure)?;
-	let (width, height) = decoder.dimensions();
-	if u64::from(width) * u64::from(height) > MAX_RGBA_BYTES / 4 {
-		return Err(Error::ConversionFailure);
-	}
-	let bytes = DynamicImage::from_decoder(decoder)
-		.map_err(|_| Error::ConversionFailure)?
-		.into_rgba8()
-		.into_raw();
-	Ok(ImageData::rgba(width as usize, height as usize, Cow::Owned(bytes)))
+	pixels::rgba(decoder, room).map(ImageData::Rgba)
 }
 
 /// Rewrites the layouts in use to the one that the decoder reads: the header, the colours of an
@@ -157,7 +145,7 @@ mod tests {
 	}
 
 	fn rgba(data: Vec<u8>) -> Option<(usize, usize, Vec<u8>)> {
-		match read_cf_dibv5(data) {
+		match read_cf_dibv5(data, Room { bytes: 64 * 1024 * 1024, ..Room::new() }) {
 			Ok(ImageData::Rgba(image)) => {
 				assert_eq!(image.bytes.len(), image.width * image.height * 4);
 				Some((image.width, image.height, image.bytes.into_owned()))

@@ -108,7 +108,7 @@ elif [ -n "$EXPECTED_SOURCE_COMMIT" ]; then
     die "source-state commit was supplied outside source-state mode"
 fi
 
-readonly FINAL_OUT_DIR="$REPO_ROOT/dist"
+readonly FINAL_OUT_DIR="$PROJECT_STORAGE/dist"
 readonly PRIVATE_TREE_CLOSURE_SOURCE="$SCRIPT_DIR/verify-private-tree-closure.py"
 readonly PRIVATE_TREE_CLOSURE_EXECUTOR='import hashlib, sys; source = sys.stdin.buffer.read(1048577); len(source) <= 1048576 or sys.exit(126); expected = sys.argv.pop(1); hashlib.sha256(source).hexdigest() == expected or sys.exit(126); exec(compile(source, "/probe.py", "exec"))'
 readonly FINALIZE_RELEASE_SET_SOURCE="$SCRIPT_DIR/finalize-release-set.py"
@@ -335,7 +335,7 @@ create_workspace() {
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    WORKSPACE="$(umask 077 && mktemp -d /tmp/rustdesk-release.XXXXXXXXXX)" \
+    WORKSPACE="$(umask 077 && mktemp -d "$PROJECT_SCRATCH/rustdesk-release.XXXXXXXXXX")" \
         || die "cannot create private release workspace"
     PRIVATE_TREE_CLOSURE_PROBE="$WORKSPACE/private-tree-closure.py"
     chmod 0700 "$WORKSPACE"
@@ -681,11 +681,11 @@ release_preflight() {
     [ -f "$HOST_KEYSTORE_PASS_FILE" ] && [ ! -L "$HOST_KEYSTORE_PASS_FILE" ] \
         || die "Android keystore password must be a non-symlink regular file"
     assert_private_signing_files
-    HOST_GOLDEN="$(canonical_file "$REPO_ROOT/.harness-state/win11-golden.qcow2")"
+    HOST_GOLDEN="$(canonical_file "$PROJECT_STORAGE/.harness-state/win11-golden.qcow2")"
     HOST_VERIFIER_VM_INPUT_ROOT="$(readlink -f -- \
-        "$REPO_ROOT/.harness-state/verifier-vm" 2>/dev/null)" \
+        "$PROJECT_STORAGE/.harness-state/verifier-vm" 2>/dev/null)" \
         || die "release verifier-VM input root is absent"
-    [ "$HOST_VERIFIER_VM_INPUT_ROOT" = "$REPO_ROOT/.harness-state/verifier-vm" ] \
+    [ "$HOST_VERIFIER_VM_INPUT_ROOT" = "$PROJECT_STORAGE/.harness-state/verifier-vm" ] \
         && [ -d "$HOST_VERIFIER_VM_INPUT_ROOT" ] \
         && [ ! -L "$HOST_VERIFIER_VM_INPUT_ROOT" ] \
         && [ "$(stat -c '%u:%g:%a' -- "$HOST_VERIFIER_VM_INPUT_ROOT")" = \

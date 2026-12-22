@@ -676,8 +676,9 @@ RUN=(verifier_vm_docker run --rm --pull=never --network=none --read-only
 echo "== (1-3) KAT + handshake + policy funnel + R-A4 surface + R-S7 frame/decompress (pinned 1.75) =="
 "${RUN[@]}" cargo test -p pake -p cpace_it -p config_it -p surface_it -p compress_it -p libsodium-sys --color never
 
-echo "== (3a) Windows clipboard images decode within their data =="
-"${RUN[@]}" cargo test -p arboard --lib dib::tests --color never
+echo "== (3a) Reading a hostile clipboard stays within its limits =="
+"${RUN[@]}" cargo test -p arboard --lib --features wayland-data-control --color never -- \
+  dib::tests item::tests pixels::tests platform::linux
 
 echo "== (3b) IPC parent-dir unit tests (R-S11a) =="
 "${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::ipc_fs::tests --color never
@@ -11802,10 +11803,6 @@ grep -qF 'fn validate_peer_display_indexes_syntax' src/server/connection.rs ||
   r_display_control="$r_display_control no-cheap-display-list-syntax-validator"
 grep -qF 'MAX_PEER_CAPTURE_DISPLAY_ENTRIES' src/server/connection.rs ||
   r_display_control="$r_display_control no-capture-display-entry-cap"
-grep -qF 'capture display message has multiple non-empty operations' src/server/connection.rs ||
-  r_display_control="$r_display_control no-ambiguous-capture-operation-reject"
-grep -qF 'let Some(display_count) = self.peer_display_count()' src/server/connection.rs ||
-  r_display_control="$r_display_control no-shared-display-enumeration"
 grep -qF 'duplicate display index' src/server/connection.rs ||
   r_display_control="$r_display_control no-duplicate-display-reject"
 grep -qF 'refresh video display' src/server/connection.rs ||

@@ -5091,7 +5091,7 @@ async fn handle_main_ipc_request(request: MainIpcRequest, stream: &Connection) -
         }
         #[cfg(target_os = "windows")]
         MainIpcRequest::ControlledSessionCount => {
-            MainIpcResponse::ControlledSessionCount(crate::Connection::alive_conns().len())
+            MainIpcResponse::ControlledSessionCount(crate::Connection::keyed_connections())
         }
     }
 }

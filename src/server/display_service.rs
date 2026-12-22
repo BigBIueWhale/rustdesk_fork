@@ -319,7 +319,7 @@ pub async fn update_get_sync_displays_on_login(
     // The monitors of an unattended computer are usually switched off. A session needs a picture.
     #[cfg(target_os = "linux")]
     if !is_x11() {
-        hbb_common::tokio::task::spawn_blocking(scrap::wayland::wake).await??;
+        hbb_common::tokio::task::spawn_blocking(scrap::wayland::wake).await?;
     }
     #[cfg(target_os = "android")]
     let displays = try_get_displays_for_generation(android_generation);

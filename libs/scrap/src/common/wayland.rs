@@ -37,6 +37,8 @@ pub struct Display {
 
 /// What a monitor showed last. A dark one has no mode.
 static SIZES: Mutex<Option<HashMap<u32, (u32, u32)>>> = Mutex::new(None);
+/// The number of a display that only stands for a picture that will come.
+const NO_DISPLAY: u32 = 0;
 static LAST: Mutex<Vec<Display>> = Mutex::new(Vec::new());
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -51,15 +53,9 @@ impl Display {
     }
 
     pub fn all() -> io::Result<Vec<Display>> {
-        let found = client::displays().map_err(|err| match err.kind() {
-            io::ErrorKind::NotFound => io::Error::new(
-                err.kind(),
-                "the kernel shows no picture of this desktop. With an NVIDIA card, nvidia_drm.modeset=1 is needed",
-            ),
-            _ => err,
-        })?;
-        let Some(mut found) = found else {
-            return Ok(Self::while_not_shown());
+        // An error comes back when a picture is asked for, and there somebody hears of it.
+        let Ok(Some(mut found)) = client::displays() else {
+            return Ok(Self::without_picture());
         };
         found.sort_by_key(|display| display.id);
         let mut sizes = locked(&SIZES);
@@ -73,22 +69,26 @@ impl Display {
         }
         // One that has been dark since the start. The first movement lights it.
         found.retain(|display| display.width != 0);
+        if found.is_empty() {
+            return Ok(Self::without_picture());
+        }
         let displays = arrange(&found, &desktop::known());
         client::set_layout(displays.iter().map(|display| display.area).collect());
         *locked(&LAST) = displays.clone();
         Ok(displays)
     }
 
-    /// A text console or another session is on the screen. A viewer sees black displays, and with a
-    /// key it can bring this desktop back from a console.
-    fn while_not_shown() -> Vec<Display> {
+    /// A desktop that is just starting has no card yet, one without a monitor waits for an invented one,
+    /// or a text console is on the screen. Nobody is refused for that: a viewer sees black displays until
+    /// there is a picture, and with a key it can bring this desktop back from a console.
+    fn without_picture() -> Vec<Display> {
         let last = locked(&LAST).clone();
         if !last.is_empty() {
             return last;
         }
         let (width, height) = (1280, 720);
         let logical = [0.0, 0.0, width.into(), height.into()];
-        let area = Area { id: 0, origin: (0, 0), width, height, logical };
+        let area = Area { id: NO_DISPLAY, origin: (0, 0), width, height, logical };
         vec![Display { name: "Console".to_owned(), driver: String::new(), area, turn: Turn::default(), primary: true }]
     }
 
@@ -155,26 +155,31 @@ fn arrange(found: &[rustdesk_screen::Display], outputs: &[desktop::Output]) -> V
     displays
 }
 
-/// Light the monitors if all are dark, as those of an unattended computer usually are, and wait for
-/// a picture. A real monitor needs some time. Without one, the service invents one now.
-pub fn wake() -> io::Result<()> {
+/// Light the monitors if all are dark, as those of an unattended computer usually are, and wait for a
+/// picture. A real monitor needs some time, a desktop that is just starting needs more, and without a
+/// monitor the service invents one now. Whatever does not work here, the session begins afterwards.
+pub fn wake() {
     const LIMIT: Duration = Duration::from_secs(5);
     const LIMIT_WITHOUT_MONITOR: Duration = Duration::from_secs(12);
     let begin = Instant::now();
     let mut input = None;
     let mut step = 1;
     loop {
-        let Some(displays) = client::displays()? else { return Ok(()) };
-        let limit = if displays.is_empty() { LIMIT_WITHOUT_MONITOR } else { LIMIT };
-        if displays.iter().any(|display| display.width != 0) || begin.elapsed() > limit {
-            return Ok(());
-        }
-        if input.is_none() {
-            input = Some(client::Input::new()?);
+        let (is_ready, limit) = match client::displays() {
+            // Another session is on the screen.
+            Ok(None) => return,
+            Ok(Some(displays)) if displays.is_empty() => (false, LIMIT_WITHOUT_MONITOR),
+            Ok(Some(displays)) => (displays.iter().any(|display| display.width != 0), LIMIT),
+            Err(_) => (false, LIMIT_WITHOUT_MONITOR),
+        };
+        if is_ready || begin.elapsed() > limit {
+            return;
         }
         // Again and again: the compositor may not have noticed the new pointer yet.
-        client::move_by(step, 0)?;
-        step = -step;
+        input = input.or_else(|| client::Input::new().ok());
+        if input.is_some() && client::move_by(step, 0).is_ok() {
+            step = -step;
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -293,7 +298,15 @@ impl Capturer {
         let (width, height) = (self.width(), self.height());
         self.next.resize(width * height * 4, 0);
         let mark = if self.compared.elapsed() < COMPARE_AGAIN { self.mark } else { 0 };
-        let (mut picture, mut buffers) = client::picture(self.display.area.id, mark)?;
+        let (mut picture, mut buffers) = client::picture(self.display.area.id, mark).map_err(|err| {
+            if self.display.area.id != NO_DISPLAY {
+                return err;
+            }
+            let text = format!(
+                "gets no picture of this desktop from the kernel ({err}). With an NVIDIA card, nvidia_drm.modeset=1 is needed"
+            );
+            io::Error::new(io::ErrorKind::Unsupported, text)
+        })?;
         for attempt in 1.. {
             if picture.status == SAME {
                 return Ok(attempt > 1);

@@ -51,6 +51,8 @@ fn card_path(number: usize) -> String {
 fn status_of(err: io::Error) -> i32 {
     match err.kind() {
         io::ErrorKind::InvalidInput => REFUSED,
+        // No card yet: it has no number of its own.
+        io::ErrorKind::NotFound => libc::ENOENT,
         _ => err.raw_os_error().unwrap_or(libc::EIO),
     }
 }

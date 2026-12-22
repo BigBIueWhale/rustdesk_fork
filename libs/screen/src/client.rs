@@ -196,7 +196,10 @@ impl Input {
             if link.controls == 0 {
                 link.down = [0; 4];
                 link.tell(true)?;
-                link.input(ask::INPUT, 1, 0)?;
+                if let Err(err) = link.input(ask::INPUT, 1, 0) {
+                    link.tell(false)?;
+                    return Err(err);
+                }
             }
             link.controls += 1;
             Ok(Self(()))

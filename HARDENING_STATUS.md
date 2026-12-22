@@ -387,6 +387,12 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   viewer is there. Two small processes read the picture from the kernel and type through it, each with one right of root and a short
   list of system calls, and only while their session is on display. A key brings the desktop back from an empty text console. (used with
   GNOME 48 on Debian 13 in a virtual machine)
+- Wayland: several monitors, turned and scaled ones, one that is plugged in or pulled out during a session, also the last one, changing the
+  resolution, files and folders by copy and paste in both directions. (used in the same way)
+- "Restart remote device" restarts at once, also when a program with an unsaved document holds the shutdown up. The service does it. If the
+  computer is still there after 90 seconds, the viewer says so. (used on Wayland; on X11 the part of the service was tried)
+- `sudo /usr/share/rustdesk/rustdesk-screen test` tells an owner in a few seconds whether a Wayland desktop can be shown and controlled with
+  his graphics card. (used in a virtual machine)
 - The package can be removed and installed again, and the service runs as before. (used)
 - An administrator's own unit, a mask or another service manager (SysV, OpenRC, runit) stays untouched. The templates for
   these managers are in the package. (OpenRC ran in an earlier build, the others not)
@@ -397,8 +403,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - **First, Wayland:** real graphics cards. Their buffers have layouts of their own, which the card itself has to turn into a picture
   (`libs/screen/src/gpu.rs`), in a process of its own. That has only been tried with a driver that computes on the processor. If it fails,
   the viewer and the log say which card, driver and format it was.
-- Wayland, not tried yet: several monitors, a turned or scaled one, changing the resolution, pulling a monitor out during a session, files
-  through the clipboard, GNOME 46 and 50, KDE.
+- Wayland, not tried yet: GNOME 46 and 50, KDE and others. Changing the resolution is built for GNOME only.
 - Wayland: letters that the keyboard layout of the desktop lacks are left out.
 - Wayland: a monitor that is switched on while a viewer is connected, at the socket that pretends to have one, shows 1920x1080 until half a
   minute after the viewer has left.

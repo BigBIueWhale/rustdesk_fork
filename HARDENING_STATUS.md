@@ -513,6 +513,10 @@ lock (767,477 bytes). Both new Android plugins use `flutter.compileSdkVersion`
 2.3.0. The earlier Gradle fixture does not resolve this new plugin closure.
 The separately published 272-package cache has pinned digest
 `fc3d40987ffbc03c0aa675d990852264c126e67a358a4a78797c2ee6d6d5d931`.
+That cache cannot be derived again: it holds `file_selector_linux`, which `96295b57`
+vendored. The pin is now `762b722d1c885f5f893314480d02bcbf377261b63058f27c847e32a769a8595a`,
+the 271-package cache of the current lock. A rebuild from the seed and the lock's archives gives
+the old pin with that package and the new one without it; the acquisition itself is still **OPEN**.
 All 31,327 seed entries and hardlink groups survive. Publication at `6133c546`
 and no-network enforced-lock replay at `7719eed1` preserve the manifest, lock,
 SDK and both cache digests, with five kernel-checked read-only input mounts.
@@ -13369,6 +13373,17 @@ sandbox implementation and checker-repair history remain in Git.
   Unix-only Docker daemon, private bridge/firewall/NAT, and sealed Git runtime. The exact admitted UID:GID
   owns each acquisition container and only its typed cache outputs. Host Docker, root, a live-source mount,
   host forwarding/TAP/bridge, a published port, and a non-loopback management listener are absent.
+
+  Listener refusal decides by ownership (`scripts/vm-run-sockets.py`); its guest test is OPEN. Until
+  2026-12-22 the launcher compared the whole host's listeners, so another project's port 127.0.0.1:38085 failed
+  an acquisition. It now refuses a run only when one of the run's own processes has a listening TCP or a bound
+  UDP socket on any address, or cannot be read: before QEMU starts, about every two seconds while it runs, and
+  after it ends. Own means a descendant of the launcher or a holder of its inherited exclusive run lock. Limits:
+  a socket that opens and closes between two samples, one that is only in transit in a message, an orphan that
+  has also closed the lock, and an orphan whose `/proc` entry cannot be read stay unseen. QEMU itself has no kernel rule against listening. The verifier
+  launcher needs no such check, because seccomp denies IP sockets to its whole process tree. New non-loopback
+  listeners of other programs are printed as a note. `smoke-flutter-presentation-windows.sh`, which is not
+  admitted to run, still fails on any new non-loopback TCP listener of the host.
 
   Acquisition serial retention passed native replay at source `2235b68a1d01a5b890dda5a5d3c5b654c51e65c1`.
   The existing archiver retains a bounded, no-clobber, fsynced 0600 serial copy outside disposable scratch;

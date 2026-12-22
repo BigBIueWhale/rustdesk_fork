@@ -3,12 +3,14 @@
 import ctypes
 import base64
 import errno
+import fcntl
 import hashlib
 import importlib.util
 import json
 import mmap
 import os
 from pathlib import Path
+import select
 import signal
 import socket
 import subprocess
@@ -92,6 +94,123 @@ def worker():
     print('native restrictions and fork-exec inheritance passed')
 
 
+class Actor:
+    """A process that performs `action` and then waits. An orphan's parent has already exited."""
+
+    def __init__(self, action, lock=None, orphan=False):
+        ready, started = os.pipe()
+        waiting, self.stop = os.pipe()
+        self.child = os.fork()
+        if self.child == 0:
+            try:
+                if orphan and os.fork():
+                    os._exit(0)
+                os.close(ready)
+                os.close(self.stop)
+                if lock is not None:
+                    os.close(lock)
+                kept = action()
+                os.write(started, str(os.getpid()).encode())
+                os.read(waiting, 1)
+                del kept
+            finally:
+                os._exit(0)
+        os.close(started)
+        os.close(waiting)
+        if orphan:
+            assert os.waitpid(self.child, 0)[1] == 0
+            self.child = None
+        self.pid = int(os.read(ready, 32) or b'0')
+        os.close(ready)
+        assert self.pid > 0, 'the actor did not start'
+        self.identity = os.pidfd_open(self.pid)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exception):
+        os.close(self.stop)
+        ended = select.poll()
+        ended.register(self.identity, select.POLLIN)
+        assert ended.poll(5000), 'the actor did not exit'
+        os.close(self.identity)
+        if self.child is not None:
+            os.waitpid(self.child, 0)
+
+
+def bound(family, kind, address):
+    result = socket.socket(family, kind)
+    result.bind((address, 0))
+    if kind == socket.SOCK_STREAM:
+        result.listen(1)
+    return result
+
+
+def ownership_cases():
+    """A run answers for the sockets of its own processes and for no others (vm-run-sockets.py)."""
+    spec = importlib.util.spec_from_file_location('vm_run_sockets', SOURCE.with_name('vm-run-sockets.py'))
+    run_sockets = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(run_sockets)
+    every = [(family, kind, address) for family, address in ((socket.AF_INET, '127.0.0.1'), (socket.AF_INET6, '::1'))
+             for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM)]
+    with tempfile.TemporaryDirectory() as root:
+        root = os.path.realpath(root)
+
+        def check():
+            return run_sockets.violations(os.getpid(), root)
+
+        def refused(expected):
+            try:
+                check()
+            except ValueError as error:
+                assert expected in str(error), error
+            else:
+                raise AssertionError('the check did not fail closed')
+
+        refused('does not hold its run lock')
+        lock = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        refused('does not hold its run lock')
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert check() == []
+        # A foreign program neither descends from the run nor has its lock.
+        with Actor(lambda: [bound(*item) for item in every], lock=lock, orphan=True):
+            assert check() == []
+            # Connected TCP, an unbound UDP socket and a Unix listener are what a run may have.
+            with socket.socket(socket.AF_UNIX) as unix, socket.socket(socket.AF_INET, socket.SOCK_DGRAM), \
+                    Actor(lambda: bound(*every[0]), lock=lock, orphan=True) as peer:
+                unix.bind(root + '/listener')
+                unix.listen(1)
+                port = next(int(text.rpartition(':')[2]) for inode, text in run_sockets.listeners('self').items()
+                            if inode in run_sockets.sockets(peer.pid, run_sockets.processes()[peer.pid][1])[0])
+                with socket.create_connection(('127.0.0.1', port), timeout=5):
+                    assert check() == []
+        for family, kind, address in every:
+            with Actor(lambda: bound(family, kind, address)) as own:
+                found = check()
+                assert len(found) == 1 and f'process {own.pid} of this run owns ' in found[0], found
+                assert ('127.0.0.1:' if family == socket.AF_INET else ':0001]:') in found[0], found
+        # The lock identifies an orphan, and parentage a child that closed the lock.
+        with Actor(lambda: bound(*every[0]), orphan=True) as orphan:
+            assert [f'process {orphan.pid} ' in text for text in check()] == [True]
+        with Actor(lambda: bound(*every[0]), lock=lock) as child:
+            assert [f'process {child.pid} ' in text for text in check()] == [True]
+        # A child keeps a listener that its parent has closed.
+        listener = bound(*every[0])
+        with Actor(lambda: listener) as heir:
+            listener.close()
+            assert [f'process {heir.pid} ' in text for text in check()] == [True]
+        # An unreadable process of the run fails the check, and one that has exited does not.
+        with Actor(lambda: LIBC.prctl(4, 0, 0, 0, 0)):
+            refused('cannot be read')
+        exited = os.fork()
+        if exited == 0:
+            os._exit(0)
+        os.waitid(os.P_PID, exited, os.WEXITED | os.WNOWAIT)
+        assert check() == []
+        os.waitpid(exited, 0)
+        os.close(lock)
+
+
 def main():
     assert 'rustdesk.verifier_vm=1' in Path('/proc/cmdline').read_text().split()
     assert os.geteuid() != 0 and os.getegid() != 0
@@ -113,6 +232,7 @@ def main():
                 assert control.getsockname()[1] > 0
                 if kind == socket.SOCK_STREAM:
                     control.listen(1)
+    ownership_cases()
     child = subprocess.run(['/usr/bin/python3', '-B', '-I', '-S', str(Path(__file__)), '--worker'],
                            capture_output=True, text=True, timeout=15)
     assert (child.returncode, child.stdout, child.stderr) == (

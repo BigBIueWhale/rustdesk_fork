@@ -159,6 +159,7 @@ the key required by the committed certificate pin. Verify artifacts using
 | [test-android-owner-state.sh](./test-android-owner-state.sh) | Focused production Kotlin state tests used by `--android-owner-tests`; framework and device acceptance remain separate. |
 | [smoke-flutter-peer-presentation.sh](./smoke-flutter-peer-presentation.sh) | Source-bound Linux/X11 production-peer and viewer presentation scenarios inside the verifier VM. |
 | [apple-conform-check.sh](./apple-conform-check.sh) | macOS/iOS source conformance and target compilation; signed artifacts and native Apple execution require their own acceptance. |
+| [vm-run-sockets.py](./vm-run-sockets.py) | Refuses an acquisition run when one of its own processes has a network listener. |
 | [gen-android-keystore.sh](./gen-android-keystore.sh) | Guest-only creation of a new signing identity, subject to the signing-recovery restriction above. |
 | [windows-helper-runtime.sh](./windows-helper-runtime.sh), [provision-windows-vm.sh](./provision-windows-vm.sh) | Windows helper authority and golden-VM preparation, subject to the storage restriction above. |
 | [build-windows.ps1](./build-windows.ps1) | Windows x86_64 executable/MSI recipe executed inside the disposable Windows guest. |

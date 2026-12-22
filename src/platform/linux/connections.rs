@@ -24,12 +24,13 @@ use std::{
     net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     os::{
         fd::{AsFd as _, BorrowedFd},
-        unix::net::UnixStream,
+        unix::{net::UnixStream, thread::JoinHandleExt as _},
     },
     sync::{
         atomic::{AtomicU8, Ordering},
         Arc, Mutex, OnceLock,
     },
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -47,6 +48,7 @@ impl Channel {
     pub(super) fn to_child(link: BorrowedFd) -> io::Result<Self> {
         let (mine, of_the_child) =
             Socket::pair(Domain::UNIX, Type::from(libc::SOCK_SEQPACKET), None)?;
+        mine.shutdown(Shutdown::Read)?;
         mine.set_nonblocking(true)?;
         mine.set_send_buffer_size(ON_THE_WAY)?;
         of_the_child.set_nonblocking(true)?;
@@ -91,6 +93,27 @@ struct Desk {
 pub(super) struct Reception {
     desk: Arc<Mutex<Desk>>,
     wake: UnixStream,
+    thread: JoinHandle<()>,
+}
+
+/// Nobody else uses this signal here, and where nothing handles it, it does nothing.
+const INTERRUPTION: libc::c_int = libc::SIGURG;
+
+extern "C" fn only_interrupt(_: libc::c_int) {}
+
+fn allow_interruptions() -> io::Result<()> {
+    let handler: extern "C" fn(libc::c_int) = only_interrupt;
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = handler as libc::sighandler_t;
+    match unsafe { libc::sigaction(INTERRUPTION, &action, std::ptr::null_mut()) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+fn interrupt(thread: &JoinHandle<()>) {
+    // As long as nobody has joined the thread, its number belongs to it.
+    unsafe { libc::pthread_kill(thread.as_pthread_t(), INTERRUPTION) };
 }
 
 impl Reception {
@@ -99,13 +122,21 @@ impl Reception {
         let (wake, woken) = UnixStream::pair()?;
         wake.set_nonblocking(true)?;
         woken.set_nonblocking(true)?;
-        std::thread::Builder::new()
+        allow_interruptions()?;
+        let thread = std::thread::Builder::new()
             .name("rustdesk-reception".to_owned())
             .spawn({
                 let desk = Arc::clone(&desk);
                 move || receive_visitors(&desk, &woken)
             })?;
-        Ok(Self { desk, wake })
+        Ok(Self { desk, wake, thread })
+    }
+
+    /// In every round of the service. When root closes its copy of a connection, the one of the child
+    /// may be closed already. Then the kernel lets root wait for as long as the child has chosen
+    /// (SO_LINGER), also when the next child is there. Only a signal ends that.
+    pub(super) fn go_on(&self) {
+        interrupt(&self.thread);
     }
 
     /// Accept from this port from now on, or from none.
@@ -395,6 +426,33 @@ pub(crate) mod tests {
         reception.open(Some(&listener)).unwrap();
         visitors.push(visitor(address, 5).await);
         assert_eq!(next_name(&third).await, Some(5));
+    }
+
+    #[test]
+    fn a_child_cannot_let_root_wait_for_a_connection() {
+        allow_interruptions().unwrap();
+        let (listener, address) = open_port();
+        let _visitor = std::net::TcpStream::connect(address).unwrap();
+        let (mut connection, _) = listener.accept().unwrap();
+        // What the child can do before root closes its copy. The visitor reads nothing.
+        connection.set_nonblocking(true).unwrap();
+        while connection.write(&[0; 65536]).is_ok() {}
+        let an_hour = Some(Duration::from_secs(3600));
+        socket2::SockRef::from(&connection).set_linger(an_hour).unwrap();
+        let root = std::thread::spawn(move || drop(connection));
+        std::thread::sleep(MOMENT);
+        assert!(!root.is_finished(), "this kernel lets nobody wait");
+        interrupt(&root);
+        std::thread::sleep(MOMENT);
+        assert!(root.is_finished());
+    }
+
+    #[tokio::test]
+    async fn a_child_cannot_leave_anything_with_root() {
+        let (_channel, passed) = child();
+        assert!(send(passed.0.get_ref().as_fd(), &[0], None).is_err());
+        let (_question, of_the_child) = Question::new().unwrap();
+        assert!(send(of_the_child.as_fd(), &[0], None).is_err());
     }
 
     #[tokio::test]

@@ -1,13 +1,15 @@
 //! Descriptors on their way between the root service, its child and systemd.
 //!
 //! Root never receives anything from the child, which runs as the user of the desktop. A message can
-//! carry a socket, and whoever receives it and drops it has to wait until it is closed, for as long as
-//! the user has chosen (SO_LINGER). So the child answers by closing a descriptor.
+//! carry a connection, and whoever closes it last has to wait, for as long as the user has chosen
+//! (SO_LINGER). That includes a message which nobody has read when root closes its own end. So root's
+//! ends are shut for reading, and the child answers by closing a descriptor.
 
 use hbb_common::libc;
 use std::{
     io,
     mem::{size_of, size_of_val, zeroed},
+    net::Shutdown,
     os::{
         fd::{AsFd as _, AsRawFd as _, BorrowedFd, FromRawFd as _, OwnedFd, RawFd},
         unix::net::UnixStream,
@@ -130,6 +132,7 @@ pub(super) struct Question(UnixStream);
 impl Question {
     pub(super) fn new() -> io::Result<(Self, OwnedFd)> {
         let (mine, of_the_child) = UnixStream::pair()?;
+        mine.shutdown(Shutdown::Read)?;
         Ok((Self(mine), of_the_child.into()))
     }
 

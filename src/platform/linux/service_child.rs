@@ -21,6 +21,7 @@ use hbb_common::{anyhow::anyhow, bail, libc, log, ResultType};
 use std::{
     fs::File,
     io::{self, Read as _, Write as _},
+    net::Shutdown,
     os::{
         fd::{AsFd as _, AsRawFd as _, OwnedFd},
         unix::net::UnixStream,
@@ -134,6 +135,8 @@ impl ServiceChild {
         stored_state: impl FnOnce() -> ResultType<ServiceChildState>,
     ) -> ResultType<Arc<Self>> {
         let (socket, inherited) = UnixStream::pair()?;
+        // See `descriptors`.
+        socket.shutdown(Shutdown::Read)?;
         let mut current = locked(&CURRENT);
         let state = stored_state()?;
         command.stdin(Stdio::from(OwnedFd::from(inherited)));

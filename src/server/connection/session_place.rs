@@ -72,6 +72,15 @@ pub(super) fn may_make_way(holder: i32, viewer: &SessionKey) -> bool {
         })
 }
 
+/// Whether `viewer` controls the computer in a session besides `id`. After an outage its new session
+/// can begin before the former one ends.
+pub(super) fn has_another_session(id: i32, viewer: &SessionKey) -> bool {
+    let sessions = AUTHED_CONNS.lock().unwrap();
+    sessions
+        .iter()
+        .any(|session| session.conn_id != id && session.belongs_to(AuthConnType::Remote, viewer))
+}
+
 /// What a peer holds from its keying until its connection has ended.
 pub(super) struct SessionPlace(i32);
 

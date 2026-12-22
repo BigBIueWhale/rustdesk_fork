@@ -6737,9 +6737,7 @@ impl Connection {
                                     continue;
                                 }
                                 last_recv_time = Instant::now();
-                                if conn.latency_probe.peer_was_heard() {
-                                    conn.publish_silence(false);
-                                }
+                                conn.latency_probe.peer_was_heard();
                                 let msg_in = match Message::parse_from_bytes(&bytes) {
                                     Ok(msg) => msg,
                                     Err(err) => {
@@ -7069,6 +7067,7 @@ impl Connection {
                         conn.on_close(reason, true).await;
                         break;
                     }
+                    let was_silent = conn.latency_probe.peer_is_silent();
                     let sequence = match conn.latency_probe.on_timer(Instant::now()) {
                         Ok(sequence) => sequence,
                         Err(error) => {
@@ -7089,8 +7088,9 @@ impl Connection {
                             break;
                         }
                     }
-                    if conn.latency_probe.peer_is_silent() {
+                    if conn.latency_probe.peer_is_silent() && !was_silent {
                         conn.publish_silence(true);
+                        conn.release_input().await;
                     }
                     if let Some(video) = conn.video_peer() {
                         if let Some(age) = conn.latency_probe.pending_age(Instant::now()) {
@@ -7561,6 +7561,16 @@ impl Connection {
         self.send_close_reason_no_retry(reason).await;
         self.send_login_error(reason).await;
         self.let_peer_leave().await;
+    }
+
+    /// Lets go of what the peer holds down. Otherwise a key repeats for as long as the network is away.
+    async fn release_input(&mut self) {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if let Some(worker) = self.input_worker.as_ref() {
+            if let Err(error) = worker.release_input().await {
+                log::error!("#{}: the keys of a silent viewer stay down: {error}", self.inner.id());
+            }
+        }
     }
 
     /// Tells everything that may count on this session whether its peer still answers.
@@ -9039,7 +9049,11 @@ impl Connection {
                 self.inner.send(msg_out.into());
             } else {
                 let video = self.video_peer().is_some();
+                let was_silent = self.latency_probe.peer_is_silent();
                 if let Some(elapsed) = self.latency_probe.complete(t.time, Instant::now(), video) {
+                    if was_silent {
+                        self.publish_silence(false);
+                    }
                     let new_delay = elapsed.as_millis().min(u128::from(u32::MAX)) as u32;
                     if let Some(video) = self.video_peer() {
                         video.update_qos(|qos, id| qos.user_network_delay(id, new_delay));
@@ -9116,6 +9130,11 @@ impl Connection {
                         && !self.is_authed_remote_conn()
                         && !self.is_authed_view_camera_conn())
                 {
+                    return true;
+                }
+                // It was meant for what the screen showed before the network went. Nobody knows what
+                // it would do now, and the window has said that it is not carried out.
+                if is_remote_input && self.latency_probe.peer_is_silent() {
                     return true;
                 }
             }
@@ -11785,7 +11804,9 @@ impl Connection {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.stop_input_worker().await;
         self.stop_controlled_audio().await;
-        if lock && self.lock_after_session_end && self.keyboard {
+        let viewer = self.session_key();
+        let is_back = session_place::has_another_session(self.inner.id(), &viewer);
+        if lock && self.lock_after_session_end && self.keyboard && !is_back {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             Self::lock_screen_after_session().await;
         }

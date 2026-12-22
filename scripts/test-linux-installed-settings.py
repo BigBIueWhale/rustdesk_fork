@@ -41,8 +41,7 @@ STAGES = ('open', 'fill', 'cancel', 'reopen', 'submit', 'denied', 'reopen', 'sub
 RESTART_STAGES = ('open', 'fill', 'submit', 'failed', 'reopen', 'submit', 'denied', 'recording-restarted')
 LIVE_RECORDING_STAGES = ('recording-live', 'recording-disable-submit', 'recording-live-disabled',
                          'recording-enable-submit', 'recording-live-enabled', 'recording-live-finished')
-UNCERTAIN_STAGES = (('open', 'fill', 'submit-approved') + ('pending',) * 21
-                    + ('uncertain', 'uncertain-preserved', 'cancel', 'reopen', 'submit', 'denied'))
+SUPERSEDED_STAGES = ('open', 'fill', 'submit-approved', 'applied', 'reopen', 'submit', 'denied')
 ADMIN_FAILURE_STAGES = ('open', 'fill', 'submit', 'denied', 'reopen', 'fill',
                         'submit-approved', 'applied', 'reopen', 'submit', 'denied')
 GRAPHICAL_STAGES = ('open', 'fill', 'submit', 'denied', 'reopen', 'fill', 'submit',
@@ -232,9 +231,6 @@ def prepare_package(single=False, graphical=False, settings=False, upgrade=False
         for relative, expected_sha in selected_files.items():
             if digest(extracted / 'usr/share/rustdesk' / relative) != expected_sha:
                 raise RuntimeError('candidate archive changed a retained application payload')
-        child = extracted / 'usr/share/rustdesk/rustdesk-service-child'
-        if digest(child) != selected_files['rustdesk'] or stat.S_IMODE(child.stat().st_mode) != 0o711:
-            raise RuntimeError('candidate service-child image differs')
         archives.append({'sha256': digest(archive), 'bytes': archive.stat().st_size})
         shutil.rmtree(stage)
         shutil.rmtree(extracted)
@@ -434,7 +430,7 @@ def install_graphical_agent(archive_sha):
     print(f'LINUX_INSTALLED_GRAPHICAL_AGENT=pass package=0.105-8 sha256={GRAPHICAL_AGENT_SHA}', flush=True)
 
 
-def session(restarted=False, uncertain=False, admin_failure=False, graphical=False):
+def session(restarted=False, superseded=False, admin_failure=False, graphical=False):
     guard(4001)
     if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0:
         raise OSError(ctypes.get_errno(), 'cannot retain GUI descendants')
@@ -469,7 +465,7 @@ def session(restarted=False, uncertain=False, admin_failure=False, graphical=Fal
             app_command = ['/usr/bin/setpriv', '--no-new-privs', *app_command]
         app = subprocess.Popen(app_command, env=environment,
                                stdin=subprocess.DEVNULL, stdout=sys.stderr, stderr=sys.stderr)
-        stages = (GRAPHICAL_STAGES if graphical else ADMIN_FAILURE_STAGES if admin_failure else UNCERTAIN_STAGES if uncertain
+        stages = (GRAPHICAL_STAGES if graphical else ADMIN_FAILURE_STAGES if admin_failure else SUPERSEDED_STAGES if superseded
                   else RESTART_STAGES if restarted else STAGES)
         for stage in stages:
             if stage.startswith('agent-'):
@@ -1203,12 +1199,12 @@ def service_absent():
         '--property=ActiveState,SubState,Result,MainPID,ExecMainStatus']).splitlines())
     expected = {'ActiveState': 'inactive', 'SubState': 'dead', 'Result': 'success',
                 'MainPID': '0', 'ExecMainStatus': '0'}
-    paths = ['/sys/fs/cgroup/system.slice/rustdesk.service', '/run/rustdesk/service-child.record']
+    paths = ['/sys/fs/cgroup/system.slice/rustdesk.service']
     remaining = [path for path in paths if os.path.lexists(path)]
     if properties != expected or remaining:
         raise RuntimeError(f'fixture service is not completely stopped: {properties}, remaining={remaining}')
     endpoints = []
-    for suffix in ('_service', '_service_password', '_service_credential'):
+    for suffix in ('_service', '_service_password'):
         path = '/run/RustDesk-service/ipc' + suffix
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
             peer.settimeout(1)
@@ -1797,7 +1793,7 @@ def recording_concurrent_scenario(receiver, process, requester, record, agent_id
 def recording_stop_scenario(receiver, process, requester, record, session_cgroup):
     credential, profile = receiver.credential(), user_recording_options()
     generations = [record['generation']]
-    helper = helper_fd = agent = pam_helper = pam_fd = trace = None
+    helper = helper_fd = agent = pam_helper = pam_fd = None
     helpers = []
     with ExitStack() as retained, ExitStack() as barrier:
         def properties():
@@ -1823,29 +1819,24 @@ def recording_stop_scenario(receiver, process, requester, record, session_cgroup
                     if time.monotonic() >= deadline:
                         raise RuntimeError('recording stop did not reach the actual supervisor drain')
                     time.sleep(0.02)
-                for tid in trace.attached:
-                    proc = Path(f'/proc/{current["pid"]}/task/{tid}')
-                    status = dict(line.split(':', 1) for line in (proc / 'status').read_text().splitlines() if ':' in line)
-                    if ((proc / 'stat').read_bytes().rsplit(b') ', 1)[1].split()[0] != b't'
-                            or int(status['TracerPid']) != os.getpid()):
-                        raise RuntimeError('recording commit escaped the exact child stop barrier')
                 recording_option(True)
-                if receiver.child_record() != current or select.select(pidfds, [], [], 0)[0]:
-                    raise RuntimeError('recording commit lost its owner before the stop barrier released')
+                if select.select(pidfds[:1], [], [], 0)[0]:
+                    raise RuntimeError('recording commit lost its supervisor before the child was released')
                 print('LINUX_INSTALLED_RECORDING_STOP_ADMITTED=' + json.dumps({**current,
-                    'unit': unit, 'threads': sorted(trace.attached), 'enabled': True,
+                    'unit': unit, 'enabled': True,
                     'credential_unchanged': receiver.credential() == credential}, sort_keys=True), flush=True)
                 barrier.close()
-            deadline = began + 10
+            # Released, the child is killed at the latest when its limit for the change ends.
+            deadline = began + 10 + (receiver.CHANGE_LIMIT if committed else 0)
             while properties()['ActiveState'] != 'inactive':
                 if time.monotonic() >= deadline:
-                    raise RuntimeError('recording stop exceeded ten seconds')
+                    raise RuntimeError('recording stop exceeded its bound')
                 time.sleep(0.02)
             stopped = service_absent()
             pending_helpers = [(helper, helper_fd)] + ([] if committed else [(pam_helper, pam_fd)])
             while any(not select.select([fd], [], [], 0)[0] or path.exists() for path, fd in pending_helpers):
                 if time.monotonic() >= deadline:
-                    raise RuntimeError('recording stop did not drain its authorization helpers within ten seconds')
+                    raise RuntimeError('recording stop did not drain its authorization helpers within its bound')
                 time.sleep(0.02)
             if (len(select.select(pidfds, [], [], 0)[0]) != 2
                     or any(Path(f'/proc/{pid}').exists() for pid in (current['supervisor'], current['pid']))
@@ -1908,12 +1899,7 @@ def recording_stop_scenario(receiver, process, requester, record, session_cgroup
                     raise RuntimeError('recording shutdown lacks a fresh authorization helper')
                 helpers.append(identity)
                 if stage == 'commit-submit':
-                    barrier.enter_context(stopped_child(receiver, record))
-                    trace = receiver.TracedChildStop(record['pid'])
-                    barrier.callback(trace.release)
-                    child_fd = os.pidfd_open(record['pid'])
-                    retained.callback(os.close, child_fd)
-                    signal.pidfd_send_signal(child_fd, signal.SIGCONT)
+                    barrier.enter_context(receiver.held_child(record))
                 elif stage == 'disable-submit':
                     command = b'authenticate\n'
             elif stage == 'approval-password':
@@ -1960,7 +1946,7 @@ def admin_failure_scenario(receiver, probe_sha, network_before, graphical=None):
     helper_fd = helper = helper_start = cancelled_at = agent_identity = None
     pam_fd = pam_helper = pam_start = None
     barrier = ExitStack()
-    concurrent = first_committed = None
+    concurrent = first_committed = held = None
     retained_logs = []
     stages = GRAPHICAL_STAGES if graphical is not None else ADMIN_FAILURE_STAGES
     cancellations = 0
@@ -2112,7 +2098,7 @@ def admin_failure_scenario(receiver, probe_sha, network_before, graphical=None):
                             ('/root/.local/share/logs/RustDesk/service', record['supervisor'], 0),
                             ('/home/rdreceiver4001/.local/share/logs/RustDesk/server', record['pid'], 4001)):
                         owned_log(Path(directory), pid, uid, retained=retained_logs)
-                    threads = barrier.enter_context(stopped_child(receiver, record))
+                    held = barrier.enter_context(receiver.held_child(record))
                     command = b'authenticate\n'
             elif stage == 'pending':
                 # A second real administrator request overlaps the GUI's admitted commit.
@@ -2124,9 +2110,8 @@ def admin_failure_scenario(receiver, probe_sha, network_before, graphical=None):
                 started = time.monotonic()
                 observed = [first_committed]
                 while time.monotonic() - started < 2:
-                    if (concurrent.poll() is not None or receiver.stopped_receiver_threads(record) != threads
-                            or receiver.child_record() != record or user_credential() != profile_before):
-                        raise RuntimeError('concurrent request completed or lost authority before child resume')
+                    if concurrent.poll() is not None or user_credential() != profile_before:
+                        raise RuntimeError('concurrent request completed or lost authority before the child was released')
                     current = receiver.credential()
                     if current != observed[-1]:
                         observed.append(current)
@@ -2141,11 +2126,16 @@ def admin_failure_scenario(receiver, probe_sha, network_before, graphical=None):
                 print('LINUX_INSTALLED_SETTINGS_CONCURRENT_PENDING=' + json.dumps({
                     **record, 'gui_pid': requester[0], 'cli_pid': concurrent.pid,
                     'cli_start': int((cli_proc / 'stat').read_bytes().rsplit(b') ', 1)[1].split()[19]),
-                    'child_threads': threads, 'seconds': time.monotonic() - started,
+                    'seconds': time.monotonic() - started,
                     'durable_observations': observed, 'gui': 'pending', 'cli': 'pending',
                     'profile_unchanged': True}, sort_keys=True), flush=True)
                 resumed_at = time.monotonic()
+                # Neither change needs this child any more. Both are answered once it is gone.
+                if not select.select([held], [], [], receiver.CHANGE_LIMIT + 2)[0]:
+                    raise RuntimeError('the child outlived the limit of the change that it missed')
                 barrier.close()
+                record = receiver.ready(record, child_replacement=True, serving=True)
+                listener = receiver.direct_listener(record)
             elif stage == 'applied':
                 authorization.close()
                 if graphical is not None:
@@ -2245,13 +2235,13 @@ def stopped_child(receiver, record):
     stopped = False
     try:
         if receiver.child_record() != record or select.select([fd], [], [], 0)[0]:
-            raise RuntimeError('uncertainty fixture lost its exact service child')
+            raise RuntimeError('stopped-child fixture lost its exact service child')
         signal.pidfd_send_signal(fd, signal.SIGSTOP)
         stopped = True
         deadline = time.monotonic() + 3
         while (threads := receiver.stopped_receiver_threads(record)) is None:
             if time.monotonic() >= deadline:
-                raise RuntimeError('uncertainty child never reached the kernel stop barrier')
+                raise RuntimeError('child never reached the kernel stop barrier')
             time.sleep(0.01)
         yield threads
     finally:
@@ -2262,28 +2252,37 @@ def stopped_child(receiver, record):
             os.close(fd)
 
 
-def uncertain_scenario(receiver, probe_sha, network_before):
+def superseded_scenario(receiver, probe_sha, network_before):
+    """R-S11ih, seen from the window: the change is reported as applied although the child cannot run."""
     package_unit()
     authorization, barrier = ExitStack(), ExitStack()
     process = None
-    record = committed = requester = profile_before = submitted_at = authority = None
-    pending = 0
+    record = committed = requester = profile_before = committed_at = authority = None
     try:
         run(['/usr/bin/systemctl', 'start', 'rustdesk.service'])
-        record = receiver.ready()
         receiver.change(0, BASELINE_PASSWORD, True)
+        record = receiver.ready(serving=True)
         before = receiver.credential()
-        receiver.keyed(BASELINE_PASSWORD, 'gui-uncertain-baseline', record, probe_sha)
+        receiver.keyed(BASELINE_PASSWORD, 'gui-superseded-baseline', record, probe_sha)
         process = subprocess.Popen([*ordinary(4001), '/usr/bin/python3', '-B', '-I', '-S',
-                                    str(SCRIPT), '--session-uncertain'],
+                                    str(SCRIPT), '--session-superseded'],
                                    env=ENV, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        for index, stage in enumerate(UNCERTAIN_STAGES):
+        for index, stage in enumerate(SUPERSEDED_STAGES):
             if not select.select([process.stdout], [], [], 45)[0]:
-                raise RuntimeError('uncertainty GUI stage timed out')
+                raise RuntimeError('superseded-child GUI stage timed out')
             raw = process.stdout.readline(4096)
             if not raw or not raw.endswith(b'\n'):
-                raise RuntimeError(f'uncertainty GUI ended before {stage}')
+                raise RuntimeError(f'superseded-child GUI ended before {stage}')
             event = json.loads(raw)
+            if stage == 'applied':
+                seconds, old = time.monotonic() - committed_at, record
+                barrier.close()
+                record = receiver.ready(old, child_replacement=True, serving=True)
+                if not receiver.is_retired(old['pid'], old['start']):
+                    raise RuntimeError('the change was reported while its old child still existed')
+                print('LINUX_INSTALLED_SETTINGS_SUPERSEDED=' + json.dumps({'old': old, 'new': record,
+                      'gui_pid': requester[0], 'seconds_after_commit': seconds, 'outcome': 'Applied',
+                      'profile_unchanged': user_credential() == profile_before}, sort_keys=True), flush=True)
             proc = Path(f'/proc/{event["pid"]}')
             identity = (event['pid'], int((proc / 'stat').read_bytes().rsplit(b') ', 1)[1].split()[19]))
             status = dict(line.split(':', 1) for line in (proc / 'status').read_text().splitlines() if ':' in line)
@@ -2293,94 +2292,41 @@ def uncertain_scenario(receiver, probe_sha, network_before):
                     or not (proc / 'exe').samefile('/usr/share/rustdesk/rustdesk')
                     or receiver.child_record() != record
                     or receiver.credential() != (committed if committed is not None else before)):
-                raise RuntimeError('uncertainty GUI, service generation or credential changed unexpectedly')
+                raise RuntimeError('superseded-child GUI, service generation or credential changed unexpectedly')
             for pid in (event['pid'], record['supervisor'], record['pid']):
                 package_process(pid)
             requester = identity
             if stage == 'fill':
                 profile_before = user_credential()
-                threads = barrier.enter_context(stopped_child(receiver, record))
+                barrier.enter_context(stopped_child(receiver, record))
                 authority = authorization.enter_context(administrator(receiver, requester))
-                submitted_at = time.monotonic()
             elif stage == 'submit-approved':
-                authenticate(receiver, authority, requester, record, before, password_delay=10)
+                authenticate(receiver, authority, requester, record, before)
                 deadline = time.monotonic() + 5
-                while (changed := receiver.credential()) == before:
+                while (committed := receiver.credential()) == before:
                     if time.monotonic() >= deadline:
                         raise RuntimeError('administrator-approved GUI mutation did not commit')
                     time.sleep(0.01)
-                committed = changed
-                if receiver.stopped_receiver_threads(record) != threads or user_credential() != profile_before:
-                    raise RuntimeError('durable commit lost its stopped-child or user-profile boundary')
-                print('LINUX_INSTALLED_SETTINGS_COMMITTED=' + json.dumps({**record,
-                      'gui_pid': requester[0], 'child_threads': threads,
-                      'seconds': time.monotonic() - submitted_at, 'protected_changed': True,
-                      'profile_unchanged': True}, sort_keys=True), flush=True)
-            elif stage == 'pending':
-                pending += 1
-                if receiver.stopped_receiver_threads(record) != threads or user_credential() != profile_before:
-                    raise RuntimeError('pending GUI mutation escaped the controlled barrier')
-                elapsed = time.monotonic() - submitted_at
-                if elapsed >= 600 or (pending == 21 and elapsed < 595):
-                    raise RuntimeError('pending GUI observation missed its pre-expiry window')
-                print(f'LINUX_INSTALLED_SETTINGS_UNCERTAIN_WAIT index={pending} seconds={elapsed:.3f} '
-                      'gui=pending child=kernel-stopped protected=committed', flush=True)
-                target = submitted_at + (pending * 30 if pending < 20 else 596 if pending == 20 else 601)
-                while time.monotonic() < target:
-                    fields = Path(f'/proc/{record["pid"]}/stat').read_bytes().rsplit(b') ', 1)[1].split()
-                    if (process.poll() is not None or fields[0] != b'T' or int(fields[19]) != record['start']
-                            or receiver.credential() != committed):
-                        raise RuntimeError('pending mutation lost its owner, held child or committed credential')
-                    time.sleep(0.1)
-            elif stage == 'uncertain':
-                elapsed = time.monotonic() - submitted_at
-                if not 600 <= elapsed <= 625 or pending != 21 or receiver.stopped_receiver_threads(record) != threads:
-                    raise RuntimeError('uncertain GUI result lacks its real recovery-deadline boundary')
-                print('LINUX_INSTALLED_SETTINGS_UNCERTAIN=' + json.dumps({**record,
-                      'gui_pid': requester[0], 'seconds': elapsed, 'pending_checks': pending,
-                      'protected_changed': receiver.credential() != before,
-                      'profile_unchanged': user_credential() == profile_before,
-                      'outcome': 'Uncertain'}, sort_keys=True), flush=True)
-                barrier.close()
+                committed_at = time.monotonic()
+            elif stage == 'applied':
                 authorization.close()
-                # Allow the existing one-second replica retry; CPace below proves convergence.
-                time.sleep(2)
-                resumed_record = receiver.child_record()
-                credential_preserved = receiver.credential() == committed
-                if resumed_record != record or not credential_preserved:
-                    diagnostic = {'expected': record, 'observed': resumed_record,
-                                  'credential_preserved': credential_preserved,
-                                  'seconds': time.monotonic() - submitted_at, 'logs': {}}
-                    for label, directory, pid, uid in (
-                            ('supervisor', '/root/.local/share/logs/RustDesk/service', record['supervisor'], 0),
-                            ('original-child', '/home/rdreceiver4001/.local/share/logs/RustDesk/server', record['pid'], 4001),
-                            ('current-child', '/home/rdreceiver4001/.local/share/logs/RustDesk/server', resumed_record['pid'], 4001)):
-                        try:
-                            path, data = owned_log(Path(directory), pid, uid)
-                            diagnostic['logs'][label] = {'path': str(path), 'bytes': len(data),
-                                'sha256': hashlib.sha256(data).hexdigest(),
-                                'tail': data[-8192:].decode('utf-8', errors='replace')}
-                        except (OSError, RuntimeError) as error:
-                            diagnostic['logs'][label] = {'unavailable': str(error)}
-                    print('LINUX_INSTALLED_SETTINGS_RESUME_DIAGNOSTIC=' + json.dumps(diagnostic, sort_keys=True), flush=True)
-                    raise RuntimeError('uncertain mutation changed its service child or protected credential after resume')
-                credential_network(receiver, record, probe_sha, 'gui-uncertain-resumed')
+                credential_network(receiver, record, probe_sha, 'gui-superseded-replaced')
             elif stage == 'denied':
                 service_refusals(record, *requester, 1)
-            print('LINUX_INSTALLED_SETTINGS_UNCERTAIN_STAGE=' + json.dumps({**event, 'index': index,
+            print('LINUX_INSTALLED_SETTINGS_SUPERSEDED_STAGE=' + json.dumps({**event, 'index': index,
                   'credential': 'committed' if committed is not None else 'baseline',
                   'service_generation': record['generation']}, sort_keys=True), flush=True)
             process.stdin.write(b'continue\n')
             process.stdin.flush()
         if process.wait(timeout=15) != 0 or receiver.credential() != committed or user_credential() != profile_before:
-            raise RuntimeError('uncertainty GUI did not retire with the expected credential state')
+            raise RuntimeError('superseded-child GUI did not retire with the expected credential state')
         run(['/usr/bin/systemctl', 'restart', 'rustdesk.service'], timeout=40)
         restarted = receiver.ready(record)
         for pid in (restarted['supervisor'], restarted['pid']):
             package_process(pid)
-        credential_network(receiver, restarted, probe_sha, 'gui-uncertain-restarted')
+        credential_network(receiver, restarted, probe_sha, 'gui-superseded-restarted')
         if receiver.credential() != committed:
-            raise RuntimeError('unconfirmed GUI mutation did not survive service restart')
+            raise RuntimeError('GUI mutation did not survive service restart')
     finally:
         try:
             barrier.close()
@@ -2406,11 +2352,11 @@ def concurrent_stop_scenario(receiver, probe_sha, archive, network_before):
     package_unit()
     package_env = {**ENV, 'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'DEBIAN_FRONTEND': 'noninteractive'}
     clients, retained_logs, pidfds = [], [], {}
-    trace = reference = stop = None
+    reference = stop = None
 
     def payload_identity():
         return {str(path): {'device': path.stat().st_dev, 'inode': path.stat().st_ino}
-                for path in (receiver.PRIMARY, receiver.CHILD, Path('/usr/share/rustdesk/lib/librustdesk.so'))}
+                for path in (receiver.PRIMARY, Path('/usr/share/rustdesk/lib/librustdesk.so'))}
 
     def properties():
         return dict(line.split('=', 1) for line in run([
@@ -2453,19 +2399,11 @@ def concurrent_stop_scenario(receiver, probe_sha, archive, network_before):
         return client, identity
 
     def held():
-        if (any(client.poll() is not None for client in clients[:2])
-                or any(select.select([fd], [], [], 0)[0] for fd in pidfds.values())
-                or receiver.child_record() != record or receiver.credential() != first_value
-                or user_credential() != profile):
-            raise RuntimeError('queued changes lost pending ownership, durable ordering or profile isolation')
+        """Neither the service nor its stop may pass a change that it has admitted."""
+        if select.select([pidfds['supervisor']], [], [], 0)[0] or user_credential() != profile:
+            raise RuntimeError('stopping service lost its supervisor or the profile isolation')
         if stop is not None and stop.poll() is not None:
             raise RuntimeError('service stop ended before admitted credential changes drained')
-        for tid in trace.attached:
-            proc = Path(f'/proc/{record["pid"]}/task/{tid}')
-            status = dict(line.split(':', 1) for line in (proc / 'status').read_text().splitlines() if ':' in line)
-            if ((proc / 'stat').read_bytes().rsplit(b') ', 1)[1].split()[0] != b't'
-                    or int(status['TracerPid']) != os.getpid()):
-                raise RuntimeError('concurrent stop child escaped the exact tracing barrier')
 
     try:
         run(['/usr/bin/systemctl', 'start', 'rustdesk.service'])
@@ -2489,19 +2427,16 @@ def concurrent_stop_scenario(receiver, probe_sha, archive, network_before):
         if identities['child']['start'] != record['start'] or receiver.child_record() != record:
             raise RuntimeError('concurrent stop service identity changed')
         owned_log(Path('/root/.local/share/logs/RustDesk/service'), record['supervisor'], 0, retained=retained_logs)
-        with stopped_child(receiver, record):
-            trace = receiver.TracedChildStop(record['pid'])
-            signal.pidfd_send_signal(pidfds['child'], signal.SIGCONT)
+        with receiver.held_child(record):
             first, first_identity = launch(GUI_PASSWORD)
-            deadline = time.monotonic() + 5
-            while (first_value := receiver.credential()) == baseline:
-                if first.poll() is not None or time.monotonic() >= deadline:
-                    raise RuntimeError('first concurrent stop request did not persist')
-                time.sleep(0.01)
+            first_value = receiver.wait_commit(baseline, first)
             second, second_identity = launch(CONCURRENT_PASSWORD)
             began = time.monotonic()
-            while time.monotonic() - began < 2:
+            while time.monotonic() - began < 1:
                 held()
+                if (any(client.poll() is not None for client in clients)
+                        or receiver.credential() != first_value):
+                    raise RuntimeError('queued changes lost their order before the first one was answered')
                 time.sleep(0.02)
             # The stop must wait for the service drain, as the restart after an update does.
             stop = subprocess.Popen(['/usr/bin/systemctl', 'stop', 'rustdesk.service'], env=ENV,
@@ -2525,27 +2460,15 @@ def concurrent_stop_scenario(receiver, probe_sha, archive, network_before):
                 raise RuntimeError('post-stop request did not report refusal')
             print('LINUX_INSTALLED_SETTINGS_STOP_REFUSAL=' + json.dumps({**late_identity,
                   'exit': late.returncode, 'stdout': stdout, 'stderr': stderr}, sort_keys=True), flush=True)
-            # Cross the shipped 30-second stop deadline with both admitted owners held.
-            while time.monotonic() - stopping_at < 35:
-                held()
-                time.sleep(0.05)
-            current = properties()
-            if (current['MainPID'] != initial['MainPID'] or current['InvocationID'] != initial['InvocationID']
-                    or current['NRestarts'] != initial['NRestarts'] or current['ActiveState'] != 'deactivating'):
-                raise RuntimeError('queued changes did not survive the original unit stop deadline')
-            print('LINUX_INSTALLED_SETTINGS_STOP_PENDING=' + json.dumps({**record,
-                  'requesters': [first_identity, second_identity], 'threads': sorted(trace.attached),
-                  'seconds_after_stop': time.monotonic() - stopping_at, 'unit': current,
-                  'durable': first_value, 'profile_unchanged': True}, sort_keys=True), flush=True)
-            resumed_at = time.monotonic()
-            trace.release()
+            # The first change ends the child that does not take it. The second one then finds none.
             results = []
             for client, identity in ((first, first_identity), (second, second_identity)):
-                stdout, stderr = client.communicate(timeout=10)
+                stdout, stderr = client.communicate(timeout=receiver.CHANGE_LIMIT + 5)
                 if client.returncode != 0 or stdout != 'Done!\n' or stderr:
-                    raise RuntimeError('admitted change lacked Applied after the shutdown barrier: '
+                    raise RuntimeError('admitted change was not applied while the service stopped: '
                                        + repr((client.returncode, stdout[-4096:], stderr[-4096:])))
                 results.append({**identity, 'exit': client.returncode, 'stdout': stdout})
+        resumed_at = time.monotonic()
         output, _ = stop.communicate(timeout=20)
         if stop.returncode != 0 or output:
             raise RuntimeError('service stop did not complete after credential drain: ' + output[-8192:])
@@ -2567,8 +2490,8 @@ def concurrent_stop_scenario(receiver, probe_sha, archive, network_before):
                 or final_value in (baseline, first_value) or user_credential() != profile):
             raise RuntimeError('concurrent drain lost its final credential or clean service outcome')
         root_log, log_snapshot = root_snapshot()
-        if (not any(line.endswith(b'] Exit') for line in root_log.splitlines())
-                or b' ERROR ' in root_log):
+        errors = [line for line in root_log.splitlines() if b' ERROR ' in line]
+        if not any(line.endswith(b'] Exit') for line in root_log.splitlines()) or errors:
             raise RuntimeError('retained supervisor log lacks a clean final exit')
         print('LINUX_INSTALLED_SETTINGS_STOP_COMPLETE=' + json.dumps({**record, 'requesters': results,
               'seconds_after_resume': time.monotonic() - resumed_at, 'unit': outcome,
@@ -2603,36 +2526,29 @@ def concurrent_stop_scenario(receiver, probe_sha, archive, network_before):
         raise
     finally:
         try:
-            if trace is not None and trace.attached:
-                if select.select([pidfds['child']], [], [], 0)[0]:
-                    trace.reap_killed()
-                else:
-                    trace.release()
+            if stop is not None:
+                stop.communicate(timeout=45)
+                stop.stdout.close()
+            for client in clients:
+                if client.poll() is None:
+                    client.kill()
+                client.communicate(timeout=5)
+                for pipe in (client.stdin, client.stdout, client.stderr):
+                    if pipe is not None and not pipe.closed:
+                        pipe.close()
+            run(['/usr/bin/systemctl', 'stop', 'rustdesk.service'], timeout=40)
+            service_absent()
+            wait_network_retirement(network_before)
         finally:
-            try:
-                if stop is not None:
-                    stop.communicate(timeout=45)
-                    stop.stdout.close()
-                for client in clients:
-                    if client.poll() is None:
-                        client.kill()
-                    client.communicate(timeout=5)
-                    for pipe in (client.stdin, client.stdout, client.stderr):
-                        if pipe is not None and not pipe.closed:
-                            pipe.close()
-                run(['/usr/bin/systemctl', 'stop', 'rustdesk.service'], timeout=40)
-                service_absent()
-                wait_network_retirement(network_before)
-            finally:
-                if reference is not None:
-                    reference.close()
-                for _, stream, _ in retained_logs:
-                    stream.close()
-                for fd in pidfds.values():
-                    os.close(fd)
+            if reference is not None:
+                reference.close()
+            for _, stream, _ in retained_logs:
+                stream.close()
+            for fd in pidfds.values():
+                os.close(fd)
 
 
-def main(arguments, uncertain=False, admin_failure=False, graphical=False, concurrent_stop=False, package=False,
+def main(arguments, superseded=False, admin_failure=False, graphical=False, concurrent_stop=False, package=False,
          settings=False, upgrade=False, conffiles=False, camera=False, remote=False):
     guard()
     agent_archive_sha = None
@@ -2660,7 +2576,7 @@ def main(arguments, uncertain=False, admin_failure=False, graphical=False, concu
         raise RuntimeError('materialized app destination differs')
     execution = Path(execution)
     prepared = prepare_runtime(source, execution, image, client, sock, config, graphical=graphical,
-                               package_install=package_install, settings=settings or uncertain or admin_failure,
+                               package_install=package_install, settings=settings or superseded or admin_failure,
                                upgrade=upgrade, conffiles=conffiles, camera=camera, remote=remote)
     if not package:
         probe_manifest = MEDIA / 'settings-probe/peer-manifest.json'
@@ -2680,13 +2596,13 @@ def main(arguments, uncertain=False, admin_failure=False, graphical=False, concu
                         else '--run-camera-busy' if camera == 'busy' else '--run-camera' if camera
                         else '--run-admin-failure' if admin_failure else '--run-concurrent-stop' if concurrent_stop
                         else '--run-conffiles' if conffiles
-                        else '--run-upgrade' if upgrade else '--run-uncertain' if uncertain
+                        else '--run-upgrade' if upgrade else '--run-superseded' if superseded
                         else '--run-settings' if settings else '--run', str(source),
                         str(prepared), str(app_input), manifest_sha, commit, probe_sha,
                         *([agent_archive_sha] if graphical else [])],
                        env=ENV, check=True, timeout=15300 if remote == 'input-congestion-soak'
                        else 1080 if remote in ('input-animation-congestion', 'expired')
-                       else 14940 if remote == 'input-soak' else 840 if uncertain else 600)
+                       else 14940 if remote == 'input-soak' else 600)
         return
     if package:
         print(f'LINUX_DEBIAN_CANDIDATE_NATIVE=pass app_commit={commit} manifest_sha256={manifest_sha} '
@@ -2716,16 +2632,16 @@ if __name__ == '__main__':
         session()
     elif sys.argv[1:] == ['--session-restart']:
         session(restarted=True)
-    elif sys.argv[1:] == ['--session-uncertain']:
-        session(uncertain=True)
+    elif sys.argv[1:] == ['--session-superseded']:
+        session(superseded=True)
     elif sys.argv[1:] == ['--session-admin-failure']:
         session(admin_failure=True)
     elif sys.argv[1:] == ['--session-graphical']:
         session(admin_failure=True, graphical=True)
     elif len(sys.argv) == 19 and sys.argv[1] == '--run-graphical':
         main(sys.argv[2:], graphical=True)
-    elif len(sys.argv) == 18 and sys.argv[1] in ('--run', '--run-uncertain', '--run-admin-failure', '--run-concurrent-stop', '--run-package', '--run-package-install', '--run-package-upgrade', '--run-package-conffiles', '--run-package-camera', '--run-package-camera-busy', '--run-package-remote', '--run-package-remote-network', '--run-package-remote-loss', '--run-package-remote-congestion', '--run-package-remote-backoff', '--run-package-remote-input-recovery', '--run-package-remote-input-loss', '--run-package-remote-input-congestion', '--run-package-remote-input-soak', '--run-package-remote-input-congestion-soak', '--run-package-remote-input-animation', '--run-package-remote-input-animation-congestion', '--run-package-remote-expired'):
-        main(sys.argv[2:], uncertain=sys.argv[1] == '--run-uncertain',
+    elif len(sys.argv) == 18 and sys.argv[1] in ('--run', '--run-superseded', '--run-admin-failure', '--run-concurrent-stop', '--run-package', '--run-package-install', '--run-package-upgrade', '--run-package-conffiles', '--run-package-camera', '--run-package-camera-busy', '--run-package-remote', '--run-package-remote-network', '--run-package-remote-loss', '--run-package-remote-congestion', '--run-package-remote-backoff', '--run-package-remote-input-recovery', '--run-package-remote-input-loss', '--run-package-remote-input-congestion', '--run-package-remote-input-soak', '--run-package-remote-input-congestion-soak', '--run-package-remote-input-animation', '--run-package-remote-input-animation-congestion', '--run-package-remote-expired'):
+        main(sys.argv[2:], superseded=sys.argv[1] == '--run-superseded',
              admin_failure=sys.argv[1] == '--run-admin-failure', concurrent_stop=sys.argv[1] == '--run-concurrent-stop',
              package=sys.argv[1] == '--run-package',
              settings=sys.argv[1] == '--run', upgrade=sys.argv[1] == '--run-package-upgrade',

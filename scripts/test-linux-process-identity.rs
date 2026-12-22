@@ -186,10 +186,9 @@ mod linux_process_identity_tests {
 
     #[test]
     fn kernel_cmdline_preserves_empty_argument_positions() {
-        fn roles(args: &[String]) -> [bool; 6] {
+        fn roles(args: &[String]) -> [bool; 5] {
             [
                 user_owned_main_server_argv_is_expected(args),
-                linux_service_owned_server_argv_is_expected(args),
                 linux_service_owned_password_client_argv_is_expected(args),
                 cm_process_argv_is_expected(args, "--cm"),
                 cm_process_argv_is_expected(args, "--cm-no-ui"),
@@ -207,6 +206,11 @@ mod linux_process_identity_tests {
             let base: Vec<String> = std::iter::once("/kernel/argv-probe")
                 .chain(tail.iter().copied()).map(str::to_owned).collect();
             let expected_roles = roles(&base);
+            // Only its own helpers know the service child as a server. The supervisor reaches it
+            // by descriptor.
+            if tail.contains(&crate::common::SERVICE_OWNED_SERVER_ARG) {
+                assert_eq!(expected_roles, [false, false, false, false, true]);
+            }
             assert!(expected_roles.iter().any(|&allowed| allowed));
             let mut variants = vec![("ordinary", None, base.clone())];
             let mut empty_name = base.clone();
@@ -228,13 +232,13 @@ mod linux_process_identity_tests {
                     expected_bytes.push(0);
                 }
                 assert_eq!(kernel, expected_bytes, "exec argv and actual kernel data differ");
-                let expected_admission = if kind == "extra-empty" { [false; 6] } else { expected_roles };
+                let expected_admission = if kind == "extra-empty" { [false; 5] } else { expected_roles };
                 let actual = linux_proc_cmdline_args(owner.pid());
                 let correct = match &actual {
                     Ok(args) => args.iter().map(Vec::as_slice).eq(expected.iter().map(String::as_bytes))
                         && roles(&args.iter().cloned().map(String::from_utf8)
                             .collect::<Result<Vec<_>, _>>().unwrap()) == expected_admission,
-                    Err(_) => expected.len() > 3 && expected_admission == [false; 6],
+                    Err(_) => expected.len() > 3 && expected_admission == [false; 5],
                 };
                 println!("LINUX_KERNEL_ARGV_CASE=observed layout={layout} kind={kind} position={position:?} kernel_argc={} parsed_argc={:?} expected={expected_admission:?} correct={correct}", expected.len(), actual.as_ref().ok().map(Vec::len));
                 owner.request_exit();
@@ -351,53 +355,11 @@ mod linux_process_identity_tests {
     }
 
     #[test]
-    fn kernel_service_child_role_preserves_exact_argument_positions() {
-        let base: Vec<String> = ["/kernel/service-child", "--server", crate::common::SERVICE_OWNED_SERVER_ARG]
-            .into_iter().map(str::to_owned).collect();
-        let mut variants = vec![("ordinary", None, base.clone(), true)];
-        let mut empty_name = base.clone();
-        empty_name[0].clear();
-        variants.push(("empty-name", None, empty_name, true));
-        for position in 0..=base.len() {
-            let mut extra = base.clone();
-            extra.insert(position, String::new());
-            variants.push(("extra-empty", Some(position), extra, false));
-        }
-        let mut wrong_role = base.clone();
-        wrong_role[2].push_str("-extra");
-        variants.push(("wrong-marker", None, wrong_role, false));
-        let mut extra = base;
-        extra.push("extra".to_owned());
-        variants.push(("extra-argument", None, extra, false));
-        let mut failures = 0;
-        for (kind, position, expected_argv, expected) in variants {
-            let argv: Vec<_> = expected_argv.iter().map(OsString::from).collect();
-            let mut owner = Owner::spawn_with_argv(1, false, Some(&argv));
-            assert_eq!(owner.credentials().uid, unsafe { geteuid() });
-            let kernel = fs::read(format!("/proc/{}/cmdline", owner.pid())).unwrap();
-            let expected_kernel: Vec<_> = expected_argv.iter().flat_map(|argument|
-                argument.as_bytes().iter().copied().chain(std::iter::once(0))).collect();
-            assert_eq!(kernel, expected_kernel);
-            let actual = service_child_cmdline_has_exact_role(&kernel);
-            let correct = actual == expected;
-            println!("LINUX_KERNEL_CHILD_ROLE_CASE=observed kind={kind} position={position:?} argc={} expected={expected} actual={actual} correct={correct}", expected_argv.len());
-            owner.request_exit();
-            owner.join();
-            failures += usize::from(!correct);
-        }
-        assert_eq!(failures, 0, "service supervisor role checks must preserve every argument position");
-        println!("LINUX_KERNEL_CHILD_ROLE=pass cases=8 ordinary=1 empty_name=1 extra_empty=4 wrong_role=2 children=joined");
-    }
-
-    #[test]
     fn kernel_role_environment_rejects_duplicate_keys() {
         let mut failures = 0;
         for (label, key, first, second) in [
             ("cm", crate::common::CM_LAUNCH_TOKEN_ENV,
                 format!("{}=", "A".repeat(43)), format!("{}A=", "B".repeat(42))),
-            ("generation", crate::common::SERVICE_OWNED_SERVER_GENERATION_ENV,
-                "11111111-1111-4111-8111-111111111111".to_owned(),
-                "22222222-2222-4222-8222-222222222222".to_owned()),
         ] {
             let prefix = format!("{key}=");
             let mut healthy = Owner::spawn_with_environment(1, false, None, &[(key, OsString::from(&first))]);
@@ -408,7 +370,6 @@ mod linux_process_identity_tests {
             assert_eq!(values, [first.as_bytes()]);
             assert_eq!(linux_proc_environ_value(healthy.pid(), key).unwrap(), first);
             assert!(linux_process_identity_fields_by_pid(healthy.pid()).is_ok());
-            if label == "generation" { assert!(service_child_environment_has_generation(&raw, &first)); }
             healthy.request_exit();
             healthy.join();
             println!("LINUX_KERNEL_ENV_DUP_CASE=observed key={label} kind=unique entries=1 exact=true snapshot=accepted correct=true");
@@ -430,17 +391,16 @@ mod linux_process_identity_tests {
                 assert_eq!(values, [left.as_bytes(), right.as_bytes()]);
                 let refused = linux_proc_environ_value(owner.pid(), key).is_err();
                 let snapshot = linux_process_identity_fields_by_pid(owner.pid());
-                let snapshot_expected = if label == "cm" { snapshot.is_err() } else { snapshot.is_ok() };
-                let supervisor_refused = label != "generation" || !service_child_environment_has_generation(&raw, &first);
-                let correct = refused && snapshot_expected && supervisor_refused;
-                println!("LINUX_KERNEL_ENV_DUP_CASE=observed key={label} kind={kind} entries=2 value_refused={refused} snapshot_expected={snapshot_expected} supervisor_consistent={supervisor_refused} correct={correct}");
+                let snapshot_expected = snapshot.is_err();
+                let correct = refused && snapshot_expected;
+                println!("LINUX_KERNEL_ENV_DUP_CASE=observed key={label} kind={kind} entries=2 value_refused={refused} snapshot_expected={snapshot_expected} correct={correct}");
                 owner.request_exit();
                 owner.join();
                 failures += usize::from(!correct);
             }
         }
         assert_eq!(failures, 0, "selected authority environment keys must be unique");
-        println!("LINUX_KERNEL_ENV_DUP=pass duplicate_cases=10 healthy=2 children=12 entries=kernel-observed selected_only=true children_state=joined");
+        println!("LINUX_KERNEL_ENV_DUP=pass duplicate_cases=5 healthy=1 children=6 entries=kernel-observed selected_only=true children_state=joined");
     }
 
     #[test]

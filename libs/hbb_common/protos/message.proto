@@ -494,6 +494,8 @@ message FileTransferError {
   sint32 file_num = 3;
   // Only this file failed, or files that are not in the list if file_num is negative.
   bool transfer_continues = 4;
+  // This folder could not be listed, as ReadDir named it. There is no transfer.
+  optional string folder = 5;
 }
 
 message FileTransferSendRequest {

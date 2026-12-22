@@ -294,7 +294,7 @@ def desktop_accessibility(source):
 
 
 def settings_workflow(source, prepared, settings, receiver, probe_sha, agent_archive_sha, network_before,
-                      uncertain=False, admin_failure=False):
+                      superseded=False, admin_failure=False):
     desktop_runtime(settings, prepared)
     require(not Path('/etc/ld.so.conf.d/rustdesk-settings-fixture.conf').exists()
             and not Path('/usr/local/lib/rustdesk-settings-fixture').exists(),
@@ -327,14 +327,14 @@ def settings_workflow(source, prepared, settings, receiver, probe_sha, agent_arc
                 settings=True, session_controller=True)
         else:
             scenario = (settings.admin_failure_scenario if admin_failure else
-                        settings.uncertain_scenario if uncertain else settings.scenario)
+                        settings.superseded_scenario if superseded else settings.scenario)
             receiver.installed_desktop(lambda: scenario(receiver, probe_sha, network_before), settings=True)
         settings.service_absent()
         require(settings.run(['/usr/bin/dpkg', '--verify', 'rustdesk']) == '',
                 'settings workflow changed the installed package')
         label, cases = (('GRAPHICAL', 5) if agent_archive_sha is not None else
                         ('ADMIN_FAILURE', 3) if admin_failure else
-                        ('UNCERTAIN', 3) if uncertain else ('FAILURE', 8))
+                        ('SUPERSEDED', 3) if superseded else ('FAILURE', 8))
         print(f'LINUX_DEBIAN_{label}_WORKFLOW=pass cases={cases} libraries=apt policy=package '
               'unit=vendor authorization=polkit-pam profile=unchanged cleanup=joined', flush=True)
     finally:
@@ -520,14 +520,13 @@ def main(source, prepared, app_input, manifest_sha, commit, probe_sha, agent_arc
     def sessionless_snapshot(phase):
         pid = supervisors[-1]
         children = Path(f'/proc/{pid}/task/{pid}/children').read_text().split()
-        record = Path('/run/rustdesk/service-child.record')
         sessions = settings.run(['/usr/bin/loginctl', 'list-sessions', '--no-legend', '--no-pager']).strip()
         observed = {'phase': phase, 'supervisor': pid, 'children': children,
-                    'child_record_present': os.path.lexists(record), 'sessions': sessions,
+                    'sessions': sessions,
                     'credential_file_sha256': digest('/root/.config/rustdesk/RustDesk.toml')
                     if Path('/root/.config/rustdesk/RustDesk.toml').exists() else None}
         print('LINUX_DEBIAN_INSTALL_SESSIONLESS=' + json.dumps(observed, sort_keys=True), flush=True)
-        require(not children and not observed['child_record_present'] and not sessions,
+        require(not children and not sessions,
                 'sessionless package fixture has a session or child')
 
     try:
@@ -562,10 +561,6 @@ def main(source, prepared, app_input, manifest_sha, commit, probe_sha, agent_arc
                         'installed package ownership differs')
             require(digest('/usr/lib/systemd/system/rustdesk.service') == digest(source / 'res/rustdesk.service')
                     and not os.path.lexists('/etc/systemd/system/rustdesk.service'), 'vendor unit authority differs')
-            child = receiver.CHILD.lstat()
-            require(digest(receiver.CHILD) == digest(receiver.PRIMARY) and stat.S_ISREG(child.st_mode)
-                    and (child.st_uid, child.st_gid, stat.S_IMODE(child.st_mode), child.st_nlink) == (0, 0, 0o711, 1),
-                    'installed child image differs')
             listing = settings.run(['/usr/bin/ldd', str(receiver.PRIMARY)])
             require('not found' not in listing, 'installed application has an unresolved library')
             props = dict(line.split('=', 1) for line in settings.run(['/usr/bin/systemctl', 'show', 'rustdesk.service',
@@ -621,7 +616,7 @@ def main(source, prepared, app_input, manifest_sha, commit, probe_sha, agent_arc
             require(receiver.credential() == credential, 'drained credential did not survive restart')
         elif agent_archive_sha is not None or settings_mode is not None:
             settings_workflow(source, prepared, settings, receiver, probe_sha, agent_archive_sha, network_before,
-                              uncertain=settings_mode == 'uncertain', admin_failure=settings_mode == 'admin-failure')
+                              superseded=settings_mode == 'superseded', admin_failure=settings_mode == 'admin-failure')
             require(select.select([first], [], [], 0)[0] == [first],
                     'settings workflow did not retire the original package supervisor')
             credential = receiver.credential()
@@ -717,9 +712,8 @@ def main(source, prepared, app_input, manifest_sha, commit, probe_sha, agent_arc
                     require(select.select([child_fd], [], [], 25)[0] == [child_fd],
                             'service child survived desktop session closure')
                     deadline = time.monotonic() + 5
-                    while (Path(f'/proc/{record["pid"]}').exists()
-                           or os.path.lexists('/run/rustdesk/service-child.record')):
-                        require(time.monotonic() < deadline, 'desktop child or record was not retired')
+                    while Path(f'/proc/{record["pid"]}').exists():
+                        require(time.monotonic() < deadline, 'desktop child was not retired')
                         time.sleep(0.05)
                     require(not select.select([active_supervisor], [], [], 0)[0] and receiver.credential() == credential,
                             'desktop retirement changed the supervisor or credential')
@@ -772,7 +766,7 @@ def main(source, prepared, app_input, manifest_sha, commit, probe_sha, agent_arc
                 sessionless_snapshot('failure')
                 path, data = settings.owned_log(Path('/root/.local/share/logs/RustDesk/service'), supervisors[-1], 0)
                 messages = [line.decode('utf-8', errors='replace') for line in data.splitlines()
-                            if b'Retrying admitted password mutation after child identity failure' in line
+                            if b', which did not confirm new state: ' in line
                             or b'Linux durable credential changed but its runtime replica' in line]
                 print('LINUX_DEBIAN_INSTALL_RECOVERY=' + json.dumps({
                     'path': str(path), 'messages': messages[-10:], 'count': len(messages)},
@@ -875,11 +869,11 @@ def main(source, prepared, app_input, manifest_sha, commit, probe_sha, agent_arc
               'ui=actual service=actual denial=incorrect-admin-password authorization=polkit-pam '
               'helper=reaped protected=preserved profile=unchanged retry=same-gui-and-agent '
               'cpace=4 stale_refusals=1 cleanup=joined', flush=True)
-    elif settings_mode == 'uncertain':
-        print(f'LINUX_DEBIAN_SETTINGS_UNCERTAIN_NATIVE=pass cases=3 app_commit={commit} manifest_sha256={manifest_sha} '
+    elif settings_mode == 'superseded':
+        print(f'LINUX_DEBIAN_SETTINGS_SUPERSEDED_NATIVE=pass cases=3 app_commit={commit} manifest_sha256={manifest_sha} '
               'dependencies=apt-checked install=dpkg reinstall=same-version remove=preserved purge=retired '
-              'ui=actual service=actual authorization=polkit-pam child=kernel-stopped deadline=600 '
-              'outcome=Uncertain durable=committed recovery=same-generation cpace=5 stale_refusals=2 '
+              'ui=actual service=actual authorization=polkit-pam child=kernel-stopped outcome=Applied '
+              'old_child=SIGKILL durable=committed replacement=automatic cpace=5 stale_refusals=2 '
               'restart=service cleanup=joined', flush=True)
     elif settings_mode == 'failure':
         print(f'LINUX_DEBIAN_SETTINGS_FAILURE_NATIVE=pass cases=8 app_commit={commit} manifest_sha256={manifest_sha} '
@@ -901,7 +895,7 @@ def main(source, prepared, app_input, manifest_sha, commit, probe_sha, agent_arc
 
 if __name__ == '__main__':
     require((len(sys.argv) in (8, 9) and sys.argv[1] == '--run')
-            or (len(sys.argv) == 8 and sys.argv[1] in ('--run-settings', '--run-uncertain', '--run-admin-failure', '--run-concurrent-stop',
+            or (len(sys.argv) == 8 and sys.argv[1] in ('--run-settings', '--run-superseded', '--run-admin-failure', '--run-concurrent-stop',
                                                      '--run-upgrade', '--run-conffiles', '--run-camera', '--run-camera-busy', '--run-remote', '--run-remote-network',
                                                      '--run-remote-loss', '--run-remote-congestion', '--run-remote-backoff',
                                                      '--run-remote-input-recovery', '--run-remote-input-loss',
@@ -912,7 +906,7 @@ if __name__ == '__main__':
     require(len(sys.argv) == 8 or re.fullmatch('[0-9a-f]{64}', sys.argv[8]), 'graphical agent digest differs')
     main(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]), sys.argv[5], sys.argv[6], sys.argv[7],
          sys.argv[8] if len(sys.argv) == 9 else None,
-         settings_mode={'--run-settings': 'failure', '--run-uncertain': 'uncertain',
+         settings_mode={'--run-settings': 'failure', '--run-superseded': 'superseded',
                         '--run-admin-failure': 'admin-failure',
                         '--run-concurrent-stop': 'concurrent-stop'}.get(sys.argv[1]),
          upgrade=sys.argv[1] == '--run-upgrade', conffiles=sys.argv[1] == '--run-conffiles',

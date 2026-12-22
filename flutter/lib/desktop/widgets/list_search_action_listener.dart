@@ -7,6 +7,7 @@ class ListSearchActionListener extends StatelessWidget {
   final Widget child;
   final Function(String) onNext;
   final Function(String) onSearch;
+  final VoidCallback? onSelectAll;
 
   const ListSearchActionListener(
       {super.key,
@@ -14,7 +15,8 @@ class ListSearchActionListener extends StatelessWidget {
       required this.buffer,
       required this.child,
       required this.onNext,
-      required this.onSearch});
+      required this.onSearch,
+      this.onSelectAll});
 
   @mustCallSuper
   @override
@@ -29,6 +31,15 @@ class ListSearchActionListener extends StatelessWidget {
           // Ctrl+Alt can produce text through AltGr keyboard layouts.
           if (keyboard.isMetaPressed ||
               (keyboard.isControlPressed && !keyboard.isAltPressed)) {
+            final selectAll = onSelectAll;
+            if (selectAll != null &&
+                kv.logicalKey == LogicalKeyboardKey.keyA &&
+                (Theme.of(context).platform == TargetPlatform.macOS
+                    ? keyboard.isMetaPressed
+                    : keyboard.isControlPressed)) {
+              if (kv is KeyDownEvent) selectAll();
+              return KeyEventResult.handled;
+            }
             return KeyEventResult.ignored;
           }
           final ch = kv.character;

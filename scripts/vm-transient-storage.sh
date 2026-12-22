@@ -59,9 +59,9 @@ elif [ "${MODE:-}" = android-emulator-runtime ]; then
     readonly VM_STORAGE_PROFILE=android-replay
 else
     case "${MODE:-}" in
-        android-emulator-boot|android-owner-tests|cm-file-replay|dart-audit|\
+        android-emulator-boot|android-owner-tests|cm-file-replay|\
         debian-systemd-lifecycle|flutter-peer-presentation|harness-tests|\
-        linux-service-receiver-tests|rust-audit|rust-tests|transaction)
+        linux-service-receiver-tests|rust-tests|transaction)
             readonly VM_STORAGE_PROFILE=standard
             ;;
         *) fail 'VM workload has no admitted storage profile' ;;

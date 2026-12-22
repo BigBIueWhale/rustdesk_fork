@@ -15,21 +15,21 @@ becomes a sentence under "works" or disappears.
 
 ## Current verdict
 
-No current version is ready for release on any system. The Linux package builds, installs and works between two
-computers. The Android app builds and works in an emulator, in both roles. For Windows there is no finished current program
-yet, and nobody has tried a current one on macOS or iOS.
+`1.4.7-hardened.7` is being prepared for Linux, Windows and Android. On all three, the program installs and works in both roles, on virtual
+computers and in an emulator. Nobody has used it on real devices yet. macOS and iOS are no part of this release.
 
 | System | Being controlled | As viewer | What exists |
 | --- | --- | --- | --- |
 | Linux, x86_64, Xorg | used | used | A Debian package. Two builds from the same source are equal. |
-| Linux, Wayland | used with GNOME 48 in a virtual machine | read | In the same package. Never tried with a real graphics card. See "Linux". |
-| Windows, x86_64 | compiled (type check of the Rust code) | the same | No linked program, no installer. A Windows for tests is installed. |
+| Linux, Wayland | used with GNOME 48 | read | In the same package. Never tried with a real graphics card. See "Linux". |
+| Windows 11, x86_64 | used | used | A setup program and an MSI, without a signature. Not built twice yet to compare. Windows 10 not tried. |
 | Android, arm64 | used in an emulator (x86_64) | the same | An app with a test signature. Two builds from the same source are equal. Not yet on a real phone. |
 | macOS | read | read | The source is kept in step. No computer to build it on. |
 | iOS | not offered | read | As macOS. |
 
-The next steps are, in this order: a Windows installer of the current source, and the Android app on a real phone; the open points marked
-**first** below; the lost functions that have been decided; then everything else.
+The next steps are, in this order: the update from the published releases `hardened.1` and `.5` on Linux and Windows with the password kept; the
+finished packages of one commit once more on every system; real devices; the open points marked **first** below; the lost functions that
+have been decided; then everything else.
 
 ## What has been used
 
@@ -66,6 +66,21 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
   restart of the service: none was refused
 - the chat in both directions with long, Hebrew and multi-line messages, copying out of it, and the restart from the viewer
 
+A Windows 11 and a Debian 12 computer, each controlling the other:
+
+- picture, pointer and typing in both directions; the terminal, with an ordinary PowerShell of the user
+- copy and paste in both directions: 5,000 small files with a large one, names that Windows does not allow, pictures of 60 and 96 MB,
+  formatted text, 1.5 million lines, files from a search, and what was copied before the connection
+- a restart, the login screen, logging in over the connection, the lock screen, another user, Ctrl+Alt+Del, and the question for
+  administrator rights, answered from the other computer
+- a server process that was killed while new connections came every 50 ms: none was refused
+- setting the password: in the window that asks for administrator rights, with these rights refused, with a weak password, and as a standard
+  user who enters the name of an administrator
+- a standard user who tries to read the settings, to replace files of the program, to stop or change the service, to end its processes, to set
+  the password, to take the port and to pretend to be the service: all refused
+- the setup program by double click and without questions, updates from one build of this version to the next, also in the RustDesk
+  terminal, and removing it. During an update the computer cannot be reached for 5 to 25 seconds.
+
 What was found there and is still wrong:
 
 - While a text console is in front on the remote computer, its picture is black, without a word.
@@ -83,7 +98,7 @@ An earlier build of this year ran longer in test computers, with Linux on both s
 
 ## Getting in
 
-**Works.** One TCP port, 21118, on all IPv4 and IPv6 addresses. No server of anybody else is involved. The only way in is the
+**Works.** One TCP port, on all IPv4 and IPv6 addresses: 21118, or the one that an administrator has chosen. No server of anybody else is involved. The only way in is the
 password, proved with CPace before anything else is read; everything after it is encrypted and authenticated in both
 directions.
 
@@ -106,6 +121,14 @@ directions.
   one that was set lies in a second file beside the settings and repairs them at the next start. A former password never
   comes back that way, and a change that fails leaves both files as they were. (tested on Linux; not with a full disk or a
   power cut)
+- An administrator chooses another port with `--port` or on the page "Security" of the settings; polkit asks for his password
+  and names the port. It is opened first and stored then, so a port that another program has changes nothing. It takes a second,
+  no restart, and sessions go on. The former port stays open too, by the same rules, until somebody has proved the password on
+  the new one from another computer, also over a restart: a firewall that blocks the new port locks nobody out. The window and `--port` say so, and
+  the same number once more closes the former one. There is no time limit, because an owner who comes back after a week would
+  stand before a closed door. The number lies beside the password in both files of the settings, so damage does not bring
+  21118 back. (tested with the real sockets and files; no installed service has done it, and on Windows and macOS it is a
+  type check or less)
 - The viewer takes an IPv4 or IPv6 address or a host name, each with or without a port. A name with addresses of both
   families is tried in turns, ten of them at most, so a network without IPv6 costs a quarter of a second. Looking up a
   name counts against the 18 seconds of a connection and ends with the session. A saved computer is found again however its
@@ -131,6 +154,9 @@ directions.
   Linux a program of the desktop's user can end that process as often as it likes, and so guess from the same computer much
   faster than the limit allows. The service has to keep the counts, for example in memory that it shares with each process.
 - The system's resolver may use UDP to look up a host name.
+- An open session finds its host again by the address that it was opened with. If the port has changed and somebody has logged in
+  on the new one, a session of the old address does not come back after its next outage.
+- On macOS only `sudo rustdesk --port` changes the port, and it cannot say whether the port is open. On Android the port is fixed.
 - If the system has no IPv6 yet when the port is opened, the port serves IPv4 only, and is opened again for both within a
   minute after IPv6 has come. Not so with an installed service on Windows, where the server process would have to end.
 
@@ -216,6 +242,10 @@ while input still worked is corrected: it needed a slow viewer without texture r
   measured anew each second. (the measurement is tested, the rest read)
 - Android keeps the newest screen content, so a new viewer or a slow one also gets it when the screen no longer changes.
   (read)
+- With a version up to `hardened.6` at the other end there is a picture too, in both directions, one frame per round trip. An old host
+  waits for a plain sign that a picture has arrived. An old viewer returns a small question that is sent behind each picture.
+  Everything that protects a viewer from a hostile host stays the same. (tested for the messages of both sides; not yet between the
+  finished programs)
 
 **Open.**
 
@@ -437,7 +467,10 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   the terminal.
 - Another local account can neither stop logins nor the start of the server, nor read the password. The server process cannot
   be inspected by programs of the desktop's account. (tested; logins also while another account floods an installed service)
-  The sockets of the service belong to the user of the desktop, so no other account can connect to them. While sixteen of his
+  The local sockets lie where only root can create something, and not in `/tmp`, where another account could take the name first
+  and keep the server from starting. (used: with a program of another account that takes these names all the time, also at the
+  start of the computer) Those of the service belong to the user of the desktop, so no other account can connect to
+  them. While sixteen of his
   own processes send connections that take an hour to close, root still changes the password within a second or two. (used on
   Linux 6.1)
 - An update does not interrupt itself, also when it is started in the RustDesk terminal and the connection breaks. A service
@@ -451,6 +484,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   resolution, files and folders by copy and paste in both directions. (used in the same way)
 - "Restart remote device" restarts at once, also when a program with an unsaved document holds the shutdown up. The service does it. If the
   computer is still there after 90 seconds, the viewer says so. (used on Wayland; on X11 the part of the service was tried)
+- Only an update by `apt` or `dpkg` is not cut off: the restart waits for it, ten minutes at most, and the viewer says so. (used on Wayland)
+- Whoever has taken over the server process can restart the computer in this way, as the owner can.
 - `sudo /usr/share/rustdesk/rustdesk-screen test` tells an owner in a few seconds whether a Wayland desktop can be shown and controlled with
   his graphics card. (used in a virtual machine)
 - The package can be removed and installed again, and the service runs as before. (used)
@@ -464,13 +499,15 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   (`libs/screen/src/gpu.rs`), in a process of its own. That has only been tried with a driver that computes on the processor. If it fails,
   the viewer and the log say which card, driver and format it was.
 - Wayland, not tried yet: GNOME 46 and 50, KDE and others. Changing the resolution is built for GNOME only.
-- Wayland: letters that the keyboard layout of the desktop lacks are left out.
+- Wayland: letters that the keyboard layout of the desktop lacks are left out when they are typed. Copy and paste brings them over.
 - Wayland: a monitor that is switched on while a viewer is connected, at the socket that pretends to have one, shows 1920x1080 until half a
   minute after the viewer has left.
 - At a login screen, on X11 and on Wayland, a terminal has only the rights of the account of the login screen, and files wait until somebody
   has logged in. As root, the server would read data of the programs of that account with large libraries.
 - Hiding the wallpaper works by tests only, on GNOME and Xfce. After a crash it stays hidden until the next session.
 - A program of the desktop's own account can occupy the places of the settings sockets. That does not affect a login.
+- Without the service, the sockets lie in `/tmp/RustDesk-UID`. Another account that creates this folder first keeps the windows of
+  a viewer from working together. (read)
 - Before Linux 6.16, such a program can also stop changes of the password, and the end of the service, for as long as it runs: it
   sends the service a file of a file system that it serves itself, and does not answer when the service closes it. Newer kernels
   refuse such a message. (read)
@@ -484,36 +521,38 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 ## Windows
 
-**Works by reading and type check only.** Nothing of this has run.
+**Works.** What has been used on Windows 11 is listed under "What has been used". Unit tests ran there too, 580 of them, and pass, except two
+about the network that were corrected and have not run again. The rest of this list is read and compiled only.
 
 - The service ends only when it is stopped. A server process that ends, cannot be started or whose network has not
   turned for a minute is replaced after 1 to 30 seconds. One whose sessions may still work, because only its local IPC is
   silent, gets ten minutes. If the service itself fails or its loop is stuck for five minutes, Windows starts it again.
 - The service holds the public port open for as long as it runs and gives every server process the same socket. A
   connection that comes while one is being replaced waits for the next, and no other program can take the port in
-  between. The socket itself is tested on Linux.
+  between. (used)
 - While the service does not run, a persistent reservation of Windows keeps the port for administrators, so no program
   takes it before the service starts after boot. It goes when somebody stops the service and when it is removed.
 - If another program had the port before, the service keeps trying, and the main window says so.
 - The service puts the protection of its folder in `ProgramData` right at each start and does not trust a password file that
   another account could have put there. Its pipes are below a prefix that only administrators can create.
 - Whether a local program is ours is decided by the names that the kernel gives, without opening its file.
-- An update that the owner starts in the RustDesk terminal goes on when the terminal ends with the service. This needs a
+- An update that the owner starts in the RustDesk terminal goes on when the terminal ends with the service. (used) This needs a
   version that already has it, so it works from the second update on.
+- The password can be changed by every administrator, also over Remote Desktop, SSH or in a task. (read; used at the screen)
 - Privacy mode covers all screens with a program of its own, without injecting code. It is offered only after a trial on that
   computer has worked. Ctrl+P at the computer ends it.
 - The installer is a normal MSI, loads its libraries only from the system folder, does not start the program, never restarts
   the computer, and leaves the password, recordings and logs in place when it is removed.
 - The fork refuses to install over the original RustDesk and the other way round.
 
-**Open: all of it on a real Windows.** In this order:
+**Open.** In this order:
 
-1. Compile, link and install. Connect in both directions with Linux: picture, input, sound, clipboard with text, pictures and
-   files, file manager, terminal.
-2. Restart, log out, switch the user, lock, UAC, unplug the last monitor, kill the server process.
-3. Update from `hardened.6` with an existing password; an update from the RustDesk terminal; a refused older version; removal.
-4. A standard user tries: the pipes, the folder in `ProgramData` (planted folder, link, open handles), a planted `msi.dll`
-   beside the setup, a change of the password, the token of the reserved port.
+1. **First:** the update from `hardened.1` and `.5`, which are the published releases, with the password kept.
+2. Not tried yet: sound, the file manager, tunnels, camera, recording, several monitors and unplugging the last one, two Windows
+   computers with each other, Windows 10, and a real graphics card.
+3. Two builds from the same source, to compare them.
+4. A folder in `ProgramData` that somebody has planted before the installation, with links or open handles, and a planted `msi.dll` beside the
+   setup.
 5. Privacy mode with one and several screens. Only a real run can tell whether the cover lies above the question for administrator
    rights and the login screen, whether Windows lets it stay out of the captured picture there, and what the On-Screen Keyboard, the
    Magnifier and full-screen programs do to it.
@@ -524,7 +563,7 @@ Known limits:
   ended, which their other side can delay (`SO_EXCLUSIVEADDRUSE`).
 - If the service was killed and not stopped before somebody goes back to an older version, the reservation of the port
   stays and keeps that version out. An administrator removes it with
-  `netsh int ipv4 delete excludedportrange protocol=tcp startport=21118 numberofports=1`.
+  `netsh int ipv4 delete excludedportrange protocol=tcp startport=21118 numberofports=1`, with its own number for a chosen port.
 - A package that is given to `msiexec` by hand in the RustDesk terminal depends on the terminal, which ends with the service.
 - A user who creates the folder in `ProgramData` before the first installation and keeps it open can make that installation
   fail. He gains nothing else.
@@ -621,6 +660,9 @@ only by the service. (read, tested on Linux)
 - If the saved settings of a host cannot be read, the viewer starts with view-only and without the clipboard, says so with the
   name of the file, and leaves the file as it is. Both can be switched on at once. (tested)
 - A saved password that this computer cannot decrypt is asked for again. (tested)
+- On Linux, Windows and macOS an update keeps the computers that `hardened.1` to `.6` have saved, with their passwords, settings and
+  favourites. (tested with their files; the folders are read) On Android the new signing key makes it necessary to remove the old app, and
+  everything in it goes with it.
 - A record in the log is one line of at most 16 KiB, and a value from the other computer takes at most 256 bytes of it. The
   logs of one program stay below about 130 MiB. (tested)
 - Other accounts cannot enter the directory of the logs on Linux and macOS, nor that of the settings on Linux. (the
@@ -649,13 +691,13 @@ This is where a mistake is most likely. In order of who can reach them:
 | Who | Library | In front of it | State |
 | --- | --- | --- | --- |
 | A stranger | our copy of protobuf, libsodium | 4 KiB per message, only the CPace messages, 10 seconds in all | No hole found. |
-| A hostile host | protobuf | 32 MiB per message, 128 MiB for what it becomes in memory, unknown fields skipped | tested |
-| A hostile host | libvpx (VP8, VP9) | 42 million pixels per frame, only displays that were asked for, one limit for the memory of all pictures, no picture predicted from one of another size | Built from source with later upstream fixes and our limits. 180,000 damaged sessions led to no memory error (tested). See below. |
+| A hostile host | protobuf | 32 MiB per message, 128 MiB for what it becomes in memory, unknown fields skipped | tested with random messages |
+| A hostile host | libvpx (VP8, VP9) | 42 million pixels per frame, only displays that were asked for, one limit for the memory of all pictures, no picture predicted from one of another size | Built from source with later upstream fixes and our limits. 180,000 damaged sessions led to no memory error (tested). The C code of VP8 has been read without finding one, except for threads and the assembler code. See below. |
 | A hostile host | libyuv | the sizes of the decoded frame | Unused code deleted, overflows corrected. |
 | A hostile host | opus | one or two channels, fixed rates, 4 KiB per packet | No hole found. |
 | A peer, any side | zstd | size of the result and of the window | The decoders for old formats are not compiled. |
 | Windows programs | our `libs/clipboard/src/dropped_files.rs` (copied files) | the size of the clipboard's block | tested on Linux; its caller in C is only read |
-| Programs, any side | `libs/arboard` (clipboard) | formats, sizes and time; pictures are decoded in Rust | tested on Linux |
+| Programs, any side, and a peer | `libs/arboard` (clipboard) | formats, sizes and time; pictures are decoded in Rust | tested on Linux, the pictures also with damaged data; macOS read |
 | A hostile host | our copy of xterm | 1 MiB per message, 32 MiB waiting | tested with random output |
 | A hostile host | the window system, by the shape of the pointer | 1,024 pixels per side, 4,096 after scaling | read |
 
@@ -663,17 +705,14 @@ No byte of a peer reaches the picture decoders of Flutter.
 
 **Open.**
 
-- Nobody has fed damaged input to protobuf, xterm and the picture decoders on purpose.
 - `libs/scrap/src/common/mediacodec.rs`, `hwcodec.rs` and `vram.rs` are in no build. Delete or replace them.
 - `scripts/known-holes` finds no known hole in a Rust or Dart package that is not accepted with a reason in `deny.toml`. Nobody runs
   it regularly. For Git packages and our own copies it only says how far their origin has moved on; somebody has to read
-  what changed there. It does not look at the Java libraries of the Android app. The former scanners (`audit.sh`, `dart-audit.sh`, their images and modes) can be deleted.
-- `protobuf-javalite` 3.20.1 in the Android app has four known faults that let broken input exhaust it. No byte of a peer reaches it as
-  it came: it only reads key events that our Rust code has read and written anew, without unknown fields. Take 3.25.5 or
-  later with the next download for Gradle.
+  what changed there. It does not look at the Java libraries of the Android app.
 - Rust 1.75 is three years old. The newest version of 81 of the 288 linked packages from crates.io needs a newer one, among
   them `curve25519-dalek`, `rpassword`, `fuser`, `image` and the GTK bindings, so a hole that is found there could not be closed
-  quickly. Rust 1.92 would open nearly all of them.
+  quickly. The next step is Rust 1.99.1, which opens all of them; `scripts/online-fetch.sh --next-rust` stores it. Packages are
+  renewed only after it, one by one.
 
 **Accepted.** The decoders for video, sound and compression run inside of the viewer's process. A hole in one of them would give a
 hostile host the rights of the viewer. A process of its own for them existed and was removed because of its cost and complexity.
@@ -697,12 +736,20 @@ measured.
   ([`scripts/README.md`](scripts/README.md)).
 - `scripts/build deb` and `scripts/build apk` build the Debian package and the Android app from a commit and compare two builds.
 - libsodium, libvpx, libyuv and opus are compiled from pinned source in about a minute, for Linux and Android.
+- The Debian package names every library that its files load. The names exist in Ubuntu 22.04, 24.04 and 26.04 and in Debian 12
+  and 13 (compared with their package lists), and the build refuses a package that lacks one. The program needs glibc 2.27.
+- The Windows program needs nothing that Windows 10 and 11 do not have: the Visual C++ runtime is linked in (read from the files of
+  a build). The build refuses files that need it. The editions "N" have no camera until Media Foundation is installed.
 - Every download is pinned by its SHA-256. Gradle refuses files that are not in its list.
+- Each package has the licences of everything in it, in Rust, Dart, C, C++, Java and Kotlin, in one compressed file, and the About page
+  shows them. The build collects them from the sources that it compiles, and stops when a library has none.
 - Package versions grow with each release, so updates install and older ones are refused.
+- `scripts/release` makes a draft on GitHub from the finished packages, with their checksums and an honest text. It refuses a package that
+  was not built from a commit on master, or not twice where that is promised. (tested with a stand-in for GitHub, never used)
 
 **Open.**
 
-- **First.** The Windows build has not been started.
+- The Windows packages are built in a virtual machine by hand, once. `scripts/build` cannot do it yet.
 - The modes of the VM launcher for the Android emulator and for the Kotlin tests read an old Gradle cache and cannot run. An emulator
   runs in a VM of 6 GiB; they should use the app of `scripts/build apk-x86_64` and the downloads of `scripts/fetch-android-inputs`.
 - The patched Flutter engine for Linux is not built with the present Flutter version, so the package uses the stock one. Its faults
@@ -711,11 +758,9 @@ measured.
   (`STORAGE_MOUNT` in `scripts/vm-transient-storage.py`).
 - The older downloads have no record of where their pin comes from.
 - The Android app has an old target SDK (33).
-- The first Android release needs a new signing key, so phones have to uninstall the old app once. The key must then be kept in two
-  places.
+- The key of `hardened.1` and `.5` for the Android app is lost, so phones have to remove that app once. The new key has to be copied to two
+  other places ([how](docs/ANDROID-SIGNING-RECOVERY.md)). `scripts/release` leaves out an app that is signed with the test key.
 - The VM launcher is still larger than what it does.
-- `scripts/publish-github-release.sh` demands four packages and one manifest that no script makes at present. It should publish the
-  packages that exist, with their checksums.
 
 ## Functions that are missing
 
@@ -725,7 +770,6 @@ if it does not make the program much larger or easier to attack.
 | Function | Decision |
 | --- | --- |
 | A Windows computer without a monitor shows nothing | Back: ship the signed driver and use it only when there is no display. |
-| A port of one's own, set by an administrator | Back. Today a program that takes 21118 first locks the owner out. |
 | Video coding by the graphics hardware | Back: encoding first, decoding with the system's own decoders later. AV1 stays out. |
 | Wake on LAN | Back: the host tells its hardware address inside of the encrypted session. |
 | Using it on Windows without installation | Back as a portable viewer. |

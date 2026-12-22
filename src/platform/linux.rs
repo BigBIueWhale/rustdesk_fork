@@ -26,7 +26,7 @@ pub(crate) use connections::Passed;
 pub(crate) use descriptors::{block_on_without_waits, refuse_descriptors};
 pub use screen::{inherited_links, take_links};
 pub use systemd::stored_port;
-pub use wishes::{ask_restart, forget_restart};
+pub use wishes::{ask_restart, forget_restart, is_updating, LIMIT_OF_UPDATE};
 pub use service_child::take_supervisor_link;
 pub(crate) use service_child::{follow_supervisor, update_service_child, ServiceChildState};
 pub use wallpaper::WallPaperRemover;
@@ -799,6 +799,11 @@ fn try_start_server_(
     if credentials.is_some() {
         require_private_suid_dumpable()?;
     }
+    let (uid, gid) = credentials
+        .as_ref()
+        .map_or((0, 0), |credentials| (credentials.uid, credentials.gid));
+    crate::ipc::make_folder_for_server(uid, gid)
+        .map_err(|err| anyhow!("The server child gets no folder for its sockets: {err}"))?;
     let mut of_the_user = vec![
         ("DISPLAY", desktop.display.clone().into()),
         ("XAUTHORITY", desktop.xauth.clone().into()),
@@ -844,7 +849,7 @@ fn try_start_server_(
     // The kernel kills the child when the thread that starts it ends. This is the main thread.
     let child = ServiceChild::launch(
         &mut command,
-        credentials.as_ref().map_or(0, |credentials| credentials.uid),
+        uid,
         crate::direct_service::guesses::server_secret(),
         public_port.door.state(),
         crate::ipc::read_linux_service_child_state,

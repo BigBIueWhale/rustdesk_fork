@@ -108,6 +108,11 @@ TESTS = {
                            ",".join(f"{name}/{FEATURES[name]}" for name in ("clipboard", "scrap"))],
     "the privacy cover": PRIVACY_COVER,
 }
+# Those of our own programs in Python that need no VM.
+SCRIPT_TESTS = """for name in package-identity release vm-artifact-cache; do
+    python3 -B -I -S scripts/test-$name.py 2>/tmp/log || { cat /tmp/log; exit 1; }
+    tail -1 /tmp/log
+done"""
 CHECK = "check --offline --locked --color never --lib --features"
 CHECKS = {
     # The examples are the programs of the native tests, which otherwise only the VM compiles.
@@ -467,6 +472,7 @@ def main():
         if sandbox(setup, [*mounts, *more], "cd /source; " + CHECKS[name], show=show, need=3 * GIB):
             failed.append(name)
     everything = {name: (CARGO_TEST, *words, *ONE_AT_A_TIME) for name, words in TESTS.items()}
+    everything["the scripts"] = SCRIPT_TESTS,
     everything["Flutter"] = PROJECT + "flutter test --no-pub --reporter failures-only",
     everything["the window channel"] = WINDOW_CHANNEL,
     for name, (script, *words) in everything.items() if kind == "test" else ():

@@ -8,7 +8,7 @@ The same package is needed on both sides. The computer that you want to reach is
 ## Debian and Ubuntu
 
 ```sh
-sudo apt install ./rustdesk-x86_64.deb
+sudo apt install ./rustdesk-1.4.7-hardened.7.deb
 sudo rustdesk --password
 ```
 
@@ -41,6 +41,11 @@ The program listens on **TCP port 21118**, IPv4 and IPv6, and on nothing else.
 - *Router:* for IPv4, forward TCP port 21118 to the host. For IPv6, the host has an address of its own, and most routers have to
   be told to let connections to it in. Some let them in already, so a host that IPv4 hides behind the router can be reachable by
   IPv6. No UDP is needed.
+
+*Another port:* `sudo rustdesk --port 4443` on Linux and macOS, `rustdesk --port 4443` as an administrator on Windows, or "Security" in the
+settings. It takes effect at once and says so. If another program has that port, nothing changes. Let the new port in at your firewall or
+router; on Windows the service does that itself in the rule of the installer. The former port stays open too until somebody has logged in on
+the new one from another computer. Viewers then need the port in the address. `rustdesk --port` alone shows it.
 
 It is made to stand in the open internet. A firewall that lets in only addresses you know makes it still safer.
 
@@ -76,7 +81,7 @@ After a power cut, `apt` may ask for `sudo dpkg --configure -a` first.
 end their own terminal, update the host once like this, with the full path of the file:
 
 ```sh
-sudo systemd-run --collect apt-get install --yes /home/me/rustdesk-x86_64.deb
+sudo systemd-run --collect apt-get install --yes /home/me/rustdesk-1.4.7-hardened.7.deb
 ```
 
 There are no automatic updates. An older version does not install over a newer one; [VERSIONING.md](VERSIONING.md#going-back) says how to

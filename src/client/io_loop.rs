@@ -143,6 +143,15 @@ impl VideoFrameReceiptTracker {
     }
 }
 
+/// How the host learns that a picture has arrived.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum VideoReceipts {
+    /// By its display and generation.
+    Exact,
+    /// A host up to 1.4.7-hardened.6 waits only for a sign that something has arrived.
+    Plain,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ViewerVideoRefreshRequest {
     All,
@@ -817,7 +826,7 @@ pub struct Remote<T: InvokeUiSession> {
     video_threads: HashMap<usize, VideoThread>,
     /// The displays that this connection wants to see. The pictures of others are not decoded.
     wanted_displays: HashSet<usize>,
-    video_frame_receipts_negotiated: bool,
+    video_receipts: Option<VideoReceipts>,
     video_frame_receipt_tracker: VideoFrameReceiptTracker,
     chroma: Arc<RwLock<Option<Chroma>>>,
     recording: Option<Arc<RecordingAttempt>>,
@@ -1329,7 +1338,7 @@ impl<T: InvokeUiSession> Remote<T> {
             peer_info: Default::default(),
             video_threads: Default::default(),
             wanted_displays: Default::default(),
-            video_frame_receipts_negotiated: false,
+            video_receipts: None,
             video_frame_receipt_tracker: Default::default(),
             chroma: Default::default(),
             recording: None,
@@ -1547,7 +1556,7 @@ impl<T: InvokeUiSession> Remote<T> {
         }
         // One UI object may own multiple network rounds. Exact video identity is scoped to one
         // authenticated connection and must never be inherited by a reconnect.
-        self.video_frame_receipts_negotiated = false;
+        self.video_receipts = None;
         self.video_frame_receipt_tracker.reset();
         // Privacy mode ended with the connection that had it.
         let was_privacy_mode_on =
@@ -3860,11 +3869,11 @@ impl<T: InvokeUiSession> Remote<T> {
         {
             match msg_in.union {
                 Some(message::Union::VideoFrame(vf)) => {
-                    if !self.video_frame_receipts_negotiated {
+                    let Some(receipts) = self.video_receipts else {
                         self.handler
                             .on_error("Remote video arrived before exact receipt negotiation");
                         return false;
-                    }
+                    };
                     if !native_video_frame_runtime_supported(&vf) {
                         self.handler
                             .on_error("Remote sent an unsupported video codec");
@@ -3885,20 +3894,26 @@ impl<T: InvokeUiSession> Remote<T> {
                             .on_error("Remote sent an out-of-range video display");
                         return false;
                     }
-                    let receipt = match self
-                        .video_frame_receipt_tracker
-                        .admit(display, vf.generation)
-                    {
-                        Ok(receipt) => receipt,
-                        Err(err) => {
-                            log::warn!("rejecting remote video identity: {err}");
-                            self.handler
-                                .on_error("Remote sent an invalid video generation");
-                            return false;
-                        }
-                    };
                     let mut receipt_message = Message::new();
-                    receipt_message.set_video_frame_receipt(receipt);
+                    match receipts {
+                        VideoReceipts::Exact => {
+                            let tracker = &mut self.video_frame_receipt_tracker;
+                            match tracker.admit(display, vf.generation) {
+                                Ok(receipt) => receipt_message.set_video_frame_receipt(receipt),
+                                Err(err) => {
+                                    log::warn!("rejecting remote video identity: {err}");
+                                    self.handler
+                                        .on_error("Remote sent an invalid video generation");
+                                    return false;
+                                }
+                            }
+                        }
+                        VideoReceipts::Plain => {
+                            let mut misc = Misc::new();
+                            misc.set_video_received(true);
+                            receipt_message.set_misc(misc);
+                        }
+                    }
                     if let Err(err) = peer.send(&receipt_message).await {
                         log::warn!("failed to send exact video frame receipt: {err}");
                         self.handler
@@ -3985,17 +4000,22 @@ impl<T: InvokeUiSession> Remote<T> {
                         let pi = bound_peer_info(pi);
                         self.clip_peer =
                             wire::Peer::new(pi.clipboard_parts_version, &pi.platform);
-                        if (self.handler.is_default() || self.handler.is_view_camera())
-                            && pi.video_frame_receipt_version != VIDEO_FRAME_RECEIPT_VERSION
-                        {
-                            self.handler.msgbox(
-                                "error",
-                                "Incompatible remote video protocol",
-                                "Upgrade both RustDesk peers to a version with exact video receipt support.",
-                                "",
-                            );
-                            return false;
-                        }
+                        let shows_pictures =
+                            self.handler.is_default() || self.handler.is_view_camera();
+                        let receipts = match pi.video_frame_receipt_version {
+                            _ if !shows_pictures => None,
+                            0 => Some(VideoReceipts::Plain),
+                            VIDEO_FRAME_RECEIPT_VERSION => Some(VideoReceipts::Exact),
+                            _ => {
+                                self.handler.msgbox(
+                                    "error",
+                                    "Incompatible remote video protocol",
+                                    "Upgrade both RustDesk peers to a version with exact video receipt support.",
+                                    "",
+                                );
+                                return false;
+                            }
+                        };
                         if let Err(error) = self
                             .handler
                             .bind_initial_display_owner(initial_display, pi.displays.len())
@@ -4006,12 +4026,11 @@ impl<T: InvokeUiSession> Remote<T> {
                             self.handler.on_error(&message);
                             return false;
                         }
-                        if !self.video_frame_receipts_negotiated {
+                        if self.video_receipts.is_none() {
                             // The host begins with this one by itself, once.
                             self.wanted_displays.extend(usize::try_from(initial_display));
                         }
-                        self.video_frame_receipts_negotiated =
-                            self.handler.is_default() || self.handler.is_view_camera();
+                        self.video_receipts = receipts;
                         let peer_version = pi.version.clone();
                         let peer_platform = pi.platform.clone();
                         self.set_peer_info(&pi);

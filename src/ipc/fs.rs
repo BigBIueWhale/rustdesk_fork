@@ -699,6 +699,28 @@ fn set_ipc_socket_permissions_at(
     require_identity(parent_fd, &name, libc::AT_SYMLINK_NOFOLLOW)
 }
 
+/// Root makes this folder before it starts a server for an account. See `ipc_folder_from_service`.
+#[cfg(target_os = "linux")]
+pub(crate) fn make_folder_for_server(uid: u32, gid: u32) -> std::io::Result<()> {
+    use hbb_common::libc::{umount2, MNT_DETACH, UMOUNT_NOFOLLOW};
+    use std::os::unix::fs::{lchown, PermissionsExt};
+
+    let folder = config::Config::ipc_folder_from_service(uid);
+    // The user can mount a file system of his own on it, which need not answer.
+    let name = CString::new(folder.as_str())?;
+    for _ in 0..100 {
+        if unsafe { umount2(name.as_ptr(), MNT_DETACH | UMOUNT_NOFOLLOW) } != 0 {
+            break;
+        }
+    }
+    match std::fs::create_dir(&folder) {
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+        made => made?,
+    }
+    lchown(&folder, Some(uid), Some(gid))?;
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))
+}
+
 /// Only root and the user of the desktop may use the service. So its sockets belong to that user, and
 /// nobody else can even connect and hold it up. The folder is root's, so he cannot replace them.
 #[cfg(target_os = "linux")]

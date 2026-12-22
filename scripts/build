@@ -389,9 +389,9 @@ def main():
         sys.exit("build: FORK_VERSION does not belong to the version in Cargo.toml")
     began = time.monotonic()
     inputs = checked_inputs()
+    downloads = [] if kind == "deb" else checked_downloads()
     image = prepare_image(kind, inputs)
-    if kind != "deb":
-        inputs += checked_downloads()
+    inputs += downloads
     work = STORE / f"work-{commit[:12]}-{kind}"
     held = fast.lock(work)
     packages, digests = [], []

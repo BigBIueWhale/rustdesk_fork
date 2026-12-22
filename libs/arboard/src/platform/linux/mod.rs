@@ -13,6 +13,8 @@ use crate::{
 mod transfer;
 mod url;
 mod x11;
+#[cfg(test)]
+mod x11_tests;
 
 #[cfg(feature = "wayland-data-control")]
 mod wayland;

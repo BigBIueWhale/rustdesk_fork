@@ -698,17 +698,80 @@ fn constrain_service_owned_descriptors(
 
 pub fn close_service_owned_nonstdio_descriptors(kept: &[c_int]) -> ResultType<()> {
     let last_fd = linux_service_descriptor_upper_bound()?;
-    let mut kept = kept.to_vec();
-    kept.sort_unstable();
-    let mut first = hbb_common::libc::STDERR_FILENO + 1;
-    for end in kept.into_iter().chain([c_int::MAX]) {
-        if first < end {
-            constrain_service_owned_descriptors(first, end - 1, last_fd, ServiceDescriptorDisposition::Close)
-                .map_err(|err| anyhow!("Failed to close inherited non-stdio descriptors: {err}"))?;
-        }
-        first = end + 1;
+    for (first, last) in descriptors_between(kept) {
+        constrain_service_owned_descriptors(first, last, last_fd, ServiceDescriptorDisposition::Close)
+            .map_err(|err| anyhow!("Failed to close inherited non-stdio descriptors: {err}"))?;
     }
     Ok(())
+}
+
+/// All descriptors but the standard streams and those that are `kept`: the first and the last of each row.
+fn descriptors_between(kept: &[c_int]) -> Vec<(c_int, c_int)> {
+    let mut kept = kept.to_vec();
+    kept.sort_unstable();
+    let mut rows = Vec::new();
+    let mut first = hbb_common::libc::STDERR_FILENO + 1;
+    for kept in kept {
+        if kept > first {
+            rows.push((first, kept - 1));
+        }
+        // It never goes back, for a standard stream or for one that is named twice.
+        first = first.max(kept.saturating_add(1));
+    }
+    rows.push((first, c_int::MAX));
+    rows
+}
+
+#[cfg(test)]
+mod descriptor_tests {
+    use super::*;
+    use hbb_common::libc;
+
+    #[test]
+    fn the_rows_leave_out_what_is_kept() {
+        const MAX: c_int = c_int::MAX;
+        for (kept, expected) in [
+            (&[][..], &[(3, MAX)][..]),
+            (&[3], &[(4, MAX)]),
+            (&[3, 4], &[(5, MAX)]),
+            (&[9, 5], &[(3, 4), (6, 8), (10, MAX)]),
+            (&[5, 5], &[(3, 4), (6, MAX)]),
+            (&[0, 2, 7], &[(3, 6), (8, MAX)]),
+            (&[MAX - 1], &[(3, MAX - 2), (MAX, MAX)]),
+        ] {
+            assert_eq!(descriptors_between(kept), expected, "{kept:?}");
+        }
+    }
+
+    /// In a process of its own, because it closes what the other tests have open.
+    #[test]
+    fn only_the_standard_streams_and_what_is_kept_stay_open() {
+        const TEST: &str =
+            "platform::linux::descriptor_tests::only_the_standard_streams_and_what_is_kept_stay_open";
+        const KEPT: &str = "RUSTDESK_TEST_KEPT_DESCRIPTORS";
+        let Ok(count) = std::env::var(KEPT) else {
+            for count in ["0", "1", "2"] {
+                let status = Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", TEST, "--nocapture"])
+                    .env(KEPT, count)
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "{count} kept: {status}");
+            }
+            return;
+        };
+        let opened: Vec<c_int> = (0..5)
+            .map(|_| unsafe { libc::open(b"/dev/null\0".as_ptr().cast(), libc::O_RDONLY) })
+            .collect();
+        // Neither the first nor neighbours, so there are rows before, between and behind them.
+        let kept: Vec<c_int> = opened.iter().skip(1).step_by(2).take(count.parse().unwrap()).copied().collect();
+        close_service_owned_nonstdio_descriptors(&kept).unwrap();
+        let is_open = |fd: c_int| unsafe { libc::fcntl(fd, libc::F_GETFD) } != -1;
+        for fd in opened {
+            assert_eq!(is_open(fd), kept.contains(&fd), "{fd} of {kept:?}");
+        }
+        assert!((0..3).all(is_open));
+    }
 }
 
 fn arm_linux_child_parent_death(expected_parent: hbb_common::libc::pid_t) -> std::io::Result<()> {

@@ -55,6 +55,7 @@ FORBIDDEN_COMPONENTS = {
 
 BOOT_ACTIONS = {
     "android.intent.action.BOOT_COMPLETED",
+    "android.intent.action.MY_PACKAGE_REPLACED",
 }
 
 # These let another app or the network into the process. Absent means false.

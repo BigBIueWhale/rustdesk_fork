@@ -14,8 +14,10 @@ import android.annotation.SuppressLint
 import android.app.*
 import android.app.PendingIntent.FLAG_IMMUTABLE
 import android.app.PendingIntent.FLAG_UPDATE_CURRENT
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.content.res.Configuration.ORIENTATION_LANDSCAPE
@@ -37,8 +39,6 @@ import androidx.annotation.Keep
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import com.google.protobuf.InvalidProtocolBufferException
-import hbb.MessageOuterClass.KeyEvent
 import kotlin.concurrent.thread
 import org.json.JSONException
 import org.json.JSONObject
@@ -57,6 +57,8 @@ private const val FILE_ACCESS_NOTIFY_ID = 3
 // A peer can connect again and again, and a dismissed notice would ring each time.
 private const val FILE_ACCESS_NOTICE_MILLIS = 30_000L
 private const val NOTIFY_ID_OFFSET = 100
+private const val FIRST_ATTEMPT_PAUSE_MILLIS = 2_000L
+private const val LONGEST_ATTEMPT_PAUSE_MILLIS = 5 * 60_000L
 
 internal fun clientNotificationId(clientId: Int): Int = clientId + NOTIFY_ID_OFFSET
 
@@ -75,35 +77,30 @@ class MainService : Service() {
         val connectionType: ControlledConnectionType,
     )
 
+    /**
+     * Whoever has proved the password is the owner and may touch whatever he sees, also the questions
+     * of Android. What Android itself keeps from an accessibility service stays out of his reach: from
+     * Android 16 on that is the answer to its question about the screen capture.
+     */
     @Keep
     @Synchronized
     fun rustPointerInput(connectionId: Int, kind: Int, mask: Int, x: Int, y: Int): Boolean {
         val owner = controlledInputOwner(connectionId) ?: return false
-        val startsAction = if (kind == 0) mask == TOUCH_PAN_START else startsMouseAction(mask)
-        if (!mayInject(startsAction)) {
-            return true
-        }
-        val inputService = InputService.ctx ?: return false
+        // Input Control can be off, or come back later than this service after a crash. Input is
+        // dropped until then. False would end the session.
+        val inputService = InputService.ctx ?: return true
         if (!inputService.registerInputOwner(owner)) {
-            return false
+            return true
         }
         // turn on screen with LEFT_DOWN when screen off
         if (!powerManager.isInteractive && (kind == 0 || mask == LEFT_DOWN)) {
-            if (wakeLock.isHeld) {
-                Log.d(logTag, "Turn on Screen, WakeLock release")
-                wakeLock.release()
-            }
-            Log.d(logTag,"Turn on Screen")
-            wakeLock.acquire(5000)
+            Log.d(logTag, "Turn on Screen")
+            turnScreenOn()
             return true
         } else {
             return when (kind) {
                 0 -> { // touch
-                    !inputGuard.continuesTouch(
-                        owner,
-                        starts = mask == TOUCH_PAN_START,
-                        ends = mask == TOUCH_PAN_END,
-                    ) || inputService.onTouchInput(owner, mask, x, y)
+                    inputService.onTouchInput(owner, mask, x, y)
                 }
                 1 -> { // mouse
                     inputService.onMouseInput(owner, mask, x, y)
@@ -117,52 +114,11 @@ class MainService : Service() {
     @Synchronized
     fun rustKeyEventInput(connectionId: Int, input: ByteArray): Boolean {
         val owner = controlledInputOwner(connectionId) ?: return false
-        val key = try {
-            KeyEvent.parseFrom(input)
-        } catch (e: InvalidProtocolBufferException) {
-            Log.w(logTag, "Rejected malformed key input", e)
-            return false
-        }
-        // The release of a key that was pressed earlier closes nothing. Text comes without either.
-        if (!mayInject(startsAction = key.down || key.press || key.hasSeq())) {
+        val inputService = InputService.ctx ?: return true
+        if (!inputService.registerInputOwner(owner)) {
             return true
         }
-        val inputService = InputService.ctx ?: return false
-        if (!inputService.registerInputOwner(owner)) {
-            return false
-        }
         return inputService.onKeyEvent(owner, input)
-    }
-
-    /** Whether input of a peer may reach the phone now, see [InjectedInputGuard]. */
-    private fun mayInject(startsAction: Boolean): Boolean {
-        val decision = inputGuard.decide(mediaProjection != null, startsAction) {
-            getSystemService(KeyguardManager::class.java).isKeyguardLocked
-        }
-        if (decision == InjectedInputGuard.Decision.CLOSE_PERMISSION_SCREEN) {
-            closePermissionScreen()
-        }
-        return decision == InjectedInputGuard.Decision.DELIVER
-    }
-
-    /** Opening [MainActivity] again closes what is above it in its task. */
-    private fun closePermissionScreen() {
-        val now = SystemClock.elapsedRealtime()
-        if (now - permissionScreenCloseTime < 1000) {
-            return
-        }
-        permissionScreenCloseTime = now
-        try {
-            startActivity(mainActivityIntent(this))
-        } catch (e: RuntimeException) {
-            Log.e(logTag, "Could not close an open permission screen; remote input stays blocked", e)
-        }
-    }
-
-    /** Ends what admitted input still does, before the consent behind it is gone. */
-    private fun interruptControlledInput() {
-        inputGuard.interrupt()
-        InputService.ctx?.retireServiceGeneration(nativeServerGeneration)
     }
 
     private fun controlledInputOwner(connectionId: Int): ControlledInputOwner? {
@@ -216,7 +172,6 @@ class MainService : Service() {
             try {
                 val previousOwner =
                     ControlledInputOwner(generation, request.id, previousRegistryGeneration)
-                inputGuard.retire(previousOwner)
                 InputService.ctx?.retireInputOwner(previousOwner)
                 val recorderReady = VoiceCallAudioCoordinator.unregisterControlledConnection(
                         generation, request.id, previousRegistryGeneration,
@@ -319,7 +274,6 @@ class MainService : Service() {
                             val owner = ControlledInputOwner(
                                 nativeServerGeneration, id, registryGeneration,
                             )
-                            inputGuard.retire(owner)
                             InputService.ctx?.retireInputOwner(owner)
                         },
                         {
@@ -421,7 +375,13 @@ class MainService : Service() {
     private var nativeServerGeneration = 0L
 
     private val powerManager: PowerManager by lazy { applicationContext.getSystemService(Context.POWER_SERVICE) as PowerManager }
-    private val wakeLock: PowerManager.WakeLock by lazy { powerManager.newWakeLock(PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.SCREEN_BRIGHT_WAKE_LOCK, "rustdesk:wakelock")}
+    /** Keeps the screen on while somebody controls this phone, whichever app is in front. */
+    private val screenWakeLock: PowerManager.WakeLock by lazy {
+        powerManager.newWakeLock(
+            PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.SCREEN_BRIGHT_WAKE_LOCK,
+            "rustdesk:wakelock",
+        ).apply { setReferenceCounted(false) }
+    }
     private val networkKeepaliveWakeLock: PowerManager.WakeLock by lazy {
         powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "rustdesk:network-keepalive").apply {
             setReferenceCounted(false)
@@ -479,15 +439,10 @@ class MainService : Service() {
             }
         }
 
-        private val inputGuard = InjectedInputGuard()
-
-        /** Call before a permission screen opens. Input that was admitted earlier must not reach it. */
-        internal fun permissionScreenOpens() {
-            inputGuard.permissionScreenOpened()
-            currentStatus()?.let { InputService.ctx?.retireServiceGeneration(it.generation) }
+        /** Input Control works again, for example after a crash. It can also show the screen. */
+        internal fun inputControlStarted() {
+            current?.resumeCapture()
         }
-
-        internal fun permissionScreenClosed() = inputGuard.permissionScreenClosed()
     }
 
     private val logTag = "LOG_SERVICE"
@@ -501,7 +456,6 @@ class MainService : Service() {
     private var captureRequested = false
     @Volatile
     private var captureActive = false
-    private var permissionScreenCloseTime = 0L
     @Volatile
     private var nextFileAccessNotice = 0L
     @Volatile
@@ -514,7 +468,7 @@ class MainService : Service() {
     private val starts = MainServiceStarts<Pair<Intent?, Int>>(
         listenerWorker,
         attempt = { (intent, startId) -> start(intent, startId) },
-        giveUp = { (_, startId) -> endWithoutStop(startId) },
+        giveUp = { tryAgainLater() },
     )
     // JNI callbacks synchronize on this Service while native code holds a read lease on its
     // callback owner. Startup/retirement therefore use a distinct lock before taking native write
@@ -525,6 +479,17 @@ class MainService : Service() {
     private var surface: Surface? = null
     private var imageReader: ImageReader? = null
     private var virtualDisplay: VirtualDisplay? = null
+    private var screenshots: ScreenshotCapture? = null
+
+    // The next attempt when this service cannot accept connections.
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val nextAttempt = Runnable { starts.add(Pair(null, lastStartId)) }
+    private var attemptPause = FIRST_ATTEMPT_PAUSE_MILLIS
+    private var startedAt = 0L // or 0 while the service cannot accept connections
+
+    private val unlockReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = onUnlocked()
+    }
 
     // notification
     private lateinit var notificationManager: NotificationManager
@@ -804,7 +769,7 @@ class MainService : Service() {
             }
         }
         if (!starts.isWaiting) {
-            endWithoutStop(lastStartId)
+            tryAgainLater()
         }
     }
 
@@ -858,6 +823,7 @@ class MainService : Service() {
         controlledCaptureOwners.clear()
         InputService.ctx?.retireServiceGeneration(generation)
         captureRequested = false
+        screenWakeLock.release()
         val pipelineRetired = stopCapturePipeline(
             keepReusableDisplay = keepProjection && reuseVirtualDisplay,
         )
@@ -896,6 +862,8 @@ class MainService : Service() {
         }
         updateScreenInfo(resources.configuration.orientation)
         initNotification()
+        // A protected broadcast of the system, so no other app can send it.
+        registerReceiver(unlockReceiver, IntentFilter(Intent.ACTION_USER_PRESENT))
     }
 
     private fun startServiceCallbackThread(): Boolean {
@@ -951,7 +919,8 @@ class MainService : Service() {
     override fun onDestroy() {
         destroying = true
         current = null
-        ServiceEndNotice.serviceStopped(this)
+        mainHandler.removeCallbacks(nextAttempt)
+        unregisterReceiver(unlockReceiver)
         PermissionRequestTransparentActivity.dismissAll()
         val generation = nativeServerGeneration
         quiesceControlledConnectionAdmission(generation, "MainService destruction")
@@ -1066,19 +1035,27 @@ class MainService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.d("whichService", "this service: ${Thread.currentThread()}")
         super.onStartCommand(intent, flags, startId)
-        // A foreground-service start must publish its notification promptly.
-        createForegroundNotification()
         lastStartId = startId
+        // A foreground-service start must publish its notification promptly.
+        if (!createForegroundNotification()) {
+            ServiceKeeper.startRefused(this)
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACT_KEEP_SERVICE && !ServiceKeeper.shouldRun(this)) {
+            Log.i(logTag, "A person has stopped the service, so it does not come back by itself")
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
         publishRunning()
         finishEnding()
         starts.add(Pair(intent, startId))
         if (starts.isWaiting) {
             Log.i(logTag, "Start $startId waits until the older listener has ended")
-            ServiceEndNotice.serviceRuns(this)
         }
-        // Android must not restart the service: capture cannot come back without a person, and a
-        // hostile input that ended the process would be offered again. See ServiceEndNotice.
-        return START_NOT_STICKY
+        // From now on only Stop ends it, see [ServiceKeeper].
+        ServiceKeeper.serviceRuns(this)
+        return START_STICKY
     }
 
     /** One attempt of a start, see [MainServiceStarts]. */
@@ -1086,7 +1063,10 @@ class MainService : Service() {
         if (!initializeControlledServiceGeneration()) {
             return false
         }
-        ServiceEndNotice.serviceRuns(this)
+        if (startedAt == 0L) {
+            startedAt = SystemClock.elapsedRealtime()
+        }
+        mainHandler.removeCallbacks(nextAttempt)
         acquireNetworkKeepaliveWakeLock()
         registerNetworkCallback()
         if (intent?.action == ACT_ENSURE_CONTROLLED_SERVICE) {
@@ -1110,41 +1090,53 @@ class MainService : Service() {
                 } else {
                     installMediaProjection(projection)
                 }
-            } ?: let {
-                // BR-17 / R-D7a: honor the boot/start split that was plumbed (EXT_INIT_FROM_BOOT,
-                // set by BootReceiver) but never read. On BOOT, start the foreground service + the
-                // password-gated direct listener ONLY (both committed above by this explicit
-                // onStartCommand transaction) — do NOT request MediaProjection. Requesting it here
-                // popped the unprompted "Share your screen?" system dialog on unlock; capture consent
-                // must be a per-session, human-tapped action (Android is attended-only, R-S14). A
-                // deliberate foreground "Start screen sharing" tap arrives with the result extra
-                // present (via PermissionRequestTransparentActivity) and so takes the branch above,
-                // unaffected; file transfer needs only the listener (no capture) and also works.
-                if (intent.getBooleanExtra(EXT_INIT_FROM_BOOT, false)) {
-                    Log.d(logTag, "init from boot: foreground service + listener only, not requesting MediaProjection")
-                } else {
-                    Log.d(logTag, "getParcelableExtra intent null, invoke requestMediaProjection")
-                    requestMediaProjection()
-                }
             }
         }
         return true
     }
 
-    /** Ends a service that cannot accept connections. Nobody asked for that, so a person is told. */
-    private fun endWithoutStop(startId: Int) {
-        if (!stopSelfResult(startId)) {
-            Log.d(logTag, "A newer start decides about the service")
-            return
+    /**
+     * The service cannot accept connections, or cannot do it any more. It tries again without an end
+     * and with growing pauses. The page shows meanwhile why the port is closed.
+     */
+    private fun tryAgainLater() {
+        if (startedAt != 0L && SystemClock.elapsedRealtime() - startedAt > LONGEST_ATTEMPT_PAUSE_MILLIS) {
+            attemptPause = FIRST_ATTEMPT_PAUSE_MILLIS
         }
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        ServiceEndNotice.show(this)
-        publishState("service_failed", true)
+        startedAt = 0L
+        Log.w(logTag, "The service cannot accept connections; next attempt in $attemptPause ms")
+        mainHandler.removeCallbacks(nextAttempt)
+        mainHandler.postDelayed(nextAttempt, attemptPause)
+        attemptPause = min(attemptPause * 2, LONGEST_ATTEMPT_PAUSE_MILLIS)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         updateScreenInfo(newConfig.orientation)
+    }
+
+    /**
+     * Asks Android for the screen capture, which is faster than [ScreenshotCapture] and has sound.
+     *
+     * The owner at the other end sees the question and can answer it. From Android 16 on, Android
+     * ignores the answer of an accessibility service, so there the question would only cover the
+     * screen; a person at the phone finds it in the app. Behind a locked screen it waits for [onUnlocked].
+     */
+    private fun askForCapture() {
+        val answerReachesAndroid = Build.VERSION.SDK_INT < 36
+        if (InputService.isOpen && !answerReachesAndroid ||
+            getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        ) {
+            return
+        }
+        requestMediaProjection()
+    }
+
+    @Synchronized
+    private fun onUnlocked() {
+        if (captureRequested && mediaProjection == null) {
+            askForCapture()
+        }
     }
 
     private fun requestMediaProjection() {
@@ -1200,25 +1192,56 @@ class MainService : Service() {
     }
 
     @Synchronized
-    fun startCapture(): Boolean {
-        if (captureActive) {
-            return true
+    private fun resumeCapture() {
+        if (captureRequested) {
+            startCapture()
         }
-        val projection = mediaProjection
-        if (projection == null) {
-            Log.w(logTag, "startCapture fail,mediaProjection is null")
-            requestMediaProjection()
+    }
+
+    @Synchronized
+    private fun startCapture() {
+        if (captureActive) {
+            return
+        }
+        updateScreenInfo(resources.configuration.orientation)
+        captureActive = startScreenCapture() || startScreenshots()
+        checkMediaPermission()
+    }
+
+    /** Shows the screen through Input Control while Android gives no screen capture. */
+    private fun startScreenshots(): Boolean {
+        val generation = nativeServerGeneration
+        val handler = serviceHandler
+        if (handler == null || !InputService.isOpen || !FFI.setVideoFrameRawEnable(generation, true)) {
             return false
         }
-        
-        updateScreenInfo(resources.configuration.orientation)
+        Log.i(logTag, "Without a screen capture, Input Control shows the screen")
+        var pixels: PixelBuffer? = null
+        screenshots = ScreenshotCapture(handler) { picture ->
+            val (width, height) = SCREEN_INFO
+            val buffer = pixels?.takeIf { it.width == width && it.height == height }
+                ?: PixelBuffer(width, height).also { pixels = it }
+            val frame = buffer.draw(picture)
+            synchronized(this) {
+                if (captureActive && screenshots != null && nativeServerGeneration == generation &&
+                    SCREEN_INFO.width == width && SCREEN_INFO.height == height
+                ) {
+                    FFI.onVideoFrameUpdate(generation, frame)
+                }
+            }
+        }.also { it.start() }
+        return true
+    }
+
+    private fun startScreenCapture(): Boolean {
+        val projection = mediaProjection ?: return false
         Log.d(logTag, "Start Capture")
         surface = createSurface()
 
         if (!startRawVideoRecorder(projection)) {
             Log.w(logTag, "startCapture failed before VirtualDisplay became active")
             releaseCaptureResources(clearCaptureRequest = false)
-            requestMediaProjection()
+            askForCapture()
             return false
         }
 
@@ -1241,19 +1264,33 @@ class MainService : Service() {
             // active VirtualDisplay recorded as an inactive screen-capture pipeline.
             Log.w(logTag, "Audio capture failed; continuing with screen capture", e)
         }
-        checkMediaPermission()
-        captureActive = true
         return true
     }
 
     @Synchronized
     private fun reconcileControlledCaptureDemand() {
+        val firstViewer = !captureRequested
         captureRequested = controlledCaptureOwners.requiresDesktopCapture
         if (captureRequested) {
+            if (firstViewer) {
+                turnScreenOn()
+            }
+            val hadConsent = mediaProjection != null
             startCapture()
+            if (firstViewer && !hadConsent) {
+                askForCapture()
+            }
         } else {
+            screenWakeLock.release()
             stopCapturePipeline()
         }
+    }
+
+    /** Also when it is held already: only a new request turns on a screen that somebody has turned off. */
+    @SuppressLint("WakelockTimeout")
+    private fun turnScreenOn() {
+        screenWakeLock.release()
+        screenWakeLock.acquire()
     }
 
     @Synchronized
@@ -1265,6 +1302,8 @@ class MainService : Service() {
             retired = false
         }
         captureActive = false
+        screenshots?.stop()
+        screenshots = null
         if (keepReusableDisplay) {
             try {
                 virtualDisplay?.setSurface(null)
@@ -1299,6 +1338,7 @@ class MainService : Service() {
     private fun releaseCaptureResources(clearCaptureRequest: Boolean = true) {
         if (clearCaptureRequest) {
             captureRequested = false
+            screenWakeLock.release()
         }
         stopCapturePipeline(keepReusableDisplay = false)
         releaseMediaProjection()
@@ -1308,9 +1348,6 @@ class MainService : Service() {
     private fun releaseMediaProjection() {
         val projection = mediaProjection
         val callback = mediaProjectionCallback
-        if (projection != null) {
-            interruptControlledInput()
-        }
         mediaProjection = null
         mediaProjectionCallback = null
         if (!statusOwner.setMediaProjectionReady(nativeServerGeneration, false)) {
@@ -1359,7 +1396,8 @@ class MainService : Service() {
                 Log.w(logTag, "Failed to stop rejected MediaProjection", stopError)
             }
             checkMediaPermission()
-            requestMediaProjection()
+            resumeCapture()
+            askForCapture()
             return
         }
         if (!statusOwner.setMediaProjectionReady(nativeServerGeneration, true)) {
@@ -1370,6 +1408,10 @@ class MainService : Service() {
         checkMediaPermission()
         if (captureRequested) {
             startCapture()
+        } else if (reuseVirtualDisplay) {
+            // From Android 14 on a consent expires after five minutes, unless it has a display by then.
+            // The display has no surface yet, so it shows nothing to anybody.
+            createOrSetVirtualDisplay(projection, null)
         }
     }
 
@@ -1383,7 +1425,6 @@ class MainService : Service() {
             return
         }
         Log.i(logTag, "MediaProjection stopped; invalidating capture state")
-        interruptControlledInput()
         mediaProjection = null
         mediaProjectionCallback = null
         if (!statusOwner.setMediaProjectionReady(nativeServerGeneration, false)) {
@@ -1391,6 +1432,8 @@ class MainService : Service() {
         }
         stopCapturePipeline(keepReusableDisplay = false)
         checkMediaPermission()
+        // Android 15 and later end the capture when the screen is locked. The session goes on.
+        resumeCapture()
     }
 
     @Synchronized
@@ -1432,7 +1475,7 @@ class MainService : Service() {
 
     // https://github.com/bk138/droidVNC-NG/blob/b79af62db5a1c08ed94e6a91464859ffed6f4e97/app/src/main/java/net/christianbeier/droidvnc_ng/MediaProjectionService.java#L250
     // Reuse virtualDisplay if it exists, to avoid media projection confirmation dialog every connection.
-    private fun createOrSetVirtualDisplay(mp: MediaProjection, s: Surface): Boolean {
+    private fun createOrSetVirtualDisplay(mp: MediaProjection, s: Surface?): Boolean {
         return try {
             virtualDisplay?.let {
                 it.resize(SCREEN_INFO.width, SCREEN_INFO.height, SCREEN_INFO.dpi)
@@ -1470,7 +1513,8 @@ class MainService : Service() {
         notificationBuilder = NotificationCompat.Builder(this, notificationChannel)
     }
 
-    private fun createForegroundNotification() {
+    /** Returns false if Android does not let this service run now. */
+    private fun createForegroundNotification(): Boolean {
         val pendingIntent = PendingIntent.getActivity(
             this, 0, mainActivityIntent(this), FLAG_UPDATE_CURRENT or FLAG_IMMUTABLE,
         )
@@ -1487,7 +1531,14 @@ class MainService : Service() {
             .setColor(ContextCompat.getColor(this, R.color.primary))
             .setWhen(System.currentTimeMillis())
             .build()
-        startForeground(DEFAULT_NOTIFY_ID, notification)
+        return try {
+            startForeground(DEFAULT_NOTIFY_ID, notification)
+            true
+        } catch (e: IllegalStateException) {
+            // ForegroundServiceStartNotAllowedException, which exists only from Android 12 on.
+            Log.w(logTag, "Android does not let the service run from the background", e)
+            false
+        }
     }
 
     private fun loginRequestNotification(

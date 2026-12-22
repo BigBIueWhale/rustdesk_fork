@@ -9715,7 +9715,6 @@ run_android_owner_tests() {
         "$source_root/scripts/pins.env" \
         "$source_root/scripts/test-android-owner-state.sh" \
         "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/ExternalLink.kt" \
-        "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/InjectedInputGuard.kt" \
         "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/common.kt" \
         "$source_root/flutter/android/app/src/test/kotlin/com/carriez/flutter_hbb/ExternalLinkTest.kt" \
         "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/ControlledConnectionType.kt" \
@@ -9867,7 +9866,6 @@ run_android_owner_tests() {
           "$source_root/scripts/pins.env" \
           "$source_root/scripts/test-android-owner-state.sh" \
           "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/ExternalLink.kt" \
-          "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/InjectedInputGuard.kt" \
           "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/common.kt" \
           "$source_root/flutter/android/app/src/test/kotlin/com/carriez/flutter_hbb/ExternalLinkTest.kt" \
           "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/ControlledConnectionType.kt" \

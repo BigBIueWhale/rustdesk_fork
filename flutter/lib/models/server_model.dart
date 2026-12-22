@@ -611,9 +611,6 @@ class ServerModel with ChangeNotifier {
       case "service":
         changed = _androidServiceUiState.observeRunning(value);
         break;
-      case "service_failed":
-        changed = _androidServiceUiState.observeFailure();
-        break;
       case "input":
         // M2 / R-S16: no enable-keyboard write — the key is policy-pinned Y (R-S16), so the write was
         // rejected; _inputOk simply mirrors the native AccessibilityService state (InputService.isOpen),

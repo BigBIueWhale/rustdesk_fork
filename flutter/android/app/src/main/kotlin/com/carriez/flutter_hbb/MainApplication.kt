@@ -30,6 +30,6 @@ class MainApplication : Application() {
         }
         FFI.setSharedStorageDirectory(Environment.getExternalStorageDirectory().path)
         FFI.setClipboardManager(clipboard)
-        ServiceEndNotice.check(this)
+        ServiceKeeper.processStarted(this)
     }
 }

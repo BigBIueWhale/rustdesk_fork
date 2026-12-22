@@ -173,6 +173,14 @@ class ServiceNotRunningNotification extends StatelessWidget {
                       style: const TextStyle(
                           fontSize: 12, color: MyTheme.darkGray))),
             ]).marginOnly(bottom: 8),
+            if (open)
+              Text(
+                      translate(serverModel.inputOk
+                          ? 'Input Control shows this screen until then, slower and without sound.'
+                          : 'Nobody sees this screen until then.'),
+                      style: const TextStyle(
+                          fontSize: 12, color: MyTheme.darkGray))
+                  .marginOnly(bottom: 8),
             ElevatedButton.icon(
                 icon: const Icon(Icons.play_arrow),
                 // R-X7a/§19: the scam-warning social-engineering dialog is excised (it fired on
@@ -237,6 +245,11 @@ class ServerInfo extends StatelessWidget {
                   ? 'Screen capture ready'
                   : 'Screen capture not ready — grant screen capture below')))
         ]),
+        if (serverModel.mediaOk && androidVersion >= 35)
+          Text(translate(serverModel.inputOk
+                  ? 'Android ends screen sharing when the screen is locked. Input Control then shows it, slower and without sound.'
+                  : 'Android ends screen sharing when the screen is locked. Turn on Input Control, and others can still see and unlock it.'))
+              .marginOnly(top: 8),
       ]);
     }
 

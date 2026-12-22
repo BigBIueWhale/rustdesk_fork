@@ -23,7 +23,6 @@ readonly -a PRODUCTION_SOURCES=(
     "$KOTLIN_SOURCE_ROOT/ControlledInputOwner.kt"
     "$KOTLIN_SOURCE_ROOT/ExactOwnerBoundedQueue.kt"
     "$KOTLIN_SOURCE_ROOT/ExternalLink.kt"
-    "$KOTLIN_SOURCE_ROOT/InjectedInputGuard.kt"
     "$KOTLIN_SOURCE_ROOT/MainServiceGenerationOwner.kt"
     "$KOTLIN_SOURCE_ROOT/MainServiceStarts.kt"
     "$KOTLIN_SOURCE_ROOT/MainServiceStatusOwner.kt"

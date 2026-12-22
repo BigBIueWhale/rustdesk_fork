@@ -372,8 +372,8 @@ sessions take no keys.
 - A paste that the other computer does not serve ends at once. A Windows program can read any length of a pasted file at once.
   (tested on Linux; the part in C is only type-checked)
 - Many small files of a pasted folder come without a pause between them: when a program reads them in their order, up to 32 are
-  asked for ahead, also from an older computer. A slow line gets fewer, because the picture uses it too. (tested on Linux with
-  the mount and a computer that answers late; on Windows only type-checked)
+  asked for ahead, also from an older computer. A slow line gets fewer, because the picture uses it too. (used between two Linux
+  computers with 40 ms of delay: 3,000 files in five seconds; on Windows only type-checked)
 - On Linux, copied files are found under any name, also with `%`, `#` or `?` in it, and in all forms in which programs write
   their list. (tested with an emulated X server, not with the file managers themselves)
 
@@ -414,15 +414,17 @@ sessions take no keys.
   takes it. (tested on Linux, where the same code runs; not yet run on Windows)
 - Many small files go as fast as large ones, also over a line that is slow to answer: up to 256 files are announced ahead, and
   small ones share a message. Before a file is written, the receiver looks again whether there is one with its name. With an
-  older computer on the other side, each file waits for its answer. (tested on Linux with both loops and the connection
-  manager, and in thousands of random courses with interruptions; not yet between two computers)
-- Small files are written to the drive in groups. After a power failure, a file that has its name has its content.
-- A drive may be slower than the line. The computer that receives an upload goes on answering while it saves, takes no more
-  than some megabytes ahead, and hears at once when the upload is cancelled. On Linux a slow drive gets a large file while it
-  arrives, and not only at the end, so a transfer in either direction does not stand still for minutes. (tested with a manager
-  that takes nothing; not yet with a slow drive)
+  older computer on the other side, each file waits for its answer. (used between two Linux computers with 40 ms of delay: 3,000
+  files in two seconds, also with the cable pulled for 40 seconds; tested in thousands of random courses with interruptions)
+- Small files are written to the drive in groups. After a power failure, a file that has its name has its content, and a
+  transfer goes on at the first file that has none. (tested with an emulated power cut at random places; on Windows not tested)
+- A drive may be slower than the line. The computer that receives goes on answering while it saves, takes no more than some
+  megabytes ahead, and a cancellation works at once. A large file goes to the drive while it arrives, so the progress is
+  what is saved. (used between two Linux computers with a drive of 3 MB/s, uploads and downloads; on Windows only type-checked)
 - Two files whose names differ only in their case both arrive on a drive that does not tell them apart, such as many network
-  drives: one of them gets a number. (tested with an emulated drive)
+  drives: one of them gets a number, and the end of the transfer says so. (used with ext4 without case, not with a network drive)
+- Versions up to hardened.5 can be on the other side. They go file by file as before, and begin an interrupted file anew.
+  (used with hardened.5 as the viewer)
 - A file that appears under the same name during a transfer stays, and the new one becomes `name (1)`. A transfer that goes on
   by itself does not replace what was changed at the destination since it began, also after "overwrite all": such a file
   stays and is named at the end. (tested)

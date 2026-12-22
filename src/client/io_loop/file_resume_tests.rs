@@ -41,12 +41,18 @@ impl Drop for Fixture {
     }
 }
 
+/// What a host of the present version says of itself.
+fn present_features() -> Features {
+    Features { file_list_pieces: true, files_ahead: true, ..Default::default() }
+}
+
 fn remote() -> TestRemote {
     let handler = Session::<crate::viewer_pipeline_smoke_tests::ViewerPipelineUi>::default();
     {
         let mut config = handler.lc.write().unwrap();
         config.conn_type = ConnType::FILE_TRANSFER;
         config.version = hbb_common::get_version_number("1.4.7");
+        config.features = Some(present_features());
     }
     let (sender, receiver) = client::viewer_command_channel();
     let (_, refresh) = viewer_video_refresh_channel();
@@ -116,10 +122,10 @@ fn sender(fixture: &Fixture) -> fs::TransferJob {
 
 fn receiver(fixture: &Fixture, size: u64) -> fs::TransferJob {
     let mut job = fs::TransferJob::new_write(371, fs::JobType::Generic,
-        "remote".to_owned(), fixture.0.clone(), 0, false, true, true)
-        .with_files(vec![FileEntry { name: "incoming".to_owned(), size,
-            entry_type: FileType::File.into(),
-            ..Default::default() }]).unwrap();
+        "remote".to_owned(), fixture.0.clone(), 0, false, true, true);
+    let files = vec![FileEntry { name: "incoming".to_owned(), size, entry_type: FileType::File.into(), ..Default::default() }];
+    let taken = job.take_list(files, Some(FileListPiece::default()));
+    hbb_common::futures::executor::block_on(taken).unwrap();
     job.is_resume = true;
     job
 }
@@ -356,6 +362,35 @@ async fn a_download_waits_for_a_part_without_stopping_the_others() {
     };
     assert_resume_confirmation(confirm, 371, 3);
     remote.audio_thread.stop().await;
+}
+
+/// Versions up to hardened.5 do not know the message about a later part of a file. They would begin the file with it.
+#[tokio::test]
+async fn an_upload_to_an_older_host_begins_anew() {
+    for is_present in [true, false] {
+        let fixture = Fixture::new();
+        std::fs::write(fixture.0.join("source"), b"partial").unwrap();
+        let mut remote = remote();
+        if !is_present { remote.handler.lc.write().unwrap().features = None; }
+        let mut job = sender(&fixture);
+        job.init_data_stream_for_cm().await.unwrap();
+        remote.read_jobs.push(job);
+        let (mut viewer, mut peer) = keyed_pair().await;
+        assert!(digest(&mut remote, &mut viewer, &mut peer, FileTransferDigest { id: 371, file_num: 0, is_upload: true,
+            is_identical: true, transferred_size: 3, ..Default::default() }).await);
+        let completion = remote.read_confirmations.next().await;
+        assert!(remote.complete_file_confirmation(completion, false, &mut viewer).await);
+        let actions = actions_before_barrier(&mut viewer, &mut peer).await;
+        let [FileAction { union: Some(file_action::Union::SendConfirm(confirm)), .. }] = actions.as_slice() else {
+            panic!("{actions:?}");
+        };
+        if is_present {
+            assert_resume_confirmation(confirm, 371, 3);
+        } else {
+            assert_eq!(confirm.union, Some(file_transfer_send_confirm_request::Union::OffsetBlk(0)));
+        }
+        remote.audio_thread.stop().await;
+    }
 }
 
 #[test]
@@ -645,7 +680,7 @@ async fn start_live_resume(
             union: Some(login_request::Union::FileTransfer(_)), ..
         }))));
     let mut login = LoginResponse::new();
-    login.set_peer_info(PeerInfo { version: "1.4.7".to_owned(),
+    login.set_peer_info(PeerInfo { version: "1.4.7".to_owned(), features: Some(present_features()).into(),
         platform: "Linux".to_owned(), ..Default::default() });
     let mut message = Message::new();
     message.set_login_response(login);
@@ -671,6 +706,7 @@ async fn start_live_resume(
         response.set_dir(FileDirectory { id,
             entries: vec![FileEntry { name: "incoming".to_owned(), size,
                 entry_type: FileType::File.into(), ..Default::default() }],
+            piece: Some(FileListPiece::default()).into(),
             ..Default::default() });
         let mut message = Message::new();
         message.set_file_response(response);
@@ -955,5 +991,71 @@ async fn cancelled_confirmations_keep_their_room() {
         assert!(remote.handler.take_errors().is_empty());
         assert!(remote.file_flow_failure.is_none());
         remote.audio_thread.stop().await;
+    }
+}
+
+/// A drive needs seconds for what has come in a moment. Nothing else waits for it.
+#[tokio::test]
+async fn a_download_waits_for_its_drive_and_the_window_does_not() {
+    const FILES: i32 = 64;
+    let (mut viewer, _host) = keyed_pair().await;
+    let digest = |file_num| AheadFile { file_num, size: 4, last_modified: 1, ..Default::default() };
+    for cancels in [false, true] {
+        let fixture = Fixture::new();
+        let mut remote = remote();
+        for (id, files) in [(371, FILES), (372, 2)] {
+            let folder = fixture.0.join(id.to_string());
+            let mut job = fs::TransferJob::new_write(id, fs::JobType::Generic, "/srv".to_owned(), folder, 0, false, true, true);
+            let list = (0..files).map(|index| FileEntry { name: format!("{index:03}"), size: 4, modified_time: 1,
+                entry_type: FileType::File.into(), ..Default::default() }).collect();
+            job.take_list(list, Some(FileListPiece::default())).await.unwrap();
+            remote.write_jobs.push(job);
+        }
+        let mut messages = Vec::new();
+        let mut from_host = |response: file_response::Union| {
+            let mut message = Message::new();
+            message.set_file_response(FileResponse { union: Some(response), ..Default::default() });
+            messages.push(message.write_to_bytes().unwrap());
+        };
+        let bundle = |id, files: std::ops::Range<i32>| file_response::Union::Bundle(FileTransferBundle { id,
+            sizes: vec![4; files.len()], data: b"abcd".repeat(files.len()).into(), files: files.collect(), ..Default::default() });
+        for (id, files) in [(371, 0..32), (371, 32..64), (372, 0..2)] {
+            from_host(file_response::Union::Ahead(FileTransferAhead { id, files: files.map(digest).collect(), ..Default::default() }));
+        }
+        // The first one is so much that it is saved. The others come while the drive is at work.
+        for (id, files) in [(371, 0..32), (371, 32..64), (372, 0..2)] { from_host(bundle(id, files)); }
+        from_host(file_response::Union::Done(FileTransferDone { id: 371, file_num: FILES, ..Default::default() }));
+        for message in &messages {
+            assert!(remote.handle_msg_from_peer(message, std::time::Instant::now(), &mut viewer, None).await);
+        }
+        let is_busy = |remote: &TestRemote, id| {
+            remote.write_jobs.iter().find(|job| job.id() == id).map(|job| (job.is_busy(), job.file_num()))
+        };
+        assert_eq!((is_busy(&remote, 371), is_busy(&remote, 372)), (Some((true, 32)), Some((false, 2))));
+        if cancels {
+            assert!(remote.cancel_transfer_job(371, &mut viewer).await);
+            assert!(remote.files_in.next(|_, _| true).is_none());
+        }
+        let mut waits = 0;
+        while remote.write_jobs.iter().any(|job| job.is_busy()) {
+            let saved = next_saved(&mut remote.write_jobs).await;
+            assert!(remote.files_are_saved(Some(saved), &mut viewer, None).await);
+            waits += 1;
+        }
+        assert_eq!((waits, is_busy(&remote, 371), is_busy(&remote, 372)), (if cancels { 0 } else { 2 }, None, Some((false, 2))));
+        if !cancels {
+            for index in 0..FILES {
+                assert_eq!(std::fs::read(fixture.0.join(format!("371/{index:03}"))).unwrap(), b"abcd");
+            }
+        }
+        remote.write_jobs.clear();
+        // What had arrived is saved, and nothing else has come.
+        while std::fs::read_dir(fixture.0.join("371")).unwrap().any(|entry| {
+            entry.unwrap().file_name().to_string_lossy().ends_with(".part")
+        }) {
+            time::sleep(Duration::from_millis(10)).await;
+        }
+        let arrived = std::fs::read_dir(fixture.0.join("371")).unwrap().count();
+        assert_eq!(arrived, if cancels { 32 } else { FILES as usize });
     }
 }

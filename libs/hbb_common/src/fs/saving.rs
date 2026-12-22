@@ -30,22 +30,39 @@ pub(super) struct Saving {
     task: JoinHandle<Done>,
     /// Whether anybody hears of a file that gets another name because its own is taken.
     keeps_both: Arc<AtomicBool>,
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) began: u64,
 }
 
 impl Saving {
     pub(super) fn files(group: Group) -> Self {
         let (first, keeps_both) = (group.first(), Arc::new(AtomicBool::new(true)));
         let flag = keeps_both.clone();
+        #[cfg(all(test, target_os = "linux"))]
+        let began = super::power_cut::now();
         let task = tokio::task::spawn_blocking(move || {
             let started = Instant::now();
             Done::Files(group.save(&flag), started.elapsed())
         });
-        Self { first, task, keeps_both }
+        Self {
+            first,
+            task,
+            keeps_both,
+            #[cfg(all(test, target_os = "linux"))]
+            began,
+        }
     }
 
     pub(super) fn piece(write_on: impl FnOnce() -> io::Result<()> + Send + 'static) -> Self {
-        let task = tokio::task::spawn_blocking(move || Done::Piece(write_on()));
-        Self { first: None, task, keeps_both: Arc::default() }
+        #[cfg(all(test, target_os = "linux"))]
+        let began = super::power_cut::now();
+        Self {
+            first: None,
+            task: tokio::task::spawn_blocking(move || Done::Piece(write_on())),
+            keeps_both: Arc::default(),
+            #[cfg(all(test, target_os = "linux"))]
+            began,
+        }
     }
 
     pub(super) fn first(&self) -> Option<&(i32, String)> { self.first.as_ref() }

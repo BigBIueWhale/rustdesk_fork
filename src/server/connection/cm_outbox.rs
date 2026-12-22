@@ -4,7 +4,7 @@
 //! what the network brings in seconds. The session does not wait for it: it still answers its viewer, survives an outage,
 //! and hears when the viewer cancels.
 
-use crate::ipc::{Data, FS};
+use crate::ipc::{CmFileListPiece, CmReceiveFile, Data, FS};
 use hbb_common::{tcp::moving, tokio::sync::mpsc::Sender};
 use std::collections::VecDeque;
 
@@ -17,7 +17,8 @@ const MOST: usize = ENOUGH + moving::MOST_UNCONFIRMED + (2 << 20);
 
 #[derive(Default)]
 pub(super) struct CmOutbox {
-    waiting: VecDeque<Data>,
+    /// Each with about what it needs in memory.
+    waiting: VecDeque<(Data, usize)>,
     bytes: usize,
 }
 
@@ -35,13 +36,44 @@ fn cost(data: &Data) -> usize {
     content + 1024
 }
 
+/// Everything in it that a viewer can make long.
 fn content(fs: &FS) -> usize {
+    let list = |files: &[CmReceiveFile], piece: &Option<CmFileListPiece>| {
+        let files: usize = files.iter().map(|file| std::mem::size_of_val(file) + file.name.len()).sum();
+        let piece = piece.as_ref().map_or(0, |piece| {
+            let names = piece.windows_names.iter().flat_map(|names| names.names.iter().chain(&names.stored));
+            let changed = piece.windows_names.iter().flat_map(|names| &names.changed_names).chain(&piece.changed_names);
+            let texts = piece.empty_dirs.iter().chain(names).chain(changed.flat_map(|(_, name, stored)| [name, stored]));
+            texts.map(|text| std::mem::size_of_val(text) + text.len()).sum()
+        });
+        files + piece
+    };
     match fs {
         FS::WriteBlock { data, .. } | FS::WriteBundle { data, .. } => data.len(),
-        FS::NewWrite { files, .. } | FS::WriteList { files, .. } => {
-            files.iter().map(|file| std::mem::size_of_val(file) + file.name.len()).sum()
+        FS::NewWrite { path, files, piece, .. } => path.len() + list(files, piece),
+        FS::WriteList { files, piece, .. } => list(files, piece),
+        FS::ReadEmptyDirs { dir: path, .. }
+        | FS::ReadDir { dir: path, .. }
+        | FS::RemoveDir { path, .. }
+        | FS::RemoveFile { path, .. }
+        | FS::CreateDir { path, .. }
+        | FS::ReadAllFiles { path, .. }
+        | FS::WriteError { err: path, .. }
+        | FS::SkipWrite { reason: path, .. } => path.len(),
+        FS::ReadFile { path, pieces, .. } => {
+            path.len() + pieces.as_ref().map_or(0, |pieces| pieces.start_at.len())
         }
-        _ => 0,
+        FS::Rename { path, new_name, .. } => path.len() + new_name.len(),
+        FS::WriteAhead { files, .. } => files.len() * std::mem::size_of::<(i32, u64, u64)>(),
+        FS::ReadAheadAnswers { files, answers, .. } => (files.len() + answers.len()) * std::mem::size_of::<i32>(),
+        FS::WriteTick
+        | FS::CancelWrite { .. }
+        | FS::WriteDone { .. }
+        | FS::CheckDigest { .. }
+        | FS::SendConfirm { .. }
+        | FS::CancelRead { .. }
+        | FS::ReadTaken { .. }
+        | FS::SendConfirmForRead { .. } => 0,
     }
 }
 
@@ -68,8 +100,9 @@ fn is_of_job(data: &Data, job: i32, job_generation: u64) -> bool {
 
 impl CmOutbox {
     pub(super) fn push(&mut self, data: Data) {
-        self.bytes += cost(&data);
-        self.waiting.push_back(data);
+        let bytes = cost(&data);
+        self.bytes += bytes;
+        self.waiting.push_back((data, bytes));
     }
 
     /// Waits until the manager takes a message, and gives it the first one. Returns false if there is no manager any more.
@@ -78,8 +111,8 @@ impl CmOutbox {
         let Ok(place) = manager.reserve().await else {
             return false;
         };
-        if let Some(data) = self.waiting.pop_front() {
-            self.bytes -= cost(&data);
+        if let Some((data, bytes)) = self.waiting.pop_front() {
+            self.bytes -= bytes;
             place.send(data);
         }
         true
@@ -99,8 +132,8 @@ impl CmOutbox {
 
     /// Nobody wants the files of this job any more. The manager gets its cancellation instead.
     pub(super) fn forget_job(&mut self, id: i32, generation: u64) {
-        self.waiting.retain(|data| !is_of_job(data, id, generation));
-        self.bytes = self.waiting.iter().map(cost).sum();
+        self.waiting.retain(|(data, _)| !is_of_job(data, id, generation));
+        self.bytes = self.waiting.iter().map(|(_, bytes)| bytes).sum();
     }
 }
 
@@ -147,6 +180,15 @@ mod tests {
         }
         assert_eq!(order, [1, 3, 5, 7, 9, 11, 13, 100, -1]);
         assert_eq!(outbox.bytes, 0);
+
+        // Nobody fills the memory with long paths.
+        let path = "x".repeat(1 << 20);
+        for _ in 0..4 {
+            let fs = FS::CreateDir { path: path.clone(), id: 1, request_id: 1 };
+            outbox.push(Data::AuthorizedFS { cm_auth_token: String::new(), fs });
+        }
+        assert!(outbox.has_enough());
+        outbox = CmOutbox::default();
 
         // A message stays until there is a place for it.
         outbox.push(block(0, 2, 7));

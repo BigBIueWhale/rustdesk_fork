@@ -6,7 +6,7 @@ use std::{
     fs::File,
     os::unix::{ffi::OsStrExt, fs::MetadataExt, io::AsRawFd},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{atomic::{AtomicU64, Ordering}, Mutex},
 };
 
 enum Unsynced {
@@ -15,8 +15,17 @@ enum Unsynced {
     Rename { folder: PathBuf, from: OsString, to: OsString, replaced: Option<(Vec<u8>, filetime::FileTime)> },
 }
 
-static NAMES: Mutex<Vec<Unsynced>> = Mutex::new(Vec::new());
-static CONTENTS: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+/// Each with the moment in which it was synchronized.
+static NAMES: Mutex<Vec<(Unsynced, Option<u64>)>> = Mutex::new(Vec::new());
+static CONTENTS: Mutex<Vec<((u64, u64), Option<u64>)>> = Mutex::new(Vec::new());
+static CLOCK: AtomicU64 = AtomicU64::new(0);
+
+/// Moments are counted. Nobody asks for one from long ago.
+pub(super) fn now() -> u64 { CLOCK.fetch_add(1, Ordering::SeqCst) }
+
+fn forget_old<T>(steps: &mut Vec<(T, Option<u64>)>, now: u64) {
+    if steps.len() > 4000 { steps.retain(|(_, synced)| synced.map_or(true, |synced| synced + 4000 > now)); }
+}
 
 fn watched(file: &File) -> Option<PathBuf> {
     let path = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
@@ -27,7 +36,7 @@ fn identity(file: &File) -> (u64, u64) { file.metadata().map(|found| (found.dev(
 
 pub(super) fn name_is_new(folder: &File, name: &CStr) {
     let Some(folder) = watched(folder) else { return };
-    NAMES.lock().unwrap().push(Unsynced::Name { folder, name: OsStr::from_bytes(name.to_bytes()).to_owned() });
+    NAMES.lock().unwrap().push((Unsynced::Name { folder, name: OsStr::from_bytes(name.to_bytes()).to_owned() }, None));
 }
 
 /// Before the rename.
@@ -39,40 +48,46 @@ pub(super) fn is_renamed(folder: &File, from: &CStr, to: &CStr) {
     let replaced = std::fs::read(&old).ok().map(|content| {
         (content, filetime::FileTime::from_last_modification_time(&std::fs::metadata(&old).unwrap()))
     });
-    NAMES.lock().unwrap().push(Unsynced::Rename { folder, from, to, replaced });
+    NAMES.lock().unwrap().push((Unsynced::Rename { folder, from, to, replaced }, None));
 }
 
 /// The rename that was just noted has failed.
 pub(super) fn is_not_renamed(folder: &File, to: &CStr) {
     let Some(at) = watched(folder) else { return };
     let mut names = NAMES.lock().unwrap();
-    let failed = names.iter().rposition(|step| matches!(step, Unsynced::Rename { folder, to: name, .. }
+    let failed = names.iter().rposition(|(step, _)| matches!(step, Unsynced::Rename { folder, to: name, .. }
         if *folder == at && name.as_bytes() == to.to_bytes()));
     if let Some(failed) = failed { names.remove(failed); }
 }
 
 pub(super) fn folder_is_synced(folder: &File) {
     let Some(synced) = watched(folder) else { return };
-    NAMES.lock().unwrap().retain(|step| {
+    let (now, mut names) = (now(), NAMES.lock().unwrap());
+    for (step, synced_at) in names.iter_mut().filter(|(_, synced_at)| synced_at.is_none()) {
         let (Unsynced::Name { folder, .. } | Unsynced::Rename { folder, .. }) = step;
-        *folder != synced
-    });
+        if *folder == synced { *synced_at = Some(now); }
+    }
+    forget_old(&mut names, now);
 }
 
 pub(super) fn content_is_new(file: &File) {
-    if watched(file).is_some() { CONTENTS.lock().unwrap().push(identity(file)); }
+    if watched(file).is_some() { CONTENTS.lock().unwrap().push((identity(file), None)); }
 }
 
 pub(super) fn content_is_synced(file: &File) {
     if watched(file).is_none() { return; }
-    let synced = identity(file);
-    CONTENTS.lock().unwrap().retain(|known| *known != synced);
+    let (synced, now, mut contents) = (identity(file), now(), CONTENTS.lock().unwrap());
+    for (_, synced_at) in contents.iter_mut().filter(|(known, synced_at)| *known == synced && synced_at.is_none()) {
+        *synced_at = Some(now);
+    }
+    forget_old(&mut contents, now);
 }
 
-/// Leaves of `root` what a drive would have.
-pub(super) fn cut(root: &Path) {
+/// Leaves of `root` what a drive would have that had done nothing after the moment `last`.
+pub(super) fn cut(root: &Path, last: u64) {
+    let is_lost = |synced_at: &Option<u64>| synced_at.map_or(true, |synced_at| synced_at > last);
     let mut names = NAMES.lock().unwrap();
-    let (mut here, others): (Vec<_>, Vec<_>) = std::mem::take(&mut *names).into_iter().partition(|step| {
+    let (mut here, others): (Vec<_>, Vec<_>) = std::mem::take(&mut *names).into_iter().partition(|(step, _)| {
         let (Unsynced::Name { folder, .. } | Unsynced::Rename { folder, .. }) = step;
         folder.starts_with(root)
     });
@@ -83,9 +98,13 @@ pub(super) fn cut(root: &Path) {
         for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
             let found = entry.metadata().unwrap();
             if found.is_dir() { folders.push(entry.path()); continue; }
-            let known = contents.len();
-            contents.retain(|content| *content != (found.dev(), found.ino()));
-            if contents.len() == known { continue; }
+            let mut lost = false;
+            contents.retain(|(content, synced_at)| {
+                let is_this = *content == (found.dev(), found.ino());
+                lost |= is_this && is_lost(synced_at);
+                !is_this
+            });
+            if !lost { continue; }
             // Some of it is there, and the time is what it was.
             let time = filetime::FileTime::from_last_modification_time(&found);
             let file = std::fs::OpenOptions::new().write(true).open(entry.path()).unwrap();
@@ -93,7 +112,8 @@ pub(super) fn cut(root: &Path) {
             filetime::set_file_handle_times(&file, None, Some(time)).unwrap();
         }
     }
-    while let Some(step) = here.pop() {
+    while let Some((step, synced_at)) = here.pop() {
+        if !is_lost(&synced_at) { continue; }
         match step {
             Unsynced::Name { folder, name } => {
                 let path = folder.join(name);

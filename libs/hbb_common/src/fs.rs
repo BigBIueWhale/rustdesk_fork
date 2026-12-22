@@ -4417,7 +4417,6 @@ impl TransferJob {
 
     pub async fn confirm(&mut self, r: &FileTransferSendConfirmRequest) -> ResultType<()> {
         self.validate_confirmation_target(r.id, r.file_num)?;
-        self.saved().await?;
         // An earlier version goes on with a part without a proof of its content, and is not worse off than before.
         let is_unproven = self.role == TransferRole::Send && !self.in_pieces
             && matches!(r.union, Some(file_transfer_send_confirm_request::Union::OffsetBlk(_)));
@@ -8420,13 +8419,17 @@ mod tests {
                             let parts = job.unsaved.parts().into_iter().chain(job.incoming.as_ref().map(Incoming::part_name));
                             abandoned.extend(parts.filter(|(_, is_found)| is_dead || !is_found).map(|(name, _)| name));
                         }
+                        // The drive may have done nothing yet of what it was given last.
+                        #[cfg(target_os = "linux")]
+                        let last = dead.iter().chain([&wire.receiver]).filter_map(|job| job.saving.as_ref())
+                            .map(|saving| saving.began).min().filter(|_| random.once_in(2)).unwrap_or(u64::MAX);
                         for mut job in std::mem::take(&mut dead).into_iter().chain([wire.receiver]) {
                             job.drive_ends(&mut unheard).await;
                             std::mem::take(&mut job.unsaved).crash();
                             if let Some(incoming) = job.incoming.take() { incoming.crash(); }
                         }
                         #[cfg(target_os = "linux")]
-                        if kind == 4 { power_cut::cut(&to); }
+                        if kind == 4 { power_cut::cut(&to, last); }
                     }
                     // The sending computer is killed.
                     2 => {

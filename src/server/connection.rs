@@ -6407,9 +6407,6 @@ const SEC30: Duration = Duration::from_secs(30);
 /// How often the window at this computer hears of a transfer that goes on.
 const FILE_LOG_INTERVAL: Duration = Duration::from_millis(200);
 
-/// Why an open connection has to end, if it does. Any message keeps a peer from being silent, but a
-/// peer that has not logged in gets no more time than a silent one. `login_limit` is `None` once it
-/// has.
 /// The next message of the peer. If this side cannot keep another one, the session only stays alive.
 async fn next_message(stream: &mut super::Stream, is_full: bool) -> Option<Result<hbb_common::bytes::BytesMut, std::io::Error>> {
     if is_full {
@@ -6419,6 +6416,9 @@ async fn next_message(stream: &mut super::Stream, is_full: bool) -> Option<Resul
     }
 }
 
+/// Why an open connection has to end, if it does. Any message keeps a peer from being silent, but a
+/// peer that has not logged in gets no more time than a silent one. `login_limit` is `None` once it
+/// has.
 fn expiry_reason(
     login_limit: Option<Duration>,
     open_for: Duration,
@@ -14458,6 +14458,30 @@ mod cm_startup_lifecycle_tests {
         tokio::join!(transfer(6_300_004, true), transfer(6_300_005, false));
     }
 
+    /// The manager was busy when the session was cut, and answers after that. Its window keeps the row of this viewer if it
+    /// hears how the session has ended.
+    #[tokio::test]
+    async fn a_late_answer_does_not_keep_the_end_from_the_manager() {
+        const ID: i32 = 6_300_006;
+        let session = Session::new(ID, WithoutCm::Ends);
+        let mut manager = session.next_manager().await;
+        session.tell(login(ID)).await;
+        assert_eq!(manager.hears().await, format!("login {ID}"));
+        // More than the system keeps for a reader, so the end has to wait behind it.
+        let long = "x".repeat(1 << 20);
+        session.tell(chat(&long)).await;
+        time::sleep(Duration::from_millis(200)).await;
+        let Session { terminal, events, bridge, commands: _commands, managers: _managers } = session;
+        drop(events);
+        for _ in 0..3 { manager.0.send(&chat("late")).await.unwrap(); }
+        time::sleep(Duration::from_millis(200)).await;
+        assert!(terminal.send(crate::ui_cm_interface::CmConnectionTerminal::Disconnected).is_ok());
+        manager.0.send(&chat("later")).await.unwrap();
+        assert!(manager.hears().await == long);
+        assert_eq!(manager.hears().await, "end");
+        bridge.await.unwrap().unwrap();
+    }
+
     #[tokio::test]
     async fn a_file_transfer_ends_with_its_manager() {
         const ID: i32 = 6_300_003;
@@ -15253,6 +15277,12 @@ where
     let mut heard_at = Instant::now();
     let mut sending = None;
     let mut session_is_over = false;
+    // A session that is over takes no answers, and the manager still has to hear that it is.
+    let answer = |data| {
+        if let Err(error) = tx_from_cm.send(data) {
+            log::debug!("#{conn_id}: an answer of the connection manager came too late: {error}");
+        }
+    };
     loop {
         tokio::select! {
             biased;
@@ -15319,11 +15349,9 @@ where
                                 if let Some(content) = envelope.response.content_mut() {
                                     *content = raw_data.into();
                                 }
-                                tx_from_cm.send(ipc::Data::CmFileResponse(envelope))?;
+                                answer(ipc::Data::CmFileResponse(envelope));
                             }
-                            _ => {
-                                tx_from_cm.send(data)?;
-                            }
+                            _ => answer(data),
                         }
                     }
                     Ok(ipc::Exchange::Received(None)) => {

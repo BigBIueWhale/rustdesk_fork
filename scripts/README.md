@@ -18,9 +18,9 @@ gives a package only if both are equal; `--once` leaves out the second time. Bot
 modes and scripts are compared with a list ([verify-debian-package-authority.py](./verify-debian-package-authority.py)), because its service runs
 as root.
 
-The app is signed after the comparison. Until there is a final key, that is a test key in `.harness-state/android-test-key/`, and the name of the
-file ends in `TEST-KEY.apk`. A phone updates an app only to one with the same key, so the test version has to be removed before the final one can be
-installed. `scripts/build apk-x86_64` makes the same app for the Android emulator, which starts in a VM of 6 GiB with nested KVM.
+The app is signed after the comparison, with a test key, and the name of the file ends in `TEST-KEY.apk`. `--final-key` takes the
+[key for publishing](../docs/ANDROID-SIGNING-RECOVERY.md). A phone updates an app only to one with the same key, so the test version has to be
+removed before the final one can be installed. `scripts/build apk-x86_64` makes the same app for the Android emulator, which starts in a VM of 6 GiB with nested KVM.
 
 Whatever opens a port, installs something or starts the program does not belong on your computer. It runs in a VM without a network:
 
@@ -264,6 +264,5 @@ every file that is in place against its pin.
 | [native-codec-watch.sh](./native-codec-watch.sh) | pins of the libraries in C |
 | [release](./release) | makes the draft of a release from finished packages; [how](../docs/VERSIONING.md#preparing-a-release) |
 | [package-identity.py](./package-identity.py) | [versions](../docs/VERSIONING.md) |
-| [gen-android-keystore.sh](./gen-android-keystore.sh) | a new [signing key](../docs/ANDROID-SIGNING-RECOVERY.md) for Android |
 | [stage-flutter-engine-sources.sh](./stage-flutter-engine-sources.sh) | the sources of the patched Flutter engine for Linux |
 | [authenticate-windows-vs-layout.py](./authenticate-windows-vs-layout.py) | checks the origin of Microsoft's Build Tools; run it by hand when their list changes |

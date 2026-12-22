@@ -8,25 +8,48 @@ if [ "$1" = upgrade ] && dpkg --compare-versions "$2" gt "$3"; then
     exit 1
 fi
 
+from_old=
+if [ "$1" = upgrade ] && [ -e /usr/share/rustdesk/files/systemd/rustdesk.service ]; then
+    from_old=yes
+fi
+
+# The prerm script of these versions, up to hardened.6, has just stopped the service, and deleted its unit and the
+# command. Until they are back on the disk, a power cut would leave a computer that nobody can reach. A unit of the
+# owner stays, who may have masked the service.
+own_unit=/etc/systemd/system/rustdesk.service
+units=/usr/lib/systemd/system
+at_boot=/etc/systemd/system/multi-user.target.wants
+store() {
+    sync "$units/rustdesk.service" "$units" /usr/bin "$at_boot" 2>/dev/null || sync
+}
+if [ -n "$from_old" ] && [ ! -e "$own_unit" ]; then
+    old_postinst=$(dpkg-query --control-path "$DPKG_MAINTSCRIPT_PACKAGE" postinst)
+    # Only hardened.1 has also forbidden the start at boot, and allows it again in any case.
+    if cp /usr/share/rustdesk/files/systemd/rustdesk.service "$units/rustdesk.service" &&
+        ln -sf /usr/share/rustdesk/rustdesk /usr/bin/rustdesk &&
+        { ! grep -q 'systemctl enable rustdesk' "$old_postinst" || ln -sf "$units/rustdesk.service" "$at_boot/"; }; then
+        store
+    fi
+fi
+
 # Before the old version is started again: hardened.1 then kills every process with this xorg.conf in its command.
 dpkg-maintscript-helper rm_conffile /etc/rustdesk/startwm.sh -- "$@"
 dpkg-maintscript-helper rm_conffile /etc/rustdesk/xorg.conf -- "$@"
 
-from_old=
-if [ "$1" = upgrade ] && [ -e /usr/share/rustdesk/files/systemd/rustdesk.service ]; then
-    from_old=yes
-    # The prerm script of these versions, up to hardened.6, has just stopped the service, and deleted its unit and the
-    # command. With their own postinst script they serve again. So whatever goes wrong from here on, the computer can be
-    # reached. That script would delete a unit of the owner, who may have masked the service.
-    if [ ! -e /etc/systemd/system/rustdesk.service ]; then
-        "$(dpkg-query --control-path "$DPKG_MAINTSCRIPT_PACKAGE" postinst)" configure "$2" ||
+if [ -n "$from_old" ]; then
+    # With their own postinst script they serve again. So whatever goes wrong from here on, the computer can be reached.
+    # It writes the unit anew.
+    if [ ! -e "$own_unit" ]; then
+        "$old_postinst" configure "$2" ||
             echo 'rustdesk: the old version could not be started again' >&2
+        store
     fi
     # There, each account had a password of its own, which opened only its own desktop. They go on like that until a new
     # one is set. Only a newer version makes the copy; then the service has a password of its own already.
     settings=/root/.config/rustdesk
     if [ ! -e "$settings/RustDesk_password.toml" ] &&
-        ! (umask 077 && mkdir -p "$settings" && : >"$settings/former_passwords" && sync "$settings/former_passwords"); then
+        ! (umask 077 && mkdir -p "$settings" && : >"$settings/former_passwords" &&
+            sync "$settings/former_passwords" "$settings" "${settings%/*}" /root); then
         echo 'rustdesk: not updated, because nothing can be stored. Is the disk full?' >&2
         exit 1
     fi

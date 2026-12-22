@@ -3,10 +3,13 @@ import '../../models/incoming_recording_setting.dart';
 
 class IncomingRecordingSettingView extends StatelessWidget {
   const IncomingRecordingSettingView({super.key, required this.model,
-    required this.translate, required this.fixed});
+    required this.translate, required this.fixed, this.commandFor});
   final IncomingRecordingSettingModel model;
   final String Function(String) translate;
   final bool fixed;
+
+  /// What an administrator can enter instead, if this window cannot ask for his rights.
+  final String Function(bool enabled)? commandFor;
 
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
@@ -36,6 +39,9 @@ class IncomingRecordingSettingView extends StatelessWidget {
             IncomingRecordingChangeOutcome.failed => 'Failed',
             _ => 'Recording change is unconfirmed',
           }), style: TextStyle(color: Theme.of(context).colorScheme.error)),
+        if (model.outcome == IncomingRecordingChangeOutcome.denied && enabled != null
+            && commandFor != null)
+          SelectableText(commandFor!(!enabled)),
       ],
       );
     },

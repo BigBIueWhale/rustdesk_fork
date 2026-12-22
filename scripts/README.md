@@ -35,9 +35,11 @@ bash scripts/smoke-verifier-vm-authority.sh --queue      # who is running, who i
 2. *A place for large files*, about 150 GB on an ext4 disk of its own. It is written into
    [vm-transient-storage.py](./vm-transient-storage.py) (`STORAGE_MOUNT`) and so far fits only the computer on which this fork is made. **Change it
    for yours.** Everything else asks this program: `python3 -I -S scripts/vm-transient-storage.py inputs` prints where the downloads are.
-3. *Downloads.* `bash scripts/online-fetch.sh --verifier-vm-inputs`, then `bash scripts/online-fetch.sh`. It
-   runs in a VM of its own, and every file is compared with its SHA-256 in [pins.env](./pins.env). For the Android app also
-   `scripts/fetch-android-inputs`: it only stores files and runs none of them, so it needs no VM. These two are the only steps with a network.
+3. *Downloads.* `bash scripts/online-fetch.sh --verifier-vm-inputs` fetches the system of the VMs.
+4. *The images with the compilers*, [see below](#the-images-with-the-compilers).
+5. *More downloads.* `bash scripts/online-fetch.sh` fetches everything that `scripts/fast` and `scripts/build deb` read, about 9 GB. It
+   runs in a VM of 8 GiB, and every file is compared with its SHA-256 in [pins.env](./pins.env). For the Android app also
+   `scripts/fetch-android-inputs`: it only stores files and runs none of them, so it needs no VM. These are the only steps with a network.
 
 A build compares each input with its pin again and stops with its name if one is missing or different. After a change of the Flutter version,
 `online-fetch.sh --flutter-inputs` fetches only what that changes.

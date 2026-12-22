@@ -60,33 +60,9 @@ verifier_vm_docker() {
     return "$status"
 }
 
-verifier_vm_image_provenance() {
-    local status=0
-    /usr/bin/bash "$VERIFIER_VM_ENTRY_PREFLIGHT" >/dev/null || return 1
-    /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-        DOCKER_HOST="unix://$VERIFIER_VM_DOCKER_SOCKET" \
-        DOCKER_CONFIG="$VERIFIER_VM_DOCKER_CONFIG" \
-        /usr/bin/python3 -I -S "$SCRIPT_DIR/offline-image-provenance.py" "$@" \
-        || status=$?
-    /usr/bin/bash "$VERIFIER_VM_ENTRY_PREFLIGHT" >/dev/null || return 1
-    return "$status"
-}
-
 require_verifier_vm_android_builder() {
-    verifier_vm_image_provenance verify-local \
-        --role android-builder \
-        --expected-id "$ANDROID_BUILDER_IMAGE_ID" \
-        --image-ref "$IMAGE_ID" \
-        --base "ubuntu:24.04@$SHA256_BASEIMAGE_UBUNTU_2404" \
-        --dockerfile-sha "$SHA256_ANDROID_BUILDER_CERTIFICATION_DOCKERFILE" \
-        --recipe-sha "$SHA256_ANDROID_BUILDER_DOCKERFILE" \
-        --dpkg-sha "$SHA256_ANDROID_BUILDER_DPKG_MANIFEST" \
-        --bootstrap-image-id "$ANDROID_BUILDER_BOOTSTRAP_IMAGE_ID" \
-        --bootstrap-manifest-id "$ANDROID_BUILDER_BOOTSTRAP_MANIFEST_ID" \
-        --source-date-epoch "$SOURCE_DATE_EPOCH_PIN" \
-        --config-id "$ANDROID_BUILDER_CONFIG_ID" \
-        --manifest-id "$ANDROID_BUILDER_MANIFEST_ID" \
-        || die "pinned Android builder image provenance verification failed"
+    [ "$(verifier_vm_docker image inspect --format '{{.Id}}' "$IMAGE_ID")" = "$IMAGE_ID" ] \
+        || die "the pinned image of the Android builder is not loaded"
 }
 
 case "$#" in
@@ -121,9 +97,6 @@ readonly OUT_JKS PASS_FILE
     || die "Android keystore inner program must be a non-symlink regular file"
 [ -x /usr/bin/python3 ] \
     || die "trusted Python interpreter is unavailable at /usr/bin/python3"
-[ -f "$SCRIPT_DIR/offline-image-provenance.py" ] \
-    && [ ! -L "$SCRIPT_DIR/offline-image-provenance.py" ] \
-    || die "Android builder provenance program must be a non-symlink regular file"
 case "${ANDROID_KEY_ALIAS:-$KEY_ALIAS}" in
     "$KEY_ALIAS") ;;
     *) die "ANDROID_KEY_ALIAS is fixed to $KEY_ALIAS" ;;

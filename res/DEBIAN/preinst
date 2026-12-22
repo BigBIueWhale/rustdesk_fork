@@ -8,6 +8,10 @@ if [ "$1" = upgrade ] && dpkg --compare-versions "$2" gt "$3"; then
     exit 1
 fi
 
+# Before the old version is started again: hardened.1 then kills every process with this xorg.conf in its command.
+dpkg-maintscript-helper rm_conffile /etc/rustdesk/startwm.sh -- "$@"
+dpkg-maintscript-helper rm_conffile /etc/rustdesk/xorg.conf -- "$@"
+
 from_old=
 if [ "$1" = upgrade ] && [ -e /usr/share/rustdesk/files/systemd/rustdesk.service ]; then
     from_old=yes
@@ -27,9 +31,6 @@ if [ "$1" = upgrade ] && [ -e /usr/share/rustdesk/files/systemd/rustdesk.service
         exit 1
     fi
 fi
-
-dpkg-maintscript-helper rm_conffile /etc/rustdesk/startwm.sh -- "$@"
-dpkg-maintscript-helper rm_conffile /etc/rustdesk/xorg.conf -- "$@"
 
 # The owner may run this update in the RustDesk terminal of an unattended computer. Stopping the service would hang
 # up that terminal and end dpkg halfway, with nobody there to start the service again. So the old version keeps

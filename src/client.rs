@@ -231,7 +231,7 @@ fn classify_connection_error(error: &hbb_common::anyhow::Error) -> ConnectionErr
 
 #[cfg(not(target_os = "ios"))]
 struct ClipboardState {
-    #[cfg(feature = "flutter")]
+    #[cfg(all(feature = "flutter", not(target_os = "android")))]
     is_text_required: bool,
     #[cfg(all(feature = "flutter", feature = "unix-file-copy-paste"))]
     is_file_required: bool,
@@ -570,7 +570,7 @@ impl Client {
 
     #[inline]
     #[cfg(feature = "flutter")]
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn set_is_text_clipboard_required(b: bool) {
         CLIPBOARD_STATE.lock().unwrap().is_text_required = b;
     }
@@ -583,6 +583,8 @@ impl Client {
 
     #[cfg(not(target_os = "ios"))]
     pub(crate) fn acquire_clipboard_session() -> ClientClipboardSession {
+        #[cfg(target_os = "android")]
+        crate::clipboard::android_viewer::round_started();
         let mut state = CLIPBOARD_STATE.lock().unwrap();
         #[cfg(target_os = "windows")]
         let was_empty = state.leases.is_empty();
@@ -732,22 +734,8 @@ impl Client {
         let thread = match std::thread::Builder::new()
             .name("rustdesk-viewer-clipboard".to_owned())
             .spawn(move || {
-                loop {
-                    if worker_stop_requested.load(Ordering::Acquire) {
-                        break;
-                    }
-                    if !CLIPBOARD_STATE.lock().unwrap().is_text_required {
-                        std::thread::sleep(Duration::from_millis(CLIPBOARD_INTERVAL));
-                        continue;
-                    }
-
-                    if worker_stop_requested.load(Ordering::Acquire) {
-                        break;
-                    }
-                    if let Some(msg) = crate::clipboard::get_clipboards_msg(true) {
-                        crate::flutter::send_clipboard_msg(msg, false);
-                    }
-
+                while !worker_stop_requested.load(Ordering::Acquire) {
+                    crate::clipboard::android_viewer::poll();
                     std::thread::sleep(Duration::from_millis(CLIPBOARD_INTERVAL));
                 }
                 log::info!("Stop client clipboard loop");
@@ -779,6 +767,8 @@ impl Client {
 
     #[cfg(not(target_os = "ios"))]
     fn release_clipboard_session(lease: u64) {
+        #[cfg(target_os = "android")]
+        crate::clipboard::android_viewer::round_ended();
         let retired_worker = {
             let mut state = CLIPBOARD_STATE.lock().unwrap();
             match state.leases.release(lease) {
@@ -836,7 +826,7 @@ impl Client {
 impl ClipboardState {
     fn new() -> Self {
         Self {
-            #[cfg(feature = "flutter")]
+            #[cfg(all(feature = "flutter", not(target_os = "android")))]
             is_text_required: true,
             #[cfg(all(feature = "flutter", feature = "unix-file-copy-paste"))]
             is_file_required: true,

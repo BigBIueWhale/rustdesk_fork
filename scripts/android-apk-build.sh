@@ -180,6 +180,9 @@ export LIBCLANG_PATH="$LLVM_ROOT/lib"
 export ANDROID_NDK_HOME=/online/android-ndk
 # bindgen (scrap) must parse the NDK android sysroot, not the host glibc headers.
 export BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot --target=$ANDROID_CLANG_TARGET"
+# Only the development images may link their system libsodium (libs/libsodium-sys).
+[ -z "${SODIUM_USE_PKG_CONFIG+x}" ] \
+    || { echo "[FATAL] a release build must link the pinned libsodium" >&2; exit 1; }
 export VCPKG_ROOT="$ANDROID_VCPKG_ROOT"
 export ANDROID_SDK_ROOT="$ANDROID_BUILD_SDK" ANDROID_HOME="$ANDROID_BUILD_SDK"
 # Build-time CARGO_HOME (do NOT clobber the tracked /src/.cargo/config.toml).

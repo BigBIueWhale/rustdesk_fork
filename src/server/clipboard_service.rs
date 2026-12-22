@@ -15,16 +15,9 @@ pub use crate::{
 use clipboard::platform::unix::fuse::{init_fuse_context, uninit_fuse_context};
 #[cfg(not(target_os = "android"))]
 use clipboard_master::CallbackResult;
-#[cfg(target_os = "android")]
-use hbb_common::config::{keys, option2bool};
-#[cfg(target_os = "android")]
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::{io, time::Duration};
 #[cfg(windows)]
 use tokio::runtime::Runtime;
-
-#[cfg(target_os = "android")]
-static CLIPBOARD_SERVICE_OK: AtomicBool = AtomicBool::new(false);
 
 #[cfg(not(target_os = "android"))]
 struct Handler {
@@ -33,11 +26,6 @@ struct Handler {
     stream: Option<ipc::ConnectionTmpl<parity_tokio_ipc::ConnectionClient>>,
     #[cfg(target_os = "windows")]
     rt: Option<Runtime>,
-}
-
-#[cfg(target_os = "android")]
-pub fn is_clipboard_service_ok() -> bool {
-    CLIPBOARD_SERVICE_OK.load(Ordering::SeqCst)
 }
 
 pub fn new(name: String) -> GenericService {
@@ -245,14 +233,12 @@ fn authorized_clipboard_non_file_request(authority: &ipc::CmClipboardAuthority) 
 
 #[cfg(target_os = "android")]
 fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
-    CLIPBOARD_SERVICE_OK.store(sp.ok(), Ordering::SeqCst);
     while sp.ok() {
         if let Some(msg) = crate::clipboard::get_clipboards_msg(false) {
             sp.send(msg);
         }
         std::thread::sleep(Duration::from_millis(INTERVAL));
     }
-    CLIPBOARD_SERVICE_OK.store(false, Ordering::SeqCst);
     Ok(())
 }
 

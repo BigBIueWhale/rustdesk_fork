@@ -52,12 +52,8 @@ class NativeSpec:
     libraries: frozenset[str]
 
 
-COMMON_HEADERS = frozenset(
+HEADERS = frozenset(
     {
-        "jconfig.h",
-        "jerror.h",
-        "jmorecfg.h",
-        "jpeglib.h",
         "libyuv.h",
         "libyuv/basic_types.h",
         "libyuv/compare.h",
@@ -87,7 +83,6 @@ COMMON_HEADERS = frozenset(
         "opus/opus_multistream.h",
         "opus/opus_projection.h",
         "opus/opus_types.h",
-        "turbojpeg.h",
         "vpx/vp8.h",
         "vpx/vp8cx.h",
         "vpx/vp8dx.h",
@@ -101,47 +96,10 @@ COMMON_HEADERS = frozenset(
         "vpx/vpx_tpl.h",
     }
 )
-OBOE_HEADERS = frozenset(
-    {
-        "oboe/AudioStream.h",
-        "oboe/AudioStreamBase.h",
-        "oboe/AudioStreamBuilder.h",
-        "oboe/AudioStreamCallback.h",
-        "oboe/Definitions.h",
-        "oboe/FifoBuffer.h",
-        "oboe/FifoControllerBase.h",
-        "oboe/FullDuplexStream.h",
-        "oboe/LatencyTuner.h",
-        "oboe/Oboe.h",
-        "oboe/OboeExtensions.h",
-        "oboe/ResultWithValue.h",
-        "oboe/StabilizedCallback.h",
-        "oboe/Utilities.h",
-        "oboe/Version.h",
-    }
-)
-COMMON_LIBRARIES = frozenset(
-    {"libjpeg.a", "libopus.a", "libturbojpeg.a", "libvpx.a", "libyuv.a"}
-)
+LIBRARIES = frozenset({"libopus.a", "libsodium.a", "libvpx.a", "libyuv.a"})
 SPECS = {
-    "x64-linux": NativeSpec(
-        "x64-linux",
-        62,
-        COMMON_HEADERS,
-        COMMON_LIBRARIES,
-    ),
-    "arm64-android": NativeSpec(
-        "arm64-android",
-        183,
-        COMMON_HEADERS | OBOE_HEADERS,
-        COMMON_LIBRARIES | {"liboboe.a"},
-    ),
-    "x64-android": NativeSpec(
-        "x64-android",
-        62,
-        COMMON_HEADERS | OBOE_HEADERS,
-        COMMON_LIBRARIES | {"liboboe.a"},
-    ),
+    kind: NativeSpec(kind, machine, HEADERS, LIBRARIES)
+    for kind, machine in (("x64-linux", 62), ("arm64-android", 183), ("x64-android", 62))
 }
 AUDITED_STALE_LEGACY_OUTPUTS = {
     "x64-linux": (
@@ -1960,7 +1918,7 @@ def run_self_test() -> None:
                 "vcpkg native output",
             )
             changed = promote(online, staging, "x64-linux")
-            header = changed / "include" / "jconfig.h"
+            header = changed / "include" / "libyuv.h"
             header.chmod(0o600)
             header.write_bytes(b"/* changed but still semantically admitted */\n")
             header.chmod(0o400)
@@ -2179,9 +2137,9 @@ def run_self_test() -> None:
                 fail("self-test did not preserve an occupied vcpkg native destination")
 
             online, staging = fixture(root / "symlink", "x64-linux")
-            header = staging / "output" / "include" / "jconfig.h"
+            header = staging / "output" / "include" / "libyuv.h"
             header.unlink()
-            header.symlink_to("jerror.h")
+            header.symlink_to("libyuv/version.h")
             expect_failure(
                 lambda: verify_staged(
                     online,
@@ -2278,7 +2236,7 @@ def run_self_test() -> None:
 
             if hasattr(os, "setxattr"):
                 online, staging = fixture(root / "xattr", "x64-linux")
-                target = staging / "output" / "include" / "jconfig.h"
+                target = staging / "output" / "include" / "libyuv.h"
                 try:
                     os.setxattr(target, "user.rustdesk-test", b"1")
                 except OSError:

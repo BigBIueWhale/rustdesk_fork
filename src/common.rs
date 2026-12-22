@@ -98,6 +98,8 @@ pub const CM_LAUNCH_PARENT_CREATION_ENV: &str = "RUSTDESK_CM_LAUNCH_PARENT_CREAT
 #[cfg(target_os = "windows")]
 pub const CM_LAUNCH_PARENT_HANDLE_ENV: &str = "RUSTDESK_CM_LAUNCH_PARENT_HANDLE";
 #[cfg(target_os = "windows")]
+pub const CM_ENDPOINT_ENV: &str = "RUSTDESK_CM_ENDPOINT";
+#[cfg(target_os = "windows")]
 pub const CM_LAUNCH_PARENT_HANDLE_NONE: &str = "none";
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub const WHITEBOARD_ENDPOINT_ENV: &str = "RUSTDESK_WHITEBOARD_ENDPOINT";

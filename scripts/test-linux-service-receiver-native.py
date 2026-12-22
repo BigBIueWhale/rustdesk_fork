@@ -2681,10 +2681,12 @@ def owner_changes_the_port(record, probe):
         run(["/usr/bin/systemctl", "start", "rustdesk.service"], timeout=60)
         ready()
 
-    # Whoever connects to 192.0.2.7 comes from 192.0.2.8, as if that were another computer.
-    for command in ("addr add 192.0.2.7/32 dev lo", "addr add 192.0.2.8/32 dev lo",
-                    "route replace table local local 192.0.2.7 dev lo src 192.0.2.8"):
-        run(["/usr/sbin/ip", *command.split()])
+    def come_from(address):
+        """Whoever connects to 192.0.2.7 comes from there, as if that were another computer."""
+        run(["/usr/sbin/ip", *f"route replace table local local 192.0.2.7 dev lo src {address}".split()])
+
+    for address in ("192.0.2.7", "10.7.7.8", "198.51.100.8"):
+        run(["/usr/sbin/ip", "addr", "add", f"{address}/32", "dev", "lo"])
     settings = Path("/root/.config/rustdesk/RustDesk.toml")
     said = choose(4443)
     expect(f"the new port was not reported: {said}", "Port 4443 is open" in said and "Port 21118 stays open" in said)
@@ -2695,11 +2697,14 @@ def owner_changes_the_port(record, probe):
     probe("login")
     expect("a login on the former port closed it", is_open(21118) and is_open(4443))
     record = child_record()
-    # The owner tries it at the computer itself. That says nothing about the firewall.
-    for address in ("[::1]:4443", "192.0.2.8:4443"):
+    # The owner tries it at the computer itself, and from another one in the same house or over his VPN. Both say
+    # nothing about the firewall of the router.
+    come_from("10.7.7.8")
+    for address in ("[::1]:4443", "192.0.2.7:4443"):
         probe("login", address=address)
     time.sleep(3)
-    expect("a login from this computer closed the former port", is_open(21118))
+    expect("a login that did not pass the router closed the former port", is_open(21118))
+    come_from("198.51.100.8")
     probe("login", address="192.0.2.7:4443")
     until("the former port did not close after a login on the new one", lambda: not is_open(21118))
     probe("login", address="127.0.0.1:4443")

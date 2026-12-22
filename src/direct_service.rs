@@ -63,12 +63,12 @@ async fn ask_service_for_ports() {
     }
 }
 
-/// Somebody has proved the password at `own_address`. If he came `from` another computer, the way to that
-/// port is open, and nobody needs the port that was chosen before it. Whoever stores the port learns
-/// that. A login from this computer says nothing about a firewall.
+/// Somebody has proved the password at `own_address`. If he came `from` the internet, the way to that port
+/// is open, and nobody needs the port that was chosen before it. Whoever stores the port learns that. A
+/// login from this computer or its network says nothing about the firewall of the router.
 pub(crate) fn note_login(own_address: std::net::SocketAddr, from: std::net::IpAddr) {
     let own_address = public_port::origin(own_address);
-    if from.is_loopback() || from == own_address.ip() {
+    if !public_port::is_from_the_internet(from, own_address.ip()) {
         return;
     }
     let port = own_address.port();

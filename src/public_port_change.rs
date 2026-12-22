@@ -2,7 +2,7 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde_derive::Deserialize, serde_derive::Serialize)]
 pub enum PublicPortChange {
     /// The new port is open. The former one stays open until somebody has logged in on the new one
-    /// from another computer.
+    /// from the internet.
     Open,
     /// Stored. Nothing listens, because there is no password.
     NoPassword,

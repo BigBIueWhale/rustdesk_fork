@@ -298,7 +298,9 @@ const MAIN_PASSWORD_IPC_TRANSACTION_BUDGET: usize = 16;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 static MAIN_PASSWORD_IPC_TRANSACTION_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-const MAIN_IPC_TRANSACTION_BUDGET: usize = 16;
+// The connection manager asks once for each connection that logs in, and a tunnel can open dozens
+// at the same time.
+const MAIN_IPC_TRANSACTION_BUDGET: usize = 64;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 static MAIN_IPC_TRANSACTION_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -4988,10 +4990,6 @@ async fn handle_main_ipc_request(request: MainIpcRequest, stream: &Connection) -
             MainIpcResponse::Config { key, value }
         }
         MainIpcRequest::SetVoiceCallInput(value) => {
-            if !MainIpcAuthority::for_current_process().allows_main_channel_voice_call_input_write()
-            {
-                return MainIpcResponse::VoiceCallInputSet(IpcMutationResult::Rejected);
-            }
             if value.len() > MAIN_IPC_MAX_OPTION_VALUE_BYTES {
                 return MainIpcResponse::VoiceCallInputSet(IpcMutationResult::Rejected);
             }
@@ -5022,7 +5020,8 @@ async fn handle_main_ipc_request(request: MainIpcRequest, stream: &Connection) -
             MainIpcResponse::PasswordMutation(password_mutations().status(&operation_id, kind))
         }
         MainIpcRequest::SetOption(value) => {
-            if !current_process_allows_main_channel_options_write() {
+            if !MainIpcAuthority::for_current_process().allows_main_channel_option_write(value.key)
+            {
                 return MainIpcResponse::OptionSet {
                     result: IpcMutationResult::Rejected,
                     effective: None,
@@ -5655,11 +5654,13 @@ impl MainIpcAuthority {
     fn allows_main_channel_user_owned_password_write(self) -> bool {
         matches!(self, Self::UserOwned)
     }
-    fn allows_main_channel_options_write(self) -> bool {
-        matches!(self, Self::UserOwned)
-    }
-    fn allows_main_channel_voice_call_input_write(self) -> bool {
-        matches!(self, Self::UserOwned)
+
+    /// The server of an installed computer takes settings here too, from the user at its desktop
+    /// and from root. Everything that decides who gets in and what a session may do is fixed
+    /// (`PINNED_SETTINGS`), so none of them gains anything by the others. Whether incoming sessions
+    /// are recorded is for the administrator of the computer to decide (`recording_policy`).
+    fn allows_main_channel_option_write(self, key: MainStatusOptionKey) -> bool {
+        self == Self::UserOwned || key != MainStatusOptionKey::AllowAutoRecordIncoming
     }
 }
 
@@ -5667,12 +5668,6 @@ impl MainIpcAuthority {
 #[inline]
 fn current_process_allows_user_owned_permanent_password_write() -> bool {
     MainIpcAuthority::for_current_process().allows_main_channel_user_owned_password_write()
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-#[inline]
-fn current_process_allows_main_channel_options_write() -> bool {
-    MainIpcAuthority::for_current_process().allows_main_channel_options_write()
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -11314,16 +11309,25 @@ mod test {
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
-    fn main_authority_keeps_service_owned_mutations_closed() {
+    fn an_installed_server_takes_settings_but_no_password_and_no_recording_policy() {
         let user_owned = MainIpcAuthority::UserOwned;
         let service_owned = MainIpcAuthority::ServiceOwned;
 
         assert!(user_owned.allows_main_channel_user_owned_password_write());
-        assert!(user_owned.allows_main_channel_options_write());
-        assert!(user_owned.allows_main_channel_voice_call_input_write());
         assert!(!service_owned.allows_main_channel_user_owned_password_write());
-        assert!(!service_owned.allows_main_channel_options_write());
-        assert!(!service_owned.allows_main_channel_voice_call_input_write());
+
+        let recording = MainStatusOptionKey::AllowAutoRecordIncoming;
+        assert!(user_owned.allows_main_channel_option_write(recording));
+        assert!(!service_owned.allows_main_channel_option_write(recording));
+        for key in [
+            MainStatusOptionKey::AudioInput,
+            MainStatusOptionKey::KeepAwakeDuringIncomingSessions,
+            MainStatusOptionKey::AllowAutoDisconnect,
+            MainStatusOptionKey::AutoDisconnectTimeout,
+            MainStatusOptionKey::AllowRemoveWallpaper,
+        ] {
+            assert!(service_owned.allows_main_channel_option_write(key));
+        }
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

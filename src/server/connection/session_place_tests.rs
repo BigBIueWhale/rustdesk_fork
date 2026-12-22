@@ -1,4 +1,7 @@
-use super::session_place::{may_make_way, EARLIER_SESSION, NO_PLACE};
+use super::session_place::{
+    may_make_way, EARLIER_SESSION, MAX_SESSIONS, MAX_SESSIONS_BESIDE_REMOTE,
+    MAX_TUNNEL_CONNECTIONS, MAX_WAITING, NO_PLACE,
+};
 use super::session_type_tests::{connection, next_message};
 use super::*;
 use hbb_common::{tcp::FramedStream, tokio_util::sync::CancellationToken};
@@ -22,22 +25,32 @@ fn login_of(session: i32) -> LoginRequest {
     }
 }
 
-fn fill(places: usize, first_id: i32) -> Vec<SessionPlace> {
+fn wait(places: usize, first_id: i32) -> Vec<SessionPlace> {
     (0..places as i32)
         .map(|offset| SessionPlace::reserve(first_id + offset).unwrap())
         .collect()
 }
 
-#[tokio::test]
-async fn a_keyed_connection_holds_its_place_until_it_ends() {
-    let _turn = ALL_PLACES.lock().unwrap();
-    let mut held = fill(MAX_AUTHED_SESSIONS, 5_500_000);
-    let mut waiting = fill(4, 5_500_100);
-    assert!(!held[0].is_waiting() && waiting.iter().all(SessionPlace::is_waiting));
-    assert!(SessionPlace::reserve(5_500_200).is_none());
+async fn fill(conn_type: AuthConnType, places: usize, first_id: i32) -> Vec<SessionPlace> {
+    let mut held = Vec::new();
+    for offset in 0..places as i32 {
+        let place = SessionPlace::reserve(first_id + offset).unwrap();
+        assert!(place.admits(conn_type, &viewer_of(0)).await);
+        held.push(place);
+    }
+    held
+}
 
+#[tokio::test]
+async fn a_session_holds_its_place_until_it_ends() {
+    let _turn = ALL_PLACES.lock().unwrap();
     let nobody = viewer_of(0);
     let remote = AuthConnType::Remote;
+    let mut held = fill(remote, MAX_SESSIONS, 5_500_000).await;
+    let mut waiting = wait(MAX_WAITING, 5_500_100);
+    assert!(waiting.iter().all(SessionPlace::is_waiting));
+    assert!(SessionPlace::reserve(5_500_300).is_none());
+
     assert!(held[0].admits(remote, &nobody).await);
     assert!(!waiting[0].admits(remote, &nobody).await);
     held.pop();
@@ -48,19 +61,41 @@ async fn a_keyed_connection_holds_its_place_until_it_ends() {
     // The end of a waiting connection frees no place.
     waiting.pop();
     assert!(!waiting[1].admits(remote, &nobody).await);
-    assert!(SessionPlace::reserve(5_500_200).unwrap().is_waiting());
+    assert!(SessionPlace::reserve(5_500_300).unwrap().is_waiting());
+}
+
+#[tokio::test]
+async fn neither_tunnels_nor_other_sessions_keep_remote_control_out() {
+    let _turn = ALL_PLACES.lock().unwrap();
+    let nobody = viewer_of(0);
+    let tunnel = AuthConnType::PortForward;
+    let files = AuthConnType::FileTransfer;
+    let _tunnels = fill(tunnel, MAX_TUNNEL_CONNECTIONS, 5_505_000).await;
+    let _others = fill(files, MAX_SESSIONS_BESIDE_REMOTE, 5_505_300).await;
+    let newcomer = SessionPlace::reserve(5_505_400).unwrap();
+    for refused in [
+        tunnel,
+        files,
+        AuthConnType::Terminal,
+        AuthConnType::ViewCamera,
+    ] {
+        assert!(!newcomer.admits(refused, &nobody).await, "{refused:?}");
+    }
+    let kept = MAX_SESSIONS - MAX_SESSIONS_BESIDE_REMOTE;
+    let _remotes = fill(AuthConnType::Remote, kept, 5_505_500).await;
+    assert!(!newcomer.admits(AuthConnType::Remote, &nobody).await);
 }
 
 #[tokio::test]
 async fn only_a_silent_session_of_the_same_viewer_is_replaced() {
     let _turn = ALL_PLACES.lock().unwrap();
-    let _others = fill(MAX_AUTHED_SESSIONS - 1, 5_510_000);
+    let remote = AuthConnType::Remote;
+    let _others = fill(remote, MAX_SESSIONS - 1, 5_510_000).await;
     let id = 5_510_100;
-    let old_place = SessionPlace::reserve(id).unwrap();
+    let old_place = fill(remote, 1, id).await;
     let mut old = raii::AuthedConnID::published_for_test(id, AuthConnType::Remote);
     let requests = old.take_end_requests().unwrap();
     let newcomer = SessionPlace::reserve(5_510_101).unwrap();
-    let remote = AuthConnType::Remote;
 
     assert!(!newcomer.admits(remote, &viewer_of(id)).await, "it answers");
     old.set_silent(true);
@@ -100,11 +135,10 @@ async fn only_a_silent_session_of_the_same_viewer_is_replaced() {
 async fn a_silent_session_is_replaced_even_if_places_are_free() {
     let _turn = ALL_PLACES.lock().unwrap();
     let id = 5_515_000;
-    let old_place = SessionPlace::reserve(id).unwrap();
+    let old_place = fill(AuthConnType::Remote, 1, id).await;
     let mut old = raii::AuthedConnID::published_for_test(id, AuthConnType::Remote);
     let mut requests = old.take_end_requests().unwrap();
     let newcomer = SessionPlace::reserve(5_515_001).unwrap();
-    assert!(!newcomer.is_waiting());
 
     let viewer = viewer_of(id);
     assert!(newcomer.admits(AuthConnType::Remote, &viewer).await);
@@ -136,13 +170,15 @@ async fn answer_probes(mut peer: FramedStream) {
 #[tokio::test]
 async fn a_reconnect_replaces_the_dead_session_and_no_live_one() {
     let _turn = ALL_PLACES.lock().unwrap();
-    let _others = fill(MAX_AUTHED_SESSIONS - 2, 5_520_000);
+    let _others = fill(AuthConnType::Remote, MAX_SESSIONS - 2, 5_520_000).await;
     let addr = SocketAddr::from(([127, 0, 0, 1], 1));
     let (live, dead) = (5_520_100, 5_520_101);
     let mut sessions = Vec::new();
     let mut peers = Vec::new();
     for id in [live, dead] {
         let (mut conn, mailboxes, peer) = connection(id).await;
+        conn.lr = login_of(id);
+        assert!(conn.settle_session_place().await);
         conn.authorized = true;
         conn.enter_registry(raii::AuthedConnID::published_for_test(
             id,

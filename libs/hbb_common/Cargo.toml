@@ -106,10 +106,6 @@ winapi = { version = "0.3", features = [
     "memoryapi",
     "minwinbase",
     "sysinfoapi",
-    "iphlpapi",
-    "iprtrmib",
-    "tcpmib",
-    "udpmib",
     "winerror",
     "ws2def",
     # R-S8/R-A5: NT object/string types (OBJECT_ATTRIBUTES, UNICODE_STRING, NT_SUCCESS) for the

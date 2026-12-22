@@ -1099,13 +1099,12 @@ class __FileTransferLogPageState extends State<_FileTransferLogPage> {
                                             ),
                                           ),
                                         Offstage(
-                                          offstage: !(item.isTransfer() &&
-                                              item.state !=
-                                                  JobState.inProgress),
+                                          offstage: item.isTransfer()
+                                              ? item.state ==
+                                                  JobState.inProgress
+                                              : item.state != JobState.error,
                                           child: Text(
-                                            translate(
-                                              item.display(),
-                                            ),
+                                            item.display(),
                                             style: TextStyle(
                                               fontSize: 12,
                                               color: MyTheme.darkGray,

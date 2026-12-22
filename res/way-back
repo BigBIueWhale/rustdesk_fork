@@ -29,6 +29,12 @@ dpkg_is_at_work() {
     return 1
 }
 package() { dpkg-query -W -f="\${$1}" rustdesk; }
+# A folder that is half deleted must not look like a complete one.
+delete() {
+    rm -rf "$1.deleted"
+    [ ! -e "$1" ] || mv "$1" "$1.deleted"
+    rm -rf "$1.deleted"
+}
 
 # Every step can be the last one before a power cut, and "start" begins at the first one again.
 go_back() {
@@ -48,6 +54,7 @@ go_back() {
         mv "$former" "$program"
     fi
     cp "$state/back" "$program/failed-update"
+    chmod 644 "$program/failed-update"
     cp -p "$state/unit" "$unit.new"
     mv "$unit.new" "$unit"
     if [ -d "$state/settings" ]; then
@@ -59,8 +66,8 @@ go_back() {
     fi
     sync
     systemctl daemon-reload
-    mv "$state" "$state.old"
-    rm -rf "$state.old" "$program.failed" "$failures"
+    rm -rf "$program.failed" "$failures"
+    delete "$state"
 }
 
 case "$1" in
@@ -88,9 +95,9 @@ case "$1" in
         [ "/proc/$PPID/exe" -ef "$program/rustdesk" ] || exit 0
         case "$(package db:Status-Status)" in
             installed)
-                [ ! -e "$former" ] || mv "$former" "$former.new"
-                mv "$state" "$state.old"
-                rm -rf "$former.new" "$state.old" "$failures"
+                delete "$former"
+                delete "$state"
+                rm -f "$failures"
                 ;;
             half-configured | unpacked | triggers-*)
                 if ! dpkg_is_at_work; then

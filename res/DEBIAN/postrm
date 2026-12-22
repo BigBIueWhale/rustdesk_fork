@@ -19,7 +19,10 @@ esac
 
 case "$1" in
     remove|purge)
-        rm -rf -- /usr/share/rustdesk-former /usr/share/rustdesk-former.new /var/lib/rustdesk-former
+        for folder in /usr/share/rustdesk-former /var/lib/rustdesk-former; do
+            rm -rf -- "$folder" "$folder.new" "$folder.deleted"
+        done
+        rm -rf -- /usr/share/rustdesk.failed
         if [ -d /run/systemd/system ]; then
             /bin/systemctl --system daemon-reload >/dev/null
         fi

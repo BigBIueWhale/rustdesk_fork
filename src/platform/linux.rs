@@ -1065,10 +1065,6 @@ pub fn start_os_service() -> ResultType<()> {
     .map_err(|err| anyhow!("Failed to install Linux service shutdown handlers: {err}"))?;
 
     let _lease = acquire_service_lease()?;
-    // R-X13: the dormant uinput IPC listener is NOT stood up — on the pinned-X11
-    // fork XTEST/enigo is the sole injection backend, so the world-mode _uinput_*
-    // cross-uid sockets the X11 --server never connects to are absent (shrinking
-    // the R-S11a cross-uid socket surface to _service alone).
 
     let (ipc_startup_tx, ipc_startup_rx) = mpsc::sync_channel(1);
     let mut ipc_thread = Some(

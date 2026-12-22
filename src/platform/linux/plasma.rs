@@ -1,15 +1,19 @@
 //! What only a Plasma desktop answers: whether it is about to end, and the resolution of its monitors on Wayland.
 //! Plasma always brings `kscreen-doctor`.
 //!
-//! KWin stores every change, also for the next start. `display_service` takes it back at the end of the session.
+//! KWin stores every change, also for the next start. `display_service` takes it back at the end of the session, and `former` when
+//! the session had none.
 
 use super::{
     gnome_displays::{rearranged, Area},
     trusted_command_path, xrandr_command,
 };
-use hbb_common::{anyhow::anyhow, bail, message_proto::Resolution, ResultType};
+use former::{Formers, Timing};
+use hbb_common::{anyhow::anyhow, bail, log, message_proto::Resolution, ResultType};
 use serde_derive::Deserialize;
-use std::{process::Command, time::Duration};
+use std::{process::Command, sync::Mutex, time::Duration};
+
+mod former;
 
 const PROGRAM: [&str; 1] = ["/usr/bin/kscreen-doctor"];
 /// `KScreen::Output::Rotation`: a quarter to the left or right, also mirrored.
@@ -28,6 +32,8 @@ struct Output {
     current_mode_id: String,
     modes: Vec<Mode>,
     pos: Point,
+    #[serde(default, rename = "sizeMM")]
+    size_mm: Size,
     scale: f64,
     rotation: u32,
     /// The output whose picture it shows too, or 0.
@@ -43,7 +49,7 @@ struct Mode {
     refresh_rate: f64,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Size {
     width: i32,
     height: i32,
@@ -145,33 +151,91 @@ pub(super) fn current_resolution(connector: &str) -> ResultType<Resolution> {
     Ok(resolution(output.size(output.mode()?)))
 }
 
+/// Whether what an earlier session has left behind was looked for, or a viewer of this process has changed something since.
+static IS_RECOVERED: Mutex<bool> = Mutex::new(false);
+
 pub(super) fn change_resolution(connector: &str, width: usize, height: usize) -> ResultType<()> {
-    let wished = [width as i32, height as i32];
-    run(&orders(&desktop()?, connector, wished)?)?;
+    let mut is_recovered = IS_RECOVERED.lock().unwrap();
+    *is_recovered = true;
+    let desktop = desktop()?;
+    let changed = output(&desktop, connector)?;
+    let mut formers = Formers::load();
+    let after = mode_for(changed, [width as i32, height as i32], formers.original(changed))?;
+    change(&desktop, changed, after, &mut formers)
+}
+
+/// Gives a monitor back its own mode if the session that had changed it was cut off.
+pub(super) fn recover_resolutions() {
+    if !Formers::exist() {
+        return;
+    }
+    // The server process can be there before KWin.
+    if !(0..30).any(|_| is_plasma() || { std::thread::sleep(Duration::from_secs(1)); false }) {
+        return;
+    }
+    let mut is_recovered = IS_RECOVERED.lock().unwrap();
+    if std::mem::replace(&mut *is_recovered, true) {
+        return;
+    }
+    let mut formers = Formers::load();
+    let recover = |formers: &mut Formers| -> ResultType<()> {
+        for (name, original) in formers.left_behind(&desktop()?) {
+            // The one before may have moved it.
+            let desktop = desktop()?;
+            let changed = output(&desktop, &name.replacen("HDMI-A", "HDMI", 1))?;
+            let own = changed.modes.iter().find(|mode| mode.timing() == original);
+            change(&desktop, changed, own.ok_or_else(|| anyhow!("{name} has no mode {original:?} any more"))?, formers)?;
+            log::info!("{name} has its own mode {original:?} again, after a session without an end");
+        }
+        Ok(())
+    };
+    if let Err(error) = recover(&mut formers) {
+        log::error!("A resolution that a viewer has changed stays: {error}");
+    }
+    formers.store();
+}
+
+/// The way back is on the disk before KWin hears of the change.
+fn change(desktop: &Desktop, changed: &Output, after: &Mode, formers: &mut Formers) -> ResultType<()> {
+    let before = changed.mode()?.timing();
+    let orders = orders(desktop, changed, after)?;
+    formers.note(changed, before, after.timing());
+    formers.store();
+    let result = run(&orders);
     // It says that it was successful even if KWin has refused.
-    let now = current_resolution(connector)?;
-    if now != resolution(wished) {
-        bail!("KWin did not take {width}x{height} for {connector}");
+    let desktop = self::desktop()?;
+    let now = desktop.outputs.iter().find(|output| output.name == changed.name);
+    let now = now.ok_or_else(|| anyhow!("{} has gone", changed.name))?.mode()?.timing();
+    formers.note(changed, before, now);
+    formers.store();
+    result?;
+    if now != after.timing() {
+        bail!("KWin did not take {:?} for {}", after.timing(), changed.name);
     }
     Ok(())
 }
 
-/// Another mode for this monitor, and new places for those beside it.
-fn orders(desktop: &Desktop, connector: &str, wished: [i32; 2]) -> ResultType<Vec<String>> {
-    let changed = output(desktop, connector)?;
-    let before = changed.mode()?;
-    if changed.replication_source != 0 {
-        bail!("{connector} shows the same picture as another monitor, so both would have to change");
+/// The refresh rate stays as near as possible, or is the original one again.
+fn mode_for<'a>(output: &'a Output, wished: [i32; 2], original: Option<Timing>) -> ResultType<&'a Mode> {
+    let fits = |mode: &&Mode| output.size(mode) == wished;
+    if let Some(mode) = output.modes.iter().filter(fits).find(|mode| Some(mode.timing()) == original) {
+        return Ok(mode);
     }
-    // The refresh rate stays as near as possible.
-    let away = |mode: &&Mode| ((mode.refresh_rate - before.refresh_rate).abs() * 1000.0) as i64;
-    let after = changed.modes.iter().filter(|mode| changed.size(mode) == wished).min_by_key(away);
-    let after = after.ok_or_else(|| anyhow!("{connector} has no mode with {}x{}", wished[0], wished[1]))?;
+    let before = output.mode()?.timing();
+    let away = |mode: &&Mode| (mode.timing()[2] - before[2]).abs();
+    let mode = output.modes.iter().filter(fits).min_by_key(away);
+    mode.ok_or_else(|| anyhow!("{} has no mode with {}x{}", output.name, wished[0], wished[1]))
+}
 
+/// Another mode for this monitor, and new places for those beside it.
+fn orders(desktop: &Desktop, changed: &Output, after: &Mode) -> ResultType<Vec<String>> {
+    if changed.replication_source != 0 {
+        bail!("{} shows the same picture as another monitor, so both would have to change", changed.name);
+    }
     let shown: Vec<_> = desktop.outputs.iter().filter(|output| output.mode().is_ok() && output.replication_source == 0).collect();
     let areas = shown.iter().map(|output| Ok(output.area(output.mode()?))).collect::<ResultType<Vec<_>>>()?;
     let place = shown.iter().position(|output| output.name == changed.name);
-    let place = place.ok_or_else(|| anyhow!("{connector} is not part of the desktop"))?;
+    let place = place.ok_or_else(|| anyhow!("{} is not part of the desktop", changed.name))?;
     let new = rearranged(&areas, place, changed.area(after).size);
 
     let mut orders = vec![format!("output.{}.mode.{}", changed.name, after.id)];
@@ -188,7 +252,7 @@ mod tests {
     use super::*;
 
     /// A fine monitor at 200 %, and an ordinary one on its side to its right.
-    const TEXT: &str = r#"{"features": 1, "outputs": [
+    pub(super) const TEXT: &str = r#"{"features": 1, "outputs": [
         {"id": 1, "name": "DP-1", "enabled": true, "connected": true, "currentModeId": "1", "pos": {"x": 0, "y": 0}, "scale": 2,
          "rotation": 1, "replicationSource": 0, "modes": [
             {"id": "1", "name": "3840x2160@60", "refreshRate": 59.997, "size": {"width": 3840, "height": 2160}},
@@ -204,12 +268,17 @@ mod tests {
     #[test]
     fn another_mode_moves_the_monitor_beside_it() {
         let desktop: Desktop = serde_json::from_str(TEXT).unwrap();
-        let orders = |connector, size| orders(&desktop, connector, size).unwrap();
-        assert_eq!(orders("DP-1", [2560, 1440]), ["output.DP-1.mode.3", "output.HDMI-A-1.position.1280,0"]);
+        let orders = |connector, size, original| {
+            let changed = output(&desktop, connector)?;
+            orders(&desktop, changed, mode_for(changed, size, original)?)
+        };
+        assert_eq!(orders("DP-1", [2560, 1440], None).unwrap(), ["output.DP-1.mode.3", "output.HDMI-A-1.position.1280,0"]);
+        let own = Some([2560, 1440, 144_000]);
+        assert_eq!(orders("DP-1", [2560, 1440], own).unwrap()[0], "output.DP-1.mode.2", "the refresh rate from before");
         // It is asked for as the viewer sees it.
-        assert_eq!(orders("HDMI-1", [720, 1280]), ["output.HDMI-A-1.mode.2"]);
-        assert!(super::orders(&desktop, "HDMI-1", [1280, 720]).is_err());
-        assert!(super::orders(&desktop, "DP-2", [1280, 720]).is_err());
-        assert!(super::orders(&desktop, "DP-9", [1280, 720]).is_err());
+        assert_eq!(orders("HDMI-1", [720, 1280], None).unwrap(), ["output.HDMI-A-1.mode.2"]);
+        for (connector, size) in [("HDMI-1", [1280, 720]), ("DP-2", [1280, 720]), ("DP-9", [1280, 720])] {
+            assert!(orders(connector, size, None).is_err());
+        }
     }
 }

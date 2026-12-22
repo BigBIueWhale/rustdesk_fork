@@ -2323,6 +2323,10 @@ impl InvokeUiSession for FlutterHandler {
         }
     }
 
+    fn folder_error(&self, folder: &str, error: &str) {
+        self.push_event("folder_error", &[("path", folder), ("err", error)], &[]);
+    }
+
     fn update_empty_dirs(&self, res: ReadEmptyDirsResponse) {
         self.push_event(
             "empty_dirs",

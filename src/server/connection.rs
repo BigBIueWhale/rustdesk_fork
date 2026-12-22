@@ -9623,7 +9623,7 @@ impl Connection {
                                 if let Err(error) =
                                     self.read_dir(&rd.path, rd.include_hidden).await
                                 {
-                                    self.send(fs::new_error(0, error, 0)).await;
+                                    self.send(fs::new_folder_error(rd.path, error)).await;
                                 }
                             }
                             Some(file_action::Union::AllFiles(f)) => {
@@ -12063,10 +12063,9 @@ impl Connection {
                     return;
                 };
                 if path != expected_path {
-                    self.send(fs::new_error(
-                        id,
+                    self.send(fs::new_folder_error(
+                        expected_path,
                         "connection manager response path mismatch",
-                        0,
                     ))
                     .await;
                     return;
@@ -12090,16 +12089,18 @@ impl Connection {
                         self.send(message).await;
                     }
                     Ok(_) => {
-                        self.send(fs::new_error(
-                            id,
+                        self.send(fs::new_folder_error(
+                            expected_path,
                             "connection manager response id mismatch",
-                            0,
                         ))
                         .await
                     }
                     Err(error) => {
-                        self.send(fs::new_error(id, Self::valid_cm_file_error(error), 0))
-                            .await
+                        self.send(fs::new_folder_error(
+                            expected_path,
+                            Self::valid_cm_file_error(error),
+                        ))
+                        .await
                     }
                 }
             }

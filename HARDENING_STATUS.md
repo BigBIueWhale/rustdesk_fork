@@ -225,6 +225,8 @@ sessions take no keys.
 - A file replaces another one only after a confirmation. A hostile computer cannot choose where a file lands, and it can read
   only files that the user has offered.
 - A transfer as root is safe beside other local accounts: links and temporary files of others are not used.
+- A folder that cannot be opened says why, and a large one on a slow line has a minute. Only the folder that was clicked last
+  appears. The lists show at once what a copy has brought, also when it ended with an error, and keep the selection. (tested)
 - Any number of selected items. 32 run at a time in each direction, and the others wait, also over a lost connection. (tested,
   not yet used)
 - A name that the receiving system does not allow is changed, also in a paste: `12:30.log` becomes `12_30.log`. Files that

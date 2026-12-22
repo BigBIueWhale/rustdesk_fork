@@ -1078,9 +1078,7 @@ class _FileManagerViewState extends State<FileManagerView> {
       MenuEntryButton(
           childBuilder: (style) => Text(translate("Select All"), style: style),
           proc: () {
-            if (!isCurrentSession) return;
-            setState(() => selectedItems
-                .selectAll(controller.directory.value.entries));
+            _selectAll();
           },
           padding: kDesktopMenuPadding,
           dismissOnClicked: true),
@@ -1133,6 +1131,22 @@ class _FileManagerViewState extends State<FileManagerView> {
     );
   }
 
+  /// What the search hides must not be sent or deleted unseen.
+  List<Entry> get _shownEntries {
+    final entries = controller.directory.value.entries;
+    final search = _searchText.value.toLowerCase();
+    return search.isEmpty
+        ? entries
+        : entries
+            .where((entry) => entry.name.toLowerCase().contains(search))
+            .toList(growable: false);
+  }
+
+  void _selectAll() {
+    if (!isCurrentSession) return;
+    setState(() => selectedItems.selectAll(_shownEntries));
+  }
+
   Widget _buildFileList(
       BuildContext context, ScrollController scrollController) {
     final fd = controller.directory.value;
@@ -1142,6 +1156,7 @@ class _FileManagerViewState extends State<FileManagerView> {
     return ListSearchActionListener(
       node: _keyboardNode,
       buffer: _listSearchBuffer,
+      onSelectAll: _selectAll,
       onNext: (buffer) {
         if (!isCurrentSession) return;
         debugPrint("searching next for $buffer");
@@ -1186,12 +1201,7 @@ class _FileManagerViewState extends State<FileManagerView> {
             kDesktopFileTransferRowHeight);
       },
       child: Obx(() {
-        final entries = controller.directory.value.entries;
-        final filteredEntries = _searchText.isNotEmpty
-            ? entries.where((element) {
-                return element.name.contains(_searchText.value);
-              }).toList(growable: false)
-            : entries;
+        final filteredEntries = _shownEntries;
         final rows = filteredEntries.map((entry) {
           final sizeStr =
               entry.isFile ? readableFileSize(entry.size.toDouble()) : "";
@@ -1390,6 +1400,9 @@ class _FileManagerViewState extends State<FileManagerView> {
                 Expanded(child: _buildFileBrowserHeader(context)),
               ],
             ),
+            Obx(() => controller.isSlow.value
+                ? const LinearProgressIndicator(minHeight: 2)
+                : const SizedBox(height: 2)),
             // Body
             Expanded(
               child: ListView.builder(

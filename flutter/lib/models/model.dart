@@ -782,6 +782,8 @@ class FfiModel with ChangeNotifier {
       parent.target?.routeTerminalResponse(evt);
     } else if (name == 'file_dir') {
       parent.target?.fileModel.receiveFileDir(evt, sessionId);
+    } else if (name == 'folder_error') {
+      parent.target?.fileModel.receiveFolderError(evt, sessionId);
     } else if (name == 'empty_dirs') {
       parent.target?.fileModel.receiveEmptyDirs(evt, sessionId);
     } else if (name == 'job_progress') {

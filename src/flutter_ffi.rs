@@ -1080,7 +1080,8 @@ pub fn session_read_local_dir_sync(
     path: String,
     show_hidden: bool,
 ) -> Result<String> {
-    let fd = fs::read_dir(&fs::get_path(&path), show_hidden)?;
+    let fd = fs::read_dir(&fs::get_path(&path), show_hidden)
+        .map_err(|error| anyhow!(fs::explain(&error, fs::Task::Read)))?;
     Ok(make_fd_to_json(fd.id, path, &fd.entries))
 }
 

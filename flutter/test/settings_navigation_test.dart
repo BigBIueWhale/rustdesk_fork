@@ -2032,8 +2032,10 @@ void main() {
       }
       final section = find.byWidgetPredicate(
           (widget) => widget.runtimeType.toString() == entry.value);
-      final scrollable = find.descendant(
-          of: section, matching: find.byType(Scrollable));
+      // The one of the page. A text field in it has another.
+      final scrollable = find
+          .descendant(of: section, matching: find.byType(Scrollable))
+          .first;
       final scrollState = tester.state<ScrollableState>(scrollable);
       final position = scrollState.position;
       final controller = scrollState.widget.controller;

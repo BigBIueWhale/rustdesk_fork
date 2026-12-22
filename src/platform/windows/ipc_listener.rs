@@ -273,11 +273,36 @@ mod tests {
         io::Write,
         sync::{
             atomic::{AtomicBool, Ordering},
-            mpsc, Arc,
+            mpsc, Arc, Mutex,
         },
         thread,
         time::Instant,
     };
+    use windows::Win32::System::Threading::{
+        GetCurrentThreadId, OpenThread, ResumeThread, SuspendThread, THREAD_SUSPEND_RESUME,
+    };
+
+    /// Takes the processor away from the threads that read and write, one after the other, as a busy computer does. The
+    /// fault needs a client that leaves, and a thread that hears of it, between two calls of Windows. Without this it was
+    /// never seen, not in 270,000 visits.
+    fn interrupt(threads: Vec<u32>, end: Instant) {
+        let threads: Vec<_> = threads
+            .into_iter()
+            .map(|id| unsafe { OpenThread(THREAD_SUSPEND_RESUME, false, id) }.unwrap())
+            .collect();
+        for thread in threads.iter().cycle() {
+            if Instant::now() >= end {
+                return;
+            }
+            // Nothing in between may wait for a lock, because the thread may hold it.
+            unsafe { SuspendThread(*thread) };
+            let enough = Instant::now() + Duration::from_micros(50);
+            while Instant::now() < enough {
+                std::hint::spin_loop();
+            }
+            unsafe { ResumeThread(*thread) };
+        }
+    }
 
     /// A client that is gone in the moment in which the server reads from it or writes to it.
     async fn visit(server_reads: bool) {
@@ -316,13 +341,21 @@ mod tests {
         let (done, is_done) = mpsc::channel();
         // Its own thread, because a runtime whose pipes have stopped never returns.
         thread::spawn(move || {
+            let threads = Arc::new(Mutex::new(Vec::new()));
+            let started = threads.clone();
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(4)
+                .on_thread_start(move || started.lock().unwrap().push(unsafe { GetCurrentThreadId() }))
                 .enable_all()
                 .build()
                 .unwrap();
             let visits = runtime.block_on(async {
                 let end = Instant::now() + Duration::from_secs(10);
+                while threads.lock().unwrap().len() < 4 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                let threads = threads.lock().unwrap().clone();
+                thread::spawn(move || interrupt(threads, end));
                 let visitors: Vec<_> = (0..8)
                     .map(|number| {
                         tokio::spawn(async move {

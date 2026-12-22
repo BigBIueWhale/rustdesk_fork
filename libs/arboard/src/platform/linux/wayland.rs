@@ -13,10 +13,10 @@ use wl_clipboard_rs::{
 };
 
 use super::encode_as_png;
-use super::{into_unknown, LinuxClipboardKind, WaitConfig};
+use super::{into_unknown, LinuxClipboardKind, Png, WaitConfig};
 use crate::common::{ClipboardData, ClipboardFormat, Error};
 use crate::common::{ImageData, ImageRgba};
-use crate::item::{self, Room};
+use crate::item::{self, Mark, Room};
 
 const MIME_PNG: &str = "image/png";
 const MIME_SVG: &str = "image/svg+xml";
@@ -59,10 +59,7 @@ fn read_pipe(mut pipe: impl Read + AsRawFd, room: Room) -> Result<Vec<u8>, Error
 		let wait = room.deadline.saturating_duration_since(Instant::now()).min(PAUSE_TIMEOUT);
 		let result = match wait_readable(pipe.as_raw_fd(), wait) {
 			Ok(true) if !wait.is_zero() => pipe.read(&mut chunk),
-			Ok(_) => {
-				let description = "the clipboard owner did not finish the transfer".to_owned();
-				return Err(Error::Unknown { description });
-			}
+			Ok(_) => return Err(Error::OwnerNotResponding),
 			Err(e) => Err(e),
 		};
 		match result {
@@ -227,7 +224,7 @@ impl Clipboard {
 		room: Room,
 	) -> Result<Vec<u8>, Error> {
 		if Instant::now() >= room.deadline {
-			return Err(Error::ContentNotAvailable);
+			return Err(Error::OwnerNotResponding);
 		}
 		match get_contents(selection.try_into()?, Seat::Unspecified, mime_type) {
 			Ok((pipe, _mime_type)) => read_pipe(pipe, room),
@@ -282,28 +279,15 @@ impl Clipboard {
 		room: Room,
 	) -> Result<ImageData<'static>, Error> {
 		match self.get_image_svg(selection, room) {
-			Err(Error::ContentNotAvailable) => self.get_image_png(selection, room),
+			Err(Error::ContentNotAvailable) => {
+				self.get_png(selection, room).map(|bytes| ImageData::png(bytes.into()))
+			}
 			result => result,
 		}
 	}
 
-	pub(crate) fn get_image_rgba(
-		&mut self,
-		selection: LinuxClipboardKind,
-		room: Room,
-	) -> Result<ImageData<'static>, Error> {
-		let png = Room { bytes: room.raw_bytes(), ..room };
-		let bytes = self.get_bytes(selection, paste::MimeType::Specific(MIME_PNG), png)?;
-		super::decode_from_png(&bytes, room).map(ImageData::Rgba)
-	}
-
-	pub(crate) fn get_image_png(
-		&mut self,
-		selection: LinuxClipboardKind,
-		room: Room,
-	) -> Result<ImageData<'static>, Error> {
-		let bytes = self.get_bytes(selection, paste::MimeType::Specific(MIME_PNG), room)?;
-		Ok(ImageData::png(bytes.into()))
+	fn get_png(&self, selection: LinuxClipboardKind, room: Room) -> Result<Vec<u8>, Error> {
+		self.get_bytes(selection, paste::MimeType::Specific(MIME_PNG), room)
 	}
 
 	pub(crate) fn get_image_svg(
@@ -397,17 +381,26 @@ impl Clipboard {
 
 	pub(crate) fn get_formats(
 		&mut self,
+		mark: Option<Mark>,
 		formats: &[ClipboardFormat],
 		selection: LinuxClipboardKind,
-	) -> Result<Vec<ClipboardData>, Error> {
-		item::read_formats(formats, |format, room| match format {
+	) -> Result<Option<Vec<ClipboardData>>, Error> {
+		let mut png = Png::default();
+		item::read_formats(mark, formats, |format, room| match format {
 			ClipboardFormat::Text => self.get_text(selection, room).map(ClipboardData::Text),
 			ClipboardFormat::Rtf => self.get_rtf(selection, room).map(ClipboardData::Rtf),
 			ClipboardFormat::Html => self.get_html(selection, room).map(ClipboardData::Html),
 			ClipboardFormat::ImageRgba => {
-				self.get_image_rgba(selection, room).map(ClipboardData::Image)
+				let bytes = png.read(room, |room| self.get_png(selection, room))?;
+				let image = super::decode_from_png(bytes, room)?;
+				Ok(ClipboardData::Image(ImageData::Rgba(image)))
 			}
-			ClipboardFormat::ImagePng => self.get_image_png(selection, room).map(ClipboardData::Image),
+			ClipboardFormat::ImagePng => {
+				let bytes = png.read(room, |room| self.get_png(selection, room))?;
+				let mut copy = Vec::new();
+				item::append(&mut copy, bytes, room.bytes)?;
+				Ok(ClipboardData::Image(ImageData::png(copy.into())))
+			}
 			ClipboardFormat::ImageSvg => self.get_image_svg(selection, room).map(ClipboardData::Image),
 			ClipboardFormat::FileUrl => {
 				self.get_file_urls(selection, room).map(ClipboardData::FileUrl)

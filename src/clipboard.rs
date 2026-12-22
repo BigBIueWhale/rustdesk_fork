@@ -168,19 +168,74 @@ const CLIPBOARD_GET_MAX_RETRY: usize = 3;
 #[cfg(not(target_os = "android"))]
 const CLIPBOARD_GET_RETRY_INTERVAL_DUR: Duration = Duration::from_millis(33);
 
+/// In the order in which they are read. One read keeps a limited amount, and the picture of a
+/// copied spreadsheet must not take the room of its cells.
 #[cfg(not(target_os = "android"))]
 const SUPPORTED_FORMATS: &[ClipboardFormat] = &[
+    #[cfg(feature = "unix-file-copy-paste")]
+    ClipboardFormat::FileUrl,
     ClipboardFormat::Text,
+    ClipboardFormat::Special(CLIPBOARD_FORMAT_EXCEL_XML_SPREADSHEET),
     ClipboardFormat::Html,
+    ClipboardFormat::ImageSvg,
     ClipboardFormat::Rtf,
     ClipboardFormat::ImageRgba,
     ClipboardFormat::ImagePng,
-    ClipboardFormat::ImageSvg,
-    #[cfg(feature = "unix-file-copy-paste")]
-    ClipboardFormat::FileUrl,
-    ClipboardFormat::Special(CLIPBOARD_FORMAT_EXCEL_XML_SPREADSHEET),
-    ClipboardFormat::Special(RUSTDESK_CLIPBOARD_OWNER_FORMAT),
 ];
+
+/// The order in which items are sent. The receiver offers them to its programs in this order, and
+/// some programs take the first one that they know.
+#[cfg(not(target_os = "android"))]
+fn sending_order(item: &ClipboardData) -> usize {
+    match item {
+        ClipboardData::Text(_) => 0,
+        ClipboardData::Html(_) => 1,
+        ClipboardData::Rtf(_) => 2,
+        ClipboardData::Image(arboard::ImageData::Rgba(_)) => 3,
+        ClipboardData::Image(arboard::ImageData::Png(_)) => 4,
+        ClipboardData::Image(arboard::ImageData::Svg(_)) => 5,
+        _ => 6,
+    }
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+mod reading_order_tests {
+    use super::*;
+    use arboard::ImageData;
+
+    #[test]
+    fn pictures_are_read_last_and_items_are_sent_in_the_usual_order() {
+        let read = SUPPORTED_FORMATS.iter().map(|format| match format {
+            ClipboardFormat::Text => ClipboardData::Text(String::new()),
+            ClipboardFormat::Html => ClipboardData::Html(String::new()),
+            ClipboardFormat::Rtf => ClipboardData::Rtf(String::new()),
+            ClipboardFormat::ImageRgba => ClipboardData::Image(ImageData::rgba(1, 1, vec![0; 4].into())),
+            ClipboardFormat::ImagePng => ClipboardData::Image(ImageData::png(vec![0].into())),
+            ClipboardFormat::ImageSvg => ClipboardData::Image(ImageData::svg(String::new())),
+            ClipboardFormat::Special(name) => ClipboardData::Special((name.to_string(), vec![0])),
+            _ => ClipboardData::None,
+        });
+        let mut items: Vec<_> =
+            read.filter(|item| !matches!(item, ClipboardData::None)).collect();
+        assert!(matches!(
+            items[items.len() - 2..],
+            [ClipboardData::Image(ImageData::Rgba(_)), ClipboardData::Image(ImageData::Png(_))]
+        ));
+        items.sort_by_key(sending_order);
+        assert!(matches!(
+            items[..],
+            [
+                ClipboardData::Text(_),
+                ClipboardData::Html(_),
+                ClipboardData::Rtf(_),
+                ClipboardData::Image(ImageData::Rgba(_)),
+                ClipboardData::Image(ImageData::Png(_)),
+                ClipboardData::Image(ImageData::Svg(_)),
+                ClipboardData::Special(_),
+            ]
+        ));
+    }
+}
 
 #[cfg(not(target_os = "android"))]
 pub fn check_clipboard(
@@ -844,7 +899,12 @@ impl ClipboardContext {
         Ok(ClipboardContext { inner: board })
     }
 
-    fn get_formats(&mut self, formats: &[ClipboardFormat]) -> ResultType<Vec<ClipboardData>> {
+    /// Returns nothing if a side is given and RustDesk has set this clipboard itself.
+    fn get_formats(
+        &mut self,
+        formats: &[ClipboardFormat],
+        skip_ours: Option<ClipboardSide>,
+    ) -> ResultType<Vec<ClipboardData>> {
         // If there're multiple threads or processes trying to access the clipboard at the same time,
         // the previous clipboard owner will fail to access the clipboard.
         // `GetLastError()` will return `ERROR_CLIPBOARD_NOT_OPEN` (OSError(1418): Thread does not have a clipboard open) at this time.
@@ -855,7 +915,18 @@ impl ClipboardContext {
         // https://github.com/rustdesk/rustdesk/issues/9263
         // https://github.com/rustdesk/rustdesk/issues/9222#issuecomment-2329233175
         for i in 0..CLIPBOARD_GET_MAX_RETRY {
-            match self.inner.get_formats(formats) {
+            let data = match skip_ours {
+                Some(side) => self
+                    .inner
+                    .get_formats_unless_ours(
+                        RUSTDESK_CLIPBOARD_OWNER_FORMAT,
+                        &|data| side.is_owner(data),
+                        formats,
+                    )
+                    .map(Option::unwrap_or_default),
+                None => self.inner.get_formats(formats),
+            };
+            match data {
                 Ok(data) => {
                     return Ok(data
                         .into_iter()
@@ -878,7 +949,8 @@ impl ClipboardContext {
     }
 
     pub fn get(&mut self, side: ClipboardSide, force: bool) -> ResultType<Vec<ClipboardData>> {
-        let data = self.get_formats_filter(SUPPORTED_FORMATS, side, force)?;
+        let mut data = self.get_formats_filter(SUPPORTED_FORMATS, side, force)?;
+        data.sort_by_key(sending_order);
         // We have a separate service named `file-clipboard` to handle file copy-paste.
         // We need to read the file urls because file copy may set the other clipboard formats such as text.
         #[cfg(feature = "unix-file-copy-paste")]
@@ -897,28 +969,10 @@ impl ClipboardContext {
         force: bool,
     ) -> ResultType<Vec<ClipboardData>> {
         let _lock = ARBOARD_MTX.lock().unwrap();
-        let data = self.get_formats(formats)?;
-        if data.is_empty() {
-            return Ok(data);
-        }
-        if !force {
-            for c in data.iter() {
-                if let ClipboardData::Special((s, d)) = c {
-                    if s == RUSTDESK_CLIPBOARD_OWNER_FORMAT && side.is_owner(d) {
-                        return Ok(vec![]);
-                    }
-                }
-            }
-        }
-        Ok(data
-            .into_iter()
-            .filter(|c| match c {
-                ClipboardData::Special((s, _)) => s != RUSTDESK_CLIPBOARD_OWNER_FORMAT,
-                // Skip synchronizing empty text to the remote clipboard
-                ClipboardData::Text(text) => !text.is_empty(),
-                _ => true,
-            })
-            .collect())
+        let mut data = self.get_formats(formats, (!force).then_some(side))?;
+        // Skip synchronizing empty text to the remote clipboard
+        data.retain(|c| !matches!(c, ClipboardData::Text(text) if text.is_empty()));
+        Ok(data)
     }
 
     #[cfg(feature = "unix-file-copy-paste")]
@@ -927,14 +981,7 @@ impl ClipboardContext {
         side: ClipboardSide,
         force: bool,
     ) -> ResultType<Option<Vec<String>>> {
-        let data = self.get_formats_filter(
-            &[
-                ClipboardFormat::FileUrl,
-                ClipboardFormat::Special(RUSTDESK_CLIPBOARD_OWNER_FORMAT),
-            ],
-            side,
-            force,
-        )?;
+        let data = self.get_formats_filter(&[ClipboardFormat::FileUrl], side, force)?;
         Ok(data.into_iter().find_map(|c| match c {
             ClipboardData::FileUrl(urls) => Some(urls),
             _ => None,
@@ -977,7 +1024,7 @@ impl ClipboardContext {
     #[cfg(feature = "unix-file-copy-paste")]
     pub(crate) fn try_empty_clipboard_files(&mut self, side: ClipboardSide) {
         let _lock = ARBOARD_MTX.lock().unwrap();
-        if let Ok(data) = self.get_formats(&[ClipboardFormat::FileUrl]) {
+        if let Ok(data) = self.get_formats(&[ClipboardFormat::FileUrl], None) {
             let urls = Self::get_file_urls_set_by_rustdesk(data, side);
             if !urls.is_empty() {
                 // FIXME:

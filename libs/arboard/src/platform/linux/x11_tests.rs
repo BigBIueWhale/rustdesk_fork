@@ -4,8 +4,8 @@
 //! these tests run, so a thread for each connection plays the server and the clipboard's owner. It
 //! knows only the requests that a reader sends.
 
-use super::{x11::Clipboard, LinuxClipboardKind};
-use crate::{ClipboardData, ClipboardFormat};
+use super::{encode_as_png, x11::Clipboard, LinuxClipboardKind};
+use crate::{common::Error, item::Mark, ClipboardData, ClipboardFormat, ImageData, ImageRgba};
 use std::{
 	collections::VecDeque,
 	io::{self, Read, Write},
@@ -13,7 +13,10 @@ use std::{
 		linux::net::SocketAddrExt,
 		unix::net::{SocketAddr, UnixListener, UnixStream},
 	},
-	sync::{Arc, Mutex},
+	sync::{
+		atomic::{AtomicU32, Ordering},
+		Arc, Mutex,
+	},
 	thread,
 	time::{Duration, Instant},
 };
@@ -25,36 +28,25 @@ const ROOT: Window = 1;
 const OWNER: Window = 2;
 
 enum Answer {
+	Refuse,
+	/// The owner does not answer.
+	Silence,
 	Whole(Vec<u8>),
+	/// First comes the refusal of an earlier request for another target.
+	AfterLateRefusal(Vec<u8>),
 	/// The size that is announced, and the parts. An empty one ends the transfer.
 	Parts(u32, Vec<Vec<u8>>),
 }
 
-fn html() -> String {
-	"<p>0123456789</p>\n".repeat(3 * MIB / 18)
-}
-
-/// What the owner has for each target.
-fn answer(target: &str) -> Option<Answer> {
-	Some(match target {
-		"UTF8_STRING" => Answer::Whole(b"text".to_vec()),
-		"text/html" => {
-			let mut parts: Vec<_> = html().as_bytes().chunks(700_001).map(<[u8]>::to_vec).collect();
-			parts.push(Vec::new());
-			Answer::Parts(1, parts)
-		}
-		// Too large.
-		"text/rtf" => Answer::Whole(vec![b'x'; 65 * MIB]),
-		// The owner stops half way.
-		"image/svg+xml" => Answer::Parts(4000, vec![vec![b'x'; 1000]]),
-		"mark" => Answer::Whole(vec![1]),
-		_ => return None,
-	})
-}
+/// What the owner does when it is asked for a target.
+type Owner = fn(&str) -> Answer;
 
 struct Connection {
 	stream: UnixStream,
+	owner: Owner,
 	atoms: Arc<Mutex<Vec<String>>>,
+	/// The targets for which the owner was asked.
+	requests: Arc<Mutex<Vec<String>>>,
 	sequence: u16,
 	property: Option<(Atom, Vec<u8>)>,
 	parts: VecDeque<Vec<u8>>,
@@ -148,28 +140,39 @@ impl Connection {
 		self.property_event(Property::NEW_VALUE)
 	}
 
-	fn convert(&mut self, selection: Atom) -> io::Result<()> {
-		let (requestor, target, mut property) = self.transfer;
-		let name = self.atoms.lock().unwrap()[(target - FIRST_ATOM) as usize].clone();
-		match answer(&name) {
-			Some(Answer::Whole(value)) => self.write_property(target, value)?,
-			Some(Answer::Parts(announced, parts)) => {
-				self.parts = parts.into();
-				let incr = self.atom("INCR");
-				self.write_property(incr, announced.to_ne_bytes().to_vec())?;
-			}
-			None => property = 0,
-		}
+	fn answer(&mut self, selection: Atom, target: Atom, property: Atom) -> io::Result<()> {
 		let event = SelectionNotifyEvent {
 			response_type: SELECTION_NOTIFY_EVENT,
 			sequence: self.sequence,
 			time: 0,
-			requestor,
+			requestor: self.transfer.0,
 			selection,
 			target,
 			property,
 		};
 		self.stream.write_all(&<[u8; 32]>::from(event))
+	}
+
+	fn convert(&mut self, selection: Atom) -> io::Result<()> {
+		let (_, target, property) = self.transfer;
+		let name = self.atoms.lock().unwrap()[(target - FIRST_ATOM) as usize].clone();
+		self.requests.lock().unwrap().push(name.clone());
+		match (self.owner)(&name) {
+			Answer::Refuse => return self.answer(selection, target, 0),
+			Answer::Silence => return Ok(()),
+			Answer::Whole(value) => self.write_property(target, value)?,
+			Answer::AfterLateRefusal(value) => {
+				let earlier = self.atom("earlier");
+				self.answer(selection, earlier, 0)?;
+				self.write_property(target, value)?;
+			}
+			Answer::Parts(announced, parts) => {
+				self.parts = parts.into();
+				let incr = self.atom("INCR");
+				self.write_property(incr, announced.to_ne_bytes().to_vec())?;
+			}
+		}
+		self.answer(selection, target, property)
 	}
 
 	fn get_property(&mut self, delete: bool, kind: Atom, offset: u32, length: u32) -> io::Result<()> {
@@ -244,18 +247,30 @@ impl Connection {
 	}
 }
 
-#[test]
-fn a_hostile_owner_spoils_only_its_own_items() {
+type Items = Result<Option<Vec<ClipboardData>>, Error>;
+
+/// Reads the formats unless "mark" is 1. Also returns the targets that were requested, and the time.
+fn read(owner: Owner, formats: &[ClipboardFormat]) -> (Items, Vec<String>, Duration) {
+	// The display is a variable of the process, and one clipboard is shared by all of its threads.
+	static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+	static READS: AtomicU32 = AtomicU32::new(0);
+	let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
 	// The library tries this abstract socket of a display before the one in the file system.
-	let display = 50_000 + std::process::id() % 5_000;
+	let display =
+		50_000 + std::process::id() % 1_000 * 10 + READS.fetch_add(1, Ordering::Relaxed);
 	let address = SocketAddr::from_abstract_name(format!("/tmp/.X11-unix/X{display}")).unwrap();
 	let listener = UnixListener::bind_addr(&address).unwrap();
+	let requests = Arc::new(Mutex::new(Vec::new()));
+	let recorded = Arc::clone(&requests);
 	thread::spawn(move || {
 		let atoms = Arc::new(Mutex::new(Vec::new()));
 		for (stream, id) in listener.incoming().zip(1..) {
 			let connection = Connection {
 				stream: stream.unwrap(),
+				owner,
 				atoms: Arc::clone(&atoms),
+				requests: Arc::clone(&recorded),
 				sequence: 0,
 				property: None,
 				parts: VecDeque::new(),
@@ -264,29 +279,80 @@ fn a_hostile_owner_spoils_only_its_own_items() {
 			thread::spawn(move || connection.serve(id));
 		}
 	});
-	// The only test of this crate's test list that connects to a display.
 	std::env::set_var("DISPLAY", format!(":{display}"));
 	let clipboard = Clipboard::new().unwrap();
-	let formats = [
+	let mark = Mark { name: "mark", is_ours: &|data| data == [1] };
+	let started = Instant::now();
+	let items = clipboard.get_formats(Some(mark), formats, LinuxClipboardKind::Clipboard);
+	let elapsed = started.elapsed();
+	drop(clipboard);
+	let requests = requests.lock().unwrap().clone();
+	(items, requests, elapsed)
+}
+
+#[test]
+fn a_hostile_owner_spoils_only_its_own_items() {
+	const FORMATS: [ClipboardFormat; 6] = [
 		ClipboardFormat::Text,
 		ClipboardFormat::Html,
 		ClipboardFormat::Rtf,
-		ClipboardFormat::ImagePng,
 		ClipboardFormat::ImageSvg,
-		ClipboardFormat::Special("mark"),
+		ClipboardFormat::ImageRgba,
+		ClipboardFormat::ImagePng,
 	];
-	let started = Instant::now();
-	let items = clipboard.get_formats(&formats, LinuxClipboardKind::Clipboard);
-	let elapsed = started.elapsed();
-	drop(clipboard);
-
-	let items = items.unwrap();
-	assert_eq!(items.len(), formats.len());
+	fn html() -> String {
+		"<p>0123456789</p>\n".repeat(3 * MIB / 18)
+	}
+	fn png() -> Vec<u8> {
+		encode_as_png(&ImageRgba { bytes: vec![7; 16].into(), width: 2, height: 2 }).unwrap()
+	}
+	let owner = |target: &str| match target {
+		"UTF8_STRING" => Answer::AfterLateRefusal(b"text".to_vec()),
+		"text/html" => {
+			let mut parts: Vec<_> = html().as_bytes().chunks(700_001).map(<[u8]>::to_vec).collect();
+			parts.push(Vec::new());
+			Answer::Parts(1, parts)
+		}
+		// Too large.
+		"text/rtf" => Answer::Whole(vec![b'x'; 65 * MIB]),
+		// The owner stops half way.
+		"image/svg+xml" => Answer::Parts(4000, vec![vec![b'x'; 1000]]),
+		"image/png" => Answer::Whole(png()),
+		_ => Answer::Refuse,
+	};
+	let (items, requests, elapsed) = read(owner, &FORMATS);
+	let items = items.unwrap().unwrap();
+	assert_eq!(items.len(), FORMATS.len());
 	assert!(matches!(&items[0], ClipboardData::Text(text) if text == "text"));
 	assert!(matches!(&items[1], ClipboardData::Html(text) if *text == html()));
-	for index in 2..5 {
-		assert!(matches!(items[index], ClipboardData::None), "{:?}", formats[index]);
-	}
-	assert!(matches!(&items[5], ClipboardData::Special((_, data)) if *data == [1]));
+	assert!(matches!(items[2], ClipboardData::None));
+	assert!(matches!(items[3], ClipboardData::None));
+	assert!(matches!(&items[4], ClipboardData::Image(ImageData::Rgba(image)) if *image.bytes == [7; 16]));
+	assert!(matches!(&items[5], ClipboardData::Image(ImageData::Png(file)) if **file == png()));
+	// Each target is requested once, also the one that makes two formats.
+	assert_eq!(
+		requests,
+		["mark", "UTF8_STRING", "text/html", "text/rtf", "image/svg+xml", "image/png"]
+	);
 	assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+}
+
+#[test]
+fn nothing_is_read_unless_the_owner_says_that_the_clipboard_is_not_ours() {
+	let ours = |target: &str| match target {
+		"mark" => Answer::Whole(vec![1]),
+		_ => Answer::Whole(b"ours".to_vec()),
+	};
+	let (items, requests, _) = read(ours, &[ClipboardFormat::Text]);
+	assert!(items.unwrap().is_none());
+	assert_eq!(requests, ["mark"]);
+
+	let stalled = |target: &str| match target {
+		"mark" => Answer::Silence,
+		_ => Answer::Whole(b"ours".to_vec()),
+	};
+	let (items, requests, elapsed) = read(stalled, &[ClipboardFormat::Text]);
+	assert!(matches!(items, Err(Error::OwnerNotResponding)));
+	assert_eq!(requests, ["mark"]);
+	assert!(elapsed < Duration::from_secs(6), "{elapsed:?}");
 }

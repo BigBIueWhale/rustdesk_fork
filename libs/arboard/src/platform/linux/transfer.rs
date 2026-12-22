@@ -97,11 +97,7 @@ pub(super) fn receive(
 			_ => {}
 		}
 	}
-	if in_parts {
-		return Err(stopped());
-	}
-	log::info!("Time-out hit while reading the clipboard.");
-	Err(Error::ContentNotAvailable)
+	Err(Error::OwnerNotResponding)
 }
 
 /// Appends the value of the property to `data`. The server deletes it with the reply that reaches its
@@ -117,7 +113,7 @@ fn read_property(
 	let start = data.len();
 	loop {
 		if link.now() >= room.deadline {
-			return Err(stopped());
+			return Err(Error::OwnerNotResponding);
 		}
 		let received = data.len() - start;
 		let reply = link.get_property(target, (received / 4) as u32, REQUEST_LONGS)?;
@@ -156,10 +152,6 @@ fn read_property(
 fn finish(mut data: Vec<u8>) -> Vec<u8> {
 	data.shrink_to_fit();
 	data
-}
-
-fn stopped() -> Error {
-	Error::Unknown { description: "the clipboard owner did not finish the transfer".to_owned() }
 }
 
 #[cfg(test)]
@@ -351,13 +343,13 @@ mod tests {
 	fn an_owner_cannot_hold_the_reader() {
 		// It never answers.
 		let mut server = Server::new(|_| None);
-		assert!(matches!(server.receive(MIB), Err(Error::ContentNotAvailable)));
+		assert!(matches!(server.receive(MIB), Err(Error::OwnerNotResponding)));
 		assert!(server.elapsed() <= ANSWER_TIMEOUT);
 
 		// It stops half way. What has arrived is not taken for the whole.
 		let part = || Step::Write(TARGET, pattern(1000), 1);
 		let mut server = Server::new(script(vec![announce(2000), part()]));
-		assert!(matches!(server.receive(MIB), Err(Error::Unknown { .. })));
+		assert!(matches!(server.receive(MIB), Err(Error::OwnerNotResponding)));
 		assert!(server.elapsed() <= PAUSE_TIMEOUT + Duration::from_millis(10));
 
 		// It writes a byte just before each pause becomes too long.
@@ -370,7 +362,7 @@ mod tests {
 				_ => Step::Write(TARGET, vec![0], 1),
 			})
 		});
-		assert!(matches!(server.receive(MIB), Err(Error::Unknown { .. })));
+		assert!(matches!(server.receive(MIB), Err(Error::OwnerNotResponding)));
 		assert!(server.elapsed() <= Duration::from_secs(11));
 
 		// It keeps the reader busy with events.

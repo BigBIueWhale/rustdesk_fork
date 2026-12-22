@@ -12,11 +12,6 @@ use std::{
 /// whole update if it is larger (`MAX_NATIVE_CLIPBOARD_TOTAL_BYTES`), so more would lose everything.
 const MAX_READ_BYTES: usize = 64 * 1024 * 1024;
 
-/// What large items leave for small ones, each of which may take `SMALL_ITEM_BYTES` of it. The last
-/// format that RustDesk reads marks a clipboard as its own; without it, it would send that back.
-const RESERVED_BYTES: usize = 64 * 1024;
-const SMALL_ITEM_BYTES: usize = 4 * 1024;
-
 /// How long one read waits for the program that owns the clipboard, over all formats.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -33,12 +28,7 @@ pub(crate) struct Room {
 impl Room {
 	/// For a read of a single format.
 	pub(crate) fn new() -> Self {
-		Self::of(MAX_READ_BYTES, Instant::now() + READ_TIMEOUT)
-	}
-
-	fn of(left: usize, deadline: Instant) -> Self {
-		let bytes = left.saturating_sub(RESERVED_BYTES).max(left.min(SMALL_ITEM_BYTES));
-		Self { bytes, deadline }
+		Self { bytes: MAX_READ_BYTES, deadline: Instant::now() + READ_TIMEOUT }
 	}
 
 	/// The most bytes that the item may have before it is converted: UTF-16 text can be twice as long
@@ -49,22 +39,39 @@ impl Room {
 	}
 }
 
+/// A special format by which an application recognises a clipboard that it has set itself.
+#[derive(Clone, Copy)]
+pub(crate) struct Mark<'a> {
+	pub(crate) name: &'a str,
+	pub(crate) is_ours: &'a dyn Fn(&[u8]) -> bool,
+}
+
 /// Reads the formats one after another out of one budget. An item that is refused or cannot be read
 /// is `ClipboardData::None`; the others are still read. It is an error only if none could be read.
+///
+/// The mark is read before anything else can use up the time. Returns `None` if the clipboard is
+/// ours, and an error if the owner does not say.
 pub(crate) fn read_formats(
+	mark: Option<Mark<'_>>,
 	formats: &[ClipboardFormat],
 	mut read: impl FnMut(&ClipboardFormat, Room) -> Result<ClipboardData, Error>,
-) -> Result<Vec<ClipboardData>, Error> {
-	let deadline = Instant::now() + READ_TIMEOUT;
-	let mut left = MAX_READ_BYTES;
+) -> Result<Option<Vec<ClipboardData>>, Error> {
+	let mut room = Room::new();
+	if let Some(mark) = mark {
+		match read(&ClipboardFormat::Special(mark.name), room) {
+			Ok(ClipboardData::Special((_, data))) if (mark.is_ours)(&data) => return Ok(None),
+			Err(error @ (Error::OwnerNotResponding | Error::ClipboardOccupied)) => return Err(error),
+			// Some programs answer a request for any format with what they have.
+			_ => {}
+		}
+	}
 	let mut results = Vec::new();
 	let mut errors = Vec::new();
 	for format in formats {
-		let room = Room::of(left, deadline);
 		let item = read(format, room).and_then(|item| match kept(&item) {
 			bytes if bytes > room.bytes => Err(too_large(bytes)),
 			bytes => {
-				left -= bytes;
+				room.bytes -= bytes;
 				Ok(item)
 			}
 		});
@@ -82,7 +89,7 @@ pub(crate) fn read_formats(
 	}
 	match errors.pop() {
 		Some(error) if errors.len() + 1 == formats.len() => Err(error),
-		_ => Ok(results),
+		_ => Ok(Some(results)),
 	}
 }
 
@@ -297,15 +304,13 @@ mod tests {
 	}
 
 	/// Reads formats that have these sizes, and returns the sizes that were kept.
-	fn read_sizes(sizes: &[usize]) -> (Vec<Option<usize>>, usize) {
+	fn read_sizes(sizes: &[usize]) -> Vec<Option<usize>> {
 		let formats = vec![ClipboardFormat::Rtf; sizes.len()];
 		let mut sizes = sizes.iter();
-		let mut most = 0;
-		let results = read_formats(&formats, |_, room| {
+		let results = read_formats(None, &formats, |_, room| {
 			let mut data = Vec::new();
 			let size = *sizes.next().unwrap();
 			append(&mut data, &vec![b'x'; size.min(room.bytes + 1)], room.bytes)?;
-			most += data.len();
 			Ok(ClipboardData::Rtf(String::from_utf8(data).unwrap()))
 		});
 		let kept = |item: &ClipboardData| match item {
@@ -313,57 +318,86 @@ mod tests {
 			ClipboardData::None => None,
 			other => panic!("{other:?}"),
 		};
-		(results.unwrap().iter().map(kept).collect(), most)
+		results.unwrap().unwrap().iter().map(kept).collect()
 	}
 
 	#[test]
-	fn formats_share_one_budget_and_small_ones_always_fit() {
+	fn formats_share_one_budget() {
 		const MIB: usize = 1024 * 1024;
 		// The second item is refused, and everything else is kept.
-		let (kept, total) = read_sizes(&[40 * MIB, 40 * MIB, 20 * MIB, 5, 1]);
-		assert_eq!(kept, [Some(40 * MIB), None, Some(20 * MIB), Some(5), Some(1)]);
-		assert!(total <= MAX_READ_BYTES);
-		// A mark that is read last survives any items before it.
-		let largest = MAX_READ_BYTES - RESERVED_BYTES;
-		let mut sizes = vec![largest];
-		sizes.extend([usize::MAX, SMALL_ITEM_BYTES + 1]);
-		sizes.extend([SMALL_ITEM_BYTES; 8]);
-		sizes.push(1);
-		let (kept, total) = read_sizes(&sizes);
-		assert_eq!(kept[..3], [Some(largest), None, None]);
-		assert!(kept[3..].iter().all(Option::is_some));
-		assert!(total <= MAX_READ_BYTES);
+		let kept = read_sizes(&[40 * MIB, 40 * MIB, 20 * MIB, 5]);
+		assert_eq!(kept, [Some(40 * MIB), None, Some(20 * MIB), Some(5)]);
+		let kept = read_sizes(&[usize::MAX, MAX_READ_BYTES - 1, 2, 1, 1, 0]);
+		assert_eq!(kept, [None, Some(MAX_READ_BYTES - 1), None, Some(1), None, Some(0)]);
 	}
 
 	#[test]
 	fn memory_is_counted_not_length() {
 		let formats = [ClipboardFormat::Rtf, ClipboardFormat::Html];
-		let results = read_formats(&formats, |format, _| match format {
-			ClipboardFormat::Rtf => Ok(ClipboardData::Rtf(String::with_capacity(MAX_READ_BYTES))),
+		let results = read_formats(None, &formats, |format, _| match format {
+			ClipboardFormat::Rtf => Ok(ClipboardData::Rtf(String::with_capacity(MAX_READ_BYTES + 1))),
 			_ => Ok(ClipboardData::Html("kept".to_owned())),
 		});
-		let results = results.unwrap();
+		let results = results.unwrap().unwrap();
 		assert!(matches!(results[0], ClipboardData::None));
 		assert!(matches!(&results[1], ClipboardData::Html(html) if html == "kept"));
 	}
 
 	#[test]
+	fn nothing_is_read_from_our_own_clipboard_or_an_unknown_one() {
+		let mark = Mark { name: "mark", is_ours: &|data| data == [1] };
+		let read = |answer: fn() -> Result<Vec<u8>, Error>| {
+			let mut requests = Vec::new();
+			let result = read_formats(Some(mark), &[ClipboardFormat::Text], |format, _| {
+				requests.push(format!("{format:?}"));
+				match format {
+					ClipboardFormat::Text => Ok(ClipboardData::Text("text".to_owned())),
+					_ => answer().map(|data| ClipboardData::Special(("mark".to_owned(), data))),
+				}
+			});
+			(result, requests)
+		};
+		let first = "Special(\"mark\")";
+
+		let (result, requests) = read(|| Ok(vec![1]));
+		assert!(result.unwrap().is_none());
+		assert_eq!(requests, [first]);
+
+		let (result, requests) = read(|| Err(Error::OwnerNotResponding));
+		assert!(matches!(result, Err(Error::OwnerNotResponding)));
+		assert_eq!(requests, [first]);
+
+		let foreign: [fn() -> Result<Vec<u8>, Error>; 4] = [
+			|| Err(Error::ContentNotAvailable),
+			|| Err(Error::ConversionFailure),
+			|| Ok(b"text".to_vec()),
+			|| Ok(Vec::new()),
+		];
+		for answer in foreign {
+			let (result, requests) = read(answer);
+			assert!(matches!(&result.unwrap().unwrap()[..], [ClipboardData::Text(text)] if text == "text"));
+			assert_eq!(requests, [first, "Text"]);
+		}
+	}
+
+	#[test]
 	fn a_read_fails_only_if_no_format_can_be_read() {
 		let formats = [ClipboardFormat::Text, ClipboardFormat::Html];
-		assert!(read_formats(&formats, |_, room| Err(too_large(room.bytes + 1))).is_err());
-		let absent = read_formats(&formats, |format, _| match format {
+		assert!(read_formats(None, &formats, |_, room| Err(too_large(room.bytes + 1))).is_err());
+		let absent = read_formats(None, &formats, |format, _| match format {
 			ClipboardFormat::Text => Err(too_large(usize::MAX)),
 			_ => Err(Error::ContentNotAvailable),
 		});
-		assert!(matches!(absent.unwrap()[..], [ClipboardData::None, ClipboardData::None]));
+		let absent = absent.unwrap().unwrap();
+		assert!(matches!(absent[..], [ClipboardData::None, ClipboardData::None]));
 		let mut reads = 0;
-		let occupied = read_formats(&formats, |_, _| {
+		let occupied = read_formats(None, &formats, |_, _| {
 			reads += 1;
 			Err(Error::ClipboardOccupied)
 		});
 		assert!(matches!(occupied, Err(Error::ClipboardOccupied)));
 		assert_eq!(reads, 1);
-		assert!(read_formats(&[], |_, _| unreachable!()).unwrap().is_empty());
+		assert!(read_formats(None, &[], |_, _| unreachable!()).unwrap().unwrap().is_empty());
 	}
 
 	#[test]

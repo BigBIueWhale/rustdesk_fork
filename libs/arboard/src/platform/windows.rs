@@ -10,7 +10,7 @@ and conditions of the chosen license apply to this file.
 
 use crate::{
 	common::{into_unknown, private, Error, ImageData, ImageRgba},
-	item::{self, Room},
+	item::{self, Mark, Room},
 	ClipboardData, ClipboardFormat,
 };
 use clipboard_win::options;
@@ -488,10 +488,14 @@ impl<'clipboard> Get<'clipboard> {
 		Self::item(register_format_(format_name)?, room.bytes)
 	}
 
-	pub(crate) fn formats(self, formats: &[ClipboardFormat]) -> Result<Vec<ClipboardData>, Error> {
+	pub(crate) fn formats(
+		self,
+		mark: Option<Mark>,
+		formats: &[ClipboardFormat],
+	) -> Result<Option<Vec<ClipboardData>>, Error> {
 		let _clipboard_assertion = self.clipboard?;
 
-		item::read_formats(formats, |format, room| match format {
+		item::read_formats(mark, formats, |format, room| match format {
 			ClipboardFormat::Text => Self::text_(room).map(ClipboardData::Text),
 			ClipboardFormat::Rtf => Self::rtf_(room).map(ClipboardData::Rtf),
 			ClipboardFormat::Html => Self::html_(room).map(ClipboardData::Html),

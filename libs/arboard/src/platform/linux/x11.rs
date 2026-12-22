@@ -43,8 +43,8 @@ use x11rb::{
 };
 
 use super::encode_as_png;
-use super::{into_unknown, transfer, LinuxClipboardKind, WaitConfig};
-use crate::item::{self, Room};
+use super::{into_unknown, transfer, LinuxClipboardKind, Png, WaitConfig};
+use crate::item::{self, Mark, Room};
 use crate::{common::ScopeGuard, ClipboardData, ClipboardFormat, Error};
 use crate::{ImageData, ImageRgba};
 
@@ -219,13 +219,17 @@ impl transfer::Link for Receiver<'_> {
 			return Ok(None);
 		};
 		Ok(Some(match event {
-			// According to: https://tronche.com/gui/x/icccm/sec-2.html#s-2.4
-			// the property is NONE if the conversion failed, and the target must be the requested one.
-			Event::SelectionNotify(event) if event.property == NONE || event.target != self.target => {
-				transfer::Event::Refused
-			}
-			Event::SelectionNotify(event) if self.inner.kind_of(event.selection).is_some() => {
-				transfer::Event::Answered
+			// Another target is a late answer to an earlier request.
+			Event::SelectionNotify(event)
+				if event.target == self.target && self.inner.kind_of(event.selection).is_some() =>
+			{
+				// According to: https://tronche.com/gui/x/icccm/sec-2.html#s-2.4
+				// the property is NONE if the conversion failed.
+				if event.property == NONE {
+					transfer::Event::Refused
+				} else {
+					transfer::Event::Answered
+				}
 			}
 			Event::PropertyNotify(event)
 				if event.atom == self.inner.atoms.ARBOARD_CLIPBOARD
@@ -368,7 +372,7 @@ impl Inner {
 		trace!("Trying to get the clipboard data.");
 		for format in formats {
 			if Instant::now() >= room.deadline {
-				break;
+				return Err(Error::OwnerNotResponding);
 			}
 			match self.read_single(&reader, selection, *format, room) {
 				Ok(bytes) => {
@@ -860,30 +864,15 @@ impl Clipboard {
 		room: Room,
 	) -> Result<ImageData<'static>> {
 		match self.get_image_svg(selection, room) {
-			Err(Error::ContentNotAvailable) => self.get_image_png(selection, room),
+			Err(Error::ContentNotAvailable) => {
+				self.get_png(selection, room).map(|bytes| ImageData::png(bytes.into()))
+			}
 			result => result,
 		}
 	}
 
-	pub(crate) fn get_image_rgba(
-		&self,
-		selection: LinuxClipboardKind,
-		room: Room,
-	) -> Result<ImageData<'static>> {
-		let formats = [self.inner.atoms.PNG_MIME];
-		let png = Room { bytes: room.raw_bytes(), ..room };
-		let bytes = self.inner.read(&formats, selection, png)?.bytes;
-		super::decode_from_png(&bytes, room).map(ImageData::Rgba)
-	}
-
-	pub(crate) fn get_image_png(
-		&self,
-		selection: LinuxClipboardKind,
-		room: Room,
-	) -> Result<ImageData<'static>> {
-		let formats = [self.inner.atoms.PNG_MIME];
-		let bytes = self.inner.read(&formats, selection, room)?.bytes;
-		Ok(ImageData::png(bytes.into()))
+	fn get_png(&self, selection: LinuxClipboardKind, room: Room) -> Result<Vec<u8>> {
+		self.inner.read(&[self.inner.atoms.PNG_MIME], selection, room).map(|data| data.bytes)
 	}
 
 	pub(crate) fn get_image_svg(
@@ -1031,17 +1020,26 @@ impl Clipboard {
 
 	pub(crate) fn get_formats(
 		&self,
+		mark: Option<Mark>,
 		formats: &[ClipboardFormat],
 		selection: LinuxClipboardKind,
-	) -> Result<Vec<ClipboardData>, Error> {
-		item::read_formats(formats, |format, room| match format {
+	) -> Result<Option<Vec<ClipboardData>>, Error> {
+		let mut png = Png::default();
+		item::read_formats(mark, formats, |format, room| match format {
 			ClipboardFormat::Text => self.get_text(selection, room).map(ClipboardData::Text),
 			ClipboardFormat::Rtf => self.get_rtf(selection, room).map(ClipboardData::Rtf),
 			ClipboardFormat::Html => self.get_html(selection, room).map(ClipboardData::Html),
 			ClipboardFormat::ImageRgba => {
-				self.get_image_rgba(selection, room).map(ClipboardData::Image)
+				let bytes = png.read(room, |room| self.get_png(selection, room))?;
+				let image = super::decode_from_png(bytes, room)?;
+				Ok(ClipboardData::Image(ImageData::Rgba(image)))
 			}
-			ClipboardFormat::ImagePng => self.get_image_png(selection, room).map(ClipboardData::Image),
+			ClipboardFormat::ImagePng => {
+				let bytes = png.read(room, |room| self.get_png(selection, room))?;
+				let mut copy = Vec::new();
+				item::append(&mut copy, bytes, room.bytes)?;
+				Ok(ClipboardData::Image(ImageData::png(copy.into())))
+			}
 			ClipboardFormat::ImageSvg => self.get_image_svg(selection, room).map(ClipboardData::Image),
 			ClipboardFormat::FileUrl => {
 				self.get_file_urls(selection, room).map(ClipboardData::FileUrl)

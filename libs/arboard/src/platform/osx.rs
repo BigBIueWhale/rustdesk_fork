@@ -10,7 +10,7 @@ and conditions of the chosen license apply to this file.
 
 use crate::{
 	common::{into_unknown, Error, ImageData, ImageRgba},
-	item::{self, Room},
+	item::{self, Mark, Room},
 	pixels, ClipboardData, ClipboardFormat,
 };
 use objc2::{
@@ -323,7 +323,11 @@ impl<'clipboard> Get<'clipboard> {
 		})
 	}
 
-	pub(crate) fn formats(self, formats: &[ClipboardFormat]) -> Result<Vec<ClipboardData>, Error> {
+	pub(crate) fn formats(
+		self,
+		mark: Option<Mark>,
+		formats: &[ClipboardFormat],
+	) -> Result<Option<Vec<ClipboardData>>, Error> {
 		autoreleasepool(|_| {
 			let contents =
 				unsafe { self.clipboard.pasteboard.pasteboardItems() }.ok_or_else(|| {
@@ -332,7 +336,7 @@ impl<'clipboard> Get<'clipboard> {
 					}
 				})?;
 
-			item::read_formats(formats, |format, room| {
+			item::read_formats(mark, formats, |format, room| {
 				autoreleasepool(|_| self.format(&contents, format, room))
 			})
 		})

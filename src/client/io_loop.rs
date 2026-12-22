@@ -2213,7 +2213,10 @@ impl<T: InvokeUiSession> Remote<T> {
     fn send_initial_clipboard(&self, peer_version: String, peer_platform: String) {
         let sender = self.sender.clone();
         let config = self.handler.get_permission_config();
+        #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
         let conn_id = self.client_conn_id;
+        #[cfg(not(any(target_os = "windows", feature = "unix-file-copy-paste")))]
+        let conn_id = 0;
         let thread = std::thread::Builder::new().name("rustdesk-initial-clip".to_owned());
         let send = move |message| {
             if let Err(err) = sender.send(Data::Message(message)) {

@@ -352,10 +352,12 @@ static void wf_cliprdr_clear_file_response(wfClipboard *clipboard)
 #define OLE_SETCLIPBOARD 1
 #define DELAYED_RENDERING 2
 #define OLE_EMPTYCLIPBOARD 3
+#define OLE_ANNOUNCEFILES 4
 
 BOOL wf_cliprdr_init(wfClipboard *clipboard, CliprdrClientContext *cliprdr);
 BOOL wf_cliprdr_uninit(wfClipboard *clipboard, CliprdrClientContext *cliprdr);
 BOOL wf_do_empty_cliprdr(wfClipboard *clipboard);
+BOOL announce_cliprdr_files(CliprdrClientContext *context, UINT32 connID);
 
 static BOOL wf_create_file_obj(UINT32 *connID, wfClipboard *clipboard, IDataObject **ppDataObject);
 static void wf_destroy_file_obj(IDataObject *instance);
@@ -2075,6 +2077,15 @@ static LRESULT CALLBACK cliprdr_proc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM 
 			break;
 		}
 
+		case OLE_ANNOUNCEFILES:
+			DEBUG_CLIPRDR("info: OLE_ANNOUNCEFILES");
+
+			/* The files of one peer are not passed on to another. */
+			if (!is_set_by_instance(clipboard))
+				cliprdr_send_format_list(clipboard, (UINT32)lParam);
+
+			break;
+
 		case OLE_EMPTYCLIPBOARD:
 			DEBUG_CLIPRDR("info: OLE_EMPTYCLIPBOARD");
 
@@ -2466,9 +2477,7 @@ static UINT wf_cliprdr_monitor_ready(CliprdrClientContext *context,
 	if (rc != CHANNEL_RC_OK)
 		return rc;
 
-	return rc;
-	// Don't send format list here, because we don't want to paste files copied before the connection.
-	// return cliprdr_send_format_list(clipboard, monitorReady->connID);
+	return announce_cliprdr_files(context, monitorReady->connID) ? CHANNEL_RC_OK : ERROR_INTERNAL_ERROR;
 }
 
 /**
@@ -3283,6 +3292,18 @@ BOOL init_cliprdr(CliprdrClientContext *context)
 BOOL uninit_cliprdr(CliprdrClientContext *context)
 {
 	return wf_cliprdr_uninit(&clipboard, context);
+}
+
+/* Tells one connection about files that were copied before it was there. Only the thread of the window can
+ * say whose files the clipboard holds. */
+BOOL announce_cliprdr_files(CliprdrClientContext *context, UINT32 connID)
+{
+	wfClipboard *clipboard = context ? (wfClipboard *)context->Custom : NULL;
+
+	if (!clipboard || !clipboard->hwnd || connID == 0)
+		return FALSE;
+
+	return PostMessage(clipboard->hwnd, WM_CLIPRDR_MESSAGE, OLE_ANNOUNCEFILES, (LPARAM)connID);
 }
 
 /* Withdraws the files of one connection from the clipboard, if they are what it holds. */

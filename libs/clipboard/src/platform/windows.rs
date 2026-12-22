@@ -544,6 +544,10 @@ pub struct _cliprdr_client_context {
 extern "C" {
     pub(crate) fn init_cliprdr(context: *mut CliprdrClientContext) -> BOOL;
     pub(crate) fn uninit_cliprdr(context: *mut CliprdrClientContext) -> BOOL;
+    pub(crate) fn announce_cliprdr_files(
+        context: *mut CliprdrClientContext,
+        connID: UINT32,
+    ) -> BOOL;
     pub(crate) fn empty_cliprdr(context: *mut CliprdrClientContext, connID: UINT32) -> BOOL;
     pub(crate) fn release_cliprdr_files(context: *mut CliprdrClientContext, connID: UINT32);
 }
@@ -627,6 +631,13 @@ impl CliprdrServiceContext for CliprdrClientContext {
 
     fn empty_clipboard(&mut self, conn_id: i32) -> Result<bool, CliprdrError> {
         Ok(empty_clipboard(self, conn_id))
+    }
+
+    fn announce_files(&mut self, conn_id: i32) -> Result<(), CliprdrError> {
+        match unsafe { announce_cliprdr_files(self, conn_id as u32) } {
+            FALSE => Err(CliprdrError::ClipboardInternalError),
+            _ => Ok(()),
+        }
     }
 
     fn server_clip_file(&mut self, conn_id: i32, msg: ClipboardFile) -> Result<(), CliprdrError> {

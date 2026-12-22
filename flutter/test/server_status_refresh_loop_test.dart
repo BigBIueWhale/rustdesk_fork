@@ -262,6 +262,33 @@ void main() {
     expect(turns, 3);
   });
 
+  testWidgets('can be woken by what the turn after a rest finds',
+      (tester) async {
+    var isNeeded = false;
+    var turns = 0;
+    late ServerStatusRefreshLoop loop;
+    loop = ServerStatusRefreshLoop(
+      interval: interval,
+      isNeeded: () => isNeeded,
+      refresh: () async {
+        turns += 1;
+        // A session, of which nobody has told.
+        if (turns == 2) {
+          isNeeded = true;
+          loop.wake();
+        }
+      },
+      onError: (error, stackTrace) => fail('unexpected error: $error'),
+    );
+    loop.start();
+    await tester.pump(Duration.zero);
+    await tester.pump(const Duration(minutes: 1));
+    expect(turns, 2);
+    await tester.pump(interval);
+    expect(turns, 3, reason: 'it goes on, because it is needed now');
+    await loop.close();
+  });
+
   testWidgets('a window that nobody can see refreshes nothing', (tester) async {
     final binding = tester.binding;
     var turns = 0;

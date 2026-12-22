@@ -42,7 +42,7 @@ class ServerStatusRefreshLoop {
 
   static const _rest = Duration(minutes: 1);
 
-  /// The timer is that of the rest.
+  /// The timer that is set is that of the rest.
   bool _rests = false;
   Timer? _timer;
   Future<void>? _activeTurn;
@@ -86,6 +86,7 @@ class ServerStatusRefreshLoop {
     _rests = false;
     _timer = Timer(delay, () {
       _timer = null;
+      _rests = false;
       _beginTurn(initialReady);
     });
   }

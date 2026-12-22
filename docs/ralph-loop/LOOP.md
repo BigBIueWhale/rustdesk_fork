@@ -189,6 +189,10 @@ RAM-heavy slot. The slice is not done until it passes.
 Fast-forward it with `git merge --ff-only origin/master` when it is clean and no launcher is running
 from it.
 
+It holds no bulk data. Downloads, offline inputs, build outputs and harness state belong on the SSD
+(`AGENTS.md`), without exceptions for now or for later. Before you start anything that writes more than
+a few megabytes, check which disk it writes to; if that is the system disk, move it first.
+
 ## 6. Every iteration
 
 1. **Orient.** Make sure the files in section 1 are in your context. Read the ledger. Run
@@ -202,10 +206,15 @@ from it.
    question over bookkeeping.
 4. **Record each lane** in the ledger: name, agent type, agent ID, slice, owned files, worktree, start
    time, state and next action.
-5. **Wait economically** when the lanes are full (or short for a recorded reason) and nothing is left
-   to process. Use one bounded foreground wait of up to about nine minutes, then process whatever
-   arrived. Do not re-survey the repository or re-read large documents while idle.
-6. **End** an iteration in which something changed with a status of two to five lines.
+5. **Wait inside a tool call** when the lanes are full (or short for a recorded reason) and nothing is
+   left to process. Never end your turn just to wait: the Stop hook then feeds the whole prompt back at
+   once, again and again. Use a script that returns at the first new event or after 55 seconds and
+   prints only what is new: a commit in a lane, the result of a run. It costs no tokens while it
+   sleeps. Put up to three such waits in one message, and repeat. Long jobs run in the background and,
+   like the lanes, announce their own end. Do not re-survey the repository or re-read large documents
+   while idle.
+6. **End your turn** only to answer the user, or when something has changed that the user should read,
+   with a status of two to five lines.
 
 Keep the ledger short: current state only, with closed lanes compressed to one line. Git history is
 the archive.

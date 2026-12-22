@@ -288,6 +288,9 @@ impl Watcher {
 
         let (cancel_read, cancel_write) = pipe().map_err(Error::PipeCreation)?;
 
+        // From here on it may wait as long as nobody copies anything.
+        state.common.limit = None;
+
         Ok(Watcher {
             queue,
             state,
@@ -304,6 +307,16 @@ impl Watcher {
     /// call that is blocked waiting for the next selection change.
     pub fn cancel_handle(&self) -> CancelHandle {
         CancelHandle(Arc::clone(&self.cancel_write))
+    }
+
+    /// What was there already when the watcher began, without waiting. If this is asked first, [`Watcher::next_event`] tells
+    /// only of what is copied from then on. `None` if the desktop has said nothing, as some do about an empty clipboard.
+    pub fn present(&mut self) -> Option<ClipboardEvent<'_>> {
+        if self.front_matches() {
+            Some(self.take_front_event())
+        } else {
+            None
+        }
     }
 
     /// Blocks until the next selection event for the watched clipboard and seat.

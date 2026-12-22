@@ -21,7 +21,6 @@ use crate::utils::{is_text, PASSWORD_MANAGER_HINT_MIME_TYPE};
 
 /// The clipboard to operate on.
 #[derive(Copy, Clone, Eq, PartialEq, Debug, Hash, PartialOrd, Ord, Default)]
-#[cfg_attr(test, derive(proptest_derive::Arbitrary))]
 pub enum ClipboardType {
     /// The regular clipboard.
     #[default]
@@ -183,7 +182,10 @@ impl_dispatch_offer!(State, |state: &mut Self,
                              offer: data_control::Offer,
                              event| {
     if let Event::Offer { mime_type } = event {
-        state.offers.get_mut(&offer).unwrap().push(mime_type);
+        // The program that owns the copy can add a type at any time, also when the offer has been taken out for reading.
+        if let Some(mime_types) = state.offers.get_mut(&offer) {
+            mime_types.push(mime_type);
+        }
     }
 });
 
@@ -328,7 +330,7 @@ pub(crate) fn get_mime_types_internal(
 ) -> Result<Vec<String>, Error> {
     let primary = clipboard == ClipboardType::Primary;
     let (_, mut state, offer) = get_offer(primary, seat, socket_name)?;
-    Ok(state.offers.remove(&offer).unwrap())
+    Ok(state.offers.remove(&offer).unwrap_or_default())
 }
 
 /// Retrieves the clipboard contents.
@@ -387,7 +389,7 @@ pub(crate) fn get_contents_internal(
     let primary = clipboard == ClipboardType::Primary;
     let (mut queue, mut state, offer) = get_offer(primary, seat, socket_name)?;
 
-    let mime_types = state.offers.remove(&offer).unwrap();
+    let mime_types = state.offers.remove(&offer).unwrap_or_default();
     let Some(mime_type) = select_mime_type(mime_types, mime_type) else {
         return Err(Error::NoMimeType);
     };

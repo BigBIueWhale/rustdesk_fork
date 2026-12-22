@@ -1606,8 +1606,8 @@ pub mod clipboard_listener {
             utils::RawFdContainer,
         };
         use wl_clipboard_rs::{
-            paste::Seat,
-            watch::{CancelHandle, ClipboardType, Watcher},
+            paste::{Error as WaylandError, Seat},
+            watch::{CancelHandle, ClipboardEvent, ClipboardType, Watcher},
         };
 
         pub enum Master<H> {
@@ -1882,7 +1882,14 @@ pub mod clipboard_listener {
                 if std::env::var_os("WAYLAND_DISPLAY").is_some() {
                     // The same way as `arboard`: without this protocol, as in GNOME, through Xwayland.
                     match Watcher::new(ClipboardType::Regular, Seat::Unspecified) {
-                        Ok(watcher) => return Ok(Self::Wayland(WaylandMaster { watcher, handler })),
+                        Ok(mut watcher) => {
+                            // Copied before anybody listened, so it is no news, as on X11.
+                            let was_there = matches!(watcher.present(), Some(ClipboardEvent::Changed { .. }));
+                            hbb_common::log::debug!("The desktop tells of copies. Something was there before: {was_there}");
+                            return Ok(Self::Wayland(WaylandMaster { watcher, handler }));
+                        }
+                        // It is there and may only be slow. Through Xwayland, a session on Plasma would miss most copies.
+                        Err(err @ WaylandError::WaylandCommunication(_)) => return Err(native_error(err)),
                         Err(err) => hbb_common::log::debug!("The desktop does not tell of copies itself: {err}"),
                     }
                 }
@@ -1935,7 +1942,6 @@ pub mod clipboard_listener {
         }
 
         impl<H: ClipboardHandler> WaylandMaster<H> {
-            /// It begins with what is there already.
             fn run(&mut self) -> io::Result<()> {
                 while self.watcher.next_event().map_err(native_error)?.is_some() {
                     match self.handler.on_clipboard_change() {

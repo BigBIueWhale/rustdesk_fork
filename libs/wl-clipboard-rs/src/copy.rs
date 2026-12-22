@@ -4,12 +4,16 @@ use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, Cursor};
+use std::io::{self, Cursor, Write};
+use std::os::fd::OwnedFd;
 use std::sync::mpsc::sync_channel;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use std::{iter, thread};
 
-use rustix::fs::{fcntl_setfl, OFlags};
+use rustix::event::{PollFd, PollFlags, Timespec};
+use rustix::fs::{fcntl_setfl, fstat, FileType, OFlags};
+use wayland_backend::client::WaylandError;
 use wayland_client::globals::GlobalListContents;
 use wayland_client::protocol::wl_registry::WlRegistry;
 use wayland_client::protocol::wl_seat::WlSeat;
@@ -28,7 +32,6 @@ const TEXT_PLAIN_MIME: &str = "text/plain";
 
 /// The clipboard to operate on.
 #[derive(Copy, Clone, Eq, PartialEq, Debug, Hash, PartialOrd, Ord, Default)]
-#[cfg_attr(test, derive(proptest_derive::Arbitrary))]
 pub enum ClipboardType {
     /// The regular clipboard.
     #[default]
@@ -47,10 +50,8 @@ pub enum ClipboardType {
 
 /// MIME type to offer the copied data under.
 #[derive(Clone, Eq, PartialEq, Debug, Hash, PartialOrd, Ord)]
-#[cfg_attr(test, derive(proptest_derive::Arbitrary))]
 pub enum MimeType {
     /// Detect the MIME type automatically from the data.
-    #[cfg_attr(test, proptest(skip))]
     Autodetect,
     /// Offer a number of common plain text MIME types.
     Text,
@@ -60,10 +61,8 @@ pub enum MimeType {
 
 /// Source for copying.
 #[derive(Clone, Eq, PartialEq, Debug, Hash, PartialOrd, Ord)]
-#[cfg_attr(test, derive(proptest_derive::Arbitrary))]
 pub enum Source {
     /// Copy contents of the standard input.
-    #[cfg_attr(test, proptest(skip))]
     StdIn,
     /// Copy the given bytes.
     Bytes(Box<[u8]>),
@@ -255,16 +254,74 @@ struct DataSource {
     source: DataSourceStorage,
 }
 
+/// How long a program that reads our copy may pause.
+const PAUSE_TIMEOUT: Duration = Duration::from_secs(4);
+/// How many programs may read it at once. One more takes the place of the one that has been reading for the longest time.
+const MAX_READERS: usize = 16;
+
+/// A program that is reading our copy.
+struct Reader {
+    pipe: File,
+    data: DataSourceStorage,
+    written: usize,
+    deadline: Instant,
+}
+
+impl Reader {
+    fn new(pipe: OwnedFd, data: DataSourceStorage) -> io::Result<Self> {
+        // The program chooses what it hands over. Writing into a file of a file system of its own could wait for ever.
+        let kind = FileType::from_raw_mode(fstat(&pipe)?.st_mode);
+        if !matches!(kind, FileType::Fifo | FileType::Socket) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "neither a pipe nor a socket"));
+        }
+        fcntl_setfl(&pipe, OFlags::NONBLOCK)?;
+        Ok(Self {
+            pipe: File::from(pipe),
+            data,
+            written: 0,
+            deadline: Instant::now() + PAUSE_TIMEOUT,
+        })
+    }
+
+    /// Writes what has room now. `false` when it has everything, has gone, or has paused for too long.
+    fn go_on(&mut self, is_ready: bool) -> bool {
+        let rest = &self.data.0[self.written..];
+        if rest.is_empty() {
+            return false;
+        }
+        if is_ready {
+            match self.pipe.write(rest) {
+                Ok(length) => {
+                    self.written += length;
+                    self.deadline = Instant::now() + PAUSE_TIMEOUT;
+                    return length < rest.len();
+                }
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
+                // It has read as much as it needed.
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return false,
+                Err(e) => {
+                    log::debug!("A program does not take the copy: {e}");
+                    return false;
+                }
+            }
+        }
+        let is_alive = Instant::now() < self.deadline;
+        if !is_alive {
+            log::debug!("A program has asked for the copy and does not read it");
+        }
+        is_alive
+    }
+}
+
 struct State {
     common: common::State,
     got_primary_selection: bool,
-    // This bool can be set to true when serving a request: either if an error occurs, or if the
-    // number of requests to serve was limited and the last request was served.
+    // This bool can be set to true when serving a request: if the number of requests to serve was
+    // limited and the last request was served.
     should_quit: bool,
     data_sources: HashMap<String, DataSourceStorage>,
     serve_requests: ServeRequests,
-    // An error that occurred while serving a request, if any.
-    error: Option<DataSourceError>,
+    readers: Vec<Reader>,
 }
 
 delegate_dispatch!(State: [WlSeat: ()] => common::State);
@@ -318,28 +375,23 @@ impl_dispatch_source!(State, |state: &mut Self,
 
             // I'm not sure if it's the compositor's responsibility to check that the mime type is
             // valid. Let's check here just in case.
-            let data_source = match state.data_sources.get_mut(&mime_type) {
-                Some(source) => source,
+            let data = match state.data_sources.get(&mime_type) {
+                Some(data) => data.clone(),
                 None => {
                     return;
                 }
             };
 
-            let copy_result = || {
-                // Clear O_NONBLOCK, otherwise io::copy() will stop halfway.
-                fcntl_setfl(&fd, OFlags::empty()).map_err(io::Error::from)?;
-                let mut target_file = File::from(fd);
-
-                let mut source_content = Cursor::new(&data_source.0);
-                io::copy(&mut source_content, &mut target_file).map(drop)
-            };
-
-            // EPIPE means the destination closed the pipe early, which is valid
-            // behavior (e.g. the pasting program only read as much as it needed).
-            match copy_result() {
-                Ok(()) => {}
-                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {}
-                Err(e) => state.error = Some(DataSourceError::Copy(e)),
+            // `serve` writes to all of them side by side, so none keeps the others waiting.
+            match Reader::new(fd, data) {
+                Ok(reader) => {
+                    if state.readers.len() == MAX_READERS {
+                        state.readers.remove(0);
+                    }
+                    state.readers.push(reader);
+                }
+                // Its own fault, and no reason to take the copy from the others.
+                Err(e) => log::debug!("A program cannot be given the copy: {e}"),
             }
 
             // Reading the password-manager hint doesn't count toward serve_requests.
@@ -353,7 +405,7 @@ impl_dispatch_source!(State, |state: &mut Self,
                 false
             };
 
-            if done || state.error.is_some() {
+            if done {
                 state.should_quit = true;
                 source.destroy();
             }
@@ -563,11 +615,9 @@ impl PreparedCopy {
     /// This function **blocks** until all requests are served or the clipboard is taken over by
     /// some other application.
     pub fn serve(mut self) -> Result<(), Error> {
-        // Loop until we're done.
-        while !self.state.should_quit {
-            self.queue
-                .blocking_dispatch(&mut self.state)
-                .map_err(Error::WaylandCommunication)?;
+        // Loop until we're done. Whoever is reading then still gets the whole copy.
+        while !self.state.should_quit || !self.state.readers.is_empty() {
+            self.wait()?;
 
             // Check if all sources have been destroyed.
             let all_destroyed = self.sources.iter().all(|x| !x.is_alive());
@@ -576,11 +626,44 @@ impl PreparedCopy {
             }
         }
 
-        // Check if an error occurred during data transfer.
-        if let Some(err) = self.state.error.take() {
-            return Err(Error::Paste(err));
-        }
+        Ok(())
+    }
 
+    /// Waits for the desktop and for the programs that are reading, and goes on with whichever is ready.
+    fn wait(&mut self) -> Result<(), Error> {
+        let (queue, state) = (&mut self.queue, &mut self.state);
+        if queue.dispatch_pending(state).map_err(Error::WaylandCommunication)? > 0 {
+            return Ok(());
+        }
+        queue.flush().map_err(|e| Error::WaylandCommunication(e.into()))?;
+        let Some(guard) = queue.prepare_read() else {
+            return Ok(());
+        };
+
+        let pause_ends = state.readers.iter().map(|reader| reader.deadline).min();
+        let timeout = pause_ends.map(|end| {
+            // Rounded up, so that it is over afterwards.
+            let left = end.saturating_duration_since(Instant::now()) + Duration::from_millis(1);
+            Timespec { tv_sec: left.as_secs() as _, tv_nsec: left.subsec_nanos() as _ }
+        });
+        let desktop = guard.connection_fd();
+        let mut waits = vec![PollFd::new(&desktop, PollFlags::IN)];
+        waits.extend(state.readers.iter().map(|reader| PollFd::new(&reader.pipe, PollFlags::OUT)));
+        match rustix::event::poll(&mut waits, timeout.as_ref()) {
+            Ok(_) | Err(rustix::io::Errno::INTR) => {}
+            Err(e) => return Err(Error::WaylandCommunication(WaylandError::Io(e.into()).into())),
+        }
+        let mut are_ready = waits.iter().map(|wait| !wait.revents().is_empty()).collect::<Vec<_>>().into_iter();
+        drop(waits);
+
+        if are_ready.next() == Some(true) {
+            match guard.read() {
+                Ok(_) => {}
+                Err(WaylandError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) => return Err(Error::WaylandCommunication(e.into())),
+            }
+        }
+        state.readers.retain_mut(|reader| reader.go_on(are_ready.next().unwrap_or(false)));
         Ok(())
     }
 }
@@ -642,7 +725,7 @@ fn get_devices(
         should_quit: false,
         data_sources: HashMap::new(),
         serve_requests: ServeRequests::default(),
-        error: None,
+        readers: Vec::new(),
     };
 
     // Retrieve all seat names.
@@ -964,6 +1047,9 @@ fn prepare_copy_internal(
         })
         .collect::<Vec<_>>();
 
+    // From here on it may wait as long as nobody wants to paste.
+    state.common.limit = None;
+
     Ok(PreparedCopy {
         queue,
         state,
@@ -1047,18 +1133,21 @@ pub(crate) fn copy_internal(
         // To receive errors from prepare_copy, use a channel.
         let (tx, rx) = sync_channel(1);
 
-        thread::spawn(
-            move || match prepare_copy_internal(options, sources, socket_name) {
-                Ok(prepared_copy) => {
-                    // prepare_copy completed successfully, report that.
-                    drop(tx.send(None));
+        thread::Builder::new()
+            .name("clipboard-copy".to_owned())
+            .spawn(
+                move || match prepare_copy_internal(options, sources, socket_name) {
+                    Ok(prepared_copy) => {
+                        // prepare_copy completed successfully, report that.
+                        drop(tx.send(None));
 
-                    // There's nobody listening for errors at this point, just drop it.
-                    drop(prepared_copy.serve());
-                }
-                Err(err) => drop(tx.send(Some(err))),
-            },
-        );
+                        // There's nobody listening for errors at this point, just drop it.
+                        drop(prepared_copy.serve());
+                    }
+                    Err(err) => drop(tx.send(Some(err))),
+                },
+            )
+            .map_err(|e| Error::WaylandCommunication(WaylandError::Io(e).into()))?;
 
         if let Some(err) = rx.recv().unwrap() {
             return Err(err);

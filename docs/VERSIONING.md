@@ -57,7 +57,8 @@ uninstall the first when you try builds.
 
 1. Finish the source. [HARDENING_STATUS.md](../HARDENING_STATUS.md) must be true, and nothing marked **first** may be open for a system
    that gets a package.
-2. Look up known holes in the libraries: `scripts/audit.sh`, `scripts/dart-audit.sh` and [NATIVE-CODEC-WATCH.md](NATIVE-CODEC-WATCH.md).
+2. Look up known holes in the libraries: `scripts/known-holes`, the Java libraries of the Android app by hand, and
+   [NATIVE-CODEC-WATCH.md](NATIVE-CODEC-WATCH.md).
 3. Raise `FORK_VERSION` and add the heading with today's date to `CHANGELOG.md`.
 4. Run `scripts/fast check` and the tests, commit, and push.
 5. Build from that commit: `scripts/build deb` for Debian, `scripts/build apk` for Android.

@@ -232,7 +232,6 @@ readonly GIT_TEMPLATE_DIR=$GIT_RUNTIME_ROOT/usr/share/git-core/templates
 readonly TAR_BIN=/usr/bin/tar
 readonly FLOCK_BIN=/usr/bin/flock
 readonly FIXED_ARCHIVE_HELPER="$SCRIPT_DIR/online-fixed-archive-output.py"
-readonly OSV_PUB_DISCOVERY_HELPER="$SCRIPT_DIR/discover-osv-pub-database.py"
 readonly ANDROID_EMULATOR_DISCOVERY_HELPER="$SCRIPT_DIR/discover-android-emulator-inputs.py"
 readonly RUST_ANDROID_X86_DISCOVERY_HELPER="$SCRIPT_DIR/discover-rust-android-x86-input.py"
 readonly CARGO_VENDOR_OUTPUT_HELPER="$SCRIPT_DIR/online-cargo-vendor-output.py"
@@ -245,6 +244,7 @@ readonly VS_LAYOUT_RECORD="$SCRIPT_DIR/windows-vs-layout-record.tsv"
 readonly RETIRED_ONLINE_INPUT_ROOT="$ONLINE_STATE_ROOT/retired"
 readonly ONLINE_CANDIDATE_ROOT="$ONLINE_STATE_ROOT/candidates"
 readonly WINDOWS_EVALUATION_ROOT="$ONLINE_CANDIDATE_ROOT/windows-evaluation"
+readonly NEXT_RUST_ROOT="$ONLINE_CANDIDATE_ROOT/rust-next"
 readonly ANDROID_EMULATOR_CANDIDATE_ROOT="$ONLINE_CANDIDATE_ROOT/android-emulator"
 readonly VCPKG_FIXED_ARCHIVE_MANIFEST="$REPO_ROOT/res/vcpkg/libvpx/fixed-archive-acquisition-v1.txt"
 readonly FLUTTER_PEER_PACKAGE_MANIFEST="$SCRIPT_DIR/smoke-xvfb-packages.tsv"
@@ -507,20 +507,6 @@ readonly -a ANDROID_BUILD_FIXED_ARCHIVE_ARGS=(
     "$SHA256_VCPKG_120DEAC3"
     "github.com,codeload.github.com,release-assets.githubusercontent.com,objects.githubusercontent.com"
 )
-readonly -a DART_AUDIT_FIXED_INPUT_ARGS=(
-    --entry
-    "dart-audit-inputs/Pub-all.zip"
-    "https://storage.googleapis.com/storage/v1/b/osv-vulnerabilities/o/Pub%2Fall.zip?alt=media&generation=${OSV_DB_PUB_GENERATION}"
-    "$OSV_DB_PUB_SIZE"
-    "$OSV_DB_PUB_SHA256"
-    "storage.googleapis.com"
-    --entry
-    "dart-audit-inputs/osv-scanner"
-    "https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}/osv-scanner_linux_amd64"
-    "$OSV_SCANNER_SIZE"
-    "$OSV_SCANNER_SHA256"
-    "github.com,release-assets.githubusercontent.com,objects.githubusercontent.com"
-)
 readonly -a WIX_NUGET_FIXED_ARCHIVE_ARGS=(
     --entry
     "wix-nuget-packages/wixtoolset.firewall.wixext.${WIX_NUGET_VERSION}.nupkg"
@@ -578,6 +564,51 @@ readonly -a WINDOWS_GOLDEN_FIXED_ARCHIVE_ARGS=(
     "github.com,release-assets.githubusercontent.com,objects.githubusercontent.com"
 )
 # The Windows of the build and test VMs.
+# For Linux, for the installer of Windows, and the standard libraries of the systems that we only cross-compile for.
+readonly -a NEXT_RUST_ARGS=(
+    --entry
+    "rust-${NEXT_RUST_VERSION}-x86_64-pc-windows-msvc.msi"
+    "https://static.rust-lang.org/dist/${NEXT_RUST_DATE}/rust-${NEXT_RUST_VERSION}-x86_64-pc-windows-msvc.msi"
+    "$SIZE_NEXT_RUST_WINDOWS_INSTALLER"
+    "$SHA256_NEXT_RUST_WINDOWS_INSTALLER"
+    "static.rust-lang.org"
+    --entry
+    "rust-${NEXT_RUST_VERSION}-x86_64-unknown-linux-gnu.tar.xz"
+    "https://static.rust-lang.org/dist/${NEXT_RUST_DATE}/rust-${NEXT_RUST_VERSION}-x86_64-unknown-linux-gnu.tar.xz"
+    "$SIZE_NEXT_RUST_LINUX"
+    "$SHA256_NEXT_RUST_LINUX"
+    "static.rust-lang.org"
+    --entry
+    "rust-std-${NEXT_RUST_VERSION}-aarch64-apple-darwin.tar.xz"
+    "https://static.rust-lang.org/dist/${NEXT_RUST_DATE}/rust-std-${NEXT_RUST_VERSION}-aarch64-apple-darwin.tar.xz"
+    "$SIZE_NEXT_RUST_STD_MACOS"
+    "$SHA256_NEXT_RUST_STD_MACOS"
+    "static.rust-lang.org"
+    --entry
+    "rust-std-${NEXT_RUST_VERSION}-aarch64-apple-ios.tar.xz"
+    "https://static.rust-lang.org/dist/${NEXT_RUST_DATE}/rust-std-${NEXT_RUST_VERSION}-aarch64-apple-ios.tar.xz"
+    "$SIZE_NEXT_RUST_STD_IOS"
+    "$SHA256_NEXT_RUST_STD_IOS"
+    "static.rust-lang.org"
+    --entry
+    "rust-std-${NEXT_RUST_VERSION}-aarch64-linux-android.tar.xz"
+    "https://static.rust-lang.org/dist/${NEXT_RUST_DATE}/rust-std-${NEXT_RUST_VERSION}-aarch64-linux-android.tar.xz"
+    "$SIZE_NEXT_RUST_STD_ANDROID"
+    "$SHA256_NEXT_RUST_STD_ANDROID"
+    "static.rust-lang.org"
+    --entry
+    "rust-std-${NEXT_RUST_VERSION}-x86_64-linux-android.tar.xz"
+    "https://static.rust-lang.org/dist/${NEXT_RUST_DATE}/rust-std-${NEXT_RUST_VERSION}-x86_64-linux-android.tar.xz"
+    "$SIZE_NEXT_RUST_STD_ANDROID_X86_64"
+    "$SHA256_NEXT_RUST_STD_ANDROID_X86_64"
+    "static.rust-lang.org"
+    --entry
+    "rust-std-${NEXT_RUST_VERSION}-x86_64-pc-windows-msvc.tar.xz"
+    "https://static.rust-lang.org/dist/${NEXT_RUST_DATE}/rust-std-${NEXT_RUST_VERSION}-x86_64-pc-windows-msvc.tar.xz"
+    "$SIZE_NEXT_RUST_STD_WINDOWS"
+    "$SHA256_NEXT_RUST_STD_WINDOWS"
+    "static.rust-lang.org"
+)
 readonly -a WINDOWS_EVALUATION_ARGS=(
     --entry
     "win11.iso"
@@ -1341,7 +1372,7 @@ vendor_cargo() {
 # final name. The host independently checks every exact length/digest before a
 # descriptor-relative no-clobber publication. The admitted manifests are the
 # fourteen toolchain/installer archives, the exact seven-archive Android build
-# projection, the two Dart-audit rebuild inputs, the vcpkg/Xvfb/AT-SPI full-peer
+# projection, the vcpkg/Xvfb/AT-SPI full-peer
 # projection, six signed WiX packages, 35 vcpkg source/tool distfiles, the
 # Windows target's standard library, the vcpkg program and the Build Tools
 # layout for Windows, the Windows medium, and the one dated Debian systemd image.
@@ -1492,9 +1523,9 @@ archive_bundle_tool() {
     case "$kind" in
         android-build) archive_args=("${ANDROID_BUILD_FIXED_ARCHIVE_ARGS[@]}") ;;
         android-emulator) archive_args=("${ANDROID_EMULATOR_FIXED_ARCHIVE_ARGS[@]}") ;;
-        dart-audit) archive_args=("${DART_AUDIT_FIXED_INPUT_ARGS[@]}") ;;
         flutter-peer) archive_args=("${FLUTTER_PEER_FIXED_ARCHIVE_ARGS[@]}") ;;
         flutter-test) archive_args=("${FLUTTER_TEST_FIXED_ARCHIVE_ARGS[@]}") ;;
+        next-rust) archive_args=("${NEXT_RUST_ARGS[@]}") ;;
         rust-android-x86) archive_args=("${RUST_ANDROID_X86_FIXED_ARCHIVE_ARGS[@]}") ;;
         rust-test) archive_args=("${RUST_TEST_FIXED_ARCHIVE_ARGS[@]}") ;;
         systemd) archive_args=("${SYSTEMD_SMOKE_IMAGE_ARGS[@]}") ;;
@@ -1681,6 +1712,12 @@ stage_windows_evaluation_media() {
         "pinned Windows evaluation medium"
 }
 
+# Beside the present compiler, which stays in use until the move to this one is done.
+stage_next_rust() {
+    require_candidate_directory "$NEXT_RUST_ROOT"
+    stage_archive_bundle next-rust "$NEXT_RUST_ROOT" .rustdesk-next-rust "pinned archives of the next Rust compiler"
+}
+
 stage_rust_test_inputs() {
     verify_or_load_deb_builder_image
     stage_archive_bundle rust-test "$ONLINE_DIR" .rustdesk-rust-test-archive \
@@ -1794,62 +1831,6 @@ stage_android_build_inputs() {
     stage_cargo_ndk
     stage_android_sdk
     log "canonical Android producer outputs are acquired and individually checked; no-NIC workload transport remains separate"
-}
-
-validate_dart_audit_inputs() {
-    local builder="$ANDROID_BUILDER_CONFIG_ID"
-    require_online_fetch_builder_image android-builder "$builder"
-    online_docker_run_offline \
-        --mount "type=bind,source=$SCRIPT_DIR/dart-audit-image-input.py,target=/authority/dart-audit-image-input.py,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$ONLINE_DIR/dart-audit-inputs/osv-scanner,target=/inputs/osv-scanner,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$ONLINE_DIR/dart-audit-inputs/Pub-all.zip,target=/inputs/Pub-all.zip,readonly,bind-recursive=disabled" \
-        "$(online_fetch_builder_runtime_ref "$builder")" \
-        /usr/bin/python3 -I -S /authority/dart-audit-image-input.py \
-        --scanner /inputs/osv-scanner \
-        --scanner-size "$OSV_SCANNER_SIZE" \
-        --scanner-sha256 "$OSV_SCANNER_SHA256" \
-        --database /inputs/Pub-all.zip \
-        --database-size "$OSV_DB_PUB_SIZE" \
-        --database-sha256 "$OSV_DB_PUB_SHA256" \
-        --database-md5 "$OSV_DB_PUB_MD5_BASE64" \
-        --database-crc32c "$OSV_DB_PUB_CRC32C_BASE64" \
-        --database-records "$OSV_DB_PUB_RECORDS" \
-        --database-uncompressed-bytes "$OSV_DB_PUB_UNCOMPRESSED_BYTES"
-}
-
-stage_dart_audit_inputs() {
-    stage_archive_bundle dart-audit "$ONLINE_DIR" .rustdesk-dart-audit-inputs \
-        "fixed Dart advisory image inputs"
-    validate_dart_audit_inputs \
-        || die "Dart advisory image inputs failed their independent structural validation"
-}
-
-maintenance_discover_osv_pub_database() {
-    local builder="$ANDROID_BUILDER_CONFIG_ID"
-    local validator="$SCRIPT_DIR/dart-audit-image-input.py"
-    local validator_sha256
-    verify_or_load_online_fetch_builder_image android-builder "$builder"
-    require_online_fetch_builder_image android-builder "$builder"
-    for source in "$OSV_PUB_DISCOVERY_HELPER" "$validator"; do
-        [ -f "$source" ] && [ ! -L "$source" ] \
-            || die "OSV Pub discovery source is absent or ambiguous: $source"
-    done
-    validator_sha256="$(/usr/bin/sha256sum "$validator" | /usr/bin/awk '{print $1}')"
-    online_docker_run_offline \
-        --mount "type=bind,source=$validator,target=/authority/dart-audit-image-input.py,readonly,bind-recursive=disabled" \
-        "$(online_fetch_builder_runtime_ref "$builder")" \
-        /usr/bin/python3 -I -S /authority/dart-audit-image-input.py --self-test
-    online_docker_run_offline \
-        --mount "type=bind,source=$OSV_PUB_DISCOVERY_HELPER,target=/authority/discover-osv-pub-database.py,readonly,bind-recursive=disabled" \
-        "$(online_fetch_builder_runtime_ref "$builder")" \
-        /usr/bin/python3 -I -S /authority/discover-osv-pub-database.py --self-test
-    online_docker_run_archive_acquisition \
-        --mount "type=bind,source=$OSV_PUB_DISCOVERY_HELPER,target=/authority/discover-osv-pub-database.py,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$validator,target=/authority/dart-audit-image-input.py,readonly,bind-recursive=disabled" \
-        "$(online_fetch_builder_runtime_ref "$builder")" \
-        /usr/bin/python3 -I -S /authority/discover-osv-pub-database.py \
-            --validator /authority/dart-audit-image-input.py \
-            --validator-sha256 "$validator_sha256"
 }
 
 maintenance_discover_android_emulator_inputs() {
@@ -2804,159 +2785,6 @@ verify_or_load_apple_check_image() {
         --archive "$ONLINE_DIR/verifier-images/apple-check.docker.tar.gz" \
         --archive-sha "$SHA256_APPLE_CHECK_IMAGE_ARCHIVE" \
         --archive-size "$SIZE_APPLE_CHECK_IMAGE_ARCHIVE" \
-        "${args[@]}"
-}
-
-dart_audit_contract_spec_args() {
-    [ "$#" -eq 2 ] || die "internal Dart advisory specification error"
-    local role="$1" expected_id="$2"
-    printf '%s\0' \
-        --role "$role" \
-        --expected-id "$expected_id" \
-        --base "ubuntu:18.04@${SHA256_BASEIMAGE_UBUNTU_1804}" \
-        --dockerfile-sha "$SHA256_DART_AUDIT_DOCKERFILE" \
-        --scanner-sha "$OSV_SCANNER_SHA256" \
-        --scanner-version "$OSV_SCANNER_VERSION" \
-        --scalibr-version "$OSV_SCALIBR_VERSION" \
-        --scanner-commit "$OSV_SCANNER_COMMIT" \
-        --scanner-built-at "$OSV_SCANNER_BUILT_AT" \
-        --database-sha "$OSV_DB_PUB_SHA256" \
-        --database-size "$OSV_DB_PUB_SIZE" \
-        --database-capture-epoch "$OSV_DB_PUB_CAPTURE_EPOCH" \
-        --database-generation "$OSV_DB_PUB_GENERATION"
-}
-
-dart_audit_image_spec_args() {
-    dart_audit_contract_spec_args dart-audit "$DART_AUDIT_IMAGE_ID"
-    printf '%s\0' \
-        --config-id "$DART_AUDIT_IMAGE_CONFIG_ID" \
-        --manifest-id "$DART_AUDIT_IMAGE_MANIFEST_ID"
-}
-
-dart_audit_candidate_spec_args() {
-    [ "$#" -eq 1 ] || die "internal Dart advisory candidate specification error"
-    dart_audit_contract_spec_args dart-audit-candidate "$1"
-}
-
-require_dart_audit_recipe_pins() {
-    local names=(
-        SHA256_BASEIMAGE_UBUNTU_1804 SHA256_DART_AUDIT_DOCKERFILE
-        OSV_SCANNER_SHA256 OSV_SCANNER_VERSION OSV_SCALIBR_VERSION
-        OSV_SCANNER_COMMIT OSV_SCANNER_BUILT_AT
-        OSV_DB_PUB_SHA256 OSV_DB_PUB_SIZE OSV_DB_PUB_CAPTURE_EPOCH
-        OSV_DB_PUB_GENERATION
-    )
-    local name
-    for name in "${names[@]}"; do require_image_pin "$name"; done
-    [ "$(/usr/bin/sha256sum "$SCRIPT_DIR/Dockerfile.dart-audit" | /usr/bin/awk '{print $1}')" \
-       = "$SHA256_DART_AUDIT_DOCKERFILE" ] \
-        || die "current Dart advisory Dockerfile differs from the archived image recipe"
-    [[ "$OSV_DB_PUB_CAPTURE_EPOCH" =~ ^[1-9][0-9]*$ ]] \
-        || die "Dart advisory source-date epoch is malformed"
-}
-
-require_dart_audit_image_pins() {
-    require_dart_audit_recipe_pins
-    local names=(
-        DART_AUDIT_IMAGE_ID DART_AUDIT_IMAGE_CONFIG_ID
-        DART_AUDIT_IMAGE_MANIFEST_ID
-    )
-    local name
-    for name in "${names[@]}"; do require_image_pin "$name"; done
-}
-
-verify_or_load_dart_audit_image() {
-    require_dart_audit_image_pins
-    require_image_pin SHA256_DART_AUDIT_IMAGE_ARCHIVE
-    require_image_pin SIZE_DART_AUDIT_IMAGE_ARCHIVE
-    case "$SIZE_DART_AUDIT_IMAGE_ARCHIVE" in
-        0|*[!0-9]*|'') die "SIZE_DART_AUDIT_IMAGE_ARCHIVE is not one positive decimal integer" ;;
-    esac
-    local args=()
-    mapfile -d '' args < <(dart_audit_image_spec_args)
-    online_image_provenance verify-load \
-        --publication-index-runtime \
-        --archive "$ONLINE_DIR/verifier-images/dart-audit.docker.tar.gz" \
-        --archive-sha "$SHA256_DART_AUDIT_IMAGE_ARCHIVE" \
-        --archive-size "$SIZE_DART_AUDIT_IMAGE_ARCHIVE" \
-        "${args[@]}"
-}
-
-rust_audit_contract_spec_args() {
-    [ "$#" -eq 2 ] || die "internal Rust advisory contract specification error"
-    local role="$1" expected_id="$2"
-    printf '%s\0' \
-        --role "$role" \
-        --expected-id "$expected_id" \
-        --base "rust:${RUST_AUDIT_RUST_VERSION}-bookworm@${RUST_AUDIT_BASE_IMAGE_DIGEST}" \
-        --dockerfile-sha "$SHA256_RUST_AUDIT_DOCKERFILE" \
-        --rust-version "$RUST_AUDIT_RUST_VERSION" \
-        --rustc-version "$RUST_AUDIT_RUSTC_VERSION" \
-        --cargo-audit-version "$CARGO_AUDIT_VERSION" \
-        --cargo-deny-version "$CARGO_DENY_VERSION" \
-        --cargo-audit-tag-object "$CARGO_AUDIT_TAG_OBJECT" \
-        --cargo-audit-source-commit "$CARGO_AUDIT_SOURCE_COMMIT" \
-        --cargo-audit-source-tree "$CARGO_AUDIT_SOURCE_TREE" \
-        --cargo-audit-source-archive-sha "$SHA256_CARGO_AUDIT_SOURCE_ARCHIVE" \
-        --cargo-audit-signing-key-fingerprint "$CARGO_AUDIT_SIGNING_KEY_FINGERPRINT" \
-        --cargo-deny-tag-object "$CARGO_DENY_TAG_OBJECT" \
-        --cargo-deny-source-commit "$CARGO_DENY_SOURCE_COMMIT" \
-        --cargo-deny-source-tree "$CARGO_DENY_SOURCE_TREE" \
-        --cargo-deny-source-archive-sha "$SHA256_CARGO_DENY_SOURCE_ARCHIVE" \
-        --cargo-audit-sha "$SHA256_RUST_AUDIT_CARGO_AUDIT" \
-        --cargo-deny-sha "$SHA256_RUST_AUDIT_CARGO_DENY" \
-        --advisory-db-sha "$ADVISORY_DB_COMMIT" \
-        --advisory-db-epoch "$ADVISORY_DB_COMMIT_EPOCH"
-}
-
-rust_audit_image_spec_args() {
-    rust_audit_contract_spec_args rust-audit "$RUST_AUDIT_IMAGE_ID"
-    printf '%s\0' \
-        --config-id "$RUST_AUDIT_IMAGE_CONFIG_ID" \
-        --manifest-id "$RUST_AUDIT_IMAGE_MANIFEST_ID"
-}
-
-rust_audit_candidate_spec_args() {
-    [ "$#" -eq 1 ] || die "internal Rust advisory candidate specification error"
-    rust_audit_contract_spec_args rust-audit-candidate "$1"
-}
-
-require_rust_audit_image_pins() {
-    local names=(
-        RUST_AUDIT_IMAGE_ID RUST_AUDIT_IMAGE_CONFIG_ID
-        RUST_AUDIT_IMAGE_MANIFEST_ID RUST_AUDIT_BASE_IMAGE_DIGEST
-        SHA256_RUST_AUDIT_DOCKERFILE
-        RUST_AUDIT_RUST_VERSION RUST_AUDIT_RUSTC_VERSION
-        CARGO_AUDIT_VERSION CARGO_DENY_VERSION
-        CARGO_AUDIT_TAG_OBJECT CARGO_AUDIT_SOURCE_COMMIT
-        CARGO_AUDIT_SOURCE_TREE SHA256_CARGO_AUDIT_SOURCE_ARCHIVE
-        CARGO_AUDIT_SIGNING_KEY_FINGERPRINT
-        CARGO_DENY_TAG_OBJECT CARGO_DENY_SOURCE_COMMIT
-        CARGO_DENY_SOURCE_TREE SHA256_CARGO_DENY_SOURCE_ARCHIVE
-        SHA256_RUST_AUDIT_CARGO_AUDIT SHA256_RUST_AUDIT_CARGO_DENY
-        ADVISORY_DB_COMMIT ADVISORY_DB_COMMIT_EPOCH
-    )
-    local name
-    for name in "${names[@]}"; do require_image_pin "$name"; done
-    [ "$(/usr/bin/sha256sum "$SCRIPT_DIR/Dockerfile.audit" | /usr/bin/awk '{print $1}')" \
-       = "$SHA256_RUST_AUDIT_DOCKERFILE" ] \
-        || die "current Rust advisory Dockerfile differs from the archived image recipe"
-}
-
-verify_or_load_rust_audit_image() {
-    require_rust_audit_image_pins
-    require_image_pin SHA256_RUST_AUDIT_IMAGE_ARCHIVE
-    require_image_pin SIZE_RUST_AUDIT_IMAGE_ARCHIVE
-    case "$SIZE_RUST_AUDIT_IMAGE_ARCHIVE" in
-        0|*[!0-9]*|'') die "SIZE_RUST_AUDIT_IMAGE_ARCHIVE is not one positive decimal integer" ;;
-    esac
-    local args=()
-    mapfile -d '' args < <(rust_audit_image_spec_args)
-    online_image_provenance verify-load \
-        --publication-index-runtime \
-        --archive "$ONLINE_DIR/verifier-images/rust-audit.docker.tar.gz" \
-        --archive-sha "$SHA256_RUST_AUDIT_IMAGE_ARCHIVE" \
-        --archive-size "$SIZE_RUST_AUDIT_IMAGE_ARCHIVE" \
         "${args[@]}"
 }
 
@@ -3995,383 +3823,6 @@ maintenance_promote_apple_check_image_candidate() {
         || die "promoted Apple check archive verification failed"
     "$FLOCK_BIN" --unlock "$lock_fd" \
         || die "cannot release the Apple check image archive lock"
-    exec {lock_fd}<&-
-    printf 'promotion_state=%s\n' "$promotion_state"
-    printf 'promoted=%s\n' "$final"
-}
-
-prepare_dart_audit_build_context() {
-    [ "$#" -eq 1 ] || die "internal Dart advisory context preparation error"
-    local context="$1"
-    [ ! -e "$context" ] && [ ! -L "$context" ] \
-        || die "private Dart advisory build context already exists"
-    /usr/bin/install -d -m 0700 "$context"
-    /usr/bin/install -m 0400 \
-        "$SCRIPT_DIR/Dockerfile.dart-audit" "$context/Dockerfile.dart-audit"
-    /usr/bin/install -m 0400 \
-        "$ONLINE_DIR/dart-audit-inputs/osv-scanner" "$context/osv-scanner"
-    /usr/bin/install -m 0400 \
-        "$ONLINE_DIR/dart-audit-inputs/Pub-all.zip" "$context/Pub-all.zip"
-    [ "$(/usr/bin/find "$context" -mindepth 1 -maxdepth 1 -type f | /usr/bin/wc -l)" -eq 3 ] \
-        && [ -z "$(/usr/bin/find "$context" -mindepth 1 -maxdepth 1 ! -type f -print -quit)" ] \
-        || die "private Dart advisory build context has an unexpected inventory"
-    [ "$(/usr/bin/stat -c '%u:%g:%a' "$context")" \
-       = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "private Dart advisory build context metadata differs"
-    [ "$(/usr/bin/stat -c '%u:%g:%a:%h' "$context/Dockerfile.dart-audit")" \
-       = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:400:1" ] \
-        || die "private Dart advisory Dockerfile metadata differs"
-    [ "$(/usr/bin/sha256sum "$context/Dockerfile.dart-audit" | /usr/bin/awk '{print $1}')" \
-       = "$SHA256_DART_AUDIT_DOCKERFILE" ] \
-        || die "private Dart advisory Dockerfile bytes differ"
-    [ "$(/usr/bin/sha256sum "$context/osv-scanner" | /usr/bin/awk '{print $1}')" \
-       = "$OSV_SCANNER_SHA256" ] \
-        || die "private Dart advisory scanner bytes differ"
-    [ "$(/usr/bin/sha256sum "$context/Pub-all.zip" | /usr/bin/awk '{print $1}')" \
-       = "$OSV_DB_PUB_SHA256" ] \
-        || die "private Dart advisory database bytes differ"
-}
-
-build_dart_audit_image() {
-    [ "$#" -eq 2 ] || die "internal Dart advisory build error"
-    local context="$1" tag="$2"
-    online_buildx_build \
-        --network=none --pull=false --no-cache \
-        --platform=linux/amd64 --provenance=mode=max \
-        --output=type=docker,rewrite-timestamp=true \
-        --build-arg "BASE_DIGEST=${SHA256_BASEIMAGE_UBUNTU_1804}" \
-        --build-arg "SOURCE_DATE_EPOCH=${OSV_DB_PUB_CAPTURE_EPOCH}" \
-        --build-arg "OSV_SCANNER_VERSION=${OSV_SCANNER_VERSION}" \
-        --build-arg "OSV_SCANNER_SHA256=${OSV_SCANNER_SHA256}" \
-        --build-arg "OSV_DB_PUB_SHA256=${OSV_DB_PUB_SHA256}" \
-        --build-arg "OSV_DB_PUB_SIZE=${OSV_DB_PUB_SIZE}" \
-        --build-arg "OSV_DB_PUB_CAPTURE_EPOCH=${OSV_DB_PUB_CAPTURE_EPOCH}" \
-        --build-arg "OSV_DB_PUB_GENERATION=${OSV_DB_PUB_GENERATION}" \
-        --build-arg "DART_AUDIT_DOCKERFILE_SHA256=${SHA256_DART_AUDIT_DOCKERFILE}" \
-        --tag "$tag" \
-        --file "$context/Dockerfile.dart-audit" \
-        "$context"
-}
-
-capture_dart_audit_rebuild() {
-    [ "$#" -eq 2 ] || die "internal Dart advisory rebuild capture error"
-    local output="$1" expected_id="$2"
-    local args=()
-    mapfile -d '' args < <(dart_audit_candidate_spec_args "$expected_id")
-    online_image_provenance maintenance-capture \
-        --output "$output" "${args[@]}"
-}
-
-maintenance_build_dart_audit_image_candidate() {
-    require_dart_audit_recipe_pins
-    require_image_pin OSV_SCANNER_SIZE
-    stage_dart_audit_inputs
-    local directory="$ONLINE_DIR/verifier-images"
-    local context="$ONLINE_FETCH_TMP/dart-audit-build-context"
-    local first_archive="$ONLINE_FETCH_TMP/dart-audit-rebuild-a.docker.tar.gz"
-    local second_archive="$directory/.dart-audit-candidate.docker.tar.gz.part"
-    local candidate="$directory/dart-audit-candidate.docker.tar.gz"
-    local tag="rd-dart-audit-candidate:provenance-v1"
-    local base_identity first_id second_id first_result second_result
-    local first_manifest second_manifest first_config second_config
-    local archive_sha archive_size lock_fd
-    if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
-        /usr/bin/install -d -m 0700 "$directory"
-    fi
-    [ -d "$directory" ] && [ ! -L "$directory" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$directory")" \
-           = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "Dart advisory image archive root is not current-user-private mode 0700"
-    exec {lock_fd}<"$directory" \
-        || die "cannot open the Dart advisory image archive root for locking"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another Dart advisory image archive transaction owns the archive root"
-    [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
-        || die "Dart advisory candidate archive already exists"
-    [ ! -e "$second_archive" ] && [ ! -L "$second_archive" ] \
-        || die "stale Dart advisory candidate publication staging exists"
-
-    online_docker pull --platform=linux/amd64 \
-        "ubuntu:18.04@${SHA256_BASEIMAGE_UBUNTU_1804}" >/dev/null
-    base_identity="$(
-        online_docker image inspect --format '{{.Id}}|{{.Os}}|{{.Architecture}}' \
-            "ubuntu:18.04@${SHA256_BASEIMAGE_UBUNTU_1804}"
-    )" || die "cannot inspect the exact Dart advisory base image"
-    [ "$base_identity" = "${SHA256_BASEIMAGE_UBUNTU_1804}|linux|amd64" ] \
-        || die "the local Dart advisory base image differs from its exact Linux/amd64 pin"
-    prepare_dart_audit_build_context "$context"
-
-    build_dart_audit_image "$context" "$tag"
-    first_id="$(online_docker image inspect --format '{{.Id}}' "$tag")" \
-        || die "cannot resolve the first Dart advisory rebuild"
-    first_result="$(capture_dart_audit_rebuild "$first_archive" "$first_id")" \
-        || die "first Dart advisory rebuild capture failed"
-
-    build_dart_audit_image "$context" "$tag"
-    second_id="$(online_docker image inspect --format '{{.Id}}' "$tag")" \
-        || die "cannot resolve the second Dart advisory rebuild"
-    second_result="$(capture_dart_audit_rebuild "$second_archive" "$second_id")" \
-        || die "second Dart advisory rebuild capture failed"
-
-    first_manifest="$(image_capture_field "$first_result" manifest_id)"
-    second_manifest="$(image_capture_field "$second_result" manifest_id)"
-    first_config="$(image_capture_field "$first_result" config_id)"
-    second_config="$(image_capture_field "$second_result" config_id)"
-    [ "$first_manifest:$first_config" = "$second_manifest:$second_config" ] \
-        || die "independent Dart advisory rebuilds produced different runtime identities"
-    archive_sha="$(image_capture_field "$second_result" sha256)"
-    archive_size="$(image_capture_field "$second_result" bytes)"
-    online_image_provenance maintenance-rename-noreplace \
-        --source "$second_archive" --destination "$candidate" \
-        || die "Dart advisory candidate publication failed"
-    /usr/bin/rm -f -- "$first_archive" \
-        || die "cannot retire the first verified Dart advisory rebuild archive"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the Dart advisory image archive lock"
-    exec {lock_fd}<&-
-    printf 'DART_AUDIT_IMAGE_ID="%s"\n' "$second_id"
-    printf 'DART_AUDIT_IMAGE_CONFIG_ID="%s"\n' "$second_config"
-    printf 'DART_AUDIT_IMAGE_MANIFEST_ID="%s"\n' "$second_manifest"
-    printf 'SHA256_DART_AUDIT_IMAGE_ARCHIVE="%s"\n' "$archive_sha"
-    printf 'SIZE_DART_AUDIT_IMAGE_ARCHIVE="%s"\n' "$archive_size"
-    printf 'reproducible_runtime=%s\n' "$second_manifest:$second_config"
-    printf 'candidate=%s\n' "$candidate"
-}
-
-maintenance_promote_dart_audit_image_candidate() {
-    require_dart_audit_image_pins
-    require_image_pin SHA256_DART_AUDIT_IMAGE_ARCHIVE
-    require_image_pin SIZE_DART_AUDIT_IMAGE_ARCHIVE
-    case "$SIZE_DART_AUDIT_IMAGE_ARCHIVE" in
-        0|*[!0-9]*|'') die "SIZE_DART_AUDIT_IMAGE_ARCHIVE is not one positive decimal integer" ;;
-    esac
-    local directory="$ONLINE_DIR/verifier-images"
-    local candidate="$directory/dart-audit-candidate.docker.tar.gz"
-    local final="$directory/dart-audit.docker.tar.gz"
-    local lock_fd promotion_state args=()
-    [ -d "$directory" ] && [ ! -L "$directory" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$directory")" \
-           = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "Dart advisory image archive root is not current-user-private mode 0700"
-    exec {lock_fd}<"$directory" \
-        || die "cannot open the Dart advisory image archive root for locking"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another Dart advisory image archive transaction owns the archive root"
-    mapfile -d '' args < <(dart_audit_image_spec_args)
-    if [ -f "$candidate" ] && [ ! -L "$candidate" ] \
-       && [ ! -e "$final" ] && [ ! -L "$final" ]; then
-        online_image_provenance verify-archive \
-            --archive "$candidate" \
-            --archive-sha "$SHA256_DART_AUDIT_IMAGE_ARCHIVE" \
-            --archive-size "$SIZE_DART_AUDIT_IMAGE_ARCHIVE" \
-            "${args[@]}" \
-            || die "Dart advisory candidate differs from the final pins"
-        online_image_provenance maintenance-rename-noreplace \
-            --source "$candidate" --destination "$final" \
-            || die "Dart advisory candidate promotion failed"
-        promotion_state=renamed
-    elif [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
-         && [ -f "$final" ] && [ ! -L "$final" ]; then
-        promotion_state=resumed
-    else
-        die "Dart advisory promotion requires exactly one safe candidate or final archive"
-    fi
-    online_image_provenance verify-load \
-        --publication-index-runtime \
-        --archive "$final" \
-        --archive-sha "$SHA256_DART_AUDIT_IMAGE_ARCHIVE" \
-        --archive-size "$SIZE_DART_AUDIT_IMAGE_ARCHIVE" \
-        "${args[@]}" \
-        || die "promoted Dart advisory archive verification failed"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the Dart advisory image archive lock"
-    exec {lock_fd}<&-
-    printf 'promotion_state=%s\n' "$promotion_state"
-    printf 'promoted=%s\n' "$final"
-}
-
-build_rust_audit_image() {
-    [ "$#" -eq 2 ] || die "internal Rust advisory build error"
-    local context="$1" tag="$2"
-    online_buildx_build \
-        --network=default --pull=true --no-cache \
-        --platform=linux/amd64 --provenance=mode=max \
-        --output=type=docker,rewrite-timestamp=true \
-        --build-arg "RUST_AUDIT_RUST_VERSION=${RUST_AUDIT_RUST_VERSION}" \
-        --build-arg "BASE_DIGEST=${RUST_AUDIT_BASE_IMAGE_DIGEST}" \
-        --build-arg "SOURCE_DATE_EPOCH=${ADVISORY_DB_COMMIT_EPOCH}" \
-        --build-arg "CARGO_AUDIT_VERSION=${CARGO_AUDIT_VERSION}" \
-        --build-arg "CARGO_DENY_VERSION=${CARGO_DENY_VERSION}" \
-        --build-arg "CARGO_AUDIT_TAG_OBJECT=${CARGO_AUDIT_TAG_OBJECT}" \
-        --build-arg "CARGO_AUDIT_SOURCE_COMMIT=${CARGO_AUDIT_SOURCE_COMMIT}" \
-        --build-arg "CARGO_AUDIT_SOURCE_TREE=${CARGO_AUDIT_SOURCE_TREE}" \
-        --build-arg "SHA256_CARGO_AUDIT_SOURCE_ARCHIVE=${SHA256_CARGO_AUDIT_SOURCE_ARCHIVE}" \
-        --build-arg "CARGO_DENY_TAG_OBJECT=${CARGO_DENY_TAG_OBJECT}" \
-        --build-arg "CARGO_DENY_SOURCE_COMMIT=${CARGO_DENY_SOURCE_COMMIT}" \
-        --build-arg "CARGO_DENY_SOURCE_TREE=${CARGO_DENY_SOURCE_TREE}" \
-        --build-arg "SHA256_CARGO_DENY_SOURCE_ARCHIVE=${SHA256_CARGO_DENY_SOURCE_ARCHIVE}" \
-        --build-arg "ADVISORY_DB_SHA=${ADVISORY_DB_COMMIT}" \
-        --build-arg "ADVISORY_DB_COMMIT_EPOCH=${ADVISORY_DB_COMMIT_EPOCH}" \
-        --tag "$tag" \
-        --file "$context/Dockerfile.audit" \
-        "$context"
-}
-
-capture_rust_audit_rebuild() {
-    [ "$#" -eq 2 ] || die "internal Rust advisory rebuild capture error"
-    local output="$1" expected_id="$2"
-    local args=()
-    mapfile -d '' args < <(rust_audit_candidate_spec_args "$expected_id")
-    online_image_provenance maintenance-capture \
-        --output "$output" "${args[@]}"
-}
-
-maintenance_build_rust_audit_image_candidate() {
-    local names=(
-        RUST_AUDIT_BASE_IMAGE_DIGEST
-        RUST_AUDIT_RUST_VERSION RUST_AUDIT_RUSTC_VERSION
-        CARGO_AUDIT_VERSION CARGO_DENY_VERSION
-        CARGO_AUDIT_TAG_OBJECT CARGO_AUDIT_SOURCE_COMMIT
-        CARGO_AUDIT_SOURCE_TREE SHA256_CARGO_AUDIT_SOURCE_ARCHIVE
-        CARGO_AUDIT_SIGNING_KEY_FINGERPRINT
-        CARGO_DENY_TAG_OBJECT CARGO_DENY_SOURCE_COMMIT
-        CARGO_DENY_SOURCE_TREE SHA256_CARGO_DENY_SOURCE_ARCHIVE
-        SHA256_RUST_AUDIT_CARGO_AUDIT SHA256_RUST_AUDIT_CARGO_DENY
-        ADVISORY_DB_COMMIT ADVISORY_DB_COMMIT_EPOCH
-        SHA256_RUST_AUDIT_DOCKERFILE
-    )
-    local name first_id second_id first_result second_result
-    local first_manifest second_manifest first_config second_config
-    local archive_sha archive_size lock_fd
-    local tag="rd-rust-audit-candidate:provenance-v1"
-    local context="$ONLINE_FETCH_TMP/rust-audit-build-context"
-    local directory="$ONLINE_DIR/verifier-images"
-    local first_archive="$directory/.rust-audit-rebuild-a.docker.tar.gz.part"
-    local second_archive="$directory/.rust-audit-candidate.docker.tar.gz.part"
-    local candidate="$directory/rust-audit-candidate.docker.tar.gz"
-    for name in "${names[@]}"; do require_image_pin "$name"; done
-    [ "$(/usr/bin/sha256sum "$SCRIPT_DIR/Dockerfile.audit" | /usr/bin/awk '{print $1}')" \
-       = "$SHA256_RUST_AUDIT_DOCKERFILE" ] \
-        || die "Rust advisory Dockerfile differs from its pin"
-    [ ! -e "$context" ] && [ ! -L "$context" ] \
-        || die "private Rust advisory build context already exists"
-    /usr/bin/install -d -m 0700 "$context"
-    /usr/bin/install -m 0400 \
-        "$SCRIPT_DIR/Dockerfile.audit" "$context/Dockerfile.audit"
-    [ "$(/usr/bin/find "$context" -mindepth 1 -maxdepth 1 -type f | /usr/bin/wc -l)" -eq 1 ] \
-        && [ -z "$(/usr/bin/find "$context" -mindepth 1 -maxdepth 1 ! -type f -print -quit)" ] \
-        || die "private Rust advisory build context has an unexpected inventory"
-    [ "$(/usr/bin/stat -c '%u:%g:%a' "$context")" \
-       = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "private Rust advisory build context metadata differs"
-    [ "$(/usr/bin/stat -c '%u:%g:%a:%h' "$context/Dockerfile.audit")" \
-       = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:400:1" ] \
-        || die "private Rust advisory Dockerfile metadata differs"
-    [ "$(/usr/bin/sha256sum "$context/Dockerfile.audit" | /usr/bin/awk '{print $1}')" \
-       = "$SHA256_RUST_AUDIT_DOCKERFILE" ] \
-        || die "private Rust advisory Dockerfile bytes differ"
-    if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
-        /usr/bin/install -d -m 0700 "$directory"
-    fi
-    [ -d "$directory" ] && [ ! -L "$directory" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$directory")" \
-           = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "Rust advisory image archive root is not current-user-private mode 0700"
-    exec {lock_fd}<"$directory" \
-        || die "cannot open the Rust advisory image archive root for locking"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another Rust advisory image archive transaction owns the archive root"
-    [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
-        || die "Rust advisory candidate archive already exists"
-    [ ! -e "$first_archive" ] && [ ! -L "$first_archive" ] \
-        || die "stale first Rust advisory rebuild staging exists"
-    [ ! -e "$second_archive" ] && [ ! -L "$second_archive" ] \
-        || die "stale Rust advisory candidate publication staging exists"
-
-    build_rust_audit_image "$context" "$tag"
-    first_id="$(online_docker image inspect --format '{{.Id}}' "$tag")" \
-        || die "cannot resolve the first Rust advisory rebuild"
-    first_result="$(capture_rust_audit_rebuild "$first_archive" "$first_id")" \
-        || die "first Rust advisory rebuild capture failed"
-
-    build_rust_audit_image "$context" "$tag"
-    second_id="$(online_docker image inspect --format '{{.Id}}' "$tag")" \
-        || die "cannot resolve the second Rust advisory rebuild"
-    second_result="$(capture_rust_audit_rebuild "$second_archive" "$second_id")" \
-        || die "second Rust advisory rebuild capture failed"
-
-    first_manifest="$(image_capture_field "$first_result" manifest_id)"
-    second_manifest="$(image_capture_field "$second_result" manifest_id)"
-    first_config="$(image_capture_field "$first_result" config_id)"
-    second_config="$(image_capture_field "$second_result" config_id)"
-    [ "$first_manifest:$first_config" = "$second_manifest:$second_config" ] \
-        || die "independent Rust advisory rebuilds produced different runtime identities: first=$first_manifest:$first_config second=$second_manifest:$second_config"
-    archive_sha="$(image_capture_field "$second_result" sha256)"
-    archive_size="$(image_capture_field "$second_result" bytes)"
-    online_image_provenance maintenance-rename-noreplace \
-        --source "$second_archive" --destination "$candidate" \
-        || die "Rust advisory candidate publication failed"
-    /usr/bin/rm -f -- "$first_archive" \
-        || die "cannot retire the first verified Rust advisory rebuild archive"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the Rust advisory image archive lock"
-    exec {lock_fd}<&-
-    printf 'RUST_AUDIT_IMAGE_ID="%s"\n' "$second_id"
-    printf 'RUST_AUDIT_IMAGE_CONFIG_ID="%s"\n' "$second_config"
-    printf 'RUST_AUDIT_IMAGE_MANIFEST_ID="%s"\n' "$second_manifest"
-    printf 'SHA256_RUST_AUDIT_IMAGE_ARCHIVE="%s"\n' "$archive_sha"
-    printf 'SIZE_RUST_AUDIT_IMAGE_ARCHIVE="%s"\n' "$archive_size"
-    printf 'reproducible_runtime=%s\n' "$second_manifest:$second_config"
-    printf 'candidate=%s\n' "$candidate"
-}
-
-maintenance_promote_rust_audit_image_candidate() {
-    require_rust_audit_image_pins
-    require_image_pin SHA256_RUST_AUDIT_IMAGE_ARCHIVE
-    require_image_pin SIZE_RUST_AUDIT_IMAGE_ARCHIVE
-    case "$SIZE_RUST_AUDIT_IMAGE_ARCHIVE" in
-        0|*[!0-9]*|'') die "SIZE_RUST_AUDIT_IMAGE_ARCHIVE is not one positive decimal integer" ;;
-    esac
-    local directory="$ONLINE_DIR/verifier-images"
-    local candidate="$directory/rust-audit-candidate.docker.tar.gz"
-    local final="$directory/rust-audit.docker.tar.gz"
-    local lock_fd promotion_state args=()
-    [ -d "$directory" ] && [ ! -L "$directory" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$directory")" \
-           = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "Rust advisory image archive root is not current-user-private mode 0700"
-    exec {lock_fd}<"$directory" \
-        || die "cannot open the Rust advisory image archive root for locking"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another Rust advisory image archive transaction owns the archive root"
-    mapfile -d '' args < <(rust_audit_image_spec_args)
-    if [ -f "$candidate" ] && [ ! -L "$candidate" ] \
-       && [ ! -e "$final" ] && [ ! -L "$final" ]; then
-        online_image_provenance verify-archive \
-            --archive "$candidate" \
-            --archive-sha "$SHA256_RUST_AUDIT_IMAGE_ARCHIVE" \
-            --archive-size "$SIZE_RUST_AUDIT_IMAGE_ARCHIVE" \
-            "${args[@]}" \
-            || die "Rust advisory candidate differs from the final pins"
-        online_image_provenance maintenance-rename-noreplace \
-            --source "$candidate" --destination "$final" \
-            || die "Rust advisory candidate promotion failed"
-        promotion_state=renamed
-    elif [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
-         && [ -f "$final" ] && [ ! -L "$final" ]; then
-        promotion_state=resumed
-    else
-        die "Rust advisory promotion requires exactly one safe candidate or final archive"
-    fi
-    online_image_provenance verify-load \
-        --publication-index-runtime \
-        --archive "$final" \
-        --archive-sha "$SHA256_RUST_AUDIT_IMAGE_ARCHIVE" \
-        --archive-size "$SIZE_RUST_AUDIT_IMAGE_ARCHIVE" \
-        "${args[@]}" \
-        || die "promoted Rust advisory archive verification failed"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the Rust advisory image archive lock"
     exec {lock_fd}<&-
     printf 'promotion_state=%s\n' "$promotion_state"
     printf 'promoted=%s\n' "$final"
@@ -6522,6 +5973,11 @@ main() {
             stage_windows_golden_inputs
             return 0
             ;;
+        --next-rust)
+            [ "$#" -eq 1 ] || die "--next-rust takes no arguments"
+            stage_next_rust
+            return 0
+            ;;
         --windows-evaluation-media)
             [ "$#" -eq 1 ] || die "--windows-evaluation-media takes no arguments"
             stage_windows_evaluation_media
@@ -6614,26 +6070,6 @@ main() {
             maintenance_promote_apple_check_image_candidate
             return 0
             ;;
-        --maintenance-build-dart-audit-image-candidate)
-            [ "$#" -eq 1 ] || die "--maintenance-build-dart-audit-image-candidate takes no arguments"
-            maintenance_build_dart_audit_image_candidate
-            return 0
-            ;;
-        --maintenance-promote-dart-audit-image-candidate)
-            [ "$#" -eq 1 ] || die "--maintenance-promote-dart-audit-image-candidate takes no arguments"
-            maintenance_promote_dart_audit_image_candidate
-            return 0
-            ;;
-        --maintenance-build-rust-audit-image-candidate)
-            [ "$#" -eq 1 ] || die "--maintenance-build-rust-audit-image-candidate takes no arguments"
-            maintenance_build_rust_audit_image_candidate
-            return 0
-            ;;
-        --maintenance-promote-rust-audit-image-candidate)
-            [ "$#" -eq 1 ] || die "--maintenance-promote-rust-audit-image-candidate takes no arguments"
-            maintenance_promote_rust_audit_image_candidate
-            return 0
-            ;;
         --maintenance-discover-devcheck-image)
             [ "$#" -eq 1 ] || die "--maintenance-discover-devcheck-image takes no arguments"
             maintenance_discover_devcheck_image
@@ -6647,12 +6083,6 @@ main() {
         --maintenance-stage-polkit-runtime-candidate)
             [ "$#" -eq 1 ] || die "--maintenance-stage-polkit-runtime-candidate takes no arguments"
             maintenance_stage_polkit_runtime_candidate
-            return 0
-            ;;
-        --maintenance-discover-osv-pub-database)
-            [ "$#" -eq 1 ] \
-                || die "--maintenance-discover-osv-pub-database takes no arguments"
-            maintenance_discover_osv_pub_database
             return 0
             ;;
         --maintenance-discover-android-emulator-inputs)
@@ -6692,11 +6122,6 @@ main() {
         --maintenance-promote-devcheck-image-candidate)
             [ "$#" -eq 1 ] || die "--maintenance-promote-devcheck-image-candidate takes no arguments"
             maintenance_promote_devcheck_image_candidate
-            return 0
-            ;;
-        --dart-audit-inputs)
-            [ "$#" -eq 1 ] || die "--dart-audit-inputs takes no arguments"
-            stage_dart_audit_inputs
             return 0
             ;;
         --rust-test-inputs)
@@ -6740,16 +6165,6 @@ main() {
             verify_or_load_apple_check_image
             return 0
             ;;
-        --dart-audit-image)
-            [ "$#" -eq 1 ] || die "--dart-audit-image takes no arguments"
-            verify_or_load_dart_audit_image
-            return 0
-            ;;
-        --rust-audit-image)
-            [ "$#" -eq 1 ] || die "--rust-audit-image takes no arguments"
-            verify_or_load_rust_audit_image
-            return 0
-            ;;
         --maintenance-print-online-closure)
             [ "$#" -eq 1 ] || die "--maintenance-print-online-closure takes no arguments"
             python3 "$LIB_DIR/online-input-provenance.py" maintenance-print-root --tree "$ONLINE_DIR"
@@ -6772,8 +6187,6 @@ main() {
             load_builder_images
             verify_or_load_devcheck_image
             verify_or_load_apple_check_image
-            verify_or_load_dart_audit_image
-            verify_or_load_rust_audit_image
             require_online_complete
             return 0
             ;;
@@ -6783,15 +6196,12 @@ main() {
             return 0
             ;;
         '') ;;
-        *) die "usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--windows-evaluation-media|--dart-audit-inputs|--maintenance-discover-osv-pub-database|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|--maintenance-build-deb-builder-bootstrap-candidate|--maintenance-build-android-builder-bootstrap-candidate|--maintenance-build-win-helper-bootstrap-candidate|--maintenance-promote-deb-builder-bootstrap-candidate|--maintenance-promote-android-builder-bootstrap-candidate|--maintenance-promote-win-helper-bootstrap-candidate|--maintenance-build-deb-builder-certified-candidate|--maintenance-promote-deb-builder-certified-candidate|--maintenance-build-android-builder-certified-candidate|--maintenance-promote-android-builder-certified-candidate|--maintenance-build-win-helper-certified-candidate|--maintenance-promote-win-helper-certified-candidate|--maintenance-discover-devcheck-image|--maintenance-build-devcheck-image-candidate|--maintenance-promote-devcheck-image-candidate|--maintenance-build-apple-check-image-candidate|--maintenance-promote-apple-check-image-candidate|--maintenance-build-dart-audit-image-candidate|--maintenance-promote-dart-audit-image-candidate|--maintenance-build-rust-audit-image-candidate|--maintenance-promote-rust-audit-image-candidate|--devcheck-image|--apple-check-image|--dart-audit-image|--rust-audit-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]" ;;
+        *) die "usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--next-rust|--windows-evaluation-media|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|--maintenance-build-deb-builder-bootstrap-candidate|--maintenance-build-android-builder-bootstrap-candidate|--maintenance-build-win-helper-bootstrap-candidate|--maintenance-promote-deb-builder-bootstrap-candidate|--maintenance-promote-android-builder-bootstrap-candidate|--maintenance-promote-win-helper-bootstrap-candidate|--maintenance-build-deb-builder-certified-candidate|--maintenance-promote-deb-builder-certified-candidate|--maintenance-build-android-builder-certified-candidate|--maintenance-promote-android-builder-certified-candidate|--maintenance-build-win-helper-certified-candidate|--maintenance-promote-win-helper-certified-candidate|--maintenance-discover-devcheck-image|--maintenance-build-devcheck-image-candidate|--maintenance-promote-devcheck-image-candidate|--maintenance-build-apple-check-image-candidate|--maintenance-promote-apple-check-image-candidate|--devcheck-image|--apple-check-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]" ;;
     esac
     log "online-fetch: materializing the SHA-256-verified ./online/inputs cache (R-B10)"
     load_builder_images
     verify_or_load_devcheck_image
     verify_or_load_apple_check_image
-    verify_or_load_dart_audit_image
-    verify_or_load_rust_audit_image
-    stage_dart_audit_inputs
     stage_fixed_archives
     vendor_cargo
     verify_online_glob_cardinality

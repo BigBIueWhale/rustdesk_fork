@@ -47,9 +47,8 @@ elif [ "${MODE:-}" = android-storage-key-tests ]; then
     readonly VM_STORAGE_PROFILE=android-storage-key
 else
     case "${MODE:-}" in
-        cm-file-replay|dart-audit|\
-        debian-systemd-lifecycle|harness-tests|\
-        linux-service-receiver-tests|rust-audit|rust-tests|transaction)
+        cm-file-replay|debian-systemd-lifecycle|harness-tests|\
+        linux-service-receiver-tests|rust-tests|transaction)
             readonly VM_STORAGE_PROFILE=standard
             ;;
         *) fail 'VM workload has no admitted storage profile' ;;

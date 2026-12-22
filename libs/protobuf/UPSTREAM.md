@@ -25,6 +25,9 @@ unknown fields instead of storing them. `src/coded_input_stream/mod.rs` counts t
 size of all nested messages of a parse and refuses more than 128 MiB with `OverMemoryLimit`
 (`src/error.rs`).
 
+`src/rt/packed.rs` counts a negative value of a repeated enum as ten bytes, as it is written. Upstream counts five, also
+in its newest state of 2026-12-22, and then nobody can read the message.
+
 The original SHA-256 of `buf_read_iter.rs` is
 `2cba31136e56dd63c9a17d1bf4627f430b2ed3ddb35abf4479f57bcb912cdb4e`.
 The original `coded_input_stream/mod.rs` SHA-256 is

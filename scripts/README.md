@@ -146,7 +146,7 @@ bulk data to any other disk.
 whether the commit has landed. Builds publish to `vm/artifacts/<kind>/<commit>/`
 on the SSD; the tests of the Linux service read that cache and accept only artifacts of landed
 commits. Each kind keeps 16 builds. A new one takes the place of the oldest that no run holds
-([vm-artifact-cache.py](./vm-artifact-cache.py)). The Dart and Rust audits require pushed master. A lane
+([vm-artifact-cache.py](./vm-artifact-cache.py)). A lane
 never writes the shared boot cache.
 
 Create the worktree with `umask 022`, or run `chmod -R go-w` on it once: the
@@ -260,7 +260,6 @@ every file that is in place against its pin.
 | [apple-check.sh](./apple-check.sh) | the type check for macOS and iOS, for `scripts/fast check macos ios` |
 | [known-holes](./known-holes) | compares the Rust and Dart packages with the holes that are publicly known today, and says how far the origins of our own copies and of Git packages have moved on; needs the network |
 | [native-codec-watch.sh](./native-codec-watch.sh) | pins of the libraries in C |
-| [audit.sh](./audit.sh), [dart-audit.sh](./dart-audit.sh) | the scanners of before, whose databases have expired |
 | [release](./release) | makes the draft of a release from finished packages; [how](../docs/VERSIONING.md#preparing-a-release) |
 | [package-identity.py](./package-identity.py) | [versions](../docs/VERSIONING.md) |
 | [gen-android-keystore.sh](./gen-android-keystore.sh) | a new [signing key](../docs/ANDROID-SIGNING-RECOVERY.md) for Android |

@@ -282,7 +282,7 @@ case "$REQUEST" in
     --maintenance-discover-gradle-dependencies|\
     --maintenance-stage-flutter-engine-sources|\
     --flutter-peer-archives|--fixed-archives|\
-    __full__|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--windows-evaluation-media|--dart-audit-inputs|--maintenance-discover-osv-pub-database|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|\
+    __full__|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--next-rust|--windows-evaluation-media|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|\
     --maintenance-build-deb-builder-bootstrap-candidate|\
     --maintenance-acquire-verifier-media-kernel|\
     --maintenance-build-android-builder-bootstrap-candidate|\
@@ -302,11 +302,7 @@ case "$REQUEST" in
     --maintenance-promote-devcheck-image-candidate|\
     --maintenance-build-apple-check-image-candidate|\
     --maintenance-promote-apple-check-image-candidate|\
-    --maintenance-build-dart-audit-image-candidate|\
-    --maintenance-promote-dart-audit-image-candidate|\
-    --maintenance-build-rust-audit-image-candidate|\
-    --maintenance-promote-rust-audit-image-candidate|\
-    --devcheck-image|--apple-check-image|--dart-audit-image|--rust-audit-image|\
+    --devcheck-image|--apple-check-image|\
     --maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|\
     --maintenance-write-online-closure|\
     --verify-offline-inputs|--debian-systemd-smoke-image|__authority_smoke__) ;;

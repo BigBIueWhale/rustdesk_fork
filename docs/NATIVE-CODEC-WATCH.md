@@ -3,7 +3,7 @@
 The program contains four libraries written in C that read data of others: libsodium (encryption), libvpx (video), libyuv (pictures) and opus
 (sound). They are built from source, with our patches, from the recipes in `res/vcpkg`. `scripts/pins.env` names each version and its SHA-512.
 
-`scripts/audit.sh` and `scripts/dart-audit.sh` do not see these libraries. **Before each release, and when you read about a hole, look at the
+`scripts/known-holes` does not see these libraries. **Before each release, and when you read about a hole, look at the
 places below by hand.** A hole that a hostile computer can reach has to be corrected before a release.
 `scripts/native-codec-watch.sh` only checks that recipes, pins and archives fit together.
 

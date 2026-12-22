@@ -302,9 +302,12 @@ impl Capturer {
             if self.display.area.id != NO_DISPLAY {
                 return err;
             }
-            let text = format!(
-                "gets no picture of this desktop from the kernel ({err}). With an NVIDIA card, nvidia_drm.modeset=1 is needed"
-            );
+            let text = match client::displays() {
+                Err(err) if err.kind() != io::ErrorKind::NotFound => {
+                    format!("gets no picture of this desktop from the kernel: {err}")
+                }
+                _ => "gets no picture of this desktop from the kernel. With an NVIDIA card, nvidia_drm.modeset=1 is needed".to_owned(),
+            };
             io::Error::new(io::ErrorKind::Unsupported, text)
         })?;
         for attempt in 1.. {

@@ -1431,8 +1431,8 @@ async fn probe_cm_receive_cleanup_failure(
             Some(message::Union::FileResponse(response)) => match response.union {
                 Some(file_response::Union::Error(error)) if error.id == id => {
                     if error.file_num == 0
-                        && error.error.contains("partial receive cleanup failed")
-                        && error.error.contains("Permission denied")
+                        && error.error.contains("the incomplete file could not be removed")
+                        && error.error.contains("no permission to write here")
                         && (!digest_refusal || error.error.contains("is already being received"))
                     {
                         if digest_refusal {
@@ -1570,7 +1570,7 @@ async fn probe_direct_read_failure(stream: &mut FramedStream, report: &mut Strin
                     listed = true;
                 }
                 Some(file_response::Union::Error(error)) if error.id == FT_READ_FAILURE_ID => {
-                    if !listed || error.file_num != 0 || !error.error.contains("os error 13") {
+                    if !listed || error.file_num != 0 || error.error != "no permission to read this" {
                         report.push_str(&format!("[FT-READ-UNEXPECTED-ERROR {error:?}] "));
                         return false;
                     }

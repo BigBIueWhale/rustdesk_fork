@@ -235,7 +235,8 @@ mod linux {
         ensure!(names(volume)? == ["FILE"]);
         rename_file(&volume.join("FILE").to_string_lossy(), "file")?;
         // What cannot be saved here is refused before the first byte.
-        for (name, size, reason) in [("a:b", 6, "does not allow"), ("large", 5 << 30, "cannot hold")] {
+        for (name, size, reason) in [("a:b", 6, "the file name is not allowed on this drive"),
+            ("large", 5 << 30, "the file is too large for this drive")] {
             let error = Receive::start(volume, name, size, 0).await.err()
                 .ok_or_else(|| anyhow!("{name} was accepted"))?;
             ensure!(error.to_string().contains(reason), "{error}");

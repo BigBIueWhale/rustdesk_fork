@@ -115,7 +115,7 @@ mod unix {
 
         fn source_identity(&self) -> io::Result<libc::stat> {
             let opened = super::super::unix_fstat(&self.file)?;
-            if !super::super::stat_is_regular(&opened) || opened.st_nlink != 1 {
+            if super::super::unix_file_type(&opened) != libc::S_IFREG as libc::mode_t || opened.st_nlink != 1 {
                 return Err(invalid("temporary output must be a regular file with one link"));
             }
             let named = super::super::unix_fstatat_no_follow(self.parent.as_raw_fd(), &self.temporary)?;
@@ -134,7 +134,7 @@ mod unix {
                 Err(error) => return Err(error),
             }
             self.file.write_all(data)?;
-            super::super::sync_recv_regular_file(&self.file)?;
+            super::super::sync_file(&self.file)?;
             let opened = self.source_identity()?;
             if unsafe {
                 libc::renameat(self.parent.as_raw_fd(), self.temporary.as_ptr(),
@@ -148,15 +148,15 @@ mod unix {
                 .map_err(visible_error)?;
             super::super::unix_require_same_object(&opened, &named, "published output")
                 .map_err(visible_error)?;
-            super::super::sync_recv_directory(&self.parent).map_err(visible_error)?;
+            super::super::sync_folder(&self.parent).map_err(visible_error)?;
             #[cfg(any(target_os = "macos", target_os = "ios"))]
-            super::super::sync_recv_regular_file(&self.file).map_err(visible_error)?;
+            super::super::sync_file(&self.file).map_err(visible_error)?;
             Ok(())
         }
 
         fn retire_unpublished(&self) -> io::Result<()> {
             if super::super::unix_fstat(&self.file)?.st_nlink == 0 {
-                return super::super::sync_recv_directory(&self.parent);
+                return super::super::sync_folder(&self.parent);
             }
             self.source_identity()?;
             if unsafe { libc::unlinkat(self.parent.as_raw_fd(), self.temporary.as_ptr(), 0) } != 0 {
@@ -165,7 +165,7 @@ mod unix {
             if super::super::unix_fstat(&self.file)?.st_nlink != 0 {
                 return Err(invalid("temporary output retirement is uncertain"));
             }
-            super::super::sync_recv_directory(&self.parent)
+            super::super::sync_folder(&self.parent)
         }
 
         fn finish(self, result: io::Result<()>) -> io::Result<()> {
@@ -349,7 +349,7 @@ mod windows {
             let owned = unsafe {
                 nt_nofollow::nt_open_at_raw(
                     parent.as_raw_handle() as HANDLE, &temporary,
-                    FILE_GENERIC_WRITE | DELETE, FILE_CREATE, FILE_NON_DIRECTORY_FILE, 0,
+                    FILE_GENERIC_WRITE | DELETE, FILE_CREATE, FILE_NON_DIRECTORY_FILE, 0, false,
                 )?
             };
             Ok(Self { parent, destination, file: File::from(owned), published: false })
@@ -375,7 +375,7 @@ mod windows {
             let target = unsafe {
                 nt_nofollow::nt_open_at_raw(
                     self.parent.as_raw_handle() as HANDLE, &self.destination,
-                    FILE_READ_ATTRIBUTES, FILE_OPEN, FILE_NON_DIRECTORY_FILE, SHARE_ALL,
+                    FILE_READ_ATTRIBUTES, FILE_OPEN, FILE_NON_DIRECTORY_FILE, SHARE_ALL, false,
                 )
             };
             match target {
@@ -393,10 +393,7 @@ mod windows {
             self.file.sync_all()?;
             self.validate_source()?;
             unsafe {
-                nt_nofollow::nt_rename_at(
-                    self.file.as_raw_handle() as HANDLE, self.parent.as_raw_handle() as HANDLE,
-                    &self.destination, true,
-                ).map_err(|error| io::Error::new(error.kind(),
+                nt_nofollow::nt_rename_open(self.file.as_raw_handle() as HANDLE, &self.destination, true).map_err(|error| io::Error::new(error.kind(),
                     format!("output publication outcome is uncertain: {error}")))?
             };
             self.published = true;
@@ -406,7 +403,7 @@ mod windows {
         pub(super) fn save(mut self, data: &[u8]) -> io::Result<()> {
             let result = self.write_and_publish(data);
             let cleanup = if self.published { Ok(()) }
-                else { nt_nofollow::delete_open_recv_file(&self.file) };
+                else { nt_nofollow::remove_part(&self.file) };
             complete(result, cleanup)
         }
     }

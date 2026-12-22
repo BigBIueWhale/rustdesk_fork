@@ -171,7 +171,7 @@ impl Incoming {
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists || super::is_name_too_long(&error) =>
                     failure = Some(error),
                 Err(error) if error.kind() == io::ErrorKind::InvalidInput => return Err(io::Error::new(
-                    error.kind(), "the filesystem of this directory does not allow this file name")),
+                    error.kind(), super::words::NAME)),
                 Err(error) => return Err(error),
             }
         }
@@ -206,7 +206,7 @@ impl Incoming {
         self.stream(0)?;
         if possible { return Ok(()); }
         Err(io::Error::new(io::ErrorKind::InvalidData, format!(
-            "the filesystem of this directory cannot hold a file of {size} bytes")))
+            "the file is too large for this drive: {size} bytes")))
     }
 
     pub(super) fn finish(&mut self, size: u64, modified: Option<filetime::FileTime>) -> io::Result<()> {
@@ -399,7 +399,7 @@ mod tests {
             incoming.stream(0).unwrap().set_len(5 << 30).unwrap();
             incoming
         });
-        assert_eq!(inspect(&dir.file("file"), &digest).unwrap().0, u32::MAX.into());
+        assert_eq!(inspect(&dir.file("file"), &digest).unwrap().0, u64::from(u32::MAX));
         assert!(Incoming::resume(&dir.file("file"), &digest, u32::MAX.into()).is_ok());
     }
 

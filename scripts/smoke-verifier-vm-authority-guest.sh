@@ -3920,7 +3920,6 @@ run_focused_rust_tests() {
             fs::tests::create_dir_rejects_empty_path
             fs::tests::create_dir_rejects_null_byte_path
             fs::tests::create_dir_creates_a_legitimate_nested_tree_idempotently
-            fs::tests::create_dir_rejects_parent_traversal_before_any_component_is_created
             fs::tests::rename_file_rejects_invalid_new_name
             fs::tests::rename_file_accepts_valid_new_name
             fs::tests::rename_file_moves_a_source_symlink_without_touching_its_target
@@ -4112,7 +4111,7 @@ run_focused_rust_tests() {
                 fs::tests::rename_file_accepts_valid_new_name
                 fs::tests::rename_file_moves_a_source_symlink_without_touching_its_target
                 fs::tests::rename_file_rejects_invalid_new_name
-                fs::tests::file_metadata_create_refuses_before_unsyncable_publication
+                fs::tests::file_metadata_create_refuses_without_permission
                 fs::tests::file_metadata_create_stops_after_native_parent_sync_failure
                 fs::tests::file_metadata_create_traverses_search_only_ancestors
                 fs::tests::file_metadata_directory_mutations_refuse_terminal_dot

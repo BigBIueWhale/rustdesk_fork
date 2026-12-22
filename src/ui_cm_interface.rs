@@ -2612,7 +2612,7 @@ fn append_cm_receive_cleanup_failure(error: &mut String, cleanup: ResultType<()>
         return false;
     };
     error.push_str(&format!(
-        "; partial receive cleanup failed: {cleanup_error}"
+        "; the incomplete file could not be removed: {}", fs::explain(&cleanup_error, fs::Task::Write)
     ));
     true
 }
@@ -2760,7 +2760,8 @@ async fn handle_fs(
                 let file_num = job.job.file_num();
                 let (job, result) = retire_cm_receive_job(job).await;
                 let result = result
-                    .map_err(|error| format!("partial receive cleanup failed: {error}"));
+                    .map_err(|error| format!("the incomplete file could not be removed: {}",
+                        fs::explain(&error, fs::Task::Write)));
                 if return_job_log {
                     let error = result.as_ref().err().map(String::as_str).unwrap_or("");
                     job_log = Some(serialize_transfer_job(&job.job, false, true, error));
@@ -2795,7 +2796,7 @@ async fn handle_fs(
                     .job
                     .finalize_write(file_num)
                     .await
-                    .map_err(|error| error.to_string());
+                    .map_err(|error| fs::explain(&error, fs::Task::Write));
                 if let Err(error) = result.as_mut() {
                     let (retired, cleanup) = retire_cm_receive_job(job).await;
                     job = retired;
@@ -2865,7 +2866,7 @@ async fn handle_fs(
         ipc::FS::SkipWrite { id, file_num, conn_id, reason, generation } => {
             let skipped = match get_transfer_job_for_connection(write_jobs, id, conn_id, generation) {
                 Some(job) => job.job.skip_received_file(file_num, &reason).await
-                    .map_err(|error| error.to_string()),
+                    .map_err(|error| fs::explain(&error, fs::Task::Write)),
                 None => Err(format!("unknown write job id {id} generation {generation}")),
             };
             if let Err(error) = skipped {
@@ -2892,7 +2893,7 @@ async fn handle_fs(
                         ..Default::default()
                     })
                     .await
-                    .map_err(|error| error.to_string())
+                    .map_err(|error| fs::explain(&error, fs::Task::Write))
             } else {
                 Err(format!(
                     "unknown write job id {} generation {}",
@@ -2940,7 +2941,7 @@ async fn handle_fs(
                             transferred_size: digest.transferred_size,
                         }
                     }
-                    Err(error) => ipc::CmWriteDigestResult::Error(error.to_string()),
+                    Err(error) => ipc::CmWriteDigestResult::Error(fs::explain(&error, fs::Task::Write)),
                 }
             } else {
                 ipc::CmWriteDigestResult::Error(format!(
@@ -2982,7 +2983,7 @@ async fn handle_fs(
                     job.job
                         .confirm(&request)
                         .await
-                        .map_err(|error| error.to_string())
+                        .map_err(|error| fs::explain(&error, fs::Task::Write))
                 }
             } else {
                 Err(format!(
@@ -3067,7 +3068,7 @@ async fn handle_fs(
                     job.job
                         .confirm(&req)
                         .await
-                        .map_err(|error| error.to_string())
+                        .map_err(|error| fs::explain(&error, fs::Task::Read))
                 }
             } else {
                 Err(format!(
@@ -3194,7 +3195,7 @@ async fn start_read_job(
             read_jobs.push(CmTransferJob { generation, job });
         }
         Ok(Err(e)) => {
-            respond(Err(format!("validation failed: {}", e)))?;
+            respond(Err(fs::explain(&e, fs::Task::Read)))?;
         }
         Err(e) => {
             respond(Err(format!("validation task failed: {}", e)))?;
@@ -3238,7 +3239,7 @@ async fn handle_read_jobs_tick(
         }
         Ok(None) => {}
         Err(err) => {
-            let error = err.to_string();
+            let error = fs::explain(&err, fs::Task::Read);
             let file_num = job.file_num();
             let continues = job.skip_sent_file();
             let log = serialize_transfer_job(job, false, false, &error);
@@ -3259,7 +3260,7 @@ async fn handle_read_jobs_tick(
     pause_cm_test_read_tick_before_block(job.id, job.conn_id).await;
     let (response, job_log) = match job.read().await {
         Err(err) => {
-            let error = err.to_string();
+            let error = fs::explain(&err, fs::Task::Read);
             let file_num = job.file_num();
             let continues = job.skip_sent_file();
             let log = serialize_transfer_job(job, false, false, &error);
@@ -3372,7 +3373,7 @@ async fn read_all_files(
             fd.entries = files.into();
             cm_file_directory(fd)
         }
-        Ok(Err(e)) => Err(format!("{}", e)),
+        Ok(Err(e)) => Err(fs::explain(&e, fs::Task::Read)),
         Err(e) => Err(format!("task failed: {}", e)),
     };
 
@@ -3405,7 +3406,7 @@ async fn read_empty_dirs(
     .await
     {
         Ok(Ok(fds)) => cm_file_directories(fds),
-        Ok(Err(error)) => Err(error.to_string()),
+        Ok(Err(error)) => Err(fs::explain(&error, fs::Task::Read)),
         Err(error) => Err(format!("metadata task failed: {}", error)),
     };
     responder.send(ipc::CmFileResponseKind::ReadEmptyDirectories {
@@ -3444,7 +3445,7 @@ async fn read_dir(
         match spawn_blocking(move || fs::read_dir(&path, include_hidden)).await
         {
             Ok(Ok(directory)) => cm_file_directory(directory),
-            Ok(Err(error)) => Err(error.to_string()),
+            Ok(Err(error)) => Err(fs::explain(&error, fs::Task::Read)),
             Err(error) => Err(format!("metadata task failed: {}", error)),
         };
     responder.send(ipc::CmFileResponseKind::ReadDirectory {
@@ -3455,15 +3456,15 @@ async fn read_dir(
 }
 
 #[cfg(not(any(target_os = "ios")))]
-fn handle_result<F: std::fmt::Display, S: std::fmt::Display>(
-    res: std::result::Result<std::result::Result<(), F>, S>,
+fn handle_result<S: std::fmt::Display>(
+    res: std::result::Result<ResultType<()>, S>,
     request_id: u64,
     operation: ipc::CmFileOperation,
     responder: CmFileResponder<'_>,
 ) -> Result<(), CmEgressAdmissionError> {
     let result = match res {
         Err(error) => Err(error.to_string()),
-        Ok(Err(error)) => Err(error.to_string()),
+        Ok(Err(error)) => Err(fs::explain(&error, fs::Task::Write)),
         Ok(Ok(())) => Ok(()),
     };
     responder.send(ipc::CmFileResponseKind::Operation {

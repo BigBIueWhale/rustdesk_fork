@@ -1878,7 +1878,7 @@ fn cm_write_cancellation_outcome(
             if error.len() <= MAX_CM_FILE_ERROR_BYTES {
                 error
             } else {
-                "partial receive cleanup failed (details exceeded limit)".to_owned()
+                "the incomplete file could not be removed (details exceeded limit)".to_owned()
             },
         )),
         (Some((file_num, error)), Err(cleanup_error)) => {
@@ -1888,7 +1888,7 @@ fn cm_write_cancellation_outcome(
             } else {
                 Some((
                     file_num,
-                    "digest refused; partial receive cleanup failed (details exceeded limit)"
+                    "digest refused; the incomplete file could not be removed (details exceeded limit)"
                         .to_owned(),
                 ))
             }
@@ -7171,7 +7171,8 @@ impl Connection {
                             }
                         }
                         Err(error) => {
-                            conn.send(fs::new_error(completion.id, error, completion.file_num)).await;
+                            conn.send(fs::new_error(completion.id, fs::explain(&error, fs::Task::Read),
+                                completion.file_num)).await;
                         }
                     }
                 }
@@ -10136,7 +10137,7 @@ impl Connection {
                                                 f.path,
                                                 err
                                             );
-                                            self.send(fs::new_error(f.id, err, -1)).await;
+                                            self.send(fs::new_error(f.id, fs::explain(&err, fs::Task::Read), -1)).await;
                                         }
                                         Ok(files) => {
                                             self.send(fs::new_dir(f.id, f.path, files)).await;
@@ -13263,7 +13264,7 @@ impl Connection {
             overwrite_detection,
         ) {
             Err(err) => {
-                self.send(fs::new_error(id, err, 0)).await;
+                self.send(fs::new_error(id, fs::explain(&err, fs::Task::Read), 0)).await;
             }
             Ok(job) => {
                 self.process_new_read_job(job, path).await;
@@ -13789,7 +13790,7 @@ mod cm_file_response_authority_tests {
             ),
             Some((
                 0,
-                "partial receive cleanup failed (details exceeded limit)".to_owned()
+                "the incomplete file could not be removed (details exceeded limit)".to_owned()
             ))
         );
         assert_eq!(
@@ -13804,11 +13805,11 @@ mod cm_file_response_authority_tests {
             cm_write_cancellation_outcome(
                 Some((2, "digest refused".to_owned())),
                 0,
-                Err("partial receive cleanup failed: generation changed".to_owned())
+                Err("the incomplete file could not be removed: generation changed".to_owned())
             ),
             Some((
                 2,
-                "digest refused; partial receive cleanup failed: generation changed".to_owned()
+                "digest refused; the incomplete file could not be removed: generation changed".to_owned()
             ))
         );
         assert_eq!(
@@ -13819,7 +13820,7 @@ mod cm_file_response_authority_tests {
             ),
             Some((
                 2,
-                "digest refused; partial receive cleanup failed (details exceeded limit)"
+                "digest refused; the incomplete file could not be removed (details exceeded limit)"
                     .to_owned()
             ))
         );

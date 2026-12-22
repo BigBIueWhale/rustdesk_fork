@@ -483,7 +483,7 @@ fn append_receive_cleanup_failure(error: &mut String, job: &mut fs::TransferJob)
         return false;
     };
     error.push_str(&format!(
-        "; partial receive cleanup failed: {cleanup_error}"
+        "; the incomplete file could not be removed: {}", fs::explain(&cleanup_error, fs::Task::Write)
     ));
     true
 }
@@ -514,7 +514,7 @@ async fn write_viewer_file_block(
     let update_status = job.r#type == fs::JobType::Generic;
     if let Err(error) = job.write(block).await {
         let error =
-            retire_viewer_receive_job_after_failure(write_jobs, id, error.to_string());
+            retire_viewer_receive_job_after_failure(write_jobs, id, fs::explain(&error, fs::Task::Write));
         return Err(ViewerFileBlockWriteFailure {
             id,
             file_num,
@@ -550,7 +550,7 @@ async fn inspect_viewer_download_digest(
     peer_supports_resume: bool,
 ) -> Result<(DigestCheckResult, PathBuf), String> {
     job.inspect_receive_digest(digest, peer_supports_resume && job.is_resume).await
-        .map_err(|error| error.to_string())
+        .map_err(|error| fs::explain(&error, fs::Task::Write))
 }
 
 struct ViewerFileWriteTracker {
@@ -706,8 +706,9 @@ pub struct Remote<T: InvokeUiSession> {
     voice_call_request_timestamp: Option<NonZeroI64>,
     read_jobs: Vec<fs::TransferJob>,
     write_jobs: Vec<fs::TransferJob>,
-    // Downloads that failed or were cancelled here. The host can still be answering them.
-    ended_downloads: HashSet<i32>,
+    // Transfers that have failed or were cancelled. What still arrives for them is ignored, so that the
+    // user keeps the first reason.
+    ended_jobs: HashSet<i32>,
     read_confirmations: fs::FileConfirmations,
     write_confirmations: fs::FileConfirmations,
     read_confirmation_checkpoint: Vec<fs::TransferJobMeta>,
@@ -1120,7 +1121,7 @@ impl<T: InvokeUiSession> Remote<T> {
             clipboard_writer: None,
             read_jobs: Vec::new(),
             write_jobs: Vec::new(),
-            ended_downloads: HashSet::new(),
+            ended_jobs: HashSet::new(),
             read_confirmations: Default::default(),
             write_confirmations: Default::default(),
             read_confirmation_checkpoint: Vec::new(),
@@ -2179,7 +2180,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         od,
                     ) {
                         Err(err) => {
-                            self.handle_job_status(id, -1, Some(err.to_string()));
+                            self.handle_job_status(id, -1, Some(fs::explain(&err, fs::Task::Read)));
                         }
                         Ok(mut job) => {
                             if let Err(err) = self.handler.refused_files(job.files(), false)
@@ -2258,7 +2259,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         od,
                     ) {
                         Err(err) => {
-                            self.handle_job_status(id, -1, Some(err.to_string()));
+                            self.handle_job_status(id, -1, Some(fs::explain(&err, fs::Task::Read)));
                         }
                         Ok(mut job) => {
                             if let Err(err) = self.handler.refused_files(job.files(), false)
@@ -2450,7 +2451,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                 .insert(id, RemoveJob::new(entries, path, sep, is_remote));
                         }
                         Err(err) => {
-                            self.handle_job_status(id, -1, Some(err.to_string()));
+                            self.handle_job_status(id, -1, Some(fs::explain(&err, fs::Task::Read)));
                         }
                     }
                 }
@@ -2491,7 +2492,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 } else {
                     match fs::remove_file(&path) {
                         Err(err) => {
-                            self.handle_job_status(id, file_num, Some(err.to_string()));
+                            self.handle_job_status(id, file_num, Some(fs::explain(&err, fs::Task::Write)));
                         }
                         Ok(()) => {
                             self.handle_job_status(id, file_num, None);
@@ -2515,7 +2516,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 } else {
                     match fs::create_dir(&path) {
                         Err(err) => {
-                            self.handle_job_status(id, 0, Some(err.to_string()));
+                            self.handle_job_status(id, 0, Some(fs::explain(&err, fs::Task::Write)));
                         }
                         Ok(()) => {
                             self.handle_job_status(id, 0, None);
@@ -2701,18 +2702,18 @@ impl<T: InvokeUiSession> Remote<T> {
         msg_out.set_file_action(file_action);
         let sent = self.send_tracked_file_action(peer, &msg_out).await;
         let job = fs::remove_job(id, &mut self.write_jobs);
-        if job.is_some() || self.write_confirmations.contains(id) { self.ended_downloads.insert(id); }
+        if job.is_some() || self.write_confirmations.contains(id) { self.ended_jobs.insert(id); }
         let cleanup_failure = job.and_then(|mut job| {
             job.retire_current_file_state()
                 .err()
-                .map(|error| error.to_string())
+                .map(|error| fs::explain(&error, fs::Task::Write))
         });
         let _ = fs::remove_job(id, &mut self.read_jobs);
         self.remove_jobs.remove(&id);
         if let Some(error) = cleanup_failure {
             return self.record_file_flow_failure(
                 ViewerFileWriteContext::control(Some(id), -1, "cancel file transfer"),
-                format!("partial receive cleanup failed: {error}"),
+                format!("the incomplete file could not be removed: {error}"),
             );
         }
         sent
@@ -2726,7 +2727,7 @@ impl<T: InvokeUiSession> Remote<T> {
             error
         };
         log::warn!("download {id} failed at file {file_num}: {error}");
-        self.ended_downloads.insert(id);
+        self.ended_jobs.insert(id);
         if !self.cancel_transfer_job(id, peer).await { return false; }
         self.handle_job_status(id, file_num, Some(error));
         true
@@ -2763,7 +2764,7 @@ impl<T: InvokeUiSession> Remote<T> {
             self.handle_job_status(id, file_num, Some("file confirmation is still pending".to_owned()));
             return false;
         }
-        self.ended_downloads.remove(&id);
+        self.ended_jobs.remove(&id);
         let (retained, limit, direction) = if receiving {
             (self.write_jobs.len() + self.write_confirmations.len(),
                 fs::MAX_ACTIVE_FILE_TRANSFER_WRITE_JOBS_PER_CONN, "write")
@@ -2831,7 +2832,8 @@ impl<T: InvokeUiSession> Remote<T> {
             }
             Ok(None) => true,
             Err(error) if receiving => {
-                self.fail_download(completion.id, completion.file_num, error.to_string(), peer).await
+                self.fail_download(completion.id, completion.file_num,
+                    fs::explain(&error, fs::Task::Write), peer).await
             }
             Err(error) => self.record_file_flow_failure(context, error.to_string()),
         }
@@ -3654,7 +3656,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                             Ok(req) => req,
                                             Err(error) => {
                                                 return self.fail_download(
-                                                    digest.id, digest.file_num, error.to_string(), peer).await;
+                                                    digest.id, digest.file_num, fs::explain(&error, fs::Task::Write), peer).await;
                                             }
                                         };
                                         let msg = new_send_confirm(req);
@@ -3699,7 +3701,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                     match job.finalize_write(d.file_num).await {
                                         Ok(()) => job.job_error(),
                                         Err(error) => {
-                                            let mut error = error.to_string();
+                                            let mut error = fs::explain(&error, fs::Task::Write);
                                             if append_receive_cleanup_failure(&mut error, &mut job) {
                                                 return self.record_file_flow_failure(
                                                     ViewerFileWriteContext::control(
@@ -3713,7 +3715,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                             Some(error)
                                         }
                                     }
-                                } else if self.ended_downloads.contains(&d.id) {
+                                } else if self.ended_jobs.contains(&d.id) {
                                     return true;
                                 } else {
                                     // The host has finished an upload or a deletion.
@@ -3735,8 +3737,8 @@ impl<T: InvokeUiSession> Remote<T> {
                                 }
                             }
                         }
-                        Some(file_response::Union::Error(e)) if self.ended_downloads.contains(&e.id) => {
-                            log::debug!("the host ended download {} as well: {}", e.id, e.error);
+                        Some(file_response::Union::Error(e)) if self.ended_jobs.contains(&e.id) => {
+                            log::debug!("transfer {} had ended before: {}", e.id, e.error);
                         }
                         Some(file_response::Union::Error(e)) => {
                             self.read_confirmations.cancel(e.id);
@@ -3753,8 +3755,9 @@ impl<T: InvokeUiSession> Remote<T> {
                                         error,
                                     );
                                 }
-                            } else {
-                                let _ = fs::remove_job(e.id, &mut self.read_jobs);
+                                self.ended_jobs.insert(e.id);
+                            } else if fs::remove_job(e.id, &mut self.read_jobs).is_some() {
+                                self.ended_jobs.insert(e.id);
                             }
                             self.handle_job_status(e.id, e.file_num, Some(error));
                         }

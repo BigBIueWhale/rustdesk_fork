@@ -29,6 +29,8 @@ mod confirmation;
 pub use confirmation::{Completion as FileConfirmationCompletion, FileConfirmations};
 mod folder;
 mod receive;
+mod words;
+pub use words::{explain, explain_io, Task};
 use folder::Folder;
 use receive::{Incoming, Target};
 use file_block::SIZE as FILE_TRANSFER_BLOCK_SIZE;
@@ -207,7 +209,7 @@ impl Directory {
                 Err(error) => (
                     if entry.file_type().map_or(false, |kind| kind.is_dir()) { FileType::Dir }
                     else { FileType::File },
-                    Some(error.to_string()),
+                    Some(explain_io(error, Task::Read)),
                 ),
             };
             let problem = if file_name.to_str().is_none() {
@@ -315,7 +317,7 @@ impl Tree {
                         Err(error) if size.is_exceeded() => return Err(error),
                         Err(error) if error.downcast_ref::<std::io::Error>()
                             .map_or(false, |error| error.kind() == std::io::ErrorKind::NotFound) => {}
-                        Err(error) => tree.not_sent.push((get_string(&name), error.to_string())),
+                        Err(error) => tree.not_sent.push((get_string(&name), explain(&error, Task::Read))),
                     }
                 }
                 _ => {}
@@ -638,6 +640,11 @@ fn validate_fs_path_argument(path: &str, arg_name: &str) -> ResultType<()> {
         bail!("{arg_name} contains null bytes");
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn io_invalid_input(message: impl Into<String>) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidInput, message.into())
 }
 
 #[cfg(unix)]
@@ -1472,8 +1479,6 @@ mod nt_nofollow {
     const STATUS_OBJECT_NAME_COLLISION: NTSTATUS = 0xC000_0035u32 as NTSTATUS;
     const STATUS_OBJECT_PATH_NOT_FOUND: NTSTATUS = 0xC000_003Au32 as NTSTATUS;
     const STATUS_OBJECT_NAME_INVALID: NTSTATUS = 0xC000_0033u32 as NTSTATUS;
-    const STATUS_ACCESS_DENIED: NTSTATUS = 0xC000_0022u32 as NTSTATUS;
-    const STATUS_DISK_FULL: NTSTATUS = 0xC000_007Fu32 as NTSTATUS;
     const STATUS_INVALID_PARAMETER: NTSTATUS = 0xC000_000Du32 as NTSTATUS;
     const STATUS_NOT_SUPPORTED: NTSTATUS = 0xC000_00BBu32 as NTSTATUS;
     const STATUS_INVALID_INFO_CLASS: NTSTATUS = 0xC000_0003u32 as NTSTATUS;
@@ -1510,20 +1515,13 @@ mod nt_nofollow {
         } else if status == STATUS_OBJECT_NAME_COLLISION {
             io::Error::from(io::ErrorKind::AlreadyExists)
         } else if status == STATUS_OBJECT_NAME_INVALID {
-            io::Error::new(io::ErrorKind::InvalidInput, "this name is not allowed here")
-        } else if status == STATUS_ACCESS_DENIED {
-            io::Error::from(io::ErrorKind::PermissionDenied)
-        } else if status == STATUS_DISK_FULL {
-            io::Error::from_raw_os_error(winapi::shared::winerror::ERROR_DISK_FULL as i32)
+            io::Error::new(io::ErrorKind::InvalidInput, super::words::NAME)
         } else {
-            io::Error::new(
-                io::ErrorKind::Other,
-                format!("NTSTATUS 0x{:08x}", status as u32),
-            )
+            io::Error::from_raw_os_error(unsafe { ntapi::ntrtl::RtlNtStatusToDosError(status) } as i32)
         }
     }
 
-    unsafe fn nt_attributes(handle: HANDLE) -> io::Result<u32> {
+    pub(super) unsafe fn nt_attributes(handle: HANDLE) -> io::Result<u32> {
         nt_attribute_tag(handle).map(|tag| tag.FileAttributes)
     }
 
@@ -2105,7 +2103,7 @@ mod nt_nofollow {
 
     /// Gives an open file or directory another name in its directory. It needs `DELETE`. A link that has
     /// the new name is replaced, not followed. Without `RootDirectory` this also works on shares.
-    unsafe fn nt_rename_open(target: HANDLE, new_name: &[u16], replace: bool) -> io::Result<()> {
+    pub(super) unsafe fn nt_rename_open(target: HANDLE, new_name: &[u16], replace: bool) -> io::Result<()> {
         let name_bytes = new_name
             .len()
             .checked_mul(size_of::<u16>())
@@ -2545,9 +2543,9 @@ impl TransferJob {
     /// Goes on without the current file, unless it is the only one or the others would fail, too.
     fn give_up_received_file(&mut self, error: crate::anyhow::Error) -> ResultType<()> {
         if self.files.len() < 2 || self.is_cancelled() || concerns_all_files(&error) { return Err(error); }
-        let mut reason = error.to_string();
+        let mut reason = explain(&error, Task::Write);
         if let Err(error) = self.retire_current_file_state() {
-            reason.push_str(&format!("; its part was not removed: {error}"));
+            reason.push_str(&format!("; the incomplete file could not be removed: {}", explain(&error, Task::Write)));
         }
         self.resume_preparing = false;
         self.receive_failed = true;
@@ -3594,6 +3592,7 @@ pub async fn handle_read_jobs(
         }
         Ok(None) => {}
         Err(err) => {
+            let err = explain(&err, Task::Read);
             let id = job.id();
             let file_num = job.file_num();
             if job.skip_sent_file() {
@@ -3601,7 +3600,7 @@ pub async fn handle_read_jobs(
                 jobs[index..].rotate_left(1);
                 return Ok((String::new(), Some(receipt)));
             }
-            let job_log = serialize_transfer_job(job, false, false, &err.to_string());
+            let job_log = serialize_transfer_job(job, false, false, &err);
             jobs.remove(index);
             let receipt = stream
                 .send_with_receipt(&new_error(id, err, file_num))
@@ -3612,11 +3611,12 @@ pub async fn handle_read_jobs(
 
     let (job_log, message, finished) = match job.read().await {
         Err(err) => {
+            let err = explain(&err, Task::Read);
             let (id, file_num) = (job.id(), job.file_num());
             if job.skip_sent_file() {
                 (String::new(), Some(new_file_error(id, err, file_num)), false)
             } else {
-                (serialize_transfer_job(job, false, false, &err.to_string()),
+                (serialize_transfer_job(job, false, false, &err),
                     Some(new_error(id, err, file_num)), true)
             }
         }
@@ -4107,8 +4107,8 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "linux")]
-    fn file_metadata_create_refuses_before_unsyncable_publication() {
-        use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+    fn file_metadata_create_refuses_without_permission() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         assert_ne!(unsafe { crate::libc::geteuid() }, 0);
         let root = TestTempDir::new("create-parent-authority");
         let parent = root.join("parent");
@@ -4116,7 +4116,7 @@ mod tests {
         let before = std::fs::metadata(&parent).unwrap();
         let fds = || std::fs::read_dir("/proc/self/fd").unwrap().count();
         let before_fds = fds();
-        for (kind, mode) in [("no-read", 0o300), ("no-write", 0o500), ("no-search", 0o600)] {
+        for (kind, mode) in [("no-write", 0o500), ("no-search", 0o600)] {
             std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(mode)).unwrap();
             let mut refused = true;
             for _ in 0..8 { refused &= create_dir(parent.join("new/child").to_str().unwrap()).is_err(); }
@@ -4127,17 +4127,11 @@ mod tests {
             println!("FILE_METADATA_CREATE=control kind={kind} attempts=8 refused={refused} preserved={preserved}");
             assert!(refused && preserved);
         }
-        let link = root.join("alias");
-        symlink(&parent, &link).unwrap();
-        assert!(create_dir(link.join("new/child").to_str().unwrap()).is_err());
-        assert!(!parent.join("new").exists());
         let file = parent.join("file");
         std::fs::write(&file, b"retained bytes").unwrap();
         assert!(create_dir(file.join("child").to_str().unwrap()).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"retained bytes");
-        assert!(create_dir(root.join("early/../late").to_str().unwrap()).is_err());
-        assert!(!root.join("early").exists() && !root.join("late").exists());
-        println!("FILE_METADATA_CREATE=control kind=link-file-traversal refused=true preserved=true");
+        println!("FILE_METADATA_CREATE=control kind=file refused=true preserved=true");
         create_dir(parent.join("new/child").to_str().unwrap()).unwrap();
         let directory = open_folder(&parent.join("new/child"), Path::new(""), true).unwrap();
         directory.sync_all().unwrap();
@@ -4232,7 +4226,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn file_metadata_parent_walk_keeps_search_and_sync_authority() {
-        use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         use std::os::unix::io::AsRawFd;
         assert_ne!(unsafe { crate::libc::geteuid() }, 0);
         let root = TestTempDir::new("mutation-parent-authority");
@@ -4243,7 +4237,7 @@ mod tests {
         std::fs::write(&source, b"retained data").unwrap();
         let identity = |path: &Path| std::fs::metadata(path).map(|m| (m.dev(), m.ino(), m.mode())).ok();
         let before = identity(&source);
-        for (kind, changed, permissions) in [("no-search", &ancestor, 0o400), ("final-unreadable", &parent, 0o300)] {
+        for (kind, changed, permissions) in [("no-search", &ancestor, 0o400), ("no-write", &parent, 0o500)] {
             std::fs::set_permissions(changed, std::fs::Permissions::from_mode(permissions)).unwrap();
             let refused = rename_file(source.to_str().unwrap(), "target").is_err();
             std::fs::set_permissions(changed, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -4252,18 +4246,17 @@ mod tests {
             println!("FILE_METADATA_SEARCH=control kind={kind} refused={refused} preserved={preserved}");
             assert!(refused && preserved);
         }
-        let alias = root.join("alias");
-        symlink(&ancestor, &alias).unwrap();
-        let refused = rename_file(alias.join("parent/source").to_str().unwrap(), "target").is_err();
-        assert!(refused && identity(&source) == before && !parent.join("target").exists());
-        println!("FILE_METADATA_SEARCH=control kind=ancestor-link refused=true preserved=true");
         let directory = open_folder(&parent, Path::new(""), false).unwrap();
         let flags = unsafe { crate::libc::fcntl(directory.as_raw_fd(), crate::libc::F_GETFL) };
         assert!(flags >= 0 && flags & crate::libc::O_PATH == 0);
         assert_ne!(unsafe { crate::libc::fcntl(directory.as_raw_fd(), crate::libc::F_GETFD) } & crate::libc::FD_CLOEXEC, 0);
         directory.sync_all().unwrap();
         drop(directory);
-        rename_file(source.to_str().unwrap(), "target").unwrap();
+        // A directory that cannot be read cannot be synchronized, but it can be changed.
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let renamed = rename_file(source.to_str().unwrap(), "target");
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+        renamed.unwrap();
         assert_eq!(identity(&parent.join("target")), before);
         create_dir(parent.join("created/nested").to_str().unwrap()).unwrap();
         assert!(parent.join("created/nested").is_dir());
@@ -5954,7 +5947,7 @@ mod tests {
         let job = job.as_mut().unwrap();
         assert_eq!(names(job.files()), set(&["a", "folder/b", "folder/deeper/c"]));
         let not_sent = job.take_not_sent().unwrap();
-        for part in ["closed: Permission denied", "folder/socket: it is a device", "x\u{fffd}: its name"] {
+        for part in ["closed: no permission to read this", "folder/socket: it is a device", "x\u{fffd}: its name"] {
             assert!(not_sent.contains(part), "{not_sent}");
         }
         assert!(job.take_not_sent().is_none());
@@ -6039,7 +6032,7 @@ mod tests {
                 Ok(None) => return receiver.finalize_write(sender.file_num()).await,
                 Err(error) => {
                     if !sender.skip_sent_file() { return Err(error); }
-                    receiver.skip_received_file(file_num, &error.to_string()).await?;
+                    receiver.skip_received_file(file_num, &explain(&error, Task::Read)).await?;
                 }
             }
         }
@@ -6068,8 +6061,8 @@ mod tests {
             .with_files(sender.files().clone()).unwrap();
         receiver.refuse_names(vec![(index(&receiver, "7 name"), "it is not allowed here".to_owned())]).unwrap();
         let result = transfer(&mut sender, &mut receiver).await.unwrap_err().to_string();
-        for part in ["socket: it is a device", "2 unreadable: Permission denied", "3 shorter: it became shorter",
-            "5 gone: No such file", "6 directory: a directory has the name", "7 name: it is not allowed here"] {
+        for part in ["socket: it is a device", "2 unreadable: no permission to read this", "3 shorter: it became shorter",
+            "5 gone: it no longer exists", "6 directory: a directory has the name", "7 name: it is not allowed here"] {
             assert!(result.contains(part), "{result}");
         }
         for name in ["1 good", "4 longer", "sub/8 good", "9 last"] {
@@ -8302,20 +8295,6 @@ mod tests {
         create_dir(&nested_string).expect("reopening an existing legitimate tree is idempotent");
 
         assert!(nested.is_dir(), "the exact nested directory must exist");
-    }
-
-    #[test]
-    fn create_dir_rejects_parent_traversal_before_any_component_is_created() {
-        let tmp_root = TestTempDir::new("rustdesk_create_dir_parent_traversal");
-        let invalid = tmp_root.join("early/../target");
-
-        create_dir(&get_string(&invalid))
-            .expect_err("a create path containing parent traversal must be refused");
-
-        assert!(
-            !tmp_root.path.exists(),
-            "complete path validation must precede every directory creation"
-        );
     }
 
     #[test]

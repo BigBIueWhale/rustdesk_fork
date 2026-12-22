@@ -1071,8 +1071,6 @@ fn ensure_cleanup_task() -> Result<()> {
                 log::info!("Started cleanup task");
                 let mut last_service_cleanup = Instant::now();
                 let password = Config::watch_permanent_password_state();
-                #[cfg(target_os = "windows")]
-                let mut last_authority_check = Instant::now() - Duration::from_secs(2);
                 loop {
                     check_zombie_terminals();
                     monitor_detached_sessions_once();
@@ -1091,10 +1089,7 @@ fn ensure_cleanup_task() -> Result<()> {
                     }
 
                     #[cfg(target_os = "windows")]
-                    if last_authority_check.elapsed() >= Duration::from_secs(1) {
-                        monitor_all_service_authorities();
-                        last_authority_check = Instant::now();
-                    }
+                    monitor_all_service_authorities();
 
                     if nothing_to_clean_up() {
                         thread::park();

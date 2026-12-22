@@ -663,6 +663,25 @@ pub fn whoami_hostname() -> String {
     hostname
 }
 
+/// How the two sides of a session name its type when it moves (`hbb_common::tcp::moving`), and how long
+/// the host waits for a viewer whose network is away.
+pub mod moving_kind {
+    use hbb_common::tcp::moving::Kind;
+    use std::time::Duration;
+
+    const fn kind(number: u8, seconds: u64) -> Kind {
+        let keep = Duration::from_secs(seconds);
+        Kind { number, keep, is_live: number == 0 }
+    }
+
+    // The screen may be black and the keyboard blocked for these two, so they do not last long.
+    pub const CONTROL: Kind = kind(0, 30);
+    pub const CAMERA: Kind = kind(1, 30);
+    pub const FILES: Kind = kind(2, 300);
+    pub const TERMINAL: Kind = kind(3, 300);
+    pub const TUNNEL: Kind = kind(4, 300);
+}
+
 #[inline]
 pub fn hostname() -> String {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

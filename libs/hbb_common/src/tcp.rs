@@ -2,6 +2,7 @@ use crate::{
     bail,
     bytes_codec::BytesCodec,
     cpace::{split_session_keys, DirectionalKeys, OpenCipher, SealCipher},
+    moving_session::{Channel, Secret},
     ResultType,
 };
 use anyhow::Context as AnyhowCtx;
@@ -26,6 +27,9 @@ use tokio::{
 use tokio_util::codec::{Decoder, Encoder, Framed, FramedParts, FramedWrite};
 #[cfg(test)]
 use std::sync::atomic::Ordering;
+
+pub mod moving;
+use moving::Completion;
 
 pub trait TcpStreamTrait: AsyncRead + AsyncWrite + Unpin {}
 pub struct DynTcpStream(pub Box<dyn TcpStreamTrait + Send + Sync>);
@@ -221,6 +225,9 @@ pub struct FramedStream {
     poison: bool,
     /// The computer that `new` connected to.
     remote_addr: Option<SocketAddr>,
+    reset: Reset,
+    /// A session that can go on with another connection, from its login on.
+    moving: Option<Box<moving::Moving>>,
 }
 
 /// The keying-state machine of a [`FramedStream`] (R-T3, §20).
@@ -237,6 +244,8 @@ enum StreamState {
     /// `set_session_keys` is not `async`, so no other method can ever observe this — they treat it
     /// as `unreachable!()`.
     Keying,
+    /// The session has lost its connection and waits for another one (`moving`).
+    Gone,
 }
 
 /// The post-key half of a [`FramedStream`] (R-T3).
@@ -253,6 +262,102 @@ struct KeyedStream {
     writer_admission: WriterAdmission,
     /// The sole writer, retained until joined. Hard drop can only request cancellation.
     writer: Option<JoinHandle<()>>,
+    /// Until the session begins to move (`moving_session`).
+    secret: Option<Secret>,
+    channel: Channel,
+    reset: Reset,
+}
+
+impl KeyedStream {
+    /// Seals a message, after its form if the session moves, and gives it to the writer.
+    fn enqueue(
+        &mut self,
+        form: Option<u8>,
+        message: &[u8],
+        completion: Option<Completion>,
+    ) -> ResultType<()> {
+        let head = form.as_ref().map_or(&[][..], std::slice::from_ref);
+        let reservation = self
+            .writer_admission
+            .reserve_plaintext(head.len() + message.len())?;
+        let slot = self.writer_tx.try_reserve()?;
+        let bytes = Bytes::from(self.seal.seal_after(head, message)?);
+        slot.send(WriterCommand::Frame {
+            bytes,
+            reservation,
+            completion,
+        });
+        Ok(())
+    }
+
+    async fn drain(&mut self) -> ResultType<()> {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        let writer_tx = self.writer_tx.clone();
+        let enqueue = tokio::time::timeout(
+            WRITER_DRAIN_TIMEOUT,
+            writer_tx.send(WriterCommand::Drain(ack_tx)),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("R-T9: timed out enqueueing writer drain"))?;
+        enqueue.map_err(|_| anyhow::anyhow!("R-T9: writer task gone before drain"))?;
+
+        tokio::time::timeout(WRITER_DRAIN_TIMEOUT, ack_rx)
+            .await
+            .map_err(|_| anyhow::anyhow!("R-T9: timed out waiting for writer drain"))?
+            .map_err(|_| anyhow::anyhow!("R-T9: writer task dropped drain ack"))?
+            .map_err(anyhow::Error::from)
+    }
+}
+
+/// Lets a socket end at once when it is closed, and forget what it has not sent.
+#[derive(Clone, Copy, Default)]
+struct Reset(#[cfg(unix)] Option<std::os::fd::RawFd>, #[cfg(windows)] Option<usize>);
+
+impl Reset {
+    fn of(stream: &tokio::net::TcpStream) -> Self {
+        #[cfg(unix)]
+        return Self(Some(std::os::fd::AsRawFd::as_raw_fd(stream)));
+        #[cfg(windows)]
+        return Self(Some(std::os::windows::io::AsRawSocket::as_raw_socket(stream) as usize));
+    }
+
+    /// The caller still owns the socket.
+    fn on_close(self) {
+        let Some(socket) = self.0 else {
+            return;
+        };
+        #[cfg(unix)]
+        // SAFETY: the socket is open, and the value has the type of this option.
+        unsafe {
+            let linger = libc::linger { l_onoff: 1, l_linger: 0 };
+            libc::setsockopt(
+                socket,
+                libc::SOL_SOCKET,
+                libc::SO_LINGER,
+                std::ptr::addr_of!(linger).cast(),
+                std::mem::size_of_val(&linger) as _,
+            );
+        }
+        #[cfg(windows)]
+        // SAFETY: as above. The value is `struct linger`: two numbers of 16 bits.
+        unsafe {
+            use winapi::shared::ws2def::{SOL_SOCKET, SO_LINGER};
+            let linger = [1u16, 0];
+            setsockopt(socket, SOL_SOCKET, SO_LINGER, linger.as_ptr().cast(), 4);
+        }
+    }
+}
+
+#[cfg(windows)]
+#[link(name = "Ws2_32")]
+extern "system" {
+    fn setsockopt(
+        socket: usize,
+        level: i32,
+        option_name: i32,
+        option_value: *const i8,
+        option_length: i32,
+    ) -> i32;
 }
 
 /// The sole writer's complete lifetime, including an in-flight command.
@@ -263,7 +368,7 @@ struct KeyedWriter {
     sink: FramedWrite<WriteHalf<DynTcpStream>, BytesCodec>,
     active: Option<WriterFrameReservation>,
     commands: mpsc::Receiver<WriterCommand>,
-    completion: Option<oneshot::Sender<io::Result<()>>>,
+    completion: Option<Completion>,
 }
 
 /// Commands consumed by the sole R-T3 writer task.
@@ -276,7 +381,7 @@ enum WriterCommand {
     Frame {
         bytes: Bytes,
         reservation: WriterFrameReservation,
-        completion: Option<oneshot::Sender<io::Result<()>>>,
+        completion: Option<Completion>,
     },
     Drain(oneshot::Sender<io::Result<()>>),
 }
@@ -483,17 +588,6 @@ fn set_exclusive_addr_use(socket: &TcpSocket) -> io::Result<()> {
     use std::os::windows::io::AsRawSocket;
     use winapi::shared::ws2def::{SOL_SOCKET, SO_EXCLUSIVEADDRUSE};
 
-    #[link(name = "Ws2_32")]
-    extern "system" {
-        fn setsockopt(
-            socket: usize,
-            level: i32,
-            option_name: i32,
-            option_value: *const i8,
-            option_length: i32,
-        ) -> i32;
-    }
-
     let enabled: i32 = 1;
     let result = unsafe {
         setsockopt(
@@ -524,11 +618,13 @@ impl FramedStream {
         let stream = super::timeout(ms_timeout, socket.connect(remote_addr)).await??;
         stream.set_nodelay(true)?;
         let addr = stream.local_addr()?;
+        let reset = Reset::of(&stream);
         let mut stream = Self::from_parts(
             Framed::new(DynTcpStream(Box::new(stream)), SecretboxCodec::new()),
             addr,
         );
         stream.remote_addr = Some(remote_addr);
+        stream.reset = reset;
         Ok(stream)
     }
 
@@ -544,6 +640,8 @@ impl FramedStream {
             local_addr,
             poison: false,
             remote_addr: None,
+            reset: Reset::default(),
+            moving: None,
         }
     }
 
@@ -560,7 +658,10 @@ impl FramedStream {
     pub fn reads(&self) -> u64 {
         match &self.state {
             StreamState::Unkeyed(framed) => framed.codec().reads,
-            StreamState::Keyed(keyed) => keyed.read.codec().reads,
+            StreamState::Keyed(keyed) => {
+                keyed.read.codec().reads.wrapping_add(self.moving_reads())
+            }
+            StreamState::Gone => self.moving_reads(),
             StreamState::Keying => unreachable!("reads observed a mid-keying stream"),
         }
     }
@@ -570,10 +671,18 @@ impl FramedStream {
     }
 
     pub fn from(stream: impl TcpStreamTrait + Send + Sync + 'static, addr: SocketAddr) -> Self {
-        Self::from_parts(
+        let any: &dyn std::any::Any = &stream;
+        let reset = any.downcast_ref().map(Reset::of).unwrap_or_default();
+        let mut stream = Self::from_parts(
             Framed::new(DynTcpStream(Box::new(stream)), SecretboxCodec::new()),
             addr,
-        )
+        );
+        stream.reset = reset;
+        stream
+    }
+
+    fn into_state(mut self) -> StreamState {
+        std::mem::replace(&mut self.state, StreamState::Gone)
     }
 
     /// The stream of a session whose handshake ran on the bare socket (`cpace`, responder).
@@ -600,11 +709,12 @@ impl FramedStream {
             StreamState::Keying => {
                 unreachable!("set_max_packet_length observed a mid-keying stream")
             }
+            StreamState::Gone => {}
         }
     }
 
     pub fn is_secured(&self) -> bool {
-        matches!(self.state, StreamState::Keyed(_))
+        matches!(self.state, StreamState::Keyed(_)) || self.moving.is_some()
     }
 
     /// The recv counter (`read_seq`) of the engaged cipher, or 0 if unkeyed — exposed for the
@@ -628,6 +738,7 @@ impl FramedStream {
             },
             || Ok(Bytes::from(msg.write_to_bytes()?)),
             None,
+            moving::is_fleeting(msg),
         )
         .await
     }
@@ -640,7 +751,9 @@ impl FramedStream {
     #[inline]
     pub async fn send_bytes(&mut self, bytes: Bytes) -> ResultType<()> {
         let plaintext_bytes = bytes.len();
-        self.send_payload(|| Ok(plaintext_bytes), || Ok(bytes), None)
+        // What is kept must not hold a larger buffer that it is a part of.
+        let bytes = if self.can_move() { Bytes::copy_from_slice(&bytes) } else { bytes };
+        self.send_payload(|| Ok(plaintext_bytes), || Ok(bytes), None, false)
             .await
     }
 
@@ -661,6 +774,7 @@ impl FramedStream {
             },
             || Ok(Bytes::from(msg.write_to_bytes()?)),
             Some(completion),
+            moving::is_fleeting(msg),
         )
         .await?;
         Ok(receipt)
@@ -671,6 +785,7 @@ impl FramedStream {
         measure: impl FnOnce() -> ResultType<usize>,
         encode: impl FnOnce() -> ResultType<Bytes>,
         completion: Option<oneshot::Sender<io::Result<()>>>,
+        is_fleeting: bool,
     ) -> ResultType<()> {
         if self.poison {
             self.poison_and_retire_writer().await;
@@ -678,6 +793,9 @@ impl FramedStream {
         }
 
         let result: ResultType<()> = async {
+            if self.moving.is_some() {
+                return self.send_moving(encode()?, is_fleeting, completion);
+            }
             match &mut self.state {
                 StreamState::Unkeyed(framed) => {
                     if completion.is_some() {
@@ -705,12 +823,17 @@ impl FramedStream {
                     if sealed.len() != reservation.ciphertext_bytes {
                         bail!("R-T18: secretbox ciphertext length disagrees with reserved bytes");
                     }
+                    let completion = completion.map(|sender| Completion {
+                        sender: Some(sender),
+                        is_certain: false,
+                    });
                     slot.send(WriterCommand::Frame {
                         bytes: sealed,
                         reservation,
                         completion,
                     });
                 }
+                StreamState::Gone => bail!("the connection of this session is gone"),
                 StreamState::Keying => unreachable!("send_payload observed a mid-keying stream"),
             }
             Ok(())
@@ -735,32 +858,13 @@ impl FramedStream {
             self.poison_and_retire_writer().await;
             bail!("R-T2/R-T9: refusing to flush a poisoned stream");
         }
+        if self.moving.is_some() {
+            return self.flush_moving().await;
+        }
         let result = match &mut self.state {
             StreamState::Unkeyed(framed) => framed.flush().await.map_err(anyhow::Error::from),
-            StreamState::Keyed(k) => {
-                // Contain `?` inside this local result so every keyed drain failure reaches the
-                // common close-admission-before-abort transition below. Returning directly from
-                // `flush_writer` here would leave the failed writer and its reservations alive.
-                let keyed_result: ResultType<()> = async {
-                    let (ack_tx, ack_rx) = oneshot::channel();
-                    let writer_tx = k.writer_tx.clone();
-                    let enqueue = tokio::time::timeout(
-                        WRITER_DRAIN_TIMEOUT,
-                        writer_tx.send(WriterCommand::Drain(ack_tx)),
-                    )
-                    .await
-                    .map_err(|_| anyhow::anyhow!("R-T9: timed out enqueueing writer drain"))?;
-                    enqueue.map_err(|_| anyhow::anyhow!("R-T9: writer task gone before drain"))?;
-
-                    tokio::time::timeout(WRITER_DRAIN_TIMEOUT, ack_rx)
-                        .await
-                        .map_err(|_| anyhow::anyhow!("R-T9: timed out waiting for writer drain"))?
-                        .map_err(|_| anyhow::anyhow!("R-T9: writer task dropped drain ack"))?
-                        .map_err(anyhow::Error::from)
-                }
-                .await;
-                keyed_result
-            }
+            StreamState::Keyed(k) => k.drain().await,
+            StreamState::Gone => Ok(()),
             StreamState::Keying => unreachable!("flush_writer observed a mid-keying stream"),
         };
         if result.is_err() {
@@ -795,6 +899,9 @@ impl FramedStream {
             self.poison_and_retire_writer().await;
             return None;
         }
+        if self.moving.is_some() {
+            return self.next_moving().await;
+        }
         // R-T5 (§20): reassembly AND decryption+`read_seq` advance happen atomically INSIDE the
         // codec's `decode` (see `SecretboxCodec`) — there is no `.await` between a frame leaving the
         // buffer and the AEAD `open`. Partial frames and cancelled pending reads cannot advance
@@ -821,6 +928,7 @@ impl FramedStream {
                     result
                 }
             }
+            StreamState::Gone => None,
             StreamState::Keying => unreachable!("next observed a mid-keying stream"),
         };
         if matches!(res, Some(Err(_))) {
@@ -862,6 +970,7 @@ impl FramedStream {
             "R-A5: keyed stream has an unbounded frame cap (usize::MAX) — the handshake must set MAX_SESSION_PACKET first"
         );
         let writer_admission = WriterAdmission::new(framed.codec().max_packet_length());
+        let (secret, channel) = (Secret::of(&keys), Channel::of(&keys));
         // Split the keys into the producer's SealCipher + the read-codec's OpenCipher (R-T3); R-A5
         // distinctness is asserted inside split_session_keys.
         let (seal, open) = split_session_keys(&keys);
@@ -885,6 +994,9 @@ impl FramedStream {
             writer_tx,
             writer_admission,
             writer: Some(writer),
+            secret: Some(secret),
+            channel,
+            reset: self.reset,
         });
     }
 
@@ -933,7 +1045,7 @@ async fn writer_task(
                 writer.sink.send(bytes).await
             }
             WriterCommand::Drain(done) => {
-                writer.completion = Some(done);
+                writer.completion = Some(Completion { sender: Some(done), is_certain: false });
                 writer.sink.flush().await
             }
         };
@@ -942,14 +1054,14 @@ async fn writer_task(
             // Retire encoded storage and every reservation before reporting the exact failure.
             drop(writer);
             if let Some(completion) = completion {
-                let _ = completion.send(result);
+                completion.finish(result);
             }
             return;
         }
         // SinkExt::send includes flush; its encoded payload is gone before admission returns.
         drop(writer.active.take());
         if let Some(completion) = completion {
-            let _ = completion.send(result);
+            completion.finish(result);
         }
     }
     // The channel closed after the last command; flush and shut down the write half (R-T9).
@@ -2185,6 +2297,10 @@ mod writer_receipt_tests {
         let reservation = admission
             .reserve_ciphertext(bytes.len())
             .expect("test writer frame must fit exact admission");
+        let completion = completion.map(|sender| Completion {
+            sender: Some(sender),
+            is_certain: false,
+        });
         WriterCommand::Frame {
             bytes,
             reservation,

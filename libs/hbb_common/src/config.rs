@@ -5446,6 +5446,21 @@ impl Config {
         Some(authorize())
     }
 
+    /// The same, and only if `password` is still the one that is in force. A generation also ends when a
+    /// replica is withdrawn and the same password returns, so it says nothing about another session.
+    pub fn with_same_permanent_password<T>(
+        generation: u64,
+        password: PermanentPasswordInForce,
+        authorize: impl FnOnce() -> T,
+    ) -> Option<T> {
+        Self::with_current_permanent_password_generation(generation, || {
+            let is_same = matches!(password, PermanentPasswordInForce::Set(_))
+                && Self::comparable_permanent_password() == password;
+            is_same.then(authorize)
+        })
+        .flatten()
+    }
+
     /// Returns the locally persisted permanent password storage and salt (NOT the hard/preset one).
     ///
     /// This function is side-effect free and returns a consistent snapshot under a single lock.

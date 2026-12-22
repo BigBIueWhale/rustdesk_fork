@@ -100,6 +100,8 @@ message LoginRequest {
   uint32 video_frame_receipt_version = 18;
   // Not zero if the sender takes ClipboardPart, and makes what its programs need from a PNG.
   uint32 clipboard_parts_version = 19;
+  // The session can go on with another connection (moving_session.rs), if the host agrees below.
+  bool can_move = 20;
 }
 
 message Terminal {
@@ -165,6 +167,8 @@ message LoginResponse {
   // wired-but-never-triggered handler. The `enable_trusted_devices` field (3) is DELETED and its tag
   // reserved (not reused) so no future field silently re-reads a stale trusted-devices bit.
   reserved 3;
+  // From the next message on, those of the host have the form of a session that can move.
+  bool can_move = 4;
 }
 
 message TouchScaleUpdate {

@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     ffi::c_void,
+    net::SocketAddr,
     ops::Deref,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -87,6 +88,7 @@ pub mod helper;
 pub mod io_loop;
 pub mod recording;
 pub mod screenshot;
+pub(crate) mod network_return;
 mod silence;
 pub(crate) use silence::is_new_input;
 #[cfg(test)]
@@ -416,7 +418,7 @@ impl Client {
             bail!("connection type does not match the login configuration");
         }
         debug_assert!(peer == interface.get_id());
-        let connection_attempt = Self::_start(peer, interface.clone());
+        let connection_attempt = Self::_start(peer, interface.clone(), None);
         #[cfg(windows)]
         let connection_result = if windows_viewer_cpu_usage_seed_required(conn_type) {
             let ((), connection_result) =
@@ -468,7 +470,14 @@ impl Client {
     }
 
     /// Start a new connection.
-    async fn _start(peer: &str, interface: impl Interface) -> ResultType<(Stream, &'static str)> {
+    ///
+    /// `again` is where the computer was, if the network is away and the connection has to begin as soon
+    /// as it is back.
+    async fn _start(
+        peer: &str,
+        interface: impl Interface,
+        again: Option<Option<SocketAddr>>,
+    ) -> ResultType<(Stream, &'static str)> {
         if config::is_incoming_only() {
             return Err(NotPossible("Incoming only mode".to_owned()).into());
         }
@@ -543,11 +552,21 @@ impl Client {
         }
 
         // to-do: remember the port for each peer, so that we can retry easier
-        let mut stream = connect_tcp_local(target, None, CONNECT_TIMEOUT)
-            .await
-            .context(Unreachable)?;
         let ticket = LocalConfig::get_ticket(&id);
-        let keyed = Self::key_initiator(&derived_prs, ticket, &mut stream).await;
+        let prs = &derived_prs;
+        let key = |mut stream| async move {
+            let keyed = Self::key_initiator(prs, ticket, &mut stream).await;
+            (stream, keyed)
+        };
+        let (stream, keyed) = match again {
+            Some(last) => network_return::find(&target, last, key).await,
+            None => {
+                let stream = connect_tcp_local(target, None, CONNECT_TIMEOUT)
+                    .await
+                    .context(Unreachable)?;
+                key(stream).await
+            }
+        };
         if matches!(keyed, Err(WRONG)) {
             lch.write().unwrap().refused_prs = derived_prs.clone();
         }
@@ -571,6 +590,27 @@ impl Client {
         if !stream.is_secured() {
             bail!("R-A1: _start produced an unkeyed direct stream (initiator, fail-closed)");
         }
+        Ok((stream, "TCP"))
+    }
+
+    /// Looks for the computer of a session whose network is away, for as long as it takes. It was at
+    /// `last`. Returns a connection on which the password is proved, and nothing else has happened.
+    pub(crate) async fn find_again(
+        interface: impl Interface,
+        last: Option<SocketAddr>,
+    ) -> ResultType<Stream> {
+        let id = interface.get_id();
+        let (stream, _) = Self::_start(&id, interface, Some(last)).await?;
+        Ok(stream)
+    }
+
+    /// Logs in as soon as the computer can be reached again.
+    pub(crate) async fn start_again(
+        interface: impl Interface,
+        last: Option<SocketAddr>,
+    ) -> ResultType<(Stream, &'static str)> {
+        let mut stream = Self::find_again(interface.clone(), last).await?;
+        send_login(interface.get_lch(), None, &mut stream).await?;
         Ok((stream, "TCP"))
     }
 
@@ -2519,6 +2559,7 @@ impl LoginConfigHandler {
         #[cfg(target_os = "android")]
         let my_platform = "Android".into();
         let mut lr = LoginRequest {
+            can_move: true,
             username: pure_id,
             my_id,
             my_name: display_name,

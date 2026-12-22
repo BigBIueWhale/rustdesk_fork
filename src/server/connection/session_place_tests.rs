@@ -157,6 +157,45 @@ async fn a_silent_session_is_replaced_even_if_places_are_free() {
     assert!(tokio::join!(admitted, end).0);
 }
 
+/// Nobody waits for a viewer that may never come back while another one is here.
+#[tokio::test]
+async fn the_session_that_was_silent_for_the_longest_time_gives_way_only_when_it_has_to() {
+    let _turn = ALL_PLACES.lock().unwrap();
+    let id = 5_516_000;
+    let mut others = fill(AuthConnType::Remote, MAX_SESSIONS - 2, 5_516_100).await;
+    let _older_place = fill(AuthConnType::Terminal, 1, id).await;
+    let mut younger_place = Some(fill(AuthConnType::Remote, 1, id + 1).await);
+    let mut older = raii::AuthedConnID::published_for_test(id, AuthConnType::Terminal);
+    let mut younger = raii::AuthedConnID::published_for_test(id + 1, AuthConnType::Remote);
+    let older_requests = older.take_end_requests().unwrap();
+    let mut requests = younger.take_end_requests().unwrap();
+    younger.set_silent(true);
+    time::sleep(Duration::from_millis(5)).await;
+    older.set_silent(true);
+    // Another message about the same silence does not make it younger.
+    younger.set_silent(true);
+
+    let newcomer = SessionPlace::reserve(5_516_200).unwrap();
+    let viewer = viewer_of(5_516_200);
+    let end = async {
+        requests.changed().await.unwrap();
+        assert_eq!(*requests.borrow(), Some(HostEnd::GaveWay));
+        drop((younger, younger_place.take()));
+    };
+    let admitted = newcomer.admits(AuthConnType::Remote, &viewer);
+    assert!(tokio::join!(admitted, end).0);
+    assert_eq!(*older_requests.borrow(), None);
+
+    others.pop();
+    let second = SessionPlace::reserve(5_516_201).unwrap();
+    assert!(second.admits(AuthConnType::Remote, &viewer_of(5_516_201)).await);
+    assert_eq!(*older_requests.borrow(), None, "there was a place");
+    // A tunnel has places of its own, so nobody has to go for it.
+    let tunnel = SessionPlace::reserve(5_516_202).unwrap();
+    assert!(tunnel.admits(AuthConnType::PortForward, &viewer_of(5_516_202)).await);
+    assert_eq!(*older_requests.borrow(), None);
+}
+
 /// Answers the host until the connection ends.
 async fn answer_probes(mut peer: FramedStream) {
     while let Some(Ok(frame)) = peer.next().await {

@@ -1,0 +1,401 @@
+//! How long the viewer needs after an outage until the first picture from after it, and until the
+//! first key is answered.
+//!
+//! Both sides are the real ones up to the messages of the session: the search, the handshake with its
+//! limits, and the session that moves. Between them is a network that loses everything for a while. It
+//! delays what it forwards, and it lets an old connection speak again only when the kernel's TCP would
+//! have tried again.
+
+use super::*;
+use crate::{
+    client::{Client, Data, Interface, LoginConfigHandler},
+    direct_service::{Room, Strangers},
+    server::authenticate_tcp_stream,
+};
+use async_trait::async_trait;
+use hbb_common::{
+    config::Config,
+    message_proto::*,
+    protobuf::Message as _,
+    sodiumoxide::base64,
+    tcp::moving::hand_over,
+    tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpSocket, TcpStream},
+        sync::{mpsc, watch},
+        time::sleep_until,
+    },
+};
+use std::sync::{Arc, RwLock};
+
+fn password() -> String {
+    base64::encode([0x5b; 32], base64::Variant::Original)
+}
+
+/// Whether the network is there, and until when it was away the last time.
+#[derive(Clone, Copy)]
+struct Weather {
+    is_away: bool,
+    since: Instant,
+    back: Instant,
+}
+
+/// When TCP tries again after an outage of this length: 0.2 seconds after the last answer, and then after
+/// twice as long each time, up to two minutes.
+fn tcp_tries_again(outage: Duration) -> Duration {
+    let (mut at, mut pause) = (Duration::ZERO, Duration::from_millis(200));
+    while at < outage {
+        at += pause;
+        pause = (pause * 2).min(Duration::from_secs(120));
+    }
+    at
+}
+
+/// Forwards in one direction, each piece after `delay`.
+async fn forward(
+    mut from: hbb_common::tokio::net::tcp::OwnedReadHalf,
+    mut to: hbb_common::tokio::net::tcp::OwnedWriteHalf,
+    delay: Duration,
+    mut weather: watch::Receiver<Weather>,
+) {
+    let (send, mut pieces) = mpsc::channel::<(Instant, Vec<u8>)>(1024);
+    let read = async move {
+        let mut buffer = vec![0; 65536];
+        while let Ok(length @ 1..) = from.read(&mut buffer).await {
+            let piece = (Instant::now() + delay, buffer[..length].to_vec());
+            if send.send(piece).await.is_err() {
+                break;
+            }
+        }
+    };
+    let write = async move {
+        let begun = Instant::now();
+        while let Some((at, piece)) = pieces.recv().await {
+            sleep_until(at).await;
+            loop {
+                let now = *weather.borrow_and_update();
+                if now.is_away {
+                    if weather.changed().await.is_err() {
+                        return;
+                    }
+                } else if now.since > begun {
+                    sleep_until(now.since + tcp_tries_again(now.back - now.since)).await;
+                    break;
+                } else {
+                    break;
+                }
+            }
+            if to.write_all(&piece).await.is_err() {
+                return;
+            }
+        }
+    };
+    tokio::select! { _ = read => {}, _ = write => {} }
+}
+
+/// Connects viewers with the host at `host`. While the network is away nobody can connect.
+async fn network(address: SocketAddr, host: SocketAddr, delay: Duration, weather: watch::Receiver<Weather>) {
+    let mut change = weather.clone();
+    loop {
+        while change.borrow_and_update().is_away {
+            change.changed().await.unwrap();
+        }
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.set_reuseaddr(true).unwrap();
+        socket.bind(address).unwrap();
+        let listener = socket.listen(64).unwrap();
+        loop {
+            let accepted = tokio::select! {
+                accepted = listener.accept() => accepted,
+                _ = change.changed() => break,
+            };
+            let Ok((viewer, _)) = accepted else { break };
+            let weather = weather.clone();
+            tokio::spawn(async move {
+                // The first round trip of a connection.
+                sleep(delay * 2).await;
+                let host = TcpStream::connect(host).await.unwrap();
+                viewer.set_nodelay(true).unwrap();
+                host.set_nodelay(true).unwrap();
+                let ((from_viewer, to_viewer), (from_host, to_host)) =
+                    (viewer.into_split(), host.into_split());
+                tokio::select! {
+                    _ = forward(from_viewer, to_host, delay, weather.clone()) => {}
+                    _ = forward(from_host, to_viewer, delay, weather) => {}
+                }
+            });
+        }
+    }
+}
+
+fn chat(text: String) -> Message {
+    let mut misc = Misc::new();
+    misc.set_chat_message(ChatMessage { text, ..Default::default() });
+    let mut message = Message::new();
+    message.set_misc(misc);
+    message
+}
+
+fn text_of(message: &Message) -> &str {
+    &message.misc().chat_message().text
+}
+
+/// The host, without a screen: it answers keys, and shows how old its pictures are.
+async fn serve(listener: TcpListener, strangers: Arc<Strangers>, kind: Kind, begun: Instant) {
+    loop {
+        let (stream, from) = listener.accept().await.unwrap();
+        let stranger = strangers.admit(from.ip());
+        tokio::spawn(async move {
+            let Ok((mut stream, generation)) = authenticate_tcp_stream(stream, from, stranger).await else {
+                return;
+            };
+            // What every new connection gets, whatever it is for.
+            let mut probe = Message::new();
+            probe.set_test_delay(TestDelay::new());
+            stream.send(&probe).await.unwrap();
+            let Some(Ok(first)) = stream.next().await else {
+                return;
+            };
+            if hbb_common::tcp::moving::is_ask(&first) {
+                let given = hand_over(stream.tcp().take(), &first, generation);
+                let Err((back, refusal)) = given else { return };
+                *stream.tcp() = back;
+                stream.send_bytes(refusal).await.unwrap();
+                if stream.next().await.is_none() {
+                    return;
+                }
+            }
+            let password = Config::permanent_password_in_force_at(generation).unwrap();
+            stream.send(&chat("welcome".to_owned())).await.unwrap();
+            stream.tcp().move_as_host(kind, password).unwrap();
+            let signals = stream.signals();
+            let mut heard = Instant::now();
+            let mut pictures = interval(Duration::from_millis(50));
+            let mut waits_for_receipt = false;
+            loop {
+                tokio::select! {
+                    message = stream.next() => {
+                        let Some(Ok(message)) = message else { return };
+                        heard = Instant::now();
+                        let message = Message::parse_from_bytes(&message).unwrap();
+                        match message.union {
+                            Some(message::Union::VideoFrameReceipt(_)) => waits_for_receipt = false,
+                            _ => stream.send(&message).await.unwrap(),
+                        }
+                    }
+                    _ = signals.moved() => {
+                        heard = Instant::now();
+                        waits_for_receipt = false;
+                    }
+                    _ = pictures.tick(), if !waits_for_receipt => {
+                        let mut picture = VideoFrame::new();
+                        picture.generation = begun.elapsed().as_millis() as u64;
+                        let mut message = Message::new();
+                        message.set_video_frame(picture);
+                        stream.send(&message).await.unwrap();
+                        waits_for_receipt = true;
+                    }
+                    _ = sleep_until(heard + kind.keep) => return,
+                }
+            }
+        });
+    }
+}
+
+#[derive(Clone)]
+struct Viewer(Arc<RwLock<LoginConfigHandler>>);
+
+#[async_trait]
+impl Interface for Viewer {
+    fn send(&self, _data: Data) {}
+    fn try_send(&self, _data: Data) -> ResultType<()> {
+        Ok(())
+    }
+    fn require_credential_replacement(&self) -> Option<u64> {
+        None
+    }
+    fn msgbox(&self, _msgtype: &str, _title: &str, _text: &str, _link: &str) {}
+    fn handle_login_error(&self, _err: &str) -> bool {
+        false
+    }
+    fn handle_peer_info(&self, _pi: PeerInfo) {}
+    fn set_multiple_windows_session(&self, _sessions: Vec<WindowsSession>) {}
+    async fn handle_login_from_ui(&self, _password: String, _remember: bool, _peer: &mut Stream) {}
+    async fn handle_test_delay(&self, _delay: TestDelay, _peer: &mut Stream) {}
+    fn get_lch(&self) -> Arc<RwLock<LoginConfigHandler>> {
+        self.0.clone()
+    }
+}
+
+struct Outcome {
+    picture: Duration,
+    key: Duration,
+    moved: bool,
+    most_keys_twice: usize,
+}
+
+/// One session, one outage, and the times after it.
+async fn outage(conn_type: ConnType, outage: Duration, delay: Duration) -> Outcome {
+    let begun = Instant::now();
+    let kind = kind_of(conn_type);
+    let host = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host_address = host.local_addr().unwrap();
+    let strangers = Strangers::new(Room::within(1024));
+    let turns = {
+        let strangers = strangers.clone();
+        tokio::spawn(async move { strangers.grant_turns().await })
+    };
+    let host = tokio::spawn(serve(host, strangers, kind, begun));
+    let address = {
+        let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        socket.local_addr().unwrap()
+    };
+    let fine = Weather { is_away: false, since: begun, back: begun };
+    let (weather, forecast) = watch::channel(fine);
+    let network = tokio::spawn(network(address, host_address, delay, forecast));
+
+    let mut login = LoginConfigHandler::default();
+    login.id = address.to_string();
+    login.password_prs = password().into_bytes();
+    let viewer = Viewer(Arc::new(RwLock::new(login)));
+    let log_in = |last| {
+        let viewer = viewer.clone();
+        async move {
+            let mut stream = Client::find_again(viewer, last).await.unwrap();
+            stream.send(&chat("login".to_owned())).await.unwrap();
+            loop {
+                let message = stream.next().await.unwrap().unwrap();
+                if text_of(&Message::parse_from_bytes(&message).unwrap()) == "welcome" {
+                    break;
+                }
+            }
+            stream.tcp().move_as_viewer(kind).unwrap();
+            stream
+        }
+    };
+    let mut stream = log_in(None).await;
+    let mut keeper = Keeper::new(conn_type);
+    let since = begun + Duration::from_secs(2);
+    let back = since + outage;
+    let change = async {
+        sleep_until(since).await;
+        weather.send_replace(Weather { is_away: true, since, back });
+        sleep_until(back).await;
+        weather.send_replace(Weather { is_away: false, since, back });
+        std::future::pending::<()>().await
+    };
+    tokio::pin!(change);
+    let mut keys = interval(Duration::from_millis(50));
+    let mut moved = true;
+    let (mut picture, mut key) = (None, None);
+    let mut answered = std::collections::HashMap::<String, usize>::new();
+    while picture.is_none() || key.is_none() {
+        let last = stream.remote_addr();
+        let find = || -> Search { Box::pin(Client::find_again(viewer.clone(), last)) };
+        let next = tokio::select! {
+            next = keeper.next(&mut stream, true, find) => next,
+            _ = keys.tick() => {
+                let typed = begun.elapsed().as_millis().to_string();
+                stream.send(&chat(typed)).await.unwrap();
+                continue;
+            }
+            _ = &mut change => unreachable!(),
+        };
+        let message = match next {
+            Next::Read(Some(Ok(message))) => Message::parse_from_bytes(&message).unwrap(),
+            Next::LogIn => {
+                moved = false;
+                let again = log_in(last);
+                stream = tokio::select! {
+                    stream = again => stream,
+                    _ = &mut change => unreachable!(),
+                };
+                keeper = Keeper::new(conn_type);
+                continue;
+            }
+            _ => panic!("the session has failed"),
+        };
+        let after = |millis: u128| begun + Duration::from_millis(millis as u64) >= back;
+        if let Some(message::Union::VideoFrame(frame)) = &message.union {
+            if after(frame.generation.into()) {
+                picture.get_or_insert_with(|| back.elapsed());
+            }
+            let mut receipt = Message::new();
+            receipt.set_video_frame_receipt(VideoFrameReceipt::new());
+            stream.send(&receipt).await.unwrap();
+        } else {
+            let typed = text_of(&message).to_owned();
+            if typed.parse().map_or(false, after) {
+                key.get_or_insert_with(|| back.elapsed());
+            }
+            *answered.entry(typed).or_default() += 1;
+        }
+    }
+    drop(stream);
+    for task in [turns, host, network] {
+        task.abort();
+    }
+    Outcome {
+        picture: picture.unwrap(),
+        key: key.unwrap(),
+        moved,
+        most_keys_twice: answered.values().filter(|times| **times > 1).count(),
+    }
+}
+
+/// Runs so many of them at once, and returns the longest times until a picture and a key.
+fn measure(conn_type: ConnType, seconds: u64, delay: u64, times: usize) -> (Duration, Duration, bool) {
+    Config::set_permanent_password_prs_for_runtime(&password()).unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let runs = async {
+        let runs = (0..times).map(|index| async move {
+            // Not all at the same moment of their clocks.
+            sleep(Duration::from_millis(37 * index as u64)).await;
+            let length = Duration::from_millis(seconds * 1000 + 53 * index as u64);
+            outage(conn_type, length, Duration::from_millis(delay)).await
+        });
+        hbb_common::futures::future::join_all(runs).await
+    };
+    let outcomes = runtime.block_on(runs);
+    let sorted = |time: fn(&Outcome) -> Duration| {
+        let mut times: Vec<_> = outcomes.iter().map(time).collect();
+        times.sort();
+        times
+    };
+    let (pictures, keys) = (sorted(|outcome| outcome.picture), sorted(|outcome| outcome.key));
+    let moved = outcomes.iter().filter(|outcome| outcome.moved).count();
+    println!(
+        "NETWORK_RETURN outage={seconds}s round_trip={}ms runs={times} moved={moved} picture_median={:.2}s picture_most={:.2}s key_median={:.2}s key_most={:.2}s",
+        delay * 2,
+        pictures[times / 2].as_secs_f32(),
+        pictures[times - 1].as_secs_f32(),
+        keys[times / 2].as_secs_f32(),
+        keys[times - 1].as_secs_f32(),
+    );
+    assert!(outcomes.iter().all(|outcome| outcome.most_keys_twice == 0));
+    (pictures[times - 1], keys[times - 1], moved == times)
+}
+
+const LIMIT: Duration = Duration::from_millis(2_500);
+
+#[test]
+fn after_an_outage_the_picture_and_the_keys_are_fresh_within_the_limit() {
+    for (seconds, moves) in [(5, true), (18, true), (36, false)] {
+        let (picture, key, moved) = measure(ConnType::DEFAULT_CONN, seconds, 25, 4);
+        assert!(picture <= LIMIT && key <= LIMIT, "{picture:?} {key:?}");
+        assert_eq!(moved, moves);
+    }
+}
+
+#[test]
+#[ignore = "a measurement of a quarter of an hour"]
+fn how_long_it_takes() {
+    for delay in [10, 50, 150, 300] {
+        for seconds in [5, 18, 60] {
+            measure(ConnType::DEFAULT_CONN, seconds, delay, 20);
+        }
+    }
+    measure(ConnType::DEFAULT_CONN, 300, 50, 20);
+    measure(ConnType::TERMINAL, 60, 50, 20);
+    measure(ConnType::TERMINAL, 280, 50, 20);
+}

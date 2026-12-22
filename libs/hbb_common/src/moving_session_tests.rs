@@ -1,30 +1,37 @@
 use super::*;
 use std::collections::HashSet;
 
+fn keys(seed: u8) -> DirectionalKeys {
+    DirectionalKeys { send: [seed; 32], recv: [!seed; 32] }
+}
+
 fn secret() -> Secret {
-    Secret::of(&[1; 32], &[2; 32])
+    Secret::of(&keys(1))
 }
 
 /// The connection with this number, whose keys are its own.
 fn channel(generation: u32) -> Channel {
-    Channel::of(&[generation as u8; 32], &[!generation as u8; 32])
+    Channel::of(&keys(generation as u8 + 10))
 }
 
 /// What a viewer that knows `secret` sends on that connection.
 fn ask(secret: &Secret, generation: u32, kind: u8, received: u64) -> Ask {
-    let proof = secret.proof(Role::Viewer, channel(generation), generation, kind, received);
-    Ask { id: secret.id(), generation, kind, received, proof }
+    let proof = secret.proof(Role::Viewer, &channel(generation), generation, kind, received);
+    Ask { id: secret.id(), generation, received, proof }
 }
 
 fn agreed(generation: u32, received: u64) -> Frame {
-    let proof = secret().proof(Role::Host, channel(generation), generation, 1, received);
+    let proof = secret().proof(Role::Host, &channel(generation), generation, 1, received);
     Frame::Agreed(received, proof)
 }
 
 fn half(role: Role) -> Half {
-    let mut half = Half::new(role, secret());
-    half.settle(1);
-    half
+    Half::new(role, secret(), 1)
+}
+
+fn over_the_wire(frame: Frame) -> Frame {
+    let (form, rest) = frame.split();
+    Frame::parse([&[form], &rest[..]].concat().into()).unwrap()
 }
 
 /// What the two programs send, and how many connections the viewer opens for that, one beside the
@@ -83,18 +90,16 @@ impl World {
 
     fn put(&mut self, role: Role, generation: u32, frame: Frame) {
         let connection = &mut self.connections[generation as usize];
-        // Every frame takes the way over its bytes.
-        let frame = Frame::parse(frame.to_bytes()).unwrap();
         if !connection.is_cut {
             match role {
-                Role::Viewer => connection.to_host.push_back(frame),
-                Role::Host => connection.to_viewer.push_back(frame),
+                Role::Viewer => connection.to_host.push_back(over_the_wire(frame)),
+                Role::Host => connection.to_viewer.push_back(over_the_wire(frame)),
             }
         }
     }
 
-    /// The program sends its next message. A picture finds the connection `ready` or busy.
-    fn send(&mut self, role: Role, ready: bool) -> bool {
+    /// The program sends its next message.
+    fn send(&mut self, role: Role) -> bool {
         let (letters, sent) = match role {
             Role::Viewer => (self.script.from_viewer, &mut self.viewer_sent),
             Role::Host => (self.script.from_host, &mut self.host_sent),
@@ -105,32 +110,34 @@ impl World {
         *sent += 1;
         let message = Bytes::copy_from_slice(&[letter]);
         let half = self.half(role);
-        if letter.is_ascii_alphabetic() {
-            half.send(message);
-        } else if half.send_fleeting(ready) {
-            let link = half.link().unwrap();
-            self.put(role, link, Frame::Message(message));
+        let link = half.link();
+        let frame = if letter.is_ascii_alphabetic() {
+            half.send(message)
+        } else {
+            link.map(|_| Frame::Fleeting(message))
+        };
+        if let Some(frame) = frame {
+            self.put(role, link.unwrap(), frame);
         }
         true
     }
 
-    fn give(&mut self, role: Role) -> bool {
-        let half = self.half(role);
-        let (link, frame) = (half.link(), half.next_frame());
-        self.put_some(role, link, frame)
-    }
-
     fn report(&mut self, role: Role) -> bool {
         let half = self.half(role);
-        let (link, frame) = (half.link(), half.report());
-        self.put_some(role, link, frame)
+        if !half.has_news() {
+            return false;
+        }
+        let (link, Some(frame)) = (half.link(), half.report()) else {
+            return false;
+        };
+        self.put(role, link.unwrap(), frame);
+        true
     }
 
-    fn put_some(&mut self, role: Role, link: Option<u32>, frame: Option<Frame>) -> bool {
-        frame.map_or(false, |frame| {
-            self.put(role, link.unwrap(), frame);
-            true
-        })
+    fn send_rest(&mut self, role: Role, generation: u32) {
+        for frame in self.half(role).send_rest() {
+            self.put(role, generation, frame);
+        }
     }
 
     /// One frame arrives at `role`, on a connection that is alive for it or not.
@@ -144,15 +151,22 @@ impl World {
             return false;
         };
         if let (Role::Host, Frame::Ask(ask)) = (role, &frame) {
-            let answer = self.host.agree(ask, channel(generation)).unwrap_or(Frame::Refused);
-            self.put(Role::Host, generation, answer);
+            match self.host.agree(ask, &channel(generation)) {
+                Ok(answer) => {
+                    self.put(Role::Host, generation, answer);
+                    self.send_rest(Role::Host, generation);
+                }
+                Err(Broken) => self.put(Role::Host, generation, Frame::Refused(false)),
+            }
             return true;
         }
         let before = self.half(role).clone();
-        let asked = before.asked.map(|(asked, _)| asked);
-        let listens = [before.link, asked].contains(&Some(generation));
+        let asked = before.asked.as_ref().map(|(asked, _)| *asked);
         let message = self.half(role).receive(generation, frame).unwrap();
-        if !listens {
+        if asked == Some(generation) {
+            assert_eq!(self.half(role).link(), Some(generation));
+            self.send_rest(role, generation);
+        } else if before.link != Some(generation) {
             assert!(message.is_none() && *self.half(role) == before, "it is dead");
         }
         if let Some(message) = message {
@@ -165,12 +179,14 @@ impl World {
     }
 
     fn ask(&mut self) {
-        let generation = self.connections.len() as u32;
-        let ask = self.viewer.ask(channel(generation)).unwrap();
-        assert_eq!(ask.generation, generation);
+        let next = self.connections.len() as u32;
+        let (generation, frame) = self.viewer.ask(channel(next)).unwrap();
+        assert_eq!(generation, next);
+        if let Frame::Ask(ask) = &frame {
+            self.asks.push(ask.clone());
+        }
         self.connections.push(Connection::default());
-        self.put(Role::Viewer, ask.generation, Frame::Ask(ask.clone()));
-        self.asks.push(ask);
+        self.put(Role::Viewer, generation, frame);
     }
 
     fn cut(&mut self, generation: usize) {
@@ -190,9 +206,7 @@ impl World {
             }
         };
         for role in [Role::Viewer, Role::Host] {
-            step(&|world| world.send(role, true));
-            step(&|world| world.send(role, false));
-            step(&|world| world.give(role));
+            step(&|world| world.send(role));
             step(&|world| world.report(role));
             for generation in 0..self.connections.len() as u32 {
                 step(&|world| world.arrive(role, generation));
@@ -237,7 +251,7 @@ impl World {
             for elsewhere in 0..=self.connections.len() as u32 {
                 if elsewhere != ask.generation || ask.generation <= self.host.newest {
                     let mut host = self.host.clone();
-                    assert_eq!(host.agree(ask, channel(elsewhere)), Err(Broken));
+                    assert_eq!(host.agree(ask, &channel(elsewhere)), Err(Broken));
                     assert!(host == self.host);
                 }
             }
@@ -252,9 +266,7 @@ impl World {
         self.ask();
         let newest = self.viewer.newest;
         let roles = [Role::Viewer, Role::Host];
-        while roles.iter().any(|&role| {
-            self.arrive(role, newest) || self.give(role) || self.report(role)
-        }) {}
+        while roles.iter().any(|&role| self.arrive(role, newest) || self.report(role)) {}
         self.check();
         assert_eq!((self.viewer.link, self.host.link), (Some(newest), Some(newest)));
         let missing = [
@@ -263,7 +275,7 @@ impl World {
         ];
         assert_eq!(missing, [Some(0), Some(0)]);
         for half in [&self.viewer, &self.host] {
-            assert_eq!((half.outbox.kept.len(), half.kept_bytes()), (0, 0));
+            assert_eq!((half.kept.len(), half.kept_bytes()), (0, 0));
         }
     }
 }
@@ -320,11 +332,10 @@ fn play(from_viewer: &'static str, from_host: &'static str, connections: usize) 
 #[test]
 fn every_order_of_loss_delay_repetition_and_takeover_delivers_everything_once() {
     play("a", "1b", 2);
-    play("1a2", "", 2);
-    play("", "a1b", 2);
-    play("", "12a", 2);
+    play("a1b2", "", 2);
+    play("", "12a3b", 2);
     play("a", "", 3);
-    play("", "1", 3);
+    play("", "1a", 3);
 }
 
 #[test]
@@ -336,36 +347,40 @@ fn more_messages_over_more_connections() {
 
 /// CVE-2016-0777: there the peer named an offset, and got memory that it was never meant to have.
 #[test]
-fn a_peer_gets_whole_messages_that_it_was_given_or_nothing() {
+fn a_peer_gets_whole_messages_that_it_was_sent_or_nothing() {
     let mut host = half(Role::Host);
-    for letter in b'a'..=b'g' {
-        host.send(Bytes::copy_from_slice(&[letter; 9]));
-    }
-    // Seven are kept, five were given, and two of them are confirmed.
-    for _ in 0..5 {
-        host.next_frame().unwrap();
+    let message = |letter: u8| Bytes::copy_from_slice(&[letter; 9]);
+    // Five were sent and two of them are confirmed. Then two more wait for a connection.
+    for letter in b'a'..=b'e' {
+        assert_eq!(host.send(message(letter)), Some(Frame::Message(message(letter))));
     }
     assert_eq!(host.receive(0, Frame::Received(2)), Ok(None));
+    let linked = host.clone();
+    host.lost(0);
+    for letter in b'f'..=b'g' {
+        assert_eq!(host.send(message(letter)), None);
+    }
 
     for received in (0..10).chain([u64::MAX - 1, u64::MAX]) {
         let mut asked = host.clone();
-        let mut confirmed = host.clone();
+        let mut confirmed = linked.clone();
         let answers = (
-            asked.agree(&ask(&secret(), 1, 1, received), channel(1)),
+            asked.agree(&ask(&secret(), 1, 1, received), &channel(1)),
             confirmed.receive(0, Frame::Received(received)),
         );
         if !(2..=5).contains(&received) {
             assert_eq!(answers, (Err(Broken), Err(Broken)), "{received}");
-            assert!(asked == host && confirmed == host, "nothing has changed");
+            assert!(asked == host && confirmed == linked, "nothing has changed");
             continue;
         }
         assert_eq!(answers, (Ok(agreed(1, 0)), Ok(None)), "{received}");
-        let rest: Vec<_> = std::iter::from_fn(|| asked.next_frame()).collect();
         let expected = (b'a'..=b'g').skip(received as usize);
-        let expected: Vec<_> = expected
-            .map(|letter| Frame::Message(Bytes::copy_from_slice(&[letter; 9])))
-            .collect();
-        assert_eq!(rest, expected, "{received}");
+        let expected: Vec<_> = expected.map(|letter| Frame::Message(message(letter))).collect();
+        assert_eq!(asked.send_rest(), expected, "{received}");
+        // Now all of them were sent.
+        assert_eq!(asked.receive(1, Frame::Received(8)), Err(Broken));
+        assert_eq!(asked.receive(1, Frame::Received(7)), Ok(None));
+        assert_eq!(asked.kept_bytes(), 0);
     }
 }
 
@@ -373,48 +388,47 @@ fn a_peer_gets_whole_messages_that_it_was_given_or_nothing() {
 fn only_the_same_session_of_the_same_kind_goes_on_and_only_forward() {
     let mut host = half(Role::Host);
     let right = ask(&secret(), 3, 1, 0);
-    // The two directions belong to the secret, so the roles cannot be exchanged.
-    let other = Secret::of(&[2; 32], &[1; 32]);
+    let other = Secret::of(&keys(2));
     assert_ne!(other.id(), secret().id());
-    let of_the_host = secret().proof(Role::Host, channel(3), 3, 1, 0);
+    let of_the_host = secret().proof(Role::Host, &channel(3), 3, 1, 0);
     for wrong in [
         ask(&other, 3, 1, 0),
-        Ask { kind: 2, ..right.clone() },
+        ask(&secret(), 3, 2, 0),
+        ask(&secret(), 0, 1, 0),
         Ask { generation: 4, ..right.clone() },
         Ask { received: 1, ..right.clone() },
         Ask { proof: of_the_host, ..right.clone() },
-        ask(&secret(), 3, 2, 0),
-        ask(&secret(), 0, 1, 0),
     ] {
-        assert_eq!(host.agree(&wrong, channel(3)), Err(Broken), "{wrong:?}");
+        assert_eq!(host.agree(&wrong, &channel(3)), Err(Broken), "{wrong:?}");
     }
-    assert_eq!(host.agree(&right, channel(4)), Err(Broken), "another connection");
-    assert_eq!(half(Role::Viewer).agree(&right, channel(3)), Err(Broken));
-    let mut before_login = Half::new(Role::Host, secret());
-    assert_eq!(before_login.agree(&right, channel(3)), Err(Broken));
+    assert_eq!(host.agree(&right, &channel(4)), Err(Broken), "another connection");
+    assert_eq!(half(Role::Viewer).agree(&right, &channel(3)), Err(Broken));
     assert_eq!(host.link(), Some(0));
 
-    assert_eq!(host.agree(&right, channel(3)), Ok(agreed(3, 0)));
+    assert_eq!(host.agree(&right, &channel(3)), Ok(agreed(3, 0)));
     for generation in 0..=3 {
         let old = ask(&secret(), generation, 1, 0);
-        assert_eq!(host.agree(&old, channel(generation)), Err(Broken));
+        assert_eq!(host.agree(&old, &channel(generation)), Err(Broken));
     }
     assert_eq!(host.link(), Some(3));
-
-    assert_eq!(half(Role::Host).ask(channel(1)), None);
-    assert_eq!(Half::new(Role::Viewer, secret()).ask(channel(1)), None, "no login yet");
+    assert!(half(Role::Host).ask(channel(1)).is_none());
+    // Both sides have the same secret, although each calls the keys by other names.
+    let DirectionalKeys { send, recv } = &keys(1);
+    let of_the_peer = DirectionalKeys { send: *recv, recv: *send };
+    assert_eq!(Secret::of(&of_the_peer).id(), secret().id());
 }
 
 #[test]
 fn the_viewer_believes_only_the_host_of_the_session_and_only_its_newest_question() {
     let mut viewer = half(Role::Viewer);
-    viewer.send(Bytes::from_static(b"typed"));
+    viewer.lost(0);
     for generation in 1..=2 {
-        let expected = ask(&secret(), generation, 1, 0);
-        assert_eq!(viewer.ask(channel(generation)), Some(expected));
-        assert_eq!(viewer.next_frame(), None, "nothing leaves before the answer");
+        let expected = Frame::Ask(ask(&secret(), generation, 1, 0));
+        assert_eq!(viewer.ask(channel(generation)), Some((generation, expected)));
+        let typed = Bytes::from_static(b"typed");
+        assert_eq!(viewer.send(typed), None, "nothing leaves before the answer");
     }
-    for late in [agreed(1, 0), Frame::Refused] {
+    for late in [agreed(1, 0), Frame::Refused(false)] {
         assert_eq!(viewer.receive(1, late), Ok(None));
     }
     assert_eq!((viewer.link(), viewer.is_over()), (None, false));
@@ -426,54 +440,51 @@ fn the_viewer_believes_only_the_host_of_the_session_and_only_its_newest_question
     for wrong in [Frame::Agreed(0, [0; 32]), Frame::Agreed(0, of_another_connection), agreed(2, 1)] {
         let mut asked = viewer.clone();
         assert_eq!(asked.receive(2, wrong), Err(Broken));
-        assert!(asked == viewer && asked.next_frame().is_none());
+        assert!(asked == viewer);
     }
     let mut refused = viewer.clone();
-    assert_eq!(refused.receive(2, Frame::Refused), Ok(None));
+    assert_eq!(refused.receive(2, Frame::Refused(false)), Ok(None));
     assert!(refused.is_over() && refused.ask(channel(3)).is_none());
 
     assert_eq!(viewer.receive(2, agreed(2, 0)), Ok(None));
-    assert_eq!(viewer.next_frame(), Some(Frame::Message(Bytes::from_static(b"typed"))));
+    assert_eq!(viewer.send_rest().len(), 2);
 }
 
-/// Those belong to the beginning of a connection.
 #[test]
 fn a_running_connection_takes_no_answer_and_no_question() {
     for role in [Role::Viewer, Role::Host] {
         let ask = Frame::Ask(ask(&secret(), 1, 1, 0));
-        for frame in [ask, agreed(0, 0), Frame::Refused, Frame::Skip(0)] {
+        for frame in [ask, agreed(0, 0), Frame::Refused(false), Frame::Begin] {
             assert_eq!(half(role).receive(0, frame.clone()), Err(Broken), "{frame:?}");
         }
-        let mut full = half(role);
-        assert_eq!(full.receive(0, Frame::Skip(u64::MAX)), Ok(None));
-        assert_eq!(full.receive(0, Frame::Skip(1)), Err(Broken));
-        assert_eq!(full.receive(0, Frame::Message(Bytes::new())), Err(Broken));
     }
 }
 
 #[test]
 fn every_form_of_a_frame_has_one_length() {
-    let frames = [
+    for frame in [
         Frame::Message(Bytes::new()),
         Frame::Message(Bytes::from_static(b"\x03text")),
-        Frame::Skip(u64::MAX),
+        Frame::Fleeting(Bytes::from_static(b"picture")),
         Frame::Received(5),
         agreed(6, 7),
         Frame::Ask(ask(&secret(), 7, 3, 1 << 40)),
-        Frame::Refused,
-    ];
-    for frame in &frames {
-        assert_eq!(Frame::parse(frame.to_bytes()).as_ref(), Ok(frame));
+        Frame::Refused(true),
+        Frame::Refused(false),
+        Frame::Begin,
+    ] {
+        assert_eq!(over_the_wire(frame.clone()), frame);
     }
-    for form in SKIP..=u8::MAX {
+    for form in RECEIVED..=u8::MAX {
         for length in 0..80 {
             let mut bytes = vec![form];
             bytes.resize(1 + length, 0);
             let right = match form {
-                SKIP | RECEIVED => Some(8),
+                RECEIVED => Some(8),
                 AGREED => Some(40),
-                ASK => Some(61),
-                REFUSED => Some(0),
+                ASK => Some(60),
+                REFUSED => Some(1),
+                BEGIN => Some(0),
                 _ => None,
             };
             let frame = Frame::parse(bytes.into());

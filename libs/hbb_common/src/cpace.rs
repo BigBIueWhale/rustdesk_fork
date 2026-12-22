@@ -593,15 +593,21 @@ impl SealCipher {
     /// and counter exhaustion return errors without changing the counter; it never wraps (R-A5).
     /// The detached tag is prefixed to preserve the combined secretbox wire format.
     pub fn seal(&mut self, plaintext: &[u8]) -> std::io::Result<Vec<u8>> {
+        self.seal_after(&[], plaintext)
+    }
+
+    /// Seals `head` and `plaintext` as one frame, without another copy of the plaintext.
+    pub fn seal_after(&mut self, head: &[u8], plaintext: &[u8]) -> std::io::Result<Vec<u8>> {
         let next_seq = self.write_seq
             .checked_add(1)
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "send nonce-counter exhausted"))?;
-        let length = plaintext.len().checked_add(secretbox::MACBYTES)
+        let length = plaintext.len().checked_add(secretbox::MACBYTES + head.len())
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "ciphertext length overflow"))?;
         let mut ciphertext = Vec::new();
         ciphertext.try_reserve_exact(length)
             .map_err(|_| std::io::Error::from(std::io::ErrorKind::OutOfMemory))?;
         ciphertext.resize(secretbox::MACBYTES, 0);
+        ciphertext.extend_from_slice(head);
         ciphertext.extend_from_slice(plaintext);
         let tag = secretbox::seal_detached(
             &mut ciphertext[secretbox::MACBYTES..], &cipher_nonce(next_seq), &self.send_key);

@@ -1,6 +1,12 @@
 use std::{future::Future, net::SocketAddr, sync::Arc};
 
-use crate::client::{Client, Interface, PortForwardTarget};
+use crate::{
+    client::{
+        network_return::{Keeper, Next},
+        Client, Interface, PortForwardTarget,
+    },
+    common::moving_kind,
+};
 #[cfg(windows)]
 use std::process::Command;
 
@@ -8,7 +14,7 @@ use hbb_common::{
     anyhow::anyhow,
     bail,
     config::{MAX_OWNED_PORT_FORWARD_MAPPINGS, READ_TIMEOUT},
-    futures::{SinkExt, StreamExt},
+    futures::{FutureExt, SinkExt, StreamExt},
     log,
     message_proto::*,
     protobuf::Message as _,
@@ -601,6 +607,7 @@ async fn serve_connection(
     cancellation: CancellationToken,
 ) -> ResultType<()> {
     let setup_interface = interface.clone();
+    let relay_interface = interface.clone();
     let setup_cancellation = cancellation.clone();
     let setup = async move {
         let result = connect_and_login(
@@ -620,7 +627,7 @@ async fn serve_connection(
         // Creating the framed local reader only after PeerInfo is the PF-5 admission boundary. Before
         // this point the OS socket receive buffer is the only bounded buffering for local application data.
         let forward = Framed::new(forward, BytesCodec::new());
-        run_forward(forward, stream, &cancellation).await
+        run_forward(forward, stream, relay_interface, &cancellation).await
     })
     .await
 }
@@ -675,6 +682,9 @@ async fn connect_and_login(
                                 }
                             }
                             Some(login_response::Union::PeerInfo(pi)) => {
+                                if lr.can_move {
+                                    stream.tcp().move_as_viewer(moving_kind::TUNNEL)?;
+                                }
                                 interface.handle_peer_info(pi);
                                 return Ok((true, stream));
                             }
@@ -713,6 +723,7 @@ async fn connect_and_login(
 async fn run_forward(
     forward: Framed<TcpStream, BytesCodec>,
     stream: Stream,
+    interface: impl Interface,
     cancellation: &CancellationToken,
 ) -> ResultType<()> {
     log::info!("new port forwarding connection started");
@@ -722,12 +733,17 @@ async fn run_forward(
     let pending_write = None;
     tokio::pin!(pending_write);
     let mut stream = stream;
+    let mut keeper = Keeper::new(ConnType::PORT_FORWARD);
+    let signals = stream.signals();
     let relay = async {
         loop {
             // Read EOF retires the relay only after its admitted local write completes.
             if local_read_closed && local_writer.is_some() {
-                return Ok(());
+                return stream.flush_writer().await;
             }
+            let takes_message = local_writer.is_some();
+            let last = stream.remote_addr();
+            let find = || Client::find_again(interface.clone(), last).boxed();
             tokio::select! {
                 result = async {
                     match pending_write.as_mut().as_pin_mut() {
@@ -738,14 +754,23 @@ async fn run_forward(
                     local_writer = Some(result?);
                     pending_write.set(None);
                 }
-                res = reader.next(), if !local_read_closed => {
+                // The program waits while the session keeps enough of it for the next connection.
+                res = async {
+                    signals.room().await;
+                    reader.next().await
+                }, if !local_read_closed => {
                     match res {
                         Some(Ok(bytes)) => stream.send_bytes(bytes.into()).await?,
                         Some(Err(err)) => return Err(anyhow!("local tunnel read failed: {err}")),
                         None => local_read_closed = true,
                     }
                 },
-                res = stream.next(), if local_writer.is_some() => {
+                next = keeper.next(&mut stream, takes_message, find) => {
+                    let res = match next {
+                        Next::Read(res) => res,
+                        Next::LogIn | Next::Ended => bail!("The tunnel was away for too long"),
+                        Next::Failed(err) => return Err(err),
+                    };
                     match res {
                         Some(Ok(bytes)) => {
                             let Some(mut writer) = local_writer.take() else {

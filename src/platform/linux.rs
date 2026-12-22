@@ -101,7 +101,8 @@ const PROC_CGROUP_MAX_BYTES: usize = 16 * 1024;
 const PROC_ENVIRON_MAX_BYTES: usize = 64 * 1024;
 const PROC_ENV_VALUE_MAX_BYTES: usize = 4 * 1024;
 const X11_SOCKET_DIRECTORY: &str = "/tmp/.X11-unix";
-const X11_SOCKET_MAX_CANDIDATES: usize = 64;
+/// The names that are looked for without asking what lies there.
+const X11_USUAL_DISPLAYS: u32 = 1000;
 const X11_SOCKET_CONNECT_TIMEOUT_MS: c_int = 25;
 const X11_SOCKET_DISCOVERY_TIMEOUT: Duration = Duration::from_millis(500);
 // Linux UAPI asm-generic/socket.h, since Linux 6.5.
@@ -2970,98 +2971,142 @@ fn x11_socket_peer_is_in_session(
         && is_live()
 }
 
-fn unique_x11_socket_display(displays: impl IntoIterator<Item = u32>) -> Option<String> {
-    let mut selected = None;
-    for display in displays {
-        if selected.replace(display).is_some() {
-            return None;
-        }
-    }
-    selected.map(|display| format!(":{display}"))
+/// Which account and session an X server belongs to.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum X11Server {
+    InSession,
+    /// It may have been started outside of the session, for example by a service.
+    OfUser,
 }
 
-fn selected_session_x11_socket_display(uid: &str, scope: &str) -> Option<String> {
-    let uid = uid
-        .parse::<u32>()
-        .ok()
-        .filter(|parsed| parsed.to_string() == uid)?;
-    let tmp_metadata = fs::symlink_metadata("/tmp").ok()?;
-    let directory_metadata = fs::symlink_metadata(X11_SOCKET_DIRECTORY).ok()?;
-    if !tmp_metadata.is_dir()
-        || tmp_metadata.uid() != 0
-        || tmp_metadata.mode() & 0o1000 == 0
-        || !directory_metadata.is_dir()
-        || directory_metadata.uid() != 0
-        || directory_metadata.mode() & 0o1000 == 0
+fn x11_server_behind(
+    file: &fs::Metadata,
+    path: &Path,
+    uid: u32,
+    scope: &str,
+    deadline: Instant,
+) -> Option<X11Server> {
+    let socket = connect_x11_socket(path, deadline)?;
+    let now = fs::symlink_metadata(path).ok()?;
+    if !now.file_type().is_socket()
+        || now.uid() != file.uid()
+        || now.dev() != file.dev()
+        || now.ino() != file.ino()
     {
         return None;
     }
-
-    let deadline = Instant::now().checked_add(X11_SOCKET_DISCOVERY_TIMEOUT)?;
-    let mut candidates = Vec::new();
-    let entries = fs::read_dir(X11_SOCKET_DIRECTORY).ok()?;
-    for entry in entries {
-        if Instant::now() >= deadline {
-            return None;
-        }
-        let entry = entry.ok()?;
-        let Some(display) = canonical_x11_socket_display_number(&entry.file_name()) else {
-            continue;
-        };
-        let metadata = fs::symlink_metadata(entry.path()).ok()?;
-        let server_uid = metadata.uid();
-        if !metadata.file_type().is_socket()
-            || !x11_server_uid_is_admissible(server_uid, uid)
-        {
-            continue;
-        }
-        if candidates.len() == X11_SOCKET_MAX_CANDIDATES {
-            return None;
-        }
-        candidates.push((
-            display,
-            entry.path(),
-            metadata.dev(),
-            metadata.ino(),
-            server_uid,
-        ));
-    }
-    candidates.sort_by_key(|candidate| candidate.0);
-
-    let mut in_session = Vec::new();
-    let mut of_user = Vec::new();
-    for (display, path, device, inode, server_uid) in candidates {
-        if Instant::now() >= deadline {
-            return None;
-        }
-        let Some(socket) = connect_x11_socket(&path, deadline) else {
-            continue;
-        };
-        let Ok(metadata) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if !metadata.file_type().is_socket()
-            || metadata.uid() != server_uid
-            || metadata.dev() != device
-            || metadata.ino() != inode
-        {
-            continue;
-        }
-        if x11_socket_peer_is_in_session(&socket, uid, server_uid, scope) {
-            in_session.push(display);
-        } else if x11_socket_peer_cred(&socket).map_or(false, |cred| cred.uid == uid) {
-            of_user.push(display);
-        }
-    }
-    if Instant::now() >= deadline {
-        return None;
-    }
-    // The server may have been started outside of the session, for example by a service.
-    unique_x11_socket_display(if in_session.is_empty() {
-        of_user
+    if x11_socket_peer_is_in_session(&socket, uid, file.uid(), scope) {
+        Some(X11Server::InSession)
     } else {
-        in_session
-    })
+        (x11_socket_peer_cred(&socket)?.uid == uid).then_some(X11Server::OfUser)
+    }
+}
+
+/// The display of a session for which logind names none, as with GDM or `startx`. `former` is the one
+/// that was right last time. An error means that the search did not come to its end.
+fn selected_session_x11_socket_display(
+    uid: &str,
+    scope: &str,
+    former: &str,
+) -> ResultType<Option<String>> {
+    let uid = uid
+        .parse::<u32>()
+        .ok()
+        .filter(|parsed| parsed.to_string() == uid)
+        .ok_or_else(|| anyhow!("the UID of the session is not canonical"))?;
+    let is_of_root_and_sticky = |path: &str| {
+        fs::symlink_metadata(path).is_ok_and(|folder| {
+            folder.is_dir() && folder.uid() == 0 && folder.mode() & 0o1000 != 0
+        })
+    };
+    if !is_of_root_and_sticky("/tmp") || !is_of_root_and_sticky(X11_SOCKET_DIRECTORY) {
+        return Ok(None);
+    }
+    let deadline = Instant::now() + X11_SOCKET_DISCOVERY_TIMEOUT;
+    let former = former.strip_prefix(':').and_then(|display| display.parse().ok());
+    let search = X11DisplaySearch {
+        directory: Path::new(X11_SOCKET_DIRECTORY),
+        uid,
+        deadline,
+        server_behind: |file: &fs::Metadata, path: &Path| {
+            x11_server_behind(file, path, uid, scope, deadline)
+        },
+    };
+    Ok(search.find(former)?.map(|display| format!(":{display}")))
+}
+
+struct X11DisplaySearch<'a, F> {
+    directory: &'a Path,
+    uid: u32,
+    deadline: Instant,
+    server_behind: F,
+}
+
+impl<F: Fn(&fs::Metadata, &Path) -> Option<X11Server>> X11DisplaySearch<'_, F> {
+    /// Any account can put files into this folder, as many as it likes, and take them away while this
+    /// looks at them. So what was right last time comes first, then the names that displays usually have,
+    /// and only then whatever else lies there.
+    fn find(&self, former: Option<u32>) -> ResultType<Option<u32>> {
+        if former.and_then(|display| self.look_at(display)) == Some(X11Server::InSession) {
+            return Ok(former);
+        }
+        let mut found = Vec::new();
+        for display in 0..X11_USUAL_DISPLAYS {
+            found.extend(self.look_at(display).map(|server| (server, display)));
+        }
+        if let Some(display) = chosen_x11_display(&found, X11Server::InSession, former) {
+            return Ok(Some(display));
+        }
+        let is_complete = self.look_at_unusual(&mut found)?;
+        let display = chosen_x11_display(&found, X11Server::InSession, former)
+            .or_else(|| chosen_x11_display(&found, X11Server::OfUser, former));
+        if display.is_none() && !is_complete {
+            bail!("there is too much in {} to find the display", self.directory.display());
+        }
+        Ok(display)
+    }
+
+    /// Returns whether the time was enough.
+    fn look_at_unusual(&self, found: &mut Vec<(X11Server, u32)>) -> ResultType<bool> {
+        for entry in fs::read_dir(self.directory)? {
+            if Instant::now() >= self.deadline {
+                return Ok(false);
+            }
+            let number = canonical_x11_socket_display_number(&entry?.file_name());
+            if let Some(display) = number.filter(|display| *display >= X11_USUAL_DISPLAYS) {
+                found.extend(self.look_at(display).map(|server| (server, display)));
+            }
+        }
+        Ok(Instant::now() < self.deadline)
+    }
+
+    fn look_at(&self, display: u32) -> Option<X11Server> {
+        let path = self.directory.join(format!("X{display}"));
+        // It may have vanished. That says nothing about the others.
+        let file = fs::symlink_metadata(&path).ok()?;
+        if !file.file_type().is_socket() || !x11_server_uid_is_admissible(file.uid(), self.uid) {
+            return None;
+        }
+        (self.server_behind)(&file, &path)
+    }
+}
+
+/// Several X servers can run in one session: Xephyr or Xvfb beside the one with the screen. The one that
+/// was right last time stays, and after a start of the service the first one is it, which the others found
+/// there. Outside of the session nothing tells them apart.
+fn chosen_x11_display(
+    found: &[(X11Server, u32)],
+    kind: X11Server,
+    former: Option<u32>,
+) -> Option<u32> {
+    let mut displays = found.iter().filter(|(server, _)| *server == kind).map(|(_, display)| *display);
+    if former.is_some_and(|former| displays.clone().any(|display| display == former)) {
+        return former;
+    }
+    match kind {
+        X11Server::InSession => displays.min(),
+        X11Server::OfUser => displays.next().filter(|_| displays.next().is_none()),
+    }
 }
 
 mod desktop {
@@ -3167,13 +3212,14 @@ mod desktop {
 
         fn get_display_x11(&mut self) -> ResultType<()> {
             let authority = get_x11_session_authority(&self.sid)?;
-            self.display = authority
-                .and_then(|authority| {
-                    authority.display.or_else(|| {
-                        selected_session_x11_socket_display(&self.uid, &authority.scope)
-                    })
-                })
-                .unwrap_or_default();
+            self.display = match authority {
+                None => String::new(),
+                Some(X11SessionAuthority { display: Some(display), .. }) => display,
+                Some(X11SessionAuthority { scope, .. }) => {
+                    selected_session_x11_socket_display(&self.uid, &scope, &self.display)?
+                        .unwrap_or_default()
+                }
+            };
             self.wl_display.clear();
             self.dbus.clear();
             Ok(())
@@ -3252,6 +3298,9 @@ mod desktop {
                 if sid.is_empty() {
                     return Ok(Self::default());
                 }
+                if desktop.sid != sid {
+                    desktop.display.clear();
+                }
                 desktop.sid = sid;
                 desktop.uid = uid;
                 desktop.username = username;
@@ -3292,9 +3341,83 @@ mod desktop {
                     "accepted {invalid:?}"
                 );
             }
-            assert_eq!(unique_x11_socket_display([7]).as_deref(), Some(":7"));
-            assert_eq!(unique_x11_socket_display([]), None);
-            assert_eq!(unique_x11_socket_display([0, 7]), None);
+        }
+
+        /// A folder like /tmp/.X11-unix, with an X server behind each of these displays.
+        fn with_displays(displays: &[u32], test: impl FnOnce(&Path)) {
+            let folder = std::env::temp_dir().join(format!("displays-{}", hbb_common::uuid::Uuid::new_v4()));
+            fs::create_dir(&folder).unwrap();
+            let servers: Vec<_> = displays
+                .iter()
+                .map(|display| {
+                    std::os::unix::net::UnixListener::bind(folder.join(format!("X{display}"))).unwrap()
+                })
+                .collect();
+            test(&folder);
+            drop(servers);
+            fs::remove_dir_all(&folder).unwrap();
+        }
+
+        fn find(
+            directory: &Path,
+            limit: Duration,
+            former: Option<u32>,
+            server_behind: impl Fn(&fs::Metadata, &Path) -> Option<X11Server>,
+        ) -> ResultType<Option<u32>> {
+            let deadline = Instant::now() + limit;
+            let uid = hbb_common::users::get_effective_uid();
+            X11DisplaySearch { directory, uid, deadline, server_behind }.find(former)
+        }
+
+        const LONG: Duration = Duration::from_secs(60);
+
+        #[test]
+        fn a_file_that_vanishes_does_not_hide_the_display() {
+            with_displays(&[1500, 1501, 1502, 1503], |folder| {
+                let found = find(folder, LONG, None, |_, path| {
+                    // The others go while the first one is looked at. Those of another account can do that.
+                    for display in 1500..1504 {
+                        let other = folder.join(format!("X{display}"));
+                        if other != path {
+                            fs::remove_file(other).unwrap();
+                        }
+                    }
+                    Some(X11Server::InSession)
+                });
+                let display = found.unwrap().unwrap();
+                assert!(folder.join(format!("X{display}")).exists());
+            });
+        }
+
+        #[test]
+        fn more_files_than_the_time_is_enough_for_do_not_hide_the_display() {
+            with_displays(&[2, 1500], |folder| {
+                let no_time = Duration::ZERO;
+                let in_session = |_: &fs::Metadata, _: &Path| Some(X11Server::InSession);
+                assert_eq!(find(folder, no_time, None, in_session).unwrap(), Some(2));
+                assert_eq!(find(folder, no_time, Some(1500), in_session).unwrap(), Some(1500));
+                // Without an answer, "nothing" would end the server of this desktop.
+                assert!(find(folder, no_time, None, |_, _| None).is_err());
+                assert_eq!(find(folder, LONG, None, |_, _| None).unwrap(), None);
+            });
+        }
+
+        #[test]
+        fn a_second_x_server_in_the_session_does_not_hide_the_first() {
+            with_displays(&[0, 1, 5], |folder| {
+                let in_session = |_: &fs::Metadata, _: &Path| Some(X11Server::InSession);
+                assert_eq!(find(folder, LONG, Some(1), in_session).unwrap(), Some(1));
+                assert_eq!(find(folder, LONG, None, in_session).unwrap(), Some(0));
+                assert_eq!(find(folder, LONG, Some(7), in_session).unwrap(), Some(0));
+                let of_user = |_: &fs::Metadata, _: &Path| Some(X11Server::OfUser);
+                assert_eq!(find(folder, LONG, Some(5), of_user).unwrap(), Some(5));
+                assert_eq!(find(folder, LONG, None, of_user).unwrap(), None);
+                // The one of the session comes before one that a service of the user has started.
+                let mixed = |_: &fs::Metadata, path: &Path| {
+                    Some(if path.ends_with("X5") { X11Server::InSession } else { X11Server::OfUser })
+                };
+                assert_eq!(find(folder, LONG, Some(0), mixed).unwrap(), Some(5));
+            });
         }
 
         #[test]

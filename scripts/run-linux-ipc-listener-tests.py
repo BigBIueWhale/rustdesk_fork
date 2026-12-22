@@ -1053,9 +1053,13 @@ def native(expected_sha, barrier_sha):
             passed = True
             for action in ('probe', 'try-start'):
                 result = check('_password', 4001, action)
-                expected = ('ipc listener is active' if kind == 'deleted'
-                            else 'Failed to read peer executable link')
-                passed = passed and result.returncode == 3 and expected in result.stderr
+                # Its path no longer names our program, so it is a stranger's listener that stays.
+                if kind == 'deleted':
+                    passed = passed and (result.returncode == 4 if action == 'probe' else
+                                         result.returncode == 3 and 'ipc listener is active' in result.stderr)
+                else:
+                    passed = passed and (result.returncode == 3
+                                         and 'Failed to read peer executable link' in result.stderr)
                 passed = passed and endpoint.exists() and endpoint.lstat().st_ino == before.st_ino
             record('identity-unavailable-' + kind, passed, result)
         finally:

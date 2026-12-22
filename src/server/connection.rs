@@ -10444,7 +10444,7 @@ impl Connection {
                     Some(misc::Union::RestartRemoteDevice(_)) => {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         if self.restart {
-                            crate::platform::restart_computer();
+                            self.restart_computer();
                         }
                     }
                     Some(misc::Union::AudioFormat(format)) => {
@@ -11873,6 +11873,27 @@ impl Connection {
                 );
             }
         }
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn restart_computer(&self) {
+        const LIMIT: Duration = Duration::from_secs(90);
+        crate::platform::restart_computer();
+        let mut inner = self.inner.clone();
+        tokio::spawn(async move {
+            // After a restart, nobody is here any more.
+            time::sleep(LIMIT).await;
+            #[cfg(target_os = "linux")]
+            crate::platform::linux::forget_restart();
+            let mut msg_out = Message::new();
+            msg_out.set_message_box(MessageBox {
+                msgtype: "nook-nocancel-hasclose".to_owned(),
+                title: "Restart remote device".to_owned(),
+                text: "The remote computer has not restarted.".to_owned(),
+                ..Default::default()
+            });
+            inner.send(Arc::new(msg_out));
+        });
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

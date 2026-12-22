@@ -37,6 +37,17 @@ fn port_cli_input(args: &[String]) -> Result<Option<u16>, &'static str> {
     }
 }
 
+/// Why the service or the server gave no answer.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn port_problem(err: &hbb_common::anyhow::Error) -> String {
+    match err.downcast_ref::<std::io::Error>() {
+        Some(err) if err.kind() == std::io::ErrorKind::PermissionDenied && cfg!(unix) => {
+            "only the user of the desktop and root can ask for it. Use sudo.".to_owned()
+        }
+        _ => err.to_string(),
+    }
+}
+
 /// What the owner should know about the ports, one thing in each line.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn describe_ports(report: &crate::ipc::public_port::Report) -> String {
@@ -83,7 +94,7 @@ fn run_port_cli(args: &[String]) -> i32 {
                 0
             }
             Err(err) => {
-                eprintln!("The public port is not known: {err}");
+                eprintln!("The port is not known: {}", port_problem(&err));
                 1
             }
         };
@@ -94,7 +105,7 @@ fn run_port_cli(args: &[String]) -> i32 {
     }
     let show = || match public_port::current() {
         Ok(report) => println!("{}", describe_ports(&report)),
-        Err(err) => eprintln!("How it stands now is not known: {err}"),
+        Err(err) => eprintln!("How it stands now is not known: {}", port_problem(&err)),
     };
     let refused = match public_port::change(port) {
         Ok(PublicPortChange::Open) => {
@@ -123,8 +134,7 @@ fn run_port_cli(args: &[String]) -> i32 {
         Ok(PublicPortChange::Denied) => "only an administrator can do this. Use sudo.".to_owned(),
         Ok(PublicPortChange::Failed) => "it could not be stored. The log says why.".to_owned(),
         Err(err) => {
-            eprintln!("No answer came: {err}");
-            show();
+            eprintln!("No answer came: {}", port_problem(&err));
             return 1;
         }
     };
@@ -978,6 +988,11 @@ mod tests {
         assert_eq!((lines.len(), lines[0]), (3, "Port 4443 is open."));
         assert!(lines[1].starts_with("Port 21118 stays open too until"));
         assert!(lines[2].ends_with("rustdesk --port 4443"));
+
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(port_problem(&denied.into()).ends_with("Use sudo."), cfg!(unix));
+        let other = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        assert!(!port_problem(&other.into()).contains("sudo"));
     }
 
     #[test]

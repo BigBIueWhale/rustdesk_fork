@@ -155498,8 +155498,8 @@ ended when the worker did. Another trigger needs no large clip: `MainService.kt`
 update through `MethodChannel.invokeMethod` on the calling Rust thread, and Flutter throws there.
 
 `call_java` clears a leftover exception, opens a frame, runs the call, and clears and reports an exception. All
-ten calls from this repository into the app's Java code go through it. `init_hosted` of the TLS verifier stays outside; it
-runs under a Java caller, and the lane that updates the Rust dependencies deletes it. The oversized direct-buffer format between Rust and Kotlin, with a
+ten calls from this repository into Java go through it. The start of the TLS verifier, a library call that did not, is
+gone from master. The oversized direct-buffer format between Rust and Kotlin, with a
 second copy of every limit, is replaced by two string arguments. `android_clip.rs` bounds the clip before the
 handoff: 512 KiB for text and HTML together, plus a fixed allowance, counted as `ClipData.writeToParcel` writes them
 since Android 11 (`Parcel.writeString8`: UTF-8, with two bytes for a zero character). HTML that does not fit is not dropped quietly; the whole clip is

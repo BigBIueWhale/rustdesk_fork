@@ -12823,11 +12823,11 @@ sandbox implementation and checker-repair history remain in Git.
     phone, are never sent unasked; "Send clipboard keystrokes" still sends any clip, because there the user names
     the session and the moment. What the user copies while a session is open belongs to that session, also an
     unmarked password for another host.
-  - *Java calls.* `call_java` in `libs/scrap/src/android/ffi.rs` makes every call into this app's Java code. It frees
+  - *Java calls.* `call_java` in `libs/scrap/src/android/ffi.rs` makes every call into Java. It frees
     the local references of each call and turns an exception into an error. Before, an exception ended the process or
     made every later call on that thread fail, including the removal of a connection, which left capture running.
-    The start of the TLS verifier is a library call outside it, under a Java caller. A peer's clip above 512 KiB is
-    refused, text and HTML together as Android writes them, and the user is told, at most every 30 seconds.
+    A peer's clip above 512 KiB is refused, text and HTML together as Android writes them, and the user is told, at
+    most every 30 seconds.
   - *Input.* Characters are validated in `validate_key_input` for every mode. Pointer coordinates are clamped to
     the screen before JNI and once more where touch movements add up. Viewers send no position with a button, so
     each connection keeps the newest one that its peer sent, injected or not, and every event carries it. An event

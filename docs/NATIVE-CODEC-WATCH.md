@@ -52,6 +52,7 @@ A hostile computer chooses what the decoder reads. The patches on 1.17.0:
 | `0009-decoder-pixel-limit` | ours | More than 41,943,040 pixels in a frame are refused before memory is taken. 7680x4320 and 15360x2160 fit. `libs/scrap/tests/frame_size_limit.rs` tests it. |
 | `0010-vp8-decoder-status` | ours | A failed allocation returned a value that is no error code, which is undefined in Rust. `VP9E_SET_ROI_MAP` can still do that; do not call it. |
 | `0011-vp9-no-scaled-references` | ours | A picture that is predicted from pictures of another size is refused. Our encoder never makes one: each new size starts a new encoder, and that starts with a key frame (`libs/scrap/tests/size_change.rs`). Only a hostile computer could reach the code that scales. |
+| `0012-zeroed-pages-from-the-system` | ours | Both encoders reserve room for every token that a picture could have, and cleared all of it by hand: 199 MB in VP8 and 400 MB in VP9 for a 4K display, for memory that is hardly ever used. `libs/scrap/tests/encoder_memory.rs` tests it. |
 
 `0003` to `0005` are for building only. Left out on purpose: upstream `7e000a41a` (we never change the size of a running encoder), `a6d2b2afa` (our
 two strides are equal) and `ac888d610` (a limit for each side; we limit the area).

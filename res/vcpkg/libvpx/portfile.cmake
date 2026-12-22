@@ -25,11 +25,12 @@ vcpkg_extract_source_archive(SOURCE_PATH
         0006-vp8-decoder-errors.patch
         0007-vp9-decoder-reference-counts.patch
         0008-vp9-encoder-reused-partition-mv.patch
-        # The fork's own changes: a limit on the frame size that a stream may declare, a defined error code, and no
-        # prediction from frames of another size.
+        # The fork's own changes: a limit on the frame size that a stream may declare, a defined error code, no
+        # prediction from frames of another size, and no memory for what is never used.
         0009-decoder-pixel-limit.patch
         0010-vp8-decoder-status.patch
         0011-vp9-no-scaled-references.patch
+        0012-zeroed-pages-from-the-system.patch
 )
 
 if(CMAKE_HOST_WIN32)

@@ -53,6 +53,15 @@ impl Budget {
     }
 }
 
+/// After an encoder or a decoder has ended, the memory manager of Linux keeps its smaller blocks: some 200 MB of a VP9 encoder
+/// for a 4K display. Call this when they are dropped. It takes a few milliseconds.
+pub fn give_back_to_the_system() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        hbb_common::libc::malloc_trim(0);
+    }
+}
+
 /// How many bytes all pictures hold.
 pub fn taken() -> usize {
     BUDGET.lock().unwrap().taken

@@ -398,13 +398,14 @@ class FileModel {
 
   Future<void> refreshAll(SessionID expectedSessionId) async {
     if (!_isCurrentSession(expectedSessionId)) return;
-    if (!isWeb) {
-      await localController.refresh(
-          expectedSessionId: expectedSessionId, quiet: true);
-      if (!_isCurrentSession(expectedSessionId)) return;
-    }
-    await remoteController.refresh(
-        expectedSessionId: expectedSessionId, quiet: true);
+    // Side by side, because a drive that hangs must not hold up the other list.
+    await Future.wait([
+      if (!isWeb)
+        localController.refresh(
+            expectedSessionId: expectedSessionId, quiet: true),
+      remoteController.refresh(
+          expectedSessionId: expectedSessionId, quiet: true),
+    ]);
   }
 
   void receiveFileDir(

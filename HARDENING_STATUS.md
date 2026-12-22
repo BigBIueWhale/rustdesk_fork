@@ -150,43 +150,10 @@ directions.
 - A sleeping computer can be woken: another computer of the owner in the same network sends the packet for him, after it has
   checked its password, or the viewer does it itself at home. Computers name their network cards after each login, in the background, and
   the viewer remembers eight at most. The helper opens no session and no window. All that the viewer chooses is which cards the packet
-  names. Nothing new listens. (used between three Debian computers, from another network through a helper that was the router: the first time with
-  its password, later with one click in 6 seconds, with a helper of an older version, and with one that did not wake. The test played
-  the network card, because the cards of QEMU do not wake a computer. No real card, no phone; on Windows and macOS it is a type check or
-  less)
-- The viewer takes an IPv4 or IPv6 address or a host name, each with or without a port. A name with addresses of both
-  families is tried in turns, ten of them at most, so a network without IPv6 costs a quarter of a second. Looking up a
-  name counts against the 18 seconds of a connection and ends with the session. A saved computer is found again however its
-  address is written. (tested without a real name server)
-- A false computer learns no more from a forgotten window than a stranger from a host: some 2,900 guesses a day, and some
-  5,800 if it sits on the line and lets the right computer answer now and then. A window has a store of 20 proofs of the
-  password that may lead to nothing, and gets one more every 30 seconds. A right proof gives back only itself, and fills the
-  store every ten minutes at most. On a train, where the network often goes away in the middle of the exchange, it does not
-  stand still, and the hundred connections of a tunnel wait for each other for up to three seconds. On a line with a round trip
-  of more than half a second, or when a bad line has emptied the store, the last of them try again a little later. (tested, but not
-  such a line)
-- The viewer says in plain words why a connection failed and how long to wait, and tries again by itself when the reason
-  was the network.
-- A changed password ends every session of the former one, tunnels included. Its terminals stop after ten minutes. (tested
-  on Linux with the session loop, not with an installed service)
-
-**Open.**
-
-- On macOS, any local account can occupy two sockets of the service (`run_service_ipc` in `src/ipc.rs`) and so delay a
-  change of the password. The account has to be checked before a place is taken, as on Linux.
-- If the disk is full when the second copy of a new password is written, there is none until the next start.
-- Somebody who has seen the ticket of a viewer and floods from the same address, behind the same router for example, can still
-  keep it waiting.
-- Two computers with the same password can be exchanged by somebody on the line: the viewer proves the password to the
-  other one and cannot notice it. Each needs a password of its own.
-- A new viewer, or any after a change of the password, shares the pause with somebody who guesses from the same address.
-- No installed service has met a flood of thousands of strangers. The test (`src/direct_service/flood_tests.rs`) floods the
-  listener inside of one test process and does not show the limits of a service: its descriptors (`LimitNOFILE`,
-  `resource_limits.rs`) and `net.core.somaxconn`, which cuts the queue of 4,096.
-- The counts of wrong passwords (`GUESSES`) end with the server process, and each address gets its five free ones again. On
-  Linux a program of the desktop's user can end that process as often as it likes, and so guess from the same computer much
-  faster than the limit allows. The service has to keep the counts, for example in memory that it shares with each process.
-- The system's resolver may use UDP to look up a host name.
+  names, never where it goes. Nothing new listens. (used between three Debian computers: in the same network, and from another one through a
+  helper that was the router, with its password and later with one click, each time in 6 seconds; also with a helper of an older version,
+  with one that did not wake, and with one that had two ports open. The test played the network card, because the cards of QEMU do not wake
+  a computer. No real card, no phone; on Windows and macOS it is a type check or less)
 - Nobody can tell whether a computer has heard the packet that wakes it, and the settings of its BIOS cannot be read. A viewer
   finds a woken computer only at its saved address or name.
 - An open session finds its host again by the address that it was opened with. If the port has changed and somebody has logged in

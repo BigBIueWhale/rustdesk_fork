@@ -67,7 +67,8 @@ static ANDROID_LISTENER_OWNER: Mutex<AndroidListenerOwner> = Mutex::new(AndroidL
 /// R-D7a / R-S9 / R-G1 (verify-ground-truth): the REAL, live state of the direct listener —
 /// `true` iff `direct_server` currently holds a bound `TcpListener` on the pinned v4 port. It is
 /// the single source of truth the UI reads for "reachable on :21118" (via the FFI
-/// `main_get_common("direct-listener-bound")`), NOT a Dart-side optimistic flag: on Android
+/// `main_get_common("direct-listener-bound")`, on Android "direct-listener-state"), NOT a Dart-side
+/// optimistic flag: on Android
 /// `serverModel.isStart` observes MainService lifecycle callbacks rather than the socket owner, so
 /// after a boot listener-only start (BR-17) it can be `false` while the listener is UP. It is
 /// published by an RAII `ListenerBoundGuard` (below) stored INSIDE the bound
@@ -80,6 +81,29 @@ static DIRECT_LISTENER_BOUND: AtomicBool = AtomicBool::new(false);
 /// Android-gated); on the desktop `--service` it mirrors the process/unit-lifetime listener.
 pub fn is_direct_listener_bound() -> bool {
     DIRECT_LISTENER_BOUND.load(Ordering::SeqCst)
+}
+
+/// Why the accept loop holds no open port: a code for the status text of the UI, and after
+/// `bind-failed:` the error of the system.
+#[cfg(target_os = "android")]
+static ANDROID_LISTENER_CLOSED_BECAUSE: Mutex<String> = Mutex::new(String::new());
+
+fn note_listener_closed(because: &str) {
+    #[cfg(target_os = "android")]
+    because.clone_into(&mut *ANDROID_LISTENER_CLOSED_BECAUSE.lock().unwrap());
+    #[cfg(not(target_os = "android"))]
+    let _ = because;
+}
+
+/// What the UI says about the port. Unlike the status of `MainService` it also covers a listener
+/// that a stopped service left behind.
+#[cfg(target_os = "android")]
+pub fn android_listener_ui_state() -> String {
+    let owner = ANDROID_LISTENER_OWNER.lock().unwrap();
+    let closed_because = ANDROID_LISTENER_CLOSED_BECAUSE.lock().unwrap();
+    owner
+        .lifecycle
+        .ui_state(is_direct_listener_bound(), &closed_because)
 }
 
 /// R-G1 (verify-ground-truth, R2-1 fix): RAII guard that ties `DIRECT_LISTENER_BOUND` to the bound
@@ -1030,6 +1054,7 @@ async fn direct_server(
 ) {
     let mut listener = None;
     let mut port = 0;
+    note_listener_closed("opening");
     // R-D7a (Android, N1/F1 fix): the service-owned-listener generation this accept task runs
     // under is PASSED IN BY VALUE from the JNI `startServer` entry (android_begin_generation's
     // return, via start_server -> start_direct_only), NOT re-loaded from the global here. A late
@@ -1154,6 +1179,10 @@ async fn direct_server(
                 }
             }
             parked_no_password = true;
+            note_listener_closed(match prs_status {
+                PermanentPasswordPrsRead::UndecryptableStorage => "password-unreadable",
+                _ => "no-password",
+            });
             tokio::select! {
                 biased;
                 _ = connection_cancellation.cancelled() => break 'admission,
@@ -1197,6 +1226,7 @@ async fn direct_server(
             match bind_result {
                 Ok(l) => {
                     bind_err_streak = 0; // a successful bind resets the retry back-off
+                    note_listener_closed("opening");
                     // R-G1 (verify-ground-truth): the listener is bound — store it WITH a fresh
                     // ListenerBoundGuard, whose `new()` publishes DIRECT_LISTENER_BOUND = true. The
                     // guard now lives inside `listener`, so it is dropped (publishing false) on every
@@ -1220,6 +1250,14 @@ async fn direct_server(
                     // `listener` is still None, so the next iteration re-enters this bind path, while the
                     // loop top honors shutdown (R-T9), the Android rebuild epoch (R-T13), and the runtime
                     // password check (R-S9).
+                    let in_use = err
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|err| err.kind() == std::io::ErrorKind::AddrInUse);
+                    if in_use {
+                        note_listener_closed("port-in-use");
+                    } else {
+                        note_listener_closed(&format!("bind-failed:{err}"));
+                    }
                     bind_err_streak = bind_err_streak.saturating_add(1);
                     let backoff_ms = (100u64 << bind_err_streak.min(6)).min(5000);
                     log::error!(

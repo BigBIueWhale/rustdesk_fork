@@ -2377,24 +2377,21 @@ pub fn main_get_common(key: String) -> String {
     } else if key == "permanent-password-writable" {
         return ui_interface::can_set_permanent_password().to_string();
     } else if key == "direct-listener-bound" {
-        // R-D7a / R-G1 (verify-ground-truth): the REAL live state of the direct listener (a bound
-        // TcpListener on :21118), not the optimistic Dart `serverModel.isStart`. The mobile
-        // ServerInfo / "screen sharing off" cards read this so "reachable on :21118" reflects the
-        // actual socket — true after a boot listener-only start (BR-17), false when the FGS/listener
-        // is actually down.
-        #[cfg(any(target_os = "android", target_os = "ios"))]
-        {
-            // Android/iOS: the FGS listener and this FFI run in the SAME process — read the atomic.
-            return crate::direct_service::is_direct_listener_bound().to_string();
-        }
+        // T1 / BR-4: on the desktop the GUI is a SEPARATE process from the `--server` that binds
+        // :21118, so reading its own atomic would always be false. Query the daemon's real
+        // atomic over the main "" IPC channel; a dead/wedged service (no IPC) honestly reads as
+        // NOT bound, so the desktop status reflects a wedge instead of the old green lie.
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        {
-            // T1 / BR-4: on the desktop the GUI is a SEPARATE process from the `--server` that binds
-            // :21118, so reading its own atomic would always be false. Query the daemon's real
-            // atomic over the main "" IPC channel; a dead/wedged service (no IPC) honestly reads as
-            // NOT bound, so the desktop status reflects a wedge instead of the old green lie.
-            return crate::ipc::get_direct_listener_bound().to_string();
-        }
+        return crate::ipc::get_direct_listener_bound().to_string();
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        return false.to_string();
+    } else if key == "direct-listener-state" {
+        // R-D7a / R-G1: Android runs the listener in this process, so this is the state of the
+        // socket itself and, while the port is closed, the reason.
+        #[cfg(target_os = "android")]
+        return crate::direct_service::android_listener_ui_state();
+        #[cfg(not(target_os = "android"))]
+        return "".to_owned();
     } else {
         "".to_owned()
     }

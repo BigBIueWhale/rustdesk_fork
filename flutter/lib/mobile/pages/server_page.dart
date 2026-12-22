@@ -138,20 +138,9 @@ class ServiceNotRunningNotification extends StatelessWidget {
 
     // BR-15 (§19): "service" mislabels the CAPTURE toggle as the listener. This card controls
     // SCREEN SHARING (MediaProjection capture), distinct from the direct listener. Report the REAL
-    // listener state (sampled from the Rust direct-listener-bound signal), NOT a static "port stays
-    // open" claim: on Android the listener is FGS-owned (R-D7a), bound iff the service runs AND a
-    // permanent password is set (R-S9), and Stop closes it — so an unconditional "port is open"
-    // line was false in the stopped state and contradicted android_stop_service_tip.
-    final bound = serverModel.directListenerBound;
-    final passwordSet = _permanentPasswordSet();
-    final String portStatus = bound
-        ? translate(
-            "The port on :21118 is open for connections (e.g. file transfer). Starting screen sharing also shares this device's screen.")
-        : passwordSet
-            ? translate(
-                "The port on :21118 is closed: the service is not running. It opens while the service runs and a permanent password is set; stopping also closes it.")
-            : translate(
-                "The port on :21118 is closed: no permanent password is set. It opens while the service runs and a permanent password is set.");
+    // state of the socket and the real cause while it is closed (R-D7a), not what should be true.
+    final attention = serverModel.serviceNeedsAttention;
+    final open = serverModel.portOpen && !attention;
     return PaddingCard(
         title: translate("Screen sharing is off"),
         titleIcon:
@@ -164,11 +153,23 @@ class ServiceNotRunningNotification extends StatelessWidget {
                         const TextStyle(fontSize: 12, color: MyTheme.darkGray))
                 .marginOnly(bottom: 8),
             Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Icon(bound ? Icons.check : Icons.info_outline,
-                      color: bound ? Colors.green : MyTheme.darkGray, size: 18)
+              Icon(
+                      attention
+                          ? Icons.warning_amber_sharp
+                          : open
+                              ? Icons.check
+                              : Icons.info_outline,
+                      color: attention
+                          ? Colors.redAccent
+                          : open
+                              ? Colors.green
+                              : MyTheme.darkGray,
+                      size: 18)
                   .marginOnly(right: 8),
               Expanded(
-                  child: Text(portStatus,
+                  child: Text(
+                      serverModel.portStatus(
+                          passwordSet: _permanentPasswordSet()),
                       style: const TextStyle(
                           fontSize: 12, color: MyTheme.darkGray))),
             ]).marginOnly(bottom: 8),
@@ -207,16 +208,12 @@ class ServerInfo extends StatelessWidget {
       // listens on the pinned direct port (config::DIRECT_PORT = 21118); no rendezvous
       // "connecting"/"not ready" state. Report TWO distinct, honest facts instead of one static
       // green check:
-      //  1. REACHABLE — driven by ServerModel's refresh of the REAL Rust
-      //     `direct-listener-bound` signal (the actual bound TcpListener), NOT
-      //     `serverModel.isStart` (an exact MainService lifecycle observation, not proof that
-      //     native listener activation succeeded). `permanent-password-set` only
-      //     picks the "why not reachable" wording (no password vs service stopped).
+      //  1. REACHABLE — driven by ServerModel's refresh of the REAL state of the socket in
+      //     Rust (`direct-listener-state`), which also names the cause while it is closed.
       //  2. Screen capture only actually flows once MediaProjection consent is in hand (mediaOk,
       //     re-synced from native MainService.isReady by the check_service poll) — so the card
       //     must not imply capture is ready before that consent, or after it is lost.
-      final reachable = serverModel.directListenerBound;
-      final passwordSet = _permanentPasswordSet();
+      final reachable = serverModel.portOpen;
       return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
           Icon(reachable ? Icons.check : Icons.warning_amber_sharp,
@@ -224,11 +221,10 @@ class ServerInfo extends StatelessWidget {
                   size: iconSize)
               .marginOnly(right: iconMarginRight),
           Expanded(
-              child: Text(translate(reachable
-                  ? 'Reachable on :21118'
-                  : passwordSet
-                      ? 'Not reachable — the service is not running'
-                      : 'Not reachable — set a permanent password to open the port')))
+              child: Text(reachable
+                  ? translate('Reachable on :21118')
+                  : serverModel.portStatus(
+                      passwordSet: _permanentPasswordSet())))
         ]),
         const SizedBox(height: 8),
         Row(children: [
@@ -308,12 +304,9 @@ class _PermissionCheckerState extends State<PermissionChecker> {
               .marginOnly(bottom: 4),
           // Screen Capture = the MediaProjection consent + FGS-owned capture (R-S14 / R-D7a). KEEP
           // AS-IS: per-session capture consent + service lifecycle, NOT an enable-* write.
-          // The service also runs without capture: after a boot, or after Android ended it. An open
-          // port without a running service is a failed cleanup, which Stop repeats or reports.
-          (serverModel.isStart ||
-                      serverModel.mediaOk ||
-                      serverModel.directListenerBound) &&
-                  !hideStopService
+          // The service also runs without capture: after a boot, or after Android ended it. A
+          // listener without a running service is a failed cleanup, which Stop repeats.
+          serverModel.canStopService && !hideStopService
               ? ElevatedButton.icon(
                       style: ButtonStyle(
                           backgroundColor:
@@ -656,6 +649,12 @@ void androidChannelInit() {
             var value = arguments["value"] as String == "true";
             debugPrint("from jvm:on_state_changed,$name:$value");
             gFFI.serverModel.changeStatue(name, value);
+            break;
+          }
+        case "on_covered_touch":
+          {
+            showToast(translate(
+                'Another app covers RustDesk, so this touch was ignored. Close that app first.'));
             break;
           }
         case "on_android_permission_result":

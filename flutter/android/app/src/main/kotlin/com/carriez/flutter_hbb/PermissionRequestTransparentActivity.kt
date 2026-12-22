@@ -31,10 +31,10 @@ class PermissionRequestTransparentActivity: Activity() {
         openPrompts.add(this)
         // Stop can end the service before this Activity exists and dismissAll() can reach it. The
         // answer would start the service again, which only a prompt without a service may do.
-        val status = MainService.currentStatus()
-        val serviceEnded = status == null && intent.getBooleanExtra(EXT_FOR_RUNNING_SERVICE, false)
+        val serviceEnded = !MainService.isRunning &&
+            intent.getBooleanExtra(EXT_FOR_RUNNING_SERVICE, false)
         if (intent.action != ACT_REQUEST_MEDIA_PROJECTION ||
-            status?.mediaProjectionReady == true ||
+            MainService.currentStatus()?.mediaProjectionReady == true ||
             serviceEnded
         ) {
             finishActivity(REQ_REQUEST_MEDIA_PROJECTION)

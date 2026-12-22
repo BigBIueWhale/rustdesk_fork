@@ -146,6 +146,21 @@ impl AndroidListenerLifecycle {
             .then_some(self.rebuild_epoch)
     }
 
+    /// What the UI says about the port. `closed_because` is the last reason of the accept loop.
+    pub(crate) fn ui_state(&self, bound: bool, closed_because: &str) -> String {
+        if bound {
+            return "open".to_owned();
+        }
+        let state = match self.phase {
+            AndroidListenerPhase::Reserved
+            | AndroidListenerPhase::Starting
+            | AndroidListenerPhase::Active => closed_because,
+            AndroidListenerPhase::StopRequested | AndroidListenerPhase::Exited => "closing",
+            AndroidListenerPhase::Inactive => "stopped",
+        };
+        state.to_owned()
+    }
+
     #[cfg(test)]
     fn is_exact_inactive(&self, expected_generation: u64) -> bool {
         expected_generation != 0
@@ -201,6 +216,7 @@ mod tests {
     #[test]
     fn worker_must_be_registered_and_converged_before_replacement() {
         let mut lifecycle = AndroidListenerLifecycle::default();
+        assert_eq!(lifecycle.ui_state(false, "port-in-use"), "stopped");
         let generation = lifecycle.begin_generation().unwrap();
 
         assert!(lifecycle.activate_generation(generation));
@@ -210,17 +226,24 @@ mod tests {
 
         assert!(lifecycle.register_worker(generation));
         assert_eq!(lifecycle.phase, AndroidListenerPhase::Active);
+        assert_eq!(lifecycle.ui_state(true, "port-in-use"), "open");
+        assert_eq!(lifecycle.ui_state(false, "port-in-use"), "port-in-use");
         assert!(!lifecycle.register_worker(generation));
         assert!(lifecycle.stop_generation(generation));
         assert!(lifecycle.stop_generation(generation));
         assert_eq!(lifecycle.phase, AndroidListenerPhase::StopRequested);
+        // A port that is still open counts as open, whatever was requested.
+        assert_eq!(lifecycle.ui_state(true, "port-in-use"), "open");
+        assert_eq!(lifecycle.ui_state(false, "port-in-use"), "closing");
         assert_eq!(lifecycle.begin_generation(), None);
 
         assert!(lifecycle.note_worker_exit(generation));
         assert_eq!(lifecycle.phase, AndroidListenerPhase::Exited);
+        assert_eq!(lifecycle.ui_state(false, "port-in-use"), "closing");
         assert_eq!(lifecycle.begin_generation(), None);
         assert!(lifecycle.confirm_worker_converged(generation));
         assert_eq!(lifecycle.phase, AndroidListenerPhase::Inactive);
+        assert_eq!(lifecycle.ui_state(false, "port-in-use"), "stopped");
         assert!(lifecycle.begin_generation().is_some());
     }
 

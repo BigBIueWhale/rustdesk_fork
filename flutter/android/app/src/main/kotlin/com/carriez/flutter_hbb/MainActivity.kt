@@ -398,7 +398,7 @@ class MainActivity : FlutterActivity() {
                         result.success(false)
                         return@setMethodCallHandler
                     }
-                    requestMediaProjection(serviceRuns = status != null)
+                    requestMediaProjection(serviceRuns = MainService.isRunning)
                     result.success(true)
                 }
                 "stop_service" -> {
@@ -408,7 +408,12 @@ class MainActivity : FlutterActivity() {
                     // The service is only ever started, never bound, so this ends it. onDestroy is
                     // MainService's sole resource-teardown owner.
                     try {
-                        result.success(stopService(Intent(this, MainService::class.java)))
+                        val stopped = stopService(Intent(this, MainService::class.java))
+                        if (!stopped) {
+                            MainService.finishEnding()
+                            MainService.publishRunning()
+                        }
+                        result.success(stopped)
                     } catch (e: RuntimeException) {
                         Log.e(logTag, "Failed to request MainService Stop", e)
                         result.error(
@@ -456,10 +461,7 @@ class MainActivity : FlutterActivity() {
                 }
                 "check_service" -> {
                     val status = MainService.currentStatus()
-                    Companion.flutterMethodChannel?.invokeMethod(
-                        "on_state_changed",
-                        mapOf("name" to "service", "value" to (status != null).toString())
-                    )
+                    MainService.publishRunning()
                     Companion.flutterMethodChannel?.invokeMethod(
                         "on_state_changed",
                         mapOf("name" to "input", "value" to InputService.isOpen.toString())

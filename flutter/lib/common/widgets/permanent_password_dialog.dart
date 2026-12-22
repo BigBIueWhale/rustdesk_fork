@@ -159,17 +159,20 @@ class _PermanentPasswordDialogState extends State<PermanentPasswordDialog> {
   @override
   void initState() {
     super.initState();
+    // A long one is good without them, for example a sentence.
+    bool Function(String) ifShort(ValidationRule rule) =>
+        (value) => value.length >= 16 || rule.validate(value);
     _rules = [
       _PasswordRule(
-        DigitValidationRule().validate,
+        ifShort(DigitValidationRule()),
         _translate('digit'),
       ),
       _PasswordRule(
-        UppercaseValidationRule().validate,
+        ifShort(UppercaseValidationRule()),
         _translate('uppercase'),
       ),
       _PasswordRule(
-        LowercaseValidationRule().validate,
+        ifShort(LowercaseValidationRule()),
         _translate('lowercase'),
       ),
       _PasswordRule(
@@ -272,7 +275,7 @@ class _PermanentPasswordDialogState extends State<PermanentPasswordDialog> {
       if (violations.isNotEmpty) {
         setState(() {
           _passwordError =
-              '${_translate('Prompt')}: ${violations.map((rule) => rule.label).join(', ')}';
+              '${_translate('A password with fewer than 16 characters also needs:')} ${violations.map((rule) => rule.label).join(', ')}';
           _confirmationError = '';
         });
         return;

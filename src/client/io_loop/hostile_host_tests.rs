@@ -626,6 +626,20 @@ async fn a_display_without_memory_is_asked_for_again_when_there_is_enough() {
         };
         assert_eq!(requested.try_recv(), asks.then_some(display), "after {seconds} s");
     }
+
+    // The new try is no picture yet. If this fails as well, the pause before the next one has to be longer.
+    let needs = remote.video_threads[&0].needs.clone();
+    remote.want_displays(&[0]);
+    assert!(remote.handle_video_refresh(ViewerVideoRefreshRequest::Display(0), &mut viewer).await);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(needs.load(Ordering::Relaxed), 1);
+    // A display that nobody watches needs nothing.
+    remote.want_displays(&[]);
+    for _ in 0..100 {
+        if needs.load(Ordering::Relaxed) == 0 { return; }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the decoder thread did not let go of the display");
 }
 
 #[tokio::test(flavor = "current_thread")]

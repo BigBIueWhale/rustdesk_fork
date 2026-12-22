@@ -5494,7 +5494,7 @@ impl<T: InvokeUiSession> Remote<T> {
         for (display, thread) in &self.video_threads {
             if !self.wanted_displays.contains(display) {
                 // False means that the decoder has ended, so there is nothing to free.
-                thread.media_thread.begin_refresh();
+                thread.media_thread.release();
             }
         }
     }

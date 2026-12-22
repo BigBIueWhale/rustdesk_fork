@@ -232,9 +232,6 @@ case "$#:${1:-}" in
         MODE=android-emulator-boot
         ANDROID_STORAGE_TESTS=1
         ;;
-    1:--android-emulator-app)
-        MODE=android-emulator-app
-        ;;
     9:--android-emulator-runtime)
         [ "$2" = --artifact-commit ] && [ "$4" = --apk-sha256 ] \
             && [ "$6" = --test-apk-sha256 ] && [ "$8" = --scenario ] \
@@ -476,8 +473,7 @@ readonly PA_RUNTIME_CANDIDATE="$PROJECT_STORAGE/online/candidates/pa-runtime/pa-
 readonly DART_AUDIT_IMAGE_ARCHIVE="$ONLINE_INPUTS/verifier-images/dart-audit.docker.tar.gz"
 readonly RUST_AUDIT_IMAGE_ARCHIVE="$ONLINE_INPUTS/verifier-images/rust-audit.docker.tar.gz"
 SEALED_INPUT_ROOT=$ONLINE_INPUTS
-if [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-app ] \
-   || [ "$MODE" = android-emulator-runtime ]; then
+if [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-runtime ]; then
     SEALED_INPUT_ROOT=$PROJECT_STORAGE/online
 fi
 readonly SEALED_INPUT_ROOT
@@ -502,9 +498,7 @@ readonly ENGINE_GRAPH_ROOT="$PROJECT_STORAGE/online/candidates/flutter-engine-$F
 readonly ENGINE_METADATA_ROOT="$PROJECT_STORAGE/online/candidates/flutter-engine-$FLUTTER_VERSION/flutter-linux-engine-git-metadata"
 readonly ENGINE_SYSROOTS_ROOT="$PROJECT_STORAGE/online/candidates/flutter-engine-$FLUTTER_VERSION/flutter-linux-engine-sysroots"
 readonly SERIAL_LIMIT=8388608
-if [ "$MODE" = android-emulator-boot ] \
-   || [ "$MODE" = android-emulator-app ] \
-   || [ "$MODE" = android-emulator-runtime ]; then
+if [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-runtime ]; then
     readonly VM_CPUS=8
 else
     readonly VM_CPUS=4
@@ -605,10 +599,6 @@ elif [ "$MODE" = android-emulator-boot ]; then
         readonly VM_MEMORY=16384
     fi
     readonly OVERLAY_SIZE=32G
-elif [ "$MODE" = android-emulator-app ]; then
-    readonly VM_TIMEOUT_SECONDS=21600
-    readonly OVERLAY_SIZE=64G
-    readonly VM_MEMORY=20480
 elif [ "$MODE" = android-emulator-runtime ]; then
     if [ "$ANDROID_RUNTIME_EXTENSION" = --soak ]; then
         readonly VM_TIMEOUT_SECONDS=10800
@@ -1496,68 +1486,6 @@ linux_flutter_app_inventory() {
     [ "$files" -ge 8 ] && [ "$directories" -ge 4 ]
 }
 
-publish_android_runtime_artifact() {
-    local pending_path pending_id destination artifact checksum test_apk test_checksum
-    [ "$MODE" = android-emulator-app ] \
-        && [ -n "$ANDROID_ARTIFACT_PENDING" ] \
-        && [ -n "$ANDROID_ARTIFACT_SHA256" ] \
-        && [ -n "$ARTIFACT_OUTPUT_PARENT" ] \
-        || fail 'Android artifact publication authority is incomplete'
-    [ -d "$ARTIFACT_OUTPUT_PARENT" ] && [ ! -L "$ARTIFACT_OUTPUT_PARENT" ] \
-        && [ "$(/usr/bin/stat -c '%d:%i:%u:%g:%a' -- "$ARTIFACT_OUTPUT_PARENT")" = \
-             "$ARTIFACT_OUTPUT_PARENT_ID:$HOST_UID:$HOST_GID:700" ] \
-        && [ "$(/usr/bin/stat -Lc '%d:%i' -- "/proc/$$/fd/$ARTIFACT_OUTPUT_FD")" = \
-             "$ARTIFACT_OUTPUT_PARENT_ID" ] \
-        || fail 'commit-bound Android artifact output authority changed'
-    [ "$ANDROID_ARTIFACT_PENDING" != "$ANDROID_ARTIFACT_DESTINATION" ] \
-        || fail 'Android artifact pending and destination names collide'
-    pending_path="$ARTIFACT_OUTPUT_PARENT/$ANDROID_ARTIFACT_PENDING"
-    [ -d "$pending_path" ] && [ ! -L "$pending_path" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$pending_path")" = \
-             "$HOST_UID:$HOST_GID:700" ] \
-        || fail 'prepared Android artifact output metadata differs'
-    pending_id="$(/usr/bin/stat -c '%d:%i' -- "$pending_path")"
-    /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
-        /usr/bin/python3 -I -S "$ARTIFACT_RESULT_PUBLISHER_SOURCE" \
-            --commit \
-            --artifact-kind android-x86_64-test \
-            --output-parent "$ARTIFACT_OUTPUT_PARENT" \
-            --output-parent-identity "$ARTIFACT_OUTPUT_PARENT_ID" \
-            --pending "$ANDROID_ARTIFACT_PENDING" \
-            --pending-identity "$pending_id" \
-            --destination "$ANDROID_ARTIFACT_DESTINATION" \
-        || fail 'prepared Android artifact could not be committed'
-    destination="$ARTIFACT_OUTPUT_PARENT/$ANDROID_ARTIFACT_DESTINATION"
-    artifact="$destination/rustdesk-x86_64-runtime-test.apk"
-    checksum="$artifact.sha256"
-    test_apk="$destination/rustdesk-x86_64-instrumentation-test.apk"
-    test_checksum="$test_apk.sha256"
-    [ -d "$destination" ] && [ ! -L "$destination" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$destination")" = \
-             "$HOST_UID:$HOST_GID:700" ] \
-        && [ "$(/usr/bin/find "$ARTIFACT_OUTPUT_PARENT" -mindepth 1 -maxdepth 1 -printf '%f\n')" = \
-             "$ANDROID_ARTIFACT_DESTINATION" ] \
-        && [ "$(/usr/bin/find "$destination" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C /usr/bin/sort)" = \
-             $'rustdesk-x86_64-instrumentation-test.apk\nrustdesk-x86_64-instrumentation-test.apk.sha256\nrustdesk-x86_64-runtime-test.apk\nrustdesk-x86_64-runtime-test.apk.sha256' ] \
-        || fail 'published Android artifact inventory differs'
-    for file in "$artifact" "$checksum" "$test_apk" "$test_checksum"; do
-        [ -f "$file" ] && [ ! -L "$file" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$file")" = \
-                 "$HOST_UID:$HOST_GID:400:1" ] \
-            || fail 'published Android artifact file metadata differs'
-    done
-    [ "$(<"$checksum")" = \
-      "$ANDROID_ARTIFACT_SHA256  rustdesk-x86_64-runtime-test.apk" ] \
-        && [ "$(/usr/bin/sha256sum "$artifact" | /usr/bin/awk '{ print $1 }')" = \
-             "$ANDROID_ARTIFACT_SHA256" ] \
-        && [ "$(<"$test_checksum")" = \
-             "$ANDROID_TEST_APK_SHA256  rustdesk-x86_64-instrumentation-test.apk" ] \
-        && [ "$(/usr/bin/sha256sum "$test_apk" | /usr/bin/awk '{ print $1 }')" = \
-             "$ANDROID_TEST_APK_SHA256" ] \
-        || fail 'published Android artifact digest differs'
-    ARTIFACT_PUBLISHED=1
-}
-
 publish_android_peer_artifact() {
     local pending_path pending_id destination
     [ "$MODE" = android-peer-build ] \
@@ -2001,8 +1929,7 @@ if [ "$FLUTTER_APP_REPLAY" -eq 1 ]; then
 fi
 vm_require_ssd "$INPUT_ROOT" "$RUN_ROOT"
 reserve_verifier_run
-if [ "$MODE" = android-emulator-app ] || [ "$MODE" = android-peer-build ] \
-   || [ "$MODE" = linux-flutter-engine-build ] || [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
+if [ "$MODE" = android-peer-build ] || [ "$MODE" = linux-flutter-engine-build ] || [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
     VM_RESULT_ROOT="$ARTIFACT_PUBLICATION_STATE_ROOT/$FOCUSED_TEST_COMMIT"
 fi
 reserve_vm_storage
@@ -2277,7 +2204,7 @@ elif [ "$MODE" = android-emulator-runtime ]; then
         || fail 'authenticated virtiofsd package identity differs'
     android_emulator_runtime_input_inventory >/dev/null \
         || fail 'cannot inventory the sealed Android runtime inputs'
-elif [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-app ]; then
+elif [ "$MODE" = android-emulator-boot ]; then
     [ -d "$SEALED_INPUT_ROOT" ] && [ ! -L "$SEALED_INPUT_ROOT" ] \
         && [ "$(/usr/bin/readlink -f -- "$SEALED_INPUT_ROOT")" = \
              "$SEALED_INPUT_ROOT" ] \
@@ -2943,9 +2870,7 @@ if [ "$MODE" = android-emulator-runtime ]; then
         || fail 'Android runtime failure-output authority differs'
 fi
 
-if [ "$MODE" = android-emulator-app ] || [ "$MODE" = android-peer-build ] \
-   || [ "$MODE" = linux-flutter-engine-build ] \
-   || [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
+if [ "$MODE" = android-peer-build ] || [ "$MODE" = linux-flutter-engine-build ] || [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
     if [ -e "$ARTIFACT_PUBLICATION_STATE_ROOT" ] \
        || [ -L "$ARTIFACT_PUBLICATION_STATE_ROOT" ]; then
         [ -d "$ARTIFACT_PUBLICATION_STATE_ROOT" ] \
@@ -3070,9 +2995,7 @@ elif [ "$MODE" = android-owner-tests ]; then
         || fail 'extracted virtiofsd binary is absent or ambiguous'
     /usr/bin/chmod 0500 "$VIRTIOFSD_BINARY"
     verify_sha256 "$VIRTIOFSD_BINARY" "$SHA256_VERIFIER_VM_VIRTIOFSD_BINARY"
-elif [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-app ] \
-   || [ "$MODE" = android-emulator-runtime ] || [ "$MODE" = android-peer-build ] \
-   || [ "$MODE" = cm-file-replay ]; then
+elif [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-runtime ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ]; then
     vm_source_command git_closed -C "$REPO_ROOT" archive --format=tar "$ANDROID_EMULATOR_SOURCE_COMMIT" \
         >"$ANDROID_EMULATOR_SOURCE_ARCHIVE" \
         || fail 'cannot create the exact Android emulator harness source archive'
@@ -3230,8 +3153,7 @@ elif [ "$MODE" = cm-file-replay ]; then
         "xvfb-debs=$ONLINE_INPUTS/xvfb-debs"
     )
     fi
-elif [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-app ] \
-   || [ "$MODE" = android-emulator-runtime ] || [ "$MODE" = android-peer-build ]; then
+elif [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-runtime ] || [ "$MODE" = android-peer-build ]; then
     payload_identity=(-uid 4000 -gid 4000)
     lifecycle_payload_grafts=("source.tar=$ANDROID_EMULATOR_SOURCE_ARCHIVE")
 elif [ "$MODE" = flutter-peer-presentation ]; then
@@ -3464,8 +3386,6 @@ elif [ "$MODE" = android-emulator-boot ]; then
     if [ "$ANDROID_STORAGE_TESTS" -eq 1 ]; then
         guest_invocation+=' --storage-key-tests'
     fi
-elif [ "$MODE" = android-emulator-app ]; then
-    guest_invocation+=" --android-emulator-app /mnt/rustdesk-verifier-inputs/source.tar $ANDROID_EMULATOR_SOURCE_COMMIT $ANDROID_EMULATOR_SOURCE_TREE $ANDROID_EMULATOR_SOURCE_ARCHIVE_SHA256"
 elif [ "$MODE" = android-emulator-runtime ]; then
     guest_invocation+=" --android-emulator-runtime /mnt/rustdesk-verifier-inputs/source.tar $ANDROID_EMULATOR_SOURCE_COMMIT $ANDROID_EMULATOR_SOURCE_TREE $ANDROID_EMULATOR_SOURCE_ARCHIVE_SHA256 $ANDROID_RUNTIME_ARTIFACT_COMMIT $ANDROID_RUNTIME_ARTIFACT_TREE $ANDROID_RUNTIME_APK_SHA256 $ANDROID_TEST_APK_SHA256 $ANDROID_RUNTIME_SCENARIO"
     if [ "$ANDROID_RUNTIME_SCENARIO" = peer-lifecycle ] \
@@ -3690,7 +3610,7 @@ if [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engin
     /usr/bin/comm -13 "$LISTENERS_BEFORE" "$LISTENERS_DURING" >"$NEW_DURING"
     report_listener_delta during "$NEW_DURING"
 fi
-if [ "$MODE" = rust-tests ] || [ "$MODE" = flutter-model-tests ] || [ "$MODE" = android-owner-tests ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ] || [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-app ] || [ "$MODE" = android-emulator-runtime ] || [ "$MODE" = flutter-peer-presentation ] || [ "$MODE" = rust-audit ]; then
+if [ "$MODE" = rust-tests ] || [ "$MODE" = flutter-model-tests ] || [ "$MODE" = android-owner-tests ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ] || [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-runtime ] || [ "$MODE" = flutter-peer-presentation ] || [ "$MODE" = rust-audit ]; then
     start_virtiofsd sealed-input "$SEALED_INPUT_ROOT" \
         "$(/usr/bin/stat -c '%d:%i' -- "$SEALED_INPUT_ROOT")" \
         "$VIRTIOFS_SOCKET" "$VIRTIOFSD_LOG"
@@ -3721,8 +3641,7 @@ if [ "$MODE" = rust-tests ] || [ "$MODE" = flutter-model-tests ] || [ "$MODE" = 
             -chardev "socket,id=flutter-failure-output,path=$FLUTTER_FAILURE_VIRTIOFS_SOCKET"
             -device "vhost-user-fs-pci,chardev=flutter-failure-output,tag=rustdesk-flutter-failure-output,queue-size=1024"
         )
-    elif [ "$MODE" = android-emulator-app ] || [ "$MODE" = android-peer-build ] \
-         || [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
+    elif [ "$MODE" = android-peer-build ] || [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
         start_virtiofsd bounded-result "$ARTIFACT_OUTPUT_PARENT" \
             "$ARTIFACT_OUTPUT_PARENT_ID" \
             "$ARTIFACT_VIRTIOFS_SOCKET" "$ARTIFACT_VIRTIOFSD_LOG"
@@ -4005,13 +3924,7 @@ prepared() {
     [ "${#lines[@]}" -eq 1 ] && [[ "${lines[0]}" =~ $1 ]] \
         || { /usr/bin/tail -n 240 "$SERIAL_LOG" >&2; fail 'the build named no result, or more than one'; }
 }
-if [ "$MODE" = android-emulator-app ]; then
-    prepared 'ANDROID_EMULATOR_ARTIFACT_PREPARED=pass pending=([.]android-x86_64-test-output-pending-[0-9a-f]{64}) destination=android-x86_64-test apk_sha256=([0-9a-f]{64}) test_sha256=([0-9a-f]{64}) '
-    ANDROID_ARTIFACT_PENDING=${BASH_REMATCH[1]}
-    ANDROID_ARTIFACT_SHA256=${BASH_REMATCH[2]}
-    ANDROID_TEST_APK_SHA256=${BASH_REMATCH[3]}
-    publish_android_runtime_artifact
-elif [ "$MODE" = android-peer-build ]; then
+if [ "$MODE" = android-peer-build ]; then
     prepared "ANDROID_PEER_ARTIFACT_PREPARED=pass commit=$ANDROID_EMULATOR_SOURCE_COMMIT tree=$ANDROID_EMULATOR_SOURCE_TREE pending=([.]android-peer-pending-[0-9a-f]{64}) manifest_sha256=([0-9a-f]{64}) "
     ANDROID_ARTIFACT_PENDING=${BASH_REMATCH[1]}
     ANDROID_ARTIFACT_SHA256=${BASH_REMATCH[2]}

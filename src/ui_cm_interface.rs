@@ -770,6 +770,10 @@ fn cm_message_is_admissible_before_login(data: &Data) -> bool {
         Data::Login { .. } | Data::Close | Data::Disconnected => true,
         #[cfg(target_os = "windows")]
         Data::AuthorizedClipboardNonFile { .. } => true,
+        // The options of a login are applied before the login is announced here. This one only sets
+        // a switch of this pipe connection, which does nothing without a valid login.
+        #[cfg(target_os = "windows")]
+        Data::ClipboardFileEnabled(_) => true,
         _ => false,
     }
 }
@@ -3941,6 +3945,9 @@ mod tests {
             #[cfg(target_os = "windows")]
             file_transfer_enabled_peer: false,
         };
+        // A server applies the options of a login before it announces the login.
+        #[cfg(target_os = "windows")]
+        peer.send(&Data::ClipboardFileEnabled(true)).await.unwrap();
         peer.send(&cm_test_login_with_conn_type(id, conn_type))
             .await
             .unwrap();

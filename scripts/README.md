@@ -8,11 +8,16 @@ scripts/fast rustdesk lib linux-pkg-config       # the tests of the program; add
 scripts/fast hbb_common lib -                    # the tests of the shared library
 scripts/fast flutter test/NAME_test.dart         # the tests of the windows
 scripts/build deb                                # the package for Debian and Ubuntu, from the present commit
+scripts/build apk                                # the app for Android phones and tablets
 ```
 
-`scripts/fast` takes the worktree as it is and needs seconds to minutes. `scripts/build deb` takes the present commit out of Git, builds twice, and
+`scripts/fast` takes the worktree as it is and needs seconds to minutes. `scripts/build` takes the present commit out of Git, builds twice, and
 gives a package only if both are equal; `--once` leaves out the second time. Both run in a sandbox without a network. The result of a build is in
-`build/packages/`.
+`build/packages/`. One build takes 5 to 7 minutes and 5 GiB of memory, 6 GiB for Android.
+
+The app is signed after the comparison. Until there is a final key, that is a test key in `.harness-state/android-test-key/`, and the name of the
+file ends in `TEST-KEY.apk`. A phone updates an app only to one with the same key, so the test version has to be removed before the final one can be
+installed. `scripts/build apk-x86_64` makes the same app for the Android emulator, which starts in a VM of 6 GiB with nested KVM.
 
 Whatever opens a port, installs something or starts the program does not belong on your computer. It runs in a VM without a network:
 
@@ -27,8 +32,9 @@ bash scripts/smoke-verifier-vm-authority.sh --queue      # who is running, who i
 2. *A place for large files*, about 150 GB on an ext4 disk of its own. It is written into
    [vm-transient-storage.py](./vm-transient-storage.py) (`STORAGE_MOUNT`) and so far fits only the computer on which this fork is made. **Change it
    for yours.** Everything else asks this program: `python3 -I -S scripts/vm-transient-storage.py inputs` prints where the downloads are.
-3. *Downloads.* `bash scripts/online-fetch.sh --verifier-vm-inputs`, then `bash scripts/online-fetch.sh`. This is the only step with a network. It
-   runs in a VM of its own, and every file is compared with its SHA-256 in [pins.env](./pins.env).
+3. *Downloads.* `bash scripts/online-fetch.sh --verifier-vm-inputs`, then `bash scripts/online-fetch.sh`. It
+   runs in a VM of its own, and every file is compared with its SHA-256 in [pins.env](./pins.env). For the Android app also
+   `scripts/fetch-android-inputs`: it only stores files and runs none of them, so it needs no VM. These two are the only steps with a network.
 
 A build compares each input with its pin again and stops with its name if one is missing or different. After a change of the Flutter version,
 `online-fetch.sh --flutter-inputs` fetches only what that changes.
@@ -41,7 +47,8 @@ it would record whatever it has downloaded. [authenticate-gradle-dependencies.py
 cache, compares each file with its publisher and a second source, and refuses a signing key that
 [signing-keys.tsv](../flutter/android/gradle/signing-keys.tsv) does not list for its group. Check a new key before you add it, and read the diff.
 
-Gradle does not check what it made from its downloads in an earlier run. So the cache for a release is filled from an empty Gradle home.
+`scripts/fetch-android-inputs` downloads the files on that list, Gradle itself and the Android SDK. Gradle does not check what it made from its
+downloads in an earlier run, so each build begins with an empty Gradle home.
 
 ## The queue of the VMs
 
@@ -83,7 +90,7 @@ to wait for a turn either, because that stops new runs until the active ones fin
 ### Large runs
 
 A run needs its guest's memory and 7 GiB more: 27 GiB for a rebuild of the native
-libraries or `--android-emulator-app`, 23 GiB for the Flutter engine.
+libraries, 23 GiB for the Flutter engine.
 Other projects often use so much of this machine that this is not there, and the queue can
 only wait for them.
 
@@ -98,8 +105,8 @@ only wait for them.
   with status 75 and loses its place. If they do so later, the monitor stops it, and its work is lost.
 - While it runs, hardly anything else fits beside it, and nothing starts beside the rebuild
   of the native libraries, because that is an acquisition. The time limits are twelve hours
-  for that rebuild, six hours for `--android-emulator-app` and 130 minutes for the engine. Runs
-  that wait behind it for six hours end with status 75.
+  for that rebuild and 130 minutes for the engine. Runs that wait behind it for six hours end
+  with status 75.
 
 So look at `--queue` first: `available`, plus what the active runs use, must be above the
 number. If it is not, choose a quiet time or ask the owner of the machine for memory. Start the
@@ -229,9 +236,9 @@ every file that is in place against its pin.
 | [pins.env](./pins.env) | versions and SHA-256 of everything that is downloaded, and where each comes from |
 | [fast](./fast), [build](./build) | compile, test, build; see above |
 | [build-native-libraries.sh](./build-native-libraries.sh) | the four libraries in C ([more](../docs/NATIVE-CODEC-WATCH.md)) |
-| [build-android.sh](./build-android.sh), [android-apk-build.sh](./android-apk-build.sh) | the Android app; not finished |
+| [fetch-android-inputs](./fetch-android-inputs) | the downloads for the Android app |
 | [build-windows.ps1](./build-windows.ps1), [build-windows-vm.sh](./build-windows-vm.sh) | the Windows installer, inside a Windows VM; not finished |
-| [online-fetch.sh](./online-fetch.sh), [online-fetch-vm.sh](./online-fetch-vm.sh) | all downloads |
+| [online-fetch.sh](./online-fetch.sh), [online-fetch-vm.sh](./online-fetch-vm.sh) | all other downloads |
 | [smoke-verifier-vm-authority.sh](./smoke-verifier-vm-authority.sh) and its [guest part](./smoke-verifier-vm-authority-guest.sh) | starts the test VMs and runs a mode in them |
 | [vm-transient-storage.py](./vm-transient-storage.py) | the place of all large files, the queue, memory and disk |
 | [native-tests.py](./native-tests.py), [x11_native_tests.py](./x11_native_tests.py) | the tests that need a display, a sound server or a second account |

@@ -145,9 +145,6 @@ case "$#:${8:-}" in
         MODE=android-emulator-boot
         ANDROID_STORAGE_TESTS=1
         ;;
-    12:--android-emulator-app)
-        MODE=android-emulator-app
-        ;;
     17:--android-emulator-runtime)
         [ "${17}" = recents ] || [ "${17}" = backup-transfer ] || exit 2
         MODE=android-emulator-runtime
@@ -398,8 +395,6 @@ CONTAINER_ID=
 LIFECYCLE_LIBS_MOUNTED=0
 SEALED_INPUTS_MOUNTED=0
 RUST_AUDIT_VENDOR_MOUNTED=0
-ANDROID_RUST_ONLINE_MOUNTED=0
-ANDROID_EMULATOR_ONLINE_MOUNTED=0
 ANDROID_EMULATOR_RUNTIME_ONLINE_MOUNTED=0
 ANDROID_ARTIFACT_OUTPUT_MOUNTED=0
 ANDROID_ARTIFACT_INPUT_MOUNTED=0
@@ -2776,327 +2771,6 @@ PY
         "$DEV_CHECK_IMAGE_ID" "$DEV_CHECK_IMAGE_CONFIG_ID"
 }
 
-run_android_emulator_app() {
-    local inputs=/mnt/rustdesk-sealed-inputs
-    local artifact_output=/mnt/rustdesk-android-artifact-output
-    local artifact_destination=android-x86_64-test
-    local source_root=$ROOT/android-emulator-app-source
-    local source_copy=$ROOT/android-emulator-app-exact-source.tar
-    local online_mount=$source_root/online
-    local output=$ROOT/android-emulator-app.out
-    local emulator_archive=$inputs/candidates/android-emulator/emulator-linux_x64-${ANDROID_EMULATOR_ARCHIVE_BUILD}.zip
-    local system_archive=$inputs/candidates/android-emulator/x86_64-${ANDROID_EMULATOR_SYSTEM_IMAGE_API}_r${ANDROID_EMULATOR_SYSTEM_IMAGE_ARCHIVE_REVISION}.zip
-    local x86_std=$inputs/candidates/android-emulator/rust-std-1.75-x86_64-linux-android.tar.xz
-    local x86_vcpkg=$inputs/candidates/android-emulator/vcpkg/installed/x64-android
-    local adb=$inputs/inputs/android-sdk/platform-tools/adb
-    local builder_archive=$inputs/inputs/build-images/android-builder.docker.tar.gz
-    local runtime_archive=$inputs/inputs/verifier-images/devcheck.docker.tar.gz
-    local source_archive_sha input_mount_options online_mount_options artifact_mount_options
-    local builder_load runtime_load workload_status=0 source_before
-    local apk_receipt test_receipt renderer_receipt smoke_receipt runtime_receipt prepared_receipt
-    local check_receipt apk_sha256 test_sha256
-    local -a git_builder=(
-        setpriv --reuid=1000 --regid=1000 --clear-groups
-        env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C
-        GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-        GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0
-        GIT_NO_REPLACE_OBJECTS=1
-    )
-
-    [[ "$ANDROID_EMULATOR_SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] \
-        || fail 'Android emulator app source commit is malformed'
-    [[ "$ANDROID_EMULATOR_SOURCE_TREE" =~ ^[0-9a-f]{40}$ ]] \
-        || fail 'Android emulator app source tree is malformed'
-    [[ "$ANDROID_EMULATOR_SOURCE_ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]] \
-        || fail 'Android emulator app source archive digest is malformed'
-    [ -f "$ANDROID_EMULATOR_SOURCE_ARCHIVE" ] \
-        && [ ! -L "$ANDROID_EMULATOR_SOURCE_ARCHIVE" ] \
-        && [ "$(stat -c '%u:%g:%a:%h' -- "$ANDROID_EMULATOR_SOURCE_ARCHIVE")" = \
-             4000:4000:400:1 ] \
-        || fail 'Android emulator app source archive metadata differs'
-    source_archive_sha="$(sha256sum "$ANDROID_EMULATOR_SOURCE_ARCHIVE" | awk '{ print $1 }')"
-    [ "$source_archive_sha" = "$ANDROID_EMULATOR_SOURCE_ARCHIVE_SHA256" ] \
-        || fail 'Android emulator app source archive digest differs'
-
-    rm -rf -- "$source_root"
-    mkdir "$source_root"
-    tar -xf "$ANDROID_EMULATOR_SOURCE_ARCHIVE" \
-        --no-same-owner --no-same-permissions -C "$source_root" \
-        || fail 'cannot extract the exact Android emulator app source archive'
-    [ -z "$(find "$source_root" -xdev \
-        \( ! -type d -a ! -type f \) -print -quit)" ] \
-        || fail 'Android emulator app source archive contains a non-file entry'
-    chown -R 1000:1000 "$source_root"
-    "${git_builder[@]}" /usr/bin/git -c init.defaultBranch=master \
-        -C "$source_root" init -q \
-        || fail 'cannot initialize the Android emulator app source index'
-    "${git_builder[@]}" /usr/bin/git -C "$source_root" add -f -- . \
-        || fail 'cannot index the exact Android emulator app source'
-    [ "$("${git_builder[@]}" /usr/bin/git -C "$source_root" write-tree)" = \
-      "$ANDROID_EMULATOR_SOURCE_TREE" ] \
-        || fail 'Android emulator app source archive tree differs from the admitted commit'
-    rm -rf -- "$source_root/.git"
-    [ "$(stat -c '%u:%g:%a:%h' -- \
-        "$source_root/scripts/android-emulator-app-check.sh" \
-        "$source_root/scripts/android-apk-build.sh" \
-        "$source_root/scripts/smoke-android-emulator-boot.sh" \
-        "$source_root/scripts/verify-android-emulator-apk.py" \
-        "$source_root/scripts/publish-artifact-result.py")" = \
-      $'1000:1000:700:1\n1000:1000:700:1\n1000:1000:700:1\n1000:1000:700:1\n1000:1000:700:1' ] \
-        || fail 'Android emulator app workload metadata differs'
-    source_before="$source_archive_sha:$(sha256sum \
-        "$source_root/scripts/pins.env" \
-        "$source_root/scripts/android-emulator-app-check.sh" \
-        "$source_root/scripts/android-apk-build.sh" \
-        "$source_root/scripts/smoke-android-emulator-boot.sh" \
-        "$source_root/scripts/verify-android-emulator-apk.py" \
-        "$source_root/scripts/publish-artifact-result.py")"
-
-    install -o 1000 -g 1000 -m 0400 -- \
-        "$ANDROID_EMULATOR_SOURCE_ARCHIVE" "$source_copy"
-    [ "$(sha256sum "$source_copy" | awk '{ print $1 }')" = "$source_archive_sha" ] \
-        || fail 'private Android emulator app source copy differs'
-
-    mkdir "$inputs"
-    mount -t virtiofs -o ro,nodev,nosuid rustdesk-sealed-inputs "$inputs" \
-        || fail 'cannot mount the sealed Android emulator app input authority'
-    SEALED_INPUTS_MOUNTED=1
-    input_mount_options="$(findmnt -n -o OPTIONS --target "$inputs")" \
-        || fail 'sealed Android emulator app input mount is absent'
-    case ",$input_mount_options," in *,ro,*) ;; *) fail 'sealed Android emulator app inputs are writable' ;; esac
-    case ",$input_mount_options," in *,nodev,*) ;; *) fail 'sealed Android emulator app inputs permit devices' ;; esac
-    case ",$input_mount_options," in *,nosuid,*) ;; *) fail 'sealed Android emulator app inputs permit set-user-ID execution' ;; esac
-    case ",$input_mount_options," in
-        *,noexec,*) fail 'sealed Android emulator app build inputs unexpectedly forbid the authenticated toolchain' ;;
-    esac
-
-    mkdir "$artifact_output"
-    chown 1000:1000 "$artifact_output"
-    mount -t virtiofs -o rw,nodev,nosuid,noexec \
-        rustdesk-android-artifact-output "$artifact_output" \
-        || fail 'cannot mount the writable Android artifact output authority'
-    ANDROID_ARTIFACT_OUTPUT_MOUNTED=1
-    artifact_mount_options="$(findmnt -n -o OPTIONS --target "$artifact_output")" \
-        || fail 'Android artifact output mount is absent'
-    case ",$artifact_mount_options," in *,rw,*) ;; *) fail 'Android artifact output is read-only' ;; esac
-    case ",$artifact_mount_options," in *,nodev,*) ;; *) fail 'Android artifact output permits devices' ;; esac
-    case ",$artifact_mount_options," in *,nosuid,*) ;; *) fail 'Android artifact output permits set-user-ID execution' ;; esac
-    case ",$artifact_mount_options," in *,noexec,*) ;; *) fail 'Android artifact output permits direct execution' ;; esac
-    [ "$(stat -c '%u:%g:%a' -- "$artifact_output")" = 1000:1000:700 ] \
-        || fail 'Android artifact output metadata differs'
-    [ -z "$(find "$artifact_output" -mindepth 1 -maxdepth 1 -print -quit)" ] \
-        || fail 'Android artifact output was not empty at handoff'
-
-    mkdir "$online_mount"
-    chown 1000:1000 "$online_mount"
-    mount --bind "$inputs" "$online_mount" \
-        || fail 'cannot project the sealed closure into the Android emulator app source'
-    ANDROID_EMULATOR_ONLINE_MOUNTED=1
-    mount -o remount,bind,ro,nodev,nosuid "$online_mount" \
-        || fail 'cannot make the Android emulator app input projection read-only'
-    online_mount_options="$(findmnt -n -o OPTIONS --target "$online_mount")" \
-        || fail 'Android emulator app input projection is absent'
-    case ",$online_mount_options," in *,ro,*) ;; *) fail 'Android emulator app input projection is writable' ;; esac
-    case ",$online_mount_options," in *,nodev,*) ;; *) fail 'Android emulator app input projection permits devices' ;; esac
-    case ",$online_mount_options," in *,nosuid,*) ;; *) fail 'Android emulator app input projection permits set-user-ID execution' ;; esac
-    case ",$online_mount_options," in
-        *,noexec,*) fail 'Android emulator app build projection unexpectedly forbids the authenticated toolchain' ;;
-    esac
-
-    [ "$(stat -c '%u:%g:%a:%h:%s' -- "$emulator_archive")" = \
-      "1000:1000:400:1:$SIZE_ANDROID_EMULATOR_LINUX_X64" ] \
-        && [ "$(sha256sum "$emulator_archive" | awk '{ print $1 }')" = \
-             "$SHA256_ANDROID_EMULATOR_LINUX_X64" ] \
-        || fail 'sealed Android emulator archive differs for app execution'
-    [ "$(stat -c '%u:%g:%a:%h:%s' -- "$system_archive")" = \
-      "1000:1000:400:1:$SIZE_ANDROID_EMULATOR_SYSTEM_IMAGE_X86_64" ] \
-        && [ "$(sha256sum "$system_archive" | awk '{ print $1 }')" = \
-             "$SHA256_ANDROID_EMULATOR_SYSTEM_IMAGE_X86_64" ] \
-        || fail 'sealed Android system-image archive differs for app execution'
-    [ "$(stat -c '%u:%g:%a:%h:%s' -- "$x86_std")" = \
-      "1000:1000:400:1:$SIZE_RUST_STD_ANDROID_X86_64_1_75" ] \
-        && [ "$(sha256sum "$x86_std" | awk '{ print $1 }')" = \
-             "$SHA256_RUST_STD_ANDROID_X86_64_1_75" ] \
-        || fail 'sealed x86_64 Android Rust std differs'
-    python3 -I -S "$source_root/scripts/online-input-provenance.py" verify-subtree \
-        --tree "$x86_vcpkg" \
-        --expected "$SHA256_ANDROID_EMULATOR_VCPKG_X64_ANDROID_CLOSURE_V1" \
-        || fail 'sealed x86_64 Android vcpkg closure differs'
-    [ "$(stat -c '%u:%g:%a:%h:%s' -- "$adb")" = \
-      "1000:1000:555:1:$SIZE_ANDROID_PLATFORM_TOOLS_ADB_37_0_1" ] \
-        && [ "$(sha256sum "$adb" | awk '{ print $1 }')" = \
-             "$SHA256_ANDROID_PLATFORM_TOOLS_ADB_37_0_1" ] \
-        || fail 'sealed Android adb executable differs for app execution'
-    [ "$(stat -c '%u:%g:%a:%h:%s' -- "$builder_archive")" = \
-      "1000:1000:400:1:$ANDROID_BUILDER_IMAGE_ARCHIVE_SIZE" ] \
-        && [ "$(sha256sum "$builder_archive" | awk '{ print $1 }')" = \
-             "$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE" ] \
-        || fail 'sealed Android-builder archive differs for app execution'
-    [ "$(stat -c '%u:%g:%a:%h:%s' -- "$runtime_archive")" = \
-      "1000:1000:400:1:$SIZE_DEV_CHECK_IMAGE_ARCHIVE" ] \
-        && [ "$(sha256sum "$runtime_archive" | awk '{ print $1 }')" = \
-             "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" ] \
-        || fail 'sealed Android runtime archive differs for app execution'
-
-    builder_load="$(
-        setpriv --reuid=1000 --regid=1000 --clear-groups \
-            env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-            DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$CONFIG_ROOT" \
-            python3 -I -S "$OFFLINE_IMAGE_PROVENANCE" verify-load \
-                --archive "$builder_archive" \
-                --archive-sha "$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE" \
-                --archive-size "$ANDROID_BUILDER_IMAGE_ARCHIVE_SIZE" \
-                --role android-builder \
-                --expected-id "$ANDROID_BUILDER_IMAGE_ID" \
-                --base "ubuntu:24.04@${SHA256_BASEIMAGE_UBUNTU_2404}" \
-                --dockerfile-sha "$SHA256_ANDROID_BUILDER_CERTIFICATION_DOCKERFILE" \
-                --recipe-sha "$SHA256_ANDROID_BUILDER_DOCKERFILE" \
-                --dpkg-sha "$SHA256_ANDROID_BUILDER_DPKG_MANIFEST" \
-                --bootstrap-image-id "$ANDROID_BUILDER_BOOTSTRAP_IMAGE_ID" \
-                --bootstrap-manifest-id "$ANDROID_BUILDER_BOOTSTRAP_MANIFEST_ID" \
-                --source-date-epoch "$SOURCE_DATE_EPOCH_PIN" \
-                --config-id "$ANDROID_BUILDER_CONFIG_ID" \
-                --manifest-id "$ANDROID_BUILDER_MANIFEST_ID"
-    )" || fail 'certified Android-builder image verification/load failed for app execution'
-    [ "$builder_load" = "loaded and verified android-builder $ANDROID_BUILDER_IMAGE_ID" ] \
-        || fail "Android-builder image receipt differs for app execution: $builder_load"
-    runtime_load="$(
-        setpriv --reuid=1000 --regid=1000 --clear-groups \
-            env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-            DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$CONFIG_ROOT" \
-            python3 -I -S "$OFFLINE_IMAGE_PROVENANCE" verify-load \
-                --archive "$runtime_archive" \
-                --archive-sha "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" \
-                --archive-size "$SIZE_DEV_CHECK_IMAGE_ARCHIVE" \
-                --role devcheck \
-                --expected-id "$DEV_CHECK_IMAGE_ID" \
-                --base "rust:1.75-slim@${DEV_CHECK_BASE_IMAGE_ID}" \
-                --dockerfile-sha "$SHA256_DEV_CHECK_DOCKERFILE" \
-                --dpkg-sha "$SHA256_DEV_CHECK_DPKG_MANIFEST" \
-                --cargo-sha "$SHA256_DEV_CHECK_CARGO" \
-                --rustc-sha "$SHA256_DEV_CHECK_RUSTC" \
-                --debian-snapshot "$DEV_CHECK_DEBIAN_SNAPSHOT" \
-                --security-snapshot "$DEV_CHECK_SECURITY_SNAPSHOT" \
-                --source-date-epoch "$DEV_CHECK_SOURCE_DATE_EPOCH" \
-                --config-id "$DEV_CHECK_IMAGE_CONFIG_ID" \
-                --manifest-id "$DEV_CHECK_IMAGE_MANIFEST_ID"
-    )" || fail 'certified Android runtime image verification/load failed for app execution'
-    [ "$runtime_load" = "loaded and verified devcheck $DEV_CHECK_IMAGE_ID" ] \
-        || fail "Android runtime image receipt differs for app execution: $runtime_load"
-
-    set +e
-    setpriv --reuid=1000 --regid=1000 --clear-groups \
-        env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
-        /bin/bash "$source_root/scripts/android-emulator-app-check.sh" \
-        "$source_copy" "$source_archive_sha" \
-        "$artifact_output" "$artifact_destination" >"$output" 2>&1
-    workload_status=$?
-    set -e
-    [ "$workload_status" -eq 0 ] \
-        || { tail -n 320 "$output" >&2; fail "Android emulator app check exited with status $workload_status"; }
-    [ "$(stat -c '%s' -- "$output")" -le 2097152 ] \
-        || fail 'Android emulator app-check output exceeds its bound'
-    apk_receipt="$(grep -E \
-        '^ANDROID_EMULATOR_APK=pass sha256=[0-9a-f]{64} package=com\.carriez\.flutter_hbb abi=x86_64 native_libraries=[1-9][0-9]* signer=[0-9A-F]{64} signing=test-only$' \
-        "$output")" \
-        || { tail -n 320 "$output" >&2; fail 'Android emulator APK receipt is absent'; }
-    [ "$(grep -c '^ANDROID_EMULATOR_APK=' "$output")" -eq 1 ] \
-        || fail 'Android emulator APK receipt is duplicated'
-    test_receipt="$(grep -E \
-        '^ANDROID_EMULATOR_INSTRUMENTATION_PACKAGE=pass sha256=[0-9a-f]{64} package=com\.carriez\.flutter_hbb\.test signer=[0-9A-F]{64} dex=present$' \
-        "$output")" \
-        || { tail -n 320 "$output" >&2; fail 'Android instrumentation package receipt is absent'; }
-    [ "$(grep -c '^ANDROID_EMULATOR_INSTRUMENTATION_PACKAGE=' "$output")" -eq 1 ] \
-        || fail 'Android instrumentation package receipt is duplicated'
-    renderer_receipt="$(grep -E \
-        '^ANDROID_EMULATOR_RENDERER=pass requested=swiftshader observed=swiftshader angle=(present|absent) gles_sha256=[0-9a-f]{64}$' \
-        "$output")" \
-        || { tail -n 320 "$output" >&2; fail 'Android renderer receipt is absent'; }
-    [ "$(grep -c '^ANDROID_EMULATOR_RENDERER=' "$output")" -eq 1 ] \
-        || fail 'Android renderer receipt is duplicated'
-    smoke_receipt="$(grep -Fx \
-        'ANDROID_EMULATOR_INSTRUMENTATION_SMOKE=pass target=com.carriez.flutter_hbb runner=ControlledCmStopInstrumentation process=main result=ok' \
-        "$output")" \
-        || { tail -n 320 "$output" >&2; fail 'Android instrumentation process smoke is absent'; }
-    [ "$(grep -c '^ANDROID_EMULATOR_INSTRUMENTATION_SMOKE=' "$output")" -eq 1 ] \
-        || fail 'Android instrumentation process smoke is duplicated'
-    runtime_receipt="$(grep -E \
-        '^ANDROID_EMULATOR_APP=pass emulator=37\.1\.11 api=34 abi=x86_64 package=com\.carriez\.flutter_hbb activity=MainActivity launch_wait=(ok|timeout) state=resumed process=stable-five-seconds apk_sha256=[0-9a-f]{64} signing=test-only acceleration=kvm-nested gpu=swiftshader framebuffer=(480x800|800x480) selinux=Enforcing vm_network=none container_network=none cleanup=joined$' \
-        "$output")" \
-        || { tail -n 320 "$output" >&2; fail 'Android emulator app runtime receipt is absent'; }
-    [ "$(grep -c '^ANDROID_EMULATOR_APP=' "$output")" -eq 1 ] \
-        || fail 'Android emulator app runtime receipt is duplicated'
-    prepared_receipt="$(grep -E \
-        '^ANDROID_EMULATOR_ARTIFACT_PREPARED=pass pending=\.android-x86_64-test-output-pending-[0-9a-f]{64} destination=android-x86_64-test apk_sha256=[0-9a-f]{64} test_sha256=[0-9a-f]{64} signing=test-only publication=atomic-no-clobber$' \
-        "$output")" \
-        || { tail -n 320 "$output" >&2; fail 'Android emulator artifact preparation receipt is absent'; }
-    [ "$(grep -c '^ANDROID_EMULATOR_ARTIFACT_PREPARED=' "$output")" -eq 1 ] \
-        || fail 'Android emulator artifact preparation receipt is duplicated'
-    check_receipt="$(grep -E \
-        '^ANDROID_EMULATOR_APP_CHECK=pass apk_sha256=[0-9a-f]{64} artifact=prepared-test-only source=exact-archive target=x86_64-linux-android builder=sha256:[0-9a-f]{64} runtime=sha256:[0-9a-f]{64} vm_network=none container_network=none inputs=readonly cleanup=joined$' \
-        "$output")" \
-        || { tail -n 320 "$output" >&2; fail 'Android emulator app-check receipt is absent'; }
-    [ "$(grep -c '^ANDROID_EMULATOR_APP_CHECK=' "$output")" -eq 1 ] \
-        || fail 'Android emulator app-check receipt is duplicated'
-    [[ "$apk_receipt" =~ sha256=([0-9a-f]{64}) ]] \
-        || fail 'Android emulator APK receipt digest is malformed'
-    apk_sha256=${BASH_REMATCH[1]}
-    [[ "$test_receipt" =~ sha256=([0-9a-f]{64}) ]] \
-        || fail 'Android instrumentation package receipt digest is malformed'
-    test_sha256=${BASH_REMATCH[1]}
-    case "$runtime_receipt|$prepared_receipt|$check_receipt" in
-        *"apk_sha256=$apk_sha256"*"apk_sha256=$apk_sha256"*"apk_sha256=$apk_sha256"*) ;;
-        *) fail 'Android emulator app receipts do not identify one APK digest' ;;
-    esac
-    case "$prepared_receipt" in
-        *"test_sha256=$test_sha256"*) ;;
-        *) fail 'Android artifact preparation does not identify the installed test APK' ;;
-    esac
-
-    "$CLIENT" --host "unix://$SOCK" image rm "$ANDROID_BUILDER_CONFIG_ID" >/dev/null \
-        || fail 'Android app builder image could not be retired'
-    "$CLIENT" --host "unix://$SOCK" image rm "$DEV_CHECK_IMAGE_CONFIG_ID" >/dev/null \
-        || fail 'Android app runtime image could not be retired'
-    [ -z "$("$CLIENT" --host "unix://$SOCK" image ls -aq)" ] \
-        || fail 'Android emulator app check left an image'
-
-    [ "$source_before" = \
-      "$source_archive_sha:$(sha256sum \
-          "$source_root/scripts/pins.env" \
-          "$source_root/scripts/android-emulator-app-check.sh" \
-          "$source_root/scripts/android-apk-build.sh" \
-          "$source_root/scripts/smoke-android-emulator-boot.sh" \
-          "$source_root/scripts/verify-android-emulator-apk.py" \
-          "$source_root/scripts/publish-artifact-result.py")" ] \
-        || fail 'Android emulator app source inputs changed during execution'
-    [ "$(sha256sum "$ANDROID_EMULATOR_SOURCE_ARCHIVE" | awk '{ print $1 }')" = \
-      "$source_archive_sha" ] \
-        || fail 'Android emulator app source archive changed during execution'
-    [ "$(sha256sum "$source_copy" | awk '{ print $1 }')" = "$source_archive_sha" ] \
-        || fail 'private Android emulator app source copy changed during execution'
-
-    umount "$online_mount" \
-        || fail 'cannot retire the Android emulator app input projection'
-    ANDROID_EMULATOR_ONLINE_MOUNTED=0
-    stop_docker_authority
-    umount "$inputs" \
-        || fail 'cannot retire the sealed Android emulator app input mount'
-    SEALED_INPUTS_MOUNTED=0
-    umount "$artifact_output" \
-        || fail 'cannot retire the Android artifact output mount'
-    ANDROID_ARTIFACT_OUTPUT_MOUNTED=0
-    printf '%s\n' "$apk_receipt" "$test_receipt" "$renderer_receipt" \
-        "$smoke_receipt" "$runtime_receipt" \
-        "$prepared_receipt" "$check_receipt"
-    grep -E '^ANDROID_BACKUP_APK_(CASE|CHECK)=|^ok Android APK manifest authority:' \
-        "$output" || fail 'Android backup validation details are absent'
-    printf 'ANDROID_EMULATOR_APP_VM=pass commit=%s tree=%s target=x86_64-linux-android emulator=%s api=%s builder_index=%s builder_runtime=%s runtime_index=%s runtime_config=%s apk_sha256=%s signing=test-only artifact=prepared-test-only output=writable-landlocked uid=1000 gid=1000 vm_network=none container_network=none inputs=readonly-landlocked source=exact-pushed cleanup=joined\n' \
-        "$ANDROID_EMULATOR_SOURCE_COMMIT" "$ANDROID_EMULATOR_SOURCE_TREE" \
-        "$ANDROID_EMULATOR_VERSION" "$ANDROID_EMULATOR_SYSTEM_IMAGE_API" \
-        "$ANDROID_BUILDER_IMAGE_ID" "$ANDROID_BUILDER_CONFIG_ID" \
-        "$DEV_CHECK_IMAGE_ID" "$DEV_CHECK_IMAGE_CONFIG_ID" "$apk_sha256"
-}
-
 forward_android_runtime_progress() {
     local line
     while IFS= read -r line || [ -n "$line" ]; do
@@ -3303,7 +2977,6 @@ run_android_emulator_runtime() {
         android-peer-network.py android-peer-input.py flutter-peer-netem.py \
         android-peer-audio.py pa-runtime-fixture.sh verify-pa-runtime-candidate.py \
         android-peer-artifact.py \
-        online-gradle-output.py \
         AndroidRecentsDismiss.java \
         AndroidEmulatorFrameObserver.java \
         android-emulator-frame-observer-dependencies.tsv \
@@ -3348,7 +3021,6 @@ run_android_emulator_runtime() {
         "$source_root/scripts/smoke-xvfb-prepare.sh" \
         "$source_root/scripts/smoke-ready.sh" \
         "$source_root/scripts/online-input-provenance.py" \
-        "$source_root/scripts/online-gradle-output.py" \
         "$source_root/scripts/flutter-peer-source-x11.c" \
         "$source_root/scripts/build-x11-frame-source.py" \
         "$source_root/scripts/smoke-bind-loopback.c" \
@@ -4050,7 +3722,6 @@ run_android_emulator_runtime() {
           "$source_root/scripts/smoke-xvfb-prepare.sh" \
           "$source_root/scripts/smoke-ready.sh" \
           "$source_root/scripts/online-input-provenance.py" \
-          "$source_root/scripts/online-gradle-output.py" \
           "$source_root/scripts/flutter-peer-source-x11.c" \
           "$source_root/scripts/build-x11-frame-source.py" \
           "$source_root/scripts/smoke-bind-loopback.c" \
@@ -4556,7 +4227,7 @@ run_flutter_model_tests() {
              "$(( ${#model_test_count} + 1 ))" ] \
         || fail 'focused Flutter model-test count is malformed'
     if [ "$FLUTTER_TEST_PROFILE" = models ]; then
-        expected_result="suites=30 tests=$model_test_count"
+        expected_result="suites=31 tests=$model_test_count"
     fi
     chown -R 1000:1000 "$source_root" "$work_root"
     chmod 0700 "$work_root"
@@ -5259,7 +4930,7 @@ run_flutter_model_tests() {
                         test/rgba_presenter_test.dart
                         test/display_view_test.dart
                         test/owned_image_paint_test.dart
-                        test/cm_file_owner_test.dart
+                        test/cm_file_owner_test.dart test/touch_gestures_together_test.dart
                         test/input_modifier_utils_test.dart
                         test/blockable_overlay_test.dart
                         test/custom_cursor_registry_test.dart
@@ -5270,7 +4941,7 @@ run_flutter_model_tests() {
                         test/terminal_output_decoder_test.dart
                         test/terminal_model_lifecycle_test.dart
                     )
-                    [ "${#tests[@]}" -eq 30 ]
+                    [ "${#tests[@]}" -eq 31 ]
                     test_budget=900s
                 fi
                 test_name_filter=()
@@ -6209,7 +5880,7 @@ run_flutter_model_tests() {
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
             "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     else
-        printf 'FLUTTER_MODEL_TESTS_VM=pass commit=%s tree=%s suites=30 tests=%s flutter='"$FLUTTER_VERSION"' rust=1.75.0 llvm=15.0.6 frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none root=readonly caps=none nnp=on apparmor=docker-default evidence=generated-bridge-model-tests cleanup=joined\n' \
+        printf 'FLUTTER_MODEL_TESTS_VM=pass commit=%s tree=%s suites=31 tests=%s flutter='"$FLUTTER_VERSION"' rust=1.75.0 llvm=15.0.6 frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none root=readonly caps=none nnp=on apparmor=docker-default evidence=generated-bridge-model-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" "$model_test_count" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" \
             "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
@@ -6965,14 +6636,6 @@ cleanup() {
         umount "$ROOT/rust-audit-source/online/cargo-vendor" 2>/dev/null || status=1
         RUST_AUDIT_VENDOR_MOUNTED=0
     fi
-    if [ "$ANDROID_RUST_ONLINE_MOUNTED" -eq 1 ]; then
-        umount "$ROOT/android-rust-target-source/online/inputs" 2>/dev/null || status=1
-        ANDROID_RUST_ONLINE_MOUNTED=0
-    fi
-    if [ "$ANDROID_EMULATOR_ONLINE_MOUNTED" -eq 1 ]; then
-        umount "$ROOT/android-emulator-app-source/online" 2>/dev/null || status=1
-        ANDROID_EMULATOR_ONLINE_MOUNTED=0
-    fi
     if [ "$ANDROID_EMULATOR_RUNTIME_ONLINE_MOUNTED" -eq 1 ]; then
         umount "$ROOT/android-emulator-runtime-source/online" 2>/dev/null || status=1
         ANDROID_EMULATOR_RUNTIME_ONLINE_MOUNTED=0
@@ -7179,7 +6842,7 @@ done
 [ "$server_version" = "$EXPECTED_VERSION" ] || fail 'Docker server version differs'
 [ "$(<"$PIDFILE")" = "$DAEMON_PID" ] || fail 'Docker daemon PID file differs'
 docker_socket_gid=4000
-if [ "$MODE" = rust-tests ] || [ "$MODE" = flutter-model-tests ] || [ "$MODE" = android-owner-tests ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ] || [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-app ] || [ "$MODE" = android-emulator-runtime ] || [ "$MODE" = flutter-peer-presentation ] || [ "$MODE" = rust-audit ] || [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engine-build ] || [ "$MODE" = linux-service-receiver-tests ]; then
+if [ "$MODE" = rust-tests ] || [ "$MODE" = flutter-model-tests ] || [ "$MODE" = android-owner-tests ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ] || [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-runtime ] || [ "$MODE" = flutter-peer-presentation ] || [ "$MODE" = rust-audit ] || [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engine-build ] || [ "$MODE" = linux-service-receiver-tests ]; then
     docker_socket_gid=1000
 fi
 chown "0:$docker_socket_gid" "$SOCK"
@@ -7271,8 +6934,7 @@ if [ "$MODE" = android-owner-tests ]; then
     exit 0
 fi
 
-if [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-app ] \
-   || [ "$MODE" = android-emulator-runtime ]; then
+if [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-runtime ]; then
     provision_android_kvm
 fi
 
@@ -7291,10 +6953,6 @@ if [ "$MODE" = android-emulator-boot ]; then
     exit 0
 fi
 
-if [ "$MODE" = android-emulator-app ]; then
-    run_android_emulator_app
-    exit 0
-fi
 
 if [ "$MODE" = android-emulator-runtime ]; then
     run_android_emulator_runtime

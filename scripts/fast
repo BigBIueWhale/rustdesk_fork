@@ -52,7 +52,7 @@ LAYERS = r"""cd /out; mkdir layers root; tar -xzf /online/verifier-images/devche
 for layer in $(python3 -I -c 'import json; print(*json.load(open("layers/manifest.json"))[0]["Layers"])'); do
     tar -tf "layers/$layer" | { grep -E '(^|/)\.wh\.' || true; } | while IFS= read -r name; do
         case "$name" in
-            *.wh..wh..opq) find "root/${name%.wh..wh..opq}" -mindepth 1 -delete ;;
+            *.wh..wh..opq) [ ! -d "root/${name%.wh..wh..opq}" ] || find "root/${name%.wh..wh..opq}" -mindepth 1 -delete ;;
             *) rm -rf "root/${name/.wh./}" ;;
         esac
     done

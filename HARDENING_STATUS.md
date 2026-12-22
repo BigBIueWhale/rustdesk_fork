@@ -19474,8 +19474,8 @@ replacement, ACL/non-local filesystems, other platforms, R-S0/R-F5 and release
 acceptance remain OPEN. The native cases provide controls for that next correction;
 they do not establish immunity to the remaining namespace race.
 
-**Receive staging layout — SOURCE CORRECTED AND REVISED AFTER REVIEW; NOT COMPILED OR EXECUTED;
-native run, installed and platform acceptance OPEN/STOP-SHIP.**
+**Receive staging layout — SOURCE CORRECTED AFTER TWO REVIEWS; Linux library run and caller replay
+pass, two stale caller tests fail; installed, NFS and platform acceptance OPEN/STOP-SHIP.**
 The previous Linux layout kept a private container in every destination directory and
 its identity in a coordinator under the user's home. Read at `eeb1e377`, it still had
 these defects:
@@ -19579,27 +19579,47 @@ exclude each other. In both cases publication is one atomic rename of a complete
 other suffixes, and `~/.rustdesk-receive`) are neither adopted nor removed. Listings no longer
 show the containers; remove them by hand.
 
-*Evidence.* This rests on reasoning over the source and Linux 6.1 `fs/namei.c`, `fs/fhandle.c`
-and `fs/nfs/dir.c`. The unit tests and the native driver in
-`libs/hbb_common/tests/receive_authority.rs` cover the new layout with unchanged test names and
-counts (45 cases, 22 actors): shared, sticky, set-group-ID, foreign-owned and unprotected
-mount-root destinations, the last also for an ordinary user with and without a usable home, with a
-killed and resumed receiver and an exchange at the publishing rename; peer paths into a container,
-occupied names, a leftover probe, a redirected destination path, removal of directories with
-staging, and a simulated directory that looks like the destination. Nothing here has been compiled
-or run. Without any test are: NFS, FUSE, XFS and a changed device number; overlayfs and other
-filesystems without file handles, except where a container runtime refuses them; case-insensitive
-directories; project quotas, whose renames fail between directories; all eight names occupied; two
-receivers of different users; and kernels before 5.6. Runs `v1Yicpqclj`, `MQFP7oQdzo`,
-`IG2hPib9Me`, `zrWxyYlVEj`, `W9z03m71BV` and the primitive experiments `O0tIK6FXlb`,
-`ewqpXFgR8j`, `krOdmzaMOJ` and `yvY8C7QqzY` exercised the deleted layout or bare system calls.
-They motivate this design and do not accept it; the audit retains their receipts.
+*Evidence.* The design rests on reasoning over the source and Linux 6.1 `fs/namei.c`,
+`fs/fhandle.c`, `fs/nfs/dir.c`, `fs/nfs/export.c`, `fs/fuse/inode.c` and `fs/xfs/xfs_super.c`.
+Commit `4ffb0e31` compiled in the verifier VM (Rust 1.75, Linux 6.1) and passed
+`--file-metadata-tests`: 157 library tests and the native root driver in
+`libs/hbb_common/tests/receive_authority.rs` with 45 cases and 22 joined UID-4001 actors. The driver
+covers shared, sticky, set-group-ID, foreign-owned and unprotected mount-root destinations. On the
+unprotected mount root a killed root receiver resumed by file handle, an exchange at the publishing
+rename was reported and left both files where the actor had put them, and an ordinary user replaced
+a file with its record in its home and, once others could write to that home, in `/var/tmp`. The
+unit tests cover peer paths into a container, occupied names, a leftover probe, a redirected
+destination path, removal of directories with staging, and a simulated directory that looks like the
+destination. That last test ran with real file handles.
 
-*OPEN.* Next is the `--file-metadata-tests` lane, then the viewer-resume, file-receive-caller and
-installed-receiver lanes. After that: installed root-service and authenticated-peer runs, NFS
-execution, NFSv4-style ACLs and other non-local filesystems, physical power loss, actual
-synchronization failure at admission, and macOS, Android and Windows, whose layouts are unchanged
-apart from the reserved names and the check after the rename on macOS and Android.
+At `899f7234` the production server, `probe_client` and the viewer library tests built, and
+`--cm-file-replay` passed with and without `--directory-download`: the real server, connection
+manager and viewer transferred files, cleaned up after refusal, cancellation and a lost owner, and
+reported artifacts that had been tampered with and left them alone. At `772ef697` 46 of 48 caller tests passed (`--named-tests
+rustdesk lib linux-pkg-config`, the groups of the file-receive-caller lane without `flutter_ffi`, and
+`ui_cm_interface::tests::r_s11c_4d_`). The two failures are stale tests:
+`r_s11c_4d_cm_dropped_owner_retires_partial_receive` and
+`r_s11c_4d_cm_write_commit_is_truthful_and_generation_scoped` look for the staged files beside the
+destination, where Linux has not kept them since `6e938933` (read in the history, not run there).
+They have to use `receive_test::artifact_paths`.
+
+Without any test are: NFS, FUSE, XFS and a changed device number; overlayfs and other filesystems
+without file handles; case-insensitive directories; project quotas, whose renames fail between
+directories; all eight names occupied; two receivers of different users; kernels before 5.6; and the
+changed fixture in `src/client/io_loop/file_resume_tests.rs`, which compiles only with the Flutter
+bridge.
+
+Runs `v1Yicpqclj`, `MQFP7oQdzo`, `IG2hPib9Me`, `zrWxyYlVEj`, `W9z03m71BV` and the primitive
+experiments `O0tIK6FXlb`, `ewqpXFgR8j`, `krOdmzaMOJ` and `yvY8C7QqzY` exercised the deleted layout or
+bare system calls. They motivate this design and do not accept it; the audit retains their receipts.
+
+*OPEN.* The file-receive-caller (`--linux-file-receive-caller-tests`) and viewer-resume
+(`--viewer-resume-tests`) lanes generate the Flutter bridge and wait for its migration. The
+installed-receiver lane (`--linux-service-receiver-tests`) accepts only the artifact of a landed
+commit. After that: installed root-service and authenticated-peer runs, NFS execution, NFSv4-style
+ACLs and other non-local filesystems, physical power loss, actual synchronization failure at
+admission, and macOS, Android and Windows, whose layouts are unchanged apart from the reserved names
+and the check after the rename on macOS and Android.
 
 **Explicit fresh receive (`df25069a` / `ddab13c9`) — Linux library accepted; application OPEN.**
 At unchanged-product baseline `8eca613c`, all eight saved-partial cases fail with

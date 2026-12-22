@@ -4,7 +4,7 @@
 
 #include "wayland_shortcuts_inhibit.h"
 
-#if defined(GDK_WINDOWING_WAYLAND) && defined(HAS_KEYBOARD_SHORTCUTS_INHIBIT)
+#if defined(GDK_WINDOWING_WAYLAND) && defined(HAS_WAYLAND_PROTOCOLS)
 
 #include <cstring>
 #include <gdk/gdkwayland.h>
@@ -241,4 +241,4 @@ void wayland_shortcuts_inhibit_init_for_subwindow(void* view) {
   }
 }
 
-#endif  // defined(GDK_WINDOWING_WAYLAND) && defined(HAS_KEYBOARD_SHORTCUTS_INHIBIT)
+#endif  // defined(GDK_WINDOWING_WAYLAND) && defined(HAS_WAYLAND_PROTOCOLS)

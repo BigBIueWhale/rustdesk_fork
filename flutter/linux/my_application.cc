@@ -1,13 +1,14 @@
 #include "my_application.h"
 
 #include "bump_mouse.h"
+#include "wayland_pointer_lock.h"
 
 #include <dlfcn.h>
 #include <flutter_linux/flutter_linux.h>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
 #endif
-#if defined(GDK_WINDOWING_WAYLAND) && defined(HAS_KEYBOARD_SHORTCUTS_INHIBIT)
+#if defined(GDK_WINDOWING_WAYLAND) && defined(HAS_WAYLAND_PROTOCOLS)
 #include "wayland_shortcuts_inhibit.h"
 #endif
 
@@ -126,7 +127,7 @@ static void side_buttons_init_for_window(GtkWindow* window, FlMethodChannel* cha
 }
 
 static void on_subwindow_created(FlPluginRegistry* registry) {
-#if defined(GDK_WINDOWING_WAYLAND) && defined(HAS_KEYBOARD_SHORTCUTS_INHIBIT)
+#if defined(GDK_WINDOWING_WAYLAND) && defined(HAS_WAYLAND_PROTOCOLS)
   wayland_shortcuts_inhibit_init_for_subwindow(registry);
 #endif
   // Set up side button forwarding for sub-windows.
@@ -138,6 +139,7 @@ static void on_subwindow_created(FlPluginRegistry* registry) {
     if (channel == NULL) return;
     side_buttons_init_for_window(GTK_WINDOW(toplevel), channel);
     g_object_unref(channel);  // window now owns a ref via g_object_set_data_full
+    wayland_pointer_lock_init(GTK_WINDOW(toplevel), fl_view_get_engine(view));
   }
 }
 

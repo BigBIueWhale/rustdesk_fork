@@ -16,6 +16,7 @@ class _NativeMouse implements RustdeskImpl {
   final messages = <(SessionID, Map<String, dynamic>)>[];
   final cursor = <(int, int)>[];
   final unexpected = <Symbol>[];
+  var isWayland = false;
 
   @override
   dynamic noSuchMethod(Invocation call) {
@@ -23,7 +24,7 @@ class _NativeMouse implements RustdeskImpl {
       case #translate:
         return call.namedArguments[#name];
       case #mainCurrentIsWayland:
-        return false;
+        return isWayland;
       case #versionToNumber:
         return 1;
       case #sessionSendMouse:
@@ -238,5 +239,44 @@ void main() {
     await tester.pump();
     expect(enabled.value, isTrue);
     expect(native.enables, [session]);
+  });
+
+  testWidgets('relative mouse on Wayland holds the pointer and never moves it', (tester) async {
+    const host = MethodChannel('org.rustdesk.rustdesk/host');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final asked = <String>[];
+    var canHold = false;
+    native.isWayland = true;
+    messenger.setMockMethodCallHandler(host, (call) async {
+      asked.add(call.method);
+      return canHold;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(host, null));
+    Future<void> move(double dx, double dy) => messenger.handlePlatformMessage(host.name,
+        host.codec.encodeMethodCall(MethodCall('onMouseDelta', {'dx': dx, 'dy': dy})), (_) {});
+    Iterable<Map<String, dynamic>> moves() => native.messages.map((entry) => entry.$2)
+        .where((message) => message['type'] == 'move_relative' && !message.containsKey('relative_mouse_mode'));
+
+    await begin(tester);
+    expect(enabled.value, isFalse, reason: 'this desktop cannot hold it');
+
+    canHold = true;
+    await begin(tester);
+    expect(enabled.value, isTrue);
+    await move(1.5, -0.25);
+    await move(0.75, -0.25);
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(moves(), [{'type': 'move_relative', 'x': '2', 'y': '0'}]);
+    await move(0, -0.5);
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(moves().last, {'type': 'move_relative', 'x': '0', 'y': '-1'});
+    await model.sendRelativeMouseButton({'type': 'mousedown', 'buttons': 1});
+    expect(native.messages.last.$2['type'], 'down');
+
+    model.setRelativeMouseMode(false);
+    await tester.pump();
+    expect(asked, ['enableNativeRelativeMouseMode', 'enableNativeRelativeMouseMode', 'disableNativeRelativeMouseMode']);
+    expect(native.cursor, isEmpty);
+    expect(frames, isEmpty);
   });
 }

@@ -74,7 +74,7 @@ These limits come from the former releases, and end when that computer is update
 | You sit at | and control | Works | Does not |
 | --- | --- | --- | --- |
 | `hardened.1` or `.5` | the new version | picture, typing, copy and paste, files, terminal, camera | pasting a text of 2 MB or more |
-| the new version | `hardened.5` | picture, mouse, terminal, camera | the file manager stays empty |
+| the new version | `hardened.5` | picture, mouse, typing, copy and paste of text, terminal, camera | the file manager stays empty |
 | the new version | `hardened.1` | terminal, camera | remote control breaks off after the first picture |
 
 ## What is different

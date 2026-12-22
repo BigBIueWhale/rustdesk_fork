@@ -17,10 +17,8 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 /// root service of macOS within seconds, and the clock does not run while the Mac sleeps.
 pub(super) const OWNER_SILENCE_LIMIT: Duration = Duration::from_secs(60);
 
-/// The viewer shows this text. "not allowed" keeps it from reconnecting with the former password
-/// (`client::check_if_retry`).
-pub(super) const PASSWORD_CHANGED: &str = "The password of the remote computer was changed. \
-     Connecting with the former password is not allowed.";
+/// The viewer shows this text, and does not reconnect with the former password.
+pub(super) use crate::client::PASSWORD_CHANGED;
 pub(super) const PASSWORD_CHANGED_DURING_LOGIN: &str =
     "Permanent password changed during authorization";
 pub(super) const PRIVACY_MODE_IS_ON: &str = "Someone turns on privacy mode, exit";

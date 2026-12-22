@@ -557,6 +557,49 @@ class IOSDraggableState extends State<IOSDraggable> {
   }
 }
 
+/// Says in a [Stack] that the remote computer does not answer, for as long as that lasts.
+class SilenceNotice extends StatelessWidget {
+  const SilenceNotice(this.ffi, {super.key});
+
+  final FFI ffi;
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned(
+      top: 10,
+      left: 10,
+      right: 10,
+      child: IgnorePointer(
+        child: Obx(() {
+          final seconds = ffi.ffiModel.silentSeconds.value;
+          if (seconds == 0) return const SizedBox.shrink();
+          final takesInput = ffi.connType == ConnType.defaultConn ||
+              ffi.connType == ConnType.terminal;
+          return Center(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: Colors.black87,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(
+                [
+                  translate(
+                      'No answer from the remote computer for {$seconds} seconds.'),
+                  if (takesInput)
+                    translate('Keys and clicks are not sent meanwhile.'),
+                ].join(' '),
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white),
+              ),
+            ),
+          );
+        }),
+      ),
+    );
+  }
+}
+
 class QualityMonitor extends StatelessWidget {
   final QualityMonitorModel qualityMonitorModel;
   QualityMonitor(this.qualityMonitorModel);

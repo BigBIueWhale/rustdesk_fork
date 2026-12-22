@@ -47,7 +47,7 @@ impl Fixture {
         let command = self.receiver.recv().await.unwrap().unwrap();
         let Data::KeyboardInput(command) = command else { panic!("expected keyboard command") };
         let expected = command.clone().into_events();
-        command.send_to_peer(viewer).await.unwrap();
+        command.send_to_peer(viewer, false).await.unwrap();
         viewer.flush_writer().await.unwrap();
         let mut received = Vec::new();
         for _ in &expected {

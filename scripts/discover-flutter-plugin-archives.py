@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Authenticate the fourteen changed Pub inputs without publishing or executing them.
+"""Authenticate the changed Pub inputs without publishing or executing them.
 
 Versions and observed hashes come from the retained 2aa4157d migration lock
 (SHA-256 e03728db829b4d7e0fd100f3b3e9846caad0a2dcbeecba7ad142bb19c2972279).
@@ -25,7 +25,6 @@ PACKAGES = (
     ("file_selector", "1.1.0", "bd15e43e9268db636b53eeaca9f56324d1622af30e5c34d6e267649758c84d9a"),
     ("file_selector_android", "0.5.2+11", "d670cd0ce77a2e785b18d8b4d0a8d6a222d6a813ec9b7ddf2790a1b4fb6fa92c"),
     ("file_selector_ios", "0.5.3+7", "5b42ec0ef7626124b4624ea244341e9df780406793c204e89fa68a2e71af115c"),
-    ("file_selector_linux", "0.9.4+1", "da76400e7872ce7637ffdce12749ec24169c25f6195c28372208e65a24bcd2ab"),
     ("file_selector_macos", "0.9.5+2", "d785431f1910aac8a50e5c492cae912320158030a88703c67b9ef7f1f96fd7ba"),
     ("file_selector_platform_interface", "2.7.0", "35e0bd61ebcdb91a3505813b055b09b79dfdc7d0aee9c09a7ba59ae4bb13dc85"),
     ("file_selector_web", "0.9.5", "73181fbc5257776d8ecaa6a94ab3c8e920ad143b9132a6d984a9271dfc6928d3"),

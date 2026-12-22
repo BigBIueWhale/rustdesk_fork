@@ -4,22 +4,20 @@ import android.Manifest.permission.*
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioRecord
 import android.media.AudioRecord.READ_BLOCKING
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
+import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
 import android.provider.Settings.*
 import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat.getSystemService
-import com.hjq.permissions.Permission
-import com.hjq.permissions.XXPermissions
 import ffi.FFI
 import java.nio.ByteBuffer
 import java.util.*
@@ -35,11 +33,8 @@ const val EXT_MEDIA_PROJECTION_RES_INTENT = "MEDIA_PROJECTION_RES_INTENT"
 const val EXT_LOGIN_REQ_NOTIFY = "LOGIN_REQ_NOTIFY"
 
 // Activity requestCode
-const val REQ_INVOKE_PERMISSION_ACTIVITY_MEDIA_PROJECTION = 101
+const val REQ_PERMISSION = 102
 const val REQ_REQUEST_MEDIA_PROJECTION = 201
-
-// Activity responseCode
-const val RES_FAILED = -100
 
 // Flutter channel
 const val START_ACTION = "start_action"
@@ -47,6 +42,9 @@ const val START_ACTION = "start_action"
 const val GET_VALUE = "get_value"
 
 const val KEY_IS_SUPPORT_VOICE_CALL = "KEY_IS_SUPPORT_VOICE_CALL"
+
+// Activity preference
+const val KEY_MICROPHONE_REFUSED = "microphone_refused"
 
 @SuppressLint("ConstantLocale")
 val LOCAL_NAME = Locale.getDefault().toString()
@@ -61,18 +59,28 @@ fun isSupportVoiceCall(): Boolean {
     return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
 }
 
-fun requestPermission(context: Context, type: String, id: String) {
-    XXPermissions.with(context)
-        .permission(type)
-        .request(androidPermissionCallback { granted ->
-            Handler(Looper.getMainLooper()).post {
-                MainActivity.flutterMethodChannel?.invokeMethod(
-                    "on_android_permission_result",
-                    mapOf("type" to type, "id" to id, "result" to granted)
-                )
-            }
-        })
-}
+/** Whether the person has granted [permission], one of the four that this app asks for. */
+internal fun isPermissionGranted(context: Context, permission: String): Boolean =
+    when (permission) {
+        RECORD_AUDIO, POST_NOTIFICATIONS ->
+            context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+        MANAGE_EXTERNAL_STORAGE -> Environment.isExternalStorageManager()
+        REQUEST_IGNORE_BATTERY_OPTIMIZATIONS ->
+            context.getSystemService(PowerManager::class.java)
+                .isIgnoringBatteryOptimizations(context.packageName)
+        else -> false
+    }
+
+/**
+ * The Intent of every start of [MainActivity], which is not exported. It is not a member of that
+ * class, because [LaunchActivity] would then initialize the Flutter embedding in its own process.
+ */
+internal fun mainActivityIntent(context: Context, link: String? = null): Intent =
+    Intent(context, MainActivity::class.java).apply {
+        action = if (link == null) Intent.ACTION_MAIN else Intent.ACTION_VIEW
+        data = link?.let(Uri::parse)
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+    }
 
 fun startAction(context: Context, action: String) {
     try {

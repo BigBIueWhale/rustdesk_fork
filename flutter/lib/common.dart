@@ -1533,8 +1533,6 @@ class AndroidPermissionManager {
   static final _requests = AndroidPermissionRequestCoordinator();
   static Timer? _timer;
 
-  static String? pendingId(String type) => _requests.pendingId(type);
-
   static Future<bool> check(String type) {
     if (isDesktop || isWeb) {
       return Future.value(true);
@@ -1547,8 +1545,7 @@ class AndroidPermissionManager {
     gFFI.invokeMethod(AndroidChannel.kStartAction, action);
   }
 
-  /// We use XXPermissions to request permissions,
-  /// for supported types, see https://github.com/getActivity/XXPermissions/blob/e46caea32a64ad7819df62d448fb1c825481cd28/library/src/main/java/com/hjq/permissions/Permission.java
+  /// MainActivity.requestPermission supports the four permissions in consts.dart.
   static Future<bool> request(String type) async {
     if (isDesktop || isWeb) {
       return true;

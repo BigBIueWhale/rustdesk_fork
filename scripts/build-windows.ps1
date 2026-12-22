@@ -742,8 +742,6 @@ function Assert-MachineCredentialDesign {
     $auth = Get-Content -LiteralPath (Join-Path $SRC 'src\ipc\auth.rs') -Raw
     $password = Get-Content -LiteralPath (Join-Path $SRC 'src\ipc\password.rs') -Raw
     $core = Get-Content -LiteralPath (Join-Path $SRC 'src\core_main.rs') -Raw
-    $folders = Get-Content -LiteralPath (Join-Path $SRC 'res\msi\Package\Components\Folders.wxs') -Raw
-    $package = Get-Content -LiteralPath (Join-Path $SRC 'res\msi\Package\Package.wxs') -Raw
 
     foreach ($required in @('NtCreateFile', 'RootDirectory = parent', 'FILE_OPEN_REPARSE_POINT', 'NtSetInformationFile', 'NtFlushBuffersFile', 'GetVolumeInformationByHandleW', 'FlushFileBuffers', 'verify_machine_root_handle', 'windows_machine_config::store')) {
         if (-not $config.Contains($required)) { Die "machine credential root gate missing Config primitive: $required" }
@@ -809,15 +807,6 @@ function Assert-MachineCredentialDesign {
     }
     foreach ($required in @('SensitivePassword::new', 'SensitivePasswordInput', 'zeroize_sensitive_bytes', 'confirmation.zeroize()', 'set_permanent_password_sensitive')) {
         if (-not $core.Contains($required)) { Die "password CLI secret-lifetime gate missing: $required" }
-    }
-    foreach ($required in @('App.MachineConfigFolder', 'O:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')) {
-        if (-not $folders.Contains($required)) { Die "MSI machine credential root gate missing: $required" }
-    }
-    if (-not $package.Contains('<ComponentRef Id="App.MachineConfigFolder" />')) {
-        Die 'MSI machine credential root component is not installed by the product feature'
-    }
-    if (-not $package.Contains('InstallerVersion="500"')) {
-        Die 'MSI machine credential root requires Windows Installer 5.0 MsiLockPermissionsEx support'
     }
     Write-Host '[harness] machine credential root/secret source gates OK'
 }
@@ -1210,8 +1199,8 @@ if /I "%~1"=="build" (
     Write-Host "[harness] testing exact-generation CM and privacy activation ownership -- Windows x64, cargo $RUST_VERSION, offline/locked, features flutter"
     cargo test --offline --locked --lib --features flutter --color never r_s11iu_ -- --test-threads=1
     if ($LASTEXITCODE -ne 0) { Die "Exact-generation CM/privacy ownership suite failed (exit $LASTEXITCODE) -- stale owners, timed-out activation, and exact teardown must pass before build.py --flutter" }
-    cargo test --offline --locked --lib --features flutter --color never windows_privacy_escape_hotkey_ -- --test-threads=1
-    if ($LASTEXITCODE -ne 0) { Die "Native privacy escape hotkey lifecycle failed (exit $LASTEXITCODE) -- Ctrl+P registration, joined teardown, and exact reuse must pass before build.py --flutter" }
+    cargo test --offline --locked --manifest-path libs\privacy_cover\Cargo.toml --target-dir target --color never
+    if ($LASTEXITCODE -ne 0) { Die "Privacy cover suite failed (exit $LASTEXITCODE) -- desktop, screen layout, and exit reason decisions must pass before build.py --flutter" }
 
     cargo test --offline --locked --lib --features flutter --color never windows_credential_
     if ($LASTEXITCODE -ne 0) { Die "Windows credential state-machine suite failed (exit $LASTEXITCODE) -- Windows runtime tests must pass before build.py --flutter" }
@@ -1364,6 +1353,7 @@ if /I "%~1"=="build" (
     if ($wixLockItem.Length -le 0) { Die '.msi: committed NuGet lock file is empty' }
     $wixLockBefore = (Get-FileHash -LiteralPath $wixLock -Algorithm SHA256).Hash
     if (-not (Test-Path (Join-Path $msiDist 'rustdesk.exe') -PathType Leaf)) { Die ".msi: flutter dist (rustdesk.exe) not at $msiDist -- build.py --flutter should produce it" }
+    if (-not (Test-Path (Join-Path $msiDist 'rustdesk-privacy-cover.exe') -PathType Leaf)) { Die ".msi: the privacy cover is not at $msiDist -- without it the installed service cannot offer privacy mode" }
     # msbuild lives in the same already-validated VS install dir, NOT on PATH by default (the golden
     # has no CI "Add MSBuild to PATH" step). Prepend only its exact directory.
     $msbuildDir = Join-Path $vsPath 'MSBuild\Current\Bin'
@@ -1531,6 +1521,16 @@ if /I "%~1"=="build" (
                 [Int64]$row[2] -ne (Get-JsonInt64 $entry.sequence 'canonical cabinet File sequence')) {
                 Die "MSI File table does not match cabinet order/id/size at sequence $($index + 1)"
             }
+        }
+
+        # The service creates and protects its own directories (R-S11h). An installer that did would
+        # follow whatever a user had put at that name in ProgramData.
+        $programDataRows = @(Read-MsiRows $database "SELECT ``Directory`` FROM ``Directory`` WHERE ``Directory`` = 'CommonAppDataFolder'" @('string'))
+        if ($programDataRows.Count -ne 0) { Die 'MSI must not place anything below ProgramData' }
+        $tableNames = @(Read-MsiRows $database 'SELECT `Name` FROM `_Tables`' @('string') | ForEach-Object { $_.Values[0] })
+        if ($tableNames -cnotcontains 'File') { Die 'MSI table list is unreadable' }
+        foreach ($permissionTable in @('LockPermissions', 'MsiLockPermissionsEx', 'Wix4SecureObject')) {
+            if ($tableNames -ccontains $permissionTable) { Die "MSI must not set permissions: $permissionTable" }
         }
     } catch {
         Die ".msi: Windows Installer validation failed for ${msiOut}: $($_.Exception.Message)"

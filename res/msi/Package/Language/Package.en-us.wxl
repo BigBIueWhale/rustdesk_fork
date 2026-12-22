@@ -8,7 +8,7 @@ This file contains the declaration of all the localizable strings.
 	<String Id="ProductLanguage" Value="1033" />
 
 	<!-- General strings -->
-	<String Id="DowngradeError" Value="A newer version of [ProductName] is already installed." />
+	<String Id="DowngradeError" Value="A newer [ProductName] is already installed. To install this version, uninstall the newer one first." />
 
 	<String Id="AR_Comment" Value="RustDesk" />
 
@@ -42,13 +42,10 @@ This file contains the declaration of all the localizable strings.
 	<String Id="Service_Description" Value="This service runs the RustDesk Server." />
 
 	<!-- Launch Conditions -->
-	<String Id="LC_OS" Value="[ProductName] requires minimum Windows 7 / 2008 R2 as operating system." />
-	<String Id="LC_ADMIN" Value="You need to be an administrator to install [ProductName]." />
+	<String Id="NotThisFork" Value="The installed [ProductName] cannot be replaced, because it is not recognized as a release of this fork. Uninstall it, then run this installation again." />
+	<String Id="SelfInstalled" Value="The installed [ProductName] was not installed by Windows Installer, so this version cannot replace it. Uninstall it, then run this installation again." />
 
 	<!-- User Interfaces -->
-	<String Id="AnotherAppDialogTitle" Value="Cancel installation."/>
-	<String Id="AnotherAppDialogDescription" Value="The application is installed by self-installation method, please uninstall it first."/>
-
 	<String Id="InstallOptionsDlgTitle" Value="Installation Options" />
 	<String Id="InstallOptionsDlgDescription" Value="Choose shortcuts to create." />
 	<String Id="MyInstallDirDlgDesktopShortcuts" Value="Create desktop icon" />

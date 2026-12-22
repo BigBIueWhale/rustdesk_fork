@@ -16936,10 +16936,14 @@ sandbox implementation and checker-repair history remain in Git.
   pixels: each at most twice what the item may keep plus 1 MiB. With 4 MiB for the PNG decoder itself, arboard
   holds at most about 265 MiB by this calculation; it has not been measured.
 
-  The mark by which RustDesk recognises its own clipboard is read first, and nothing else is read if it is there.
-  If the owner does not answer that request within 4 seconds, nothing is read or sent either: what a peer has put on
-  this clipboard must not go to another peer as the user's own. Programs that never answer a request for a format
-  that they do not have, against the X11 conventions, are therefore not synchronised.
+  What a peer has put on this clipboard must not go to another peer as the user's own. So the mark by which
+  RustDesk recognises its own clipboard is checked first, also when a viewer connects, and nothing else is read if
+  it is there. It counts only with exactly the value that RustDesk writes: x11vnc answers a request for any format
+  with its text. On X11 the owner is first asked for its list of formats (`TARGETS`), which every owner has to give;
+  a list without the mark settles the question. Without a usable list, the mark itself is requested. An owner that
+  answers neither within the 10 seconds of a read is not synchronised. A read is discarded if the clipboard got
+  another owner in the meantime (X11), if the mark is offered at its end (Wayland), or if the change count moved
+  (macOS); Windows keeps the clipboard open. A clipboard that changes and changes back during one read is not seen.
 
   On Linux a read ends after 10 seconds, or when the owner pauses for 1 second (X11) or 4 (Wayland). Without a
   limit were: an owner that never closed its Wayland pipe, or that sent an X11 transfer in small parts. X11 parts

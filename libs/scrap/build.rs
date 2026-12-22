@@ -55,20 +55,21 @@ fn link_vcpkg(mut path: PathBuf, name: &str) -> PathBuf {
         target = target.replace("x64", "x86");
     }
     println!("cargo:info={}", target);
-    if let Ok(vcpkg_root) = std::env::var("VCPKG_INSTALLED_ROOT") {
-        path = vcpkg_root.into();
-    } else {
-        path.push("installed");
-    }
+    path.push("installed");
     path.push(target);
-    println!(
-        "cargo:rustc-link-lib=static={}",
-        name.trim_start_matches("lib")
-    );
-    println!(
-        "cargo:rustc-link-search={}",
-        path.join("lib").to_str().unwrap()
-    );
+    let link_name = name.trim_start_matches("lib");
+    let directory = path.join("lib");
+    let library = directory.join(if target_os == "windows" {
+        format!("{link_name}.lib")
+    } else {
+        format!("lib{link_name}.a")
+    });
+    if !library.is_file() {
+        panic!("the pinned {name} is missing: {}", library.display());
+    }
+    println!("cargo:rerun-if-changed={}", library.display());
+    println!("cargo:rustc-link-lib=static={link_name}");
+    println!("cargo:rustc-link-search=native={}", directory.display());
     let include = path.join("include");
     println!("cargo:include={}", include.to_str().unwrap());
     include
@@ -125,6 +126,7 @@ fn link_homebrew_m1(name: &str) -> PathBuf {
 fn find_package(name: &str) -> Vec<PathBuf> {
     let no_pkg_config_var_name = format!("NO_PKG_CONFIG_{name}");
     println!("cargo:rerun-if-env-changed={no_pkg_config_var_name}");
+    println!("cargo:rerun-if-env-changed=VCPKG_ROOT");
     if cfg!(all(target_os = "linux", feature = "linux-pkg-config"))
         && std::env::var(no_pkg_config_var_name).as_deref() != Ok("1")
     {

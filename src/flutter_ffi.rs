@@ -93,6 +93,8 @@ fn initialize(app_dir: &str, custom_client_config: &str) {
                 .with_max_level(log::LevelFilter::Debug) // limit log level
                 .with_tag("ffi"), // logs will show under mytag tag
         );
+        // Log files go there, and only this call makes the directory known.
+        scrap::android::own_storage_dir();
         #[cfg(not(debug_assertions))]
         hbb_common::init_log(false, "");
         #[cfg(feature = "mediacodec")]
@@ -749,7 +751,7 @@ pub fn session_switch_display(
     session_id: SessionID,
     client_owner_id: SessionID,
     value: Vec<i32>,
-) -> Result<()> {
+) -> Result<bool> {
     sessions::session_switch_display(session_id, client_owner_id, value)
 }
 
@@ -1312,11 +1314,11 @@ pub fn main_set_local_option(key: String, value: String) -> Result<()> {
     set_local_option(key.clone(), value)?;
     if is_texture_render_key {
         let value = get_local_option(key);
-        let session_event = [("v", &value)];
         for session in sessions::get_sessions() {
-            session.push_event("use_texture_render", &session_event, &[]);
+            // Request the frame last. An earlier one could be retired with the old renderer, and
+            // a static screen sends no second one.
+            session.ui_handler.change_renderer(&value);
             session.use_texture_render_changed();
-            session.ui_handler.update_use_texture_render();
         }
     }
     if is_d3d_render_key {
@@ -2015,8 +2017,9 @@ pub fn session_toggle_virtual_display(session_id: SessionID, index: i32, on: boo
     }
 }
 
+/// On Android `MainApplication` sets it, because a service that starts at boot runs without Dart.
 pub fn main_set_home_dir(_home: String) {
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "ios")]
     {
         *config::APP_HOME_DIR.write().unwrap() = _home;
     }
@@ -2519,6 +2522,19 @@ pub mod server_side {
                 log::error!("Rejected Android at-rest storage key: {err}");
                 jboolean::from(false)
             }
+        }
+    }
+
+    /// The shared storage, where file transfers begin.
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_ffi_FFI_setSharedStorageDirectory(
+        mut env: JNIEnv,
+        _class: JClass,
+        path: JString,
+    ) {
+        match env.get_string(&path) {
+            Ok(path) => *config::APP_HOME_DIR.write().unwrap() = path.into(),
+            Err(error) => log::error!("Failed to receive the shared storage directory: {error}"),
         }
     }
 

@@ -440,11 +440,11 @@ pub fn init_log(_is_async: bool, _name: &str) -> Option<flexi_logger::LoggerHand
         {
             // https://docs.rs/flexi_logger/latest/flexi_logger/error_info/index.html#write
             // though async logger more efficient, but it also causes more problems, disable it for now
-            let mut path = config::Config::log_path();
             #[cfg(target_os = "android")]
-            if !config::Config::get_home().exists() {
+            if config::ANDROID_OWN_DIR.read().unwrap().is_empty() {
                 return;
             }
+            let mut path = config::Config::log_path();
             if !_name.is_empty() {
                 path.push(_name);
             }

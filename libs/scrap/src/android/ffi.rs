@@ -7,7 +7,10 @@ use jni::{
     JavaVM,
 };
 
-use hbb_common::{anyhow::anyhow, message_proto::MultiClipboards, protobuf::Message, ResultType};
+use hbb_common::{
+    anyhow::anyhow, config::ANDROID_OWN_DIR, message_proto::MultiClipboards, protobuf::Message,
+    ResultType,
+};
 use jni::errors::{Error as JniError, Result as JniResult};
 use lazy_static::lazy_static;
 use serde::Deserialize;
@@ -35,7 +38,6 @@ lazy_static! {
     static ref NDK_CONTEXT_INITED: Mutex<bool> = Default::default();
     static ref MEDIA_CODEC_INFOS: RwLock<Option<MediaCodecInfos>> = RwLock::new(None);
     static ref CLIPBOARD_MANAGER: RwLock<Option<GlobalRef>> = RwLock::new(None);
-    static ref CLIPBOARDS_HOST: Mutex<Option<MultiClipboards>> = Mutex::new(None);
 }
 
 const MAX_AUDIO_FRAME_TIMEOUT: Duration = Duration::from_millis(1000);
@@ -86,10 +88,6 @@ pub fn current_screen_size() -> Option<(u16, u16, u16)> {
 
 pub fn get_audio_raw<'a>(dst: &mut Vec<u8>, last: &mut Vec<u8>) -> Option<()> {
     AUDIO_RAW.lock().ok()?.take(dst, last)
-}
-
-pub fn take_host_clipboards() -> Option<MultiClipboards> {
-    CLIPBOARDS_HOST.lock().ok()?.take()
 }
 
 /// The only way in which this crate calls Java.
@@ -208,17 +206,6 @@ pub fn parse_clipboards(env: &JNIEnv, buffer: &JByteBuffer) -> Option<MultiClipb
             log::warn!("dropping a malformed Android clip: {error}");
             None
         }
-    }
-}
-
-#[no_mangle]
-pub extern "system" fn Java_ffi_FFI_onClipboardUpdate(
-    env: JNIEnv,
-    _class: JClass,
-    buffer: JByteBuffer,
-) {
-    if let Some(clipboards) = parse_clipboards(&env, &buffer) {
-        *CLIPBOARDS_HOST.lock().unwrap() = Some(clipboards);
     }
 }
 
@@ -353,22 +340,67 @@ fn android_app_dir_from_context(env: &mut JNIEnv, context: &JObject) -> ResultTy
         .map_err(|error| anyhow!("failed to obtain Android app directory: {error}"))?
         .l()
         .map_err(|error| anyhow!("Android app directory was not an object: {error}"))?;
-    if directory.is_null() {
-        return Err(anyhow!("Android app directory is null"));
+    path_of_java_file(env, &directory)
+}
+
+fn path_of_java_file(env: &mut JNIEnv, file: &JObject) -> ResultType<String> {
+    if file.is_null() {
+        return Err(anyhow!("Android named no directory"));
     }
     let path = env
-        .call_method(&directory, "getPath", "()Ljava/lang/String;", &[])
-        .map_err(|error| anyhow!("failed to obtain Android app-directory path: {error}"))?
+        .call_method(file, "getPath", "()Ljava/lang/String;", &[])
+        .map_err(|error| anyhow!("failed to obtain the path of a directory: {error}"))?
         .l()
-        .map_err(|error| anyhow!("Android app-directory path was not a string: {error}"))?;
+        .map_err(|error| anyhow!("the path of a directory was not a string: {error}"))?;
     if path.is_null() {
-        return Err(anyhow!("Android app-directory path is null"));
+        return Err(anyhow!("the path of a directory is null"));
     }
     let path = JString::from(path);
     let path = env
         .get_string(&path)
-        .map_err(|error| anyhow!("failed to decode Android app-directory path: {error}"))?;
+        .map_err(|error| anyhow!("failed to decode the path of a directory: {error}"))?;
     Ok(path.into())
+}
+
+/// The app's own directory on the shared storage, or "" while Android cannot name it. A service that
+/// starts at boot can come before the storage, so this asks again until there is an answer.
+pub fn own_storage_dir() -> String {
+    let known = ANDROID_OWN_DIR.read().unwrap().clone();
+    if !known.is_empty() {
+        return known;
+    }
+    match ask_own_storage_dir() {
+        Ok(path) => {
+            *ANDROID_OWN_DIR.write().unwrap() = path.clone();
+            path
+        }
+        Err(error) => {
+            log::error!("the app has no storage directory of its own yet: {error}");
+            String::new()
+        }
+    }
+}
+
+fn ask_own_storage_dir() -> ResultType<String> {
+    let context = APPLICATION_CONTEXT.read().unwrap().clone();
+    let jvm = JVM.read().unwrap();
+    let (Some(context), Some(jvm)) = (context, jvm.as_ref()) else {
+        return Err(anyhow!("the application context is missing"));
+    };
+    let mut env = jvm.attach_current_thread_as_daemon()?;
+    call_java(&mut env, "Context.getExternalFilesDir", |env| {
+        let directory = env
+            .call_method(
+                context.as_obj(),
+                "getExternalFilesDir",
+                "(Ljava/lang/String;)Ljava/io/File;",
+                &[JValue::Object(&JObject::null())],
+            )
+            .map_err(|error| anyhow!("failed to ask for the directory: {error}"))?
+            .l()
+            .map_err(|error| anyhow!("the directory was not an object: {error}"))?;
+        path_of_java_file(env, &directory)
+    })
 }
 
 pub fn bind_main_service_generation<Begin, Rollback>(
@@ -747,19 +779,22 @@ fn call_clipboard_manager<T>(
     call_java(&mut env, name, |env| call(env, manager))
 }
 
-/// When the clip that this app can see now was copied, in milliseconds of the system clock.
-///
-/// Android hides the clipboard from an app without the focus, so `None` means that the clipboard is
-/// empty or that the app cannot see it.
-pub fn call_clipboard_manager_clip_time() -> JniResult<Option<i64>> {
-    let copied_at = call_clipboard_manager("rustClipTime", |env, manager| {
-        env.call_method(manager, "rustClipTime", "()J", &[])?.j()
-    })?;
-    Ok((copied_at != 0).then_some(copied_at))
+/// A viewer session has opened. Asks for the clip that is on the phone, if the app can see it now.
+/// The answer comes on the main thread.
+pub fn call_clipboard_manager_offer_clip() -> JniResult<()> {
+    call_clipboard_manager("rustOfferClip", |env, manager| {
+        env.call_method(manager, "rustOfferClip", "()V", &[])?.v()
+    })
 }
 
-/// Puts a peer's text on the phone's clipboard. The caller has bounded its size.
-pub fn call_clipboard_manager_set_peer_clip(text: &str, html: Option<&str>) -> JniResult<()> {
+/// Puts a peer's text on the phone's clipboard. `number` identifies the clip, and `sensitive` says
+/// that the app which made it wants it to be hidden.
+pub fn call_clipboard_manager_set_peer_clip(
+    text: &str,
+    html: Option<&str>,
+    number: i64,
+    sensitive: bool,
+) -> JniResult<()> {
     call_clipboard_manager("rustSetPeerClip", |env, manager| {
         let text = JObject::from(env.new_string(text)?);
         let html = match html {
@@ -769,8 +804,13 @@ pub fn call_clipboard_manager_set_peer_clip(text: &str, html: Option<&str>) -> J
         env.call_method(
             manager,
             "rustSetPeerClip",
-            "(Ljava/lang/String;Ljava/lang/String;)V",
-            &[JValue::Object(&text), JValue::Object(&html)],
+            "(Ljava/lang/String;Ljava/lang/String;JZ)V",
+            &[
+                JValue::Object(&text),
+                JValue::Object(&html),
+                JValue::Long(number),
+                JValue::Bool(jboolean::from(sensitive)),
+            ],
         )?
         .v()
     })
@@ -825,7 +865,7 @@ pub fn call_main_service_admit_controlled_connection_for_generation(
     )
 }
 
-/// Whether this phone lets the app see all files. If not, the service tells the person at the phone.
+/// Whether this phone lets the app see all files. If not, the service also tells a person there.
 pub fn call_main_service_has_file_access_for_generation(generation: u64) -> JniResult<bool> {
     let jvm = JVM.read().unwrap();
     let context = MAIN_SERVICE_CTX.read().unwrap();

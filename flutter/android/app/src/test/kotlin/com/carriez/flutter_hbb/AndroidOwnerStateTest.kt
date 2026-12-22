@@ -1,5 +1,9 @@
 package com.carriez.flutter_hbb
 
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.OutputStream
+
 private var ownerAssertions = 0
 
 private fun expectOwner(value: Boolean, description: String) {
@@ -360,6 +364,176 @@ private fun startsWaitOnlyForAnEndingListener() {
     expectOwner(!worker.isEnding, "a new listener inherited the stop request")
 }
 
+/** A file with [before] bytes that records every step and fails at [failing]. */
+private class FakeCopyTarget(
+    private val before: Long?,
+    private val failing: Set<String> = emptySet(),
+    private val tellsSize: Boolean = true,
+    private val keepsOldContent: Boolean = false,
+) : CopyTarget {
+    val steps = mutableListOf<String>()
+    val content = ByteArrayOutputStream().apply { repeat((before ?: 0L).toInt()) { write(0) } }
+
+    private fun step(name: String) {
+        steps.add(name)
+        if (name in failing) {
+            throw IOException(name)
+        }
+    }
+
+    override fun sizeBefore(): Long? {
+        step("size")
+        return before
+    }
+
+    override fun markUnfinished() = step("unfinished")
+    override fun sizeWritten(): Long? = if (tellsSize) content.size().toLong() else null
+    override fun restoreName() = step("name")
+    override fun delete() = step("delete")
+    override fun open(): OutputStream {
+        step("open")
+        if (!keepsOldContent) {
+            content.reset()
+        }
+        return object : OutputStream() {
+            override fun write(byte: Int) {
+                step("write")
+                content.write(byte)
+            }
+
+            override fun close() = step("close")
+        }
+    }
+}
+
+private fun aCopyOfARecordingIsWholeOrGone() {
+    val recording = byteArrayOf(7)
+    val order = listOf("size", "unfinished", "open", "write", "close", "name")
+    fun copyTo(target: FakeCopyTarget): CopyOutcome = copyRecording(recording::inputStream, 1, target)
+
+    // A new file, a file that is replaced, and a place that does not tell the size.
+    for (target in listOf(FakeCopyTarget(0), FakeCopyTarget(5), FakeCopyTarget(null, tellsSize = false))) {
+        expectOwner(copyTo(target) == CopyOutcome.WRITTEN, "a whole copy was not reported as written")
+        expectOwner(target.steps == order, "a copy got its name before it was whole: ${target.steps}")
+        expectOwner(target.content.toByteArray().contentEquals(recording), "the copy differs from the recording")
+    }
+
+    // Whatever fails, a new file does not stay.
+    for (failing in order.drop(1)) {
+        val target = FakeCopyTarget(0, setOf(failing))
+        expectOwner(copyTo(target) == CopyOutcome.FAILED, "a copy that failed at $failing was reported wrongly")
+        expectOwner(target.steps.last() == "delete", "a copy that failed at $failing stayed: ${target.steps}")
+    }
+
+    // The person's own file stays, with its name, until writing has begun.
+    for (failing in listOf("unfinished", "open")) {
+        val target = FakeCopyTarget(5, setOf(failing))
+        expectOwner(copyTo(target) == CopyOutcome.FAILED, "a kept file was reported as gone at $failing")
+        expectOwner(
+            "delete" !in target.steps && target.steps.last() == "name" && target.content.size() == 5,
+            "a file was given up for a copy that failed at $failing: ${target.steps}",
+        )
+    }
+    for (failing in listOf("write", "close", "name")) {
+        val target = FakeCopyTarget(5, setOf(failing))
+        expectOwner(copyTo(target) == CopyOutcome.DELETED, "the loss of a file was not reported at $failing")
+        expectOwner(target.steps.last() == "delete", "a broken file stayed at $failing: ${target.steps}")
+    }
+
+    // A place that keeps the end of the old file, and a recording that ends early.
+    expectOwner(
+        copyTo(FakeCopyTarget(5, keepsOldContent = true)) == CopyOutcome.DELETED,
+        "a copy with the end of an old file was reported as written",
+    )
+    val short = FakeCopyTarget(0)
+    expectOwner(copyRecording(recording::inputStream, 2, short) == CopyOutcome.FAILED, "a short copy was written")
+    expectOwner(short.steps.last() == "delete", "a short copy stayed: ${short.steps}")
+
+    // The recording is gone: only a file that is known to be empty may be deleted.
+    fun copyNothingTo(target: FakeCopyTarget): CopyOutcome =
+        copyRecording({ throw IOException("gone") }, 0, target)
+    val empty = FakeCopyTarget(0)
+    expectOwner(copyNothingTo(empty) == CopyOutcome.FAILED, "a missing recording was reported wrongly")
+    expectOwner(empty.steps == listOf("size", "delete"), "an empty file stayed: ${empty.steps}")
+    val own = FakeCopyTarget(5)
+    expectOwner(copyNothingTo(own) == CopyOutcome.FAILED, "a kept file was reported as gone")
+    expectOwner("delete" !in own.steps, "a file was deleted for a missing recording: ${own.steps}")
+    val unknown = FakeCopyTarget(null)
+    expectOwner(copyNothingTo(unknown) == CopyOutcome.LEFTOVER, "a file of unknown size was not mentioned")
+    expectOwner("delete" !in unknown.steps, "a file of unknown size was deleted: ${unknown.steps}")
+
+    // What cannot be cleaned up is reported.
+    for (failing in listOf(setOf("write", "delete"), setOf("open", "name"), setOf("size"))) {
+        expectOwner(copyTo(FakeCopyTarget(5, failing)) == CopyOutcome.LEFTOVER, "a leftover was not reported: $failing")
+    }
+}
+
+/** A folder with the files [there], or one that cannot be read. New files fail as [failing] says. */
+private class FakeCopyFolder(
+    private val there: Map<String, Long>?,
+    private val failing: Map<String, Set<String>> = emptyMap(),
+) : CopyFolder {
+    val copies = linkedMapOf<String, FakeCopyTarget>()
+
+    override fun sizes(): Map<String, Long> = there ?: throw IOException("folder")
+    override fun create(name: String): CopyTarget {
+        val steps = failing[name].orEmpty()
+        if ("create" in steps) {
+            throw IOException("create")
+        }
+        return FakeCopyTarget(0, steps).also { copies[name] = it }
+    }
+}
+
+private fun allRecordingsAreSavedIndependently() {
+    val recording = byteArrayOf(7)
+    fun saveAll(names: List<String>, folder: FakeCopyFolder): String = copyAllRecordings(
+        names,
+        { name -> FinishedRecording(1, recording::inputStream).takeIf { name != "in use" } },
+        folder,
+    )
+
+    val folder = FakeCopyFolder(
+        mapOf("there" to 1L, "incomplete" to 0L),
+        mapOf("refused" to setOf("create"), "full" to setOf("write"), "stuck" to setOf("write", "delete")),
+    )
+    expectOwner(
+        saveAll(listOf("refused", "full", "stuck", "in use", "there", "new", "incomplete"), folder).lines() == listOf(
+            "Copies saved: {2}.",
+            "Already in the folder: {1}.",
+            "Not copied, in use or deleted: {1}.",
+            "Not saved: {3}.",
+            "Check the folder: an incomplete file can be left there, and its name can end in \".part\".",
+            "If you chose a cloud service, check there that the upload has finished.",
+        ),
+        "the outcome of saving all recordings was told wrongly",
+    )
+    expectOwner(
+        folder.copies.keys.toList() == listOf("full", "stuck", "new", "incomplete"),
+        "the wrong recordings were copied: ${folder.copies.keys}",
+    )
+    for (name in listOf("new", "incomplete")) {
+        expectOwner(
+            folder.copies.getValue(name).content.toByteArray().contentEquals(recording),
+            "a failed copy kept $name back",
+        )
+    }
+
+    val again = FakeCopyFolder(mapOf("there" to 1L))
+    expectOwner(
+        saveAll(listOf("there"), again) == "Copies saved: {0}.\nAlready in the folder: {1}.",
+        "a second attempt was told wrongly",
+    )
+    expectOwner(again.copies.isEmpty(), "a recording was saved twice")
+
+    val unreadable = FakeCopyFolder(null)
+    expectOwner(
+        saveAll(listOf("new"), unreadable) == "No copy was saved, because the folder cannot be read.",
+        "an unreadable folder was told wrongly",
+    )
+    expectOwner(unreadable.copies.isEmpty(), "a file was made in an unreadable folder")
+}
+
 fun main() {
     connectionTypePolicyIsClosedAndExact()
     captureOwnersRejectStaleAndUnauthorizedDemand()
@@ -371,6 +545,8 @@ fun main() {
     serviceGenerationRetirementPlansAreStableAndExact()
     injectedInputNeverReachesConsent()
     startsWaitOnlyForAnEndingListener()
-    check(ownerAssertions == 263) { "owner-state assertion inventory changed: $ownerAssertions" }
-    println("ANDROID_OWNER_STATE_TEST=pass scenarios=10 assertions=$ownerAssertions kotlin=2.0.21")
+    aCopyOfARecordingIsWholeOrGone()
+    allRecordingsAreSavedIndependently()
+    check(ownerAssertions == 312) { "owner-state assertion inventory changed: $ownerAssertions" }
+    println("ANDROID_OWNER_STATE_TEST=pass scenarios=12 assertions=$ownerAssertions kotlin=2.0.21")
 }

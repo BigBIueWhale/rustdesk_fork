@@ -594,6 +594,22 @@ pub fn get_langs() -> String {
     json!(x).to_string()
 }
 
+/// A recording shows what was on a screen, so it goes where no other app can read it.
+#[cfg(target_os = "android")]
+pub fn video_save_directory(_root: bool) -> String {
+    let own = scrap::android::own_storage_dir();
+    if own.is_empty() {
+        return String::new();
+    }
+    let path = std::path::Path::new(&own).join("ScreenRecord");
+    if let Err(error) = std::fs::create_dir_all(&path) {
+        log::error!("Failed to create the directory for recordings: {error}");
+        return String::new();
+    }
+    path.to_string_lossy().into_owned()
+}
+
+#[cfg(not(target_os = "android"))]
 #[inline]
 pub fn video_save_directory(root: bool) -> String {
     let appname = crate::get_app_name();
@@ -634,7 +650,7 @@ pub fn video_save_directory(root: bool) -> String {
     if !dir.is_empty() {
         return dir;
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "ios")]
     if let Ok(home) = config::APP_HOME_DIR.read() {
         let mut path = home.to_owned();
         path.push_str(format!("/{appname}/ScreenRecord").as_str());

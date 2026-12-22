@@ -75,7 +75,7 @@ require_verifier_vm_android_builder() {
 # Compilation-only evidence can use Android inputs; the default release-check
 # path still requires the complete canonical closure.
 verify_focused_android_inputs() {
-    local pub_cache_receipt libvpx_key tool version
+    local pub_cache_receipt tool version
     [ -d "$ONLINE_DIR" ] && [ ! -L "$ONLINE_DIR" ] \
         && [ "$(/usr/bin/readlink -f -- "$ONLINE_DIR")" = "$ONLINE_DIR" ] \
         || die "focused Android Rust inputs are absent or ambiguous"
@@ -124,19 +124,8 @@ verify_focused_android_inputs() {
         --package-pin "platform-32=$SHA256_ANDROID_PLATFORM_32" \
         --package-pin "platform-33=$SHA256_ANDROID_PLATFORM_33" \
         --package-pin "platform-34=$SHA256_ANDROID_PLATFORM_34"
-    [ -f "$ONLINE_DIR/vcpkg/installed/arm64-android/.rustdesk-libvpx-native-key" ] \
-        && [ ! -L "$ONLINE_DIR/vcpkg/installed/arm64-android/.rustdesk-libvpx-native-key" ] \
-        || die "focused Android native-codec key is absent or ambiguous"
-    libvpx_key="$(<"$ONLINE_DIR/vcpkg/installed/arm64-android/.rustdesk-libvpx-native-key")"
-    [[ "$libvpx_key" =~ ^[0-9a-f]{64}$ ]] \
-        || die "focused Android native-codec key is malformed"
-    /usr/bin/python3 -I -S "$SCRIPT_DIR/online-vcpkg-native-output.py" check-complete \
-        --online "$ONLINE_DIR" --uid "$BUILD_UID" --gid "$BUILD_GID" \
-        --kind arm64-android --output-key "$VCPKG_ARM64_ANDROID_OUTPUT_KEY_V1" \
-        --libvpx-key "$libvpx_key" --builder "$ANDROID_BUILDER_CONFIG_ID"
-    printf 'ANDROID_RUST_FOCUSED_INPUTS=verified vendor=%s pub_cache=%s vcpkg_key=%s\n' \
-        "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_PUB_CACHE_CLOSURE_V1" \
-        "$VCPKG_ARM64_ANDROID_OUTPUT_KEY_V1"
+    printf 'ANDROID_RUST_FOCUSED_INPUTS=verified vendor=%s pub_cache=%s\n' \
+        "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_PUB_CACHE_CLOSURE_V1"
 }
 
 if [ "$#" -eq 1 ] && [ "$1" = --self-test-vm-authority ]; then

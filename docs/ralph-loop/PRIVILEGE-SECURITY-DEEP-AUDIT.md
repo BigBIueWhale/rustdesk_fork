@@ -155554,28 +155554,6 @@ Rust 1.75, Linux x86_64):
 The change and the logs are in `evidence/android-jni-clipboard/` on the SSD. Not compiled at all: the Android branches
 in `client.rs`, `connection.rs` and `flutter.rs`, and all Kotlin. No test calls Java, and nothing ran on a device.
 
-## 2026-12-22 — Android: refused storage access, and leftovers of the four Android landings
-
-**A controlled phone without all-files access (R-X6, R-D7a).** Its login of a file transfer succeeded. The peer then
-saw the folders of the shared storage with only the files that the app itself had made there, and nothing said why.
-`rustHasFileAccess` now asks Android at each such login. Without the access `connection.rs` refuses it before
-`file_transfer` is set, so no directory is read, and the text of the refusal names the cause and the page where the
-person at the phone can change it. A viewer shows any refusal that starts with "No permission of" as final and does
-not retry (`src/client.rs`). An error of the call counts as refused. The person gets one notice, which a repeated
-attempt replaces. Only a peer that knows the password comes this far.
-
-The answer cannot go stale during a transfer: when the access is withdrawn, Android ends the process of the app
-(`StorageManagerService`, `killAppForOpChange`, 11 and 14). That ends the service too, and the notice after an
-unexpected end follows.
-
-**Dead code.** `getLocalOption`, `getBuildinOption` and `isServiceClipboardEnabled` had no caller in Kotlin, and
-`is_clipboard_service_ok` none but the last of them.
-
-**A lost report.** The page said that the port "is about to open" while a service waited for a listener whose report
-had been lost. That state has a name in Rust (`unreleased`), and the page now names it and what helps.
-
-**Limits.** The Kotlin code and the Android part of the Rust code are not compiled, and nothing ran on a device.
-
 ## 2026-12-22 — dead sessions, stopped captures, vanished displays and terminals of a former password
 
 Source audit and correction, from base `d2de8c55`. Line numbers refer to the base commit. The support is
@@ -155664,3 +155642,204 @@ In the verifier VM, `--named-tests` compiled the library at `8194ea8e` with Rust
 `linux-pkg-config` and `unix-file-copy-paste`. All 153 tests that the filters matched passed, among them the new
 ones except the one for Windows. Not compiled: Windows, macOS, Android and the Flutter feature. The Android
 capture state and the Windows clipboard route are therefore supported by reasoning only.
+
+### Viewer frame ownership — topology events no longer strand or lose a frame (2026-12-21)
+
+Selected blocker: R-F5 and "Android intermittent presentation remains OPEN". Code: `b7d18643`,
+`ca0f73fb` and the corrections after its reviews. Support is reasoning over the source and the tests
+listed under "Evidence". No replay and no device has shown it yet.
+
+**Defects confirmed in the old source**
+
+1. Permanent freeze, software path. `_handleSoftwareRgba` compared the revision stamped on the
+   announcement before it took the token. A frame waiting behind two conversions during any topology
+   event returned untaken, and `RgbaData::offer_swap` announces only an empty slot. R-S11fr already
+   required the take to come first; the code and the R-S11gq ledger text disagreed.
+2. Lost frame. Bytes already taken were dropped when a later topology event superseded the checkpoint,
+   when the revision moved during conversion, or when conversion failed. After a forwarded display list
+   the host refreshes the video itself (`connection.rs`, `PeerInfo` egress), so that case healed. A
+   failed conversion and a topology event without a refresh did not. No refresh heals defect 1.
+3. Texture path. The one-time first-image event was lost if the topology moved, and it was not repeated
+   for a new connection round. A frame of another size was refused with no later request.
+4. `updateCurDisplay` recorded the new rectangle, then skipped registering the size if a suspension or
+   resume retired the canvas update. The renderer then refused every frame, and `handlePeerInfo` could
+   stop halfway. In the all-displays view a resize inside an unchanged combined rectangle was never
+   registered, and a display added there ended the session.
+5. Changing the renderer requested a frame before it cleared the old mailboxes, so it could discard it.
+6. LOW, hostile host: `FollowCurrentDisplay` moved the view although following was off, and a terminal
+   restore list opened tabs without limit.
+
+**Defects of the first version, found by its independent review and corrected**
+
+- Native chose the renderer by the number of selected displays, Dart by the all-displays view. Going
+  from two displays to one with textures off therefore froze the texture. Both now apply one rule to the
+  admitted selection, and the view leaves the all-displays mode when one display remains.
+- The follow guard checked only the window option, although the host sends the same message for the
+  cursor. Either option now admits it.
+- `refresh_video` checked the login inventory, so an added display could not request its first frame and
+  its texture was refused for good. The inventory now follows each display list.
+- A selection overtaken by a newer list or a closed round raised an error box that also cancelled the
+  automatic reconnect. It now changes nothing and leaves the decision to the event that follows.
+- The failure limit counted frames instead of answers. Frames now carry the number of requests made when
+  they were decoded, and only a frame decoded after the latest request can count against it.
+
+**Defect of the second version, found by its review and corrected**
+
+- HIGH, hostile host, availability of every session in the viewer process. The second version retired the
+  decoder of each removed display. The cap of 16 counted only live decoders, so a host that added and
+  removed displays quickly could queue more unfinished decoders than the reaper accepts, and the reaper
+  aborts the process when its queue of 256 is full. Display lists no longer retire decoders.
+
+**Ownership model, software path.** The native mailbox owns bytes until a take. A take copies them out and
+consumes the token under one lock, so there is no borrowed pointer, second take or second release. The
+lane operation that took them owns them until exactly one exit applies: committed; a higher publication
+is current or owed by its own operation; the lane detached it; a later round, renderer or selection took
+over; the announced size differs; or a replacement was requested. A topology event is not an exit.
+
+**Invariant.** Take the displays of the admitted native selection. For each of them, at rest and while
+the network round is open, one of these holds:
+
+- *Single image* (one display, textures off): the newest frame is committed, or an operation that will
+  take it is certain to run, or a frame is owed by the peer.
+- *Textures* (several displays, or textures on), once the display's texture is registered: the newest
+  frame of the registered size is in the texture, which marks every admitted frame, or a frame is owed.
+  Registering a texture or a changed size requests one.
+
+The view shows exactly the displays of that selection, because a new display list is published only after
+its selection was admitted.
+
+- Frame events: a slot is refilled only after a take. An untaken token belongs to a running or waiting
+  operation, or to a suspended lane. A newer announcement replaces a waiting one only after re-arm or
+  retirement has already killed its token.
+- Topology event before the start, during the checkpoint, during conversion or before the commit: the
+  operation waits for the state lane and tries the same bytes again. Each repeat needs a new event.
+- Conversions finishing out of order: commit order is checked per generation, and the newest committed
+  publication is remembered for the whole session, so a retried older frame cannot replace a newer image.
+- Conversion or canvas failure: a frame decoded before the latest request is covered by that request.
+  Any other failure requests a replacement. The third replacement in a row that fails too ends the
+  session visibly.
+- Another size: never converted. The host's list or stream must still change. A changed list registers a
+  changed size, which requests a frame; a changed stream starts with a key frame.
+- Display switch and hotplug: the native selection retires the other mailboxes and requests frames in one
+  command. Bytes for a deselected display are dropped; bytes for the display being selected are kept. An
+  overtaken selection changes nothing, and the newer list or round decides again.
+- Session close: the lane, state queue and session identity retire together, so nothing commits.
+- Detach and attach, suspend and resume: detached operations cannot commit. Resume and stream
+  replacement re-arm the untaken token, and resume requests a frame.
+- Automatic reconnect: the native side retires old frames before it announces the new round, and Dart
+  counts that event where the ordered stream delivers it. Old bytes are dropped, the new round starts
+  with a key frame, and the first texture announcement is re-opened after the event. A renderer change
+  works the same way.
+
+**Bounds**
+
+- Dart: two running and one waiting operation per display and three conversions per isolate, as before.
+- Requests: coalesced by the existing 16-display mailbox.
+- Decoder threads: `new_video_thread` is the only place that inserts into `video_threads`, and it runs only
+  when the display has no entry. A frame gets there only if its display was announced on this connection,
+  and a list is cut to 16 displays, so a connection creates at most 16 decoders in its whole life. They
+  leave the map only in `shutdown_workers`, which joins them before the round ends, so a reconnect does
+  not add to them. No decoder reaches the reaper before that. Each ending session then hands it one
+  request for all of its decoders and its audio worker, or one per worker if its owner is dropped
+  instead. The number of sessions is the user's choice, and the total is linear in it. The clipboard
+  worker uses the same reaper and was not examined here.
+- Decoder memory: per decoder at most eight queued compressed frames and one being decoded, each at most
+  24 MiB, one decoded picture of at most 160 MiB, and libvpx's reference frames of the same picture size.
+  Per single-image view, three picture buffers. Sixteen decoders are the same ceiling that a host reaches
+  by announcing sixteen displays and keeping them. It is high, it is not new, and list changes no longer
+  add to it. An idle decoder of a removed display keeps its buffers until the session ends.
+- No timer, poll, forced reconnect or topology re-arm was added.
+
+**Removed displays.** A frame can arrive after the list that removed its display. It is acknowledged, so the
+host's other video goes on. An existing decoder still takes it, because the display may return in the middle
+of its sequence; otherwise it is dropped. A display that this connection never announced still ends the
+session. A decoder of a removed display may ask for a frame without failing, but nothing is sent, because
+the host closes the connection on a request for a display it does not have. A view need not select the
+display again when it returns: after a list of two, none and two displays the selection is unchanged. The
+list that brings a display back therefore requests one frame if the display has a decoder. Display zero is
+no exception: its video is accepted without a list, but a host without displays refuses a request for it like
+any other (`validate_peer_display_index_against_count`), so it too waits for its return. The host grants a
+refresh of one display at most every 500 ms and keeps a request that comes too early (`RestartBudget`), so a
+frame that is owed can be late but is not lost.
+
+**Textures between rounds.** A texture registered while no round is open is accepted. The next round starts
+with a frame of its own, and nothing would have registered the texture again.
+
+**Cursor announced twice (`f236bb8f`).** Found by the first run of its module since the bridge profiles broke;
+the test and the code are from `cdeb22ce`. The state: the viewer already knew the shape, so the mailbox held
+it as a mere reference, without pixels. When the UI attaches a new event stream (`session_start_`; nothing
+else does this, not a resume, although the commit message says so), the mailbox replays the shape with
+pixels, but the copy it kept was still marked as a reference. The acknowledgement then seemed to belong to
+another shape, and the same cursor was announced once more. It ended there. The kept copy is now marked like
+the replayed one.
+
+**Evidence.** At `ed15cb91`, in no-NIC VMs with Flutter 3.47.5: `--flutter-model-tests` passed with 30 suites and
+397 tests, among them `rgba_presenter_test.dart` and `display_view_test.dart`. An earlier run at `2da31184` is no
+evidence beyond the exit status of `flutter test`, because its result checker failed first.
+`--android-client-drain-tests` compiled the library with the `flutter` feature and passed all 55 tests, the
+three `display_list_tests` for the first time; its verdict was red only because of a second, older total in the
+guest script. `--named-tests` passed 107 tests of `client`.
+
+**Limits**
+
+- If the UI cannot decode the replayed cursor shape, the default cursor stays until the host sends another
+  shape. The second announcement used to repeat it once.
+- A selection or refresh that is on its way while the host loses a display is refused by the host, which
+  closes the connection (`validate_peer_display_index` in `connection.rs`). OPEN, outside this slice.
+- A reconnect that finds fewer displays than the native selection fails visibly, as R-S11gt requires.
+- One frame that is just leaving the decoder when a request is made can count as its answer.
+- The view does not return to all displays by itself after only one was left.
+- Two further recoveries while one slow topology operation still blocks three operations exhaust the
+  existing bound and end the session visibly. This is unchanged.
+- A host whose display list never matches its stream shows no picture. The texture path already behaved
+  so; the software path used to show garbage or nothing.
+- After a quick switch from one display to another and back, an older frame of the selected display can
+  show until the requested one arrives.
+- The browser build has no size registration, so the size rule requests nothing there.
+- The recorded `ca569086` relaunch failure is still unattributed.
+
+**Next step.** Replay with the software renderer on the desktop (`use-texture-render=N`), first on the old source
+with conversions slow enough to reach the precondition, then on the new one; then a reconnect while the host
+still holds the dead connection, and a second viewer that joins during changing content.
+
+## 2026-12-22 — The clip of the Android viewer goes out again whenever it was copied
+
+This replaces the parts "Model" and "Sensitive clips" and the size limit of the entry "Android clip ownership, Java
+exceptions and controlled input bounds". That slice (`adfa45d5`) refused two kinds of clips that people use every day.
+The user ordered them back. The last release is `1.4.7-hardened.6` (`57bcb529`); its Android clipboard code behaves
+like upstream 1.4.7 in every row.
+
+| Case | Last release and upstream 1.4.7 | `adfa45d5` | Now |
+| --- | --- | --- | --- |
+| Copied before the login, then a return to the app in the session | sent | refused | sent |
+| Copied, app opened, connected, no further switch between apps | not sent, except after a return to the open session page | refused | sent when the session opens |
+| Marked as sensitive | sent without the mark | refused | sent with the mark |
+| Several sessions | all | the newest | all |
+| The same clip on a second return | not sent, except after a login or permission change | not sent | the same as upstream |
+| The same text copied again | not sent | sent | sent |
+| Copied on host A, session with host B opened later | sent on return | refused | sent |
+| Copied on host A, return to A in the same connection | not sent | not sent | not sent |
+| Copied while the connection was dying | sent on a return after the reconnect | lost | sent after the reconnect |
+| Login not finished, view-only mode, clipboard off | not sent; a clip seen before the login waits for it | not sent | not sent; it goes out when that changes |
+| Peer to phone, text and HTML | ends the process if Android refuses the size | 512 KiB for both | what Android accepts; the text alone if both do not fit; otherwise a notice |
+| Pictures and files, either direction | not supported on Android | the same | the same |
+
+*Decision.* `ViewerClip` keeps the open rounds, the copy time of the clip that each of them got last, and for each
+viewer when it was handed over. The copy time only identifies a clip. It is never compared with a login, so the clock
+of the phone no longer matters. Two sources ask for the clip: Kotlin on a return, and Rust when a round opens. The
+second one is posted to the main thread, and Android answers it only if the app has the focus.
+
+*Loop.* A peer's clip gets a number in its description, and Rust remembers which rounds were open when it came. It does
+not go back through these. All open viewers count as its source, because the handler does not know which one it was.
+So a clip from host A does not reach host B if both were open when it came; upstream did the same.
+
+*The mark.* A new field `sensitive` in `Clipboard`. A desktop reads its own mark into it and never sends the mark as a
+format, so older peers see an ordinary clip. The receiver writes `ExcludeClipboardContentFromMonitorProcessing`,
+`org.nspasteboard.ConcealedType`, `x-kde-passwordManagerHint` or `EXTRA_IS_SENSITIVE`. Not read: the two Windows formats
+that forbid only the history or only the cloud. On a Windows host the field also crosses the IPC in `ClipboardNonFile`.
+
+*Support.* `scripts/fast check` compiles this code with Rust 1.75 for Linux, Flutter, Windows and Android. `scripts/fast`
+passes 63 unit tests on Linux: the rule, the size limit, the session check, the mark from one native clipboard format to
+another, the reading order and the IPC. On Linux the data of the mark must match, because some programs answer a
+request for any format with what they have. Never compiled: Kotlin and macOS. Nothing ran on a device or against a real
+clipboard.

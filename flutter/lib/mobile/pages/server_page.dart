@@ -309,8 +309,12 @@ class _PermissionCheckerState extends State<PermissionChecker> {
               .marginOnly(bottom: 4),
           // Screen Capture = the MediaProjection consent + FGS-owned capture (R-S14 / R-D7a). KEEP
           // AS-IS: per-session capture consent + service lifecycle, NOT an enable-* write.
-          // The service also runs without capture: after a boot, or after Android ended it.
-          (serverModel.isStart || serverModel.mediaOk) && !hideStopService
+          // The service also runs without capture: after a boot, or after Android ended it. An open
+          // port without a running service is a failed cleanup, which Stop repeats or reports.
+          (serverModel.isStart ||
+                      serverModel.mediaOk ||
+                      serverModel.directListenerBound) &&
+                  !hideStopService
               ? ElevatedButton.icon(
                       style: ButtonStyle(
                           backgroundColor:

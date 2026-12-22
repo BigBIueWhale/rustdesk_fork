@@ -154679,10 +154679,31 @@ gave it no affinity either. Android then kept an older card with a different bas
 | Started for a result, `CLEAR_TASK`, `MULTIPLE_TASK` | By another app | Reaches `LaunchActivity` only |
 | Card from before the update | Icon | Removed, because the affinity is unchanged |
 
-Android 11 and 12 skip the removal for a few seconds after a quick switch between apps
-(`mFreezeTaskListReordering`). A leftover card can then still start a second instance; the later versions do
-not. The affinity is scoped to our uid from Android 11, the
-minimum version.
+The affinity is scoped to our uid from Android 11, the minimum version. A card that a third-party launcher or a
+link had made before the update starts with that app's uid, which may not open `MainActivity` any more.
+
+**A second instance is harmless.** Android 11 and 12 skip the removal of the old card for a few seconds after a
+quick switch between apps (`mFreezeTaskListReordering`), and that card can then start a second instance.
+
+- `MainActivity` keeps the running instance. A new one counts as second only if that one is neither finishing nor
+  destroyed and its task still exists. Otherwise a start right after Back or a swipe would close itself.
+- `super.onCreate` cannot be skipped, and it starts Dart: `setUpFlutterEngine` calls `createAndRunEngine`, which
+  calls `executeDartEntrypoint` (3.24.5 and 3.47.9). Dart would register its event stream with the Rust library
+  and so take it from the running instance. `provideFlutterEngine` therefore returns an engine that nothing runs.
+  The other start, `doInitialFlutterViewRun`, belongs to `onStart`, and `handleStartActivity` returns early for
+  an Activity that finished in `onCreate` (AOSP 11, 14 and 16).
+- `configureFlutterEngine` returns before it registers plugins or replaces the channel, no session owner is
+  created, and `shouldDestroyEngineWithHost` retires the unused engine.
+- The second one brings the task of the first to the front instead of starting `MainActivity` again, which could
+  loop. It then removes its own task. Android reports that removal to the service with the same component as a
+  swiped card, so `onTaskRemoved` now asks whether the task of the running instance still exists. Recents drops a
+  removed task before it sends the report (`cleanUpRemovedTask`, `trimInactiveRecentTasks`).
+
+**The service is started, never bound.** The binding had two uses: a cancelled notification, which needs no
+service object, and an unused permission query. `onBind` returns null, so the service exists exactly between a
+start and Stop, and `stopService` destroys it. The orders that involved a binding no longer exist: a second or
+recreated Activity, a cancelled prompt and task removal neither create nor retain it. A Stop while no service
+runs reports "Failed". The page also offers Stop when only the port is open, which means a failed cleanup.
 
 **Links.** Android gives a recreated Activity its first Intent again, and `uni_links` read the link from it
 again. `MainActivity` now drops it when there is a saved state or `FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`. A link
@@ -154697,7 +154718,7 @@ that arrives while the Activity is destroyed is not lost: it is delivered to the
 - The prompt that the service opens now has its own task, which is excluded from Recents. Android trims such a
   task once it is behind the home screen (`RecentTasks.isTrimmable`), and a trimmed task that still exists is
   reported to the service (`onRecentTaskRemoved`, `cleanUpServices`). `onTaskRemoved` would have ended the
-  viewer sessions of a merely stopped `MainActivity`. It now checks the root component.
+  viewer sessions of a merely stopped `MainActivity`; it checks whose task is gone.
 
 **Restart after a crash: `START_NOT_STICKY` stays, and the gap stays open.** Without consent a restarted service
 could safely offer exactly what it offers after a boot, the password-gated listener. R-D7a forbids it, for two

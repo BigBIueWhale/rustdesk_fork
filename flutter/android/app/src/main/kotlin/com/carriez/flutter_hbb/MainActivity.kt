@@ -10,16 +10,15 @@ package com.carriez.flutter_hbb
 import ffi.FFI
 
 import android.Manifest
+import android.app.ActivityManager
+import android.app.NotificationManager
 import android.content.ActivityNotFoundException
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.ServiceConnection
 import android.content.ClipboardManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Build
-import android.os.IBinder
 import android.provider.Settings
 import android.util.Log
 import android.view.WindowManager
@@ -32,12 +31,6 @@ import java.util.UUID
 
 
 class MainActivity : FlutterActivity() {
-    private enum class MainServiceUnbindOutcome {
-        ABSENT,
-        REMOVED,
-        FAILED,
-    }
-
     /** The one open permission request. [id] names the request in the Flutter engine of this Activity. */
     private class PermissionRequest(val type: String, val id: String, val refusedOnce: Boolean)
 
@@ -75,26 +68,47 @@ class MainActivity : FlutterActivity() {
             stoppedClientSessionOwners.clear()
             return owners
         }
+
+        /** The instance that owns the Flutter engine and the outgoing sessions. */
+        private var running: MainActivity? = null
+
+        /** The task of that instance, or null if it is ending or its task was removed. */
+        internal fun runningTask(context: Context): ActivityManager.AppTask? {
+            val activity = running?.takeUnless { it.isFinishing || it.isDestroyed } ?: return null
+            val taskId = activity.taskId
+            return context.getSystemService(ActivityManager::class.java).appTasks.firstOrNull {
+                try {
+                    it.taskInfo.taskId == taskId
+                } catch (_: IllegalArgumentException) {
+                    false // This task was removed since the list was made.
+                }
+            }
+        }
     }
 
     private val channelTag = "mChannel"
     private val logTag = "mMainActivity"
-    private var mainService: MainService? = null
-    private var isServiceBound = false
+    private var isDuplicate = false
     private var activityFlutterMethodChannel: MethodChannel? = null
     private var clientSessionOwnerGeneration = 0L
     private var clientSessionOwner: ClientSessionOwner? = null
     private var isActivityStopped = false
     private var permissionRequest: PermissionRequest? = null
 
+    // FlutterActivity.onCreate starts Dart in an engine that it creates itself, but not in this one.
+    override fun provideFlutterEngine(context: Context): FlutterEngine? =
+        if (isDuplicate) FlutterEngine(context, null, false) else null
+
+    override fun shouldDestroyEngineWithHost(): Boolean = true
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        if (isDuplicate) {
+            return
+        }
         if (!VoiceCallAudioCoordinator.initialize(applicationContext)) {
             Log.e(logTag, "Failed to initialize process-wide audio capture ownership")
         }
         super.configureFlutterEngine(flutterEngine)
-        if (MainService.currentStatus() != null) {
-            bindMainService(createIfNeeded = false)
-        }
         val channel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             channelTag
@@ -208,6 +222,18 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // On Android 11 and 12 an old Recents card can start a second instance. It must not touch the
+        // engine or the sessions of the running one, so it only brings that one to the front.
+        val runningTask = runningTask(this)
+        if (runningTask != null) {
+            Log.w(logTag, "Closing a second MainActivity")
+            isDuplicate = true
+            super.onCreate(null)
+            runningTask.moveToFront()
+            finishAndRemoveTask()
+            return
+        }
+        running = this
         // Android gives a recreated Activity its first Intent again. Its link was already offered.
         if (savedInstanceState != null ||
             (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
@@ -254,54 +280,11 @@ class MainActivity : FlutterActivity() {
             flutterMethodChannel = null
         }
         activityFlutterMethodChannel = null
+        if (running === this) {
+            running = null
+        }
 
-        unbindMainService()
         super.onDestroy()
-    }
-
-    private fun bindMainService(createIfNeeded: Boolean): Boolean {
-        if (isServiceBound) {
-            return true
-        }
-        val flags = if (createIfNeeded) Context.BIND_AUTO_CREATE else 0
-        return try {
-            bindService(
-                Intent(this, MainService::class.java),
-                serviceConnection,
-                flags
-            ).also { bound ->
-                isServiceBound = bound
-                if (!bound) {
-                    Log.w(logTag, "Failed to bind MainService")
-                }
-            }
-        } catch (e: RuntimeException) {
-            Log.e(logTag, "MainService binding failed", e)
-            false
-        }
-    }
-
-    private fun unbindMainService(): MainServiceUnbindOutcome {
-        if (!isServiceBound) {
-            mainService = null
-            return MainServiceUnbindOutcome.ABSENT
-        }
-        return try {
-            unbindService(serviceConnection)
-            isServiceBound = false
-            mainService = null
-            MainServiceUnbindOutcome.REMOVED
-        } catch (e: IllegalArgumentException) {
-            Log.w(logTag, "MainService binding was already gone", e)
-            isServiceBound = false
-            mainService = null
-            MainServiceUnbindOutcome.ABSENT
-        } catch (e: RuntimeException) {
-            // Retain the binding bookkeeping so an explicit retry is still possible. Clearing it
-            // here would turn an uncertain framework outcome into a false local absence claim.
-            Log.e(logTag, "Failed to remove the MainService binding", e)
-            MainServiceUnbindOutcome.FAILED
-        }
     }
 
     private fun requestMainServiceHealthCheck(): Boolean {
@@ -323,28 +306,6 @@ class MainActivity : FlutterActivity() {
         } catch (e: RuntimeException) {
             Log.e(logTag, "Failed to request the explicit MainService health check", e)
             false
-        }
-    }
-
-    private fun requestMainServiceHealthAndBind(): Boolean {
-        if (!requestMainServiceHealthCheck()) {
-            return false
-        }
-        return bindMainService(createIfNeeded = false)
-    }
-
-    private val serviceConnection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            Log.d(logTag, "onServiceConnected")
-            val binder = service as MainService.LocalBinder
-            mainService = binder.getService()
-            isServiceBound = true
-        }
-
-        override fun onServiceDisconnected(name: ComponentName?) {
-            Log.d(logTag, "onServiceDisconnected")
-            mainService = null
-            isServiceBound = false
         }
     }
 
@@ -390,15 +351,15 @@ class MainActivity : FlutterActivity() {
                     val status = MainService.currentStatus()
                     if (status == null) {
                         // Fresh launch and the post-Force-Stop baseline are
-                        // observation-only. Do not create or bind a Service,
-                        // and never ask for capture consent from app startup.
+                        // observation-only. Do not create a Service, and never
+                        // ask for capture consent from app startup.
                         result.success(false)
                         return@setMethodCallHandler
                     }
-                    if (!requestMainServiceHealthAndBind()) {
+                    if (!requestMainServiceHealthCheck()) {
                         result.error(
                             "MAIN_SERVICE_HEALTH_FAILED",
-                            "Failed to request or bind the existing MainService health check",
+                            "Failed to request the existing MainService health check",
                             null,
                         )
                         return@setMethodCallHandler
@@ -407,18 +368,10 @@ class MainActivity : FlutterActivity() {
                 }
                 "start_screen_sharing" -> {
                     val status = MainService.currentStatus()
-                    if (status != null && !requestMainServiceHealthAndBind()) {
+                    if (status != null && !requestMainServiceHealthCheck()) {
                         result.error(
                             "MAIN_SERVICE_HEALTH_FAILED",
-                            "Failed to request or bind the existing MainService health check",
-                            null,
-                        )
-                        return@setMethodCallHandler
-                    }
-                    if (status == null && !bindMainService(createIfNeeded = true)) {
-                        result.error(
-                            "MAIN_SERVICE_BIND_FAILED",
-                            "Failed to create the inert MainService binding",
+                            "Failed to request the existing MainService health check",
                             null,
                         )
                         return@setMethodCallHandler
@@ -432,27 +385,16 @@ class MainActivity : FlutterActivity() {
                 }
                 "stop_service" -> {
                     Log.d(logTag, "Stop service")
-                    // A stopped service with a BIND_AUTO_CREATE client is not destroyed until the
-                    // client unbinds. onDestroy is MainService's sole resource-teardown owner.
-                    var stopFailed = false
-                    val stopped = try {
-                        stopService(Intent(this, MainService::class.java))
+                    // The service is only ever started, never bound, so this ends it. onDestroy is
+                    // MainService's sole resource-teardown owner.
+                    try {
+                        result.success(stopService(Intent(this, MainService::class.java)))
                     } catch (e: RuntimeException) {
-                        stopFailed = true
                         Log.e(logTag, "Failed to request MainService Stop", e)
-                        false
-                    }
-                    // This must run even when Context.stopService throws.
-                    val unbound = unbindMainService()
-                    if (stopFailed || unbound == MainServiceUnbindOutcome.FAILED) {
                         result.error(
                             "MAIN_SERVICE_STOP_FAILED",
-                            "MainService Stop or Activity unbind did not complete",
+                            "MainService Stop did not complete",
                             null,
-                        )
-                    } else {
-                        result.success(
-                            stopped || unbound == MainServiceUnbindOutcome.REMOVED
                         )
                     }
                 }
@@ -491,15 +433,6 @@ class MainActivity : FlutterActivity() {
                         result.success(false)
                     }
                 }
-                "check_video_permission" -> {
-                    mainService?.let {
-                        result.success(it.checkMediaPermission())
-                    } ?: let {
-                        result.success(
-                            MainService.currentStatus()?.mediaProjectionReady == true
-                        )
-                    }
-                }
                 "check_service" -> {
                     val status = MainService.currentStatus()
                     Companion.flutterMethodChannel?.invokeMethod(
@@ -532,11 +465,10 @@ class MainActivity : FlutterActivity() {
                 }
                 "cancel_notification" -> {
                     if (call.arguments is Int) {
-                        val id = call.arguments as Int
-                        mainService?.cancelNotification(id)
-                    } else {
-                        result.success(true)
+                        getSystemService(NotificationManager::class.java)
+                            .cancel(clientNotificationId(call.arguments as Int))
                     }
+                    result.success(true)
                 }
                 "enable_soft_keyboard" -> {
                     // https://blog.csdn.net/hanye2020/article/details/105553780

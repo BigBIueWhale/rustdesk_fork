@@ -7,6 +7,7 @@ import java.security.KeyStoreSpi
 import java.security.Provider
 import java.security.ProviderException
 import java.security.SecureRandom
+import java.security.UnrecoverableKeyException
 import java.security.cert.Certificate
 import java.security.spec.AlgorithmParameterSpec
 import java.util.Collections
@@ -57,6 +58,12 @@ class Phone : Provider("AndroidKeyStore", 1.0, "the key store of a phone") {
     companion object {
         val keys = mutableMapOf<String, Key>()
 
+        /** These cannot be used any more, although the key store works. */
+        val broken = mutableSetOf<Key>()
+
+        /** Like Android 11, the key store says that there is no key when it ends during a question. So often. */
+        var falselyMissing = 0
+
         /** So many of the next calls fail, whatever they ask for. */
         var failures = 0
 
@@ -95,7 +102,11 @@ class Phone : Provider("AndroidKeyStore", 1.0, "the key store of a phone") {
         override fun engineLoad(stream: InputStream?, password: CharArray?) = check(stream == null && password == null)
         override fun engineGetKey(alias: String, password: CharArray?): Key? {
             mayFail()
-            return keys[alias]
+            if (falselyMissing > 0) {
+                falselyMissing -= 1
+                return null
+            }
+            return keys[alias].also { if (it in broken) throw UnrecoverableKeyException("the key is broken") }
         }
 
         /** Like Android, this hides that the key store fails. */

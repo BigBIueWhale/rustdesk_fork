@@ -1006,6 +1006,7 @@ class MainService : Service() {
         lastStartId = startId
         if (intent?.action == ACT_KEEP_SERVICE && inForeground) {
             // It runs. Publishing the notification again would ring where somebody has removed it.
+            BeforeUnlock.serviceStillRuns(applicationContext)
             return START_STICKY
         }
         // A foreground-service start must publish its notification promptly.

@@ -45,12 +45,20 @@ internal class BeforeUnlockValue(private val file: File) {
         get() = file.lastModified()
 
     fun load(): Stored {
-        var value: ByteArray? = null
-        return if (exists && !attempt("read the value") { value = read() }) {
-            Stored(null, isKnown = false)
-        } else {
-            Stored(value, isKnown = true)
+        if (!exists) {
+            return Stored(null, isKnown = true)
         }
+        var value: ByteArray? = null
+        var isKeyMissing = false
+        val isRead = attempt("read the value") {
+            // Android 11 also says that there is no key when the key store ends during the question. So this
+            // counts only if it stays so. Then the value was revoked, and the power failed before the file
+            // was empty.
+            val key = keyStore().getKey(KEY_ALIAS, null) as? SecretKey
+            isKeyMissing = key == null
+            value = read(checkNotNull(key) { "there is no key" })
+        }
+        return Stored(value, isKnown = isRead || isKeyMissing)
     }
 
     /** [wanted] is the value of the present password, empty without a password, or null if it cannot be read now. */
@@ -64,7 +72,9 @@ internal class BeforeUnlockValue(private val file: File) {
             return
         }
         val stored = load()
-        if (stored.isKnown && !wanted.contentEquals(stored.value) && revoke()) {
+        // One that cannot be read gets a new key, too: its own may be broken for good. If the key store
+        // fails altogether, storing changes nothing.
+        if (!wanted.contentEquals(stored.value) && (!stored.isKnown || revoke())) {
             store(wanted)
         }
         stored.value?.fill(0)
@@ -94,9 +104,7 @@ internal class BeforeUnlockValue(private val file: File) {
         write(cipher.iv + wrapped)
     }
 
-    private fun read(): ByteArray? {
-        // Without the key the value was revoked, and the power failed before the file was empty.
-        val key = keyStore().getKey(KEY_ALIAS, null) as? SecretKey ?: return null
+    private fun read(key: SecretKey): ByteArray? {
         val content = file.readBytes()
         val cipher = Cipher.getInstance(CIPHER)
         return try {

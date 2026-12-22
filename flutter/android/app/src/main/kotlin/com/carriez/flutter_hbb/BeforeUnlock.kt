@@ -11,6 +11,7 @@ import android.util.Log
 import ffi.FFI
 import java.io.File
 import java.security.SecureRandom
+import kotlin.concurrent.thread
 
 /**
  * After a restart Android keeps the data of the apps closed until somebody enters the PIN. The owner
@@ -124,6 +125,13 @@ internal object BeforeUnlock {
     fun passwordChanged(context: Context) {
         passwordChanges -= 1
         update(context)
+    }
+
+    /** The service goes on running. If the key store failed when the password was changed, it may work now. */
+    fun serviceStillRuns(context: Context) {
+        if (!isActive) {
+            thread(name = "before unlock") { update(context) }
+        }
     }
 
     /** Makes the value match the password and the wish to be reachable. */

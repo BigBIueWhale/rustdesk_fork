@@ -56,6 +56,38 @@ private val cases = mapOf<String, (File, BeforeUnlockValue) -> Unit>(
         Phone.failures = 0
         check(entry.holds(PASSWORD))
     },
+    "only the key of the value is broken, and for good" to { _, entry ->
+        entry.match(PASSWORD)
+        Phone.broken += Phone.keys.values
+        check(!entry.load().isKnown)
+        entry.match(null)
+        check(!entry.load().isKnown)
+        entry.match(PASSWORD)
+        check(entry.holds(PASSWORD)) { "the phone stays closed after every restart until somebody enters the PIN" }
+        Phone.broken += Phone.keys.values
+        entry.match(OTHER)
+        check(entry.holds(OTHER))
+        Phone.broken += Phone.keys.values
+        entry.match(NONE)
+        check(!entry.exists && entry.holds(null))
+    },
+    "the password is changed while the key store does not answer, and asked for again later" to { _, entry ->
+        entry.match(PASSWORD)
+        Phone.failures = ALWAYS
+        check(entry.revoke())
+        entry.match(OTHER)
+        check(!entry.exists)
+        Phone.failures = 0
+        entry.match(OTHER)
+        check(entry.holds(OTHER))
+    },
+    "Android 11 says that there is no key, because the key store ended just then" to { _, entry ->
+        entry.match(PASSWORD)
+        for (times in 1..KeyStorePatience.pauses.size) {
+            Phone.falselyMissing = times
+            check(entry.holds(PASSWORD)) { "believed after $times times" }
+        }
+    },
     "a password is revoked while the key store does not answer" to { file, entry ->
         entry.match(PASSWORD)
         Phone.failures = ALWAYS
@@ -106,6 +138,8 @@ fun main() {
     for ((name, case) in cases) {
         Phone.keys.clear()
         Phone.failures = 0
+        Phone.falselyMissing = 0
+        Phone.broken.clear()
         Log.lines.clear()
         val file = File(folder, "before_unlock").also { it.delete() }
         try {

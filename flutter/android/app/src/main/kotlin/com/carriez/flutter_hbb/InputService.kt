@@ -561,6 +561,10 @@ class InputService : AccessibilityService() {
             Log.w(logTag, "Rejected malformed Android key input", e)
             return false
         }
+        // Android would go on with the repeats after the key was let go. Text can be the same twice.
+        if (keyEvent.getDown() && !keyEvent.getPress() && !keyEvent.hasSeq() && keyActions.isLast(owner, keyEvent)) {
+            return true
+        }
         val isRelease = !keyEvent.getDown() && !keyEvent.getPress()
         val hasRoom = isRelease || keyActions.size < MAX_PENDING_KEY_ACTIONS - RESERVED_KEY_ACTIONS
         if (!hasRoom || !keyActions.offer(owner, keyEvent)) {

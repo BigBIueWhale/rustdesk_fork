@@ -8310,9 +8310,14 @@ At most two runs overlap. Each owns a ticket that all of its processes keep lock
 then its memory and disk reservation, and the name of its workspace, diagnostics and marker. A run starts when
 MemAvailable, less what the active runs reserved but their QEMU processes have not used yet, covers its own
 reservation and 6 GiB. QEMU's use is read before MemAvailable, so a guest that grows in between can only cause
-a refusal. Later runs may pass the first waiting one for 15 minutes, unless it would not fit even alone. The
+a refusal. Later runs may pass an earlier one for 15 minutes; this protects the first waiting run that would fit
+alone, so a run that cannot fit starves nobody behind it. The protection outlasts a lack of memory of up to a
+minute. A run whose launcher is stopped holds up no other run: later runs ignore an exclusive job that is stuck
+behind it, and it releases the slot if its helper still runs. A start step waits 30 seconds for the queue lock
+and then ends with 75. The
 acquisition launcher and a run that publishes the boot cache stay alone, because nearly every workload reads
-what they write. When memory or disk runs short the younger run stops first, with status 75. Every run holds
+what they write, and so do the PAKE timing comparisons, where the noise of a second guest could hide a leak.
+QEMU runs with `mem-merge=off`, because splitting merged pages would take memory that no run reserved. When memory or disk runs short the younger run stops first, with status 75. Every run holds
 the machine-wide slot in shared mode, so an exclusive job outside the queue, including a launcher from before
 the queue, overlaps with no run.
 
@@ -8356,6 +8361,10 @@ Evidence for the queue, from groups of real launchers with 2 GiB guests, in `evi
   subtracts a pretended shortage from MemAvailable, a second run waited until the memory for both was there.
   When both guests had grown and the value fell below the headroom, the younger guest was gone after 0.1 s and
   its launcher ended with 75; the older one passed.
+- `round-4/` (lane commit `62529eb2`): the fixture run passed with the cases for a run that cannot fit in front
+  of one that can, a stopped launcher, a PAKE timing profile and a queue lock that is never released. Its QEMU
+  had no mergeable mapping while KSM was active on the host. These rules were not tried with several real
+  launchers.
 - Overlapping runs took as long as single ones (44 s). One run in each group failed because of a race in the
   test fixture itself; both races are corrected.
 

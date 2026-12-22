@@ -38,6 +38,12 @@ class MainApplication : Application() {
     private fun startComplete() {
         BeforeUnlock.deleteDirectory(this)
         val storageKey = MobileAtRestStorageKey.getOrCreate(applicationContext)
+        if (storageKey != null) {
+            ServiceKeeper.keyStoreWorks(this)
+        } else if (MobileAtRestStorageKey.exists(this)) {
+            // Without the key nobody knows the password, and nobody can come in.
+            ServiceKeeper.keyStoreFails(this) { MobileAtRestStorageKey.getOrCreate(this) != null }
+        }
         if (storageKey == null || !FFI.setMobileAtRestStorageKey(storageKey)) {
             Log.e(TAG, "Mobile at-rest storage key was not installed; encrypted config reads fail closed")
         }

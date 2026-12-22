@@ -97,8 +97,15 @@ async fn forward(
             }
         }
     };
-    // A reset arrives as one, and an end as an end, but only over a network.
-    let was_reset = tokio::select! { was_reset = read => was_reset, () = write => false };
+    // A reset arrives as one, and an end as an end behind all that was sent before it, but only over a network.
+    let was_reset = {
+        tokio::pin!(write);
+        let end = tokio::select! { was_reset = read => Some(was_reset), () = &mut write => None };
+        if end == Some(false) {
+            write.await;
+        }
+        end == Some(true)
+    };
     while end.borrow_and_update().is_away {
         if end.changed().await.is_err() {
             return;
@@ -189,7 +196,11 @@ async fn serve(listener: TcpListener, strangers: Arc<Strangers>, kind: Kind, beg
             let signals = stream.signals();
             // Behind a tunnel is a program that returns every byte.
             while kind.number == moving_kind::TUNNEL.number {
-                let Some(Ok(bytes)) = stream.next().await else { return };
+                let Some(Ok(bytes)) = stream.next().await else {
+                    // Like the real host: it answers the end with its own, or the viewer would look for it.
+                    let _ = stream.flush_writer().await;
+                    return;
+                };
                 stream.send_bytes(bytes.freeze()).await.unwrap();
             }
             let mut heard = Instant::now();
@@ -532,6 +543,38 @@ async fn many_connections_make_three_mistakes_and_wait_only_for_the_first_proof(
     let (former, new) = tokio::join!(search_together("a", wrong), search_together("b", || Ok(None)));
     assert_eq!(former, (REFUSALS, 0));
     assert_eq!(new.1, 30);
+}
+
+/// How many connections so many searches open in two seconds, if each proof gets this answer at once.
+async fn connections(searches: usize, answer: ViewerKeyingError) -> usize {
+    let host = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = host.local_addr().unwrap();
+    let (target, opened) = (address.to_string(), AtomicUsize::new(0));
+    let accept = async {
+        loop {
+            drop(host.accept().await.unwrap());
+            opened.fetch_add(1, Ordering::Relaxed);
+        }
+    };
+    let key = |stream| async move { (stream, Err(answer)) };
+    let all = (0..searches).map(|_| find(&target, "a", Some(address), key));
+    let all = hbb_common::futures::future::join_all(all);
+    let _ = timeout(Duration::from_secs(2), async { tokio::join!(accept, all) }).await;
+    opened.into_inner()
+}
+
+/// Each connection tells the others that the computer is there. If it ends at once, they must not wake each other
+/// again and again.
+#[tokio::test]
+async fn searches_do_not_flood_a_host_that_takes_no_proof() {
+    use HandshakeError::{Confirmation, Io, Paused};
+    // After a refusal and during a pause nobody proves the password. A router can accept for a computer that is away.
+    for answer in [Confirmation, Paused(3600), Io].map(ViewerKeyingError::Handshake) {
+        let opened = tokio::join!(connections(1, answer), connections(3, answer), connections(30, answer));
+        println!("CONNECTIONS_IN_TWO_SECONDS {answer:?} {opened:?}");
+        // By its own timer each of three makes two attempts in a second.
+        assert!(opened.0 <= 5 && opened.1 <= 30 && opened.2 <= 120, "{answer:?} {opened:?}");
+    }
 }
 
 /// How a search ends if the first `times` proofs are answered with `error`, after how many of them, and after how

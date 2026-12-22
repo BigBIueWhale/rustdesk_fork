@@ -110,45 +110,50 @@ fn host_of(address: IpAddr) -> IpAddr {
 /// Tells a connection in line that it is its turn. If this is dropped, the connection gives way.
 type Notice = oneshot::Sender<()>;
 
-/// The connections of the first or the last stage. Each is known by its source and its age.
+/// Who has a place in the first or the last stage: whoever the connection counts for, and for a viewer
+/// with a ticket also its address. Others who have seen the ticket come from other addresses, and their
+/// connections must not push out those of the viewer.
+type Holder = (Guesser, Option<Guesser>);
+
+/// The connections of the first or the last stage. Each is known by its holder and its age.
 #[derive(Default)]
 struct Crowd {
-    sources: HashMap<Guesser, BTreeMap<u64, Notice>>,
-    /// The sources by the number of their connections, and then by the age of the oldest one.
-    order: BTreeSet<(usize, Reverse<u64>, Guesser)>,
+    sources: HashMap<Holder, BTreeMap<u64, Notice>>,
+    /// The holders by the number of their connections, and then by the age of the oldest one.
+    order: BTreeSet<(usize, Reverse<u64>, Holder)>,
     len: usize,
 }
 
 impl Crowd {
-    /// Returns the source of the connection that had to give way.
-    fn enter(&mut self, source: Guesser, age: u64, notice: Notice, room: usize) -> Option<Guesser> {
-        self.change(source, |ages| ages.insert(age, notice));
+    /// Returns whom the connection counted for that had to give way.
+    fn enter(&mut self, holder: Holder, age: u64, notice: Notice, room: usize) -> Option<Guesser> {
+        self.change(holder, |ages| ages.insert(age, notice));
         self.len += 1;
         if self.len <= room {
             return None;
         }
-        // While the sources are fewer than the connections, this source has more than one.
+        // While the holders are fewer than the connections, this one has more than one.
         let (_, Reverse(oldest), heaviest) = *self.order.last()?;
         self.leave(heaviest, oldest);
-        Some(heaviest)
+        Some(heaviest.0)
     }
 
-    fn leave(&mut self, source: Guesser, age: u64) {
-        if self.change(source, |ages| ages.remove(&age)).is_some() {
+    fn leave(&mut self, holder: Holder, age: u64) {
+        if self.change(holder, |ages| ages.remove(&age)).is_some() {
             self.len -= 1;
         }
     }
 
     fn change<T>(
         &mut self,
-        source: Guesser,
+        holder: Holder,
         change: impl FnOnce(&mut BTreeMap<u64, Notice>) -> T,
     ) -> T {
         let position = |ages: &BTreeMap<u64, Notice>| {
             let (oldest, _) = ages.first_key_value()?;
-            Some((ages.len(), Reverse(*oldest), source))
+            Some((ages.len(), Reverse(*oldest), holder))
         };
-        let ages = self.sources.entry(source).or_default();
+        let ages = self.sources.entry(holder).or_default();
         if let Some(before) = position(ages) {
             self.order.remove(&before);
         }
@@ -158,7 +163,7 @@ impl Crowd {
                 self.order.insert(after);
             }
             None => {
-                self.sources.remove(&source);
+                self.sources.remove(&holder);
             }
         }
         changed
@@ -304,9 +309,9 @@ struct State {
 /// Where a connection stands, and what is needed to find it there.
 #[derive(Clone, Copy)]
 enum Place {
-    Silent(u64),
+    Silent(Holder, u64),
     InLine(Rank),
-    Answered(u64),
+    Answered(Holder, u64),
 }
 
 /// All connections that have not proved the password.
@@ -343,12 +348,13 @@ impl Strangers {
             all: Arc::clone(self),
             address,
             source: Guesser::Address(source),
+            guesser: Guesser::Address(source),
             held: None,
         };
-        let source = stranger.source;
+        let holder = (stranger.source, None);
         stranger.enter(|state, age, notice, room| {
-            let displaced = state.silent.enter(source, age, notice, room.silent);
-            (Place::Silent(age), displaced)
+            let displaced = state.silent.enter(holder, age, notice, room.silent);
+            (Place::Silent(holder, age), displaced)
         });
         stranger
     }
@@ -387,7 +393,10 @@ struct Held {
 pub struct Stranger {
     all: Arc<Strangers>,
     address: IpAddr,
+    /// What the address says.
     source: Guesser,
+    /// Whom the guess counts for.
+    guesser: Guesser,
     held: Option<Held>,
 }
 
@@ -406,7 +415,7 @@ impl Stranger {
         }
     }
 
-    /// Who the connection counts for: its address, until `turn` knows better.
+    /// Who the connection counts for if it has no ticket.
     pub fn source(&self) -> Guesser {
         self.source
     }
@@ -419,16 +428,16 @@ impl Stranger {
     /// Waits in line until the connection may be answered. Returns false if it had to give way. Its
     /// guess counts for `guesser` in any case.
     pub async fn turn(&mut self, guesser: Guesser) -> bool {
+        self.guesser = guesser;
         let address = self.source;
-        let mut source = guesser;
         self.enter(|state, age, notice, room| {
-            if matches!(guesser, Guesser::Viewer(_)) && !state.line.goes_ahead(guesser) {
-                source = address;
-            }
+            let source = match guesser {
+                Guesser::Viewer(_) if !state.line.goes_ahead(guesser) => address,
+                _ => guesser,
+            };
             let (rank, displaced) = state.line.enter(source, age, notice, room.in_line);
             (Place::InLine(rank), displaced)
         });
-        self.source = source;
         self.all.greeted.notify_one();
         let granted = match self.held.as_mut() {
             Some(held) => (&mut held.notice).await.is_ok(),
@@ -440,10 +449,13 @@ impl Stranger {
 
     /// The connection gets its answer now and has to prove the password.
     pub fn answered(&mut self) {
-        let source = self.source;
+        let holder = match self.guesser {
+            viewer @ Guesser::Viewer(_) => (viewer, Some(self.source)),
+            guesser => (guesser, None),
+        };
         self.enter(|state, age, notice, room| {
-            let displaced = state.answered.enter(source, age, notice, room.answered);
-            (Place::Answered(age), displaced)
+            let displaced = state.answered.enter(holder, age, notice, room.answered);
+            (Place::Answered(holder, age), displaced)
         });
     }
 
@@ -481,11 +493,11 @@ impl Stranger {
         };
         let mut state = self.all.state.lock().unwrap();
         match place {
-            Place::Silent(age) => state.silent.leave(self.source, age),
+            Place::Silent(holder, age) => state.silent.leave(holder, age),
             Place::InLine(rank) => {
                 state.line.leave(rank);
             }
-            Place::Answered(age) => state.answered.leave(self.source, age),
+            Place::Answered(holder, age) => state.answered.leave(holder, age),
         }
     }
 }
@@ -556,6 +568,34 @@ mod tests {
         let mut waiting: Vec<_> = [1, 2].map(|n| greet(&all, n)).into();
         waiting.push(greet_from(2000));
         assert_eq!(turns(&all, &mut waiting), [2000, 1, 2]);
+    }
+
+    /// Many who prove nothing have one place each. Then two with one ticket would be the most.
+    #[test]
+    fn nobody_pushes_out_a_viewer_with_its_own_ticket_from_another_address() {
+        const TICKET: u32 = 1_000_000;
+        let all = Strangers::new(ROOM);
+        let answered = |address: u32, guesser: u32| {
+            let mut stranger = all.admit(source(address));
+            stranger.guesser = who(guesser);
+            stranger.answered();
+            stranger
+        };
+        let mut flood: Vec<_> = (0..8).map(|index| answered(index, index)).collect();
+        let mut owner = answered(1000, TICKET);
+        // As many have to come after him as there are places.
+        for index in 100..107 {
+            flood.push(answered(index, TICKET));
+            assert!(!gave_way(&mut owner), "{index}");
+        }
+        // His own older connection makes room for his next one, as for everybody.
+        let mut second = answered(1000, TICKET);
+        assert!(gave_way(&mut owner) && !gave_way(&mut second));
+        // Behind one router with them, he is still somebody else.
+        flood.extend((0..50).map(|_| answered(1000, 1000)));
+        assert!(!gave_way(&mut second));
+        drop((flood, owner, second));
+        assert_eq!(all.count(), 0);
     }
 
     /// From a million on they have a ticket.

@@ -181,6 +181,51 @@ async fn only_a_remote_session_keeps_the_clipboard() {
     }
 }
 
+#[cfg(feature = "unix-file-copy-paste")]
+#[tokio::test]
+async fn a_paste_ends_at_once_if_the_host_does_not_serve_it() {
+    let id = 5_000_030;
+    let asks = |cb_requested| clip_2_msg(clipboard::ClipboardFile::FileContentsRequest {
+        stream_id: 5, list_index: 0, dw_flags: 2, n_position_low: 0, n_position_high: 0, cb_requested,
+        have_clip_data_id: false, clip_data_id: 0,
+    });
+    let list = || clip_2_msg(clipboard::ClipboardFile::FormatDataRequest { requested_format_id: 1 });
+    let refused = |message: &Message| match message.union.as_ref() {
+        Some(message::Union::Cliprdr(clip)) => match clip.union.as_ref() {
+            Some(cliprdr::Union::FileContentsResponse(answer)) =>
+                (answer.stream_id, answer.msg_flags, answer.requested_data.len()) == (5, clipboard::RESPONSE_FAIL, 0),
+            Some(cliprdr::Union::FormatDataResponse(answer)) =>
+                (answer.msg_flags, answer.format_data.len()) == (clipboard::RESPONSE_FAIL, 0),
+            _ => false,
+        },
+        _ => false,
+    };
+    // Clipboard and files as the host allows them, and files as the viewer wants them.
+    for (offset, (clipboard, file, wanted)) in [(false, true, true), (true, false, true), (true, true, false)]
+        .into_iter().enumerate()
+    {
+        let (mut conn, _mailboxes, mut peer) = connection(id + offset as i32).await;
+        conn.lr.version = "1.4.7".to_owned();
+        (conn.clipboard, conn.file, conn.enable_file_transfer) = (clipboard, file, wanted);
+        conn.authorized = true;
+        conn.enter_registry(raii::AuthedConnID::published_for_test(id + offset as i32, AuthConnType::Remote));
+        for request in [list(), asks(4096), asks(i32::MAX)] {
+            assert!(conn.on_message(request).await);
+            let answer = next_message(&mut peer).await.expect("an answer");
+            assert!(refused(&answer), "{answer:?}");
+        }
+        assert!(next_message(&mut peer).await.is_none(), "one answer each");
+    }
+    // A session of another type has no clipboard and pastes nothing.
+    let (mut conn, _mailboxes, mut peer) = connection(id + 10).await;
+    conn.authorized = true;
+    conn.enter_registry(raii::AuthedConnID::published_for_test(id + 10, AuthConnType::Terminal));
+    for request in [list(), asks(4096), asks(i32::MAX)] {
+        assert!(conn.on_message(request).await);
+    }
+    assert!(next_message(&mut peer).await.is_none());
+}
+
 #[tokio::test]
 async fn a_viewer_without_a_codec_is_told_once() {
     let _turn = SHARED_VIDEO_TEST.lock().unwrap();

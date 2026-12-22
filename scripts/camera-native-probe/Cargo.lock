@@ -571,6 +571,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 
 [[package]]
+name = "mio"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2886843bf800fba2e3377cff24abf6379b4c4d5c6681eaf9ea5b0d15090450bd"
+dependencies = [
+ "libc",
+ "wasi",
+ "windows-sys 0.52.0",
+]
+
+[[package]]
 name = "mozjpeg"
 version = "0.10.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -893,6 +904,7 @@ dependencies = [
  "cfg-if 1.0.0",
  "lazy_static",
  "libc",
+ "mio",
  "nokhwa",
  "protobuf_it",
  "serde_json",

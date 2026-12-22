@@ -42,6 +42,8 @@ pub enum PathError {
     NoDirectory,
     #[error("the other computer listed a directory outside the transferred one")]
     Outside,
+    #[error("the list has too many folders")]
+    TooManyDirectories,
 }
 
 /// Escaped, because a supplied name can contain text that rearranges the message around it. A backslash and
@@ -120,11 +122,14 @@ impl PathStyle {
         Ok(stored)
     }
 
-    /// The same for two paths that name one file.
-    fn folded(self, path: &str) -> String {
+    /// The same for two names that mean one file.
+    fn folded(self, name: Cow<str>) -> Cow<str> {
         match self {
-            Self::Unix => path.to_owned(),
-            Self::Windows => path.to_lowercase(),
+            Self::Unix => name,
+            Self::Windows => match name.to_lowercase() {
+                folded if folded == name => name,
+                folded => folded.into(),
+            },
         }
     }
 
@@ -297,6 +302,39 @@ pub fn changed_destination(
     (name != stored).then(|| ChangedNames::new(name, stored))
 }
 
+/// The directories in a list of paths, beside the listed files themselves. An honest list has far fewer. A
+/// hostile one could name a new directory with every second byte, and each needs memory here.
+const MAX_DIRECTORIES: usize = 1_000_000;
+
+/// The files and directories of a list of paths, by number. 0 is the directory that they are relative to. No
+/// path is kept as a whole, because the paths of a deep directory together are far longer than the list.
+#[derive(Default)]
+struct Tree<'a> {
+    /// By the directory and the name in the list.
+    numbers: HashMap<(u32, &'a str), u32>,
+    /// The name under which each is stored, from number 1 on.
+    stored: Vec<Cow<'a, str>>,
+    /// The names that are taken in each directory, as the system compares them.
+    taken: HashSet<(u32, Cow<'a, str>)>,
+}
+
+impl<'a> Tree<'a> {
+    /// `files` is the number of the listed paths until now.
+    fn add(&mut self, directory: u32, name: &'a str, stored: Cow<'a, str>, files: usize) -> Result<u32, PathError> {
+        if self.stored.len() >= files.saturating_add(MAX_DIRECTORIES) {
+            return Err(PathError::TooManyDirectories);
+        }
+        self.stored.push(stored);
+        let number: u32 = std::convert::TryFrom::try_from(self.stored.len()).map_err(|_| PathError::TooManyDirectories)?;
+        self.numbers.insert((directory, name), number);
+        Ok(number)
+    }
+
+    fn stored(&self, number: u32) -> &str {
+        &self.stored[number as usize - 1]
+    }
+}
+
 /// The paths, relative to one directory of `to`, under which what is listed at `paths` is stored, or
 /// `None` if all of them can stay as they are. Their separators stay.
 pub fn storable_paths<'a>(
@@ -320,20 +358,24 @@ pub fn storable_paths<'a>(
 
     // Where each file and directory goes. First come those that keep their names, because another
     // one must not get such a name.
-    let mut stored: HashMap<&'a str, Cow<'a, str>> = HashMap::new();
-    let mut taken: HashSet<String> = HashSet::new();
+    let mut tree = Tree::default();
+    let mut files = 0;
     let mut is_complete = true;
     for path in paths.clone() {
+        files += 1;
+        let mut directory = 0;
         for (start, end) in from.names(path) {
-            let whole = &path[..end];
-            if stored.contains_key(whole) {
-                continue;
-            }
-            if !is_storable(&path[start..end]) || !taken.insert(to.folded(whole)) {
-                is_complete = false;
-                break;
-            }
-            stored.insert(whole, Cow::Borrowed(whole));
+            let name = &path[start..end];
+            directory = match tree.numbers.get(&(directory, name)) {
+                Some(number) => *number,
+                None if is_storable(name) && tree.taken.insert((directory, to.folded(name.into()))) => {
+                    tree.add(directory, name, name.into(), files)?
+                }
+                None => {
+                    is_complete = false;
+                    break;
+                }
+            };
         }
     }
     if is_complete {
@@ -341,45 +383,51 @@ pub fn storable_paths<'a>(
     }
 
     let mut changed: Option<ChangedNames> = None;
-    let mut copies: HashMap<String, usize> = HashMap::new();
+    let mut copies: HashMap<(u32, Cow<str>), usize> = HashMap::new();
     let mut result = Vec::new();
     for path in paths {
+        let mut directory = 0;
+        let mut whole = String::with_capacity(path.len());
         for (start, end) in from.names(path) {
-            let whole = &path[..end];
-            if stored.contains_key(whole) {
-                continue;
-            }
-            let directory = match start {
-                0 => String::new(),
-                _ => format!("{}{}", stored[&path[..start - 1]], &path[start - 1..start]),
-            };
-            let mut name = to
-                .storable_name(&path[start..end])
-                .map_err(|_| PathError::Name(reported(path)))?;
-            if !taken.insert(to.folded(&(directory.clone() + &name))) {
-                // Names that differ only in what the number replaces share one counter.
-                let common = to.fitted(&name, "", to.max_length() - NUMBER_LENGTH);
-                let copy = copies
-                    .entry(to.folded(&(directory.clone() + &common)))
-                    .or_insert(1);
-                name = loop {
-                    *copy += 1;
-                    let numbered = to.fitted(&name, &format!(" ({})", copy), to.max_length());
-                    if taken.insert(to.folded(&(directory.clone() + &numbered))) {
-                        break numbered;
+            let listed = &path[start..end];
+            let known = tree.numbers.get(&(directory, listed)).copied();
+            let number = match known {
+                Some(number) => number,
+                None => {
+                    let mut name = to
+                        .storable_name(listed)
+                        .map_err(|_| PathError::Name(reported(path)))?;
+                    if !tree.taken.insert((directory, to.folded(name.clone().into()))) {
+                        // Names that differ only in what the number replaces share one counter.
+                        let common = to.fitted(&name, "", to.max_length() - NUMBER_LENGTH);
+                        let copy = copies
+                            .entry((directory, to.folded(common.into())))
+                            .or_insert(1);
+                        name = loop {
+                            *copy += 1;
+                            let numbered = to.fitted(&name, &format!(" ({})", copy), to.max_length());
+                            if tree.taken.insert((directory, to.folded(numbered.clone().into()))) {
+                                break numbered;
+                            }
+                        };
                     }
-                };
+                    if name != listed {
+                        let change = ChangedNames::new(listed, &name);
+                        changed = Some(match changed {
+                            Some(changed) => changed.and(Some(change)),
+                            None => change,
+                        });
+                    }
+                    tree.add(directory, listed, name.into(), files)?
+                }
+            };
+            if start > 0 {
+                whole.push_str(&path[start - 1..start]);
             }
-            if name != path[start..end] {
-                let change = ChangedNames::new(&path[start..end], &name);
-                changed = Some(match changed {
-                    Some(changed) => changed.and(Some(change)),
-                    None => change,
-                });
-            }
-            stored.insert(whole, Cow::Owned(directory + &name));
+            whole.push_str(tree.stored(number));
+            directory = number;
         }
-        result.push(stored[path].to_string());
+        result.push(whole);
     }
     Ok(changed.map(|changed| (result, changed)))
 }
@@ -692,6 +740,43 @@ mod tests {
         assert!(stored
             .iter()
             .all(|name| Windows.storable_name(name).as_ref() == Ok(name)));
+    }
+
+    #[test]
+    fn a_list_of_deep_paths_needs_little_memory() {
+        use crate::fs::peak_memory;
+        const MIB: usize = 1024 * 1024;
+        // One path, and at its end a name that has to be changed.
+        let deep = "a/".repeat(20_000) + "b:";
+        let (stored, peak) = peak_memory(|| storable_paths(std::iter::once(deep.as_str()), Unix, Windows));
+        assert_eq!(stored.unwrap().unwrap().0, ["a/".repeat(20_000) + "b_"]);
+        assert!(peak < 32 * MIB, "{} bytes", peak);
+        // Many paths that have nothing in common. No real folder looks like this.
+        let deep = "/a".repeat(128) + ":";
+        let hostile: Vec<_> = (0..20_000).map(|index| format!("{index}{deep}")).collect();
+        let (refused, peak) = peak_memory(|| storable_paths(hostile.iter().map(String::as_str), Unix, Windows));
+        assert_eq!(refused.unwrap_err(), PathError::TooManyDirectories);
+        assert!(peak < 256 * MIB, "{} bytes", peak);
+    }
+
+    #[test]
+    fn a_large_real_folder_goes_through() {
+        let mut names = Vec::new();
+        for package in 0..3_000 {
+            for file in 0..100 {
+                names.push(format!("node_modules/@scope/package-{package}/node_modules/dep-{}/dist/esm/lib/{file}.js",
+                    file / 10));
+            }
+        }
+        names.push("notes 12:30.txt".to_owned());
+        let started = std::time::Instant::now();
+        let (stored, changed) = storable_paths(names.iter().map(String::as_str), Unix, Windows).unwrap().unwrap();
+        assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+        assert_eq!((stored.len(), changed.count, stored.last().unwrap().as_str()), (300_001, 1, "notes 12_30.txt"));
+        assert_eq!(stored[..300_000], names[..300_000]);
+        // One folder can have more files than a list may have folders.
+        let many: Vec<_> = (0..MAX_DIRECTORIES + 100_000).map(|index| format!("{index}")).collect();
+        assert!(storable_paths(many.iter().map(String::as_str), Unix, Windows).unwrap().is_none());
     }
 
     #[test]

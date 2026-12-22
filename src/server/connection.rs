@@ -28,7 +28,7 @@ use crate::{
 use crate::common::DEVICE_NAME;
 #[cfg(target_os = "android")]
 use crate::flutter::connection_manager::run_channel;
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use hbb_common::anyhow::anyhow;
 use hbb_common::tokio::sync::oneshot;
 use super::frame_pacer::Opening;
@@ -39,6 +39,14 @@ mod old_viewer;
 mod cm_backlog;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use cm_backlog::CmBacklog;
+#[cfg(any(windows, test))]
+mod after_picture;
+#[cfg(windows)]
+use after_picture::AfterPicture;
+#[cfg(any(target_os = "windows", all(test, feature = "unix-file-copy-paste")))]
+mod viewer_files;
+#[cfg(target_os = "windows")]
+use viewer_files::ViewerFiles;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod paste_hold;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -725,22 +733,43 @@ lazy_static::lazy_static! {
     static ref CM_PEER_IDENTITIES: Mutex<CmPeerIdentityRegistry> = Default::default();
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 trait CmOwnedProcess: Send {
     type Identity: Copy + Eq + fmt::Debug;
 
     fn identity(&self) -> Self::Identity;
     fn try_reap_exited(&mut self) -> ResultType<bool>;
+    fn end(&mut self) -> ResultType<()>;
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
+/// A connection manager that has not answered for so long is ended when a session needs one. A slow computer
+/// may need the time to start it.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const CM_SILENCE_LIMIT: Duration = Duration::from_secs(45);
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 struct CmProcessGeneration<P: CmOwnedProcess> {
     role: &'static str,
     identity: P::Identity,
     process: StdMutex<P>,
+    /// Since when nobody has reached it.
+    silent_since: StdMutex<Option<Instant>>,
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl<P: CmOwnedProcess> CmProcessGeneration<P> {
+    fn note_answer(&self, answered: bool) {
+        let mut silent_since = self.silent_since.lock().unwrap();
+        *silent_since = (!answered).then(|| silent_since.unwrap_or_else(Instant::now));
+    }
+
+    fn is_hung(&self) -> bool {
+        let silent_since = *self.silent_since.lock().unwrap();
+        silent_since.map_or(false, |since| since.elapsed() >= CM_SILENCE_LIMIT)
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn lease_existing_cm_process<P: CmOwnedProcess>(
     state: &StdMutex<Option<Arc<CmProcessGeneration<P>>>>,
     expected_role: &'static str,
@@ -761,7 +790,7 @@ fn lease_existing_cm_process<P: CmOwnedProcess>(
     Ok(generation.clone())
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn lease_or_launch_cm_process<P, F>(
     state: &StdMutex<Option<Arc<CmProcessGeneration<P>>>>,
     role: &'static str,
@@ -792,7 +821,15 @@ where
             false
         };
         if !exited {
-            return Ok(generation.clone());
+            if !generation.is_hung() {
+                return Ok(generation.clone());
+            }
+            log::error!("The connection manager {:?} does not answer and is ended", generation.identity);
+            let mut process = generation
+                .process
+                .lock()
+                .map_err(|_| anyhow!("connection-manager child lock poisoned"))?;
+            process.end()?;
         }
         state.take();
     }
@@ -802,6 +839,7 @@ where
         role,
         identity: process.identity(),
         process: StdMutex::new(process),
+        silent_since: StdMutex::new(None),
     });
     *state = Some(generation.clone());
     Ok(generation)
@@ -849,6 +887,35 @@ impl CmOwnedProcess for MacosCmProcess {
             .map(|status| status.is_some())
             .map_err(|err| anyhow!("failed to reap connection-manager child: {err}"))
     }
+
+    fn end(&mut self) -> ResultType<()> {
+        self.0.kill().map_err(Into::into)
+    }
+}
+
+/// The number of a child in `CHILD_PROCESS`, where those that have ended are removed.
+#[cfg(target_os = "linux")]
+struct LinuxCmProcess(u32);
+
+#[cfg(target_os = "linux")]
+impl CmOwnedProcess for LinuxCmProcess {
+    type Identity = u32;
+
+    fn identity(&self) -> Self::Identity {
+        self.0
+    }
+
+    fn try_reap_exited(&mut self) -> ResultType<bool> {
+        let mut children = super::CHILD_PROCESS.lock().unwrap();
+        let child = children.iter_mut().find(|child| child.id() == self.0);
+        child.map_or(Ok(true), |child| Ok(child.try_wait()?.is_some()))
+    }
+
+    fn end(&mut self) -> ResultType<()> {
+        let mut children = super::CHILD_PROCESS.lock().unwrap();
+        let child = children.iter_mut().find(|child| child.id() == self.0);
+        child.map_or(Ok(()), |child| child.kill().map_err(Into::into))
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -862,17 +929,41 @@ impl CmOwnedProcess for crate::platform::WindowsConnectionManagerProcess {
     fn try_reap_exited(&mut self) -> ResultType<bool> {
         crate::platform::WindowsConnectionManagerProcess::try_reap_exited(self)
     }
+
+    fn end(&mut self) -> ResultType<()> {
+        crate::platform::WindowsConnectionManagerProcess::end(self)
+    }
 }
 
 #[cfg(target_os = "macos")]
 type PlatformCmProcess = MacosCmProcess;
 #[cfg(target_os = "windows")]
 type PlatformCmProcess = crate::platform::WindowsConnectionManagerProcess;
+#[cfg(target_os = "linux")]
+type PlatformCmProcess = LinuxCmProcess;
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 lazy_static::lazy_static! {
     static ref OWNED_CM_PROCESS: StdMutex<Option<Arc<CmProcessGeneration<PlatformCmProcess>>>> =
         StdMutex::new(None);
+}
+
+#[cfg(target_os = "linux")]
+lazy_static::lazy_static! {
+    /// The one without a window, for a computer without a desktop. It can be there beside the other one.
+    static ref OWNED_CM_PROCESS_WITHOUT_UI: StdMutex<Option<Arc<CmProcessGeneration<PlatformCmProcess>>>> =
+        StdMutex::new(None);
+}
+
+#[cfg(target_os = "linux")]
+fn owned_cm_process(
+    role: &str,
+) -> &'static StdMutex<Option<Arc<CmProcessGeneration<PlatformCmProcess>>>> {
+    if role == "--cm-no-ui" {
+        &OWNED_CM_PROCESS_WITHOUT_UI
+    } else {
+        &OWNED_CM_PROCESS
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -4811,6 +4902,14 @@ pub struct Connection {
     cm_ipc_owner: Option<oneshot::Sender<()>>,
     cm_terminal: Option<oneshot::Sender<crate::ui_cm_interface::CmConnectionTerminal>>,
     cm_command_failure: Option<String>,
+    /// The connection manager has begun to exchange copied files with the viewer.
+    #[cfg(target_os = "windows")]
+    cm_exchanges_files: bool,
+    #[cfg(target_os = "windows")]
+    viewer_files: ViewerFiles,
+    /// The Windows session stays although the viewer has chosen another one, and it has to learn that.
+    #[cfg(windows)]
+    session_stays: AfterPicture,
     cm_auth_token: String,
     cm_file_login_published: bool,
     auto_disconnect_timer: Option<(Instant, u16)>,
@@ -5022,6 +5121,59 @@ mod cm_process_generation_tests {
             }
             Ok(self.exited)
         }
+
+        fn end(&mut self) -> ResultType<()> {
+            self.exited = true;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_manager_that_has_not_answered_for_long_is_ended_and_replaced() {
+        let state = StdMutex::new(None);
+        let launches = AtomicUsize::new(0);
+        let lease = || {
+            lease_or_launch_cm_process(&state, "--cm", || {
+                Ok(FakeCmProcess {
+                    identity: launches.fetch_add(1, Ordering::SeqCst) as u64 + 1,
+                    exited: false,
+                    reap_error: false,
+                    reap_count: Default::default(),
+                })
+            })
+            .unwrap()
+        };
+        let first = lease();
+        first.note_answer(false);
+        assert_eq!(lease().identity, 1, "it may still be starting");
+        let long_ago = Instant::now() - CM_SILENCE_LIMIT;
+        *first.silent_since.lock().unwrap() = Some(long_ago);
+        first.note_answer(false);
+        assert_eq!(*first.silent_since.lock().unwrap(), Some(long_ago));
+        first.note_answer(true);
+        assert_eq!(lease().identity, 1, "it has answered meanwhile");
+
+        *first.silent_since.lock().unwrap() = Some(long_ago);
+        assert_eq!(lease().identity, 2);
+        assert!(first.process.lock().unwrap().exited);
+        assert_eq!(lease().identity, 2);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_that_hangs_is_ended() {
+        let child = std::process::Command::new("sleep").arg("600").spawn().unwrap();
+        let mut process = LinuxCmProcess(child.id());
+        crate::server::CHILD_PROCESS.lock().unwrap().push(child);
+        assert!(!process.try_reap_exited().unwrap());
+        process.end().unwrap();
+        let start = Instant::now();
+        while !process.try_reap_exited().unwrap() {
+            assert!(start.elapsed() < Duration::from_secs(5), "it still runs");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        crate::server::CHILD_PROCESS.lock().unwrap().retain(|child| child.id() != process.0);
+        assert!(process.try_reap_exited().unwrap(), "the server has removed it");
     }
 
     #[test]
@@ -6261,7 +6413,8 @@ impl Connection {
         let clip_gate = Gate::default();
         let conn = Self {
             inner: ConnInner::with_audio(id, Some(tx), Some(tx_video), Some(tx_audio)),
-            display_idx: *display_service::PRIMARY_DISPLAY_IDX,
+            // Remote control learns it at the login.
+            display_idx: 0,
             stream,
             server,
             read_jobs: Vec::new(),
@@ -6358,6 +6511,12 @@ impl Connection {
             cm_ipc_owner: Some(cm_ipc_owner),
             cm_terminal: Some(cm_terminal),
             cm_command_failure: None,
+            #[cfg(target_os = "windows")]
+            cm_exchanges_files: false,
+            #[cfg(target_os = "windows")]
+            viewer_files: Default::default(),
+            #[cfg(windows)]
+            session_stays: Default::default(),
             cm_auth_token,
             cm_file_login_published: false,
             auto_disconnect_timer: None,
@@ -6686,6 +6845,7 @@ impl Connection {
                                 break;
                             }
                         }
+                        ipc::Data::CmLost => conn.on_cm_lost().await,
                         ipc::Data::ChatMessage{text} => {
                             let mut misc = Misc::new();
                             misc.set_chat_message(ChatMessage {
@@ -6716,6 +6876,11 @@ impl Connection {
                         ipc::Data::ClipboardFile(clip) => {
                             if !conn.is_remote() {
                                 continue;
+                            }
+                            conn.cm_exchanges_files = true;
+                            conn.viewer_files.manager_says(&clip);
+                            if let Some(list) = conn.viewer_files.take_lost() {
+                                conn.send_to_cm(ipc::Data::ClipboardFile(list)).await;
                             }
                             match clip {
                                 // Files announcement: consumed without forwarding (upstream
@@ -6771,7 +6936,10 @@ impl Connection {
                                     _ => None,
                                 };
                                 if let Some(receipt) = receipt {
-                                    pictures.receipt(conn.authenticated_video_source(), &receipt);
+                                    if pictures.receipt(conn.authenticated_video_source(), &receipt) {
+                                        #[cfg(windows)]
+                                        conn.session_stays.picture_shown(Instant::now());
+                                    }
                                     continue;
                                 }
                                 if let Some(message::Union::TestDelay(answer)) = msg_in.union.as_ref() {
@@ -7016,6 +7184,8 @@ impl Connection {
                             }
                         }
                         Some(message::Union::MultiClipboards(clips)) => {
+                            #[cfg(target_os = "windows")]
+                            conn.viewer_files.are_replaced();
                             #[cfg(not(target_os = "ios"))]
                             let text = crate::clipboard::get_msg_if_not_support_multi_clip(
                                 &conn.lr.version,
@@ -7051,6 +7221,10 @@ impl Connection {
                     }
                     #[cfg(windows)]
                     conn.portable_check();
+                    #[cfg(windows)]
+                    if conn.session_stays.take_due(Instant::now()) {
+                        conn.explain_session_stays().await;
+                    }
                     #[cfg(target_os = "linux")]
                     if conn.is_authed_view_camera_conn()
                         && conn.camera_catalog.as_ref().map_or(false, |catalog| catalog.is_retired())
@@ -8037,7 +8211,7 @@ impl Connection {
                 Err(err) => {
                     res.set_error(format!("{}", err));
                 }
-                Ok(displays) => {
+                Ok((displays, main)) => {
                     // For compatibility with old versions, we need to send the displays to the peer.
                     // But the displays may be updated later, before creating the video capturer.
                     #[cfg(target_os = "macos")]
@@ -8046,7 +8220,8 @@ impl Connection {
                     }
                     self.note_announced_displays(displays.len());
                     pi.displays = displays;
-                    pi.current_display = self.display_idx as _;
+                    self.display_idx = main;
+                    pi.current_display = main as _;
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     {
                         let resolutions = match pi.displays.get(self.display_idx) {
@@ -8235,8 +8410,7 @@ impl Connection {
                 }
                 let mut s = s.write().unwrap();
                 self.auto_disconnect_timer = Self::get_auto_disconenct_timer();
-                s.try_add_primay_video_service();
-                s.add_connection(self.inner.clone(), &noperms);
+                s.add_connection(self.inner.clone(), self.display_idx, &noperms);
             }
         }
     }
@@ -8931,6 +9105,13 @@ impl Connection {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn try_start_cm_ipc(&mut self) {
         if let Some(p) = self.start_cm_ipc_para.take() {
+            let without_cm = if self.file_transfer.is_some() {
+                WithoutCm::Ends
+            } else {
+                // A tunnel has no place for a message.
+                let is_tunnel = !self.port_forward_address.is_empty();
+                WithoutCm::GoesOn(self.inner.tx.clone().filter(|_| !is_tunnel))
+            };
             tokio::spawn(async move {
                 let tx_from_cm_failure = p.tx_from_cm.clone();
                 let (bootstrap_complete, bootstrap_completed) = oneshot::channel();
@@ -8938,18 +9119,21 @@ impl Connection {
                     p.owner_closed,
                     bootstrap_completed,
                     start_ipc(
+                        PlatformCmSource {
+                            #[cfg(target_os = "linux")]
+                            rx_desktop_ready: Some(p.rx_desktop_ready),
+                            #[cfg(target_os = "linux")]
+                            headless_cm: p.headless_cm,
+                        },
                         p.rx_to_cm,
                         p.cm_terminal,
                         p.tx_from_cm,
                         #[cfg(target_os = "linux")]
-                        p.rx_desktop_ready,
-                        #[cfg(target_os = "linux")]
-                        p.tx_cm_stream_ready,
-                        #[cfg(target_os = "linux")]
-                        p.headless_cm,
+                        Some(p.tx_cm_stream_ready).filter(|_| p.headless_cm),
                         p.conn_id,
                         p.cm_auth_token,
                         bootstrap_complete,
+                        without_cm,
                     ),
                 )
                 .await;
@@ -9567,6 +9751,8 @@ impl Connection {
                     // R-S19: the host clipboard is Remote-only. Only a Remote session keeps
                     // self.clipboard, and this sink also checks the type itself.
                     if self.clipboard && self.is_authed_remote_conn() {
+                        #[cfg(target_os = "windows")]
+                        self.viewer_files.are_replaced();
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         self.clipboard_writes
                             .writer()
@@ -9586,6 +9772,8 @@ impl Connection {
                     // R-S19: host clipboard-TEXT write is Remote-only (see the Clipboard arm above).
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     if self.clipboard && self.is_authed_remote_conn() {
+                        #[cfg(target_os = "windows")]
+                        self.viewer_files.are_replaced();
                         self.clipboard_writes
                             .writer()
                             .update_controlled(_mcb.clipboards);
@@ -9604,7 +9792,27 @@ impl Connection {
                 }
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
                 Some(message::Union::Cliprdr(clip)) => {
-                    if let Some(clip) = msg_2_clip(clip) {
+                    #[cfg(target_os = "windows")]
+                    let is_served = self.is_authed_remote_conn() && self.clipboard && self.file;
+                    #[cfg(feature = "unix-file-copy-paste")]
+                    let is_served = self.can_sub_file_clipboard_service()
+                        && crate::is_support_file_copy_paste(&self.lr.version);
+                    let clip = msg_2_clip(clip);
+                    // Without a manager nobody would answer.
+                    #[cfg(target_os = "windows")]
+                    let is_served = is_served
+                        && (self.cm_exchanges_files
+                            || clip.as_ref().map_or(true, cm_backlog::waits_for_manager));
+                    let refusal = match &clip {
+                        Ok(clip) if !is_served => refusal_msg(clip),
+                        Ok(_) => None,
+                        Err(refusal) => refusal.clone(),
+                    };
+                    // The viewer pastes, and without an answer it waits for one.
+                    if let Some(refusal) = refusal.filter(|_| self.is_authed_remote_conn()) {
+                        allow_err!(self.send_clip(refusal).await);
+                    }
+                    if let Ok(clip) = clip {
                         if matches!(clip, clipboard::ClipboardFile::FormatList { .. })
                             && self.is_authed_remote_conn()
                             && self.clipboard_enabled()
@@ -9617,7 +9825,8 @@ impl Connection {
                         // (that toggle can lag the first handshake message); the CM applies it to
                         // non-beginning messages.
                         #[cfg(target_os = "windows")]
-                        if self.is_authed_remote_conn() && self.clipboard && self.file {
+                        if is_served {
+                            self.viewer_files.viewer_says(&clip);
                             self.send_to_cm(ipc::Data::ClipboardFile(clip)).await;
                         }
                         // R-A2 / R-S16 policy parity: gate inbound clipboard-FILE processing on the SAME
@@ -9628,9 +9837,7 @@ impl Connection {
                         // inject file:// URLs into the host clipboard even with file-transfer disabled
                         // (one-way-file-transfer=Y / enable-file-transfer=N). Close that asymmetry.
                         #[cfg(feature = "unix-file-copy-paste")]
-                        if self.can_sub_file_clipboard_service()
-                            && crate::is_support_file_copy_paste(&self.lr.version)
-                        {
+                        if is_served {
                             let mut out_msgs = vec![];
 
                             #[cfg(target_os = "macos")]
@@ -10475,8 +10682,10 @@ impl Connection {
                                     // The service ends this process to serve the other session, and the
                                     // viewer comes back by itself. Until then it sees this one.
                                     crate::platform::windows::ask_for_session(sid);
-                                } else {
+                                } else if self.file_transfer.is_some() || self.terminal {
                                     self.explain_session_stays().await;
+                                } else {
+                                    self.session_stays.want();
                                 }
                             }
                             if self.file_transfer.is_some() {
@@ -11090,9 +11299,7 @@ impl Connection {
         let old_service_name =
             video_service::get_service_name(self.video_source(), self.display_idx);
         let mut lock = server.write().unwrap();
-        if display_idx != *display_service::PRIMARY_DISPLAY_IDX {
-            lock.ensure_video_service(self.video_source(), display_idx);
-        }
+        lock.ensure_video_service(self.video_source(), display_idx);
         // For versions greater than 1.2.4, a `CaptureDisplays` message will be sent immediately.
         // Unnecessary capturers will be removed then.
         if !crate::common::is_support_multi_ui_session(&self.lr.version) {
@@ -11373,6 +11580,20 @@ impl Connection {
             self.update_audio_subscriptions();
         } else {
             log::warn!("Possible a voice call attack.");
+        }
+    }
+
+    /// The connection manager is gone, and with it the window in which a person here could end a call.
+    async fn on_cm_lost(&mut self) {
+        #[cfg(target_os = "windows")]
+        {
+            self.cm_exchanges_files = false;
+            self.viewer_files.manager_is_lost();
+        }
+        if self.voice_call_request_timestamp.is_some() {
+            self.handle_voice_call(false).await;
+        } else if self.close_voice_call().await {
+            self.send(new_voice_call_close()).await;
         }
     }
 
@@ -13693,6 +13914,233 @@ async fn wait_for_linux_cm_stream_ready(
 mod cm_startup_lifecycle_tests {
     use super::*;
 
+    #[tokio::test]
+    async fn a_session_goes_on_without_a_manager_and_says_so_once() {
+        let (commands, receiver) = mpsc::channel(CM_COMMAND_QUEUE_CAPACITY);
+        let mut backlog = CmBacklog::new(receiver);
+        let (viewer, mut told) = control_egress_channel();
+        let mut without_cm = WithoutCm::GoesOn(Some(viewer));
+        for _ in 0..3 {
+            for number in 0..5 {
+                let text = number.to_string();
+                let sent = commands.send(ipc::Data::ChatMessage { text });
+                let (sent, waited) = tokio::join!(
+                    time::timeout(Duration::from_secs(5), sent),
+                    without_cm.goes_on(&mut backlog, anyhow!("no manager"), 0.02),
+                );
+                sent.expect("the session is held up").unwrap();
+                waited.unwrap();
+            }
+        }
+        // The only sender went with the first notice, so the queue ends after it.
+        let Some(ControlEgressItem::Message(message)) = told.recv().await else {
+            panic!("the viewer was not told");
+        };
+        let text = &message.message_box().text;
+        assert!(text.contains("copying from there") && text.contains("pasting files into it"), "{text}");
+        assert!(told.recv().await.is_none());
+
+        // What was said meanwhile reaches the manager that comes at last.
+        for number in 0..15 {
+            match backlog.recv().await {
+                Some(ipc::Data::ChatMessage { text }) => assert_eq!(text, (number % 5).to_string()),
+                other => panic!("{other:?}"),
+            }
+        }
+        drop(commands);
+        assert!(without_cm.goes_on(&mut backlog, anyhow!("no manager"), 60.).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_file_transfer_ends_without_a_manager() {
+        let (_commands, receiver) = mpsc::channel(CM_COMMAND_QUEUE_CAPACITY);
+        let mut backlog = CmBacklog::new(receiver);
+        let ended = WithoutCm::Ends.goes_on(&mut backlog, anyhow!("no manager"), 60.).await;
+        assert_eq!(ended.unwrap_err().to_string(), "no manager");
+    }
+
+    /// The managers that a session gets, one after the other.
+    struct Managers(mpsc::Receiver<tokio::net::UnixStream>);
+
+    impl CmSource for Managers {
+        type Stream = tokio::net::UnixStream;
+        const RETRY_SECONDS: f32 = 0.05;
+
+        async fn open(&mut self, _: &mut CmBacklog) -> ResultType<OpenCm<Self::Stream>> {
+            let stream = self.0.try_recv().map_err(|_| anyhow!("no manager"))?;
+            Ok(OpenCm {
+                stream: ipc::ConnectionTmpl::new(stream),
+                peer_identity: crate::ipc::current_linux_process_identity()?,
+            })
+        }
+    }
+
+    struct Session {
+        commands: mpsc::Sender<ipc::Data>,
+        terminal: oneshot::Sender<crate::ui_cm_interface::CmConnectionTerminal>,
+        events: crate::ui_cm_interface::CmEgressReceiver,
+        managers: mpsc::Sender<tokio::net::UnixStream>,
+        bridge: tokio::task::JoinHandle<ResultType<()>>,
+    }
+
+    impl Session {
+        fn new(conn_id: i32, without_cm: WithoutCm) -> Self {
+            let (commands, rx_to_cm) = mpsc::channel(CM_COMMAND_QUEUE_CAPACITY);
+            let (terminal, cm_terminal) = oneshot::channel();
+            let (tx_from_cm, events) = crate::ui_cm_interface::cm_egress_channel();
+            let (managers, source) = mpsc::channel(1);
+            let bridge = async move {
+                // Whoever waits for the first manager is not part of these tests.
+                let (bootstrap, _bootstrap_complete) = oneshot::channel();
+                let token = "token".to_owned();
+                start_ipc(
+                    Managers(source), rx_to_cm, cm_terminal, tx_from_cm, None, conn_id, token, bootstrap,
+                    without_cm,
+                )
+                .await
+            };
+            Self { commands, terminal, events, managers, bridge: tokio::spawn(bridge) }
+        }
+
+        async fn next_manager(&self) -> Manager {
+            let (session, manager) = tokio::net::UnixStream::pair().unwrap();
+            self.managers.send(session).await.unwrap();
+            Manager(ipc::ConnectionTmpl::new(manager))
+        }
+
+        async fn tell(&self, data: ipc::Data) {
+            let sent = time::timeout(Duration::from_secs(5), self.commands.send(data));
+            sent.await.expect("the session is held up").unwrap();
+        }
+
+        async fn hears_that_the_manager_is_lost(&mut self) {
+            let event = time::timeout(Duration::from_secs(5), self.events.recv()).await.unwrap();
+            assert!(matches!(
+                event,
+                Some(crate::ui_cm_interface::CmEgressItem::Data(ipc::Data::CmLost))
+            ));
+        }
+    }
+
+    struct Manager(ipc::ConnectionTmpl<tokio::net::UnixStream>);
+
+    impl Manager {
+        async fn hears(&mut self) -> String {
+            let data = time::timeout(Duration::from_secs(10), self.0.next()).await;
+            match data.expect("the manager hears nothing").unwrap().unwrap() {
+                ipc::Data::Login { id, .. } => format!("login {id}"),
+                ipc::Data::ClipboardFileEnabled(enabled) => format!("files {enabled}"),
+                ipc::Data::ChatMessage { text } => text,
+                ipc::Data::VoiceCallEvent(_) => "call".to_owned(),
+                ipc::Data::Disconnected | ipc::Data::Close => "end".to_owned(),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    fn login(id: i32) -> ipc::Data {
+        ipc::Data::Login {
+            id,
+            is_file_transfer: false,
+            is_view_camera: false,
+            is_terminal: false,
+            peer_id: String::new(),
+            name: String::new(),
+            authorized: true,
+            connected_at: None,
+            port_forward: String::new(),
+            conn_type: ipc::CmAuthConnType::Remote,
+            keyboard: true,
+            clipboard: true,
+            audio: true,
+            file: true,
+            file_transfer_enabled: true,
+            privacy_mode: false,
+            cm_auth_token: "token".to_owned(),
+        }
+    }
+
+    fn chat(text: &str) -> ipc::Data {
+        ipc::Data::ChatMessage { text: text.to_owned() }
+    }
+
+    #[tokio::test]
+    async fn a_session_outlives_its_managers_and_each_learns_who_is_here() {
+        use ipc::{CmVoiceCallEvent::*, Data::*};
+        const ID: i32 = 6_300_001;
+        let (viewer, mut told) = control_egress_channel();
+        let mut session = Session::new(ID, WithoutCm::GoesOn(Some(viewer)));
+        let mut manager = session.next_manager().await;
+        for data in [
+            login(ID),
+            ClipboardFileEnabled(true),
+            VoiceCallEvent(Incoming { call_id: 1 }),
+            VoiceCallEvent(Started { call_id: 1 }),
+            ClipboardFileEnabled(false),
+        ] {
+            session.tell(data).await;
+        }
+        let first = format!("login {ID}");
+        for expected in [first.as_str(), "files true", "call", "call", "files false"] {
+            assert_eq!(manager.hears().await, expected);
+        }
+        drop(manager);
+        session.hears_that_the_manager_is_lost().await;
+        // The session ends the call, which the next manager does not know.
+        session.tell(VoiceCallEvent(Closed { call_id: 1, reason: String::new() })).await;
+        session.tell(chat("one")).await;
+
+        for number in 2..5 {
+            let mut manager = session.next_manager().await;
+            for expected in [first.as_str(), "files false", "one"] {
+                assert_eq!(manager.hears().await, expected, "manager {number}");
+            }
+            session.tell(VoiceCallEvent(Incoming { call_id: number })).await;
+            assert_eq!(manager.hears().await, "call");
+            drop(manager);
+            session.hears_that_the_manager_is_lost().await;
+            session.tell(chat("one")).await;
+        }
+        // The viewer was told once, and the only sender went with that.
+        assert!(matches!(told.recv().await, Some(ControlEgressItem::Message(_))));
+        assert!(told.recv().await.is_none());
+
+        let mut manager = session.next_manager().await;
+        for expected in [first.as_str(), "files false", "one"] {
+            assert_eq!(manager.hears().await, expected);
+        }
+        let Session { terminal, bridge, commands: _commands, .. } = session;
+        assert!(terminal.send(crate::ui_cm_interface::CmConnectionTerminal::Disconnected).is_ok());
+        assert_eq!(manager.hears().await, "end");
+        bridge.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_message_that_a_hanging_manager_did_not_take_reaches_the_next_one() {
+        const ID: i32 = 6_300_002;
+        let session = Session::new(ID, WithoutCm::GoesOn(None));
+        let _hanging = session.next_manager().await;
+        session.tell(login(ID)).await;
+        // More than the system keeps for a reader.
+        let long = "x".repeat(1 << 20);
+        session.tell(chat(&long)).await;
+        let mut manager = session.next_manager().await;
+        assert_eq!(manager.hears().await, format!("login {ID}"));
+        assert!(manager.hears().await == long, "the message is lost");
+    }
+
+    #[tokio::test]
+    async fn a_file_transfer_ends_with_its_manager() {
+        const ID: i32 = 6_300_003;
+        let mut session = Session::new(ID, WithoutCm::Ends);
+        let mut manager = session.next_manager().await;
+        session.tell(login(ID)).await;
+        assert_eq!(manager.hears().await, format!("login {ID}"));
+        drop(manager);
+        assert!(session.bridge.await.unwrap().is_err());
+        assert!(session.events.recv().await.is_none());
+    }
+
     #[derive(Clone, Copy)]
     enum BootstrapSignal {
         Pending,
@@ -13919,6 +14367,19 @@ fn cm_launch_env() -> [(&'static str, String); 1] {
     )]
 }
 
+#[cfg(target_os = "linux")]
+fn lease_or_launch_platform_cm(
+    expected_role: &'static str,
+) -> ResultType<Arc<CmProcessGeneration<PlatformCmProcess>>> {
+    lease_or_launch_cm_process(owned_cm_process(expected_role), expected_role, || {
+        let child =
+            crate::common::run_me_with_env_and_parent_death(vec![expected_role], cm_launch_env())?;
+        let process = LinuxCmProcess(child.id());
+        super::CHILD_PROCESS.lock().unwrap().push(child);
+        Ok(process)
+    })
+}
+
 #[cfg(target_os = "macos")]
 fn lease_or_launch_platform_cm(
     expected_role: &'static str,
@@ -13952,15 +14413,23 @@ pub fn windows_cm_lifecycle_probe_lease(
 async fn connect_authenticated_cm(
     ms_timeout: u64,
     uid: u32,
-    expected_arg: &str,
+    expected_arg: &'static str,
 ) -> ResultType<(
     ipc::ConnectionTmpl<parity_tokio_ipc::ConnectionClient>,
     crate::ipc::LinuxProcessIdentity,
 )> {
-    let stream = crate::ipc::connect_for_uid(ms_timeout, uid, "_cm").await?;
-    let identity =
-        crate::ipc::authenticate_cm_endpoint(&stream, uid, std::process::id(), expected_arg)?;
-    Ok((stream, identity))
+    let connect = async {
+        let stream = crate::ipc::connect_for_uid(ms_timeout, uid, "_cm").await?;
+        let identity =
+            crate::ipc::authenticate_cm_endpoint(&stream, uid, std::process::id(), expected_arg)?;
+        Ok((stream, identity))
+    };
+    let generation = lease_existing_cm_process(owned_cm_process(expected_arg), expected_arg);
+    let result: ResultType<_> = connect.await;
+    if let Ok(generation) = generation {
+        generation.note_answer(result.is_ok());
+    }
+    result
 }
 
 #[cfg(target_os = "macos")]
@@ -13997,6 +14466,7 @@ pub(crate) async fn connect_authenticated_cm(
 ) -> ResultType<ipc::ConnectionTmpl<parity_tokio_ipc::ConnectionClient>> {
     let generation = lease_existing_cm_process(&OWNED_CM_PROCESS, expected_arg)?;
     let result = connect_authenticated_cm_inner(ms_timeout, expected_arg).await;
+    generation.note_answer(result.is_ok());
     if result.is_err() {
         if let Err(err) = retire_failed_cm_process_if_exited(&OWNED_CM_PROCESS, &generation) {
             log::warn!("Failed to retire exited connection-manager generation: {err}");
@@ -14005,23 +14475,109 @@ pub(crate) async fn connect_authenticated_cm(
     result
 }
 
+/// How long a session waits until it tries again to get its connection manager.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-// IPC bootstrap summary:
+const CM_RETRY_SECONDS: f32 = 30.;
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+struct OpenCm<S = parity_tokio_ipc::ConnectionClient> {
+    stream: ipc::ConnectionTmpl<S>,
+    #[cfg(target_os = "linux")]
+    peer_identity: crate::ipc::LinuxProcessIdentity,
+}
+
+/// What a viewer reads whose session goes on without a connection manager.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn missing_cm_message() -> Message {
+    let mut msg_out = Message::new();
+    msg_out.set_message_box(MessageBox {
+        msgtype: "custom-nook-nocancel-hasclose".to_owned(),
+        title: "Connection manager".to_owned(),
+        text: "The window that shows the connections does not run on the remote computer. The session goes on. \
+            Chat, calls and, on Windows, copying from there and pasting files into it work again as soon as it runs."
+            .to_owned(),
+        ..Default::default()
+    });
+    msg_out
+}
+
+/// Whether a session of this type is of use without a connection manager. The files of a file transfer are
+/// read and written by the manager, with the rights of the user, and the server never does that itself.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+enum WithoutCm {
+    Ends,
+    /// The viewer that has not been told yet.
+    GoesOn(Option<Sender>),
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl WithoutCm {
+    /// Waits until it is time to try again, or fails with the session.
+    async fn goes_on(
+        &mut self,
+        rx_to_cm: &mut CmBacklog,
+        err: hbb_common::anyhow::Error,
+        pause: f32,
+    ) -> ResultType<()> {
+        let Self::GoesOn(viewer) = self else {
+            return Err(err);
+        };
+        if rx_to_cm.is_closed() {
+            return Err(err);
+        }
+        log::error!("The session goes on without a connection manager: {err}");
+        if let Some(viewer) = viewer.take() {
+            if viewer.send(Arc::new(missing_cm_message())).is_err() {
+                log::debug!("no viewer to tell about the missing connection manager");
+            }
+        }
+        rx_to_cm.sleep(pause).await;
+        Ok(())
+    }
+}
+
+/// Where a session gets its connection manager.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+trait CmSource {
+    type Stream;
+    const RETRY_SECONDS: f32 = CM_RETRY_SECONDS;
+
+    async fn open(&mut self, rx_to_cm: &mut CmBacklog) -> ResultType<OpenCm<Self::Stream>>;
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+struct PlatformCmSource {
+    #[cfg(target_os = "linux")]
+    rx_desktop_ready: Option<oneshot::Receiver<()>>,
+    #[cfg(target_os = "linux")]
+    headless_cm: bool,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl CmSource for PlatformCmSource {
+    type Stream = parity_tokio_ipc::ConnectionClient;
+
+    async fn open(&mut self, rx_to_cm: &mut CmBacklog) -> ResultType<OpenCm> {
+        open_cm(
+            rx_to_cm,
+            #[cfg(target_os = "linux")]
+            &mut self.rx_desktop_ready,
+            #[cfg(target_os = "linux")]
+            self.headless_cm,
+        )
+        .await
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 // - Resolve target CM socket (headless/non-headless, optional UID-scoped path on Linux).
-// - Start CM when missing, then bridge bidirectional messages between this task and CM IPC.
-async fn start_ipc(
-    rx_to_cm: mpsc::Receiver<ipc::Data>,
-    mut cm_terminal: oneshot::Receiver<crate::ui_cm_interface::CmConnectionTerminal>,
-    tx_from_cm: crate::ui_cm_interface::CmEgressSender,
-    #[cfg(target_os = "linux")] rx_desktop_ready: oneshot::Receiver<()>,
-    #[cfg(target_os = "linux")] tx_stream_ready: oneshot::Sender<()>,
+// - Start CM when missing.
+async fn open_cm(
+    rx_to_cm: &mut CmBacklog,
+    #[cfg(target_os = "linux")] rx_desktop_ready: &mut Option<oneshot::Receiver<()>>,
     #[cfg(target_os = "linux")] headless_cm: bool,
-    conn_id: i32,
-    cm_auth_token: String,
-    bootstrap_complete: oneshot::Sender<()>,
-) -> ResultType<()> {
+) -> ResultType<OpenCm> {
     use hbb_common::anyhow::anyhow;
-    let mut rx_to_cm = CmBacklog::new(rx_to_cm);
 
     // On a normal desktop the connection-manager (`--cm`) runs in the console user's session, so we
     // wait until that user has logged in (`is_prelogin()` clears) before spawning it. But on a
@@ -14088,7 +14644,7 @@ async fn start_ipc(
     if stream.is_none() {
         #[allow(unused_mut)]
         #[allow(unused_assignments)]
-        let mut args = vec!["--cm"];
+        let mut role = "--cm";
         #[allow(unused_mut)]
         #[cfg(target_os = "linux")]
         let mut user = None;
@@ -14096,7 +14652,6 @@ async fn start_ipc(
         // Cm run as user, wait until desktop session is ready.
         #[cfg(target_os = "linux")]
         if headless_cm {
-            let mut rx_desktop_ready = Some(rx_desktop_ready);
             let mut username = linux_desktop_manager::get_username();
             loop {
                 if rx_to_cm.is_closed() {
@@ -14107,7 +14662,7 @@ async fn start_ipc(
                 }
                 // `rx_desktop_ready` is used as a wake-up signal from desktop/session state changes
                 // (for example wait_desktop_cm_ready paths). It is not itself a proof of CM readiness.
-                if wait_for_linux_desktop_ready(&mut rx_desktop_ready, 1_000).await
+                if wait_for_linux_desktop_ready(rx_desktop_ready, 1_000).await
                     == LinuxDesktopReadyWait::OwnerClosed
                 {
                     bail!(
@@ -14118,11 +14673,11 @@ async fn start_ipc(
             }
             let uid = uid_for_username(&username).await?;
             user = Some((uid, username));
-            args = vec!["--cm-no-ui"];
+            role = "--cm-no-ui";
         } else if headless_service_user && crate::platform::linux::serves_without_desktop() {
             // Its window needs a screen, but the owner's files do not.
             user = Some((current_euid().to_string(), String::new()));
-            args = vec!["--cm-no-ui"];
+            role = "--cm-no-ui";
         }
         #[cfg(target_os = "linux")]
         let cm_uid: Option<u32> = match &user {
@@ -14182,12 +14737,7 @@ async fn start_ipc(
             } else {
                 log::debug!("Start cm");
                 #[cfg(target_os = "linux")]
-                let child = crate::common::run_me_with_env_and_parent_death(
-                    args,
-                    cm_launch_env(),
-                )?;
-                #[cfg(target_os = "linux")]
-                super::CHILD_PROCESS.lock().unwrap().push(child);
+                lease_or_launch_platform_cm(role)?;
                 #[cfg(target_os = "macos")]
                 lease_or_launch_platform_cm("--cm")?;
                 #[cfg(target_os = "windows")]
@@ -14196,7 +14746,7 @@ async fn start_ipc(
                 super::CHILD_PROCESS
                     .lock()
                     .unwrap()
-                    .push(crate::run_me(args)?);
+                    .push(crate::run_me(vec![role])?);
             }
             for _ in 0..20 {
                 if rx_to_cm.is_closed() {
@@ -14267,31 +14817,112 @@ async fn start_ipc(
             }
         }
     }
-    if stream.is_none() {
-        bail!("Failed to connect to connection manager");
-    }
+    Ok(OpenCm {
+        stream: stream.ok_or_else(|| anyhow!("Failed to connect to connection manager"))?,
+        #[cfg(target_os = "linux")]
+        peer_identity: cm_peer_identity
+            .ok_or_else(|| anyhow!("missing authenticated _cm peer identity"))?,
+    })
+}
 
-    let mut stream = stream.ok_or(anyhow!("none stream"))?;
-    #[cfg(target_os = "linux")]
-    let _cm_peer_identity_registration = register_cm_peer_identity_for_conn(
-        conn_id,
-        &cm_auth_token,
-        cm_peer_identity.ok_or_else(|| anyhow!("missing authenticated _cm peer identity"))?,
-    )?;
-    bootstrap_complete
-        .send(())
-        .map_err(|_| anyhow!("connection-manager bootstrap owner disappeared"))?;
-    #[cfg(target_os = "linux")]
-    if headless_cm {
-        tx_stream_ready
-            .send(())
-            .map_err(|_| anyhow!("Linux headless CM readiness receiver disappeared"))?;
+/// How the work of a connection manager for a session has ended.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+enum CmEnd {
+    SessionOver,
+    /// Its process has ended or takes nothing any more. The message did not reach it.
+    Lost(hbb_common::anyhow::Error, Option<ipc::Data>),
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+// Bridges the messages between a session and its connection manager, and gets another one when it is lost.
+async fn start_ipc<C: CmSource>(
+    mut cm_source: C,
+    rx_to_cm: mpsc::Receiver<ipc::Data>,
+    mut cm_terminal: oneshot::Receiver<crate::ui_cm_interface::CmConnectionTerminal>,
+    tx_from_cm: crate::ui_cm_interface::CmEgressSender,
+    #[cfg(target_os = "linux")] mut tx_stream_ready: Option<oneshot::Sender<()>>,
+    conn_id: i32,
+    cm_auth_token: String,
+    bootstrap_complete: oneshot::Sender<()>,
+    mut without_cm: WithoutCm,
+) -> ResultType<()>
+where
+    C::Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use hbb_common::anyhow::anyhow;
+    let mut rx_to_cm = CmBacklog::new(rx_to_cm);
+    let mut bootstrap_complete = Some(bootstrap_complete);
+    loop {
+        let cm = loop {
+            match cm_source.open(&mut rx_to_cm).await {
+                Ok(cm) => break cm,
+                Err(err) => without_cm.goes_on(&mut rx_to_cm, err, C::RETRY_SECONDS).await?,
+            }
+        };
+        let opened = Instant::now();
+        #[cfg(target_os = "linux")]
+        let _cm_peer_identity_registration = register_cm_peer_identity_for_conn(
+            conn_id,
+            &cm_auth_token,
+            cm.peer_identity,
+        )?;
+        if let Some(bootstrap_complete) = bootstrap_complete.take() {
+            bootstrap_complete
+                .send(())
+                .map_err(|_| anyhow!("connection-manager bootstrap owner disappeared"))?;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(tx_stream_ready) = tx_stream_ready.take() {
+            tx_stream_ready
+                .send(())
+                .map_err(|_| anyhow!("Linux headless CM readiness receiver disappeared"))?;
+        }
+        let mut stream = cm.stream;
+        let end = serve_cm(
+            &mut stream,
+            &mut rx_to_cm,
+            &mut cm_terminal,
+            &tx_from_cm,
+            conn_id,
+            &cm_auth_token,
+        );
+        let (err, undelivered) = match end.await? {
+            CmEnd::SessionOver => return Ok(()),
+            CmEnd::Lost(err, undelivered) => (err, undelivered),
+        };
+        if matches!(without_cm, WithoutCm::Ends) {
+            return Err(err);
+        }
+        rx_to_cm.begin_again(undelivered);
+        // Nobody at this computer could end a call now.
+        tx_from_cm.send(Data::CmLost)?;
+        if opened.elapsed().as_secs_f32() < C::RETRY_SECONDS {
+            without_cm.goes_on(&mut rx_to_cm, err, C::RETRY_SECONDS).await?;
+        } else {
+            log::error!("The connection manager is lost, and the next one takes its place: {err}");
+            rx_to_cm.sleep(1.).await;
+        }
     }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+async fn serve_cm<S>(
+    stream: &mut ipc::ConnectionTmpl<S>,
+    rx_to_cm: &mut CmBacklog,
+    cm_terminal: &mut oneshot::Receiver<crate::ui_cm_interface::CmConnectionTerminal>,
+    tx_from_cm: &crate::ui_cm_interface::CmEgressSender,
+    conn_id: i32,
+    cm_auth_token: &str,
+) -> ResultType<CmEnd>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use hbb_common::anyhow::anyhow;
     let mut cm_file_response_enabled = false;
     loop {
         tokio::select! {
             biased;
-            terminal = &mut cm_terminal => {
+            terminal = &mut *cm_terminal => {
                 let terminal = terminal
                     .map_err(|_| anyhow!("connection-manager terminal owner disappeared"))?
                     .into_data();
@@ -14300,7 +14931,7 @@ async fn start_ipc(
                     stream.send(&terminal),
                 )
                 .await??;
-                return Ok(());
+                return Ok(CmEnd::SessionOver);
             }
             event = async {
                 tokio::select! {
@@ -14311,7 +14942,7 @@ async fn start_ipc(
             hbb_common::futures::future::Either::Left(res) => {
                 match res {
                     Err(err) => {
-                        return Err(err.into());
+                        return Ok(CmEnd::Lost(err.into(), None));
                     }
                     Ok(Some(data)) => {
                         match data {
@@ -14324,7 +14955,7 @@ async fn start_ipc(
                                 if !cm_file_response_enabled
                                     || !cm_file_response_matches_connection(
                                         conn_id,
-                                        &cm_auth_token,
+                                        cm_auth_token,
                                         envelope.conn_id,
                                         &envelope.cm_auth_token,
                                     )
@@ -14351,7 +14982,8 @@ async fn start_ipc(
                         }
                     }
                     Ok(None) => {
-                        bail!("authenticated connection-manager IPC stream ended");
+                        let err = anyhow!("authenticated connection-manager IPC stream ended");
+                        return Ok(CmEnd::Lost(err, None));
                     }
                 }
             }
@@ -14387,11 +15019,13 @@ async fn start_ipc(
                                 )
                                 .await??;
                         } else {
-                            timeout(
+                            let sent = timeout(
                                 CM_IPC_COMMAND_SEND_TIMEOUT_MS,
                                 stream.send(&data),
-                            )
-                            .await??;
+                            );
+                            if let Err(err) = sent.await.map_err(Into::into).and_then(|sent| sent) {
+                                return Ok(CmEnd::Lost(err, Some(data)));
+                            }
                         }
                     }
                     None => {

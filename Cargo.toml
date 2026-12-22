@@ -238,6 +238,7 @@ exclude = ["vdi/host"]
 [patch.crates-io]
 libsodium-sys = { path = "libs/libsodium-sys" }
 libxdo-sys = { path = "libs/libxdo-sys-stub" }
+mio = { path = "libs/mio" }
 protobuf = { path = "libs/protobuf" }
 
 [patch."https://github.com/rustdesk-org/nokhwa.git"]

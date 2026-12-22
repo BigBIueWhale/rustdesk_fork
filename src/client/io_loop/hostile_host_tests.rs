@@ -504,6 +504,30 @@ async fn only_the_displays_that_the_viewer_wants_get_a_decoder() {
     }
 }
 
+/// A host up to hardened.6 names the display that was the main one when its server process began, and begins to capture
+/// it. When it is gone, the viewer has to ask for another one, or every attempt to control that computer ends the same.
+#[tokio::test(flavor = "current_thread")]
+async fn a_host_that_begins_with_a_display_that_is_gone_is_asked_for_the_first_one() {
+    for (named, is_gone) in [(15, false), (16, true), (-1, true)] {
+        let (mut viewer, mut host) = keyed_pair().await;
+        let mut remote = remote(ConnType::DEFAULT_CONN);
+        let sent = exchange(&mut remote, &mut viewer, &mut host, &login(named)).await;
+        assert!(remote.handler.ui_handler.take_errors().is_empty());
+        assert_eq!(remote.wanted_displays, HashSet::from([if is_gone { 0 } else { 15 }]));
+        let asked: Vec<_> = sent
+            .iter()
+            .filter_map(|message| match message.misc().union.as_ref()? {
+                misc::Union::SwitchDisplay(switch) => Some(("switch", vec![switch.display, switch.width])),
+                misc::Union::CaptureDisplays(capture) => Some(("capture", capture.set.clone())),
+                misc::Union::RefreshVideoDisplay(display) => Some(("refresh", vec![*display])),
+                _ => None,
+            })
+            .collect();
+        let expected = [("switch", vec![0, 0]), ("capture", vec![0]), ("refresh", vec![0])];
+        assert_eq!(asked, if is_gone { &expected[..] } else { &[] });
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_display_without_memory_is_asked_for_again_when_there_is_enough() {
     let (mut viewer, _host) = keyed_pair().await;
@@ -593,6 +617,165 @@ async fn a_listing_with_an_escaping_name_ends_its_download() {
     let sent = exchange(&mut remote, &mut viewer, &mut host, &listing(371, &names)).await;
     assert!(sent.is_empty(), "{sent:?}");
     assert_eq!(remote.write_jobs[0].files().len(), names.len());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_request_for_too_much_of_a_file_has_an_answer() {
+    let (mut viewer, mut host) = keyed_pair().await;
+    let request = |cb_requested| clip(clipboard::ClipboardFile::FileContentsRequest {
+        stream_id: 5, list_index: 0, dw_flags: 2, n_position_low: 0, n_position_high: 0, cb_requested,
+        have_clip_data_id: false, clip_data_id: 0,
+    });
+    let refused = clip(clipboard::ClipboardFile::FileContentsResponse {
+        msg_flags: clipboard::RESPONSE_FAIL, stream_id: 5, requested_data: vec![] });
+    for (conn_type, answers) in [(ConnType::DEFAULT_CONN, vec![refused]), (ConnType::FILE_TRANSFER, vec![])] {
+        let mut remote = remote(conn_type);
+        let sent = exchange(&mut remote, &mut viewer, &mut host, &request(100_000_000)).await;
+        assert_eq!(sent, answers, "{conn_type:?}");
+    }
+}
+
+fn asks(action: file_action::Union) -> Data {
+    let mut message = Message::new();
+    message.set_file_action(FileAction { union: Some(action), ..Default::default() });
+    Data::FileMessage(message)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_host_lists_only_the_folders_that_were_asked_for() {
+    let (mut viewer, mut host) = keyed_pair().await;
+    let mut empty_dirs = Message::new();
+    empty_dirs.mut_file_response().set_empty_dirs(ReadEmptyDirsResponse {
+        path: "/srv".to_owned(),
+        empty_dirs: vec![FileDirectory { path: "/srv/a".to_owned(), ..Default::default() }],
+        ..Default::default()
+    });
+    for conn_type in [ConnType::DEFAULT_CONN, ConnType::VIEW_CAMERA, ConnType::TERMINAL, ConnType::PORT_FORWARD] {
+        let mut remote = remote(conn_type);
+        for message in [&listing(0, &["a"]), &listing(371, &["a"]), &empty_dirs] {
+            exchange(&mut remote, &mut viewer, &mut host, message).await;
+        }
+        assert!(remote.handler.ui_handler.take_file_lists().is_empty(), "{conn_type:?}");
+        assert_eq!(remote.handler.ui_handler.empty_folder_lists(), 0, "{conn_type:?}");
+    }
+
+    let mut remote = remote(ConnType::FILE_TRANSFER);
+    let ui = remote.handler.ui_handler.clone();
+    // The home folder comes without a question, but once.
+    for _ in 0..2 {
+        exchange(&mut remote, &mut viewer, &mut host, &listing(0, &["home"])).await;
+    }
+    exchange(&mut remote, &mut viewer, &mut host, &listing(9, &["a"])).await;
+    exchange(&mut remote, &mut viewer, &mut host, &empty_dirs).await;
+    assert_eq!(ui.take_file_lists(), [(0, 1)]);
+    assert_eq!(ui.empty_folder_lists(), 0);
+
+    // Each question has its answer, also if several wait.
+    for path in ["/srv", "/srv/a"] {
+        let question = ReadDir { path: path.to_owned(), ..Default::default() };
+        assert!(remote.handle_msg_from_ui(asks(file_action::Union::ReadDir(question)), &mut viewer).await);
+    }
+    let question = ReadEmptyDirs { path: "/srv".to_owned(), ..Default::default() };
+    assert!(remote.handle_msg_from_ui(asks(file_action::Union::ReadEmptyDirs(question)), &mut viewer).await);
+    let question = Data::RemoveDirAll((9, "/srv/a".to_owned(), true, true));
+    assert!(remote.handle_msg_from_ui(question, &mut viewer).await);
+    for _ in 0..3 {
+        exchange(&mut remote, &mut viewer, &mut host, &listing(0, &["a", "b"])).await;
+        exchange(&mut remote, &mut viewer, &mut host, &listing(9, &["a", "b", "c"])).await;
+        exchange(&mut remote, &mut viewer, &mut host, &empty_dirs).await;
+    }
+    assert_eq!(ui.take_file_lists(), [(0, 2), (9, 3), (0, 2)]);
+    assert_eq!(ui.empty_folder_lists(), 1);
+
+    // Two bytes are enough for a file without a name, and the window would need a thousand for it.
+    let question = ReadDir { path: "/srv".to_owned(), ..Default::default() };
+    assert!(remote.handle_msg_from_ui(asks(file_action::Union::ReadDir(question)), &mut viewer).await);
+    exchange(&mut remote, &mut viewer, &mut host, &listing(0, &["a", ""])).await;
+    assert!(ui.take_file_lists().is_empty());
+    assert_eq!(ui.take_folder_errors().len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_list_that_would_fill_the_memory_is_not_shown() {
+    let (mut viewer, mut host) = keyed_pair().await;
+    for (files, shown, errors) in [(MAX_SHOWN_FILES, vec![(0, MAX_SHOWN_FILES)], 0), (MAX_SHOWN_FILES + 1, vec![], 1)] {
+        // The home folder, which comes without a question.
+        let mut remote = remote(ConnType::FILE_TRANSFER);
+        exchange(&mut remote, &mut viewer, &mut host, &listing(0, &vec!["a"; files])).await;
+        assert_eq!(remote.handler.ui_handler.take_file_lists(), shown);
+        assert_eq!(remote.handler.ui_handler.take_folder_errors().len(), errors);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_changed_display_has_no_more_than_a_first_one() {
+    let (mut viewer, mut host) = keyed_pair().await;
+    let mut remote = remote(ConnType::DEFAULT_CONN);
+    let resolution = |width, height| Resolution { width, height, ..Default::default() };
+    let mut resolutions = vec![resolution(0, 0), resolution(-1, 700), resolution(1920, 1080)];
+    resolutions.resize(1_000_000, resolution(800, 600));
+    let mut message = Message::new();
+    message.mut_misc().set_switch_display(SwitchDisplay {
+        x: i32::MIN,
+        width: i32::MAX,
+        height: -1,
+        resolutions: Some(SupportedResolutions { resolutions, ..Default::default() }).into(),
+        original_resolution: Some(resolution(i32::MAX, 5)).into(),
+        ..Default::default()
+    });
+    exchange(&mut remote, &mut viewer, &mut host, &message).await;
+    let shown = remote.handler.ui_handler.switched_display().unwrap();
+    assert_eq!((shown.x, shown.width, shown.height),
+        (-MAX_PEER_DISPLAY_ORIGIN_ABS, MAX_PEER_DISPLAY_DIMENSION, 0));
+    assert!(shown.original_resolution.is_none());
+    assert_eq!(shown.resolutions.resolutions.len(), MAX_PEER_INFO_RESOLUTIONS - 2);
+    assert_eq!(shown.resolutions.resolutions[0], resolution(1920, 1080));
+
+    let mut message = Message::new();
+    let honest = SwitchDisplay {
+        display: 0,
+        x: -1920,
+        y: 40,
+        width: 1920,
+        height: 1080,
+        resolutions: Some(SupportedResolutions {
+            resolutions: vec![resolution(1920, 1080), resolution(1280, 720)], ..Default::default() }).into(),
+        original_resolution: Some(resolution(0, 0)).into(),
+        ..Default::default()
+    };
+    message.mut_misc().set_switch_display(honest.clone());
+    exchange(&mut remote, &mut viewer, &mut host, &message).await;
+    assert_eq!(remote.handler.ui_handler.switched_display(), Some(honest));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_host_cannot_fill_the_memory_with_errors_and_names() {
+    let (mut viewer, mut host) = keyed_pair().await;
+    let mut remote = remote(ConnType::FILE_TRANSFER);
+    let ui = remote.handler.ui_handler.clone();
+    let long = "x".repeat(1024 * 1024);
+    for folder in [None, Some("/srv".to_owned())] {
+        let mut message = Message::new();
+        message.mut_file_response().set_error(FileTransferError {
+            id: 5, error: long.clone(), folder, ..Default::default() });
+        exchange(&mut remote, &mut viewer, &mut host, &message).await;
+    }
+    let shown = [ui.take_errors(), ui.take_folder_errors()].concat();
+    assert_eq!(shown.len(), 2);
+    assert!(shown.iter().all(|error| error.len() < 2 * crate::peer_text::MAX_PEER_UI_TEXT_BYTES));
+
+    let changed = |id| {
+        let mut message = fs::new_file_error(id, "", -1);
+        message.mut_file_response().mut_error().changed_names = Some(hbb_common::message_proto::ChangedNames {
+            count: 1, name: "a:b".to_owned(), stored: "a_b".to_owned(), ..Default::default() }).into();
+        message
+    };
+    remote.write_jobs.push(fs::TransferJob::new_write(6, fs::JobType::Generic, "/srv".to_owned(),
+        std::env::temp_dir().join("never-written"), 0, false, true, true));
+    for id in 6..100 {
+        exchange(&mut remote, &mut viewer, &mut host, &changed(id)).await;
+    }
+    assert_eq!(remote.changed_names.keys().collect::<Vec<_>>(), [&6]);
 }
 
 #[tokio::test(flavor = "current_thread")]

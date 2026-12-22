@@ -120,7 +120,7 @@ class _DirectListenerStatusWidgetState
     final former = port.former;
     if (former == null) return chosen;
     return port.isOpen
-        ? '$chosen. ${about('Port {} stays open too until somebody has logged in on the new one from the internet.', former)}'
+        ? '$chosen. ${port.explain(translate)}'
         : '${about('Reachable on port {}', former)}. ${about('Port {} does not open.', port.chosen)}';
   }
 

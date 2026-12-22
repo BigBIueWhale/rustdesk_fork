@@ -658,6 +658,11 @@ class _RecordingState extends State<_Recording>
             model: gFFI.serverModel.incomingRecordingSetting,
             translate: translate,
             fixed: isOptionFixed(kOptionAllowAutoRecordIncoming),
+            commandFor: isWindows
+                ? (enabled) =>
+                    '${translate('Administrator rights are needed for this.')} PowerShell:\n'
+                    '& "${Platform.resolvedExecutable}" --option $kOptionAllowAutoRecordIncoming ${enabled ? 'Y' : 'N'}'
+                : null,
           ).marginOnly(left: _kCheckBoxLeftMargin),
         if (!bind.isOutgoingOnly())
           AnimatedBuilder(

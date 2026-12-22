@@ -193,6 +193,10 @@ pub(crate) fn note_login(port: u16) -> ResultType<()> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn ask_service(request: ServiceIpcRequest, limit_ms: u64) -> ResultType<ServiceIpcResponse> {
+    ask(request, limit_ms).await
+}
+
+pub(super) async fn ask(request: ServiceIpcRequest, limit_ms: u64) -> ResultType<ServiceIpcResponse> {
     let mut stream = super::connect_service(SERVICE_IPC_REQUEST_TIMEOUT_MS).await?;
     stream
         .send_service_request_timeout(&request, SERVICE_IPC_REQUEST_TIMEOUT_MS)

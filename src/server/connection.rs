@@ -35,6 +35,10 @@ mod latency_probe;
 use latency_probe::LatencyProbe;
 mod old_viewer;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod cm_backlog;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use cm_backlog::CmBacklog;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod paste_hold;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use paste_hold::PasteHold;
@@ -6545,12 +6549,17 @@ impl Connection {
             return;
         }
         #[cfg(target_os = "android")]
-        let mut cm_channel = Some(Box::pin(run_channel(
-            rx_to_cm,
-            cm_terminal_rx,
-            tx_from_cm,
-            conn.android_server_generation,
-        )));
+        let mut cm_channel = {
+            // A task of its own: this loop waits until there is room for a block of a file, and nobody
+            // would make room meanwhile. It ends when the connection drops its sender.
+            let task = tokio::spawn(run_channel(
+                rx_to_cm,
+                cm_terminal_rx,
+                tx_from_cm,
+                conn.android_server_generation,
+            ));
+            Some(Box::pin(async move { task.await? }))
+        };
         #[cfg(not(target_os = "android"))]
         let mut cm_channel = None::<std::future::Pending<hbb_common::ResultType<()>>>;
         #[cfg(target_os = "android")]
@@ -7126,8 +7135,9 @@ impl Connection {
                 },
                 _ = second_timer.tick() => {
                     // The peer can be gone without a notice. Its files are saved, and its next session finds
-                    // the unfinished one free.
-                    if !conn.cm_write_jobs.is_empty() {
+                    // the unfinished one free. The tick leaves the queue to them, because the next one comes soon.
+                    let is_queue_empty = conn.tx_to_cm.capacity() == conn.tx_to_cm.max_capacity();
+                    if !conn.cm_write_jobs.is_empty() && is_queue_empty {
                         if let Err(error) = conn.send_fs(ipc::FS::WriteTick).await {
                             log::warn!("#{id}: the files in progress are not looked after: {error}");
                         }
@@ -10555,16 +10565,16 @@ impl Connection {
                             let sessions = crate::platform::get_available_sessions(false);
                             if crate::platform::is_installed()
                                 && crate::platform::is_share_rdp()
-                                && raii::AuthedConnID::non_port_forward_conn_count() == 1
-                                && sessions.len() > 1
                                 && current_process_sid != sid
                                 && sessions.iter().any(|e| e.sid == sid)
-                                && self.is_authed_remote_conn()
                             {
-                                log::warn!(
-                                    "Rejected Windows session switch request: service-owned session switching requires a receiver-authorized capability"
-                                );
-                                return true;
+                                if self.is_authed_remote_conn() && raii::AuthedConnID::conn_count() == 1 {
+                                    // The service ends this process to serve the other session, and the
+                                    // viewer comes back by itself. Until then it sees this one.
+                                    crate::platform::windows::ask_for_session(sid);
+                                } else {
+                                    self.explain_session_stays().await;
+                                }
                             }
                             if self.file_transfer.is_some() {
                                 if let Some((dir, show_hidden)) = self.delayed_read_dir.take() {
@@ -11220,6 +11230,20 @@ impl Connection {
             );
         }
         true
+    }
+
+    #[cfg(windows)]
+    async fn explain_session_stays(&mut self) {
+        let mut msg_out = Message::new();
+        msg_out.set_message_box(MessageBox {
+            msgtype: "custom-nook-nocancel-hasclose".to_owned(),
+            title: "Windows session".to_owned(),
+            text: "The Windows session stays the same. Only remote control can change it, and only while nothing \
+                else is connected to this computer, such as files or a tunnel."
+                .to_owned(),
+            ..Default::default()
+        });
+        self.send(msg_out).await;
     }
 
     #[cfg(windows)]
@@ -14081,7 +14105,7 @@ pub(crate) async fn connect_authenticated_cm(
 // - Resolve target CM socket (headless/non-headless, optional UID-scoped path on Linux).
 // - Start CM when missing, then bridge bidirectional messages between this task and CM IPC.
 async fn start_ipc(
-    mut rx_to_cm: mpsc::Receiver<ipc::Data>,
+    rx_to_cm: mpsc::Receiver<ipc::Data>,
     mut cm_terminal: oneshot::Receiver<crate::ui_cm_interface::CmConnectionTerminal>,
     tx_from_cm: crate::ui_cm_interface::CmEgressSender,
     #[cfg(target_os = "linux")] rx_desktop_ready: oneshot::Receiver<()>,
@@ -14092,6 +14116,7 @@ async fn start_ipc(
     bootstrap_complete: oneshot::Sender<()>,
 ) -> ResultType<()> {
     use hbb_common::anyhow::anyhow;
+    let mut rx_to_cm = CmBacklog::new(rx_to_cm);
 
     // On a normal desktop the connection-manager (`--cm`) runs in the console user's session, so we
     // wait until that user has logged in (`is_prelogin()` clears) before spawning it. But on a
@@ -14112,7 +14137,7 @@ async fn start_ipc(
         if !crate::platform::is_prelogin() {
             break false;
         }
-        sleep(1.).await;
+        rx_to_cm.sleep(1.).await;
     };
     #[cfg(not(target_os = "linux"))]
     let headless_cm = false;
@@ -14237,7 +14262,7 @@ async fn start_ipc(
                                 res = Some(err);
                             }
                         }
-                        sleep(1.).await;
+                        rx_to_cm.sleep(1.).await;
                     }
                     if let Some(err) = res {
                         return Err(err);
@@ -14272,7 +14297,7 @@ async fn start_ipc(
                 if rx_to_cm.is_closed() {
                     bail!("connection owner closed while waiting for connection-manager startup");
                 }
-                sleep(0.3).await;
+                rx_to_cm.sleep(0.3).await;
                 #[cfg(target_os = "linux")]
                 {
                     if let Some(uid) = cm_uid {
@@ -15386,6 +15411,11 @@ mod raii {
         }
 
         #[cfg(windows)]
+        #[cfg(windows)]
+        pub fn conn_count() -> usize {
+            AUTHED_CONNS.lock().unwrap().iter().filter(|c| c.is_live()).count()
+        }
+
         pub fn non_port_forward_conn_count() -> usize {
             AUTHED_CONNS
                 .lock()

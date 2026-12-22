@@ -3,7 +3,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
     [
         ("Status", "Estat"),
         ("Your Desktop", "Aquest ordinador"),
-        ("desk_tip", "Es pot accedir a aquest equip mitjançant les credencials:"),
+        ("desk_tip", "Es pot accedir a aquest equip amb la seva adreça i aquesta contrasenya."),
         ("Password", "Contrasenya"),
         ("Ready", "Preparat."),
         ("Established", "S'ha establert."),

@@ -5871,6 +5871,35 @@ counts, per-run hashes, and superseded designs remain in Git history beginning w
 R-S11i, R-S16, R-S19, and Appendix C #25-#29 of `requirements.html`. The index below is retained for
 requirement and verifier traceability; it does not upgrade source evidence into native behavior.
 
+### Linux: the service neither limits nor locks out its owner (R-D3a, R-S11a); installed test OPEN
+
+- The server child sets no `no_new_privs`, and the unit has no capability, system-call, address-family, task or
+  memory limit and no mount namespace. Before, `sudo` failed in the terminal and pasted files never reached the
+  desktop. `PATH` and the language of the system reach the child.
+- A login no longer asks the root service for the recording setting. A child that cannot learn it at its start works
+  without recording and keeps asking. A saved change that does not reach the child is reported as uncertain; the
+  child then learns it at the next status query or at its next start.
+- The three sockets of the service refuse other accounts by the kernel's peer UID before a place is taken, and
+  clients wait while the queue is full. Before, any local account could stop logins and the start of the child.
+- The child starts with `fs.suid_dumpable=2`, which Ubuntu's crash handler sets at every start. Before, the service
+  never ran on an ordinary Ubuntu desktop. No signal reaches the forked child between its UID change and the end of
+  its core dumps, so a program of the desktop's account gets no core of the supervisor's memory.
+- A stop of the unit ends the supervisor, its server child and their helpers, but not the owner's programs
+  (`KillMode=process`), so `sudo apt install ./rustdesk.deb` in the RustDesk terminal lives to start the new version.
+  The unit has no limit on tasks. The package depends on `fuse3 | fuse`, which pasting files needs.
+- When logind names no display, as in GNOME sessions on Xorg, the X server is found on kernels before 6.5 too, and
+  also when it runs outside of the session's own cgroup. Before, Debian 12 and Ubuntu 22.04 showed no picture.
+- Without its own mount namespace the service also accepts the processes of the desktop again (R-S11ht) and learns the
+  X11 cookie file of SDDM and of LightDM from their environment.
+- `--debian-maintainer-tests` starts the shipped unit and one with the former settings under a real systemd, and
+  looks from outside for files that their processes mount.
+- Open: `--linux-service-owner-access-tests` on an installed service (logins under a flood by another account, `sudo`,
+  a mount that the desktop sees); an update from the RustDesk terminal in the VM; `dpkg -i` there dies when the
+  terminal hangs up and leaves the service stopped, so the package has to finish such a change by itself; the pinned
+  closure of the package's dependencies (`stage-debian-runtime-candidate.py`) lacks `fuse3` and has to be fetched
+  again; a program that runs as the desktop's own account can still occupy the places of the settings sockets, which
+  no longer affects a login.
+
 ### Credential action authority — R-S11ia through R-S11io
 
 **Source implemented; complete installed/native acceptance remains OPEN for all fifteen actions.**
@@ -12976,7 +13005,7 @@ sandbox implementation and checker-repair history remain in Git.
     authority. The historical numeric-PID fallback is deleted.
   - Launch derives the principal from the selected numeric UID, opens the exact executable before
     a non-root credential transition, clears ambient environment and descriptors, supplies only
-    the passwd-derived principal plus selected-desktop state, sets no-new-privileges, binds parent
+    the passwd-derived principal, selected-desktop state, `PATH` and the language, binds parent
     death across exec, and publishes the record before the child is resumed.
   - The package's systemd, SysV, OpenRC, runit, and manual integrations all start the same
     foreground `/usr/bin/rustdesk --service` supervisor. Manager containment is additional;
@@ -13633,14 +13662,12 @@ sandbox implementation and checker-repair history remain in Git.
   `rustdesk-service-child` is a byte-identical root:root 0711 image. Before privilege
   drop, root opens the fixed running primary and no-follow child objects, proves
   protected ancestry, owner/mode/length, streaming byte equality and selected child
-  inode, and requires `fs.suid_dumpable=0`. A root-owned execute-only manual service
-  may use its current inode. The final image verifies it began nondumpable, reasserts
+  inode, and requires `fs.suid_dumpable` 0 or 2. A root-owned execute-only manual service
+  may use its current inode. The final image verifies it began closed to its user, sets
   and reads back `PR_SET_DUMPABLE(0)`, emits a bounded readiness marker and stops.
   Root durably publishes its exact child record before resuming it; root-principal
   children share this stop/publication boundary. Metadata, policy, marker, identity,
-  record, resume and cleanup failures refuse launch. The systemd unit excludes the
-  `ptrace` syscall and `@debug`; retained `CAP_SYS_PTRACE` permits root's exact-child
-  proof and does not replace nondumpability. The unsupervised fixture is debug-only,
+  record, resume and cleanup failures refuse launch. The unsupervised fixture is debug-only,
   false in release, and absent from the supervisor's cleared environment. Native
   same-UID inspection denial and installed startup/change/restart convergence remain
   unproved by the historical compiler and component tests.
@@ -19326,65 +19353,13 @@ handle cleanup, sustained lifecycle soak, cross-version behavior, cold release
 equality, independent reproduction, causation, and external review remain
 STOP-SHIP.
 
-### R-S11hs/R-S11e-256 — exact-session X11 empty-Display recovery
+### R-S11hs/R-S11e-256 — the display of a session for which logind names none; installed test OPEN
 
-**State.** Source recovery is implemented, including the follow-up correction
-for X servers that legitimately retain root. Exact native compilation,
-installed GDM/Xorg execution, artifacts, independent reproduction, and external
-review remain open.
-
-**Boundary and implementation.** The exact selected logind session supplies one
-typed `Display` plus canonical `session-<id>.scope`. A nonempty canonical local
-display is final; malformed, remote, or unavailable nonempty data fails closed.
-Only explicit emptiness admits a bounded `/tmp/.X11-unix` recovery. The
-directory must be root-owned and sticky, names must be canonical `X<decimal>`,
-the candidate set is capped at 64, each nonblocking connection receives at most
-25 ms within one 500 ms total deadline, and exactly one validated display must
-remain.
-
-The X-server principal may be the selected UID or root. Supporting root is
-required because the supported Xorg wrapper may retain privilege when hardware
-access requires it. Pathname owner, `SO_PEERCRED` UID, and credential-PID
-process owner must agree exactly. The connected peer must additionally yield a
-live `SO_PEERPIDFD`; two bounded cgroup-v2 reads must be identical and terminate
-at the selected session's exact scope; and the pathname device, inode, type, and
-owner must survive revalidation. Missing kernel support, another UID, owner
-mismatch, PID reuse, exit, malformed/changing/deleted/descendant/foreign scope,
-timeout, overflow, no match, or ambiguity returns no display. Process-name or
-environment endpoint discovery, `w`, Xorg argv, hostname rewriting,
-cross-owner pathname trust, and invented `:0` remain absent.
-
-A process-supplied Xauthority path is only a credential hint: it must be
-absolute and control-free and come from the same admitted process record as a
-display naming the selected X server. Otherwise Xlib uses the selected user's
-standard home authority, with only the selected-UID GDM runtime authority file
-retained as an explicit fallback.
-
-**Evidence.** The original empty-`Display` implementation is at
-`da827ab3ce59372a7fab7e8a6b96b516d77fbb38`. Subsequent review against GDM's
-`-displayfd` launch and Xorg's supported root-retaining wrapper mode found and
-removed its selected-UID-only availability assumption. Pure regressions cover
-typed empty-display scope, canonical names, selected-user/root principal
-admission, unrelated-UID refusal, exact terminal scope, and ambiguity. The
-focused gate binds the ownership conjunction and legacy-fallback absence. These
-checks do not execute Xorg or prove capture.
-
-**Open evidence.** Compile and run the exact current source, then install the
-exact Debian artifact in disposable Linux VMs covering both unprivileged Xorg
-and root-retaining Xorg, with logind `Display` empty and populated. Admit only
-the exact selected session; reject foreign scopes, every pathname/peer/process
-ownership mismatch, unrelated UIDs, stale/replaced sockets, dead/reused
-peers, unsupported pidfd, and multiple displays. Exercise service restart and
-desktop replacement, actual capture and control, and bound discovery/CPU/
-memory/descriptor cleanup. Cold R-B2/R-B10 equality, independent reproduction,
-and external review remain STOP-SHIP.
-
-`SO_PEERPIDFD` entered upstream Linux in 6.5, while the disposable Debian 12
-base is from the 6.1 kernel family unless its package carries a backport. The
-supported-kernel matrix must therefore prove the option before this recovery is
-shippable. If it is absent, selecting and documenting a minimum kernel or
-designing one equally race-free older-kernel authority remains an explicit
-decision; numeric-PID inference is not an acceptable silent fallback.
+- A display that logind names is final. Only if it names none, the sockets in `/tmp/.X11-unix` are searched: at most
+  64, within 500 ms. The owner of the socket and the kernel's credential of its server must both be the user or root.
+- The server inside the session's cgroup comes first; without one, the only server of the user is taken. The kernel
+  does not have to know `SO_PEERPIDFD` (6.5).
+- Open: `--linux-service-owner-access-tests` on Debian 12 (kernel 6.1), and a root-retaining Xorg.
 
 ### R-S11ht/R-S11e-257 Linux desktop-selector namespace authority
 

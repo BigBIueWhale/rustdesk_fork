@@ -3898,13 +3898,17 @@ pub(crate) struct ServiceScopedIpcAuthorization {
 
 /// Whether the peer's account may use a service-scoped endpoint at all. It is asked before the
 /// peer occupies any budget and can only refuse; an admitted peer still needs the complete proof.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn service_scoped_ipc_peer_uid_is_admitted<T>(stream: &T, postfix: &str) -> bool
 where
     T: std::os::unix::io::AsRawFd,
 {
     let peer_uid = peer_uid_from_fd(stream.as_raw_fd());
+    #[cfg(target_os = "macos")]
     let active_uid = active_uid_fresh();
+    // What the service loop saw last. The complete proof refuses the same accounts by it.
+    #[cfg(target_os = "linux")]
+    let active_uid = active_uid_cached();
     let admitted = peer_uid.is_some_and(|uid| is_allowed_service_peer_uid(uid, active_uid));
     if !admitted {
         log_rejected_service_connection(postfix, peer_uid, active_uid);

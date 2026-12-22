@@ -6,7 +6,8 @@ real phone yet; see [the status](../HARDENING_STATUS.md#android).
 ## Set it up
 
 1. Install the app and [check it](RELEASE-VERIFICATION.md) before.
-2. On the page “Share screen”, open ⋮ at the top and set a password. Without one the phone does not listen.
+2. On the page “Share screen”, open ⋮ at the top and set a password. Take the one that RustDesk suggests: whoever steals the phone can try a thousand
+   passwords every second. Without a password the phone does not listen.
 3. Press “Start screen sharing”. Android asks whether the app may send notifications and always run in the background, which it needs to stay
    reachable, and then whether it may record the screen: this is what lets you see it.
 4. To control and not only see, switch on “RustDesk Input” in Android's settings for accessibility. If Android refuses because the app was

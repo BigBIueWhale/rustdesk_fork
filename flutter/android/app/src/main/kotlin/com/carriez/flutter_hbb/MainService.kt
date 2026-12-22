@@ -1092,20 +1092,26 @@ class MainService : Service() {
      * The owner at the other end sees the question and can answer it. Where Android ignores the answer
      * of an accessibility service, the question would only cover the screen. A notice offers it to a
      * person at the phone instead. Behind a locked screen both wait for [onUnlocked].
+     *
+     * Without Input Control nobody can answer from afar, and Android ignores the question of an app that is
+     * not in front. So the notice comes in any case.
      */
     private fun askForCapture() {
         if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
             return
         }
-        if (!ignoresTapsFromAfar() || !InputService.isOpen) {
+        val isSeen = InputService.isOpen
+        val canBeAnswered = isSeen && !ignoresTapsFromAfar()
+        if (canBeAnswered || !isSeen) {
             startActivity(captureQuestion())
-        } else {
-            showNotice(
-                this,
-                CAPTURE_NOTIFY_ID,
-                translate("A connected device sees this screen slowly and without sound. Tap to share it fully."),
-                captureQuestion(),
-            )
+        }
+        if (!canBeAnswered) {
+            val text = if (isSeen) {
+                "A connected device sees this screen slowly and without sound. Tap to share it fully."
+            } else {
+                "A connected device sees nothing of this screen. Tap to share it."
+            }
+            showNotice(this, CAPTURE_NOTIFY_ID, translate(text), captureQuestion())
         }
     }
 

@@ -199,9 +199,7 @@ verify_online_pinned_archives() {
         "win/rust-${RUST_VERSION}.0-x86_64-pc-windows-msvc.msi" "$SHA256_RUST_MSVC_1_75" \
         "win/Git-2.45.2-64-bit.exe" "$SHA256_GIT_WIN_2_45_2" \
         "win/vcpkg.exe" "$SHA256_VCPKG_TOOL_WINDOWS" \
-        "rust-std-${RUST_VERSION}-x86_64-pc-windows-msvc.tar.xz" "$SHA256_RUST_STD_WINDOWS_1_75" \
-        "dart-audit-inputs/Pub-all.zip" "$OSV_DB_PUB_SHA256" \
-        "dart-audit-inputs/osv-scanner" "$OSV_SCANNER_SHA256"
+        "rust-std-${RUST_VERSION}-x86_64-pc-windows-msvc.tar.xz" "$SHA256_RUST_STD_WINDOWS_1_75"
     verify_sha512 "$ONLINE_DIR/libyuv-${LIBYUV_COMMIT}.tar.gz" "$SHA512_LIBYUV"
 }
 

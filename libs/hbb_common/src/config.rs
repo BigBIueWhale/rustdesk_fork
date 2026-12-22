@@ -2076,8 +2076,20 @@ fn ipc_parent_dir_for_uid(uid: u32, postfix: &str) -> String {
         #[cfg(target_os = "macos")]
         format!("/tmp/{app_name}-service")
     } else {
+        #[cfg(target_os = "linux")]
+        if let Some(folder) = own_folder(Config::ipc_folder_from_service(uid), uid) {
+            return folder;
+        }
         format!("/tmp/{app_name}-{uid}")
     }
+}
+
+#[cfg(target_os = "linux")]
+fn own_folder(folder: String, uid: u32) -> Option<String> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let found = fs::symlink_metadata(&folder).ok()?;
+    (found.is_dir() && found.uid() == uid).then_some(folder)
 }
 
 macro_rules! serde_field_string {
@@ -5196,6 +5208,14 @@ impl Config {
             path.push(format!("ipc{postfix}"));
             path.to_str().unwrap_or("").to_owned()
         }
+    }
+
+    /// Where a server that the service starts for this account, and all other programs of the account,
+    /// have their sockets. In /tmp, any account could take the name first, and the server could not
+    /// start. Here only root can create something. Programs that run without the service still use /tmp.
+    #[cfg(target_os = "linux")]
+    pub fn ipc_folder_from_service(uid: u32) -> String {
+        format!("/run/{}-service/{uid}", *APP_NAME.read().unwrap())
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -9030,6 +9050,23 @@ unrelated = "preserved"
                 0o600
             );
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn only_a_folder_of_the_account_itself_takes_its_sockets() {
+        let uid = unsafe { libc::geteuid() } as u32;
+        let base = std::env::temp_dir().join(format!("rustdesk-folder-{}", std::process::id()));
+        let path = |name: &str| base.join(name).to_str().unwrap().to_owned();
+        fs::create_dir_all(path("own")).unwrap();
+        fs::write(path("file"), "").unwrap();
+        std::os::unix::fs::symlink(path("own"), path("link")).unwrap();
+        assert_eq!(own_folder(path("own"), uid), Some(path("own")));
+        assert_eq!(own_folder(path("own"), uid + 1), None);
+        for other in ["file", "link", "missing"] {
+            assert_eq!(own_folder(path(other), uid), None);
+        }
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

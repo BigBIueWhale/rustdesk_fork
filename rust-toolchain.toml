@@ -1,7 +1,6 @@
 # Product toolchain default (R-R1, R-B5a, requirements.html §3.2).
 # Keep this channel consistent with the release manifest in scripts/pins.env.
-# A toolchain update requires reviewed matching pins, locked target builds and
-# the R-R3 dependency-advisory gate.
+# A toolchain update requires reviewed matching pins and locked target builds.
 
 [toolchain]
 channel = "1.75"

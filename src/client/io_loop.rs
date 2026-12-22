@@ -3420,7 +3420,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             // the error handling until after the borrow scope ends.
                             let mut set_files_err = None;
                             if let Some(job) = fs::get_job(fd.id, &mut self.write_jobs) {
-                                log::info!("job set_files: {:?}", entries);
+                                log::info!("job {} lists {} files", fd.id, entries.len());
                                 if let Err(err) = self
                                     .handler
                                     .check_transferred_files(&entries, true)
@@ -3966,7 +3966,10 @@ impl<T: InvokeUiSession> Remote<T> {
                     // field 20) is excised with the portable run-mode — the host never sends
                     // it; the viewer-side status handler is removed too.
                     Some(misc::Union::SupportedEncoding(e)) => {
-                        log::info!("update supported encoding:{:?}", e);
+                        log::info!(
+                            "update supported encoding: {}",
+                            crate::peer_text::supported_encoding_for_log(&e)
+                        );
                         self.handler.lc.write().unwrap().supported_encoding = e;
                     }
                     Some(misc::Union::FollowCurrentDisplay(d_idx)) => {
@@ -4047,7 +4050,10 @@ impl<T: InvokeUiSession> Remote<T> {
                     if let Some(v) = config::HELPER_URL.get(&link as &str) {
                         link = v.to_string();
                     } else {
-                        log::warn!("Message box ignore link {} for security", &link);
+                        log::warn!(
+                            "Message box ignore link {} for security",
+                            hbb_common::log_field(&link)
+                        );
                         link = "".to_string();
                     }
                     self.handler

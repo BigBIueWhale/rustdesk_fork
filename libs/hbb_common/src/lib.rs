@@ -26,6 +26,8 @@ mod tcp_constructor_before_resolution_boundary;
 pub use env_logger;
 pub use log;
 pub mod bytes_codec;
+mod log_text;
+pub use log_text::log_field;
 pub use anyhow::{self, bail};
 pub use futures_util;
 pub mod config;
@@ -418,7 +420,7 @@ fn file_logger(
         } else {
             WriteMode::Direct
         })
-        .format(opt_format)
+        .format(log_text::format_record)
         .rotate(
             Criterion::AgeOrSize(Age::Day, 4 * 1024 * 1024),
             Naming::Timestamps,

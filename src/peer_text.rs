@@ -1,6 +1,9 @@
 use hbb_common::{
     log,
-    message_proto::{MessageBox, ScreenshotResponse},
+    message_proto::{
+        option_message::BoolOption, MessageBox, OptionMessage, ScreenshotResponse,
+        SupportedEncoding,
+    },
 };
 use std::time::{Duration, Instant};
 
@@ -133,6 +136,89 @@ pub fn bound_peer_login_error(error: String) -> String {
 
 pub fn bound_peer_notification_details(details: String) -> String {
     bound_peer_text(details, MAX_PEER_UI_TEXT_BYTES)
+}
+
+/// The codecs that a host says it can send, for the log.
+pub fn supported_encoding_for_log(encoding: &SupportedEncoding) -> String {
+    let SupportedEncoding {
+        h264,
+        h265,
+        vp8,
+        av1,
+        i444,
+        special_fields: _,
+    } = encoding;
+    format!(
+        "h264={h264} h265={h265} vp8={vp8} av1={av1} i444_vp9={} i444_av1={}",
+        i444.vp9, i444.av1
+    )
+}
+
+/// The options that a viewer sets with one message, for the log. Options it leaves alone are omitted.
+pub fn option_message_for_log(option: &OptionMessage) -> String {
+    // Without `..`, so that a new option cannot be forgotten here.
+    let OptionMessage {
+        image_quality,
+        lock_after_session_end,
+        show_remote_cursor,
+        privacy_mode,
+        block_input,
+        custom_image_quality,
+        disable_audio,
+        disable_clipboard,
+        enable_file_transfer,
+        supported_decoding,
+        custom_fps,
+        disable_keyboard,
+        follow_remote_cursor,
+        follow_remote_window,
+        disable_camera,
+        terminal_persistent,
+        show_my_cursor,
+        special_fields: _,
+    } = option;
+    let mut set = Vec::new();
+    for (name, value) in [
+        ("lock_after_session_end", lock_after_session_end),
+        ("show_remote_cursor", show_remote_cursor),
+        ("privacy_mode", privacy_mode),
+        ("block_input", block_input),
+        ("disable_audio", disable_audio),
+        ("disable_clipboard", disable_clipboard),
+        ("enable_file_transfer", enable_file_transfer),
+        ("disable_keyboard", disable_keyboard),
+        ("follow_remote_cursor", follow_remote_cursor),
+        ("follow_remote_window", follow_remote_window),
+        ("disable_camera", disable_camera),
+        ("terminal_persistent", terminal_persistent),
+        ("show_my_cursor", show_my_cursor),
+    ] {
+        if value.enum_value() != Ok(BoolOption::NotSet) {
+            set.push(format!("{name}={value:?}"));
+        }
+    }
+    if image_quality.value() != 0 {
+        set.push(format!("image_quality={image_quality:?}"));
+    }
+    if *custom_image_quality != 0 {
+        set.push(format!("custom_image_quality={custom_image_quality}"));
+    }
+    if *custom_fps != 0 {
+        set.push(format!("custom_fps={custom_fps}"));
+    }
+    if let Some(decoding) = supported_decoding.as_ref() {
+        set.push(format!(
+            "decoding=vp8:{},vp9:{},av1:{},h264:{},h265:{},prefer:{:?},chroma:{:?}",
+            decoding.ability_vp8,
+            decoding.ability_vp9,
+            decoding.ability_av1,
+            decoding.ability_h264,
+            decoding.ability_h265,
+            decoding.prefer,
+            decoding.prefer_chroma
+        ));
+    }
+    set.join(" ")
 }
 
 pub fn is_bounded_peer_screenshot_request_id(request_id: &str) -> bool {
@@ -306,6 +392,36 @@ mod tests {
         data.extend_from_slice(b"IEND");
         data.extend_from_slice(&0u32.to_be_bytes());
         data
+    }
+
+    #[test]
+    fn unknown_fields_of_the_peer_never_reach_the_log() {
+        const FIELD: u32 = 4_000;
+        let mut option = OptionMessage {
+            privacy_mode: BoolOption::Yes.into(),
+            block_input: hbb_common::protobuf::EnumOrUnknown::from_i32(371),
+            custom_fps: 30,
+            ..Default::default()
+        };
+        let mut encoding = SupportedEncoding {
+            vp8: true,
+            ..Default::default()
+        };
+        for unknown in [
+            option.special_fields.mut_unknown_fields(),
+            encoding.special_fields.mut_unknown_fields(),
+        ] {
+            unknown.add_length_delimited(FIELD, vec![b'x'; 1 << 20]);
+        }
+        assert_eq!(
+            option_message_for_log(&option),
+            "privacy_mode=Yes block_input=371 custom_fps=30"
+        );
+        assert_eq!(
+            supported_encoding_for_log(&encoding),
+            "h264=false h265=false vp8=true av1=false i444_vp9=false i444_av1=false"
+        );
+        assert_eq!(option_message_for_log(&OptionMessage::new()), "");
     }
 
     #[test]

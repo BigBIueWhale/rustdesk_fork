@@ -2804,7 +2804,11 @@ async fn handle_fs(
                 overwrite_detection,
             );
             if let Err(e) = job.set_files_with_limit(file_entries, get_max_validated_files()) {
-                log::warn!("Reject unsafe transfer file list for {}: {}", path, e);
+                log::warn!(
+                    "Reject unsafe transfer file list for {}: {}",
+                    hbb_common::log_field(&path),
+                    e
+                );
                 reject_write_job(responder, id, generation, file_num, e.to_string())?;
                 return Ok(None);
             }

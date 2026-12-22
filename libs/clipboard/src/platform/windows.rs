@@ -679,9 +679,9 @@ pub fn server_clip_file(
         }
         ClipboardFile::FormatList { format_list } => {
             log::debug!(
-                "server_format_list called, conn_id {}, format_list: {:?}",
+                "server_format_list called, conn_id {}, {} formats",
                 conn_id,
-                &format_list
+                format_list.len()
             );
             if descriptor_format_id(&format_list).is_none() {
                 log::debug!("ignored a clipboard format list without files from conn {conn_id}");

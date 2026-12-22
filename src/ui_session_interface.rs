@@ -1907,10 +1907,7 @@ impl<T: InvokeUiSession> Session<T> {
                 format!(r#"{},"auto_start": true}}"#, stripped).into()
             } else {
                 // unreachable in normal cases
-                log::warn!(
-                    "The last character is not '}}': {}, auto start is ignored on flutter",
-                    job_str
-                );
+                log::warn!("a saved transfer job is not an object, auto start is ignored on flutter");
                 Some(job_str.to_owned())
             }
         } else {
@@ -1939,7 +1936,7 @@ impl<T: InvokeUiSession> Session<T> {
                     is_reconnected,
                 );
                 cnt += 1;
-                log::info!("restore read_job: {:?}", job_str);
+                log::info!("restored a saved upload");
             }
         }
         for job_str in pc.transfer.write_jobs.iter() {
@@ -1952,7 +1949,7 @@ impl<T: InvokeUiSession> Session<T> {
                     is_reconnected,
                 );
                 cnt += 1;
-                log::info!("restore write_job: {:?}", job_str);
+                log::info!("restored a saved download");
             }
         }
         self.update_transfer_list();
@@ -2269,7 +2266,14 @@ impl<T: InvokeUiSession> Interface for Session<T> {
     }
 
     fn handle_peer_info(&self, mut pi: PeerInfo) {
-        log::debug!("handle_peer_info :{:?}", pi);
+        log::debug!(
+            "peer info: platform={}, version={}, displays={}, current_display={}, windows_sessions={}",
+            hbb_common::log_field(&pi.platform),
+            hbb_common::log_field(&pi.version),
+            pi.displays.len(),
+            pi.current_display,
+            pi.windows_sessions.sessions.len()
+        );
         self.lc.write().unwrap().peer_info = Some(pi.clone());
         if pi.current_display as usize >= pi.displays.len() {
             pi.current_display = 0;

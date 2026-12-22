@@ -26,6 +26,7 @@ import time
 
 SCRIPTS = Path(__file__).resolve().parent
 TREE = SCRIPTS.parent
+NEED = 5 * 1024 ** 3    # what the compiler takes for the main crate
 
 
 def load(name):
@@ -178,20 +179,21 @@ def git(*words, **options):
 def build_deb(commit, image, inputs, work):
     """Build once from nothing. Return the package."""
     fast.remove(work)
-    for name in ("src", "native", "flutter/up", "flutter/work", "flutter/all"):
-        (work / name).mkdir(parents=True)
+    (work / "src").mkdir(parents=True)
     source = subprocess.Popen(["/usr/bin/git", "--no-replace-objects", "-C", TREE, "archive", "--format=tar", commit],
                               stdout=subprocess.PIPE)
     subprocess.run(["tar", "-x", "-C", work / "src"], stdin=source.stdout, check=True)
     if source.wait():
         sys.exit("build: Git could not write out the commit")
-    # Flutter writes into its own directory. Let it do that in a layer that is new for every build.
+    # Flutter writes into its own directory. Let it do that in a layer that is new for every build. This also runs when
+    # the build starts again after it had to give way to a VM.
     layer = work / "flutter"
-    setup = f"mount -t overlay overlay -o userxattr,lowerdir={image}/opt/flutter,upperdir={layer}/up," \
+    setup = f"rm -rf {layer} {work}/native; mkdir -p {layer}/up {layer}/work {layer}/all {work}/native\n" \
+            f"mount -t overlay overlay -o userxattr,lowerdir={image}/opt/flutter,upperdir={layer}/up," \
             f"workdir={layer}/work {layer}/all"
     mounts = [*inside(image), *inputs, "--bind", work / "src", "/src", "--bind", work / "native", "/native",
               "--bind", layer / "all", "/opt/flutter"]
-    if status := fast.sandbox(setup, mounts, "cd /src\n" + BUILD, need=6 * fast.GIB, limit=12 * fast.GIB, seconds=3600,
+    if status := fast.sandbox(setup, mounts, "cd /src\n" + BUILD, need=NEED, limit=12 * fast.GIB, seconds=3600,
                               environment=ENVIRONMENT, show=lambda line: print(line, flush=True)):
         sys.exit(f"build: failed with status {status}")
     [package] = (work / "src").glob("rustdesk-*.deb")

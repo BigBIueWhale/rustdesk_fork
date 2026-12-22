@@ -23,7 +23,6 @@ if [ -n "$backend_comparison" ]; then
     printf 'PAKE_TIMING_BACKEND_COMPARISON=selection:%s\n' "$backend_comparison"
 fi
 if [ "$allocation_probe" -eq 1 ]; then
-    bash -n scripts/verify.sh
     export RUSTFLAGS="$RUSTFLAGS --cfg pake_allocation_probe"
     printf 'PAKE_ALLOCATION_BUILD=observer=thread-local counts=alloc-realloc source=production cfg=pake_allocation_probe\n'
 else

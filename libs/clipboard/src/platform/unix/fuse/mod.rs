@@ -32,20 +32,51 @@ use std::{
 };
 
 lazy_static::lazy_static! {
-    static ref FUSE_MOUNT_POINT_CLIENT: Arc<String> = {
-        let mnt_path = format!("/tmp/{}/{}", APP_NAME.read().unwrap(), "cliprdr-client");
-        // No need to run `canonicalize()` here.
-        Arc::new(mnt_path)
-    };
-
-    static ref FUSE_MOUNT_POINT_SERVER: Arc<String> = {
-        let mnt_path = format!("/tmp/{}/{}", APP_NAME.read().unwrap(), "cliprdr-server");
-        // No need to run `canonicalize()` here.
-        Arc::new(mnt_path)
-    };
+    // Where the files of the peer are, or will be if nothing is in the way.
+    static ref FUSE_MOUNT_POINT_CLIENT: Mutex<Arc<String>> =
+        Mutex::new(Arc::new(usual_mount_point("cliprdr-client")));
+    static ref FUSE_MOUNT_POINT_SERVER: Mutex<Arc<String>> =
+        Mutex::new(Arc::new(usual_mount_point("cliprdr-server")));
 
     static ref FUSE_CONTEXT_CLIENT: Arc<Mutex<Option<FuseContext>>> = Arc::new(Mutex::new(None));
     static ref FUSE_CONTEXT_SERVER: Arc<Mutex<Option<FuseContext>>> = Arc::new(Mutex::new(None));
+}
+
+/// In the runtime directory of the account, where no other account can create anything. An account
+/// without a login session has none and uses a directory of its own in `/tmp`. Programs of the desktop
+/// open both, and the AppArmor profile of `fusermount3` allows both.
+fn usual_mount_point(name: &str) -> String {
+    let app = APP_NAME.read().unwrap();
+    let uid = unsafe { libc::geteuid() };
+    let runtime = format!("/run/user/{uid}");
+    let is_ours =
+        fs::symlink_metadata(&runtime).is_ok_and(|found| found.is_dir() && found.uid() == uid);
+    if is_ours {
+        format!("{runtime}/{app}-clipboard/{name}")
+    } else {
+        format!("/tmp/{app}-clipboard-{uid}/{name}")
+    }
+}
+
+/// Where nobody can have been first.
+fn unusual_mount_point(usual: &str) -> Option<PathBuf> {
+    let usual = Path::new(usual);
+    let app = usual.parent()?.file_name()?.to_str()?;
+    Some(Path::new("/tmp").join(format!("{app}-{:016x}", rand::random::<u64>())).join(usual.file_name()?))
+}
+
+/// Prepares the mount point, elsewhere if another account has taken the usual directory in `/tmp`.
+fn choose_mount_point(place: &Mutex<Arc<String>>) -> Result<PathBuf, CliprdrError> {
+    let mut place = place.lock();
+    let usual = PathBuf::from(place.as_str());
+    let Err(error) = prepare_fuse_mount_point(&usual) else {
+        return Ok(usual);
+    };
+    log::warn!("cannot use {}: {error}", usual.display());
+    let other = unusual_mount_point(&place).ok_or(CliprdrError::CliprdrInit)?;
+    prepare_fuse_mount_point(&other)?;
+    *place = Arc::new(other.to_string_lossy().into_owned());
+    Ok(other)
 }
 
 static FUSE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -77,9 +108,9 @@ fn configure_fusermount_process_context(
 
 pub fn get_exclude_paths(is_client: bool) -> Arc<String> {
     if is_client {
-        FUSE_MOUNT_POINT_CLIENT.clone()
+        FUSE_MOUNT_POINT_CLIENT.lock().clone()
     } else {
-        FUSE_MOUNT_POINT_SERVER.clone()
+        FUSE_MOUNT_POINT_SERVER.lock().clone()
     }
 }
 
@@ -100,18 +131,14 @@ pub fn init_fuse_context(is_client: bool) -> Result<(), CliprdrError> {
     if fuse_context_lock.is_some() {
         return Ok(());
     }
-    require_unprivileged_linux_fuse()?;
-    let mount_point = if is_client {
-        FUSE_MOUNT_POINT_CLIENT.clone()
+    let mount_point = choose_mount_point(if is_client {
+        &FUSE_MOUNT_POINT_CLIENT
     } else {
-        FUSE_MOUNT_POINT_SERVER.clone()
-    };
-
-    let mount_point = std::path::PathBuf::from(&*mount_point);
+        &FUSE_MOUNT_POINT_SERVER
+    })?;
     let (server, response_router) = FuseServer::new(FUSE_TIMEOUT);
     let server = Arc::new(Mutex::new(server));
 
-    prepare_fuse_mount_point(&mount_point)?;
     let mnt_opts = [
         MountOption::FSName("rustdesk-cliprdr-fs".to_string()),
         MountOption::NoAtime,
@@ -129,26 +156,6 @@ pub fn init_fuse_context(is_client: bool) -> Result<(), CliprdrError> {
     };
     *fuse_context_lock = Some(ctx);
     Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn require_unprivileged_linux_fuse() -> Result<(), CliprdrError> {
-    let euid = unsafe { libc::geteuid() };
-    if linux_clipboard_fuse_euid_allowed(euid) {
-        return Ok(());
-    }
-    log::warn!("refusing Linux clipboard FUSE initialization in euid-0 process");
-    Err(CliprdrError::CliprdrInit)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn require_unprivileged_linux_fuse() -> Result<(), CliprdrError> {
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn linux_clipboard_fuse_euid_allowed(euid: libc::uid_t) -> bool {
-    euid != 0
 }
 
 pub fn uninit_fuse_context(is_client: bool) {
@@ -502,17 +509,18 @@ fn fuse_component_cstring(component: &OsStr, label: &str) -> Result<CString, Cli
     })
 }
 
-fn open_tmp_dir_no_follow() -> Result<FdGuard, CliprdrError> {
-    let tmp = CString::new("/tmp").map_err(|e| fuse_common_error(e.to_string()))?;
+fn open_base_dir_no_follow(base: &Path) -> Result<FdGuard, CliprdrError> {
+    let base_c = fuse_mount_path_cstring(base)?;
     let fd = unsafe {
         libc::open(
-            tmp.as_ptr(),
+            base_c.as_ptr(),
             libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
         )
     };
     if fd < 0 {
         return Err(fuse_common_error(format!(
-            "failed to open /tmp for FUSE mount setup: {}",
+            "failed to open {} for FUSE mount setup: {}",
+            base.display(),
             std::io::Error::last_os_error()
         )));
     }
@@ -679,13 +687,6 @@ fn prepare_fuse_mount_point(mount_point: &Path) -> Result<(), CliprdrError> {
             parent.display()
         ))
     })?;
-    if grandparent != Path::new("/tmp") {
-        return Err(fuse_common_error(format!(
-            "FUSE mount point must stay under /tmp/<app>: {}",
-            mount_point.display()
-        )));
-    }
-
     let app_component = parent.file_name().ok_or_else(|| {
         fuse_common_error(format!(
             "FUSE mount parent has no basename: {}",
@@ -701,12 +702,12 @@ fn prepare_fuse_mount_point(mount_point: &Path) -> Result<(), CliprdrError> {
     let app_c = fuse_component_cstring(app_component, "app")?;
     let mount_c = fuse_component_cstring(mount_component, "mount")?;
 
-    let tmp = open_tmp_dir_no_follow()?;
-    let app_dir = ensure_trusted_child_dir(tmp.0, &app_c, parent)?;
-    let mount_dir = ensure_trusted_child_dir(app_dir.0, &mount_c, mount_point)?;
-    drop(mount_dir);
-
+    let base = open_base_dir_no_follow(grandparent)?;
+    let app_dir = ensure_trusted_child_dir(base.0, &app_c, parent)?;
+    // After a crash the mount is still there, and its directory cannot even be opened. Nobody else can
+    // have put anything into the parent.
     unmount_stale_fuse_mount(mount_point);
+    drop(ensure_trusted_child_dir(app_dir.0, &mount_c, mount_point)?);
     Ok(())
 }
 
@@ -788,6 +789,30 @@ mod tests {
     }
 
     #[test]
+    fn a_taken_directory_does_not_stop_pasting() {
+        let taken = format!("/tmp/clipboard-taken-{:016x}", rand::random::<u64>());
+        let place = Mutex::new(Arc::new(format!("{taken}/cliprdr-server")));
+        // Nothing is in the way.
+        let usual = choose_mount_point(&place).unwrap();
+        assert_eq!(usual.to_str().unwrap(), place.lock().as_str());
+        assert!(usual.is_dir());
+        fs::remove_dir(&usual).unwrap();
+        fs::remove_dir(&taken).unwrap();
+
+        // Something that is not our directory. One of another account is refused in the same place.
+        fs::write(&taken, "").unwrap();
+        let other = choose_mount_point(&place).unwrap();
+        assert_ne!(other, usual);
+        assert!(other.is_dir() && other.starts_with("/tmp") && other.ends_with("cliprdr-server"));
+        assert_eq!(other.to_str().unwrap(), place.lock().as_str());
+        // From then on that is the usual one.
+        assert_eq!(choose_mount_point(&place).unwrap(), other);
+        fs::remove_dir(&other).unwrap();
+        fs::remove_dir(other.parent().unwrap()).unwrap();
+        fs::remove_file(&taken).unwrap();
+    }
+
+    #[test]
     fn fuse_mount_path_cstring_rejects_nul() {
         let path = PathBuf::from(OsString::from_vec(b"/tmp/rustdesk/bad\0name".to_vec()));
         assert!(fuse_mount_path_cstring(&path).is_err());
@@ -863,12 +888,5 @@ mod tests {
         let output = command.output().unwrap();
         assert!(output.status.success());
         assert!(output.stdout.is_empty());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_clipboard_fuse_rejects_euid_zero() {
-        assert!(!linux_clipboard_fuse_euid_allowed(0));
-        assert!(linux_clipboard_fuse_euid_allowed(1));
     }
 }

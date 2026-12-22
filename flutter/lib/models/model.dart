@@ -981,6 +981,7 @@ class FfiModel with ChangeNotifier {
       parent.target?.inputModel.updateKeyboardMode();
     } else if (k == 'input_source') {
       stateGlobal.getInputSource(force: true);
+      parent.target?.inputModel.inputSourceChanged();
     }
   }
 

@@ -41,8 +41,8 @@ ONLINE_DIR="${ONLINE_DIR:-$ONLINE_STATE_ROOT/inputs}"
 PINS_FILE="$LIB_DIR/pins.env"
 
 # The stable R-B2 Android signing key lives here by DEFAULT (a gitignored secret under .harness-state,
-# generated ONCE by gen-android-keystore.sh, reused for every release). build-android.sh + build-release.sh
-# read these paths by default, so a bare `bash scripts/build-release.sh` needs NO env vars. Override with
+# generated ONCE by gen-android-keystore.sh, reused for every release). build-android.sh
+# reads these paths by default. Override with
 # ANDROID_KEYSTORE / ANDROID_KEYSTORE_PASS_FILE only to point at a key kept somewhere else.
 DEFAULT_ANDROID_KEYSTORE="$PROJECT_STORAGE/.harness-state/android-keystore/rustdesk-fork.jks"
 DEFAULT_ANDROID_KEYSTORE_PASS_FILE="$PROJECT_STORAGE/.harness-state/android-keystore/pass"
@@ -92,7 +92,7 @@ verify_sha256() {
     local file="$1" expected="${2:-}"
     [ -n "$expected" ] || die "verify_sha256: no expected hash given for $file"
     [ "$expected" != "${SHA_PENDING:-__PENDING_R_B12__}" ] || \
-        die "verify_sha256: $file is pinned to the R-B12 sentinel — establish its audited dual-source provenance in pins.env before any fetch"
+        die "verify_sha256: $file is pinned to the R-B12 sentinel — record its audited provenance and class in pins.env before any fetch"
     [ -f "$file" ] || die "verify_sha256: file not found: $file"
     local got
     got="$(sha256sum "$file" | awk '{print $1}')"
@@ -147,6 +147,16 @@ verify_private_online_snapshot() {
         || die "private ./online snapshot changed during build use"
 }
 
+# Dart 3.13 records in the root of the Pub cache which projects use it, also with --offline. Give the container a
+# private root, and the packages of the pinned cache read-only inside it. Prints NUL-separated Docker arguments.
+pub_cache_mount_args() { # CACHE TARGET UID GID
+    local part
+    printf '%s\0' --tmpfs "$2:rw,noexec,nosuid,nodev,size=16m,mode=0700,uid=$3,gid=$4"
+    for part in hosted hosted-hashes git; do
+        printf '%s\0' --mount "type=bind,source=$1/$part,target=$2/$part,readonly,bind-recursive=disabled"
+    done
+}
+
 assert_single_online_match() {
     [ "$#" -eq 2 ] || die "assert_single_online_match requires PATTERN EXPECTED_BASENAME"
     local pattern="$1" expected="$2" matches=()
@@ -167,8 +177,8 @@ verify_online_pinned_archives() {
     verify_online_shas \
         "rust-${RUST_VERSION}.tar.xz" "$SHA256_RUST_1_75" \
         "rust-std-${RUST_VERSION}-aarch64-linux-android.tar.xz" "$SHA256_RUST_STD_ANDROID_1_75" \
-        "flutter-${FLUTTER_VERSION}.tar.xz" "$SHA256_FLUTTER_3_24_5" \
-        "flutter-windows-${FLUTTER_VERSION}.zip" "$SHA256_FLUTTER_WIN_3_24_5" \
+        "flutter-${FLUTTER_VERSION}.tar.xz" "$SHA256_FLUTTER_LINUX" \
+        "flutter-windows-${FLUTTER_VERSION}.zip" "$SHA256_FLUTTER_WINDOWS" \
         "flutter-windows-engine.tar.gz" "$SHA256_FLUTTER_WIN_ENGINE" \
         "flutter-pub-cache.tar.gz" "$SHA256_FLUTTER_PUB_CACHE" \
         "llvm-${LLVM_VERSION}.tar.xz" "$SHA256_LLVM_15_0_6" \

@@ -24,6 +24,10 @@ require = common["require"]
 FILE_LIMIT = 4 * 1024 ** 3
 TOTAL_LIMIT = 24 * 1024 ** 3
 VULKAN = "engine/src/flutter/third_party/vulkan-deps"
+# What DEPS selects for this profile: Git sources with the framework itself, those that vulkan-deps adds, and CIPD
+# packages. A version that selects something else needs a review. The first and the last count are known before any
+# download, the second once vulkan-deps is there.
+ROOT_GIT, VULKAN_GIT, CIPD_PACKAGES = 72, 10, 11
 HOSTS = frozenset(("boringssl.googlesource.com", "chromium.googlesource.com",
                   "dart.googlesource.com", "flutter.googlesource.com",
                   "llvm.googlesource.com", "skia.googlesource.com",
@@ -373,7 +377,7 @@ def metadata_graph(args):
             and graph["source_date_epoch"] == args.epoch
             and graph["complete_engine_closure"] is False
             and graph["hooks_executed"] is False
-            and len(graph["git"]) == 82 and len(graph["cipd"]) == 11,
+            and len(graph["git"]) == ROOT_GIT + VULKAN_GIT and len(graph["cipd"]) == CIPD_PACKAGES,
             "independent engine graph context differs")
     roles = ((".", "https://github.com/flutter/flutter.git"),
              ("engine/src/flutter/third_party/dart", "https://dart.googlesource.com/sdk.git"),
@@ -615,6 +619,8 @@ def main():
         sources = [root] + sorted(root_sources, key=lambda entry: entry["destination"])
         require(len({entry["destination"] for entry in sources}) == len(sources),
                 "duplicate source destination")
+        require(len(sources) == ROOT_GIT and len(packages) == CIPD_PACKAGES,
+                "DEPS selects %d Git sources and %d packages" % (len(sources), len(packages)))
         print("ENGINE_GRAPH_SELECTED=root-git:" + str(len(sources)) +
               " cipd:" + str(len(packages)) + " recursive:vulkan hooks:deferred", flush=True)
         # Resolve once before allocating source archives; installation never re-reads aliases.
@@ -627,7 +633,7 @@ def main():
             require(total <= TOTAL_LIMIT, "graph output exceeds total bound")
             if entry["destination"] == VULKAN:
                 children, extra_packages, child_hooks, _, child = collect(parser, deps, VULKAN, values)
-                require(len(children) == 10 and not extra_packages and not child_hooks
+                require(len(children) == VULKAN_GIT and not extra_packages and not child_hooks
                         and not child.get("recursedeps"), "recursive Vulkan graph differs")
                 sources.extend(sorted(children, key=lambda item: item["destination"]))
                 require(len({item["destination"] for item in sources}) == len(sources)

@@ -24,7 +24,7 @@ ignore = [
 
   # Shipped and unmaintained, with no known defect.
   { id = "RUSTSEC-2021-0137", reason = "sodiumoxide is deprecated. It wraps the libsodium secretbox of the session cipher and of stored secrets, which R-V3 audited. The C library is versioned separately, through libsodium-sys." },
-  { id = "RUSTSEC-2025-0056", reason = "adler is superseded by adler2. miniz_oxide 0.7 uses it to check PNG and EXR data (png 0.17, exr), on Linux and Windows. It forbids unsafe code." },
+  { id = "RUSTSEC-2025-0056", reason = "adler is superseded by adler2. miniz_oxide 0.7 uses it to check PNG data (png 0.17), on Linux and Windows. It forbids unsafe code." },
   { id = "RUSTSEC-2026-0543", reason = "chrono formats log timestamps and the build date, directly and through flexi_logger, flutter_rust_bridge and allo-isolate." },
   { id = "RUSTSEC-2026-0542", reason = "humantime formats env_logger's timestamps." },
   { id = "RUSTSEC-2026-0441", reason = "pin-utils provides pinning macros to futures-util and nix 0.25." },

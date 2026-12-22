@@ -149,19 +149,18 @@ verify_android_sdk_root() {
         --builder "$ANDROID_BUILDER_CONFIG_ID" \
         --package-pin "cmdline-tools=$SHA256_ANDROID_CMDLINE_TOOLS" \
         --package-pin "platform-tools=$SHA256_ANDROID_PLATFORM_TOOLS_37_0_1" \
-        --package-pin "build-tools-30.0.3=$SHA256_ANDROID_BUILD_TOOLS_30_0_3" \
-        --package-pin "build-tools-34.0.0=$SHA256_ANDROID_BUILD_TOOLS_34_0_0" \
+        --package-pin "build-tools-35.0.0=$SHA256_ANDROID_BUILD_TOOLS_35_0_0" \
         --package-pin "platform-31=$SHA256_ANDROID_PLATFORM_31" \
-        --package-pin "platform-32=$SHA256_ANDROID_PLATFORM_32" \
         --package-pin "platform-33=$SHA256_ANDROID_PLATFORM_33" \
-        --package-pin "platform-34=$SHA256_ANDROID_PLATFORM_34"
+        --package-pin "platform-34=$SHA256_ANDROID_PLATFORM_34" \
+        --package-pin "platform-36=$SHA256_ANDROID_PLATFORM_36"
 }
 
 verify_gradle_root() {
     python3 -I -S "$SCRIPT_DIR/online-gradle-output.py" check-complete \
         --online "$ONLINE_DIR" --uid "$RUN_UID" --gid "$RUN_GID" \
         --gradle-version "$ANDROID_GRADLE_WRAPPER" \
-        --gradle-sha256 "$SHA256_ANDROID_GRADLE_WRAPPER_ALL" \
+        --gradle-sha256 "$SHA256_ANDROID_GRADLE_WRAPPER_BIN" \
         --build-tools "$ANDROID_BUILD_TOOLS" \
         --compile-sdk "$ANDROID_COMPILE_SDK"
 }

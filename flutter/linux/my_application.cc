@@ -54,16 +54,15 @@ static void select_external_pixel_buffer_renderer(FlDartProject* project) {
       dlsym(process, "fl_dart_project_get_enable_impeller"));
   const bool has_getter = dlerror() == nullptr && get_impeller != nullptr;
 
-  if (has_setter != has_getter) {
+  // R-F5: without this selection the engine would draw with its own default renderer.
+  if (!has_setter || !has_getter) {
     close_process_image(process);
-    g_error("The linked Flutter renderer API is incomplete");
+    g_error("The linked Flutter engine does not offer the Linux renderer selection");
   }
-  if (has_setter) {
-    set_impeller(project, FALSE);
-    if (get_impeller(project)) {
-      close_process_image(process);
-      g_error("Flutter refused the required Linux renderer selection");
-    }
+  set_impeller(project, FALSE);
+  if (get_impeller(project)) {
+    close_process_image(process);
+    g_error("Flutter refused the required Linux renderer selection");
   }
   close_process_image(process);
 }
@@ -144,9 +143,28 @@ static void on_subwindow_created(FlPluginRegistry* registry) {
 
 GtkWidget *find_gl_area(GtkWidget *widget);
 
+// GTK takes an absolute pointer whose name it does not know for a touch screen,
+// for example the virtio tablet that QEMU gives to a virtual machine. Flutter
+// then drops its movements and turns every button into the left one. A device
+// without touches is no touch screen, so its events name the mouse pointer.
+static void handle_gdk_event(GdkEvent* event, gpointer /*user_data*/) {
+  GdkDevice* source = gdk_event_get_source_device(event);
+  GdkDevice* pointer = gdk_event_get_device(event);
+  if (source != nullptr && pointer != nullptr &&
+      gdk_device_get_source(source) == GDK_SOURCE_TOUCHSCREEN) {
+    guint touches = 0;
+    g_object_get(source, "num-touches", &touches, nullptr);
+    if (touches == 0) {
+      gdk_event_set_source_device(event, pointer);
+    }
+  }
+  gtk_main_do_event(event);
+}
+
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
+  gdk_event_handler_set(handle_gdk_event, nullptr, nullptr);
 
   // Every secondary window owns a distinct Flutter engine. Install the same
   // project policy before the primary engine can request any secondary one.

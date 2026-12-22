@@ -111,6 +111,7 @@ pub enum ClipboardFile {
     },
     FormatDataResponse {
         msg_flags: i32,
+        #[serde(with = "base64_bytes")]
         format_data: Vec<u8>,
     },
     FileContentsRequest {
@@ -126,6 +127,7 @@ pub enum ClipboardFile {
     FileContentsResponse {
         msg_flags: i32,
         stream_id: i32,
+        #[serde(with = "base64_bytes")]
         requested_data: Vec<u8>,
     },
     TryEmpty,
@@ -134,14 +136,33 @@ pub enum ClipboardFile {
     },
 }
 
+/// The longest list of copied files that Windows sends or takes: about 159,000. As base64 it still
+/// fits into one IPC message of the connection manager. `wf_cliprdr.c` has the same number.
+pub const MAX_NATIVE_FILE_LIST_BYTES: usize = 90 * 1024 * 1024;
+
+/// JSON would write every byte as a number.
+mod base64_bytes {
+    use hbb_common::base64::{engine::general_purpose::STANDARD, Engine as _};
+    use serde::{de::Error as _, Deserialize as _, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        STANDARD.decode(text).map_err(D::Error::custom)
+    }
+}
+
 // R-S11gz: native file-clipboard callbacks are synchronous while the owning connection consumes
 // asynchronously. One exact route therefore owns a finite FIFO and a one-token wake rather than a
 // process-global unbounded channel. Heap capacity is counted because that is the memory retained by
 // Vec/String even when their current lengths are smaller.
 const CLIPBOARD_FILE_EGRESS_WAKE_CAPACITY: usize = 1;
 const CLIPBOARD_FILE_EGRESS_MAX_MESSAGES: usize = 256;
-const CLIPBOARD_FILE_EGRESS_MAX_MESSAGE_HEAP_BYTES: usize = hbb_common::cpace::MAX_SESSION_PACKET;
-const CLIPBOARD_FILE_EGRESS_MAX_QUEUED_BYTES: usize = hbb_common::cpace::MAX_SESSION_PACKET * 2
+const CLIPBOARD_FILE_EGRESS_MAX_MESSAGE_HEAP_BYTES: usize = MAX_NATIVE_FILE_LIST_BYTES;
+const CLIPBOARD_FILE_EGRESS_MAX_QUEUED_BYTES: usize = MAX_NATIVE_FILE_LIST_BYTES * 2
     + std::mem::size_of::<QueuedClipboardFile>() * CLIPBOARD_FILE_EGRESS_MAX_MESSAGES;
 
 #[derive(Clone, Copy)]
@@ -377,7 +398,22 @@ impl ClipboardFileEgressSender {
         self.fail_with_state(lock_clipboard_file_egress(&self.state), failure)
     }
 
-    fn send(&self, data: ClipboardFile) -> Result<(), ClipboardFileEgressAdmissionError> {
+    fn send(&self, mut data: ClipboardFile) -> Result<(), ClipboardFileEgressAdmissionError> {
+        if let ClipboardFile::FormatDataResponse {
+            msg_flags,
+            format_data,
+        } = &mut data
+        {
+            if format_data.capacity() > self.limits.max_message_heap_bytes {
+                // Too many files. That ends this paste, which waits for an answer, and nothing else.
+                hbb_common::log::error!(
+                    "the list of the copied files is too long: {} bytes",
+                    format_data.len()
+                );
+                *msg_flags = 2;
+                *format_data = Vec::new();
+            }
+        }
         #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
         self.exchange.lock().unwrap().record_local(&data);
         {
@@ -753,8 +789,8 @@ pub fn send_data(conn_id: i32, data: ClipboardFile) -> Result<(), CliprdrError> 
                 description: "no copied files to announce".to_owned(),
             }
         })?;
-        send_data_to_all(files, data, |owner| {
-            matches!(owner, ClipboardFileRouteOwner::Controlled)
+        send_data_to_all(files, data, |route| {
+            matches!(route.owner, ClipboardFileRouteOwner::Controlled)
         });
         return Ok(());
     }
@@ -767,9 +803,19 @@ pub fn announce_files_to_viewers(
     files: platform::unix::serv_files::SharedFileList,
     format_list: ClipboardFile,
 ) {
-    send_data_to_all(files, format_list, |owner| {
-        matches!(owner, ClipboardFileRouteOwner::Viewer { .. })
+    send_data_to_all(files, format_list, |route| {
+        matches!(route.owner, ClipboardFileRouteOwner::Viewer { .. })
     });
+}
+
+/// Tells one connection about files that were copied before it was there.
+#[cfg(feature = "unix-file-copy-paste")]
+pub fn announce_files(
+    conn_id: i32,
+    files: platform::unix::serv_files::SharedFileList,
+    format_list: ClipboardFile,
+) {
+    send_data_to_all(files, format_list, |route| route.conn_id == conn_id);
 }
 
 #[inline]
@@ -812,7 +858,7 @@ pub fn send_data_exclude(conn_id: i32, data: ClipboardFile) {
 fn send_data_to_all(
     files: platform::unix::serv_files::SharedFileList,
     format_list: ClipboardFile,
-    is_recipient: impl Fn(&ClipboardFileRouteOwner) -> bool,
+    is_recipient: impl Fn(&ClipboardFileRoute) -> bool,
 ) {
     let ClipboardFile::FormatList {
         format_list: formats,
@@ -829,7 +875,7 @@ fn send_data_to_all(
         .read()
         .unwrap()
         .iter()
-        .filter(|route| is_recipient(&route.owner))
+        .filter(|route| is_recipient(route))
         .map(|route| route.sender.clone())
         .collect::<Vec<_>>();
     for sender in senders {
@@ -854,6 +900,25 @@ mod tests {
 
     fn scalar(id: i32) -> ClipboardFile {
         ClipboardFile::FormatListResponse { msg_flags: id }
+    }
+
+    /// A longer message would end the connection manager's connection, and with it the session.
+    #[test]
+    fn the_longest_file_list_fits_into_an_ipc_message() {
+        const IPC_BYTES: usize = 128 * 1024 * 1024;
+        let list = ClipboardFile::FormatDataResponse {
+            msg_flags: 1,
+            format_data: vec![0xff; 1000],
+        };
+        let json = hbb_common::serde_json::to_string(&list).unwrap();
+        let ClipboardFile::FormatDataResponse { msg_flags: 1, format_data } =
+            hbb_common::serde_json::from_str(&json).unwrap()
+        else {
+            panic!("another message");
+        };
+        assert_eq!(format_data, [0xff; 1000]);
+        assert!(json.len() < 1500);
+        assert!(MAX_NATIVE_FILE_LIST_BYTES.div_ceil(3) * 4 + 10_000 < IPC_BYTES);
     }
 
     #[test]
@@ -919,13 +984,10 @@ mod tests {
 
     #[test]
     fn r_s11gz_file_clipboard_egress_counts_retained_capacity_and_total_bytes() {
-        let oversized = {
+        let oversized = || {
             let mut data = Vec::with_capacity(65);
             data.push(1);
-            ClipboardFile::FormatDataResponse {
-                msg_flags: 0,
-                format_data: data,
-            }
+            data
         };
         let limits = ClipboardFileEgressLimits {
             max_messages: 2,
@@ -933,8 +995,22 @@ mod tests {
             max_queued_bytes: usize::MAX,
         };
         let (sender, mut receiver) = clipboard_file_egress_channel_with_limits(limits);
+        // A list that is too long becomes a refusal.
+        sender
+            .send(ClipboardFile::FormatDataResponse { msg_flags: 1, format_data: oversized() })
+            .unwrap();
+        assert!(matches!(
+            receiver.blocking_recv(),
+            Some(ClipboardFileEgressItem::Message(
+                ClipboardFile::FormatDataResponse { msg_flags: 2, format_data }
+            )) if format_data.is_empty()
+        ));
         assert_eq!(
-            sender.send(oversized),
+            sender.send(ClipboardFile::FileContentsResponse {
+                msg_flags: 0,
+                stream_id: 0,
+                requested_data: oversized(),
+            }),
             Err(ClipboardFileEgressAdmissionError::Failed(
                 ClipboardFileEgressFailure::MessageTooLarge
             ))
@@ -1119,6 +1195,23 @@ mod tests {
             retire_file_announcement(told);
             assert!(fetch().is_err());
             assert!(served_files(told).is_none());
+        }
+
+        #[test]
+        fn files_copied_before_a_connection_are_announced_to_it_alone() {
+            let _turn = super::VIEWER_ROUTES.lock().unwrap();
+            let file = Fixture::new(b"content");
+            let (old, _old_receiver, _old_lease) = register_cliprdr_viewer("exchange-old");
+            let (new, mut receiver, _new_lease) = register_cliprdr_viewer("exchange-new");
+            let files = file.list();
+            announce_files(new, files.clone(), formats());
+            assert!(matches!(
+                receiver.blocking_recv(),
+                Some(ClipboardFileEgressItem::Message(ClipboardFile::FormatList { .. }))
+            ));
+            admit_peer_message(new, &FETCH).unwrap();
+            assert!(Arc::ptr_eq(&serve_announced_files(new).unwrap(), &files));
+            assert!(admit_peer_message(old, &FETCH).is_err());
         }
 
         #[test]

@@ -322,8 +322,13 @@ pub fn session_login(session_id: SessionID, password: String, remember: bool) {
 }
 
 pub fn session_close(session_id: SessionID, client_owner_id: SessionID) {
-    if let Some(session) = sessions::remove_session_by_exact_ui_owner(&session_id, &client_owner_id)
-    {
+    let removed = sessions::remove_session_by_exact_ui_owner(&session_id, &client_owner_id);
+    // A closed window must not keep the keyboard, even if its page never said that it left.
+    #[cfg(target_os = "linux")]
+    if sessions::get_session_by_session_id(&session_id).is_none() {
+        crate::keyboard::grab::enter_or_leave(session_id, false);
+    }
+    if let Some(session) = removed {
         // `release_remote_keys` is not required for mobile platforms in common cases.
         // But we still call it to make the code more stable.
         #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -826,12 +831,16 @@ pub fn session_keyboard_input_round(
 // session_enter_or_leave() will be called then.
 // As Rust is multi-threaded, enter() can be called before leave().
 // The Rust-side grab ownership state filters stale transitions.
+// On Linux this only records the latest wish, so that no window waits for the grab.
 pub fn session_enter_or_leave(_session_id: SessionID, _enter: bool) -> SyncReturn<()> {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(target_os = "linux")]
+    crate::keyboard::grab::enter_or_leave(_session_id, _enter);
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     if let Some(session) = sessions::get_session_by_session_id(&_session_id) {
         let keyboard_mode = session.get_keyboard_mode();
         if _enter {
             set_cur_session_id_(_session_id, &keyboard_mode);
+            crate::client::Interface::send(&*session, crate::client::Data::OfferClip);
             crate::keyboard::client::change_grab_status(
                 crate::common::GrabState::Run,
                 &keyboard_mode,
@@ -845,6 +854,14 @@ pub fn session_enter_or_leave(_session_id: SessionID, _enter: bool) -> SyncRetur
             );
         }
     }
+    SyncReturn(())
+}
+
+// Flutter reports no enter or leave for a finger. On Linux the grab thread needs to know which presses
+// were in a picture; on Windows the focus decides, and macOS has no touch screen.
+pub fn session_pointer_in_picture(_session_id: SessionID, _time_us: i64, _is_drag: bool) -> SyncReturn<()> {
+    #[cfg(target_os = "linux")]
+    crate::keyboard::grab::pointer_in_picture(_session_id, _time_us, _is_drag);
     SyncReturn(())
 }
 

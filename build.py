@@ -15,6 +15,8 @@ import stat
 import sys
 from pathlib import Path
 
+# Absolute from the start: the build changes its directory, and older Pythons keep a relative __file__.
+SOURCE_ROOT = Path(__file__).resolve().parent
 windows = platform.platform().startswith('Windows')
 osx = platform.platform().startswith(
     'Darwin') or platform.platform().startswith("macOS")
@@ -146,7 +148,7 @@ def system2(cmd):
 
 def get_version():
     """Return the package version, which comes from FORK_VERSION (docs/VERSIONING.md)."""
-    root = Path(__file__).resolve().parent
+    root = SOURCE_ROOT
     identity = runpy.run_path(str(root / 'scripts/package-identity.py'))
     return identity['load'](root)['debian_version']
 
@@ -547,7 +549,7 @@ def package_flutter_deb(version, bundle, staging, destination):
     """Package a complete Flutter bundle in the caller's private build workspace."""
     staging = Path(staging)
     staging.mkdir(mode=0o700)
-    resources = Path(__file__).resolve().parent / 'res'
+    resources = SOURCE_ROOT / 'res'
     application = staging / 'usr/share/rustdesk'
     shutil.copytree(bundle, application, symlinks=True)
     application.chmod(0o700)
@@ -556,7 +558,7 @@ def package_flutter_deb(version, bundle, staging, destination):
                       'usr/share/icons/hicolor/scalable/apps', 'usr/share/applications',
                       'usr/share/polkit-1/actions'):
         (staging / directory).mkdir(parents=True, mode=0o755)
-    native_xdo = Path(__file__).resolve().parent / "libs/libxdo-sys-stub/native"
+    native_xdo = SOURCE_ROOT / "libs/libxdo-sys-stub/native"
     native_output = (staging / 'usr/lib/rustdesk-fork/libxdo.so.3').absolute()
     subprocess.run([sys.executable, "-I", "-S", str(native_xdo / "build.py"),
                     "--output", str(native_output)], check=True)
@@ -582,9 +584,9 @@ def package_flutter_deb(version, bundle, staging, destination):
 
 def build_flutter_dmg(version, features):
     if not skip_cargo:
-        # set minimum osx build target, now is 10.14, which is the same as the flutter xcode project
+        # The same minimum macOS as the Xcode project.
         system2(
-            f'MACOSX_DEPLOYMENT_TARGET=10.14 cargo build --locked --features {features} --release')
+            f'MACOSX_DEPLOYMENT_TARGET=12.0 cargo build --locked --features {features} --release')
     # copy dylib
     system2(
         "cp target/release/liblibrustdesk.dylib target/release/librustdesk.dylib")

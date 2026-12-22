@@ -11,34 +11,32 @@ MODE=discovery
 case "$#:${1:-}" in
     0:) ;;
     1:--stage-tools) MODE=tools ;;
-    1:--probe-tools) MODE=probe ;;
     1:--stage-graph) MODE=graph ;;
     1:--stage-git-metadata) MODE=git-metadata ;;
     1:--stage-sysroots) MODE=sysroots ;;
-    *) echo 'engine bootstrap expects no arguments, --stage-tools, --probe-tools, --stage-graph, --stage-git-metadata or --stage-sysroots' >&2; exit 2 ;;
+    *) echo 'engine bootstrap expects no arguments, --stage-tools, --stage-graph, --stage-git-metadata or --stage-sysroots' >&2; exit 2 ;;
 esac
 # shellcheck source=scripts/pins.env
 source "$SCRIPT_DIR/pins.env"
-ENGINE_SOURCES="$REPO/online/candidates"
-SDK_DIRECTORY="$ENGINE_SOURCES/flutter-presentation"
-# stage-next-engine-sources.sh runs all stages in one VM and pins each one's output for the next.
-[ -z "${RUSTDESK_ENGINE_STAGE_PINS:-}" ] || source "$RUSTDESK_ENGINE_STAGE_PINS"
-readonly ENGINE_SOURCES SDK_DIRECTORY
+# stage-flutter-engine-sources.sh runs all stages in one VM and pins each one's output for the next. Its
+# file names ENGINE_SOURCES and replaces the engine source pins of the last completed acquisition.
+source "${RUSTDESK_ENGINE_STAGE_PINS:?}"
+readonly ENGINE_SOURCES
 readonly UID_NUMBER="$(/usr/bin/id -u)"
 readonly GID_NUMBER="$(/usr/bin/id -g)"
 if [ "$MODE" = discovery ]; then
-    INPUT="$SDK_DIRECTORY/flutter-${FLUTTER_PRESENTATION_CANDIDATE_VERSION}.tar.xz"
-    INPUT_PARENT="$SDK_DIRECTORY"
+    INPUT_PARENT="$REPO/online/inputs"
+    INPUT="$INPUT_PARENT/flutter-${FLUTTER_VERSION}.tar.xz"
     INPUT_DEST=/sdk.tar.xz
-    INPUT_SIZE=$SIZE_FLUTTER_PRESENTATION_CANDIDATE
+    INPUT_SIZE=$SIZE_FLUTTER_LINUX
     OUTPUT="$ENGINE_SOURCES/flutter-linux-engine-bootstrap"
     HELPER="$SCRIPT_DIR/discover-flutter-linux-engine-bootstrap.py"
     PHASE=discovery
     ARGUMENTS=(--source-commit "$RUSTDESK_ONLINE_FETCH_VM_SOURCE_COMMIT"
-        --framework-revision "$FLUTTER_PRESENTATION_CANDIDATE_FRAMEWORK_REVISION"
-        --sdk-size "$SIZE_FLUTTER_PRESENTATION_CANDIDATE"
-        --sdk-sha256 "$SHA256_FLUTTER_PRESENTATION_CANDIDATE"
-        --deps-sha256 "$SHA256_FLUTTER_ENGINE_DEPS"
+        --framework-revision "$FLUTTER_FRAMEWORK_REVISION"
+        --sdk-size "$SIZE_FLUTTER_LINUX"
+        --sdk-sha256 "$SHA256_FLUTTER_LINUX"
+        --deps-sha256 "$SHA256_FLUTTER_DEPS"
         --depot-revision "$FLUTTER_ENGINE_DEPOT_TOOLS_REVISION"
         --cipd-version "$FLUTTER_ENGINE_CIPD_VERSION"
         --cipd-sha256 "$SHA256_FLUTTER_ENGINE_CIPD_CLIENT")
@@ -51,7 +49,7 @@ elif [ "$MODE" = sysroots ]; then
     HELPER="$SCRIPT_DIR/stage-flutter-linux-engine-sysroots.py"
     PHASE=sysroots
     ARGUMENTS=(--source-commit "$RUSTDESK_ONLINE_FETCH_VM_SOURCE_COMMIT"
-        --framework-revision "$FLUTTER_PRESENTATION_CANDIDATE_FRAMEWORK_REVISION"
+        --framework-revision "$FLUTTER_FRAMEWORK_REVISION"
         --graph-source-commit "$FLUTTER_ENGINE_GRAPH_SOURCE_COMMIT"
         --graph-manifest-size "$SIZE_FLUTTER_ENGINE_GRAPH_MANIFEST"
         --graph-manifest-sha256 "$SHA256_FLUTTER_ENGINE_GRAPH_MANIFEST"
@@ -72,7 +70,7 @@ else
     HELPER="$SCRIPT_DIR/stage-flutter-linux-engine-bootstrap.py"
     PHASE=acquire
     ARGUMENTS=(--source-commit "$RUSTDESK_ONLINE_FETCH_VM_SOURCE_COMMIT"
-        --framework-revision "$FLUTTER_PRESENTATION_CANDIDATE_FRAMEWORK_REVISION"
+        --framework-revision "$FLUTTER_FRAMEWORK_REVISION"
         --discovery-size "$SIZE_FLUTTER_ENGINE_BOOTSTRAP_DISCOVERY"
         --discovery-sha256 "$SHA256_FLUTTER_ENGINE_BOOTSTRAP_DISCOVERY"
         --depot-revision "$FLUTTER_ENGINE_DEPOT_TOOLS_REVISION"
@@ -80,8 +78,7 @@ else
         --cipd-version "$FLUTTER_ENGINE_CIPD_VERSION"
         --cipd-instance "$FLUTTER_ENGINE_CIPD_INSTANCE"
         --cipd-sha256 "$SHA256_FLUTTER_ENGINE_CIPD_CLIENT")
-    if [ "$MODE" = probe ] || [ "$MODE" = graph ] || [ "$MODE" = git-metadata ]; then
-        [ "$MODE" != probe ] || PHASE=probe
+    if [ "$MODE" = graph ] || [ "$MODE" = git-metadata ]; then
         ARGUMENTS+=(--tools-source-commit "$FLUTTER_ENGINE_BOOTSTRAP_TOOLS_SOURCE_COMMIT"
             --tools-manifest-size "$SIZE_FLUTTER_ENGINE_BOOTSTRAP_TOOLS_MANIFEST"
             --tools-manifest-sha256 "$SHA256_FLUTTER_ENGINE_BOOTSTRAP_TOOLS_MANIFEST")
@@ -98,7 +95,7 @@ else
                 --graph-manifest-size "$SIZE_FLUTTER_ENGINE_GRAPH_MANIFEST"
                 --graph-manifest-sha256 "$SHA256_FLUTTER_ENGINE_GRAPH_MANIFEST"
                 --engine-content-hash "$FLUTTER_ENGINE_SOURCE_CONTENT_HASH"
-                --sdk-engine-version "$FLUTTER_PRESENTATION_CANDIDATE_ENGINE_REVISION")
+                --sdk-engine-version "$FLUTTER_ENGINE_REVISION")
         fi
     fi
 fi
@@ -154,13 +151,7 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-if [ "$MODE" = probe ]; then
-    [ -d "$OUTPUT" ] && [ ! -L "$OUTPUT" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$OUTPUT")" = "$UID_NUMBER:$GID_NUMBER:700" ] \
-        || fail 'sealed bootstrap candidate is absent or ambiguous'
-else
-    [ ! -e "$OUTPUT" ] && [ ! -L "$OUTPUT" ] || fail 'discovery output is already occupied'
-fi
+[ ! -e "$OUTPUT" ] && [ ! -L "$OUTPUT" ] || fail 'discovery output is already occupied'
 for root in "$ENGINE_SOURCES" "$INPUT_PARENT"; do
     [ -d "$root" ] && [ ! -L "$root" ] \
         && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$root")" = "$UID_NUMBER:$GID_NUMBER:700" ] \
@@ -202,7 +193,7 @@ WORK_ID="$(/usr/bin/stat -c '%d:%i' -- "$WORK")"
 /usr/bin/printf '{}\n' >"$WORK/docker/config.json"
 # Reuse the actual acquisition entry and provenance loader, not a parallel image loader.
 /bin/bash "$SCRIPT_DIR/online-fetch.sh" --devcheck-image
-[ "$MODE" = probe ] || /usr/bin/mkdir -m 0700 -- "$OUTPUT"
+/usr/bin/mkdir -m 0700 -- "$OUTPUT"
 helper_sources=("$HELPER")
 [ -z "$COMMON_HELPER" ] || helper_sources+=("$COMMON_HELPER")
 helper_before="$(/usr/bin/sha256sum "${helper_sources[@]}")"
@@ -333,7 +324,7 @@ CONTAINER_ID=
 [ "$(/usr/bin/sha256sum "${helper_sources[@]}")" = "$helper_before" ] || fail 'discovery source changed'
 if [ "$MODE" = sysroots ]; then
     /usr/bin/python3 -I -S - "$OUTPUT" "$RUSTDESK_ONLINE_FETCH_VM_SOURCE_COMMIT" \
-        "$FLUTTER_PRESENTATION_CANDIDATE_FRAMEWORK_REVISION" "$FLUTTER_ENGINE_GRAPH_SOURCE_COMMIT" \
+        "$FLUTTER_FRAMEWORK_REVISION" "$FLUTTER_ENGINE_GRAPH_SOURCE_COMMIT" \
         "$SHA256_FLUTTER_ENGINE_GRAPH_MANIFEST" "$SHA256_FLUTTER_ENGINE_BOOTSTRAP_DISCOVERY" \
         "$SHA256_FLUTTER_ENGINE_BOOTSTRAP_TOOLS_MANIFEST" \
         "$SIZE_FLUTTER_ENGINE_SYSROOT_AMD64" "$SHA256_FLUTTER_ENGINE_SYSROOT_AMD64" \
@@ -381,11 +372,11 @@ PY
 fi
 if [ "$MODE" = graph ] || [ "$MODE" = git-metadata ]; then
     /usr/bin/python3 -I -S - "$OUTPUT" "$RUSTDESK_ONLINE_FETCH_VM_SOURCE_COMMIT" \
-        "$FLUTTER_PRESENTATION_CANDIDATE_FRAMEWORK_REVISION" \
+        "$FLUTTER_FRAMEWORK_REVISION" \
         "$SHA256_FLUTTER_ENGINE_BOOTSTRAP_DISCOVERY" \
         "$SHA256_FLUTTER_ENGINE_BOOTSTRAP_TOOLS_MANIFEST" "$MODE" \
         "$SHA256_FLUTTER_ENGINE_GRAPH_MANIFEST" "$FLUTTER_ENGINE_GRAPH_SOURCE_COMMIT" \
-        "$FLUTTER_ENGINE_SOURCE_CONTENT_HASH" "$FLUTTER_PRESENTATION_CANDIDATE_ENGINE_REVISION" <<'PY'
+        "$FLUTTER_ENGINE_SOURCE_CONTENT_HASH" "$FLUTTER_ENGINE_REVISION" <<'PY'
 import hashlib, json, os, re, stat, sys
 root = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
 fields = ('st_dev', 'st_ino', 'st_mode', 'st_uid', 'st_gid', 'st_nlink',

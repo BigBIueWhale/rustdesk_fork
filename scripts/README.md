@@ -80,8 +80,8 @@ only wait for them.
   may pass it for 10 more minutes. Then no run that came later starts, and it starts when
   the active runs are over. That usually takes minutes, but a long build may still have hours
   to go. If its memory is gone for a minute, small runs pass again until it is back.
-- If other projects take the memory back before its guest starts, it ends with status 75 and
-  loses its place. If they do so later, the monitor stops it, and its work is lost.
+- If somebody else uses the memory for more than a minute just before its guest starts, it ends
+  with status 75 and loses its place. If they do so later, the monitor stops it, and its work is lost.
 - While it runs, hardly anything else fits beside it, and nothing starts beside the rebuild
   of the native libraries, because that is an acquisition. The time limits are twelve hours
   for that rebuild, six hours for `--android-emulator-app`, 130 minutes for the engine and
@@ -124,11 +124,18 @@ never writes the shared boot cache; test a changed deriver with `--base-readonly
 Create the worktree with `umask 022`, or run `chmod -R go-w` on it once: the
 launcher refuses to run from group-writable source.
 
+### Building the program
+
+`scripts/build deb` makes `rustdesk-VERSION.deb` from the current commit, in the sandbox of `scripts/fast`: twice, and only
+two equal packages count. It takes the source from Git, compares every input that it uses with that input's own pin, and
+shows the build nothing else; there is no network. It needs 5 GiB of memory and puts the result into `build/packages/` on
+the SSD. Installing and running it belongs in a VM.
+
 ### Compiling and testing in seconds
 
 `scripts/fast` compiles and runs unit tests in a sandbox on this machine, without a VM and without the queue: any
-worktree, committed or not. `fast hbb_common lib - fs::` runs tests, `fast check [linux] [flutter] [windows] [android]`
-type-checks the main crate, `fast bridge` runs the bridge generator and `fast flutter test/NAME_test.dart` Flutter tests.
+worktree, committed or not. `fast hbb_common lib - fs::` runs tests, `fast check [linux] [flutter] [windows] [android] [dart]`
+checks the types, `fast bridge` runs the bridge generator and `fast flutter test/NAME_test.dart` Flutter tests.
 Use it first; `fast` alone prints its usage and limits.
 
 ### Running chosen Rust tests
@@ -247,17 +254,14 @@ Run the following entrypoints from the repository root:
    `bash scripts/online-fetch.sh --verifier-vm-inputs`.
 2. Acquire the canonical `online/inputs` closure through
    `bash scripts/online-fetch.sh` in its acquisition VM. Explicit maintenance
-   candidates remain outside that closure.
+   candidates remain outside that closure. After a change of `FLUTTER_VERSION`,
+   `--flutter-inputs` acquires only what that change replaces.
 3. Select the required workload through
-   `bash scripts/smoke-verifier-vm-authority.sh`.
-   Its default mode exercises authority fixtures; product scenarios use their
-   explicit workload modes.
+   `bash scripts/smoke-verifier-vm-authority.sh MODE`. Without a mode it lists them.
 
-Build recipes use the versions and artifact digests in [pins.env](./pins.env),
-require the complete canonical input closure, and resolve dependencies offline.
-Digest provenance is recorded alongside the pins; missing, pending or mismatched
-inputs fail closed. Independent cold builds must satisfy R-B2's artifact equality
-and source-manifest binding before release acceptance.
+Builds use the versions and digests in [pins.env](./pins.env), compare each input that
+they use with its own pin, and run without a network. Two independent builds have to
+give the same file.
 
 Gradle refuses every plugin, library and metadata file that
 [verification-metadata.xml](../flutter/android/gradle/verification-metadata.xml) does not
@@ -290,14 +294,17 @@ the key required by the committed certificate pin. Verify artifacts using
 | [vm-transient-storage.py](./vm-transient-storage.py), [vm-transient-storage.sh](./vm-transient-storage.sh) | SSD workspace location, the run queue with its RAM and disk reservations, storage limits, monitoring, retirement and crash recovery for Linux VM orchestration. |
 | [run-named-tests.py](./run-named-tests.py) | Guest side of `--named-tests`: builds the chosen test targets and checks which tests matched and ran. |
 | [vm-host-network.py](./vm-host-network.py) | Inherited host socket restrictions and listener-observation retention for offline verification. |
-| [build-release.sh](./build-release.sh) | Release transaction coordinating independent builds, artifact comparison and publication. |
-| [build-debian.sh](./build-debian.sh), [build-android.sh](./build-android.sh) | Debian x86_64 and Android aarch64 artifact recipes admitted inside the verifier VM. |
+| [build](./build) | Builds the finished Debian package from a commit, twice, and compares. |
+| [fast](./fast) | Compiles and tests a worktree in a sandbox, without a VM. |
+| [build-android.sh](./build-android.sh) | The Android build of before, inside the verifier VM. It follows into `build`. |
 | [stage-debian-systemd-runtime-libs.sh](./stage-debian-systemd-runtime-libs.sh) | Runtime-library staging for the verifier's `--debian-systemd-lifecycle` workload. |
 | [test-android-owner-state.sh](./test-android-owner-state.sh) | Focused production Kotlin state tests used by `--android-owner-tests`; framework and device acceptance remain separate. |
 | [smoke-flutter-peer-presentation.sh](./smoke-flutter-peer-presentation.sh) | Source-bound Linux/X11 production-peer and viewer presentation scenarios inside the verifier VM. |
 | [apple-conform-check.sh](./apple-conform-check.sh) | macOS/iOS source conformance and target compilation; signed artifacts and native Apple execution require their own acceptance. |
 | [authenticate-gradle-dependencies.py](./authenticate-gradle-dependencies.py) | Authenticates an acquired Gradle cache from two independent sources per file and writes Gradle's verification metadata. |
 | [vm-run-sockets.py](./vm-run-sockets.py) | Refuses an acquisition run when one of its own processes has a network listener. |
+| [link-android-sdk.sh](./link-android-sdk.sh) | Joins the pinned NDK to the read-only Android SDK for Gradle. |
+| [stage-flutter-engine-sources.sh](./stage-flutter-engine-sources.sh) | Acquires every source of the patched Linux engine for the pinned Flutter in one run. |
 | [gen-android-keystore.sh](./gen-android-keystore.sh) | Guest-only creation of a new signing identity, subject to the signing-recovery restriction above. |
 | [windows-helper-runtime.sh](./windows-helper-runtime.sh), [provision-windows-vm.sh](./provision-windows-vm.sh) | Windows helper authority and golden-VM preparation, subject to the storage restriction above. |
 | [run-windows-rust-check.py](./run-windows-rust-check.py) | Guest side of `--windows-rust-check`: runs the cargo checks, stands in for the C compiler and lists what was not compiled. |

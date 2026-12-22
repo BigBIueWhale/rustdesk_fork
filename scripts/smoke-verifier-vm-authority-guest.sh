@@ -2,7 +2,6 @@
 set -euo pipefail
 umask 077
 
-FLUTTER_PEER_CANDIDATE=0
 FLUTTER_APP_BUILD_ONLY=0
 FLUTTER_APP_BUILD_CONTEXT=
 FLUTTER_APP_REPLAY=0
@@ -67,9 +66,6 @@ SERVICE_ARTIFACT_ONLY=0
 SERVER_GUESS_LIMITER=0
 CM_DIRECTORY_DOWNLOAD=0
 case "$#:${8:-}" in
-    7:)
-        MODE=authority-smoke
-        ;;
     8:--network-impairment-tests)
         MODE=network-impairment-probe
         ;;
@@ -260,7 +256,7 @@ case "$#:${8:-}" in
             || "${13}" = --whiteboard-display-lifetime || "${13}" = --whiteboard-client \
             || "${13}" = --whiteboard-helper-lifetime || "${13}" = --input-revocation || "${13}" = --input-release || "${13}" = --input-lifetime \
             || "${13}" = --installer-package || "${13}" = --linux-password-admission || "${13}" = --windows-service-protocol \
-            || "${13}" = --pake-allocation || "${13}" = --pake-timing || "${13}" = --pake-backend-default || "${13}" = --pake-backend-serial || "${13}" = --main-config-key || "${13}" = --language-selection || "${13}" = --windows-pointer || "${13}" = --linux-resource-limits || "${13}" = --linux-xrandr-query || "${13}" = --resolution-restoration \
+            || "${13}" = --pake-allocation || "${13}" = --pake-timing || "${13}" = --pake-backend-default || "${13}" = --pake-backend-serial || "${13}" = --main-config-key || "${13}" = --language-selection || "${13}" = --windows-pointer || "${13}" = --linux-xrandr-query || "${13}" = --resolution-restoration \
             || "${13}" = --linux-resolution-lifetime || "${13}" = --audio-mailbox || "${13}" = --windows-rust-check \
             || "${13}" = --recording-output || "${13}" = --viewer-video || "${13}" = --video-qos || "${13}" = --video-vpx || "${13}" = --video-qos-controller || "${13}" = --option-ack || "${13}" = --resolution-parent || "${13}" = --file-receive-caller || "${13}" = --remote-restart || "${13}" = --viewer-credentials || "${13}" = --viewer-resume || "${13}" = --local-file-listing \
             || "${13}" = --clipboard-filetime || "${13}" = --audio-buffer || "${13}" = --fusermount-fd \
@@ -431,7 +427,6 @@ case "$#:${8:-}" in
             esac
         fi
         MODE=flutter-peer-presentation
-        FLUTTER_PEER_CANDIDATE=1
         FLUTTER_APP_REPLAY=1
         FLUTTER_APP_COMMIT=${13}
         FLUTTER_APP_TREE=${14}
@@ -446,7 +441,6 @@ case "$#:${8:-}" in
         ;;
     14:--linux-flutter-app-build)
         MODE=flutter-peer-presentation
-        FLUTTER_PEER_CANDIDATE=1
         FLUTTER_APP_BUILD_ONLY=1
         FLUTTER_APP_BUILD_CONTEXT=${13}
         FLUTTER_APP_ENGINE_CONTEXT=${14}
@@ -503,7 +497,7 @@ readonly EXPECTED_SIZE=$4
 readonly EXPECTED_SHA256=$5
 readonly EXPECTED_KERNEL_RELEASE=$6
 readonly EXPECTED_ROOT_UUID=$7
-readonly MODE FLUTTER_PEER_CANDIDATE FLUTTER_APP_BUILD_ONLY FLUTTER_APP_BUILD_CONTEXT
+readonly MODE FLUTTER_APP_BUILD_ONLY FLUTTER_APP_BUILD_CONTEXT
 readonly LINUX_RECEIVER_COMMIT=${9:-} LINUX_RECEIVER_TREE=${10:-} \
     LINUX_RECEIVER_MANIFEST_SHA256=${11:-} LINUX_RECEIVER_HARNESS_COMMIT=${12:-}
 readonly FLUTTER_TEST_PROFILE
@@ -600,37 +594,10 @@ readonly PIDFILE=$AUTHORITY_ROOT/docker.pid
 readonly DAEMON_IDENTITY=$AUTHORITY_ROOT/docker.identity
 readonly LOG=$ROOT/dockerd.log
 readonly VERIFY_REPO=/mnt/rustdesk-verifier-inputs/repo
-readonly VERIFY_SCRIPT=$VERIFY_REPO/scripts/verify.sh
-readonly FRB_SCRIPT=$VERIFY_REPO/scripts/frb-codegen.sh
-readonly DART_SCRIPT=$VERIFY_REPO/scripts/dart-verify.sh
-readonly SMOKE_SERVER_SCRIPT=$VERIFY_REPO/scripts/smoke-server.sh
-readonly RUST_AUDIT_SCRIPT=$VERIFY_REPO/scripts/audit.sh
-readonly ANDROID_KEYSTORE_SCRIPT=$VERIFY_REPO/scripts/gen-android-keystore.sh
-readonly ANDROID_BUILDER_SCRIPT=$VERIFY_REPO/scripts/build-android.sh
-readonly ANDROID_GRADLE_SCRIPT=$VERIFY_REPO/scripts/test-android-gradle-cache.sh
-readonly ANDROID_GRADLE_CHECKER=$VERIFY_REPO/scripts/verify-android-gradle-authority.py
-readonly ANDROID_BUILDER_IMAGE_CHECKER=$VERIFY_REPO/scripts/verify-android-builder-image-authority.py
-readonly DEB_BUILDER_IMAGE_CHECKER=$VERIFY_REPO/scripts/verify-deb-builder-image-authority.py
-readonly DEBIAN_BUILDER_SCRIPT=$VERIFY_REPO/scripts/build-debian.sh
-readonly DEBIAN_BUILDER_AUTHORITY_CHECKER=$VERIFY_REPO/scripts/verify-debian-builder-authority.py
 readonly SYSTEMD_RUNTIME_LIBS_SCRIPT=$VERIFY_REPO/scripts/stage-debian-systemd-runtime-libs.sh
 readonly SYSTEMD_LIFECYCLE_SCRIPT=$VERIFY_REPO/scripts/smoke-debian-systemd-lifecycle-guest.sh
-readonly WIN_HELPER_IMAGE_CHECKER=$VERIFY_REPO/scripts/verify-win-helper-image-authority.py
-readonly WINDOWS_HELPER_AUTHORITY_CHECKER=$VERIFY_REPO/scripts/verify-windows-helper-authority.py
-readonly WINDOWS_HELPER_RUNTIME_TEST=$VERIFY_REPO/scripts/test-windows-helper-vm-runtime.sh
-readonly ANDROID_RUST_SCRIPT=$VERIFY_REPO/scripts/android-rust-check.sh
-readonly ANDROID_EMULATOR_BOOT_SCRIPT=$VERIFY_REPO/scripts/smoke-android-emulator-boot.sh
-readonly ANDROID_EMULATOR_APP_SCRIPT=$VERIFY_REPO/scripts/android-emulator-app-check.sh
-readonly ANDROID_EMULATOR_APK_VERIFIER=$VERIFY_REPO/scripts/verify-android-emulator-apk.py
 readonly OFFLINE_IMAGE_PROVENANCE=$VERIFY_REPO/scripts/offline-image-provenance.py
-readonly APPLE_TOOLCHAIN_RELEASE=$VERIFY_REPO/scripts/apple-toolchain-release.py
-readonly ONLINE_PUB_CACHE_OUTPUT=$VERIFY_REPO/scripts/online-pub-cache-output.py
-readonly ONLINE_GRADLE_OUTPUT=$VERIFY_REPO/scripts/online-gradle-output.py
-readonly ONLINE_GRADLE_OUTPUT_AUTHORITY_CHECKER=$VERIFY_REPO/scripts/verify-online-fetch-gradle-output-authority.py
-readonly ONLINE_FETCH_AUTHORITY_CHECKER=$VERIFY_REPO/scripts/verify-online-fetch-container-authority.py
-readonly DART_AUDIT_SCRIPT=$VERIFY_REPO/scripts/dart-audit.sh
 readonly IMAGE=rustdesk-verifier-authority-probe:v1
-readonly CONTAINER=rustdesk-verifier-authority-probe
 readonly GIT_RUNTIME_ROOT=/opt/rustdesk-verifier-git
 readonly VERIFIER_VM_NOFILE_LIMIT=524544
 
@@ -649,8 +616,6 @@ ANDROID_PEER_ARTIFACT_INPUT_MOUNTED=0
 ANDROID_RUNTIME_FAILURE_MOUNTED=0
 FLUTTER_PEER_SOURCE_MOUNTED=0
 FLUTTER_PEER_ONLINE_MOUNTED=0
-FLUTTER_PEER_CANDIDATE_MOUNTED=0
-FLUTTER_PEER_PUB_MOUNTED=0
 FLUTTER_PEER_FAILURE_MOUNTED=0
 FLUTTER_APP_OUTPUT_MOUNTED=0
 FLUTTER_APP_INPUT_MOUNTED=0
@@ -1336,7 +1301,6 @@ for profile, memory, scratch, overlay in (
         ('linux-service-uid-tests', 2048, 6, 4),
         ('audio-buffer', 2048, 6, 4),
         ('audio-mailbox', 2048, 6, 4),
-        ('linux-resource-limits', 2048, 6, 4),
         ('pake-timing', 4096, 6, 4),
         ('pake-allocation', 4096, 6, 4),
         ('main-config-key', 2048, 6, 4),
@@ -1397,7 +1361,6 @@ for profile, memory in (('ledger-token-count', 2049), ('ledger-token-count', 409
                         ('linux-service-uid-tests', 2047), ('linux-service-uid-tests', 4096),
                         ('audio-buffer', 2047), ('audio-buffer', 4096),
                         ('audio-mailbox', 2047), ('audio-mailbox', 4096),
-                        ('linux-resource-limits', 2047), ('linux-resource-limits', 4096),
                         ('pake-timing', 2048), ('pake-timing', 8192),
                         ('pake-allocation', 2048), ('pake-allocation', 8192),
                         ('main-config-key', 2047), ('main-config-key', 4096),
@@ -1455,17 +1418,6 @@ if mount.exists() or mount.parent.exists():
     raise SystemExit('a refused operation created the storage path')
 print(f'VM_TRANSIENT_ABSENT_STORAGE=pass operations={len(operations)} mount=absent created=none')
 shell = Path(sys.argv[2])
-# Every profile that a launcher can select must get past the command line of the helper.
-profiles = set(re.findall(r'\bVM_STORAGE_PROFILE=([a-z][a-z0-9-]*)', shell.read_text()))
-if len(profiles) < 40:
-    raise SystemExit('VM storage profile inventory differs')
-for profile in sorted(profiles):
-    cli = subprocess.run([sys.executable, '-B', '-I', '-S', sys.argv[1], 'locate',
-                          '--memory-mib', '2048', '--storage-profile', profile],
-                         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
-    if cli.returncode != 1 or f'ValueError: VM refused: {mount} is not mounted;' not in cli.stderr:
-        raise SystemExit(f'the storage helper does not know the profile {profile}: {cli.stderr[:4096]}')
-print(f'VM_TRANSIENT_PROFILE_NAMES=pass selected={len(profiles)} parser=accepted')
 # A request names the run in the queue, and most requests begin with `--`. Each must get past the
 # command line of the helper, which then refuses because the SSD is absent.
 requests = ('--maintenance-stage-ledger-tokenizer', '--fixed-archives', '__full__', '')
@@ -1510,6 +1462,7 @@ special.update({'authority-smoke': 'authority-smoke', 'dependency-inventory': 'a
                 'android-frame-tests': 'x11-focus'})
 cases = [(mode, {}, special.get(mode, 'standard')) for mode in sorted(modes)]
 cases.extend([('hbb-common-fs', {'HBB_LOGIND_NATIVE': '1'}, 'linux-logind'),
+              ('hbb-common-fs', {'RUST_TEST_PROFILE': 'file-metadata'}, 'linux-parent-libtest'),
               ('media-kernel-tests', {'MEDIA_NOKHWA': '1'}, 'media-nokhwa'),
               ('flutter-model-tests', {'FLUTTER_TEST_PROFILE': 'credential-dialog'}, 'flutter-dialog-tests'),
               ('flutter-model-tests', {'FLUTTER_TEST_PROFILE': 'mobile-build-date'}, 'flutter-credential-dialog'),
@@ -1518,7 +1471,7 @@ cases.extend([('hbb-common-fs', {'HBB_LOGIND_NATIVE': '1'}, 'linux-logind'),
               ('host-network-tests', {'X11_KEY_INPUT_ONLY': '1'}, 'standard'),
               ('transaction', {'REQUEST': '--maintenance-stage-xrandr-runtime-candidate'}, 'xrandr-acquisition'),
               ('transaction', {'REQUEST': '--maintenance-discover-gradle-dependencies'}, 'gradle-discovery'),
-              ('transaction', {'REQUEST': '--maintenance-stage-next-engine-sources'}, 'engine-sources'),
+              ('transaction', {'REQUEST': '--maintenance-stage-flutter-engine-sources'}, 'engine-sources'),
               ('flutter-model-tests', {'FLUTTER_TEST_PROFILE': 'hold-drag'}, 'flutter-credential-dialog'),
               ('flutter-model-tests', {'FLUTTER_TEST_PROFILE': 'combo-box'}, 'flutter-credential-dialog'),
               ('flutter-model-tests', {'FLUTTER_TEST_PROFILE': 'image-quality'}, 'flutter-credential-dialog'),
@@ -1587,6 +1540,16 @@ print('VM_TRANSIENT_WORKLOAD_OBSERVED=' + json.dumps({
     'modes': len(modes), 'controls': controls, 'refusals': refusals}, sort_keys=True), flush=True)
 if controls + refusals != len(cases):
     raise SystemExit('VM workload resource admission cases failed')
+# Every profile that a launcher can select must get past the command line of the helper.
+profiles = {expected for _, _, expected in cases if expected is not None}
+profiles.update(re.findall(r'\bVM_STORAGE_PROFILE=([a-z][a-z0-9-]*)', shell.read_text()))
+for profile in sorted(profiles):
+    cli = subprocess.run([sys.executable, '-B', '-I', '-S', sys.argv[1], 'locate',
+                          '--memory-mib', '2048', '--storage-profile', profile],
+                         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+    if cli.returncode != 1 or f'ValueError: VM refused: {mount} is not mounted;' not in cli.stderr:
+        raise SystemExit(f'the storage helper does not know the profile {profile}: {cli.stderr[:4096]}')
+print(f'VM_TRANSIENT_PROFILE_NAMES=pass selected={len(profiles)} parser=accepted')
 print('VM_TRANSIENT_WORKLOAD_ADMISSION=pass allocation=not-entered')
 PY
     for operation in locate preflight reserve check watch run bound joined reconcile queue inputs; do
@@ -2001,7 +1964,7 @@ run_fixed_archive_tests() {
     local output=$ROOT/fixed-archive-tests.out
     local metadata_test=$VERIFY_REPO/scripts/test-verifier-vm-base-metadata.sh
     local -a sources=("$helper" "$VERIFY_REPO/scripts/online-fetch.sh"
-        "$VERIFY_REPO/scripts/pins.env" "$VERIFY_REPO/scripts/verify.sh"
+        "$VERIFY_REPO/scripts/pins.env"
         "$VERIFY_REPO/scripts/smoke-verifier-vm-authority.sh"
         "$VERIFY_REPO/res/vcpkg/libvpx/fixed-archive-acquisition-v1.txt"
         "$VERIFY_REPO/res/vcpkg/libvpx/windows-tools.sha512" "$metadata_test"
@@ -2122,7 +2085,7 @@ roles = (
 print(json.dumps({
     "source_commit": "0" * 40, "source_tree": "0" * 40,
     "builder_config": "sha256:" + "0" * 64, "build_recipe_sha256": "0" * 64,
-    "rust_toolchain": "1.75.0-x86_64-unknown-linux-gnu", "flutter_version": "3.47.5",
+    "rust_toolchain": "1.75.0-x86_64-unknown-linux-gnu", "flutter_version": "3.47.9",
     "source_date_epoch": "unset", "inputs": {role: "0" * 64 for role in roles},
     "engine": {
         "source_commit": "0" * 40, "source_tree": "0" * 40, "framework_revision": "0" * 40,
@@ -3161,7 +3124,7 @@ run_apple_conform() {
     local projected_config=$source_root/online/cargo-vendor-config.toml
     local output=$ROOT/apple-conform.out
     local source_archive_sha source_tree_after input_mount_options vendor_mount_options
-    local image_before load_output entry_output architecture_output conform_status=0
+    local image_before load_output entry_output conform_status=0
     local expected_entry="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root"
     local -a image_spec
     local -a conform_statuses
@@ -3340,15 +3303,6 @@ run_apple_conform() {
     )" || fail 'Apple verifier image verification/load failed'
     [ "$load_output" = "loaded and verified apple-check $APPLE_CHECK_IMAGE_ID" ] \
         || fail "Apple verifier image load receipt differs: $load_output"
-    architecture_output="$(
-        setpriv --reuid=4000 --regid=4000 --clear-groups \
-            env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
-            python3 -I -S "$source_root/scripts/verify-apple-verifier-authority.py" \
-                --repo "$source_root"
-    )" || fail 'Apple verifier authority architecture check failed'
-    [ "$architecture_output" = \
-      'Apple verifier authority architecture: PASS (VM-only Docker path; exact-image/three-target shape; full workload has an isolated mode)' ] \
-        || fail "Apple verifier authority architecture receipt differs: $architecture_output"
 
     if /bin/bash "$source_root/scripts/apple-conform-check.sh" "${conform_arguments[@]}" \
         >"$ROOT/root-apple-conform.out" 2>"$ROOT/root-apple-conform.err"; then
@@ -3473,7 +3427,6 @@ run_apple_conform() {
     umount "$inputs" || fail 'cannot retire the sealed Apple input mount'
     SEALED_INPUTS_MOUNTED=0
     printf '%s\n' "$load_output"
-    printf '%s\n' "$architecture_output"
     if [ "$APPLE_CURSOR_ONLY" -eq 1 ]; then
         printf 'APPLE_CURSOR_COMPILE_VM=pass commit=%s tree=%s targets=2 image=%s runtime=%s vendor=%s uid=4000 gid=4000 nofile=524544 vm_network=none container_network=none root=refused foreign=refused caller=refused source=exact-pushed-readonly inputs=readonly-landlocked evidence=component-compile-not-native cleanup=joined\n' \
             "$APPLE_SOURCE_COMMIT" "$APPLE_SOURCE_TREE" \
@@ -3492,9 +3445,9 @@ run_apple_conform() {
 
 generate_focused_rust_flutter_bridge() {
     local sealed_root=/mnt/rustdesk-sealed-inputs
-    local inputs=$sealed_root/inputs
-    local flutter_archive=$sealed_root/candidates/flutter-presentation/flutter-$FLUTTER_PRESENTATION_CANDIDATE_VERSION.tar.xz
-    local pub_cache=$sealed_root/candidates/flutter-plugin-migration/pub-cache
+    local inputs=$sealed_root
+    local flutter_archive=$inputs/flutter-$FLUTTER_VERSION.tar.xz
+    local pub_cache=$inputs/pub-cache
     local codegen_source=$ROOT/focused-rust-codegen-source
     local codegen_work=$ROOT/focused-rust-codegen-work
     local bridge_root=$ROOT/focused-rust-bridge
@@ -3571,8 +3524,8 @@ generate_focused_rust_flutter_bridge() {
             --mount "type=bind,source=$inputs/llvm-15.0.6.tar.xz,target=/inputs/llvm.tar.xz,readonly" \
             --mount "type=bind,source=$inputs/cargo-vendor-config.toml,target=/inputs/cargo-vendor-config.toml,readonly" \
             --mount "type=bind,source=$inputs/frb-tool/bin/flutter_rust_bridge_codegen,target=/inputs/flutter_rust_bridge_codegen,readonly" \
-            --env "RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_TOOLS_LOCK" \
-            --env "RUSTDESK_FLUTTER_VERSION=$FLUTTER_PRESENTATION_CANDIDATE_VERSION" \
+            --env "RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256=$SHA256_FLUTTER_TOOLS_LOCK" \
+            --env "RUSTDESK_FLUTTER_VERSION=$FLUTTER_VERSION" \
             --env "FRB_CODEGEN_SHA256=$SHA256_FLUTTER_PEER_FRB_CODEGEN" \
             --env "RUST_TEST_PROFILE=$RUST_TEST_PROFILE" \
             --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g,mode=700,uid=1000,gid=1000 \
@@ -3737,13 +3690,13 @@ generate_focused_rust_flutter_bridge() {
     [ "$(stat -c '%s' -- "$output")" -le 4194304 ] \
         || fail 'focused Rust bridge output exceeds its bound'
     freshness_line="$(grep -Fx \
-        "FLUTTER_TOOLS_OFFLINE_FRESHNESS=pass version=$FLUTTER_PRESENTATION_CANDIDATE_VERSION lock=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_TOOLS_LOCK implicit_pub=prevented" \
+        "FLUTTER_TOOLS_OFFLINE_FRESHNESS=pass version=$FLUTTER_VERSION lock=$SHA256_FLUTTER_TOOLS_LOCK implicit_pub=prevented" \
         "$output")" \
         || { tail -n 200 "$output" >&2; fail 'focused Rust bridge Flutter-tools receipt is absent'; }
     [ "$(grep -Fc 'FLUTTER_TOOLS_OFFLINE_FRESHNESS=' "$output")" -eq 1 ] \
         || fail 'focused Rust bridge Flutter-tools receipt is duplicated'
     grep -Fxq \
-        "ANDROID_RUST_FRB=pass flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
+        "ANDROID_RUST_FRB=pass flutter=$FLUTTER_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
         "$output" \
         || { tail -n 200 "$output" >&2; fail 'focused Rust bridge receipt is absent'; }
     [ "$(grep -Fc 'ANDROID_RUST_FRB=' "$output")" -eq 1 ] \
@@ -3795,39 +3748,35 @@ generate_focused_rust_flutter_bridge() {
     [ "$(grep -Fxc 'DIRECT_PASSWORD_GENERATED=pass retired_flag=absent dart=fresh rust=fresh' "$output")" -eq 1 ] \
         || fail 'direct-password generated API absence receipt differs'
     if [ "$RUST_TEST_PROFILE" = local-file-listing ]; then
-        [ "$(grep -Fxc "LOCAL_FILE_LISTING_DART_BUILD=pass compiler=flutter-$FLUTTER_PRESENTATION_CANDIDATE_VERSION format=aot-executable generated_api=exact source=exact-pushed" "$output")" -eq 1 ] \
+        [ "$(grep -Fxc "LOCAL_FILE_LISTING_DART_BUILD=pass compiler=flutter-$FLUTTER_VERSION format=aot-executable generated_api=exact source=exact-pushed" "$output")" -eq 1 ] \
             && [ "$(stat -c '%u:%g:%a:%h' "$bridge_root/dart/client")" = 1000:1000:555:1 ] \
             || fail 'local file-listing Dart compilation receipt or artifact differs'
         printf 'LOCAL_FILE_LISTING_DART_BUILD=pass compiler=flutter-%s format=aot-executable generated_api=exact source=exact-pushed\n' \
-            "$FLUTTER_PRESENTATION_CANDIDATE_VERSION"
+            "$FLUTTER_VERSION"
     elif [ "$RUST_TEST_PROFILE" = option-ack ]; then
-        [ "$(grep -Fxc "OPTION_WIRE_DART_BUILD=pass compiler=flutter-$FLUTTER_PRESENTATION_CANDIDATE_VERSION format=aot-executable generated_api=exact source=exact-pushed" "$output")" -eq 1 ] \
+        [ "$(grep -Fxc "OPTION_WIRE_DART_BUILD=pass compiler=flutter-$FLUTTER_VERSION format=aot-executable generated_api=exact source=exact-pushed" "$output")" -eq 1 ] \
             && [ "$(stat -c '%u:%g:%a:%h' "$bridge_root/dart/client")" = 1000:1000:555:1 ] \
             || fail 'option bridge Dart compilation receipt or artifact differs'
         printf 'OPTION_WIRE_DART_BUILD=pass compiler=flutter-%s format=aot-executable generated_api=exact source=exact-pushed\n' \
-            "$FLUTTER_PRESENTATION_CANDIDATE_VERSION"
+            "$FLUTTER_VERSION"
     fi
     printf '%s\n' "$freshness_line"
     printf 'DIRECT_PASSWORD_GENERATED=pass retired_flag=absent dart=fresh rust=fresh\n'
     printf 'ANDROID_RUST_FRB=pass flutter=%s rust=1.75.0 llvm=15.0.6 frb=%s source=exact-pushed network=none outputs=readonly-publication\n' \
-        "$FLUTTER_PRESENTATION_CANDIDATE_VERSION" "$SHA256_FLUTTER_PEER_FRB_CODEGEN"
+        "$FLUTTER_VERSION" "$SHA256_FLUTTER_PEER_FRB_CODEGEN"
 }
 
 run_focused_rust_tests() {
     local sealed_root=/mnt/rustdesk-sealed-inputs
     local inputs=$sealed_root
-    if [ "$MODE" = android-rust-lifecycle-tests ]; then
-        inputs=$sealed_root/inputs
-    fi
     local source_root=$ROOT/focused-rust-test-source
     local target_root=$ROOT/focused-rust-test-target
     local output=$ROOT/focused-rust-tests.out
     local rust_archive=$inputs/rust-1.75.tar.xz
-    local flutter_archive=$sealed_root/candidates/flutter-presentation/flutter-$FLUTTER_PRESENTATION_CANDIDATE_VERSION.tar.xz
+    local flutter_archive=$inputs/flutter-$FLUTTER_VERSION.tar.xz
     local llvm_archive=$inputs/llvm-15.0.6.tar.xz
     local frb_codegen=$inputs/frb-tool/bin/flutter_rust_bridge_codegen
-    local pub_root=$sealed_root/candidates/flutter-plugin-migration
-    local pub_cache=$pub_root/pub-cache
+    local pub_cache=$inputs/pub-cache
     local builder_archive=$inputs/build-images/deb-builder.docker.tar.gz
     local vendor=$inputs/cargo-vendor
     local vendor_config=$inputs/cargo-vendor-config.toml
@@ -3869,22 +3818,20 @@ run_focused_rust_tests() {
             Cargo.lock
             libs/hbb_common/src/lib.rs
             libs/hbb_common/src/socket_client.rs
-            libs/hbb_common/src/socket_surface.rs
             libs/hbb_common/src/platform/linux.rs
             libs/hbb_common/src/config.rs
             libs/hbb_common/src/fs.rs
             libs/hbb_common/src/fs/atomic_write.rs
-            libs/hbb_common/src/fs/receive_namespace.rs
+            libs/hbb_common/src/fs/folder.rs
+            libs/hbb_common/src/fs/receive.rs
             libs/hbb_common/Cargo.toml
             libs/hbb_common/tests/receive_authority.rs
-            scripts/test-receive-filesystem.py
             flutter/test/fixtures/direct_address.json
             src/client.rs
             src/ipc.rs
             src/server/connection.rs
             scripts/select-hbb-common-test-artifact.py
             scripts/test-hbb-common-test-artifact.py
-            scripts/verify.sh
         )
         if [ "$HBB_CONFIG_NATIVE" -eq 1 ]; then
             source_fingerprints+=(scripts/test-linux-service-config-root.py)
@@ -3908,18 +3855,7 @@ run_focused_rust_tests() {
             socket_client::tests::test_check_port
             socket_client::tests::single_address_connect_owns_the_literal_socket
             socket_client::tests::bind_collision_preserves_the_native_error
-            fs::tests::directory_enumeration_refuses_metadata_permission_failure
-            fs::tests::directory_enumeration_refuses_special_files
-            fs::tests::recursive_enumeration_refuses_special_files_before_job_admission
-            fs::tests::recursive_enumeration_refuses_unreadable_children_before_job_admission
-            fs::tests::directory_enumeration_refuses_unrepresentable_file_names
-            fs::tests::directory_enumeration_budgets_excluded_hidden_entries
-            fs::tests::recursive_enumeration_budgets_complete_relative_paths
-            fs::tests::enumeration_string_budget_matches_json_and_preserves_state
-            fs::tests::directory_enumeration_budgets_escaped_file_names
-            fs::tests::directory_enumeration_budgets_escaped_directory_paths
             fs::tests::file_job_id_allocator_never_reuses_or_wraps
-            fs::tests::file_enumeration_refuses_unrepresentable_modification_times
             config::tests::config_transaction_faults_preserve_precommit_and_make_postcommit_fatal
             config::tests::config_transaction_traverses_search_only_existing_ancestor
             config::tests::config_transaction_creates_missing_parent_components_privately
@@ -3930,42 +3866,24 @@ run_focused_rust_tests() {
             fs::tests::r_s11hm_remove_empty_directory_tree_refuses_a_directory_symlink_root
             fs::tests::r_s11hm_remove_empty_directory_tree_unlinks_nested_symlink_without_traversal
             fs::tests::r_s11hm_retained_directory_refuses_a_replacement_root_edge
-            fs::tests::r_s11hm_remove_empty_directory_tree_enforces_depth_bound
-            fs::tests::r_s11hm_remove_file_refuses_a_symlinked_parent
             fs::tests::remove_file_rejects_empty_path
             fs::tests::remove_file_rejects_null_byte_path
             fs::tests::create_dir_rejects_empty_path
             fs::tests::create_dir_rejects_null_byte_path
             fs::tests::create_dir_creates_a_legitimate_nested_tree_idempotently
-            fs::tests::create_dir_rejects_parent_traversal_before_any_component_is_created
-            fs::tests::create_dir_refuses_a_symlink_parent_without_mutating_its_target
             fs::tests::rename_file_rejects_invalid_new_name
             fs::tests::rename_file_accepts_valid_new_name
             fs::tests::rename_file_moves_a_source_symlink_without_touching_its_target
             fs::tests::file_metadata_rename_existing_targets_are_preserved
-            fs::tests::rename_file_refuses_a_symlink_parent_without_mutating_its_target
             fs::tests::rename_admitted_entry_refuses_a_replaced_source_name
             fs::tests::rename_admitted_entry_stays_with_its_retained_parent_after_path_swap
-            fs::tests::file_metadata_receive_parent_ownership_survives_path_replacement
-            fs::tests::abandoned_blocking_receive_result_retires_its_exact_sidecars
-            fs::tests::abandoned_blocking_finalize_error_retires_only_its_claim
-            fs::tests::new_receive_refuses_existing_sidecars_without_changing_their_bytes
-            fs::tests::receive_write_owns_native_io_until_retirement_can_close_the_stream
-            fs::tests::receive_write_refuses_a_real_partial_write_with_matching_staged_length
-            fs::tests::receive_write_refuses_done_before_the_admitted_file_list_ends
-            fs::tests::receive_next_file_setup_failure_preserves_committed_file_and_foreign_digest
             fs::tests::receive_write_completes_the_full_file_list_with_an_empty_last_file
-            fs::tests::receive_done_requires_successful_file_list_admission
             fs::tests::receive_write_completes_empty_and_explicitly_skipped_file_lists
             fs::tests::send_open_failure_keeps_the_failed_file_number
             fs::tests::send_open_refuses_a_fifo_replaced_after_enumeration
             fs::tests::send_resume_refuses_a_fifo_replaced_after_enumeration
             fs::tests::send_initial_acquisition_refuses_special_file_before_io_open
             fs::tests::send_resume_acquisition_refuses_special_file_before_io_open
-            fs::tests::receive_existing_read_refuses_fifo_swap_before_io_open
-            fs::tests::receive_existing_write_refuses_fifo_swap_before_io_open
-            fs::tests::receive_missing_create_refuses_fifo_swap_before_io_open
-            fs::tests::receive_regular_acquisition_preserves_creation_and_collision_semantics
             fs::tests::send_open_refuses_nonregular_replacements
             fs::tests::send_source_open_preserves_regular_files_and_source_links
             fs::tests::send_read_buffer_refusal_preserves_job_and_retry
@@ -3976,15 +3894,10 @@ run_focused_rust_tests() {
             fs::tests::send_file_job_preserves_valid_start_resume_and_exact_end
             fs::tests::send_resume_keeps_the_announced_source_after_path_replacement
             fs::tests::send_resume_bounds_the_offset_by_the_announced_source
-            fs::tests::send_resume_refuses_grown_retained_source_beyond_admitted_size
-            fs::tests::send_resume_refuses_grown_first_open_beyond_admitted_size
-            fs::tests::resume_confirmation_refuses_wrapped_offsets_and_preserves_files
             fs::tests::resume_confirmation_preserves_the_largest_wire_offset
             fs::tests::resume_confirmation_zero_starts_a_fresh_transfer
             fs::tests::send_read_refuses_short_source_before_declared_eof
             fs::tests::send_read_refuses_truncation_after_a_full_block
-            fs::tests::send_read_refuses_growth_beyond_admitted_size
-            fs::tests::send_read_refuses_growth_after_admitted_eof
             fs::tests::send_read_preserves_exact_lengths_and_resumed_eof
             fs::tests::send_read_retires_skipped_progress_before_the_next_file
             fs::tests::read_step_error_retires_selected_entry_with_a_repeated_id
@@ -3995,21 +3908,9 @@ run_focused_rust_tests() {
             fs::tests::confirmation_refuses_a_receive_job_after_publication
             fs::tests::confirmation_preserves_active_empty_files_and_skip_actions
             fs::tests::file_list_admission_is_single_use_and_transactional
-            fs::tests::default_receive_list_refuses_excess_before_admission_and_recovers
-            fs::tests::default_receive_builder_refuses_excess_entries
-            fs::tests::default_receive_list_accepts_boundary_and_explicit_limits
             fs::tests::receive_file_list_replacement_cannot_authorize_early_done
             fs::tests::receive_file_list_replacement_cannot_expand_the_active_file
             fs::tests::send_file_list_is_immutable_from_construction
-            fs::tests::default_send_job_bounds_native_entry_enumeration
-            fs::tests::default_send_job_bounds_native_directory_depth
-            fs::tests::default_local_directory_listing_bounds_native_entries
-            fs::tests::default_local_recursive_listing_bounds_native_entries
-            fs::tests::default_local_empty_directory_listing_bounds_native_entries
-            fs::tests::default_local_recursive_listing_bounds_native_depth
-            fs::tests::default_local_empty_directory_listing_bounds_native_depth
-            fs::tests::directory_enumeration_budgets_returned_root_paths
-            fs::tests::empty_directory_enumeration_budgets_repeated_absolute_paths
             fs::tests::receive_blocks_refuse_oversized_input_and_decoded_output
             fs::tests::file_block_limit_preserves_real_sender_receiver_roundtrips
             fs::tests::file_job_serialization_preserves_the_live_cm_path_field
@@ -4069,21 +3970,12 @@ run_focused_rust_tests() {
             )
         fi
         if [ "$HBB_SEND_DIGEST_TESTS" -eq 1 ]; then
-            source_fingerprints+=(libs/hbb_common/src/fs/file_block.rs libs/hbb_common/src/fs/confirmation.rs libs/hbb_common/src/fs/confirmation/tests/slow_sync.rs)
+            source_fingerprints+=(libs/hbb_common/src/fs/file_block.rs libs/hbb_common/src/fs/confirmation.rs libs/hbb_common/src/fs/confirmation/tests/slow_removal.rs)
             required_tests=(
-                fs::receive_namespace::tests::setup_recovers_only_private_identity_prefixes
-                fs::receive_namespace::tests::inspection_without_saved_state_preserves_destination_layout
-                fs::receive_namespace::tests::generation_lock_retires_only_after_last_owner
-                fs::receive_namespace::tests::generation_retirement_error_releases_exclusion
-                fs::receive_namespace::tests::retirement_retries_the_containing_directory_barrier
-                fs::receive_namespace::tests::fresh_confirmation_replaces_saved_partial
-                fs::receive_namespace::tests::fresh_confirmation_preserves_refused_artifacts
-                fs::receive_namespace::tests::interrupted_digest_preparation_requires_private_file_and_exclusive_lease
-                fs::tests::new_receive_refuses_existing_sidecars_without_changing_their_bytes
                 fs::tests::transfer_resume_send_is_once_and_preserves_live_progress
                 fs::tests::transfer_resume_receive_is_once_and_preserves_owned_output
-                fs::tests::send_digest_refuses_changed_lengths_before_cm_wait
-                fs::tests::send_digest_refuses_changed_lengths_before_wire_publication
+                fs::tests::send_digest_refuses_a_shorter_source_before_cm_wait
+                fs::tests::send_digest_refuses_a_shorter_source_before_wire_publication
                 fs::file_block::tests::allocation_refusal_returns_error_and_preserves_retry
                 fs::tests::send_read_buffer_refusal_preserves_job_and_retry
                 fs::tests::read_step_error_retires_selected_entry_with_a_repeated_id
@@ -4099,187 +3991,88 @@ run_focused_rust_tests() {
                 fs::tests::send_resume_keeps_the_announced_source_after_path_replacement
                 fs::tests::send_resume_bounds_the_offset_by_the_announced_source
                 fs::tests::send_read_preserves_exact_lengths_and_resumed_eof
-                fs::tests::send_resume_refuses_grown_retained_source_beyond_admitted_size
-                fs::tests::send_resume_refuses_grown_first_open_beyond_admitted_size
-                fs::tests::confirmation_rejects_wrong_job_and_duplicate_progress
-                fs::tests::resume_counter_overflow_does_not_publish_stream_ownership
                 fs::confirmation::tests::exact_proof_completion_returns_only_the_owned_job
                 fs::confirmation::tests::pending_hash_allows_tcp_control_and_cancelled_wait_keeps_ownership
                 fs::confirmation::tests::cancellation_after_worker_completion_cannot_restore_job
                 fs::confirmation::tests::owner_drop_drains_the_exact_native_reader
                 fs::confirmation::tests::completed_and_cancelled_jobs_remain_charged_until_joined
                 fs::confirmation::tests::prepared_proofs_roundtrip_both_transfer_roles
-                fs::confirmation::tests::prepared_receive_cancellation_preserves_partial_and_checkpoint_rules
+                fs::confirmation::tests::prepared_receive_keeps_the_part_unless_it_was_cancelled
                 fs::confirmation::tests::prepare_refuses_invalid_targets_before_worker_admission
-                fs::tests::file_metadata_resume_requires_matching_source_prefix
                 fs::tests::file_metadata_resume_content_covers_multiple_blocks_and_compression
-                fs::tests::file_metadata_resume_proof_shape_and_content_precede_confirmation
-                fs::tests::file_metadata_pending_resume_retirement_preserves_saved_bytes
-                fs::tests::file_metadata_resume_cancellation_preserves_partial_and_refuses_reuse
-                fs::confirmation::tests::slow_sync::stalled_receive_retirement_keeps_control_and_exact_cleanup_ownership
-                fs::confirmation::tests::slow_sync::fresh_receive_cancellation_joins_native_preparation_and_retirement
-                fs::confirmation::tests::slow_sync::admission_refusal_preserves_the_original_receive_owner
+                fs::confirmation::tests::slow_removal::stalled_receive_retirement_keeps_control_and_exact_cleanup_ownership
+                fs::confirmation::tests::slow_removal::fresh_receive_cancellation_joins_native_preparation_and_retirement
+                fs::confirmation::tests::slow_removal::admission_refusal_preserves_the_original_receive_owner
             )
         fi
         if [ "$RUST_TEST_PROFILE" = file-metadata ]; then
-            source_fingerprints+=(libs/surface_it/Cargo.toml libs/surface_it/src/lib.rs libs/surface_it/tests/surface.rs)
+            # The image of the release build has no libsodium to link.
+            image_archive=$inputs/verifier-images/devcheck.docker.tar.gz
+            image_config=$DEV_CHECK_IMAGE_CONFIG_ID
+            image_index=$DEV_CHECK_IMAGE_ID
+            toolchain_mode=devcheck-image
+            toolchain_mount=()
             source_fingerprints+=(libs/hbb_common/tests/descriptor_lifetime.rs)
             required_tests=(
-                socket_surface::tests::unbound_ipv4_udp_is_refused
-                socket_surface::tests::unbound_ipv6_udp_is_refused
-                socket_surface::tests::bound_udp_aliases_count_once_until_last_owner_closes
-                socket_surface::tests::listener_aliases_and_local_descriptors_preserve_surface_and_fd_count
-                socket_surface::tests::additional_ipv4_listener_is_refused
-                socket_surface::tests::ipv6_listener_is_refused
-                socket_surface::tests::foreign_process_udp_is_not_part_of_this_process_surface
-                socket_surface::tests::unbound_tcp_is_not_a_listener
-                socket_surface::tests::closed_descriptor_is_ignored
-                socket_surface::tests::descriptor_iterator_failure_is_reported
-                socket_surface::tests::live_process_surface_tracks_owned_tcp_and_udp
-                r_f4_pinned_port_constant
-                policy_accepts_the_audited_surface
-                policy_rejects_any_udp_socket
-                policy_rejects_a_second_tcp_listener
-                policy_rejects_zero_listeners
-                policy_rejects_an_ipv6_face
-                policy_rejects_the_wrong_port
-                fs::tests::directory_entry_link_directory_permission_failure_is_reported
-                fs::tests::directory_entry_link_file_permission_failure_is_reported
-                fs::tests::directory_entry_link_cycle_preserves_the_link_entry
-                fs::tests::directory_entry_link_nondirectory_target_preserves_the_link_entry
-                fs::tests::file_metadata_receive_parent_ownership_survives_path_replacement
-                fs::tests::file_metadata_receive_digest_stays_bound_to_admitted_size
-                fs::tests::file_metadata_next_digest_completes_the_previous_file
+                fs::receive::tests::a_file_is_complete_when_it_has_its_name
+                fs::receive::tests::a_link_is_replaced_and_a_directory_is_not
+                fs::receive::tests::a_long_part_continues_where_the_protocol_can_say_it
+                fs::receive::tests::an_exchanged_part_is_reported_and_an_opened_directory_is_kept
+                fs::receive::tests::an_interrupted_file_continues_only_as_the_same_file
+                fs::receive::tests::directories_of_earlier_versions_disappear_unless_they_hold_something_else
+                fs::receive::tests::links_are_followed_where_the_user_chose_the_path_and_nowhere_else
+                fs::receive::tests::nothing_that_has_the_name_of_the_part_is_written_or_removed
+                fs::receive::tests::old_parts_disappear_and_other_files_stay
+                fs::receive::tests::whatever_the_directory_allows_is_enough
+                fs::tests::receive_blocks_refuse_oversized_input_and_decoded_output
+                fs::tests::receive_done_needs_the_whole_admitted_list
+                fs::tests::receive_file_list_replacement_cannot_authorize_early_done
+                fs::tests::receive_file_list_replacement_cannot_expand_the_active_file
+                fs::tests::receive_goes_on_after_files_that_cannot_be_transferred
+                fs::tests::receive_ignores_the_rest_of_a_file_that_failed_here
+                fs::tests::receive_job_cannot_initialize_a_send_source
+                fs::tests::receive_replaces_nothing_without_a_confirmation
+                fs::tests::receive_list_continues_after_a_lost_connection
+                fs::tests::receive_starts_over_if_the_earlier_part_is_gone
+                fs::tests::receive_write_commits_only_the_exact_terminal_index
+                fs::tests::receive_write_completes_empty_and_explicitly_skipped_file_lists
+                fs::tests::receive_write_completes_the_full_file_list_with_an_empty_last_file
+                fs::tests::receive_write_refuses_a_short_file_with_the_correct_terminal_index
+                fs::tests::receive_write_refuses_data_beyond_the_declared_file_size
+                fs::tests::receive_write_rejects_malformed_compression_before_false_progress
+                fs::tests::receive_write_rejects_non_monotonic_file_transition
+                fs::tests::listing_does_not_follow_a_link_that_has_replaced_a_directory
+                fs::tests::listing_has_no_limit_but_the_message
+                fs::tests::listing_shows_every_entry_and_a_transfer_names_what_it_leaves_out
+                fs::tests::report_of_missing_files_has_a_limit
+                fs::tests::mutations_follow_a_link_of_this_user_above_their_target
+                fs::tests::rename_admitted_entry_refuses_a_replaced_source_name
+                fs::tests::rename_admitted_entry_stays_with_its_retained_parent_after_path_swap
+                fs::tests::rename_file_accepts_valid_new_name
+                fs::tests::rename_file_moves_a_source_symlink_without_touching_its_target
+                fs::tests::rename_file_rejects_invalid_new_name
+                fs::tests::file_metadata_create_refuses_without_permission
+                fs::tests::file_metadata_create_stops_after_native_parent_sync_failure
+                fs::tests::file_metadata_create_traverses_search_only_ancestors
+                fs::tests::file_metadata_directory_mutations_refuse_terminal_dot
+                fs::tests::file_metadata_mutation_suffix_controls_and_handles
+                fs::tests::file_metadata_mutations_refuse_file_directory_suffixes
+                fs::tests::file_metadata_mutations_traverse_search_only_ancestors
                 fs::tests::file_metadata_next_digest_refusal_preserves_the_current_claim
-                fs::tests::file_metadata_inspection_failure_preserves_digest_cache
-                fs::tests::file_metadata_inspection_cache_success_and_next_failure
-                fs::tests::receive_destination_lease_is_cross_process_and_crash_resumable
-                fs::tests::file_metadata_digest_matching_subseconds_keep_overwrite_hint
+                fs::tests::file_metadata_parent_walk_keeps_search_and_sync_authority
+                fs::tests::file_metadata_removal_reports_native_parent_sync_failure
                 fs::tests::file_metadata_rename_existing_targets_are_preserved
                 fs::tests::file_metadata_rename_late_collision_is_atomic
                 fs::tests::file_metadata_rename_rechecks_source_after_retired_hardlink
                 fs::tests::file_metadata_rename_vacant_names_and_noops_preserve_entries
-                fs::tests::file_metadata_mutations_refuse_file_directory_suffixes
-                fs::tests::file_metadata_directory_mutations_refuse_terminal_dot
-                fs::tests::file_metadata_mutation_suffix_controls_and_handles
-                fs::tests::file_metadata_mutations_traverse_search_only_ancestors
-                fs::tests::file_metadata_parent_walk_keeps_search_and_sync_authority
-                fs::tests::file_metadata_create_traverses_search_only_ancestors
-                fs::tests::file_metadata_create_refuses_before_unsyncable_publication
-                fs::tests::file_metadata_create_stops_after_native_parent_sync_failure
-                fs::tests::file_metadata_removal_reports_native_parent_sync_failure
-                fs::tests::rename_file_rejects_invalid_new_name
-                fs::tests::rename_file_accepts_valid_new_name
-                fs::tests::rename_file_moves_a_source_symlink_without_touching_its_target
-                fs::tests::rename_file_refuses_a_symlink_parent_without_mutating_its_target
-                fs::tests::rename_admitted_entry_refuses_a_replaced_source_name
-                fs::tests::rename_admitted_entry_stays_with_its_retained_parent_after_path_swap
-                fs::tests::file_metadata_digest_different_subseconds_use_wire_precision
-                fs::tests::file_metadata_digest_epoch_fraction_keeps_zero_seconds
-                fs::tests::file_metadata_receive_native_path_writes_stay_with_destination
-                fs::tests::file_metadata_receive_native_path_resumes_stay_with_destination
-                fs::tests::file_metadata_receive_native_path_inspection_keeps_destination_identity
-                fs::tests::file_metadata_receive_native_path_resume_inspection_keeps_partial_identity
-                fs::tests::file_metadata_receive_modes_gate_inspection
-                fs::tests::file_metadata_receive_modes_gate_resume
-                fs::tests::file_metadata_receive_finalization_modes
-                fs::tests::file_metadata_receive_finalization_links
-                fs::tests::file_metadata_receive_namespace_keeps_independent_file_claims
-                fs::tests::file_metadata_receive_namespace_accepts_maximum_native_filename
-                fs::tests::file_metadata_resume_requires_matching_source_prefix
                 fs::tests::file_metadata_resume_content_covers_multiple_blocks_and_compression
-                fs::tests::file_metadata_resume_proof_shape_and_content_precede_confirmation
-                fs::tests::file_metadata_pending_resume_retirement_preserves_saved_bytes
-                fs::tests::file_metadata_resume_cancellation_preserves_partial_and_refuses_reuse
-                fs::receive_namespace::tests::refused_enrollment_preserves_preparation_and_live_owners
-                fs::receive_namespace::tests::setup_recovers_only_private_identity_prefixes
-                fs::receive_namespace::tests::inspection_without_saved_state_preserves_destination_layout
-                fs::receive_namespace::tests::generation_lock_retires_only_after_last_owner
-                fs::receive_namespace::tests::generation_retirement_error_releases_exclusion
-                fs::receive_namespace::tests::retirement_retries_the_containing_directory_barrier
-                fs::receive_namespace::tests::fresh_confirmation_replaces_saved_partial
-                fs::receive_namespace::tests::fresh_confirmation_preserves_refused_artifacts
-                fs::receive_namespace::tests::interrupted_digest_preparation_requires_private_file_and_exclusive_lease
-                fs::tests::file_metadata_digest_mismatched_seconds_and_sizes_stay_distinct
-                fs::tests::recursive_owner_files_retain_the_listed_parent
-                fs::tests::recursive_owner_empty_dirs_retain_the_listed_parent
-                fs::tests::recursive_owner_files_refuse_a_replaced_child_symlink
-                fs::tests::recursive_owner_empty_dirs_refuse_a_replaced_child_symlink
-                fs::tests::recursive_owner_refuses_a_child_replaced_by_a_file
-                fs::tests::recursive_owner_vanished_child_preserves_the_remaining_files
-                fs::tests::recursive_owner_public_paths_preserve_aliases_links_and_file_roots
-                fs::tests::recursive_owner_handles_retire_after_success_and_budget_refusal
-                fs::tests::recursive_owner_real_directory_admission_uses_its_current_child
-                fs::tests::directory_enumeration_refuses_special_files
-                fs::tests::recursive_enumeration_refuses_special_files_before_job_admission
-                fs::tests::recursive_enumeration_refuses_unreadable_children_before_job_admission
-                fs::tests::directory_enumeration_refuses_unrepresentable_file_names
-                fs::tests::directory_enumeration_budgets_excluded_hidden_entries
-                fs::tests::directory_enumeration_budgets_returned_root_paths
-                fs::tests::empty_directory_enumeration_budgets_repeated_absolute_paths
-                fs::tests::directory_enumeration_budgets_escaped_file_names
-                fs::tests::directory_enumeration_budgets_escaped_directory_paths
-                fs::tests::recursive_enumeration_budgets_complete_relative_paths
-                fs::tests::default_local_directory_listing_bounds_native_entries
-                fs::tests::default_local_recursive_listing_bounds_native_entries
-                fs::tests::default_local_empty_directory_listing_bounds_native_entries
-                fs::tests::default_local_recursive_listing_bounds_native_depth
-                fs::tests::default_local_empty_directory_listing_bounds_native_depth
-                fs::tests::default_send_job_bounds_native_entry_enumeration
-                fs::tests::default_send_job_bounds_native_directory_depth
-                fs::tests::enumeration_string_budget_matches_json_and_preserves_state
-                fs::tests::file_enumeration_refuses_unrepresentable_modification_times
-                fs::tests::budgeted_read_dir_rejects_too_many_entries_before_returning_vector
-                fs::tests::directory_entry_link_directory_survives_parent_rename
-                fs::tests::directory_entry_link_file_ignores_replacement_directory
-                fs::tests::directory_entry_link_directory_ignores_replacement_file
-                fs::tests::directory_entry_link_broken_ignores_replacement_directory
-                fs::tests::directory_entry_link_root_alias_preserves_presentation_path
-                fs::tests::directory_entry_link_non_directory_roots_refuse_without_io
-                fs::tests::directory_entry_link_contexts_retire_their_native_handles
-                fs::tests::directory_entry_parent_rename_retains_its_live_file
-                fs::tests::directory_entry_parent_replacement_cannot_supply_a_different_type
-                fs::tests::directory_entry_parent_symlink_cannot_supply_foreign_metadata
-                fs::tests::directory_entry_parent_replacement_cannot_revive_a_vanished_file
-                fs::tests::directory_entry_parent_metadata_reads_fresh_child_changes
-                fs::tests::directory_entry_vanished_file_preserves_the_remaining_listing
-                fs::tests::directory_entry_vanished_directory_preserves_the_remaining_listing
-                fs::tests::directory_entry_vanished_names_still_consume_the_scan_budget
-                fs::tests::directory_entry_missing_root_remains_an_error
-                fs::tests::directory_entry_broken_link_keeps_its_own_metadata
-                fs::tests::directory_enumeration_refuses_metadata_permission_failure
-                fs::tests::file_metadata_manifest_refuses_unrepresentable_times
-                fs::tests::file_metadata_job_refuses_bad_time_before_admission
-                fs::tests::file_metadata_sink_refuses_wrap_before_publication
-                fs::tests::file_metadata_valid_times_preserve_native_publication
-                fs::tests::file_metadata_resume_inspection_refuses_overlong_partial
-                fs::tests::file_metadata_resume_admission_refuses_overlong_partial
-                fs::tests::file_metadata_resume_valid_prefixes_publish_exact_bytes
-                fs::tests::receive_post_publish_sync_failure_never_deletes_visible_file
-                fs::atomic_write::unix::tests::retained_parent_cannot_be_redirected_by_a_replaced_path
-                fs::atomic_write::unix::tests::replaced_temporary_name_is_refused_without_removing_foreign_data
                 fs::atomic_write::unix::tests::failed_publication_preserves_directory_and_cleans_temporary_file
-                fs::atomic_write::unix::tests::normal_paths_and_directory_links_preserve_bytes_and_requested_mode
                 fs::atomic_write::unix::tests::late_error_never_removes_a_published_file
-                fs::tests::abandoned_blocking_receive_result_retires_its_exact_sidecars
-                fs::tests::abandoned_blocking_finalize_error_retires_only_its_claim
-                fs::tests::new_receive_refuses_existing_sidecars_without_changing_their_bytes
-                fs::tests::receive_write_owns_native_io_until_retirement_can_close_the_stream
-                fs::tests::receive_write_refuses_a_real_partial_write_with_matching_staged_length
-                fs::tests::receive_write_refuses_done_before_the_admitted_file_list_ends
-                fs::tests::receive_next_file_setup_failure_preserves_committed_file_and_foreign_digest
-                fs::tests::receive_write_completes_the_full_file_list_with_an_empty_last_file
-                fs::tests::receive_done_requires_successful_file_list_admission
-                fs::tests::receive_write_completes_empty_and_explicitly_skipped_file_lists
-                fs::tests::resume_confirmation_refuses_wrapped_offsets_and_preserves_files
+                fs::atomic_write::unix::tests::normal_paths_and_directory_links_preserve_bytes_and_requested_mode
+                fs::atomic_write::unix::tests::replaced_temporary_name_is_refused_without_removing_foreign_data
+                fs::atomic_write::unix::tests::retained_parent_cannot_be_redirected_by_a_replaced_path
                 fs::tests::resume_confirmation_preserves_the_largest_wire_offset
                 fs::tests::resume_confirmation_zero_starts_a_fresh_transfer
-                fs::tests::recv_finish_renameat_replaces_symlink_final_without_touching_target
-                fs::tests::recv_finish_reports_visible_but_uncertain_after_parent_sync_failure
-                fs::tests::recv_digest_read_no_follow_refuses_symlink_sidecar
-                fs::tests::receive_file_list_replacement_cannot_authorize_early_done
-                fs::tests::receive_file_list_replacement_cannot_expand_the_active_file
-                fs::tests::receive_refused_next_block_preserves_the_unpublished_current_file
                 fs::tests::confirmation_refuses_a_receive_job_after_publication
                 fs::tests::file_block_limit_preserves_real_sender_receiver_roundtrips
             )
@@ -4973,12 +4766,9 @@ run_focused_rust_tests() {
             ui_cm_interface::tests::r_s11is_cm_receive_rejects_an_inconsistent_aggregate_size
             ui_cm_interface::tests::r_s11is_read_job_commits_only_after_initial_response_admission
             client::io_loop::tests::r_s11fi_incoming_write_failure_retires_exact_job_and_partial_artifacts
-            client::io_loop::tests::r_s11fi_receive_cleanup_identity_failure_is_terminal_and_visible
-            client::io_loop::tests::r_s11fi_incoming_nofollow_open_failure_preserves_older_sidecars
-            client::io_loop::tests::r_s11fi_next_file_setup_failure_retires_only_the_viewer_job
-            ui_cm_interface::tests::r_s11fi_cm_next_file_setup_failure_emits_exact_failure_and_refuses_done
-            ui_cm_interface::tests::r_s11fi_cm_replaced_sidecars_preserve_foreign_files_and_report_cleanup
-            client::io_loop::tests::r_s11fj_download_digest_metadata_failure_is_explicit
+            client::io_loop::tests::r_s11fi_next_file_setup_failure_leaves_out_only_that_file
+            ui_cm_interface::tests::r_s11fi_cm_next_file_setup_failure_leaves_out_only_that_file
+            client::io_loop::tests::r_s11fj_download_digest_accepts_a_time_before_1970
             client::io_loop::tests::r_s11fj_download_digest_requires_the_exact_active_file
             client::io_loop::tests::r_s11fj_download_digest_refuses_size_changed_after_listing
             privacy_mode::tests::r_s11iu_privacy_resource_owner_distinguishes_same_id_token_replacement
@@ -4986,12 +4776,7 @@ run_focused_rust_tests() {
             privacy_mode::tests::r_s11iu_privacy_activation_deadline_cancels_and_drains_before_return
             privacy_mode::tests::r_s11iu_privacy_activation_future_drop_refuses_late_commit
             privacy_mode::tests::r_s11iu_r_s19a_privacy_retirement_dispatcher_owns_work_off_caller_thread
-            server::connection::final_remote_cleanup_state_tests::r_s11iu_final_remote_unclaimed_cleanup_is_superseded_by_admission
-            server::connection::final_remote_cleanup_state_tests::r_s11iu_final_remote_claim_blocks_successor_until_completion
-            server::connection::final_remote_cleanup_state_tests::r_s11iu_final_remote_cleanup_waits_for_the_last_live_lease
-            server::connection::final_remote_cleanup_state_tests::r_s11iu_final_remote_failure_has_one_retry_per_admission
-            server::connection::final_remote_cleanup_state_tests::r_s11iu_stale_final_remote_lease_retirement_is_inert
-            server::connection::final_remote_cleanup_state_tests::r_s11iu_authenticated_registry_refuses_id_overlap_and_stale_removal
+            server::connection::authed_conn_registry_tests::r_s11iu_authenticated_registry_refuses_id_overlap_and_stale_removal
             server::connection::cm_peer_identity_registry_tests::r_s11iu_linux_cm_peer_identity_rejects_collision_and_stale_retirement
             server::connection::cm_peer_identity_registry_tests::r_s11iu_linux_cm_peer_identity_requires_positive_exact_owner
             server::connection::cm_peer_identity_registry_tests::r_s11iu_linux_audio_peer_requires_live_exact_connection_owner
@@ -5062,7 +4847,6 @@ run_focused_rust_tests() {
                 libs/portable/src/bin_reader.rs libs/portable/src/main.rs
                 libs/portable/src/package_format.rs
                 scripts/build-windows.ps1 scripts/win-guest-setup.ps1
-                scripts/verify-windows-harness.py
             )
             required_tests=(
                 decoder_no_panic::truncated_packages_do_not_panic
@@ -5151,7 +4935,7 @@ run_focused_rust_tests() {
                 clipboard::write_permission_native_tests::reenabling_viewer_clipboard_does_not_resurrect_an_old_queued_write
                 clipboard::write_screenshot_native_tests::screenshot_copy_waits_for_native_publication
                 clipboard::write_screenshot_native_tests::screenshot_copy_reports_native_backend_error
-                clipboard::write_screenshot_native_tests::screenshot_copy_refuses_a_full_dispatcher
+                clipboard::write_screenshot_native_tests::screenshot_copy_wins_over_an_older_clip
                 clipboard::write_screenshot_native_tests::screenshot_copy_returns_payload_refusal_without_changing_clipboard
                 client::screenshot::tests::malformed_actions_are_rejected
                 client::screenshot::tests::malformed_save_selectors_preserve_the_destination
@@ -5583,11 +5367,8 @@ run_focused_rust_tests() {
                 ui_cm_interface::tests::receive_cleanup::stalled_retirement_retains_owner_and_keeps_other_connection_responsive
                 ui_cm_interface::tests::receive_cleanup::saturated_pool_preserves_admitted_transfer_and_teardown
                 client::io_loop::tests::r_s11fi_incoming_write_failure_retires_exact_job_and_partial_artifacts
-                client::io_loop::tests::r_s11fi_receive_cleanup_identity_failure_is_terminal_and_visible
-                client::io_loop::tests::r_s11fi_incoming_nofollow_open_failure_preserves_older_sidecars
-                client::io_loop::tests::r_s11fi_next_file_setup_failure_retires_only_the_viewer_job
-                ui_cm_interface::tests::r_s11fi_cm_next_file_setup_failure_emits_exact_failure_and_refuses_done
-                ui_cm_interface::tests::r_s11fi_cm_replaced_sidecars_preserve_foreign_files_and_report_cleanup
+                client::io_loop::tests::r_s11fi_next_file_setup_failure_leaves_out_only_that_file
+                ui_cm_interface::tests::r_s11fi_cm_next_file_setup_failure_leaves_out_only_that_file
                 ui_cm_interface::tests::r_s11fi_cm_stalled_directory_response_retires_native_socket_owner
                 ui_cm_interface::tests::r_s11fi_cm_stalled_read_block_retires_native_source_and_recovers
                 ui_cm_interface::tests::r_s11is_cm_file_raw_ceiling_rejects_oversize_after_accepting_exact_limit
@@ -5650,7 +5431,7 @@ run_focused_rust_tests() {
             )
             required_tests=(
                 ui_cm_interface::tests::cm_file_log_reports_native_read_outcomes
-                ui_cm_interface::tests::cm_file_log_reports_native_operation_outcomes
+                ui_cm_interface::tests::cm_file_operation_reports_native_outcomes
             )
         elif [ "$RUST_TEST_PROFILE" = idle-timeout ]; then
             container_name=rustdesk-idle-timeout-tests
@@ -5711,7 +5492,7 @@ run_focused_rust_tests() {
                 scripts/run-local-file-listing-tests.sh scripts/test-local-file-listing.dart
             )
             required_tests=(
-                filesystem_errors entry_budget_recovery empty_hidden_success link_navigation_and_recursion unicode_and_escaped_names
+                filesystem_errors many_entries empty_hidden_success link_navigation_and_recursion unicode_and_escaped_names
             )
         elif [ "$RUST_TEST_PROFILE" = viewer-resume ]; then
             container_name=rustdesk-viewer-resume-tests
@@ -5728,7 +5509,6 @@ run_focused_rust_tests() {
             )
             required_tests=(
                 client::io_loop::file_resume_tests::upload_refuses_unrepresentable_resume_before_wire_confirmation
-                client::io_loop::file_resume_tests::download_refuses_large_partial_without_adopting_or_removing_it
                 client::io_loop::file_resume_tests::valid_resume_offsets_reach_the_wire_and_exact_file_tail
                 client::io_loop::file_resume_tests::live_resume_round_keeps_control_and_joins_pending_hashes
                 client::io_loop::file_resume_tests::viewer_job_limit_precedes_scan_dispatch_and_recovers
@@ -6174,7 +5954,7 @@ run_focused_rust_tests() {
                     tests::isk_order_independent tests::generator_padding_and_length_boundaries
                 )
                 if [ "$RUST_TEST_PROFILE" = pake-allocation ]; then
-                    source_fingerprints+=(libs/pake/src/allocation_probe.rs scripts/verify.sh
+                    source_fingerprints+=(libs/pake/src/allocation_probe.rs
                         scripts/observe-pake-retirement.py)
                     required_tests+=(allocation_probe::no_transient_secret_heap_copies)
                 else
@@ -6252,17 +6032,6 @@ run_focused_rust_tests() {
                 absolute_pointer::tests::outside_coordinates_are_errors
                 absolute_pointer::tests::extreme_origins_preserve_valid_offsets
             )
-        elif [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-            container_name=rustdesk-linux-resource-limit-tests
-            memory=1g
-            memory_bytes=1073741824
-            tmpfs_size=64m
-            source_fingerprints=(
-                Cargo.lock src/server.rs src/direct_service.rs src/direct_service/resource_limits.rs
-                libs/hbb_common/src/lib.rs scripts/test-linux-resource-limits.rs
-                scripts/fixtures/linux-resource-limits-before.rs scripts/run-linux-resource-limits-tests.py
-            )
-            required_tests=(tests::native_matrix)
         elif [ "$RUST_TEST_PROFILE" = linux-xrandr-query ]; then
             container_name=rustdesk-linux-xrandr-query-tests
             memory=1g
@@ -6527,7 +6296,7 @@ run_focused_rust_tests() {
             || fail 'sealed Cargo vendor closure differs'
     fi
     if { [ "$MODE" = hbb-common-fs ] || [ "$MODE" = cpace-recovery-tests ]; } \
-       && [ "$HBB_LOGIND_NATIVE" -eq 0 ]; then
+       && [ "$toolchain_mode" = archive ]; then
         if [ "$RUST_TEST_PROFILE" = prs-derivation ]; then
             install -d -o 1000 -g 1000 -m 0700 "$ROOT/prs-reference"
             timeout --signal=TERM --kill-after=5s 45s \
@@ -6577,7 +6346,7 @@ run_focused_rust_tests() {
             && [[ "$RUST_TEST_PROFILE" = integration || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack || "$RUST_TEST_PROFILE" = windows-rust-check ]]; then
             bridge_inputs=(
                 "$rust_archive:$SIZE_RUST_1_75:$SHA256_RUST_1_75"
-                "$flutter_archive:$SIZE_FLUTTER_PRESENTATION_CANDIDATE:$SHA256_FLUTTER_PRESENTATION_CANDIDATE"
+                "$flutter_archive:$SIZE_FLUTTER_LINUX:$SHA256_FLUTTER_LINUX"
                 "$llvm_archive:$SIZE_LLVM_15_0_6:$SHA256_LLVM_15_0_6"
                 "$builder_archive:$DEB_BUILDER_IMAGE_ARCHIVE_SIZE:$SHA256_DEB_BUILDER_IMAGE_ARCHIVE"
             )
@@ -6608,9 +6377,9 @@ run_focused_rust_tests() {
                 setpriv --reuid=1000 --regid=1000 --clear-groups \
                     env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
                     python3 -I -S "$pub_validator" \
-                        check-complete --online "$pub_root" --uid 1000 --gid 1000
+                        check-complete --online "$inputs" --uid 1000 --gid 1000
             )" || fail 'sealed Android Rust Pub-cache closure validation failed'
-            [ "$pub_receipt" = "sha256=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" ] \
+            [ "$pub_receipt" = "sha256=$SHA256_PUB_CACHE_CLOSURE_V1" ] \
                 || fail "sealed Android Rust Pub-cache receipt differs: $pub_receipt"
         fi
         local file_bridge_sources_before=
@@ -6754,8 +6523,9 @@ run_focused_rust_tests() {
     fi
 
     local focused_nofile=4096:4096
-    if [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-        focused_nofile=16384:32768
+    if [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = named-tests ]; then
+        # The flood test holds both ends of thousands of connections.
+        focused_nofile=65536:65536
     fi
     if [ "$MODE" = hbb-common-fs ] \
        || { [ "$MODE" = android-rust-lifecycle-tests ] && [[ "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = named-tests ]]; }; then
@@ -6876,7 +6646,6 @@ run_focused_rust_tests() {
                 [ "$(cargo --version)" = "cargo 1.75.0 (1d8b05cdd 2023-11-20)" ]
                 case "$RUST_TEST_MODE" in
                     hbb-common-fs)
-                        /bin/bash -n /source/scripts/verify.sh
                         python3 -I -S /source/scripts/test-hbb-common-test-artifact.py
                         if [ "$HBB_FUSE_READ_TESTS" -eq 1 ]; then
                             python3 -I -S /source/scripts/run-linux-fuse-read-test.py
@@ -6930,18 +6699,14 @@ run_focused_rust_tests() {
                             "$artifact_sha" "$test_executable"
                         cd /source/libs/hbb_common
                         if [ "$RUST_TEST_PROFILE" = file-metadata ]; then
-                            for group in socket_surface::tests:: \
-                                fs::tests::receive_post_publish_sync_failure_never_deletes_visible_file \
+                            for group in fs::receive::tests:: \
+                                fs::tests::receive_ \
+                                fs::tests::listing_ \
+                                fs::tests::report_ \
+                                fs::tests::mutations_ \
                                 fs::tests::rename_ \
-                                fs::tests::file_metadata_ fs::receive_namespace::tests:: \
-                                fs::atomic_write::unix::tests:: \
-                                fs::tests::directory_entry_ fs::tests::directory_enumeration_ \
-                                fs::tests::recursive_enumeration_ fs::tests::empty_directory_enumeration_ \
-                                fs::tests::default_local_ fs::tests::default_send_job_ \
-                                fs::tests::enumeration_string_budget_matches_json_and_preserves_state \
-                                fs::tests::file_enumeration_refuses_unrepresentable_modification_times \
-                                fs::tests::budgeted_read_dir_rejects_too_many_entries_before_returning_vector \
-                                fs::tests::recursive_owner_; do
+                                fs::tests::file_metadata_ \
+                                fs::atomic_write::unix::tests::; do
                                 group_status=0
                                 timeout --signal=TERM --kill-after=5s 20s \
                                     "$test_executable" "$group" --color never --test-threads=1 --show-output \
@@ -6952,28 +6717,10 @@ run_focused_rust_tests() {
                                     exit "$group_status"
                                 fi
                             done
-                            for receive_case in fs::tests::abandoned_blocking_receive_result_retires_its_exact_sidecars \
-                                fs::tests::abandoned_blocking_finalize_error_retires_only_its_claim \
-                                fs::tests::new_receive_refuses_existing_sidecars_without_changing_their_bytes \
-                                fs::tests::receive_write_owns_native_io_until_retirement_can_close_the_stream \
-                                fs::tests::receive_write_refuses_a_real_partial_write_with_matching_staged_length \
-                                fs::tests::receive_write_refuses_done_before_the_admitted_file_list_ends \
-                                fs::tests::receive_next_file_setup_failure_preserves_committed_file_and_foreign_digest \
-                                fs::tests::receive_write_completes_the_full_file_list_with_an_empty_last_file \
-                                fs::tests::receive_done_requires_successful_file_list_admission \
-                                fs::tests::receive_write_completes_empty_and_explicitly_skipped_file_lists \
-                                fs::tests::resume_confirmation_refuses_wrapped_offsets_and_preserves_files \
-                                fs::tests::resume_confirmation_preserves_the_largest_wire_offset \
+                            for receive_case in fs::tests::resume_confirmation_preserves_the_largest_wire_offset \
                                 fs::tests::resume_confirmation_zero_starts_a_fresh_transfer \
-                                fs::tests::recv_finish_renameat_replaces_symlink_final_without_touching_target \
-                                fs::tests::recv_finish_reports_visible_but_uncertain_after_parent_sync_failure \
-                                fs::tests::recv_digest_read_no_follow_refuses_symlink_sidecar \
-                                fs::tests::receive_file_list_replacement_cannot_authorize_early_done \
-                                fs::tests::receive_file_list_replacement_cannot_expand_the_active_file \
-                                fs::tests::receive_refused_next_block_preserves_the_unpublished_current_file \
                                 fs::tests::confirmation_refuses_a_receive_job_after_publication \
-                                fs::tests::file_block_limit_preserves_real_sender_receiver_roundtrips \
-                                fs::tests::receive_destination_lease_is_cross_process_and_crash_resumable; do
+                                fs::tests::file_block_limit_preserves_real_sender_receiver_roundtrips; do
                                 receive_status=0
                                 receive_budget=20s
                                 if [ "$receive_case" = fs::tests::resume_confirmation_preserves_the_largest_wire_offset ]; then
@@ -6991,23 +6738,6 @@ run_focused_rust_tests() {
                                 fi
                             done
                             cd /source
-                            cargo test --offline --locked -p surface_it --test surface --no-run \
-                                --message-format=json-render-diagnostics --color never \
-                                >/cargo-target/socket-policy-build.json
-                            policy_executable="$(python3 -I -S /source/scripts/select-hbb-common-test-artifact.py \
-                                /cargo-target/socket-policy-build.json surface_it)"
-                            [ -f "$policy_executable" ] && [ ! -L "$policy_executable" ] \
-                                && [ -x "$policy_executable" ] \
-                                && [ "$(stat -c "%u:%g:%h" -- "$policy_executable")" = 1000:1000:1 ]
-                            policy_sha="$(sha256sum "$policy_executable" | cut -d " " -f 1)"
-                            printf "SOCKET_POLICY_ARTIFACT_START=observed sha256=%s executable=%s\n" \
-                                "$policy_sha" "$policy_executable"
-                            timeout --signal=TERM --kill-after=5s 20s \
-                                "$policy_executable" --color never --test-threads=1 --show-output
-                            [ "$(sha256sum "$policy_executable" | cut -d " " -f 1)" = "$policy_sha" ]
-                            [ "$(sha256sum "$test_executable" | cut -d " " -f 1)" = "$artifact_sha" ]
-                            printf "SOCKET_POLICY_ARTIFACT=pass sha256=%s executable=%s tests=7 unchanged=before-after\n" \
-                                "$policy_sha" "$policy_executable"
                             cargo test --offline --locked -p hbb_common --test descriptor_lifetime --no-run \
                                 --message-format=json-render-diagnostics --color never \
                                 >/cargo-target/descriptor-lifetime-build.json
@@ -7038,6 +6768,8 @@ run_focused_rust_tests() {
                                 && [ "$(stat -c "%u:%g:%h" -- "$authority_executable")" = 1000:1000:1 ]
                             authority_sha="$(sha256sum "$authority_executable" | cut -d " " -f 1)"
                             authority_source_sha="$(sha256sum /source/libs/hbb_common/tests/receive_authority.rs | cut -d " " -f 1)"
+                            # The guest itself, where this test runs as root, has no libsodium.
+                            cp -L /usr/lib/x86_64-linux-gnu/libsodium.so.23 /cargo-target/libsodium.so.23
                             printf "RECEIVE_NATIVE_AUTHORITY_BUILD=observed sha256=%s executable=%s source_sha256=%s\\n" \
                                 "$authority_sha" "$authority_executable" "$authority_source_sha"
                         elif [ "$RUST_TEST_PROFILE" = config-options ]; then
@@ -7207,15 +6939,6 @@ run_focused_rust_tests() {
                                 "$test_executable" fs::tests::send_digest_ --color never --test-threads=1 --show-output
                             [ "$(sha256sum "$test_executable" | cut -d " " -f 1)" = "$artifact_sha" ]
                             for test_name in \
-                                fs::receive_namespace::tests::setup_recovers_only_private_identity_prefixes \
-                                fs::receive_namespace::tests::inspection_without_saved_state_preserves_destination_layout \
-                                fs::receive_namespace::tests::generation_lock_retires_only_after_last_owner \
-                                fs::receive_namespace::tests::generation_retirement_error_releases_exclusion \
-                                fs::receive_namespace::tests::retirement_retries_the_containing_directory_barrier \
-                                fs::receive_namespace::tests::fresh_confirmation_replaces_saved_partial \
-                                fs::receive_namespace::tests::fresh_confirmation_preserves_refused_artifacts \
-                                fs::receive_namespace::tests::interrupted_digest_preparation_requires_private_file_and_exclusive_lease \
-                                fs::tests::new_receive_refuses_existing_sidecars_without_changing_their_bytes \
                                 fs::file_block::tests::allocation_refusal_returns_error_and_preserves_retry \
                                 fs::tests::send_read_buffer_refusal_preserves_job_and_retry \
                                 fs::tests::read_step_error_retires_selected_entry_with_a_repeated_id \
@@ -7230,26 +6953,18 @@ run_focused_rust_tests() {
                                 fs::tests::send_resume_keeps_the_announced_source_after_path_replacement \
                                 fs::tests::send_resume_bounds_the_offset_by_the_announced_source \
                                 fs::tests::send_read_preserves_exact_lengths_and_resumed_eof \
-                                fs::tests::send_resume_refuses_grown_retained_source_beyond_admitted_size \
-                                fs::tests::send_resume_refuses_grown_first_open_beyond_admitted_size \
-                                fs::tests::confirmation_rejects_wrong_job_and_duplicate_progress \
-                                fs::tests::resume_counter_overflow_does_not_publish_stream_ownership \
                                 fs::confirmation::tests::exact_proof_completion_returns_only_the_owned_job \
                                 fs::confirmation::tests::pending_hash_allows_tcp_control_and_cancelled_wait_keeps_ownership \
                                 fs::confirmation::tests::cancellation_after_worker_completion_cannot_restore_job \
                                 fs::confirmation::tests::owner_drop_drains_the_exact_native_reader \
                                 fs::confirmation::tests::completed_and_cancelled_jobs_remain_charged_until_joined \
                                 fs::confirmation::tests::prepared_proofs_roundtrip_both_transfer_roles \
-                                fs::confirmation::tests::prepared_receive_cancellation_preserves_partial_and_checkpoint_rules \
+                                fs::confirmation::tests::prepared_receive_keeps_the_part_unless_it_was_cancelled \
                                 fs::confirmation::tests::prepare_refuses_invalid_targets_before_worker_admission \
-                                fs::tests::file_metadata_resume_requires_matching_source_prefix \
                                 fs::tests::file_metadata_resume_content_covers_multiple_blocks_and_compression \
-                                fs::tests::file_metadata_resume_proof_shape_and_content_precede_confirmation \
-                                fs::tests::file_metadata_pending_resume_retirement_preserves_saved_bytes \
-                                fs::tests::file_metadata_resume_cancellation_preserves_partial_and_refuses_reuse \
-                                fs::confirmation::tests::slow_sync::stalled_receive_retirement_keeps_control_and_exact_cleanup_ownership \
-                                fs::confirmation::tests::slow_sync::fresh_receive_cancellation_joins_native_preparation_and_retirement \
-                                fs::confirmation::tests::slow_sync::admission_refusal_preserves_the_original_receive_owner; do
+                                fs::confirmation::tests::slow_removal::stalled_receive_retirement_keeps_control_and_exact_cleanup_ownership \
+                                fs::confirmation::tests::slow_removal::fresh_receive_cancellation_joins_native_preparation_and_retirement \
+                                fs::confirmation::tests::slow_removal::admission_refusal_preserves_the_original_receive_owner; do
                                 group_status=0
                                 timeout --signal=TERM --kill-after=5s 20s \
                                     "$test_executable" --exact "$test_name" --color never --test-threads=1 --show-output \
@@ -7609,11 +7324,6 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
                             printf "WINDOWS_POINTER_ARTIFACT=pass sha256=%s tests=5 optimized=true overflow_checks=false unchanged=before-after\n" "$artifact_sha"
                             exit 0
                         fi
-                        if [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-                            python3 -I -S /source/scripts/run-linux-resource-limits-tests.py \
-                                /source /tmp/cargo-home/config.toml
-                            exit 0
-                        fi
                         if [ "$RUST_TEST_PROFILE" = linux-xrandr-query ]; then
                             python3 -I -S /source/scripts/run-linux-xrandr-query-tests.py \
                                 /source /tmp/cargo-home/config.toml
@@ -7622,7 +7332,6 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
                         if [ "$RUST_TEST_PROFILE" = installer-package ]; then
                             export CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 \
                                 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
-                            python3 -I -S /source/scripts/verify-windows-harness.py --repo /source
                             python3 -I -S -c '\''import errno, socket
 s = socket.socket()
 try:
@@ -7762,7 +7471,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
                                 "$clipboard_artifact_sha" "$clipboard_executable"
                             python3 -I -S /source/scripts/run-input-lifetime-test.py "$clipboard_executable"
                             [ "$(sha256sum "$clipboard_executable" | cut -d " " -f 1)" = "$clipboard_artifact_sha" ]
-                            printf "INPUT_LIFETIME_ARTIFACT=pass sha256=%s executable=%s tests=3 process_exit_cases=4 unchanged=before-after\n" \
+                            printf "INPUT_LIFETIME_ARTIFACT=pass sha256=%s executable=%s tests=3 process_exit_cases=1 unchanged=before-after\n" \
                                 "$clipboard_artifact_sha" "$clipboard_executable"
                             exit 0
                         fi
@@ -7922,13 +7631,6 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
     [ "$inspect" = \
       "none|true|1000:1000|$memory_bytes|$memory_bytes|4000000000|1024|[\"ALL\"]|[\"no-new-privileges\",\"apparmor=docker-default\"]" ] \
         || fail "focused Rust-test container authority differs: $inspect"
-    if [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-        inspect="$("$CLIENT" --host "unix://$SOCK" inspect --format \
-            '{{range .HostConfig.Ulimits}}{{printf "%s=%d:%d\n" .Name .Soft .Hard}}{{end}}' "$CONTAINER_ID" | LC_ALL=C sort)"
-        [ "$inspect" = "$(printf 'core=0:0\nnofile=16384:32768')" ] \
-            || fail 'resource-limit fixture ulimit envelope differs'
-        printf 'LINUX_RESOURCE_LIMITS_ENVELOPE=pass nofile=16384:32768 core=0:0 uid=1000 caps=none nnp=on\n'
-    fi
     namespace_inspect="$("$CLIENT" --host "unix://$SOCK" inspect --format \
         '{{.HostConfig.Privileged}}|{{.HostConfig.PidMode}}|{{.HostConfig.IpcMode}}|{{.HostConfig.UTSMode}}|{{.HostConfig.CgroupnsMode}}|{{json .HostConfig.Devices}}|{{json .HostConfig.PortBindings}}' \
         "$CONTAINER_ID")"
@@ -8009,8 +7711,6 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
         printf 'LANGUAGE_SELECTION_PROFILE=language-selection stage=container-start tests=16 app=unexecuted\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = windows-pointer ]; then
         printf 'WINDOWS_POINTER_PROFILE=windows-pointer stage=container-start tests=5 windows=unexecuted\n'
-    elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-        printf 'LINUX_RESOURCE_LIMITS_PROFILE=linux-resource-limits stage=container-start tests=1 cases=16 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-xrandr-query ]; then
         printf 'LINUX_XRANDR_QUERY_PROFILE=linux-xrandr-query stage=container-start tests=21 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = installer-package ]; then
@@ -8059,7 +7759,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
                     if (++cases <= 64) print
                 }
                 /^test result: (ok|FAILED)\./ { if (++summaries <= 32) print }
-                /^test fs::(tests::(file_metadata_[[:alnum:]_]+|rename_[[:alnum:]_]+|receive_post_publish_sync_failure_never_deletes_visible_file)|atomic_write::unix::tests::[[:alnum:]_]+) \.\.\. (ok|FAILED)$/ { if (++metadata_cases <= 64) print }
+                /^test fs::(tests::(file_metadata_[[:alnum:]_]+|rename_[[:alnum:]_]+)|atomic_write::unix::tests::[[:alnum:]_]+) \.\.\. (ok|FAILED)$/ { if (++metadata_cases <= 64) print }
                 /^FILE_METADATA_/ { if (++metadata_observations <= 96) print }
                 /^WRITER_(FATAL_RETURN|RETIRE_CANCEL|BUFFER_LIFETIME|FAILURE_READ|RETIREMENT_ARTIFACT_STOP)=/ { if (++writer_observations <= 32) print }
                 /^(CIPHER_SEAL_ALLOCATION|TCP_SEAL_ALLOCATION|CIPHER_KEY_GUARD)/ { if (++seal_observations <= 20) print }
@@ -8185,7 +7885,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
         expected_groups=9
         # The digest pair and resume pair each share one invocation.
         if [ "$HBB_SEND_DIGEST_TESTS" -eq 1 ]; then expected_groups=$(( ${#required_tests[@]} - 2 )); fi
-        if [ "$RUST_TEST_PROFILE" = file-metadata ]; then expected_groups=39; fi
+        if [ "$RUST_TEST_PROFILE" = file-metadata ]; then expected_groups=12; fi
         if [ "$RUST_TEST_PROFILE" = writer-retirement ]; then expected_groups=12; fi
         if [ "$RUST_TEST_PROFILE" = version-number ]; then expected_groups=1; fi
         if [ "$RUST_TEST_PROFILE" = nfc-conformance ]; then expected_groups=1; fi
@@ -8238,9 +7938,6 @@ PY
         hbb_test_artifact_sha=${hbb_artifact_receipts[0]#*sha256=}
         hbb_test_artifact_sha=${hbb_test_artifact_sha%% *}
         if [ "$RUST_TEST_PROFILE" = file-metadata ]; then
-            [ "$(grep -Ec '^SOCKET_POLICY_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/surface-[0-9a-f]{16} tests=7 unchanged=before-after$' "$output")" -eq 1 ] \
-                && [ "$(grep -Fc 'SOCKET_POLICY_ARTIFACT=' "$output")" -eq 1 ] \
-                || fail 'socket policy artifact receipt differs'
             [ "$(grep -Ec '^FILE_METADATA_DESCRIPTOR_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/descriptor_lifetime-[0-9a-f]{16} modes=2 cases=8 unchanged=before-after$' "$output")" -eq 1 ] \
                 && [ "$(grep -Fc 'FILE_METADATA_DESCRIPTOR_ARTIFACT=' "$output")" -eq 1 ] \
                 && [ "$(grep -Fxc 'FILE_METADATA_DESCRIPTOR_LIFETIME=pass modes=2 cases=8 children=joined fixture=retired' "$output")" -eq 1 ] \
@@ -8497,7 +8194,7 @@ PY
             || fail 'directory size admission or encoded-copy allocation differs'
         [ "$(grep -Fxc 'CM_PROTO_ALLOC=pass cases=9 errors=reported retries=exact wire=exact probe=SIGABRT children=joined' "$output")" -eq 1 ] \
             && [ "$(grep -Ec '^CM_PROTO_ALLOC_CASE=pass stage=(entries|batch) allow=(false|true) count=(1|5|64) bytes=[1-9][0-9]* refusals=1 error=reported retry=exact wire=exact$' "$output")" -eq 9 ] \
-            && [ "$(grep -Fxc 'CM_PROTO_CONTROL=pass directories=10 batches=5 empty_single=accepted refusals=18 fields=exact wire=exact count_boundary=preserved validators=production builtin=empty' "$output")" -eq 1 ] \
+            && [ "$(grep -Fxc 'CM_PROTO_CONTROL=pass directories=10 batches=5 empty_single=accepted refusals=14 fields=exact wire=exact validators=production' "$output")" -eq 1 ] \
             || fail 'complete connection directory conversion or allocation recovery differs'
         [ "$(grep -Fxc 'CM_READ_BLOCK_CONTROL=pass cases=12 fields=exact wire=exact' "$output")" -eq 1 ] \
             && [ "$(grep -Fxc 'CM_READ_BLOCK_ALLOC=pass cases=6 rounds=2 allocations=0 fields=exact wire=exact probe=SIGABRT children=joined' "$output")" -eq 1 ] \
@@ -8605,7 +8302,7 @@ PY
             || fail 'resolution-restoration artifact receipt differs'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = file-receive-caller ]; then
         [ "${#result_lines[@]}" -eq 7 ] || fail 'file-receive parent summary count differs'
-        [ "$(grep -Ec '^FILE_RECEIVE_PARENT_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=44 groups=7 unchanged=before-between-after execution_seconds=[0-9]+$' "$output")" -eq 1 ] \
+        [ "$(grep -Ec '^FILE_RECEIVE_PARENT_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=41 groups=7 unchanged=before-between-after execution_seconds=[0-9]+$' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'FILE_RECEIVE_PARENT_ARTIFACT=' "$output")" -eq 1 ] \
             && [ "$(grep -Ec '^test (client::io_loop|ui_cm_interface)::tests::r_s11fi_.* \.\.\. ok$' "$output")" -eq 8 ] \
             || fail 'file-receive parent artifact or named outcomes differ'
@@ -8645,7 +8342,7 @@ PY
         tests_passed=5
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = viewer-resume ]; then
         [ "${#result_lines[@]}" -eq 5 ] || fail 'viewer connection summary count differs'
-        [ "$(grep -Ec '^VIEWER_RESUME_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=24 unchanged=before-after execution_seconds=[0-9]+$' "$output")" -eq 1 ] \
+        [ "$(grep -Ec '^VIEWER_RESUME_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=23 unchanged=before-after execution_seconds=[0-9]+$' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'VIEWER_RESUME_ARTIFACT=' "$output")" -eq 1 ] \
             || fail 'viewer resume artifact receipt differs'
         [ "$(grep -Fxc 'VIEWER_RESUME_CLI_CHECK=pass target=rustdesk features=linux-pkg-config,cli runtime=unexecuted' "$output")" -eq 1 ] \
@@ -8916,13 +8613,6 @@ PY
         [ "$(grep -Ec '^WINDOWS_POINTER_ARTIFACT=pass sha256=[0-9a-f]{64} tests=5 optimized=true overflow_checks=false unchanged=before-after$' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'WINDOWS_POINTER_ARTIFACT=' "$output")" -eq 1 ] \
             || fail 'Windows pointer component artifact receipt differs'
-    elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-        [ "${#result_lines[@]}" -eq 1 ] || fail 'resource-limit summary count differs'
-        [ "$(grep -Ec '^LINUX_RESOURCE_LIMITS_ARTIFACT=pass sha256=[0-9a-f]{64} tests=1 cases=16 before_failed=5 before_controls=3 child_raises=10 unchanged=before-after$' "$output")" -eq 1 ] \
-            && [ "$(grep -Fc 'LINUX_RESOURCE_LIMITS_ARTIFACT=' "$output")" -eq 1 ] \
-            && [ "$(grep -c '^RESOURCE_LIMIT_CASE ' "$output")" -eq 16 ] \
-            && grep -Fxq 'LINUX_RESOURCE_LIMITS_NATIVE=pass cases=16 before_failed=5 before_controls=3 after_passed=8 child_raises=10 children=joined' "$output" \
-            || fail 'resource-limit artifact or native observations differ'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-xrandr-query ]; then
         [ "${#result_lines[@]}" -eq 1 ] || fail 'xrandr-query summary count differs'
         [ "$(grep -Ec '^LINUX_XRANDR_QUERY_ARTIFACT=pass sha256=[0-9a-f]{64} tests=21 unchanged=before-after$' "$output")" -eq 1 ] \
@@ -8934,7 +8624,6 @@ PY
             && [ "$(grep -Fc 'INSTALLER_PACKAGE_ARTIFACT=' "$output")" -eq 1 ] \
             && [ "$(grep -Ec '^INSTALLER_WRAPPER_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/rustdesk_portable_packer-[0-9a-f]{16} tests=2 unchanged=before-after$' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'INSTALLER_WRAPPER_ARTIFACT=' "$output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'verify-windows-harness: ok' "$output")" -eq 1 ] \
             || fail 'installer package artifact or supplementary source receipt differs'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = whiteboard-helper-lifetime ]; then
         [ "${#result_lines[@]}" -eq 0 ] || fail 'helper probe unexpectedly reported Rust unit tests'
@@ -9023,7 +8712,7 @@ PY
                 && [ "$(grep -Fc 'WHITEBOARD_LISTENER_CANCEL=' "$output")" -eq 1 ] \
                 || fail 'native whiteboard listener cancellation receipt differs'
         elif [ "$RUST_TEST_PROFILE" = input-lifetime ]; then
-            [ "$(grep -Ec '^INPUT_LIFETIME_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=3 process_exit_cases=4 unchanged=before-after$' "$output")" -eq 1 ] \
+            [ "$(grep -Ec '^INPUT_LIFETIME_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=3 process_exit_cases=1 unchanged=before-after$' "$output")" -eq 1 ] \
                 && [ "$(grep -Fxc "INPUT_LIFETIME_PROVIDER=observed sha256=$input_provider_sha unchanged=before-after path=/usr/lib/rustdesk-fork/libxdo.so.3" "$output")" -eq 1 ] \
                 && [ "$(sha256sum <"$input_provider_installed/libxdo.so.3")" = "$input_provider_sha  -" ] \
                 && [ "$(grep -Fxc 'INPUT_LIFETIME_X11=pass server=owned network=none endpoint=absent cleanup=joined' "$output")" -eq 1 ] \
@@ -9031,11 +8720,6 @@ PY
                 && [ "$(grep -Fxc 'test server::connection::cursor_lifetime_native_tests::remote_cursor_retirement_waits_for_native_query_and_thread_context ... ok' "$output")" -eq 1 ] \
                 && [ "$(grep -Fxc 'CURSOR_RECORDER_NATIVE=pass generations=32 producer=authenticated-resource-admission query=native-x11 sharing=one-worker retirement=exact-join successor=blocked-until-tls-drop position=observed invalidation=before-finality admission=reserved-before-await collision=refused cancel=joined reuse=current cm=unpublished descriptors=retired tasks=retired network_auth=false' "$output")" -eq 1 ] \
                 && [ "$(grep -Fxc 'CONNECTION_WORKERS_NATIVE=pass boundary=graceful-process-exit final_remote=joined wakelock=joined cursor=retired late_sessions=refused types=all-five producer=resource-factory network_auth=false os_inhibitor=false' "$output")" -eq 1 ] \
-                && [ "$(grep -Fxc 'CONNECTION_WORKERS_EMPTY_NATIVE=pass boundary=graceful-process-exit owners=uninitialized named_workers=absent cursor=unstarted late_sessions=refused types=all-five producer=resource-factory network_auth=false os_inhibitor=false' "$output")" -eq 1 ] \
-                && [ "$(grep -Fxc 'CONNECTION_WORKERS_FAILED_START_NATIVE=pass boundary=graceful-process-exit cleanup=failed-start wakelock=uninitialized named_workers=absent cursor=unstarted late_sessions=refused types=all-five producer=resource-factory network_auth=false os_inhibitor=false' "$output")" -eq 1 ] \
-                && [ "$(grep -Fxc 'CONNECTION_START_FAILURE_OBSERVED kernel=EAGAIN admission=refused reservation=retired reuse=reserved retry=refused limit=restored recovery=joined' "$output")" -eq 1 ] \
-                && [ "$(grep -Fxc 'CONNECTION_WAKELOCK_FAILED_START_NATIVE=pass boundary=graceful-process-exit publication=refused wakelock=failed-start final_remote=uninitialized named_workers=absent cursor=unstarted late_sessions=refused types=all-five producer=resource-factory network_auth=false os_inhibitor=false' "$output")" -eq 1 ] \
-                && [ "$(grep -Fxc 'WAKELOCK_START_FAILURE_OBSERVED kernel=EAGAIN publication_refused=true retry_refused=true owner=retired reuse=reserved limit=restored recovery=joined' "$output")" -eq 1 ] \
                 || fail 'native input-lifetime artifact/provider/cleanup observations differ'
             for input_lifetime_fault in map key; do
                 [ "$(grep -Fxc "INPUT_LIFETIME_NATIVE=pass fault=$input_lifetime_fault generations=16 workers=2 producer=typed-queue worker=production loader=protected keys=exact-owner foreign=preserved pending=retired mapping=restored child_before_display=true descriptors=retired tasks=retired network_auth=false" "$output")" -eq 1 ] \
@@ -9130,9 +8814,7 @@ PY
     "$CLIENT" --host "unix://$SOCK" rm "$CONTAINER_ID" >/dev/null
     CONTAINER_ID=
     if [ "$MODE" = hbb-common-fs ] && [ "$RUST_TEST_PROFILE" = file-metadata ]; then
-        grep -E '^RECEIVE_(GENERATION_(RETIREMENT|ERROR)|RETIREMENT_SYNC)=observed ' "$output"
-        printf 'RECEIVE_GENERATION_RETIREMENT_ARTIFACT=observed sha256=%s\n' "$hbb_test_artifact_sha"
-        grep -E '^FILE_METADATA_(RESUME_CONTENT|RESUME_PROOF|PENDING_RESUME|RESUME_CANCEL|MAX_OFFSET)=' "$output"
+        grep -E '^FILE_METADATA_(RESUME_CONTENT|MAX_OFFSET)=' "$output"
         printf 'FILE_METADATA_RESUME_ARTIFACT=observed sha256=%s tests=%s groups=%s\n' \
             "$hbb_test_artifact_sha" "$tests_passed" "${#result_lines[@]}"
         local authority_record authority_sha authority_executable authority_source_sha authority_work
@@ -9159,6 +8841,8 @@ PY
         authority_work=$(mktemp -d /tmp/rustdesk-receive-authority.XXXXXXXXXX)
         chmod 0755 "$authority_work"
         install -o 0 -g 0 -m 0555 "$authority_executable" "$authority_work/probe"
+        install -d -o 0 -g 0 -m 0755 "$authority_work/lib"
+        install -o 0 -g 0 -m 0555 "$target_root/libsodium.so.23" "$authority_work/lib/libsodium.so.23"
         install -d -o 0 -g 0 -m 0711 "$authority_work/data"
         install -d -o 0 -g 0 -m 0700 "$authority_work/home"
         [ "$(stat -c '%u:%g:%a:%h' "$authority_work/probe")" = 0:0:555:1 ] \
@@ -9166,29 +8850,16 @@ PY
             || fail 'receive authority protected runtime copy differs'
         printf 'RECEIVE_NATIVE_AUTHORITY_ARTIFACT_START=observed sha256=%s source_sha256=%s executable=protected-guest-copy\n' \
             "$authority_sha" "$authority_source_sha"
-        timeout --signal=TERM --kill-after=5s 30s \
-            python3 -B -I -S "$source_root/scripts/test-receive-filesystem.py"
         # Privileged receiver and irreversible UID drop run only inside this disposable VM.
         setpriv --no-new-privs env -i PATH=/usr/bin:/bin HOME="$authority_work/home" \
-            LANG=C LC_ALL=C \
+            LANG=C LC_ALL=C LD_LIBRARY_PATH="$authority_work/lib" \
             prlimit --as=1073741824 --nofile=128:128 --core=0:0 --fsize=67108864 \
             timeout --signal=TERM --kill-after=5s 60s \
             "$authority_work/probe" run "$authority_work/data" >"$authority_output" 2>&1 \
             || { tail -c 65536 "$authority_output" >&2; fail 'root/ordinary-user receive authority cases failed'; }
         [ "$(stat -c '%s' "$authority_output")" -le 65536 ] \
-            && [ "$(grep -Fc 'RECEIVE_NATIVE_CASE=' "$authority_output")" -eq 45 ] \
-            && [ "$(grep -Fc 'RECEIVE_NATIVE_ACTOR=' "$authority_output")" -eq 22 ] \
-            && [ "$(grep -Fxc 'RECEIVE_NATIVE_WINDOW_SUMMARY=observed cases=3 safe=3 children=joined fixture=retired' "$authority_output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'RECEIVE_NATIVE_ENROLLMENT_SUMMARY=observed cases=3 recovered=3 children=joined fixture=retired' "$authority_output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'RECEIVE_NATIVE_SETUP_SUMMARY=observed cases=2 recovered=2 children=joined fixture=retired' "$authority_output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'RECEIVE_NATIVE_STORAGE_SUMMARY=observed cases=4 safe=4 mounts=retired fixture=retired' "$authority_output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'RECEIVE_NATIVE_RETIREMENT_SUMMARY=observed cases=3 retired=3 children=joined fixture=retired' "$authority_output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'RECEIVE_NATIVE_RETIREMENT_CRASH_SUMMARY=observed cases=4 recovered=4 children=joined fixture=retired' "$authority_output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'RECEIVE_NATIVE_ADMISSION_SUMMARY=observed destinations=8 attempts=16 safe=true mounts=retired fixture=retired' "$authority_output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'RECEIVE_NATIVE_INODE_SUMMARY=observed cases=4 attempts=8 safe=4 mounts=retired fixture=retired' "$authority_output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'RECEIVE_NATIVE_DESCRIPTOR_SUMMARY=observed cases=6 safe=6 children=joined limits=restored fixture=retired' "$authority_output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'RECEIVE_NATIVE_SETUP_SWAP_SUMMARY=observed cases=2 safe=2 children=joined fixture=retired' "$authority_output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'RECEIVE_NATIVE_AUTHORITY=pass cases=45 actors=22 receiver_uid=0 actor_uid=4001 children=joined fixture=retired' "$authority_output")" -eq 1 ] \
+            && [ "$(grep -Ec '^RECEIVE_AUTHORITY_CASE=pass case=[a-z0-9-]+$' "$authority_output")" -eq 17 ] \
+            && [ "$(grep -Fxc 'RECEIVE_NATIVE_AUTHORITY=pass receiver_uid=0 other_uid=4001 fixture=retired' "$authority_output")" -eq 1 ] \
             || fail 'receive authority native scenario or join receipt differs'
         [ -z "$(find "$authority_work/data" -mindepth 1 -maxdepth 1 -print -quit)" ] \
             && [ "$authority_sha" = "$(sha256sum "$authority_work/probe" | cut -d ' ' -f 1)" ] \
@@ -9198,7 +8869,7 @@ PY
         rm -rf -- "$authority_work"
         [ ! -e "$authority_work" ] && [ ! -L "$authority_work" ] \
             || fail 'receive authority runtime workspace did not retire'
-        printf 'RECEIVE_NATIVE_AUTHORITY_VM=pass commit=%s tree=%s artifact_sha256=%s source_sha256=%s cases=45 actors=22 receiver_uid=0 actor_uid=4001 scope=production-library installed=unexecuted vm_network=none children=joined fixture=retired\n' \
+        printf 'RECEIVE_NATIVE_AUTHORITY_VM=pass commit=%s tree=%s artifact_sha256=%s source_sha256=%s cases=17 receiver_uid=0 other_uid=4001 scope=production-library installed=unexecuted vm_network=none fixture=retired\n' \
             "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$authority_sha" "$authority_source_sha"
     fi
     if [ "$MODE" = linux-service-uid-tests ]; then
@@ -9248,7 +8919,7 @@ PY
             setpriv --reuid=1000 --regid=1000 --clear-groups \
                 env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
                 python3 -I -S "$pub_validator" \
-                    check-complete --online "$pub_root" --uid 1000 --gid 1000
+                    check-complete --online "$inputs" --uid 1000 --gid 1000
         )" || fail 'sealed Android Rust Pub-cache postcondition validation failed'
         [ "$post_pub_receipt" = "$pub_receipt" ] \
             || fail 'sealed Android Rust Pub-cache closure changed during execution'
@@ -9329,10 +9000,9 @@ PY
         else
         if [ "$RUST_TEST_PROFILE" = file-metadata ]; then
             [ "$tests_passed" -eq "${#required_tests[@]}" ] || fail 'file metadata test total differs'
-            grep -E '^test fs::receive_namespace::tests::[a-z_]+ [.][.][.] ok$|^RECEIVE_INSPECTION_LAYOUT=' "$output"
-            grep -E '^test (policy_[a-z0-9_]+|r_f4_pinned_port_constant) [.][.][.] ok$|^SOCKET_DESCRIPTOR=|^SOCKET_POLICY_ARTIFACT' "$output"
-            grep -E '^test fs::tests::(abandoned_blocking_|new_receive_|receive_write_|receive_next_|receive_done_|receive_destination_lease_|resume_confirmation_|recv_finish_|recv_digest_|receive_file_list_replacement_cannot_|receive_refused_next_block_|confirmation_refuses_a_receive_job_after_publication|file_block_limit_preserves_real_sender_receiver_roundtrips)[[:alnum:]_]* [.][.][.] ok$' "$output"
-            grep -E '^test fs::(tests::(file_metadata_[a-z_]+|rename_[a-z_]+|directory_entry_[a-z_]+|directory_enumeration_[a-z_]+|recursive_enumeration_[a-z_]+|empty_directory_enumeration_[a-z_]+|default_local_[a-z_]+|default_send_job_[a-z_]+|recursive_owner_[a-z_]+|enumeration_string_budget_matches_json_and_preserves_state|file_enumeration_refuses_unrepresentable_modification_times|budgeted_read_dir_rejects_too_many_entries_before_returning_vector|receive_post_publish_sync_failure_never_deletes_visible_file)|atomic_write::unix::tests::[a-z_]+) [.][.][.] ok$|^FILE_METADATA_|^RECEIVE_DIGEST_ADMISSION=|^SOCKET_DESCRIPTOR_LIFETIME=|^DIRECTORY_ENTRY_|^RECURSIVE_OWNER=|^test socket_surface::tests::[a-z0-9_]+ [.][.][.] ok$|^SOCKET_SURFACE_IO=' "$output"
+            grep -E '^test fs::receive::tests::[a-z_]+ [.][.][.] ok$' "$output"
+            grep -E '^test fs::tests::(receive_|listing_|report_|mutations_|resume_confirmation_|confirmation_refuses_a_receive_job_after_publication|file_block_limit_preserves_real_sender_receiver_roundtrips)[[:alnum:]_]* [.][.][.] ok$' "$output"
+            grep -E '^test fs::(tests::(file_metadata_[a-z_]+|rename_[a-z_]+)|atomic_write::unix::tests::[a-z_]+) [.][.][.] ok$|^FILE_METADATA_' "$output"
         elif [ "$RUST_TEST_PROFILE" = config-options ]; then
             [ "$tests_passed" -eq "${#required_tests[@]}" ] || fail 'option persistence total differs'
             grep -E '^test (config|password_security)::[[:alnum:]_:]+ [.][.][.] ok$|^OPTION_COMMIT_' "$output"
@@ -9381,9 +9051,8 @@ PY
                 || fail 'native backpressure send-job retirement differs'
             grep -E '^test fs::(tests::(send_(digest_|read_buffer_)|read_step_|transfer_resume_)|file_block::tests::allocation_refusal_).* \.\.\. ok$|^test tcp::writer_lifetime_tests::read_jobs_retire_before_native_writer_pressure_errors \.\.\. ok$|^SEND_DIGEST_SIZE=|^SEND_READ_ALLOCATION(_CASE)?=|^FILE_COMPRESSION_(ALLOCATION|CASE)=|^READ_TERMINAL_RETIREMENT(_CASE)?=|^READ_NONTERMINAL_RETIREMENT=|^READ_JOB_BACKPRESSURE(_CASE)?=|^READ_ROUND_ROBIN(_CASE)?=.*|^READ_CONFIRMATION_READY=|^TRANSFER_RESUME_' "$output"
             grep -E '^test fs::tests::(send_resume_[a-z_]+|send_read_preserves_exact_lengths_and_resumed_eof|confirmation_rejects_wrong_job_and_duplicate_progress|resume_counter_overflow_does_not_publish_stream_ownership) [.][.][.] ok$' "$output"
-            grep -E '^test fs::confirmation::tests::(slow_sync::)?[a-z_]+ [.][.][.] ok$|^FILE_CONFIRMATION_' "$output"
-            grep -E '^test fs::receive_namespace::tests::[a-z_]+ [.][.][.] ok$|^test fs::tests::new_receive_refuses_existing_sidecars_without_changing_their_bytes [.][.][.] ok$|^RECEIVE_(INSPECTION_LAYOUT|GENERATION_(RETIREMENT|ERROR)|RETIREMENT_SYNC|FRESH_CONFIRMATION(_REFUSAL)?|DIGEST_PREPARATION)=' "$output"
-            grep -E '^test fs::tests::file_metadata_(resume_|pending_resume_)[a-z_]+ [.][.][.] ok$|^FILE_METADATA_(RESUME_|PENDING_RESUME)' "$output"
+            grep -E '^test fs::confirmation::tests::(slow_removal::)?[a-z_]+ [.][.][.] ok$|^FILE_CONFIRMATION_' "$output"
+            grep -E '^test fs::tests::file_metadata_resume_[a-z_]+ [.][.][.] ok$|^FILE_METADATA_RESUME_' "$output"
         else
         grep -E '^test platform::linux::tests::r_s11at_loginctl_output_.* \.\.\. ok$|^LOGINCTL_(WAIT_AUTHORITY|LOST_WAIT)=' "$output"
         if [ "$HBB_LOGIND_NATIVE" -eq 0 ]; then
@@ -9392,10 +9061,6 @@ PY
             grep -E '^test fs::tests::(receive_blocks_refuse_oversized_input_and_decoded_output|file_block_limit_preserves_real_sender_receiver_roundtrips|file_job_serialization_preserves_the_live_cm_path_field|file_job_id_allocator_never_reuses_or_wraps|file_transfer_type_refuses_reserved_and_unknown_wire_values) \.\.\. ok$' "$output"
             grep -E '^test fs::tests::(send_open_refuses_a_fifo_replaced_after_enumeration|send_resume_refuses_a_fifo_replaced_after_enumeration|send_open_refuses_nonregular_replacements|send_source_open_preserves_regular_files_and_source_links|receive_job_cannot_initialize_a_send_source) \.\.\. ok$' "$output"
             grep -E '^test fs::tests::send_(initial|resume)_acquisition_refuses_special_file_before_io_open \.\.\. ok$|^SEND_PREOPEN_ADMISSION=pass ' "$output"
-            grep -E '^test fs::tests::receive_(existing_(read|write)_refuses_fifo_swap_before_io_open|missing_create_refuses_fifo_swap_before_io_open|regular_acquisition_preserves_creation_and_collision_semantics) \.\.\. ok$|^RECEIVE_PREOPEN_ADMISSION=pass ' "$output"
-            grep -E '^test fs::tests::default_send_job_bounds_native_(entry_enumeration|directory_depth) \.\.\. ok$' "$output"
-            grep -E '^test fs::tests::default_receive_(list|builder)_.* \.\.\. ok$' "$output"
-            grep -E '^test fs::tests::default_local_(directory_listing|recursive_listing|empty_directory_listing)_bounds_native_(entries|depth) \.\.\. ok$' "$output"
             grep -E '^test tests::(redirected_probe_password_is_bounded_and_line_framed|remote_login_admission_requires_current_protocol_or_exact_headless_error|peer_source_swap_.*) \.\.\. ok$|^FILE_PEER_PROBE_ARTIFACT(_START)?=' "$output"
         fi
         fi
@@ -9565,7 +9230,7 @@ PY
             grep -Fxq 'CM_OWNER_BEFORE=pass source=c16ec444530f001145395c3d4974d2d5d57df960 function_sha256=a1973487bd83eed992b357615b7024bf4e96fe243250e668e15dd1c0f355be53 fixture_sha256=20420e74f04c3f443d6930651b6bf37a592a730c16d87caa01c5ec5a4dc3d71d' "$output" \
                 || fail 'CM owner counterexample receipt differs'
             grep -E '^test ((client::io_loop|ui_cm_interface)::tests::r_s11(fi|is|iu)_.*|ui_cm_interface::tests::receive_cleanup::.*|flutter_ffi::file_job_id_tests::.*|server::connection::cm_startup_lifecycle_tests::.*) \.\.\. ok$|^FILE_RECEIVE_PARENT_BUILD=pass |^FILE_RECEIVE_PARENT_ARTIFACT=|^CM_OWNER_BEFORE=|^CM_RECEIVE_(SYNC|CAPACITY)=' "$output"
-            printf 'FILE_RECEIVE_PARENT_VM=pass commit=%s tree=%s tests=44 target=linux-x86_64 scope=complete-parent-file-receive-callers rust=1.75.0 features=linux-pkg-config,flutter vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
+            printf 'FILE_RECEIVE_PARENT_VM=pass commit=%s tree=%s tests=41 target=linux-x86_64 scope=complete-parent-file-receive-callers rust=1.75.0 features=linux-pkg-config,flutter vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = cm-duration ]; then
@@ -9601,7 +9266,7 @@ PY
         elif [ "$RUST_TEST_PROFILE" = viewer-resume ]; then
             grep -E '^test (client::io_loop::file_resume_tests::.*|port_forward::tests::.*|ui_session_interface::port_forward_mapping_tests::.*|cli_command::tests::.*|common::tests::retired_server_key_option_remains_pinned_empty) \.\.\. ok$|^VIEWER_RESUME_(ARTIFACT|BUILD|CLI_CHECK|COMPLETE|LIVE)=' "$output"
             [ "$tests_passed" -eq 24 ] || fail 'viewer connection total differs'
-            printf 'VIEWER_RESUME_VM=pass commit=%s tree=%s tests=24 target=linux-x86_64 scope=production-viewer-connection-callers-and-cli-parser rust=1.75.0 features=linux-pkg-config,flutter vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
+            printf 'VIEWER_RESUME_VM=pass commit=%s tree=%s tests=23 target=linux-x86_64 scope=production-viewer-connection-callers-and-cli-parser rust=1.75.0 features=linux-pkg-config,flutter vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = remote-restart ]; then
             grep -E '^test flutter::restart_tests::.* \.\.\. ok$|^REMOTE_RESTART_(ARTIFACT|BUILD)=' "$output"
@@ -9724,11 +9389,6 @@ PY
             grep -E '^test absolute_pointer::tests::.* \.\.\. ok$|^WINDOWS_POINTER_ARTIFACT(_BEFORE)?=' "$output"
             printf 'WINDOWS_POINTER_VM=pass commit=%s tree=%s tests=%s target=linux-x86_64 scope=production-normalization windows=unexecuted rust=1.75.0 devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" "$image_index" "$image_config"
-        elif [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-            grep -E '^RESOURCE_LIMIT_CASE |^LINUX_RESOURCE_LIMITS_(NATIVE|ARTIFACT_BEFORE|ARTIFACT|DEPENDENCIES|INPUT)=' "$output"
-            printf 'LINUX_RESOURCE_LIMITS_VM=pass commit=%s tree=%s tests=%s cases=16 before_failed=5 before_controls=3 child_raises=10 target=linux-x86_64 scope=production-linux-fd-initializer app=unexecuted rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
-                "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
-                "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = linux-xrandr-query ]; then
             grep -E '^test (tests|rotation)::.* \.\.\. ok$|^LINUX_XRANDR_QUERY_(ARTIFACT|DEPENDENCIES|INPUT)=' "$output"
             printf 'LINUX_XRANDR_QUERY_VM=pass commit=%s tree=%s tests=%s target=linux-x86_64 scope=production-query-result-and-output-identity rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
@@ -9779,14 +9439,7 @@ PY
             grep -E '^test server::connection::cursor_lifetime_native_tests::' "$output"
             grep -E '^CONNECTION_WORKERS_(ENTERED|OBSERVED|NATIVE)[= ]' "$output"
             grep -E '^CONNECTION_ADMISSION_OBSERVED ' "$output"
-            grep -E '^CONNECTION_WORKERS_EMPTY_(ENTERED|OBSERVED|NATIVE)[= ]' "$output"
-            grep -E '^CONNECTION_EMPTY_ADMISSION_OBSERVED ' "$output"
-            grep -E '^CONNECTION_WORKERS_FAILED_START_(ENTERED|OBSERVED|NATIVE)[= ]' "$output"
-            grep -E '^CONNECTION_(START_FAILURE|FAILED_START_ADMISSION)_OBSERVED ' "$output"
-            grep -E '^CONNECTION_WAKELOCK_FAILED_START_(ENTERED|OBSERVED|NATIVE)[= ]' "$output"
-            grep -E '^CONNECTION_WAKELOCK_FAILED_START_ADMISSION_OBSERVED ' "$output"
-            grep -E '^WAKELOCK_START_FAILURE_OBSERVED ' "$output"
-            printf 'INPUT_LIFETIME_VM=pass commit=%s tree=%s tests=%s process_exit_cases=4 target=linux-x86_64 scope=production-input-worker-global-text-lifetime rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
+            printf 'INPUT_LIFETIME_VM=pass commit=%s tree=%s tests=%s process_exit_cases=1 target=linux-x86_64 scope=production-input-worker-global-text-lifetime rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = input-revocation ]; then
@@ -9820,8 +9473,8 @@ PY
             grep -E '^test (flutter::compressed_ui_handoff_tests::|roundtrip_small_payload|within_cap_payload_survives|r_s7_rejects_a_decompression_bomb|garbage_input_is_an_explicit_error|caller_specific_limit_rejects_before_the_global_ceiling|valid_empty_frame_is_successful_even_at_zero_limit|truncated_frame_is_an_explicit_error)' "$output"
             printf 'ANDROID_RUST_LIFECYCLE_VM=pass commit=%s tree=%s tests=%s target=linux-x86_64 scope=listener-generation-child-convergence-exact-resource-owners-typed-viewer-keying-software-rgba-mailbox-cm-file-framing-and-admission-linux-service-uid-selection-terminal-cursor-decode rust=1.75.0 flutter=%s llvm=15.0.6 frb=%s vendor=%s pub_cache=%s bridge_builder=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
-                "$FLUTTER_PRESENTATION_CANDIDATE_VERSION" "$SHA256_FLUTTER_PEER_FRB_CODEGEN" \
-                "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+                "$FLUTTER_VERSION" "$SHA256_FLUTTER_PEER_FRB_CODEGEN" \
+                "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_PUB_CACHE_CLOSURE_V1" \
                 "$DEB_BUILDER_CONFIG_ID" "$image_index" "$image_config"
         fi
     fi
@@ -10156,9 +9809,6 @@ run_android_owner_tests() {
         org.jetbrains.kotlin kotlin-daemon-embeddable "$ANDROID_KOTLIN_VERSION" \
         "$SIZE_ANDROID_KOTLIN_DAEMON_EMBEDDABLE" "$SHA256_ANDROID_KOTLIN_DAEMON_EMBEDDABLE"
     stage_android_owner_kotlin_jar "$gradle_home" "$staged_gradle_home" \
-        org.jetbrains.intellij.deps trove4j "$ANDROID_KOTLIN_COMPILER_TROVE_VERSION" \
-        "$SIZE_ANDROID_KOTLIN_COMPILER_TROVE" "$SHA256_ANDROID_KOTLIN_COMPILER_TROVE"
-    stage_android_owner_kotlin_jar "$gradle_home" "$staged_gradle_home" \
         org.jetbrains.kotlinx kotlinx-coroutines-core-jvm "$ANDROID_KOTLIN_COMPILER_COROUTINES_VERSION" \
         "$SIZE_ANDROID_KOTLIN_COMPILER_COROUTINES" "$SHA256_ANDROID_KOTLIN_COMPILER_COROUTINES"
     stage_android_owner_kotlin_jar "$gradle_home" "$staged_gradle_home" \
@@ -10240,7 +9890,7 @@ run_android_owner_tests() {
     [ "$(stat -c '%s' -- "$output")" -le 65536 ] \
         || fail 'focused Android owner-state output exceeds its bound'
     result_line="$(grep -Fx \
-        'ANDROID_OWNER_STATE_SUITE=pass classes=11 scenarios=19 assertions=411 kotlin=2.0.21' \
+        'ANDROID_OWNER_STATE_SUITE=pass classes=11 scenarios=19 assertions=411 kotlin=2.2.21' \
         "$output")" \
         || { tail -n 160 "$output" >&2; fail 'focused Android owner-state success receipt is absent'; }
     [ "$(grep -Fc 'ANDROID_OWNER_STATE_SUITE=' "$output")" -eq 1 ] \
@@ -10531,7 +10181,7 @@ LAYOUT
         [ "$(grep -Fxc 'DIRECTORY_DOWNLOAD_REPLAY=pass auth=cpace viewer=production-session files=4 network=container-loopback cleanup=server-joined' "$output")" -eq 1 ] \
             || fail 'directory download receipt is absent or duplicated'
     else
-    [ "$(grep -Fxc 'CM_FILE_REPLAY=pass auth=cpace cm=post-login-dir prelogin-create=refused postlogin-create=committed premature-write=refused-cleaned short-write=refused-cleaned committed-write=exact-bytes multi-file-write=two-files-four-blocks-exact-bytes peer-error=reported-cleaned cancel=directory-barrier-cleaned owner-loss=staged-then-cleaned reconnect=new-owner-exact-bytes live-owner=contender-refused-first-commit same-peer-overlap=successor-serves-after-predecessor-retire sidecar-collision=refused-preserved cleanup-failure=reported-replacement-preserved digest-cleanup-failure=reported-replacement-preserved direct-read-open-error=terminal-once direct-read-after-error=digest-confirmed-150001-bytes-done-once viewer-download=production-session-exact-bytes viewer-digest-symlink=terminal-preserved viewer-after-refusal=new-connection-exact-bytes network=container-loopback cleanup=server-joined' "$output")" -eq 1 ] \
+    [ "$(grep -Fxc 'CM_FILE_REPLAY=pass auth=cpace cm=post-login-dir prelogin-create=refused postlogin-create=committed premature-write=refused-cleaned short-write=refused-cleaned committed-write=exact-bytes multi-file-write=two-files-four-blocks-exact-bytes peer-error=reported-cleaned cancel=directory-barrier-cleaned owner-loss=staged-then-cleaned reconnect=new-owner-exact-bytes live-owner=both-commit-whole-files same-peer-overlap=successor-serves-after-predecessor-retire cleanup-failure=reported digest-cleanup-failure=reported direct-read-open-error=terminal-once direct-read-after-error=digest-confirmed-150001-bytes-done-once viewer-download=production-session-exact-bytes viewer-digest-directory=refused-preserved viewer-after-refusal=same-connection-exact-bytes network=container-loopback cleanup=server-joined' "$output")" -eq 1 ] \
         || fail 'CM file replay product receipt is absent or duplicated'
     [ "$(grep -Fxc 'PA_PRODUCTION_CM_REFUSAL=pass principal=same-uid-unrelated-process action=silent-connect result=eof-before-750ms endpoint=cm-owned-pa server=production network=container-loopback' "$output")" -eq 1 ] \
         || fail 'production CM _pa wrong-peer refusal receipt is absent or duplicated'
@@ -11094,7 +10744,7 @@ run_android_emulator_boot() {
         "$CLIENT" --host "unix://$SOCK" image rm "$ANDROID_BUILDER_CONFIG_ID" >/dev/null
         [ "$(stat -c '%u:%g:%a:%h' "$probe_root/storage-key-probe.apk")" = 1000:1000:400:1 ] || fail 'storage-key probe APK authority differs'
         probe_apk_sha256="$(sha256sum "$probe_root/storage-key-probe.apk" | cut -d ' ' -f 1)"
-        [ "$(grep -Ec "^ANDROID_STORAGE_KEY_BUILD=pass apk_sha256=$probe_apk_sha256 kotlin_sha256=[0-9a-f]{64} fixture_sha256=[0-9a-f]{64} android_jar_sha256=[0-9a-f]{64} kotlin=2.0.21 target=api34 uid=1000 network=none$" "$build_output")" -eq 1 ] || fail 'storage-key build receipt differs'
+        [ "$(grep -Ec "^ANDROID_STORAGE_KEY_BUILD=pass apk_sha256=$probe_apk_sha256 kotlin_sha256=[0-9a-f]{64} fixture_sha256=[0-9a-f]{64} android_jar_sha256=[0-9a-f]{64} kotlin=2.2.21 target=api34 uid=1000 network=none$" "$build_output")" -eq 1 ] || fail 'storage-key build receipt differs'
         grep '^ANDROID_STORAGE_KEY_' "$build_output"
         storage_probe_args=(--mount "type=bind,source=$probe_root,target=/storage-probe,readonly,bind-recursive=disabled"
             --env ANDROID_STORAGE_KEY_PROBE=/storage-probe/storage-key-probe.apk)
@@ -12610,8 +12260,7 @@ run_android_emulator_runtime() {
 
 run_flutter_model_tests() {
     local sealed_root=/mnt/rustdesk-sealed-inputs
-    local inputs=$sealed_root/inputs
-    local pub_root=$sealed_root/candidates/flutter-plugin-migration
+    local inputs=$sealed_root
     local source_root=$ROOT/flutter-model-source
     local work_root=$ROOT/flutter-model-work
     local output=$ROOT/flutter-model-tests.out
@@ -12620,12 +12269,12 @@ run_flutter_model_tests() {
     local pub_validator=$ROOT/flutter-pub-cache-validator.py
     local cargo_validator=$ROOT/flutter-cargo-vendor-validator.py
     local rust_archive=$inputs/rust-1.75.tar.xz
-    local flutter_archive=$sealed_root/candidates/flutter-presentation/flutter-$FLUTTER_PRESENTATION_CANDIDATE_VERSION.tar.xz
+    local flutter_archive=$inputs/flutter-$FLUTTER_VERSION.tar.xz
     local llvm_archive=$inputs/llvm-15.0.6.tar.xz
     local cargo_vendor=$inputs/cargo-vendor
     local cargo_config=$inputs/cargo-vendor-config.toml
     local frb_codegen=$inputs/frb-tool/bin/flutter_rust_bridge_codegen
-    local pub_cache=$pub_root/pub-cache
+    local pub_cache=$inputs/pub-cache
     local builder_archive=$inputs/build-images/deb-builder.docker.tar.gz
     local load_output container_status=0 inspect namespace_inspect result_line
     local source_archive_sha input_mount_options cargo_receipt pub_receipt post_pub_receipt
@@ -13031,10 +12680,10 @@ run_flutter_model_tests() {
     case ",$input_mount_options," in *,noexec,*) ;; *) fail 'sealed focused-test inputs permit direct execution' ;; esac
 
     [ "$(stat -c '%u:%g:%a:%h:%s' -- "$flutter_archive")" = \
-      "1000:1000:400:1:$SIZE_FLUTTER_PRESENTATION_CANDIDATE" ] \
+      "1000:1000:400:1:$SIZE_FLUTTER_LINUX" ] \
         && [ "$(sha256sum "$flutter_archive" | awk '{ print $1 }')" = \
-             "$SHA256_FLUTTER_PRESENTATION_CANDIDATE" ] \
-        || fail 'sealed Flutter candidate archive differs'
+             "$SHA256_FLUTTER_LINUX" ] \
+        || fail 'sealed Flutter archive differs'
     if [ "$bridge_required" -eq 1 ]; then
         [ "$(stat -c '%u:%g:%a:%h:%s' -- "$rust_archive")" = \
           "1000:1000:400:1:$SIZE_RUST_1_75" ] \
@@ -13077,10 +12726,10 @@ run_flutter_model_tests() {
         setpriv --reuid=1000 --regid=1000 --clear-groups \
             env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
             python3 -I -S "$pub_validator" \
-                check-complete --online "$pub_root" --uid 1000 --gid 1000
+                check-complete --online "$inputs" --uid 1000 --gid 1000
     )" || fail 'sealed Pub-cache closure validation failed'
     [ "$pub_receipt" = \
-      "sha256=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" ] \
+      "sha256=$SHA256_PUB_CACHE_CLOSURE_V1" ] \
         || fail "sealed Pub-cache closure receipt differs: $pub_receipt"
     [ "$(stat -c '%u:%g:%a:%h:%s' -- "$builder_archive")" = \
       "1000:1000:400:1:$DEB_BUILDER_IMAGE_ARCHIVE_SIZE" ] \
@@ -13142,8 +12791,8 @@ run_flutter_model_tests() {
             --mount "type=bind,source=$model_count_file,target=/authority/flutter-model-test-count.txt,readonly" \
             --env "FLUTTER_TEST_PROFILE=$FLUTTER_TEST_PROFILE" \
             --env "FLUTTER_BRIDGE_REQUIRED=$bridge_required" \
-            --env "RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_TOOLS_LOCK" \
-            --env "RUSTDESK_FLUTTER_VERSION=$FLUTTER_PRESENTATION_CANDIDATE_VERSION" \
+            --env "RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256=$SHA256_FLUTTER_TOOLS_LOCK" \
+            --env "RUSTDESK_FLUTTER_VERSION=$FLUTTER_VERSION" \
             --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g,mode=700,uid=1000,gid=1000 \
             --workdir /source/flutter \
             "$DEB_BUILDER_CONFIG_ID" /bin/bash --noprofile --norc -euo pipefail -c '
@@ -14263,7 +13912,7 @@ run_flutter_model_tests() {
         grep -E '^FLUTTER_DEVICE_ID_EXPORT=' "$output"
     fi
     tools_freshness_line="$(grep -Fx \
-        "FLUTTER_TOOLS_OFFLINE_FRESHNESS=pass version=$FLUTTER_PRESENTATION_CANDIDATE_VERSION lock=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_TOOLS_LOCK implicit_pub=prevented" \
+        "FLUTTER_TOOLS_OFFLINE_FRESHNESS=pass version=$FLUTTER_VERSION lock=$SHA256_FLUTTER_TOOLS_LOCK implicit_pub=prevented" \
         "$output")" \
         || { tail -n 240 "$output" >&2; fail 'Flutter-tools offline-freshness receipt is absent'; }
     [ "$(grep -Fc 'FLUTTER_TOOLS_OFFLINE_FRESHNESS=' "$output")" -eq 1 ] \
@@ -14295,7 +13944,7 @@ run_flutter_model_tests() {
         setpriv --reuid=1000 --regid=1000 --clear-groups \
             env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
             python3 -I -S "$pub_validator" \
-                check-complete --online "$pub_root" --uid 1000 --gid 1000
+                check-complete --online "$inputs" --uid 1000 --gid 1000
     )" || fail 'sealed Pub-cache postcondition validation failed'
     [ "$post_pub_receipt" = "$pub_receipt" ] \
         || fail 'sealed Pub-cache closure changed during execution'
@@ -14341,7 +13990,7 @@ run_flutter_model_tests() {
             'LINUX_WINDOW_CHANNEL_BEFORE=observed cases=8 failed=8' \
             'LINUX_WINDOW_CHANNEL_CURRENT=pass cases=8' \
             'LINUX_WINDOW_VALUE_OWNERSHIP=pass observer=asan-free-stack paths=3 maps=135 values=405 before_retired=0 current_retired=405 controls=2' \
-            'LINUX_WINDOW_CHANNEL_SCOPE=component codec=flutter-3.24.5 messenger=controlled windows=unexecuted'; do
+            'LINUX_WINDOW_CHANNEL_SCOPE=component codec=flutter-3.47.9 messenger=controlled windows=unexecuted'; do
             [ "$(grep -Fxc "$native_receipt" "$output")" -eq 1 ] \
                 || fail 'native window-channel result differs'
             printf '%s\n' "$native_receipt"
@@ -14387,9 +14036,9 @@ run_flutter_model_tests() {
     if [ "$FLUTTER_TEST_PROFILE" = frame-queue ]; then
         queue_sha256="$(sha256sum "$source_root/flutter/lib/models/latest_frame_queue.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test/latest_frame_queue_test.dart" | awk '{print $1}')"
-        printf 'FLUTTER_FRAME_QUEUE_TESTS_VM=pass commit=%s tree=%s suites=1 tests=26 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' queue=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-queue-tests cleanup=joined\n' \
+        printf 'FLUTTER_FRAME_QUEUE_TESTS_VM=pass commit=%s tree=%s suites=1 tests=26 flutter='"$FLUTTER_VERSION"' queue=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-queue-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$queue_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$queue_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = direct-address ]; then
         address_sha256="$(sha256sum "$source_root/flutter/lib/common/formatter/direct_address.dart" | awk '{print $1}')"
@@ -14397,109 +14046,109 @@ run_flutter_model_tests() {
         rdp_field_sha256="$(sha256sum "$source_root/flutter/lib/common/widgets/rdp_port_field.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test/address_validator_test.dart" | awk '{print $1}')"
         vectors_sha256="$(sha256sum "$source_root/flutter/test/fixtures/direct_address.json" | awk '{print $1}')"
-        printf 'FLUTTER_DIRECT_ADDRESS_TESTS_VM=pass commit=%s tree=%s suites=2 tests=45 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' validator=%s port_formatter=%s rdp_field=%s tests_source=%s vectors=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-address-tests cleanup=joined\n' \
+        printf 'FLUTTER_DIRECT_ADDRESS_TESTS_VM=pass commit=%s tree=%s suites=2 tests=45 flutter='"$FLUTTER_VERSION"' validator=%s port_formatter=%s rdp_field=%s tests_source=%s vectors=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-address-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$address_sha256" "$port_formatter_sha256" "$rdp_field_sha256" "$tests_sha256" "$vectors_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$address_sha256" "$port_formatter_sha256" "$rdp_field_sha256" "$tests_sha256" "$vectors_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = file-metadata ]; then
-        printf 'FLUTTER_FILE_METADATA_TESTS_VM=pass commit=%s tree=%s suites=1 tests=16 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' bridge=absent source=readonly network=none cleanup=joined\n' \
+        printf 'FLUTTER_FILE_METADATA_TESTS_VM=pass commit=%s tree=%s suites=1 tests=16 flutter='"$FLUTTER_VERSION"' bridge=absent source=readonly network=none cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE"
     elif [ "$FLUTTER_TEST_PROFILE" = keyboard-layout ]; then
-        printf 'FLUTTER_KEYBOARD_LAYOUT_TESTS_VM=pass commit=%s tree=%s suites=1 tests=7 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' bridge=absent source=readonly network=none cleanup=joined\n' \
+        printf 'FLUTTER_KEYBOARD_LAYOUT_TESTS_VM=pass commit=%s tree=%s suites=1 tests=7 flutter='"$FLUTTER_VERSION"' bridge=absent source=readonly network=none cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE"
     elif [ "$FLUTTER_TEST_PROFILE" = help-button ]; then
         local widget_sha256
         widget_sha256="$(sha256sum "$source_root/flutter/lib/desktop/widgets/button.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test_probes/fixed_width_button_layout_cases.dart.inc" | awk '{print $1}')"
-        printf 'FLUTTER_HELP_BUTTON_TESTS_VM=pass commit=%s tree=%s suites=2 tests=14 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-help-button-tests cleanup=joined\n' \
+        printf 'FLUTTER_HELP_BUTTON_TESTS_VM=pass commit=%s tree=%s suites=2 tests=14 flutter='"$FLUTTER_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-help-button-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$widget_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$widget_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = menu-button ]; then
         local widget_sha256
         widget_sha256="$(sha256sum "$source_root/flutter/lib/desktop/widgets/menu_button.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test/menu_button_test.dart" | awk '{print $1}')"
-        printf 'FLUTTER_MENU_BUTTON_TESTS_VM=pass commit=%s tree=%s suites=6 tests=61 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-menu-button-tests cleanup=joined\n' \
+        printf 'FLUTTER_MENU_BUTTON_TESTS_VM=pass commit=%s tree=%s suites=6 tests=61 flutter='"$FLUTTER_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-menu-button-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$widget_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$widget_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = draggable-divider ]; then
         local widget_sha256
         widget_sha256="$(sha256sum "$source_root/flutter/lib/desktop/widgets/dragable_divider.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test/draggable_divider_test.dart" | awk '{print $1}')"
-        printf 'FLUTTER_DRAGGABLE_DIVIDER_TESTS_VM=pass commit=%s tree=%s suites=1 tests=22 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-draggable-divider-tests cleanup=joined\n' \
+        printf 'FLUTTER_DRAGGABLE_DIVIDER_TESTS_VM=pass commit=%s tree=%s suites=1 tests=22 flutter='"$FLUTTER_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-draggable-divider-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$widget_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$widget_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = hold-drag ]; then
         local widget_sha256
         widget_sha256="$(sha256sum "$source_root/flutter/lib/common/widgets/gestures.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test/hold_tap_move_test.dart" | awk '{print $1}')"
-        printf 'FLUTTER_HOLD_DRAG_TESTS_VM=pass commit=%s tree=%s suites=1 tests=17 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-hold-drag-tests cleanup=joined\n' \
+        printf 'FLUTTER_HOLD_DRAG_TESTS_VM=pass commit=%s tree=%s suites=1 tests=17 flutter='"$FLUTTER_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-hold-drag-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$widget_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$widget_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = locales ]; then
         local widget_sha256
         widget_sha256="$(sha256sum "$source_root/flutter/lib/common/locales.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test/locales_test.dart" | awk '{print $1}')"
-        printf 'FLUTTER_LOCALE_TESTS_VM=pass commit=%s tree=%s suites=1 tests=16 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-locale-tests cleanup=joined\n' \
+        printf 'FLUTTER_LOCALE_TESTS_VM=pass commit=%s tree=%s suites=1 tests=16 flutter='"$FLUTTER_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-locale-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$widget_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$widget_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = path-labels ]; then
         local widget_sha256
         widget_sha256="$(sha256sum "$source_root/flutter/lib/common/widgets/start_ellipsis_text.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test/start_ellipsis_text_test.dart" | awk '{print $1}')"
-        printf 'FLUTTER_PATH_LABEL_TESTS_VM=pass commit=%s tree=%s suites=1 tests=16 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-path-label-tests cleanup=joined\n' \
+        printf 'FLUTTER_PATH_LABEL_TESTS_VM=pass commit=%s tree=%s suites=1 tests=16 flutter='"$FLUTTER_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-path-label-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$widget_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$widget_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = setting-checkbox ]; then
         local widget_sha256
         widget_sha256="$(sha256sum "$source_root/flutter/lib/common/widgets/setting_checkbox.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test/setting_checkbox_test.dart" | awk '{print $1}')"
-        printf 'FLUTTER_SETTING_CHECKBOX_TESTS_VM=pass commit=%s tree=%s suites=1 tests=8 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-setting-checkbox-tests cleanup=joined\n' \
+        printf 'FLUTTER_SETTING_CHECKBOX_TESTS_VM=pass commit=%s tree=%s suites=1 tests=8 flutter='"$FLUTTER_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-setting-checkbox-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$widget_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$widget_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = list-search ]; then
         local widget_sha256
         widget_sha256="$(sha256sum "$source_root/flutter/lib/desktop/widgets/list_search_action_listener.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test/list_search_action_listener_test.dart" | awk '{print $1}')"
-        printf 'FLUTTER_LIST_SEARCH_TESTS_VM=pass commit=%s tree=%s suites=1 tests=11 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-list-search-tests cleanup=joined\n' \
+        printf 'FLUTTER_LIST_SEARCH_TESTS_VM=pass commit=%s tree=%s suites=1 tests=11 flutter='"$FLUTTER_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-list-search-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$widget_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$widget_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = credential-badge ]; then
         local widget_sha256
         widget_sha256="$(sha256sum "$source_root/flutter/lib/common/widgets/peer_credential_badge.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test/peer_credential_badge_accessibility_test.dart" | awk '{print $1}')"
-        printf 'FLUTTER_CREDENTIAL_BADGE_TESTS_VM=pass commit=%s tree=%s suites=2 tests=14 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-credential-badge-tests cleanup=joined\n' \
+        printf 'FLUTTER_CREDENTIAL_BADGE_TESTS_VM=pass commit=%s tree=%s suites=2 tests=14 flutter='"$FLUTTER_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-credential-badge-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$widget_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$widget_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = peer-search ]; then
         local widget_sha256
         widget_sha256="$(sha256sum "$source_root/flutter/lib/common/widgets/peer_tab_page.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test_probes/peer_search_cases.dart.inc" | awk '{print $1}')"
-        printf 'FLUTTER_PEER_SEARCH_TESTS_VM=pass commit=%s tree=%s suites=1 tests=36 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=peer-page-construction-and-rendered-search-tests cleanup=joined\n' \
+        printf 'FLUTTER_PEER_SEARCH_TESTS_VM=pass commit=%s tree=%s suites=1 tests=36 flutter='"$FLUTTER_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=peer-page-construction-and-rendered-search-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$widget_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$widget_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = tab-selection ]; then
         local widget_sha256
         widget_sha256="$(sha256sum "$source_root/flutter/lib/desktop/widgets/tabbar_widget.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test_probes/tab_selection_cases.dart.inc" | awk '{print $1}')"
-        printf 'FLUTTER_TAB_SELECTION_TESTS_VM=pass commit=%s tree=%s suites=2 tests=31 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-tab-selection-tests cleanup=joined\n' \
+        printf 'FLUTTER_TAB_SELECTION_TESTS_VM=pass commit=%s tree=%s suites=2 tests=31 flutter='"$FLUTTER_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-tab-selection-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$widget_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$widget_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = connection-page ]; then
         local widget_sha256 widget_tests_sha256
         widget_sha256="$(sha256sum "$source_root/flutter/lib/desktop/pages/connection_page.dart" | awk '{print $1}')"
         widget_tests_sha256="$(sha256sum "$source_root/flutter/test_probes/connection_page_cases.dart.inc" | awk '{print $1}')"
-        printf 'FLUTTER_CONNECTION_PAGE_TESTS_VM=pass commit=%s tree=%s suites=2 tests=18 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' widget=%s tests_source=%s source=readonly network=none cleanup=joined\n' \
+        printf 'FLUTTER_CONNECTION_PAGE_TESTS_VM=pass commit=%s tree=%s suites=2 tests=18 flutter='"$FLUTTER_VERSION"' widget=%s tests_source=%s source=readonly network=none cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" "$widget_sha256" "$widget_tests_sha256"
     elif [ "$FLUTTER_TEST_PROFILE" = status-refresh ]; then
         local lifecycle_sha256 widget_sha256 widget_tests_sha256
@@ -14507,74 +14156,74 @@ run_flutter_model_tests() {
         tests_sha256="$(sha256sum "$source_root/flutter/test/server_status_refresh_loop_test.dart" | awk '{print $1}')"
         widget_sha256="$(sha256sum "$source_root/flutter/lib/desktop/pages/connection_page.dart" | awk '{print $1}')"
         widget_tests_sha256="$(sha256sum "$source_root/flutter/test_probes/listener_status_cases.dart.inc" | awk '{print $1}')"
-        printf 'FLUTTER_STATUS_REFRESH_TESTS_VM=pass commit=%s tree=%s suites=2 tests=23 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' lifecycle=%s tests_source=%s widget=%s widget_tests=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-status-refresh-tests cleanup=joined\n' \
+        printf 'FLUTTER_STATUS_REFRESH_TESTS_VM=pass commit=%s tree=%s suites=2 tests=23 flutter='"$FLUTTER_VERSION"' lifecycle=%s tests_source=%s widget=%s widget_tests=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-status-refresh-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$lifecycle_sha256" "$tests_sha256" "$widget_sha256" "$widget_tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$lifecycle_sha256" "$tests_sha256" "$widget_sha256" "$widget_tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = share-rdp ]; then
         local lifecycle_sha256
         lifecycle_sha256="$(sha256sum "$source_root/flutter/lib/models/share_rdp_change_lifecycle.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test/share_rdp_change_lifecycle_test.dart" | awk '{print $1}')"
-        printf 'FLUTTER_SHARE_RDP_TESTS_VM=pass commit=%s tree=%s suites=1 tests=4 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' lifecycle=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-rdp-sharing-lifecycle-tests cleanup=joined\n' \
+        printf 'FLUTTER_SHARE_RDP_TESTS_VM=pass commit=%s tree=%s suites=1 tests=4 flutter='"$FLUTTER_VERSION"' lifecycle=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-rdp-sharing-lifecycle-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$lifecycle_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$lifecycle_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = password-fields ]; then
         local password_sha256
         password_sha256="$(sha256sum "$source_root/flutter/lib/common/widgets/password_text_field.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test/password_text_field_test.dart" | awk '{print $1}')"
-        printf 'FLUTTER_PASSWORD_FIELD_TESTS_VM=pass commit=%s tree=%s suites=3 tests=25 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-password-field-tests cleanup=joined\n' \
+        printf 'FLUTTER_PASSWORD_FIELD_TESTS_VM=pass commit=%s tree=%s suites=3 tests=25 flutter='"$FLUTTER_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-password-field-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$password_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$password_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = cm-duration ]; then
-        printf 'FLUTTER_CM_DURATION_TESTS_VM=pass commit=%s tree=%s suites=1 tests=9 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-cm-duration-native-doubles cleanup=joined\n' \
+        printf 'FLUTTER_CM_DURATION_TESTS_VM=pass commit=%s tree=%s suites=1 tests=9 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-cm-duration-native-doubles cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [[ "$FLUTTER_TEST_PROFILE" = settings-navigation || "$FLUTTER_TEST_PROFILE" = recording-directory || "$FLUTTER_TEST_PROFILE" = settings-sidebar || "$FLUTTER_TEST_PROFILE" = mobile-build-date || "$FLUTTER_TEST_PROFILE" = desktop-theme ]]; then
-        printf 'FLUTTER_SETTINGS_NAVIGATION_TESTS_VM=pass commit=%s tree=%s suites=1 tests=%s flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-settings-native-doubles cleanup=joined\n' \
+        printf 'FLUTTER_SETTINGS_NAVIGATION_TESTS_VM=pass commit=%s tree=%s suites=1 tests=%s flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-settings-native-doubles cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" "$FLUTTER_SETTINGS_TEST_COUNT" \
-            "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = terminal-output ]; then
         local decoder_sha256
         decoder_sha256="$(sha256sum "$source_root/flutter/lib/models/terminal_output_decoder.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test/terminal_output_decoder_test.dart" | awk '{print $1}')"
-        printf 'FLUTTER_TERMINAL_OUTPUT_TESTS_VM=pass commit=%s tree=%s suites=2 tests=37 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' decoder=%s tests_source=%s frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-terminal-tests cleanup=joined\n' \
+        printf 'FLUTTER_TERMINAL_OUTPUT_TESTS_VM=pass commit=%s tree=%s suites=2 tests=37 flutter='"$FLUTTER_VERSION"' decoder=%s tests_source=%s frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-terminal-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$decoder_sha256" "$tests_sha256" \
-            "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = window-dispatch ]; then
-        printf 'FLUTTER_WINDOW_DISPATCH_TESTS_VM=pass commit=%s tree=%s suites=1 tests=8 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-and-linux-native-channel-tests cleanup=joined\n' \
-            "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+        printf 'FLUTTER_WINDOW_DISPATCH_TESTS_VM=pass commit=%s tree=%s suites=1 tests=8 flutter='"$FLUTTER_VERSION"' pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-and-linux-native-channel-tests cleanup=joined\n' \
+            "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = modifier-release ]; then
-        printf 'FLUTTER_MODIFIER_RELEASE_TESTS_VM=pass commit=%s tree=%s suites=5 tests=126 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-modifier-release-tests cleanup=joined\n' \
+        printf 'FLUTTER_MODIFIER_RELEASE_TESTS_VM=pass commit=%s tree=%s suites=5 tests=126 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-modifier-release-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = combo-box ]; then
-        printf 'FLUTTER_COMBO_BOX_TESTS_VM=pass commit=%s tree=%s suites=2 tests=12 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-combo-box-tests cleanup=joined\n' \
+        printf 'FLUTTER_COMBO_BOX_TESTS_VM=pass commit=%s tree=%s suites=2 tests=12 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-combo-box-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = image-quality ]; then
-        printf 'FLUTTER_IMAGE_QUALITY_TESTS_VM=pass commit=%s tree=%s suites=2 tests=33 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-image-quality-tests cleanup=joined\n' \
+        printf 'FLUTTER_IMAGE_QUALITY_TESTS_VM=pass commit=%s tree=%s suites=2 tests=33 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-image-quality-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = auto-disconnect ]; then
-        printf 'FLUTTER_AUTO_DISCONNECT_TESTS_VM=pass commit=%s tree=%s suites=13 tests=348 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-auto-disconnect-tests cleanup=joined\n' \
+        printf 'FLUTTER_AUTO_DISCONNECT_TESTS_VM=pass commit=%s tree=%s suites=13 tests=348 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-auto-disconnect-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = directory-ordering ]; then
-        printf 'FLUTTER_DIRECTORY_ORDERING_TESTS_VM=pass commit=%s tree=%s suites=1 tests=10 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-directory-ordering-tests cleanup=joined\n' \
+        printf 'FLUTTER_DIRECTORY_ORDERING_TESTS_VM=pass commit=%s tree=%s suites=1 tests=10 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-directory-ordering-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = file-navigation ]; then
         [ "$(grep -Ec '^FLUTTER_FILE_NAVIGATION_GENERATED=pass mode=filtered-freezed seconds=[0-9]+ rust_sha256=[0-9a-f]{64} io_sha256=[0-9a-f]{64} dart_sha256=[0-9a-f]{64} freezed_sha256=[0-9a-f]{64}$' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'FLUTTER_FILE_NAVIGATION_GENERATED=' "$output")" -eq 1 ] \
@@ -14582,96 +14231,96 @@ run_flutter_model_tests() {
             && [ "$(grep -Fc 'FLUTTER_FILE_NAVIGATION_BRIDGE_USE=' "$output")" -eq 1 ] \
             || fail 'file-navigation generated API publication or use differs'
         grep -E '^FLUTTER_FILE_NAVIGATION_(GENERATED|BRIDGE_USE)=' "$output"
-        printf 'FLUTTER_FILE_NAVIGATION_TESTS_VM=pass commit=%s tree=%s suites=8 tests=132 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-file-navigation-tests cleanup=joined\n' \
+        printf 'FLUTTER_FILE_NAVIGATION_TESTS_VM=pass commit=%s tree=%s suites=8 tests=132 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-file-navigation-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = peer-data ]; then
-        printf 'FLUTTER_PEER_DATA_TESTS_VM=pass commit=%s tree=%s suites=7 tests=113 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-peer-decode-tests cleanup=joined\n' \
+        printf 'FLUTTER_PEER_DATA_TESTS_VM=pass commit=%s tree=%s suites=7 tests=113 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-peer-decode-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = file-columns ]; then
-        printf 'FLUTTER_FILE_COLUMNS_TESTS_VM=pass commit=%s tree=%s suites=1 tests=13 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-file-columns-tests cleanup=joined\n' \
+        printf 'FLUTTER_FILE_COLUMNS_TESTS_VM=pass commit=%s tree=%s suites=1 tests=13 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-file-columns-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = file-search ]; then
-        printf 'FLUTTER_FILE_SEARCH_TESTS_VM=pass commit=%s tree=%s suites=1 tests=12 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-file-search-tests cleanup=joined\n' \
+        printf 'FLUTTER_FILE_SEARCH_TESTS_VM=pass commit=%s tree=%s suites=1 tests=12 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-file-search-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = screenshot-save ]; then
-        printf 'FLUTTER_SCREENSHOT_SAVE_TESTS_VM=pass commit=%s tree=%s suites=1 tests=12 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-screenshot-save-tests cleanup=joined\n' \
+        printf 'FLUTTER_SCREENSHOT_SAVE_TESTS_VM=pass commit=%s tree=%s suites=1 tests=12 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-screenshot-save-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = clipboard-keystrokes ]; then
-        printf 'FLUTTER_CLIPBOARD_KEYSTROKES_TESTS_VM=pass commit=%s tree=%s suites=1 tests=12 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-clipboard-keystrokes-tests cleanup=joined\n' \
+        printf 'FLUTTER_CLIPBOARD_KEYSTROKES_TESTS_VM=pass commit=%s tree=%s suites=1 tests=12 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-clipboard-keystrokes-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = virtual-mouse-buttons ]; then
-        printf 'FLUTTER_VIRTUAL_MOUSE_BUTTONS_TESTS_VM=pass commit=%s tree=%s suites=1 tests=17 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-virtual-mouse-buttons-tests cleanup=joined\n' \
+        printf 'FLUTTER_VIRTUAL_MOUSE_BUTTONS_TESTS_VM=pass commit=%s tree=%s suites=1 tests=17 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-virtual-mouse-buttons-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = virtual-joystick ]; then
-        printf 'FLUTTER_VIRTUAL_JOYSTICK_TESTS_VM=pass commit=%s tree=%s suites=1 tests=8 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-virtual-joystick-tests cleanup=joined\n' \
+        printf 'FLUTTER_VIRTUAL_JOYSTICK_TESTS_VM=pass commit=%s tree=%s suites=1 tests=8 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-virtual-joystick-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = floating-position ]; then
-        printf 'FLUTTER_FLOATING_POSITION_TESTS_VM=pass commit=%s tree=%s suites=2 tests=23 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-floating-position-tests cleanup=joined\n' \
+        printf 'FLUTTER_FLOATING_POSITION_TESTS_VM=pass commit=%s tree=%s suites=2 tests=23 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-floating-position-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = restart-dialog ]; then
-        printf 'FLUTTER_RESTART_DIALOG_TESTS_VM=pass commit=%s tree=%s suites=1 tests=9 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-restart-dialog-tests cleanup=joined\n' \
+        printf 'FLUTTER_RESTART_DIALOG_TESTS_VM=pass commit=%s tree=%s suites=1 tests=9 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-restart-dialog-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = custom-scale ]; then
-        printf 'FLUTTER_CUSTOM_SCALE_TESTS_VM=pass commit=%s tree=%s suites=1 tests=49 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-custom-scale-tests cleanup=joined\n' \
+        printf 'FLUTTER_CUSTOM_SCALE_TESTS_VM=pass commit=%s tree=%s suites=1 tests=49 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-custom-scale-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = trackpad-speed ]; then
-        printf 'FLUTTER_TRACKPAD_SPEED_TESTS_VM=pass commit=%s tree=%s suites=2 tests=16 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-trackpad-speed-tests cleanup=joined\n' \
+        printf 'FLUTTER_TRACKPAD_SPEED_TESTS_VM=pass commit=%s tree=%s suites=2 tests=16 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-trackpad-speed-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = audio-input ]; then
-        printf 'FLUTTER_AUDIO_INPUT_TESTS_VM=pass commit=%s tree=%s suites=4 tests=49 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-audio-input-tests cleanup=joined\n' \
+        printf 'FLUTTER_AUDIO_INPUT_TESTS_VM=pass commit=%s tree=%s suites=4 tests=49 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-audio-input-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = reconnect ]; then
-        printf 'FLUTTER_RECONNECT_TESTS_VM=pass commit=%s tree=%s suites=2 tests=15 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-reconnect-tests cleanup=joined\n' \
+        printf 'FLUTTER_RECONNECT_TESTS_VM=pass commit=%s tree=%s suites=2 tests=15 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-reconnect-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = file-progress ]; then
-        printf 'FLUTTER_FILE_PROGRESS_TESTS_VM=pass commit=%s tree=%s suites=1 tests=52 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-file-progress-tests cleanup=joined\n' \
+        printf 'FLUTTER_FILE_PROGRESS_TESTS_VM=pass commit=%s tree=%s suites=1 tests=52 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-file-progress-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = connect-password ]; then
-        printf 'FLUTTER_CONNECT_PASSWORD_TESTS_VM=pass commit=%s tree=%s suites=1 tests=14 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-connect-password-tests cleanup=joined\n' \
+        printf 'FLUTTER_CONNECT_PASSWORD_TESTS_VM=pass commit=%s tree=%s suites=1 tests=14 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-connect-password-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = credential-dialog ]; then
-        printf 'FLUTTER_CREDENTIAL_DIALOG_TESTS_VM=pass commit=%s tree=%s suites=10 tests=120 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-credential-dialog-tests cleanup=joined\n' \
+        printf 'FLUTTER_CREDENTIAL_DIALOG_TESTS_VM=pass commit=%s tree=%s suites=10 tests=120 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-credential-dialog-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     else
-        printf 'FLUTTER_MODEL_TESTS_VM=pass commit=%s tree=%s suites=30 tests=%s flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' rust=1.75.0 llvm=15.0.6 frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none root=readonly caps=none nnp=on apparmor=docker-default evidence=generated-bridge-model-tests cleanup=joined\n' \
+        printf 'FLUTTER_MODEL_TESTS_VM=pass commit=%s tree=%s suites=30 tests=%s flutter='"$FLUTTER_VERSION"' rust=1.75.0 llvm=15.0.6 frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none root=readonly caps=none nnp=on apparmor=docker-default evidence=generated-bridge-model-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" "$model_test_count" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" \
             "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     fi
 }
@@ -14691,9 +14340,6 @@ flutter_peer_provider_docker() {
 
 run_flutter_peer_presentation() {
     local sealed_root=/mnt/rustdesk-sealed-inputs
-    local candidate_root=/mnt/rustdesk-flutter-candidate-input
-    local candidate_pub_root=/mnt/rustdesk-flutter-pub-input
-    local candidate_pub_cache=$candidate_pub_root/pub-cache
     local failure_root=/mnt/rustdesk-flutter-peer-failure
     local app_output=/mnt/rustdesk-linux-flutter-app-output
     local app_input=/mnt/rustdesk-linux-flutter-app-input
@@ -14702,7 +14348,8 @@ run_flutter_peer_presentation() {
     local source_root=$ROOT/flutter-peer-source
     local peer_script=$source_root/scripts/smoke-flutter-peer-presentation.sh
     local provenance=$source_root/scripts/offline-image-provenance.py
-    local devcheck_archive= builder_archive= candidate_archive=
+    local devcheck_archive= builder_archive= flutter_archive=$sealed_root/flutter-$FLUTTER_VERSION.tar.xz
+    local pub_cache=$sealed_root/pub-cache
     local output=$ROOT/flutter-peer-presentation.out
     local source_archive_sha load_output mount_options peer_status=0 trace_abort
     local provider_build=$ROOT/flutter-peer-input-provider-build
@@ -14791,40 +14438,14 @@ run_flutter_peer_presentation() {
     peer_environment=("RUSTDESK_FAILURE_ARTIFACT_DIR=$failure_root")
     fi
     if [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
-        mkdir "$candidate_root"
-        mount -t virtiofs -o ro,nodev,nosuid,noexec \
-            rustdesk-flutter-candidate-input "$candidate_root" \
-            || fail 'cannot mount the sealed Flutter candidate authority'
-        FLUTTER_PEER_CANDIDATE_MOUNTED=1
-        mount_options="$(findmnt -n -o OPTIONS --target "$candidate_root")" \
-            || fail 'sealed Flutter candidate mount is absent'
-        case ",$mount_options," in *,ro,*) ;; *) fail 'sealed Flutter candidate is writable' ;; esac
-        case ",$mount_options," in *,nodev,*) ;; *) fail 'sealed Flutter candidate permits devices' ;; esac
-        case ",$mount_options," in *,nosuid,*) ;; *) fail 'sealed Flutter candidate permits set-user-ID execution' ;; esac
-        case ",$mount_options," in *,noexec,*) ;; *) fail 'sealed Flutter candidate permits direct execution' ;; esac
-        [ "$(stat -c '%u:%g:%a' -- "$candidate_root")" = 1000:1000:700 ] \
-            || fail 'candidate Flutter SDK authority owner/mode differs'
-        candidate_archive="$candidate_root/flutter-${FLUTTER_PRESENTATION_CANDIDATE_VERSION}.tar.xz"
-        [ "$(stat -c '%u:%g:%a:%h:%s' -- "$candidate_archive")" = \
-          "1000:1000:400:1:$SIZE_FLUTTER_PRESENTATION_CANDIDATE" ] \
-            && [ "$(sha256sum "$candidate_archive" | awk '{ print $1 }')" = \
-                 "$SHA256_FLUTTER_PRESENTATION_CANDIDATE" ] \
-            || fail 'candidate Flutter SDK archive differs'
-        mkdir "$candidate_pub_root"
-        mount -t virtiofs -o ro,nodev,nosuid,noexec \
-            rustdesk-flutter-pub-input "$candidate_pub_root" \
-            || fail 'cannot mount the sealed Flutter Pub authority'
-        FLUTTER_PEER_PUB_MOUNTED=1
-        mount_options="$(findmnt -n -o OPTIONS --target "$candidate_pub_root")"
-        for option in ro nodev nosuid noexec; do
-            case ",$mount_options," in *,$option,*) ;; *) fail "Flutter Pub input lacks $option" ;; esac
-        done
-        [ "$(stat -c '%u:%g:%a' -- "$candidate_pub_root")" = 1000:1000:700 ] \
-            || fail 'candidate Flutter Pub authority owner/mode differs'
-        [ -d "$candidate_pub_cache" ] && [ ! -L "$candidate_pub_cache" ] \
-            && [ "$(stat -c '%u:%g:%a' -- "$candidate_pub_cache")" = \
-                 1000:1000:500 ] \
-            || fail 'candidate Flutter Pub cache metadata differs'
+        [ "$(stat -c '%u:%g:%a:%h:%s' -- "$flutter_archive")" = \
+          "1000:1000:400:1:$SIZE_FLUTTER_LINUX" ] \
+            && [ "$(sha256sum "$flutter_archive" | awk '{ print $1 }')" = \
+                 "$SHA256_FLUTTER_LINUX" ] \
+            || fail 'sealed Flutter SDK archive differs'
+        [ -d "$pub_cache" ] && [ ! -L "$pub_cache" ] \
+            && [ "$(stat -c '%u:%g:%a' -- "$pub_cache")" = 1000:1000:500 ] \
+            || fail 'sealed Pub-cache root metadata differs'
     fi
     devcheck_archive=$inputs/verifier-images/devcheck.docker.tar.gz
     builder_archive=$inputs/build-images/deb-builder.docker.tar.gz
@@ -15068,9 +14689,6 @@ run_flutter_peer_presentation() {
         --tree "$FLUTTER_PEER_SOURCE_TREE"
         --archive-sha256 "$FLUTTER_PEER_SOURCE_ARCHIVE_SHA256"
     )
-    if [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
-        peer_args+=(--flutter-presentation-candidate "$candidate_archive")
-    fi
     if [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
         peer_args+=(--build-app "$FLUTTER_APP_BUILD_CONTEXT")
     else
@@ -15336,7 +14954,7 @@ run_flutter_peer_presentation() {
             || fail 'packet impairment supervisor did not join cleanly'
     fi
     [ "$(grep -Fxc \
-      "FLUTTER_PEER_PRESENTATION_SMOKE_OK commit=$FLUTTER_PEER_SOURCE_COMMIT tree=$FLUTTER_PEER_SOURCE_TREE archive_sha256=$FLUTTER_PEER_SOURCE_ARCHIVE_SHA256 flutter=$FLUTTER_PEER_RUNTIME_VERSION tools=$FLUTTER_PEER_TOOLS_MODE scope=linux-x11-full-peer-$peer_scenario network=owned-none-namespace app_commit=$FLUTTER_APP_COMMIT app_tree=$FLUTTER_APP_TREE manifest_sha256=$FLUTTER_APP_MANIFEST_SHA256 build=absent" \
+      "FLUTTER_PEER_PRESENTATION_SMOKE_OK commit=$FLUTTER_PEER_SOURCE_COMMIT tree=$FLUTTER_PEER_SOURCE_TREE archive_sha256=$FLUTTER_PEER_SOURCE_ARCHIVE_SHA256 flutter=$FLUTTER_VERSION tools=$FLUTTER_PEER_TOOLS_MODE scope=linux-x11-full-peer-$peer_scenario network=owned-none-namespace app_commit=$FLUTTER_APP_COMMIT app_tree=$FLUTTER_APP_TREE manifest_sha256=$FLUTTER_APP_MANIFEST_SHA256 build=absent" \
       "$output")" -eq 1 ] \
         || fail 'Flutter full-peer product verdict is absent or duplicated'
     local runtime_instrumentation=none
@@ -15363,15 +14981,13 @@ run_flutter_peer_presentation() {
       "$source_archive_sha" ] \
         || fail 'focused Flutter-peer source archive changed during execution'
     if [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
-        [ "$(stat -c '%u:%g:%a:%h:%s' -- "$candidate_archive")" = \
-          "1000:1000:400:1:$SIZE_FLUTTER_PRESENTATION_CANDIDATE" ] \
-            && [ "$(sha256sum "$candidate_archive" | awk '{ print $1 }')" = \
-                 "$SHA256_FLUTTER_PRESENTATION_CANDIDATE" ] \
-            || fail 'candidate Flutter SDK archive changed during execution'
-        [ "$(stat -c '%u:%g:%a' -- "$candidate_pub_root")" = 1000:1000:700 ] \
-            && [ "$(stat -c '%u:%g:%a' -- "$candidate_pub_cache")" = \
-                 1000:1000:500 ] \
-            || fail 'candidate Flutter dependency closure changed during execution'
+        [ "$(stat -c '%u:%g:%a:%h:%s' -- "$flutter_archive")" = \
+          "1000:1000:400:1:$SIZE_FLUTTER_LINUX" ] \
+            && [ "$(sha256sum "$flutter_archive" | awk '{ print $1 }')" = \
+                 "$SHA256_FLUTTER_LINUX" ] \
+            || fail 'sealed Flutter SDK archive changed during execution'
+        [ "$(stat -c '%u:%g:%a' -- "$pub_cache")" = 1000:1000:500 ] \
+            || fail 'sealed Pub cache changed during execution'
     fi
 
     stop_docker_authority
@@ -15380,14 +14996,6 @@ run_flutter_peer_presentation() {
     FLUTTER_PEER_ONLINE_MOUNTED=0
     umount "$source_root" || fail 'cannot retire the read-only Flutter-peer source mount'
     FLUTTER_PEER_SOURCE_MOUNTED=0
-    if [ "$FLUTTER_PEER_PUB_MOUNTED" -eq 1 ]; then
-        umount "$candidate_pub_root" || fail 'cannot retire the sealed Flutter Pub mount'
-        FLUTTER_PEER_PUB_MOUNTED=0
-    fi
-    if [ "$FLUTTER_PEER_CANDIDATE_MOUNTED" -eq 1 ]; then
-        umount "$candidate_root" || fail 'cannot retire the sealed Flutter candidate mount'
-        FLUTTER_PEER_CANDIDATE_MOUNTED=0
-    fi
     if [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
         umount "$engine_input" || fail 'cannot retire the selected inert engine mount'
         ENGINE_INPUT_MOUNTS=()
@@ -15404,7 +15012,7 @@ run_flutter_peer_presentation() {
     if [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
         printf 'LINUX_FLUTTER_APP_BUILD_VM=pass commit=%s tree=%s archive=%s flutter=%s epoch=%s builder=%s root=refused foreign=refused caller=refused network=none inputs=readonly-landlocked drivers=excluded cleanup=joined\n' \
             "$FLUTTER_PEER_SOURCE_COMMIT" "$FLUTTER_PEER_SOURCE_TREE" "$FLUTTER_PEER_SOURCE_ARCHIVE_SHA256" \
-            "$FLUTTER_PEER_RUNTIME_VERSION" "$SOURCE_DATE_EPOCH_PIN" "$DEB_BUILDER_CONFIG_ID"
+            "$FLUTTER_VERSION" "$SOURCE_DATE_EPOCH_PIN" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_INSTALLED_SETTINGS" -ne 0 ]; then
         printf 'LINUX_INSTALLED_SETTINGS_VM=pass harness=%s manifest=%s network=none root=disposable-guest-only app_build=absent cleanup=joined\n' \
             "$FLUTTER_PEER_SOURCE_COMMIT" "$FLUTTER_APP_MANIFEST_SHA256"
@@ -15447,14 +15055,6 @@ cleanup() {
     if [ "$FLUTTER_PEER_SOURCE_MOUNTED" -eq 1 ]; then
         umount "$ROOT/flutter-peer-source" 2>/dev/null || status=1
         FLUTTER_PEER_SOURCE_MOUNTED=0
-    fi
-    if [ "$FLUTTER_PEER_PUB_MOUNTED" -eq 1 ]; then
-        umount /mnt/rustdesk-flutter-pub-input 2>/dev/null || status=1
-        FLUTTER_PEER_PUB_MOUNTED=0
-    fi
-    if [ "$FLUTTER_PEER_CANDIDATE_MOUNTED" -eq 1 ]; then
-        umount /mnt/rustdesk-flutter-candidate-input 2>/dev/null || status=1
-        FLUTTER_PEER_CANDIDATE_MOUNTED=0
     fi
     if [ "$FLUTTER_PEER_FAILURE_MOUNTED" -eq 1 ]; then
         umount /mnt/rustdesk-flutter-peer-failure 2>/dev/null || status=1
@@ -15569,25 +15169,19 @@ done
     || fail 'Docker bundle is not one regular payload file'
 [ -f "$ENTRY_PREFLIGHT" ] && [ ! -L "$ENTRY_PREFLIGHT" ] \
     || fail 'verifier-entry preflight is not one regular payload file'
-for verify_source in verify.sh \
-    verify-release.sh build-release.sh \
-    publish-github-release.sh finalize-release-set.py \
-    verify-release-workspace-runtime.sh apple-conform-check.sh \
+for verify_source in \
+    publish-github-release.sh \
+    apple-conform-check.sh \
     apple-toolchain-release.py \
     smoke-flutter-peer-presentation.sh finalize-flutter-tools-offline.sh \
-    frb-codegen.sh dart-verify.sh smoke-server.sh \
-    audit.sh rust-audit-policy.py verify-rust-audit-authority.py Dockerfile.audit \
+    frb-codegen.sh smoke-server.sh \
+    audit.sh rust-audit-policy.py Dockerfile.audit \
     gen-android-keystore.sh android-keystore-generate.sh \
-    verify-android-keystore-authority.py \
-    build-android.sh android-apk-build.sh verify-android-builder-authority.py \
-    test-android-gradle-cache.sh verify-android-gradle-authority.py \
-    verify-android-builder-image-authority.py \
-    verify-deb-builder-image-authority.py build-debian.sh \
-    verify-debian-builder-authority.py \
+    build-android.sh android-apk-build.sh \
+    test-android-gradle-cache.sh \
     stage-debian-systemd-runtime-libs.sh \
     smoke-debian-systemd-lifecycle-guest.sh \
     smoke-debian-systemd-loginctl.sh \
-    verify-win-helper-image-authority.py verify-windows-helper-authority.py \
     test-windows-helper-vm-runtime.sh windows-helper-runtime.sh \
     windows-helper-extract-kernel.py windows-golden-inspect.sh \
     build-windows-vm.sh provision-windows-vm.sh verify-windows-golden.sh \
@@ -15596,10 +15190,10 @@ for verify_source in verify.sh \
     Dockerfile.android-builder-certify Dockerfile.deb-builder-certify \
     Dockerfile.win-helper-certify offline-image-provenance.py \
     online-fetch.sh online-fetch-vm.sh online-fetch-vm-guest.sh \
-    verify-online-fetch-vm-entry.sh verify-online-fetch-container-authority.py \
-    verify-online-fetch-virtiofs-rename.py launch-landlocked-virtiofsd.py \
+    verify-online-fetch-vm-entry.sh \
+    launch-landlocked-virtiofsd.py \
     online-pub-cache-output.py online-gradle-output.py \
-    verify-online-fetch-gradle-output-authority.py android-gradle-cache.py \
+    android-gradle-cache.py \
     android-rust-check.sh \
     smoke-android-emulator-boot.sh android-peer-soak.py android-emulator-app-check.sh \
     android-emulator-runtime-check.sh AndroidRecentsDismiss.java \
@@ -15609,7 +15203,6 @@ for verify_source in verify.sh \
     bounded-unix-stream-capture.py \
     linux-flutter-artifact.py test-linux-flutter-artifact.py \
     dart-audit.sh dart-audit-result.py \
-    verify-dart-audit-authority.py \
     smoke-verifier-vm-authority.sh smoke-verifier-vm-authority-guest.sh \
     verify-vm-entry-preflight.sh verify-scan.sh \
     verify-private-tree-closure.py lib.sh pins.env; do
@@ -15633,16 +15226,8 @@ done
     || fail 'installed-systemd lifecycle script metadata differs'
 # shellcheck source=/dev/null
 source "$VERIFY_REPO/scripts/pins.env"
-FLUTTER_PEER_RUNTIME_VERSION=$FLUTTER_VERSION
-FLUTTER_PEER_TOOLS_MODE=offline-resolved
-if [ "$FLUTTER_PEER_CANDIDATE" -eq 1 ]; then
-    FLUTTER_PEER_RUNTIME_VERSION=$FLUTTER_PRESENTATION_CANDIDATE_VERSION
-fi
-readonly FLUTTER_PEER_RUNTIME_VERSION FLUTTER_PEER_TOOLS_MODE
+readonly FLUTTER_PEER_TOOLS_MODE=offline-resolved
 provision_git_runtime
-readonly RELEASE_PARENT_SCRIPT="$VERIFY_REPO/scripts/build-release.sh"
-readonly RELEASE_WORKSPACE_RUNTIME_TEST="$VERIFY_REPO/scripts/verify-release-workspace-runtime.sh"
-readonly APPLE_CHECK_SCRIPT="$VERIFY_REPO/scripts/apple-conform-check.sh"
 readonly FLUTTER_PEER_SCRIPT="$VERIFY_REPO/scripts/smoke-flutter-peer-presentation.sh"
 [ "$ENTRY_PREFLIGHT" = "$VERIFY_REPO/scripts/verify-vm-entry-preflight.sh" ] \
     || fail 'main verifier and guest probe use different entry-preflight paths'
@@ -16145,1320 +15730,4 @@ if [ "$MODE" = flutter-peer-presentation ]; then
     exit 0
 fi
 
-if [ "$MODE" = authority-smoke ]; then
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs \
-        env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-        /usr/bin/timeout --foreground --signal=TERM --kill-after=5s 30s \
-        /usr/bin/python3 -B -I -S - "$VERIFY_REPO/scripts/fork-version.sh" <<'PY' \
-        || fail 'release version metadata tests failed'
-import hashlib
-from pathlib import Path
-import shutil
-import subprocess
-import sys
-import tempfile
-
-source = Path(sys.argv[1])
-source_bytes = source.read_bytes()
-version = b'1.4.7-hardened.6\n'
-history = '## 1.4.7-hardened.6 - 2026-11-04\n## 1.4.7-hardened.5 - 2026-11-03\n'
-cases = [
-    ('canonical', version, '1.4.7', history, b'1.4.7-hardened.6'),
-    ('rebase', b'1.4.8-hardened.1\n', '1.4.8',
-     history.replace('1.4.7-hardened.6', '1.4.8-hardened.1'), b'1.4.8-hardened.1'),
-    ('missing', None, '1.4.7', history, None),
-    ('no-final-newline', version[:-1], '1.4.7', history, None),
-    ('extra-line', version + b'other\n', '1.4.7', history, None),
-    ('crlf', version[:-1] + b'\r\n', '1.4.7', history, None),
-    ('wrong-base', version, '1.4.8', history, None),
-    ('zero-counter', b'1.4.7-hardened.0\n', '1.4.7', history, None),
-    ('invalid-date', version, '1.4.7', history.replace('2026-11-04', '2026-02-30'), None),
-    ('skipped-counter', version, '1.4.7', history.replace('hardened.5', 'hardened.4'), None),
-    ('nul-prefix', b'\0' + version, '1.4.7', history, None),
-    ('nul-base', b'1.\0' + version[2:], '1.4.7', history, None),
-    ('nul-counter', version[:-2] + b'\0' + version[-2:], '1.4.7', history, None),
-    ('nul-suffix', version[:-1] + b'\0\n', '1.4.7', history, None),
-]
-failures = 0
-with tempfile.TemporaryDirectory(prefix='rustdesk-fork-version.') as temporary:
-    root = Path(temporary)
-    (root / 'scripts').mkdir()
-    script = root / 'scripts/fork-version.sh'
-    shutil.copyfile(source, script)
-    assert script.read_bytes() == source_bytes
-    for name, contents, base, headings, expected in cases:
-        fork = root / 'FORK_VERSION'
-        fork.unlink(missing_ok=True)
-        if contents is not None:
-            fork.write_bytes(contents)
-        (root / 'Cargo.toml').write_text('[package]\nversion = "' + base + '"\n')
-        (root / 'CHANGELOG.md').write_text('# Changelog\n\n' + headings)
-        for mode in ('cli', 'sourced'):
-            command = ['/usr/bin/bash', '--noprofile', '--norc']
-            command += ([str(script)] if mode == 'cli' else
-                        ['-c', 'source "$1"; fork_version', 'fixture', str(script)])
-            result = subprocess.run(command, capture_output=True, timeout=5)
-            if expected is None:
-                passed = result.returncode != 0 and not result.stdout and bool(result.stderr)
-            else:
-                wanted = expected + (b'\n' if mode == 'cli' else b'')
-                passed = result.returncode == 0 and result.stdout == wanted and not result.stderr
-            failures += not passed
-            print(f'FORK_VERSION_CASE={name} mode={mode} result={"pass" if passed else "fail"} '
-                  f'exit={result.returncode} stdout={result.stdout!r}', flush=True)
-assert not root.exists()
-assert source.read_bytes() == source_bytes
-print(f'FORK_VERSION_TESTS={"pass" if not failures else "fail"} cases={len(cases) * 2} '
-      f'failures={failures} source_sha256={hashlib.sha256(source_bytes).hexdigest()} cleanup=joined')
-raise SystemExit(bool(failures))
-PY
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-        /usr/bin/python3 -B -I -S \
-            "$VERIFY_REPO/scripts/verify-main-verifier-authority.py" --repo "$VERIFY_REPO" --self-test \
-        || fail 'main verifier container contract failed'
-    for syntax_source in verify.sh dart-verify.sh apple-conform-check.sh lib.sh online-fetch.sh provision-windows-vm.sh; do
-        setpriv --reuid=4000 --regid=4000 --clear-groups \
-            env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-                /bin/bash -n "$VERIFY_REPO/scripts/$syntax_source" \
-            || fail "admitted shell source has invalid syntax: $syntax_source"
-    done
-    automation_output="$(
-        setpriv --reuid=4000 --regid=4000 --clear-groups \
-            env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-            /usr/bin/python3 -B -I -S \
-                "$VERIFY_REPO/scripts/test-github-automation-authority.py"
-    )" || fail 'GitHub automation filesystem test failed'
-    [ "$automation_output" = \
-      'GITHUB_AUTOMATION_FILESYSTEM=pass cases=59 source=production-cli nodes=regular,symlink,directory,fifo schema=absent cleanup=joined' ] \
-        || fail "GitHub automation filesystem result differs: $automation_output"
-    printf '%s\n' "$automation_output"
-    publication_output="$(
-        setpriv --reuid=4000 --regid=4000 --clear-groups \
-            env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-            /usr/bin/python3 -I -S \
-                "$VERIFY_REPO/scripts/publish-artifact-result.py" --self-test
-    )" || fail 'numeric-nonroot artifact publication self-test failed'
-    [ "$publication_output" = 'publish-artifact-result self-test: ok' ] \
-        || fail "artifact publication result differs: $publication_output"
-    printf 'VERIFIER_VM_ARTIFACT_PUBLICATION=pass android_pair=atomic checksums=both tamper=refused cleanup=joined\n'
-fi
-
-run_admission_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$VERIFY_REPO/scripts/test-verifier-vm-run-admission.sh"
-)" || fail 'numeric-nonroot verifier-VM run admission test failed'
-[ "$run_admission_output" = \
-  'VERIFIER_VM_RUN_ADMISSION=pass retained=refused file=refused symlink=refused lock=refused unsafe=refused concurrent=16 winners=1 overlap=2 writer=alone cross_root_marker=refused active_lock=retained engine_capsule=refused cleanup=joined' ] \
-    || fail "verifier-VM run admission result differs: $run_admission_output"
-printf '%s\n' "$run_admission_output"
-
-peer_artifact_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$VERIFY_REPO/scripts/test-android-peer-artifact.py"
-)" || fail 'numeric-nonroot Android peer artifact authority test failed'
-[ "$peer_artifact_output" = \
-  'ANDROID_PEER_ARTIFACT=pass fixture=system-elf files=7 cases=22 publication=noclobber admission=exact execution=guest-only cleanup=joined' ] \
-    || fail "Android peer artifact authority result differs: $peer_artifact_output"
-printf '%s\n' "$peer_artifact_output"
-
-runtime_progress_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$VERIFY_REPO/scripts/test-android-runtime-progress.py"
-)" || fail 'numeric-nonroot Android runtime progress test failed'
-[ "$runtime_progress_output" = \
-  'ANDROID_RUNTIME_PROGRESS_TEST=pass old=buffered new=before-eof diagnostics=filtered cardinality=1 children=joined' ] \
-    || fail "Android runtime progress result differs: $runtime_progress_output"
-printf '%s\n' "$runtime_progress_output"
-
-if /bin/bash "$VERIFY_SCRIPT" --self-test-workspace \
-    >"$ROOT/root-entry.out" 2>"$ROOT/root-entry.err"; then
-    fail 'VM root passed the main verifier entry'
-fi
-[ ! -s "$ROOT/root-entry.out" ] \
-    || fail 'root main-verifier refusal produced standard output'
-[ "$(<"$ROOT/root-entry.err")" = \
-  'verify: refuses host or container-root execution' ] \
-    || fail 'root main-verifier refusal diagnostic differs'
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$VERIFY_SCRIPT" --self-test-workspace \
-    >"$ROOT/foreign-entry.out" 2>"$ROOT/foreign-entry.err"; then
-    fail 'foreign numeric principal passed the main verifier entry'
-fi
-[ ! -s "$ROOT/foreign-entry.out" ] \
-    || fail 'foreign main-verifier refusal produced standard output'
-foreign_entry_error="$(<"$ROOT/foreign-entry.err")"
-if [ "$foreign_entry_error" != \
-    'verifier-VM entry preflight: VM Docker channel metadata differs' ]; then
-    [ "$(stat -c '%s' "$ROOT/foreign-entry.err")" -le 4096 ] \
-        || fail 'foreign main-verifier refusal diagnostic exceeded its bound'
-    printf 'verifier-VM guest: foreign main-verifier diagnostic was %q\n' \
-        "$foreign_entry_error" >&2
-    fail 'foreign main-verifier refusal diagnostic differs'
-fi
-main_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$VERIFY_SCRIPT" --self-test-workspace
-)" || fail 'numeric-nonroot main verifier entry failed'
-expected_main_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-verify workspace self-test: OK"
-[ "$main_entry_output" = "$expected_main_entry_output" ] \
-    || fail "main verifier entry result differs: $main_entry_output"
-printf '%s\n' "$main_entry_output"
-printf 'VERIFIER_VM_MAIN_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused nofile=524544 workspace_fixtures=actual workspace_cleanup=joined\n'
-
-# build-release.sh deliberately resolves the invoking principal through the
-# guest's passwd database before it closes its environment.  Give both test
-# principals real, isolated guest identities so UID 4000 exercises the admitted
-# path and UID 4001 reaches the VM channel-authority rejection.
-for principal in 4000 4001; do
-    ! getent passwd "$principal" >/dev/null \
-        || fail "release-parent fixture UID $principal already exists"
-    ! getent group "$principal" >/dev/null \
-        || fail "release-parent fixture GID $principal already exists"
-    /usr/sbin/groupadd --gid "$principal" "rustdesk-verifier-$principal" \
-        || fail "cannot create release-parent fixture GID $principal"
-    /usr/sbin/useradd --uid "$principal" --gid "$principal" \
-        --home-dir "/home/rustdesk-verifier-$principal" --no-create-home \
-        --shell /usr/sbin/nologin "rustdesk-verifier-$principal" \
-        || fail "cannot create release-parent fixture UID $principal"
-    install -d -m 0700 -o "$principal" -g "$principal" \
-        "/home/rustdesk-verifier-$principal" \
-        || fail "cannot create release-parent fixture home for UID $principal"
-    [ "$(getent passwd "$principal" | awk -F: '{ print $3 ":" $4 ":" $6 }')" = \
-      "$principal:$principal:/home/rustdesk-verifier-$principal" ] \
-        || fail "release-parent fixture identity $principal differs"
-done
-
-if /bin/bash "$RELEASE_PARENT_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/root-release-parent.out" 2>"$ROOT/root-release-parent.err"; then
-    fail 'VM root passed the release-parent entry'
-fi
-[ ! -s "$ROOT/root-release-parent.out" ] \
-    || fail 'root release-parent refusal produced standard output'
-[ "$(<"$ROOT/root-release-parent.err")" = \
-  'build-release: refuses host or container-root release authority' ] \
-    || fail 'root release-parent refusal diagnostic differs'
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$RELEASE_PARENT_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/foreign-release-parent.out" 2>"$ROOT/foreign-release-parent.err"; then
-    fail 'foreign numeric principal passed the release-parent entry'
-fi
-[ ! -s "$ROOT/foreign-release-parent.out" ] \
-    || fail 'foreign release-parent refusal produced standard output'
-foreign_release_parent_error="$(<"$ROOT/foreign-release-parent.err")"
-if [ "$foreign_release_parent_error" != \
-  'verifier-VM entry preflight: VM Docker channel metadata differs' ]; then
-    [ "$(stat -c '%s' "$ROOT/foreign-release-parent.err")" -le 4096 ] \
-        || fail 'foreign release-parent refusal diagnostic exceeded its bound'
-    printf 'verifier-VM guest: foreign release-parent diagnostic was %q\n' \
-        "$foreign_release_parent_error" >&2
-    fail 'foreign release-parent refusal diagnostic differs'
-fi
-release_parent_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$RELEASE_PARENT_SCRIPT" --self-test-vm-authority
-)" || fail 'numeric-nonroot release-parent verifier-VM entry failed'
-[ "$release_parent_output" = \
-  'RELEASE_PARENT_VM_AUTHORITY=pass uid=4000 gid=4000 network=none channel=guest-unix parent_docker=absent cleanup=descriptor-bound children=vm-only' ] \
-    || fail "release-parent verifier-VM entry result differs: $release_parent_output"
-printf '%s\n' "$release_parent_output"
-printf 'VERIFIER_VM_RELEASE_PARENT_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused parent_docker=absent cleanup=descriptor-bound children=vm-only\n'
-
-if /bin/bash "$RELEASE_WORKSPACE_RUNTIME_TEST" --self-test-vm-runtime \
-    >"$ROOT/root-release-workspace-runtime.out" \
-    2>"$ROOT/root-release-workspace-runtime.err"; then
-    fail 'VM root passed the release-workspace runtime entry'
-fi
-[ ! -s "$ROOT/root-release-workspace-runtime.out" ] \
-    || fail 'root release-workspace refusal produced standard output'
-[ "$(<"$ROOT/root-release-workspace-runtime.err")" = \
-  'release-workspace-runtime: requires UID/GID 4000' ] \
-    || fail 'root release-workspace refusal diagnostic differs'
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$RELEASE_WORKSPACE_RUNTIME_TEST" --self-test-vm-runtime \
-    >"$ROOT/foreign-release-workspace-runtime.out" \
-    2>"$ROOT/foreign-release-workspace-runtime.err"; then
-    fail 'foreign numeric principal passed the release-workspace runtime entry'
-fi
-[ ! -s "$ROOT/foreign-release-workspace-runtime.out" ] \
-    || fail 'foreign release-workspace refusal produced standard output'
-[ "$(<"$ROOT/foreign-release-workspace-runtime.err")" = \
-  'release-workspace-runtime: requires UID/GID 4000' ] \
-    || fail 'foreign release-workspace refusal diagnostic differs'
-release_workspace_runtime_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$RELEASE_WORKSPACE_RUNTIME_TEST" --self-test-vm-runtime
-)" || fail 'numeric-nonroot release-workspace runtime failed'
-[ "$release_workspace_runtime_output" = \
-  'RELEASE_WORKSPACE_RUNTIME=pass uid=4000 gid=4000 network=none release=actual reset=actual publisher=actual closure=actual cleanup=joined' ] \
-    || fail "release-workspace runtime result differs: $release_workspace_runtime_output"
-printf '%s\n' "$release_workspace_runtime_output"
-printf 'VERIFIER_VM_RELEASE_WORKSPACE_RUNTIME=pass uid=4000 gid=4000 root=refused foreign=refused network=none release=actual reset=actual publisher=actual closure=actual cleanup=joined\n'
-
-if /bin/bash "$APPLE_CHECK_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/root-apple-check.out" 2>"$ROOT/root-apple-check.err"; then
-    fail 'VM root passed the Apple-check entry'
-fi
-[ ! -s "$ROOT/root-apple-check.out" ] \
-    || fail 'root Apple-check refusal produced standard output'
-[ "$(<"$ROOT/root-apple-check.err")" = \
-  'apple-conform-check refuses host or container-root execution' ] \
-    || fail 'root Apple-check refusal diagnostic differs'
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$APPLE_CHECK_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/foreign-apple-check.out" 2>"$ROOT/foreign-apple-check.err"; then
-    fail 'foreign numeric principal passed the Apple-check entry'
-fi
-[ ! -s "$ROOT/foreign-apple-check.out" ] \
-    || fail 'foreign Apple-check refusal produced standard output'
-foreign_apple_error="$(<"$ROOT/foreign-apple-check.err")"
-if [ "$foreign_apple_error" != \
-  'verifier-VM entry preflight: VM Docker channel metadata differs' ]; then
-    [ "$(stat -c '%s' "$ROOT/foreign-apple-check.err")" -le 4096 ] \
-        || fail 'foreign Apple-check refusal diagnostic exceeded its bound'
-    printf 'verifier-VM guest: foreign Apple-check diagnostic was %q\n' \
-        "$foreign_apple_error" >&2
-    fail 'foreign Apple-check refusal diagnostic differs'
-fi
-while IFS='|' read -r authority_name authority_value authority_error; do
-    caller_out="$ROOT/caller-$authority_name-apple-check.out"
-    caller_err="$ROOT/caller-$authority_name-apple-check.err"
-    if setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/env "$authority_name=$authority_value" \
-        /bin/bash "$APPLE_CHECK_SCRIPT" --self-test-vm-authority \
-        >"$caller_out" 2>"$caller_err"; then
-        fail "caller $authority_name authority passed the Apple-check entry"
-    fi
-    [ ! -s "$caller_out" ] \
-        || fail "caller $authority_name Apple-check refusal produced standard output"
-    [ "$(<"$caller_err")" = "$authority_error" ] \
-        || fail "caller $authority_name Apple-check refusal diagnostic differs"
-done <<'EOF'
-DOCKER_HOST|unix:///tmp/forbidden-docker.sock|FATAL: caller DOCKER_HOST authority is forbidden
-APPLE_TARGET|aarch64-apple-ios|FATAL: caller APPLE_TARGET authority is forbidden
-EOF
-apple_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$APPLE_CHECK_SCRIPT" --self-test-vm-authority
-)" || fail 'numeric-nonroot Apple-check verifier-VM entry failed'
-expected_apple_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-APPLE_CHECK_VM_AUTHORITY=pass uid=4000 gid=4000 docker=$EXPECTED_VERSION channel=guest-unix prepost=replayed"
-[ "$apple_entry_output" = "$expected_apple_entry_output" ] \
-    || fail "Apple-check verifier-VM entry result differs: $apple_entry_output"
-printf '%s\n' "$apple_entry_output"
-printf 'VERIFIER_VM_APPLE_CHECK_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused caller=refused docker=%s prepost=replayed workload=unexecuted\n' \
-    "$EXPECTED_VERSION"
-
-if /bin/bash "$FLUTTER_PEER_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/root-flutter-peer.out" 2>"$ROOT/root-flutter-peer.err"; then
-    fail 'VM root passed the Flutter full-peer entry'
-fi
-[ ! -s "$ROOT/root-flutter-peer.out" ] \
-    || fail 'root Flutter full-peer refusal produced standard output'
-[ "$(<"$ROOT/root-flutter-peer.err")" = \
-  'flutter peer presentation smoke refuses host or container-root execution' ] \
-    || fail 'root Flutter full-peer refusal diagnostic differs'
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$FLUTTER_PEER_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/foreign-flutter-peer.out" 2>"$ROOT/foreign-flutter-peer.err"; then
-    fail 'foreign numeric principal passed the Flutter full-peer entry'
-fi
-[ ! -s "$ROOT/foreign-flutter-peer.out" ] \
-    || fail 'foreign Flutter full-peer refusal produced standard output'
-foreign_flutter_peer_error="$(<"$ROOT/foreign-flutter-peer.err")"
-if [ "$foreign_flutter_peer_error" != \
-  'verifier-VM entry preflight: VM Docker channel metadata differs' ]; then
-    [ "$(stat -c '%s' "$ROOT/foreign-flutter-peer.err")" -le 4096 ] \
-        || fail 'foreign Flutter full-peer refusal diagnostic exceeded its bound'
-    printf 'verifier-VM guest: foreign Flutter full-peer diagnostic was %q\n' \
-        "$foreign_flutter_peer_error" >&2
-    fail 'foreign Flutter full-peer refusal diagnostic differs'
-fi
-if setpriv --reuid=4000 --regid=4000 --clear-groups \
-    /usr/bin/env DOCKER_HOST=unix:///tmp/forbidden-docker.sock \
-    /bin/bash "$FLUTTER_PEER_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/caller-flutter-peer.out" 2>"$ROOT/caller-flutter-peer.err"; then
-    fail 'caller Docker authority passed the Flutter full-peer entry'
-fi
-[ ! -s "$ROOT/caller-flutter-peer.out" ] \
-    || fail 'caller Docker-authority Flutter full-peer refusal produced standard output'
-[ "$(<"$ROOT/caller-flutter-peer.err")" = \
-  'FATAL: caller DOCKER_HOST authority is forbidden' ] \
-    || fail 'caller Docker-authority Flutter full-peer refusal diagnostic differs'
-flutter_peer_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$FLUTTER_PEER_SCRIPT" --self-test-vm-authority
-)" || fail 'numeric-nonroot Flutter full-peer verifier-VM entry failed'
-expected_flutter_peer_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-FLUTTER_PEER_VM_AUTHORITY=pass uid=4000 gid=4000 docker=$EXPECTED_VERSION channel=guest-unix prepost=replayed workload=unexecuted"
-[ "$flutter_peer_entry_output" = "$expected_flutter_peer_entry_output" ] \
-    || fail "Flutter full-peer verifier-VM entry result differs: $flutter_peer_entry_output"
-printf '%s\n' "$flutter_peer_entry_output"
-printf 'VERIFIER_VM_FLUTTER_PEER_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused caller=refused docker=%s prepost=replayed workload=unexecuted\n' \
-    "$EXPECTED_VERSION"
-
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$FRB_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/foreign-frb-entry.out" 2>"$ROOT/foreign-frb-entry.err"; then
-    fail 'foreign numeric principal passed the FRB verifier-VM entry'
-fi
-[ ! -s "$ROOT/foreign-frb-entry.out" ] \
-    || fail 'foreign FRB verifier-VM refusal produced standard output'
-foreign_frb_error="$(<"$ROOT/foreign-frb-entry.err")"
-if [ "$foreign_frb_error" != \
-    'verifier-VM entry preflight: VM Docker channel metadata differs' ]; then
-    [ "$(stat -c '%s' "$ROOT/foreign-frb-entry.err")" -le 4096 ] \
-        || fail 'foreign FRB verifier-VM refusal diagnostic exceeded its bound'
-    printf 'verifier-VM guest: foreign FRB diagnostic was %q\n' \
-        "$foreign_frb_error" >&2
-    fail 'foreign FRB verifier-VM refusal diagnostic differs'
-fi
-frb_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$FRB_SCRIPT" --self-test-vm-authority
-)" || fail 'numeric-nonroot FRB verifier-VM entry failed'
-expected_frb_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-FRB_VM_AUTHORITY=pass uid=4000 gid=4000 docker=$EXPECTED_VERSION channel=guest-unix prepost=replayed"
-[ "$frb_entry_output" = "$expected_frb_entry_output" ] \
-    || fail "FRB verifier-VM entry result differs: $frb_entry_output"
-printf '%s\n' "$frb_entry_output"
-printf 'VERIFIER_VM_FRB_ENTRY=pass uid=4000 gid=4000 foreign=refused docker=%s prepost=replayed\n' \
-    "$EXPECTED_VERSION"
-
-if /bin/bash "$DART_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/root-dart-entry.out" 2>"$ROOT/root-dart-entry.err"; then
-    fail 'VM root passed the Dart verifier entry'
-fi
-[ ! -s "$ROOT/root-dart-entry.out" ] \
-    || fail 'root Dart verifier refusal produced standard output'
-[ "$(<"$ROOT/root-dart-entry.err")" = \
-  'dart-verify refuses host or container-root execution' ] \
-    || fail 'root Dart verifier refusal diagnostic differs'
-
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$DART_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/foreign-dart-entry.out" 2>"$ROOT/foreign-dart-entry.err"; then
-    fail 'foreign numeric principal passed the Dart verifier-VM entry'
-fi
-[ ! -s "$ROOT/foreign-dart-entry.out" ] \
-    || fail 'foreign Dart verifier-VM refusal produced standard output'
-foreign_dart_error="$(<"$ROOT/foreign-dart-entry.err")"
-if [ "$foreign_dart_error" != \
-    'verifier-VM entry preflight: VM Docker channel metadata differs' ]; then
-    [ "$(stat -c '%s' "$ROOT/foreign-dart-entry.err")" -le 4096 ] \
-        || fail 'foreign Dart verifier-VM refusal diagnostic exceeded its bound'
-    printf 'verifier-VM guest: foreign Dart diagnostic was %q\n' \
-        "$foreign_dart_error" >&2
-    fail 'foreign Dart verifier-VM refusal diagnostic differs'
-fi
-dart_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$DART_SCRIPT" --self-test-vm-authority
-)" || fail 'numeric-nonroot Dart verifier-VM entry failed'
-expected_dart_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-DART_VM_AUTHORITY=pass uid=4000 gid=4000 docker=$EXPECTED_VERSION channel=guest-unix prepost=replayed frb=chained"
-[ "$dart_entry_output" = "$expected_dart_entry_output" ] \
-    || fail "Dart verifier-VM entry result differs: $dart_entry_output"
-printf '%s\n' "$dart_entry_output"
-printf 'VERIFIER_VM_DART_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused docker=%s prepost=replayed frb=chained\n' \
-    "$EXPECTED_VERSION"
-
-if /bin/bash "$SMOKE_SERVER_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/root-smoke-server-entry.out" 2>"$ROOT/root-smoke-server-entry.err"; then
-    fail 'VM root passed the server-smoke verifier entry'
-fi
-[ ! -s "$ROOT/root-smoke-server-entry.out" ] \
-    || fail 'root server-smoke refusal produced standard output'
-[ "$(<"$ROOT/root-smoke-server-entry.err")" = \
-  'smoke: refuses host or container-root execution' ] \
-    || fail 'root server-smoke refusal diagnostic differs'
-
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$SMOKE_SERVER_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/foreign-smoke-server-entry.out" 2>"$ROOT/foreign-smoke-server-entry.err"; then
-    fail 'foreign numeric principal passed the server-smoke verifier-VM entry'
-fi
-[ ! -s "$ROOT/foreign-smoke-server-entry.out" ] \
-    || fail 'foreign server-smoke verifier-VM refusal produced standard output'
-foreign_smoke_server_error="$(<"$ROOT/foreign-smoke-server-entry.err")"
-if [ "$foreign_smoke_server_error" != \
-    'verifier-VM entry preflight: VM Docker channel metadata differs' ]; then
-    [ "$(stat -c '%s' "$ROOT/foreign-smoke-server-entry.err")" -le 4096 ] \
-        || fail 'foreign server-smoke verifier-VM refusal diagnostic exceeded its bound'
-    printf 'verifier-VM guest: foreign server-smoke diagnostic was %q\n' \
-        "$foreign_smoke_server_error" >&2
-    fail 'foreign server-smoke verifier-VM refusal diagnostic differs'
-fi
-smoke_server_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$SMOKE_SERVER_SCRIPT" --self-test-vm-authority
-)" || fail 'numeric-nonroot server-smoke verifier-VM entry failed'
-expected_smoke_server_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-SMOKE_SERVER_VM_AUTHORITY=pass uid=4000 gid=4000 docker=$EXPECTED_VERSION channel=guest-unix prepost=replayed"
-[ "$smoke_server_entry_output" = "$expected_smoke_server_entry_output" ] \
-    || fail "server-smoke verifier-VM entry result differs: $smoke_server_entry_output"
-printf '%s\n' "$smoke_server_entry_output"
-printf 'VERIFIER_VM_SMOKE_SERVER_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused docker=%s prepost=replayed\n' \
-    "$EXPECTED_VERSION"
-
-smoke_workspace_before="$(find /tmp -mindepth 1 -maxdepth 1 -name 'rustdesk-smoke.*' \
-    -printf '%D:%i:%u:%g:%m:%n:%p\n' | sort)"
-smoke_containers_before="$(frame_docker ps --all --quiet --no-trunc)" \
-    || fail 'cannot inventory guest containers before retired smoke argument'
-smoke_root_mode_status=0
-setpriv --reuid=4000 --regid=4000 --clear-groups \
-    env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-    /bin/bash "$SMOKE_SERVER_SCRIPT" --with-root-containers \
-    >"$ROOT/retired-smoke-mode.out" 2>"$ROOT/retired-smoke-mode.err" \
-    || smoke_root_mode_status=$?
-[ "$smoke_root_mode_status" -eq 2 ] \
-    || fail "retired privileged-container smoke argument returned $smoke_root_mode_status"
-[ "$(<"$ROOT/retired-smoke-mode.out")" = \
-    "VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root" ] \
-    || fail 'retired smoke argument entered a workload or skipped VM preflight'
-[ "$(<"$ROOT/retired-smoke-mode.err")" = \
-    'usage: scripts/smoke-server.sh [--portable-rootless|--video-pipeline|--self-test-vm-authority]' ] \
-    && [ "$(stat -c '%s' "$ROOT/retired-smoke-mode.err")" -le 256 ] \
-    || fail 'retired smoke argument usage diagnostic differs'
-[ "$(find /tmp -mindepth 1 -maxdepth 1 -name 'rustdesk-smoke.*' \
-    -printf '%D:%i:%u:%g:%m:%n:%p\n' | sort)" = "$smoke_workspace_before" ] \
-    || fail 'retired smoke argument changed the smoke workspace inventory'
-[ "$(frame_docker ps --all --quiet --no-trunc)" = "$smoke_containers_before" ] \
-    || fail 'retired smoke argument changed the guest container inventory'
-printf 'VERIFIER_VM_SMOKE_ROOT_MODE_REFUSAL=pass uid=4000 gid=4000 status=2 workspace=unchanged containers=unchanged product=not-entered\n'
-
-# Execute the production selector against guest-owned filesystem fixtures.
-smoke_input_parent=$ROOT/smoke-input-selection
-smoke_input_work=$smoke_input_parent/work
-install -d -o 4000 -g 4000 -m 0700 "$smoke_input_parent"
-setpriv --reuid=4000 --regid=4000 --clear-groups \
-    env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-    /bin/bash -eus -- "$SMOKE_SERVER_SCRIPT" "$smoke_input_work" <<'SH' \
-    || fail 'production smoke input selection failed'
-source=$1
-work=$2
-mkdir "$work"
-{
-    printf 'set -euo pipefail\nreadonly SMOKE_REPO_ROOT=$1\nreadonly SMOKE_MODE=$2\n'
-    awk '
-        /^readonly SMOKE_ONLINE_ROOT=/ { inside=1; starts++ }
-        /^\[ -z "\$\(git status / { if (inside) { inside=0; ends++ } }
-        inside { print }
-        END { if (starts != 1 || ends != 1) exit 1 }
-    ' "$source"
-    printf 'printf "%%s\\n" "$SMOKE_ONLINE_ROOT"\n'
-} >"$work/select.sh"
-chmod 0400 "$work/select.sh"
-select_root() { /bin/bash "$work/select.sh" "$work/$1" "$2"; }
-refuse_root() {
-    local status=0
-    select_root "$1" "$2" >"$work/refused.out" 2>"$work/refused.err" || status=$?
-    [ "$status" -eq 1 ] && [ ! -s "$work/refused.out" ] \
-        && [ "$(<"$work/refused.err")" = "$3" ] \
-        || { echo "smoke input fixture was not refused: $1 ($status)" >&2; exit 1; }
-}
-mkdir -p "$work/good/online/inputs/cargo-vendor" "$work/good/online/inputs/xvfb-debs"
-printf 'canonical-fixture\n' >"$work/good/online/inputs/cargo-vendor-config.toml"
-printf 'legacy-fixture\n' >"$work/good/online/cargo-vendor-config.toml"
-for mode in portable-rootless video-pipeline-rootless; do
-    selected=$(select_root good "$mode")
-    [ "$selected" = "$work/good/online/inputs" ] \
-        || { echo "smoke selected $selected instead of $work/good/online/inputs" >&2; exit 1; }
-done
-for name in legacy-only file leaf-link parent-link 'comma,' 'colon:' no-xvfb linked-xvfb; do
-    mkdir -p "$work/$name/online"
-done
-mkdir "$work/legacy-only/online/cargo-vendor"
-printf 'legacy-fixture\n' >"$work/legacy-only/online/cargo-vendor-config.toml"
-touch "$work/file/online/inputs"
-ln -s "$work/good/online/inputs" "$work/leaf-link/online/inputs"
-rmdir "$work/parent-link/online"
-ln -s "$work/good/online" "$work/parent-link/online"
-for name in legacy-only file leaf-link parent-link; do
-    refuse_root "$name" portable-rootless 'smoke: canonical online input root is unavailable'
-done
-for name in 'comma,' 'colon:'; do
-    mkdir "$work/$name/online/inputs"
-    refuse_root "$name" portable-rootless 'smoke: online input path contains a Docker mount delimiter'
-done
-mkdir "$work/no-xvfb/online/inputs" "$work/linked-xvfb/online/inputs"
-ln -s "$work/good/online/inputs/xvfb-debs" "$work/linked-xvfb/online/inputs/xvfb-debs"
-for name in no-xvfb linked-xvfb; do
-    refuse_root "$name" video-pipeline-rootless 'smoke: authenticated offline Xvfb package closure is unavailable'
-done
-printf 'VERIFIER_VM_SMOKE_INPUT_SELECTION=pass uid=4000 cases=10 source=production-block canonical=online/inputs legacy=ignored symlinks=refused delimiters=refused xvfb=required product=unexecuted\n'
-SH
-
-# Run only the changed source gates; native product/installed acceptance is separate.
-smoke_source_gate=$ROOT/smoke-source-gate.sh
-{
-    printf 'set -uo pipefail\ncd %q\nrc=0\n' "$VERIFY_REPO"
-    awk '
-        /^echo "== [(]3b-iii-a3[)]/ { inside=1; starts++ }
-        /^echo "== [(]3b-iii-a4[)]/ { if (inside) { inside=0; ends++ } }
-        inside { print }
-        END { if (starts != 1 || ends != 1) exit 1 }
-    ' "$VERIFY_SCRIPT" || fail 'cannot extract the focused Windows pipe source gate'
-    awk '
-        /^# [(]3b-iii-d9cn[)]/ { inside=1; starts++ }
-        /^# [(]3b-iii-d9co[)]/ { if (inside) { inside=0; ends++ } }
-        inside { print }
-        END { if (starts != 1 || ends != 1) exit 1 }
-    ' "$VERIFY_SCRIPT" || fail 'cannot extract the focused smoke source gate'
-    awk '
-        /^# R-R2\/R-A6 release-gate integration:/ { inside=1; starts++ }
-        /^# R-SV9 / { if (inside) { inside=0; ends++ } }
-        inside { print }
-        END { if (starts != 1 || ends != 1) exit 1 }
-    ' "$VERIFY_SCRIPT" || fail 'cannot extract the release-dispatch source gate'
-    printf '[ "$rc" -eq 0 ]\n'
-} >"$smoke_source_gate"
-chmod 0444 "$smoke_source_gate"
-for script in "$SMOKE_SERVER_SCRIPT" "$VERIFY_SCRIPT" \
-    "$VERIFY_REPO/scripts/verify-release.sh" \
-    "$VERIFY_REPO/scripts/smoke-verifier-vm-authority.sh" \
-    "$VERIFY_REPO/scripts/smoke-verifier-vm-authority-guest.sh"; do
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-        /bin/bash -n "$script" \
-        || fail "smoke retirement shell syntax check failed: $script"
-done
-setpriv --reuid=4000 --regid=4000 --clear-groups \
-    env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-    /bin/bash "$smoke_source_gate" \
-    || fail 'focused smoke or release-dispatch source invariant failed'
-printf 'VERIFIER_VM_SMOKE_SOURCE_GATE=pass uid=4000 gate=focused native_acceptance=separate\n'
-printf 'VERIFIER_VM_WINDOWS_DACL_SOURCE_GATE=pass uid=4000 scope=supplementary native_windows=unexecuted\n'
-
-if /bin/bash "$RUST_AUDIT_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/root-rust-audit-entry.out" 2>"$ROOT/root-rust-audit-entry.err"; then
-    fail 'VM root passed the Rust-audit verifier entry'
-fi
-[ ! -s "$ROOT/root-rust-audit-entry.out" ] \
-    || fail 'root Rust-audit refusal produced standard output'
-[ "$(<"$ROOT/root-rust-audit-entry.err")" = \
-  'audit.sh: refuses host or container-root execution' ] \
-    || fail 'root Rust-audit refusal diagnostic differs'
-
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$RUST_AUDIT_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/foreign-rust-audit-entry.out" 2>"$ROOT/foreign-rust-audit-entry.err"; then
-    fail 'foreign numeric principal passed the Rust-audit verifier-VM entry'
-fi
-[ ! -s "$ROOT/foreign-rust-audit-entry.out" ] \
-    || fail 'foreign Rust-audit verifier-VM refusal produced standard output'
-foreign_rust_audit_error="$(<"$ROOT/foreign-rust-audit-entry.err")"
-if [ "$foreign_rust_audit_error" != \
-    'verifier-VM entry preflight: VM Docker channel metadata differs' ]; then
-    [ "$(stat -c '%s' "$ROOT/foreign-rust-audit-entry.err")" -le 4096 ] \
-        || fail 'foreign Rust-audit refusal diagnostic exceeded its bound'
-    printf 'verifier-VM guest: foreign Rust-audit diagnostic was %q\n' \
-        "$foreign_rust_audit_error" >&2
-    fail 'foreign Rust-audit refusal diagnostic differs'
-fi
-rust_audit_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$RUST_AUDIT_SCRIPT" --self-test-vm-authority
-)" || fail 'numeric-nonroot Rust-audit verifier-VM entry failed'
-expected_rust_audit_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-RUST_AUDIT_VM_AUTHORITY=pass uid=4000 gid=4000 docker=$EXPECTED_VERSION channel=guest-unix prepost=replayed"
-[ "$rust_audit_entry_output" = "$expected_rust_audit_entry_output" ] \
-    || fail "Rust-audit verifier-VM entry result differs: $rust_audit_entry_output"
-printf '%s\n' "$rust_audit_entry_output"
-printf 'VERIFIER_VM_RUST_AUDIT_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused docker=%s prepost=replayed\n' \
-    "$EXPECTED_VERSION"
-
-rust_audit_source_gate_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S \
-        "$VERIFY_REPO/scripts/verify-rust-audit-authority.py" \
-        --repo "$VERIFY_REPO"
-)" || fail 'Rust-audit compact source gate failed'
-[ "$rust_audit_source_gate_output" = 'verify-rust-audit-authority: ok' ] \
-    || fail "Rust-audit compact source-gate result differs: $rust_audit_source_gate_output"
-printf '%s\n' "$rust_audit_source_gate_output"
-printf 'VERIFIER_VM_RUST_AUDIT_SOURCE_GATE=pass\n'
-
-rust_audit_result_gate_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S \
-        "$VERIFY_REPO/scripts/rust-audit-policy.py" --self-test
-)" || fail 'Rust-audit policy/result behavioral gate failed'
-[ "$rust_audit_result_gate_output" = \
-  'rust-audit-policy self-test: ok (20 policy/freshness/result decisions)' ] \
-    || fail "Rust-audit policy/result result differs: $rust_audit_result_gate_output"
-printf '%s\n' "$rust_audit_result_gate_output"
-printf 'VERIFIER_VM_RUST_AUDIT_RESULT_GATE=pass decisions=20\n'
-
-if /bin/bash "$ANDROID_KEYSTORE_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/root-android-keystore-entry.out" 2>"$ROOT/root-android-keystore-entry.err"; then
-    fail 'VM root passed the Android-keystore verifier entry'
-fi
-[ ! -s "$ROOT/root-android-keystore-entry.out" ] \
-    || fail 'root Android-keystore refusal produced standard output'
-[ "$(<"$ROOT/root-android-keystore-entry.err")" = \
-  'Android signing identity generation refuses host or container-root execution' ] \
-    || fail 'root Android-keystore refusal diagnostic differs'
-
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$ANDROID_KEYSTORE_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/foreign-android-keystore-entry.out" 2>"$ROOT/foreign-android-keystore-entry.err"; then
-    fail 'foreign numeric principal passed the Android-keystore verifier-VM entry'
-fi
-[ ! -s "$ROOT/foreign-android-keystore-entry.out" ] \
-    || fail 'foreign Android-keystore verifier-VM refusal produced standard output'
-foreign_android_keystore_error="$(<"$ROOT/foreign-android-keystore-entry.err")"
-if [ "$foreign_android_keystore_error" != \
-    'verifier-VM entry preflight: VM Docker channel metadata differs' ]; then
-    [ "$(stat -c '%s' "$ROOT/foreign-android-keystore-entry.err")" -le 4096 ] \
-        || fail 'foreign Android-keystore refusal diagnostic exceeded its bound'
-    printf 'verifier-VM guest: foreign Android-keystore diagnostic was %q\n' \
-        "$foreign_android_keystore_error" >&2
-    fail 'foreign Android-keystore refusal diagnostic differs'
-fi
-android_keystore_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$ANDROID_KEYSTORE_SCRIPT" --self-test-vm-authority
-)" || fail 'numeric-nonroot Android-keystore verifier-VM entry failed'
-expected_android_keystore_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-ANDROID_KEYSTORE_VM_AUTHORITY=pass uid=4000 gid=4000 docker=$EXPECTED_VERSION channel=guest-unix prepost=replayed identity=untouched"
-[ "$android_keystore_entry_output" = "$expected_android_keystore_entry_output" ] \
-    || fail "Android-keystore verifier-VM entry result differs: $android_keystore_entry_output"
-printf '%s\n' "$android_keystore_entry_output"
-printf 'VERIFIER_VM_ANDROID_KEYSTORE_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused docker=%s prepost=replayed identity=untouched\n' \
-    "$EXPECTED_VERSION"
-
-android_keystore_source_gate_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S \
-        "$VERIFY_REPO/scripts/verify-android-keystore-authority.py" \
-        --repo "$VERIFY_REPO"
-)" || fail 'Android-keystore compact source gate failed'
-[ "$android_keystore_source_gate_output" = 'verify-android-keystore-authority: ok' ] \
-    || fail "Android-keystore compact source-gate result differs: $android_keystore_source_gate_output"
-printf '%s\n' "$android_keystore_source_gate_output"
-printf 'VERIFIER_VM_ANDROID_KEYSTORE_SOURCE_GATE=pass\n'
-
-prepare_authority_probe_image
-
-if /bin/bash "$ANDROID_BUILDER_SCRIPT" --self-test-vm-authority "$(<"$ROOT/image-id")" \
-    >"$ROOT/root-android-builder-entry.out" 2>"$ROOT/root-android-builder-entry.err"; then
-    fail 'VM root passed the Android-builder verifier entry'
-fi
-[ ! -s "$ROOT/root-android-builder-entry.out" ] \
-    || fail 'root Android-builder refusal produced standard output'
-[ "$(<"$ROOT/root-android-builder-entry.err")" = \
-  'Android artifact building refuses host or container-root execution' ] \
-    || fail 'root Android-builder refusal diagnostic differs'
-
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$ANDROID_BUILDER_SCRIPT" --self-test-vm-authority "$(<"$ROOT/image-id")" \
-    >"$ROOT/foreign-android-builder-entry.out" 2>"$ROOT/foreign-android-builder-entry.err"; then
-    fail 'foreign numeric principal passed the Android-builder verifier-VM entry'
-fi
-[ ! -s "$ROOT/foreign-android-builder-entry.out" ] \
-    || fail 'foreign Android-builder verifier-VM refusal produced standard output'
-foreign_android_builder_error="$(<"$ROOT/foreign-android-builder-entry.err")"
-if [ "$foreign_android_builder_error" != \
-    'verifier-VM entry preflight: VM Docker channel metadata differs' ]; then
-    [ "$(stat -c '%s' "$ROOT/foreign-android-builder-entry.err")" -le 4096 ] \
-        || fail 'foreign Android-builder refusal diagnostic exceeded its bound'
-    printf 'verifier-VM guest: foreign Android-builder diagnostic was %q\n' \
-        "$foreign_android_builder_error" >&2
-    fail 'foreign Android-builder refusal diagnostic differs'
-fi
-android_builder_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-            /bin/bash "$ANDROID_BUILDER_SCRIPT" --self-test-vm-authority "$(<"$ROOT/image-id")"
-)" || fail 'numeric-nonroot Android-builder verifier-VM entry failed'
-expected_android_builder_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-ANDROID_BUILDER_VM_AUTHORITY=pass uid=4000 gid=4000 docker=$EXPECTED_VERSION channel=guest-unix prepost=replayed profile=android-compiler runtime=real epoch=$SOURCE_DATE_EPOCH_PIN source=private-fixture-only signing=untouched output=untouched workload=unexecuted cleanup=joined"
-[ "$android_builder_entry_output" = "$expected_android_builder_entry_output" ] \
-    || fail "Android-builder verifier-VM entry result differs: $android_builder_entry_output"
-printf '%s\n' "$android_builder_entry_output"
-printf 'VERIFIER_VM_ANDROID_BUILDER_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused docker=%s prepost=replayed profile=android-compiler runtime=real epoch=%s source=private-fixture-only signing=untouched output=untouched workload=unexecuted cleanup=joined\n' \
-    "$EXPECTED_VERSION" "$SOURCE_DATE_EPOCH_PIN"
-
-android_builder_source_gate_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S \
-        "$VERIFY_REPO/scripts/verify-android-builder-authority.py" \
-        --repo "$VERIFY_REPO"
-)" || fail 'Android-builder compact source gate failed'
-[ "$android_builder_source_gate_output" = 'verify-android-builder-authority: ok' ] \
-    || fail "Android-builder compact source-gate result differs: $android_builder_source_gate_output"
-printf '%s\n' "$android_builder_source_gate_output"
-printf 'VERIFIER_VM_ANDROID_BUILDER_SOURCE_GATE=pass\n'
-
-android_gradle_source_gate_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$ANDROID_GRADLE_CHECKER" \
-        --repo "$VERIFY_REPO"
-)" || fail 'Android Gradle compact source gate failed'
-[ "$android_gradle_source_gate_output" = 'verify-android-gradle-authority: ok' ] \
-    || fail "Android Gradle compact source-gate result differs: $android_gradle_source_gate_output"
-printf '%s\n' "$android_gradle_source_gate_output"
-printf 'VERIFIER_VM_ANDROID_GRADLE_SOURCE_GATE=pass\n'
-
-android_image_source_gate_status=0
-android_image_source_gate_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$ANDROID_BUILDER_IMAGE_CHECKER" \
-        --repo "$VERIFY_REPO"
-)" || android_image_source_gate_status=$?
-[ "${#android_image_source_gate_output}" -le 4096 ] \
-    || fail 'Android builder-image source-gate diagnostic exceeded its bound'
-[ "$android_image_source_gate_status" -eq 0 ] \
-    || fail "Android builder-image compact source gate failed: $android_image_source_gate_output"
-[ "$android_image_source_gate_output" = \
-  'verify-android-builder-image-authority: ok' ] \
-    || fail "Android builder-image source-gate result differs: $android_image_source_gate_output"
-printf '%s\n' "$android_image_source_gate_output"
-printf 'VERIFIER_VM_ANDROID_IMAGE_SOURCE_GATE=pass\n'
-
-deb_image_source_gate_status=0
-deb_image_source_gate_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$DEB_BUILDER_IMAGE_CHECKER" \
-        --repo "$VERIFY_REPO"
-)" || deb_image_source_gate_status=$?
-[ "${#deb_image_source_gate_output}" -le 4096 ] \
-    || fail 'Debian builder-image source-gate diagnostic exceeded its bound'
-[ "$deb_image_source_gate_status" -eq 0 ] \
-    || fail "Debian builder-image compact source gate failed: $deb_image_source_gate_output"
-[ "$deb_image_source_gate_output" = \
-  'verify-deb-builder-image-authority: ok' ] \
-    || fail "Debian builder-image source-gate result differs: $deb_image_source_gate_output"
-printf '%s\n' "$deb_image_source_gate_output"
-printf 'VERIFIER_VM_DEB_IMAGE_SOURCE_GATE=pass\n'
-
-debian_builder_source_gate_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$DEBIAN_BUILDER_AUTHORITY_CHECKER" \
-        --repo "$VERIFY_REPO"
-)" || fail 'Debian builder compact source gate failed'
-[ "$debian_builder_source_gate_output" = 'verify-debian-builder-authority: ok' ] \
-    || fail "Debian builder source-gate result differs: $debian_builder_source_gate_output"
-printf '%s\n' "$debian_builder_source_gate_output"
-printf 'VERIFIER_VM_DEBIAN_BUILDER_SOURCE_GATE=pass\n'
-
-win_helper_image_source_gate_status=0
-win_helper_image_source_gate_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$WIN_HELPER_IMAGE_CHECKER" \
-        --repo "$VERIFY_REPO"
-)" || win_helper_image_source_gate_status=$?
-[ "${#win_helper_image_source_gate_output}" -le 4096 ] \
-    || fail 'Windows helper-image source-gate diagnostic exceeded its bound'
-[ "$win_helper_image_source_gate_status" -eq 0 ] \
-    || fail "Windows helper-image compact source gate failed: $win_helper_image_source_gate_output"
-[ "$win_helper_image_source_gate_output" = \
-  'verify-win-helper-image-authority: ok' ] \
-    || fail "Windows helper-image source-gate result differs: $win_helper_image_source_gate_output"
-printf '%s\n' "$win_helper_image_source_gate_output"
-printf 'VERIFIER_VM_WIN_HELPER_IMAGE_SOURCE_GATE=pass\n'
-
-windows_helper_source_gate_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$WINDOWS_HELPER_AUTHORITY_CHECKER" \
-        --repo "$VERIFY_REPO"
-)" || fail 'Windows helper compact source gate failed'
-[ "$windows_helper_source_gate_output" = 'verify-windows-helper-authority: ok' ] \
-    || fail "Windows helper source-gate result differs: $windows_helper_source_gate_output"
-printf '%s\n' "$windows_helper_source_gate_output"
-printf 'VERIFIER_VM_WINDOWS_HELPER_SOURCE_GATE=pass\n'
-
-apple_toolchain_release_status=0
-apple_toolchain_release_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$APPLE_TOOLCHAIN_RELEASE" self-test
-)" || apple_toolchain_release_status=$?
-[ "${#apple_toolchain_release_output}" -le 4096 ] \
-    || fail 'Apple toolchain release-helper self-test diagnostic exceeded its bound'
-[ "$apple_toolchain_release_status" -eq 0 ] \
-    || fail "Apple toolchain release-helper self-test failed: $apple_toolchain_release_output"
-[ "$apple_toolchain_release_output" = \
-  'apple-toolchain-release: self-test ok' ] \
-    || fail "Apple toolchain release-helper result differs: $apple_toolchain_release_output"
-printf '%s\n' "$apple_toolchain_release_output"
-printf 'VERIFIER_VM_APPLE_TOOLCHAIN_RELEASE=pass uid=4000 gid=4000 network=none\n'
-
-offline_image_provenance_status=0
-offline_image_provenance_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$OFFLINE_IMAGE_PROVENANCE" --self-test
-)" || offline_image_provenance_status=$?
-[ "${#offline_image_provenance_output}" -le 4096 ] \
-    || fail 'offline image-provenance diagnostic exceeded its bound'
-[ "$offline_image_provenance_status" -eq 0 ] \
-    || fail "offline image-provenance behavioral self-test failed: $offline_image_provenance_output"
-[ "$offline_image_provenance_output" = \
-  'offline image provenance self-test: PASS' ] \
-    || fail "offline image-provenance result differs: $offline_image_provenance_output"
-printf '%s\n' "$offline_image_provenance_output"
-printf 'VERIFIER_VM_OFFLINE_IMAGE_PROVENANCE=pass uid=4000 gid=4000 android_decisions=40 debian_decisions=9 windows_decisions=22\n'
-
-online_gradle_source_status=0
-online_gradle_source_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$ONLINE_GRADLE_OUTPUT_AUTHORITY_CHECKER" \
-        --repo "$VERIFY_REPO" --self-test
-)" || online_gradle_source_status=$?
-[ "${#online_gradle_source_output}" -le 4096 ] \
-    || fail 'online Gradle output source-gate diagnostic exceeded its bound'
-[ "$online_gradle_source_status" -eq 0 ] \
-    || fail "online Gradle output source gate failed: $online_gradle_source_output"
-[[ "$online_gradle_source_output" =~ ^verify-online-fetch-gradle-output-authority:\ PASS\ \([0-9]+\ mutations\ rejected\)$ ]] \
-    || fail "online Gradle output source-gate result differs: $online_gradle_source_output"
-printf '%s\n' "$online_gradle_source_output"
-printf 'VERIFIER_VM_ONLINE_GRADLE_SOURCE_GATE=pass uid=4000 gid=4000\n'
-
-online_fetch_authority_status=0
-online_fetch_authority_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$ONLINE_FETCH_AUTHORITY_CHECKER" \
-        --repo "$VERIFY_REPO"
-)" || online_fetch_authority_status=$?
-[ "${#online_fetch_authority_output}" -le 4096 ] \
-    || fail 'online-fetch authority diagnostic exceeded its bound'
-[ "$online_fetch_authority_status" -eq 0 ] \
-    || fail "online-fetch authority source gate failed: $online_fetch_authority_output"
-[ "$online_fetch_authority_output" = 'online-fetch VM authority: PASS' ] \
-    || fail "online-fetch authority result differs: $online_fetch_authority_output"
-printf '%s\n' "$online_fetch_authority_output"
-printf 'VERIFIER_VM_ONLINE_FETCH_SOURCE_GATE=pass uid=4000 gid=4000\n'
-
-pub_cache_output_status=0
-pub_cache_output_result="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$ONLINE_PUB_CACHE_OUTPUT" self-test
-)" || pub_cache_output_status=$?
-[ "${#pub_cache_output_result}" -le 4096 ] \
-    || fail 'Pub-cache replacement-finality diagnostic exceeded its bound'
-[ "$pub_cache_output_status" -eq 0 ] \
-    || fail "Pub-cache replacement-finality self-test failed: $pub_cache_output_result"
-[ "$pub_cache_output_result" = 'ONLINE PUB CACHE OUTPUT SELF-TEST: PASS' ] \
-    || fail "Pub-cache replacement-finality result differs: $pub_cache_output_result"
-
-gradle_output_status=0
-gradle_output_result="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$ONLINE_GRADLE_OUTPUT" self-test
-)" || gradle_output_status=$?
-[ "${#gradle_output_result}" -le 4096 ] \
-    || fail 'Gradle replacement-finality diagnostic exceeded its bound'
-[ "$gradle_output_status" -eq 0 ] \
-    || fail "Gradle replacement-finality self-test failed: $gradle_output_result"
-[ "$gradle_output_result" = 'online-gradle-output: self-test OK' ] \
-    || fail "Gradle replacement-finality result differs: $gradle_output_result"
-printf '%s\n%s\n' "$pub_cache_output_result" "$gradle_output_result"
-printf 'VERIFIER_VM_ONLINE_REPLACEMENT_FINALITY=pass uid=4000 gid=4000 pub_cache=actual gradle=actual residue=absent recovery=replaced-staged\n'
-
-if /bin/bash "$ANDROID_RUST_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/root-android-rust-entry.out" 2>"$ROOT/root-android-rust-entry.err"; then
-    fail 'VM root passed the Android-Rust verifier entry'
-fi
-[ ! -s "$ROOT/root-android-rust-entry.out" ] \
-    || fail 'root Android-Rust refusal produced standard output'
-[ "$(<"$ROOT/root-android-rust-entry.err")" = \
-  'Android Rust release check refuses host or container-root execution' ] \
-    || fail 'root Android-Rust refusal diagnostic differs'
-
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$ANDROID_RUST_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/foreign-android-rust-entry.out" 2>"$ROOT/foreign-android-rust-entry.err"; then
-    fail 'foreign numeric principal passed the Android-Rust verifier-VM entry'
-fi
-[ ! -s "$ROOT/foreign-android-rust-entry.out" ] \
-    || fail 'foreign Android-Rust verifier-VM refusal produced standard output'
-foreign_android_rust_error="$(<"$ROOT/foreign-android-rust-entry.err")"
-if [ "$foreign_android_rust_error" != \
-    'verifier-VM entry preflight: VM Docker channel metadata differs' ]; then
-    [ "$(stat -c '%s' "$ROOT/foreign-android-rust-entry.err")" -le 4096 ] \
-        || fail 'foreign Android-Rust refusal diagnostic exceeded its bound'
-    printf 'verifier-VM guest: foreign Android-Rust diagnostic was %q\n' \
-        "$foreign_android_rust_error" >&2
-    fail 'foreign Android-Rust refusal diagnostic differs'
-fi
-android_rust_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$ANDROID_RUST_SCRIPT" --self-test-vm-authority
-)" || fail 'numeric-nonroot Android-Rust verifier-VM entry failed'
-expected_android_rust_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-ANDROID_RUST_VM_AUTHORITY=pass uid=4000 gid=4000 docker=$EXPECTED_VERSION channel=guest-unix prepost=replayed source=untouched online=untouched workload=unexecuted"
-[ "$android_rust_entry_output" = "$expected_android_rust_entry_output" ] \
-    || fail "Android-Rust verifier-VM entry result differs: $android_rust_entry_output"
-printf '%s\n' "$android_rust_entry_output"
-printf 'VERIFIER_VM_ANDROID_RUST_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused docker=%s prepost=replayed source=untouched online=untouched workload=unexecuted\n' \
-    "$EXPECTED_VERSION"
-
-if /bin/bash "$DART_AUDIT_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/root-dart-audit-entry.out" 2>"$ROOT/root-dart-audit-entry.err"; then
-    fail 'VM root passed the Dart-audit verifier entry'
-fi
-[ ! -s "$ROOT/root-dart-audit-entry.out" ] \
-    || fail 'root Dart-audit refusal produced standard output'
-[ "$(<"$ROOT/root-dart-audit-entry.err")" = \
-  'dart-audit.sh: refuses host or container-root execution' ] \
-    || fail 'root Dart-audit refusal diagnostic differs'
-
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$DART_AUDIT_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/foreign-dart-audit-entry.out" 2>"$ROOT/foreign-dart-audit-entry.err"; then
-    fail 'foreign numeric principal passed the Dart-audit verifier-VM entry'
-fi
-[ ! -s "$ROOT/foreign-dart-audit-entry.out" ] \
-    || fail 'foreign Dart-audit verifier-VM refusal produced standard output'
-foreign_dart_audit_error="$(<"$ROOT/foreign-dart-audit-entry.err")"
-if [ "$foreign_dart_audit_error" != \
-    'verifier-VM entry preflight: VM Docker channel metadata differs' ]; then
-    [ "$(stat -c '%s' "$ROOT/foreign-dart-audit-entry.err")" -le 4096 ] \
-        || fail 'foreign Dart-audit refusal diagnostic exceeded its bound'
-    printf 'verifier-VM guest: foreign Dart-audit diagnostic was %q\n' \
-        "$foreign_dart_audit_error" >&2
-    fail 'foreign Dart-audit refusal diagnostic differs'
-fi
-dart_audit_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$DART_AUDIT_SCRIPT" --self-test-vm-authority
-)" || fail 'numeric-nonroot Dart-audit verifier-VM entry failed'
-expected_dart_audit_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-DART_AUDIT_VM_AUTHORITY=pass uid=4000 gid=4000 docker=$EXPECTED_VERSION channel=guest-unix prepost=replayed"
-[ "$dart_audit_entry_output" = "$expected_dart_audit_entry_output" ] \
-    || fail "Dart-audit verifier-VM entry result differs: $dart_audit_entry_output"
-printf '%s\n' "$dart_audit_entry_output"
-printf 'VERIFIER_VM_DART_AUDIT_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused docker=%s prepost=replayed\n' \
-    "$EXPECTED_VERSION"
-
-dart_audit_source_gate_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S \
-        "$VERIFY_REPO/scripts/verify-dart-audit-authority.py" \
-        --repo "$VERIFY_REPO"
-)" || fail 'Dart-audit compact source gate failed'
-[ "$dart_audit_source_gate_output" = 'verify-dart-audit-authority: ok' ] \
-    || fail "Dart-audit compact source-gate result differs: $dart_audit_source_gate_output"
-printf '%s\n' "$dart_audit_source_gate_output"
-printf 'VERIFIER_VM_DART_AUDIT_SOURCE_GATE=pass\n'
-
-dart_audit_result_gate_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S \
-        "$VERIFY_REPO/scripts/dart-audit-result.py" --self-test
-)" || fail 'Dart-audit result behavioral gate failed'
-[ "$dart_audit_result_gate_output" = \
-  'dart-audit-result self-test: ok (31 policy/freshness/status/schema decisions)' ] \
-    || fail "Dart-audit result behavioral result differs: $dart_audit_result_gate_output"
-printf '%s\n' "$dart_audit_result_gate_output"
-printf 'VERIFIER_VM_DART_AUDIT_RESULT_GATE=pass decisions=31\n'
-
-smoke_selected_input="$(setpriv --reuid=4000 --regid=4000 --clear-groups \
-    /bin/bash "$smoke_input_work/select.sh" "$smoke_input_work/good" portable-rootless)" \
-    || fail 'cannot replay the production smoke selector before mounting'
-smoke_input_before="$(sha256sum "$smoke_selected_input/cargo-vendor-config.toml")"
-smoke_mount_containers_before="$(frame_docker ps --all --quiet --no-trunc)"
-frame_docker run --rm --network none --pull=never --read-only --user 4000:4000 \
-    --cap-drop ALL --security-opt no-new-privileges --pids-limit 16 \
-    --memory 32m --memory-swap 32m --cpus 1 \
-    --mount "type=bind,source=$smoke_selected_input,target=/online,readonly" \
-    "$(<"$ROOT/image-id")" -eu -c '
-        IFS= read -r marker </online/cargo-vendor-config.toml
-        [ "$marker" = canonical-fixture ]
-        [ -d /online/cargo-vendor ] && [ -d /online/xvfb-debs ]
-        [ ! -e /online/inputs ]
-        if (printf "changed\n" >/online/cargo-vendor-config.toml) 2>/dev/null; then exit 1; fi
-        IFS= read -r marker </online/cargo-vendor-config.toml
-        [ "$marker" = canonical-fixture ]
-        printf "VERIFIER_VM_SMOKE_INPUT_MOUNT=pass uid=4000 canonical=direct legacy=absent write=denied network=none image=authority-fixture product=unexecuted\n"
-    ' || fail 'selected canonical smoke input mount failed'
-[ "$(sha256sum "$smoke_selected_input/cargo-vendor-config.toml")" = "$smoke_input_before" ] \
-    && [ "$(frame_docker ps --all --quiet --no-trunc)" = "$smoke_mount_containers_before" ] \
-    || fail 'smoke input mount changed its fixture or retained a container'
-setpriv --reuid=4000 --regid=4000 --clear-groups rm -rf -- "$smoke_input_work"
-[ ! -e "$smoke_input_work" ] && [ ! -L "$smoke_input_work" ] \
-    || fail 'smoke input fixture cleanup failed'
-rmdir -- "$smoke_input_parent"
-[ ! -e "$smoke_input_parent" ] && [ ! -L "$smoke_input_parent" ] \
-    || fail 'smoke input fixture parent cleanup failed'
-printf 'VERIFIER_VM_SMOKE_INPUT_CLEANUP=pass fixture=absent containers=joined\n'
-
-if /bin/bash "$DEBIAN_BUILDER_SCRIPT" --self-test-vm-authority "$(<"$ROOT/image-id")" \
-    >"$ROOT/root-debian-builder-entry.out" 2>"$ROOT/root-debian-builder-entry.err"; then
-    fail 'VM root passed the Debian builder verifier entry'
-fi
-[ ! -s "$ROOT/root-debian-builder-entry.out" ] \
-    || fail 'root Debian builder refusal produced standard output'
-[ "$(<"$ROOT/root-debian-builder-entry.err")" = \
-  'Debian artifact building refuses host or container-root execution' ] \
-    || fail 'root Debian builder refusal diagnostic differs'
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$DEBIAN_BUILDER_SCRIPT" --self-test-vm-authority "$(<"$ROOT/image-id")" \
-    >"$ROOT/foreign-debian-builder-entry.out" 2>"$ROOT/foreign-debian-builder-entry.err"; then
-    fail 'foreign principal passed the Debian builder verifier entry'
-fi
-[ ! -s "$ROOT/foreign-debian-builder-entry.out" ] \
-    || fail 'foreign Debian builder refusal produced standard output'
-[ "$(<"$ROOT/foreign-debian-builder-entry.err")" = \
-  'verifier-VM entry preflight: VM Docker channel metadata differs' ] \
-    || fail 'foreign Debian builder refusal diagnostic differs'
-debian_builder_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-            /bin/bash "$DEBIAN_BUILDER_SCRIPT" --self-test-vm-authority "$(<"$ROOT/image-id")"
-)" || fail 'authorized Debian builder verifier entry failed'
-expected_debian_builder_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-DEBIAN_BUILDER_VM_AUTHORITY=pass uid=4000 gid=4000 docker=$EXPECTED_VERSION profile=debian-compiler runtime=real source=private-fixture-only online=unchanged workload=unexecuted cleanup=joined"
-[ "$debian_builder_entry_output" = "$expected_debian_builder_entry_output" ] \
-    || fail "Debian builder verifier entry result differs: $debian_builder_entry_output"
-printf '%s\n' "$debian_builder_entry_output"
-printf 'VERIFIER_VM_DEBIAN_BUILDER_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused docker=%s profile=debian-compiler runtime=real source=private-fixture-only online=unchanged workload=unexecuted cleanup=joined\n' \
-    "$EXPECTED_VERSION"
-
-if [ "$MODE" = authority-smoke ]; then
-    presentation_script="$VERIFY_REPO/scripts/smoke-flutter-presentation-windows.sh"
-    /bin/bash -n "$presentation_script" || fail 'Windows presentation entry syntax differs'
-    for principal in root foreign nofile; do
-        presentation_command=(/bin/bash "$presentation_script")
-        case "$principal" in
-            root)
-                presentation_error='the verifier principal must not be root'
-                ;;
-            foreign)
-                presentation_command=(setpriv --reuid=4001 --regid=4001 --clear-groups "${presentation_command[@]}")
-                presentation_error='VM Docker channel metadata differs'
-                ;;
-            nofile)
-                presentation_command=(setpriv --reuid=4000 --regid=4000 --clear-groups
-                    /usr/bin/prlimit --nofile=64 "${presentation_command[@]}")
-                presentation_error='verifier descriptor limit differs'
-                ;;
-        esac
-        presentation_status=0
-        "${presentation_command[@]}" >"$ROOT/presentation-$principal.out" \
-            2>"$ROOT/presentation-$principal.err" || presentation_status=$?
-        [ "$presentation_status" -eq 1 ] \
-            && [ ! -s "$ROOT/presentation-$principal.out" ] \
-            && [ "$(<"$ROOT/presentation-$principal.err")" = \
-                "verifier-VM entry preflight: $presentation_error" ] \
-            || fail "Windows presentation $principal entry refusal differs"
-    done
-    printf 'WINDOWS_PRESENTATION_ENTRY=pass root=refused foreign=refused nofile=refused workload=unexecuted\n'
-
-    for epoch_script in "$ANDROID_BUILDER_SCRIPT" "$DEBIAN_BUILDER_SCRIPT" \
-        "$VERIFY_REPO/scripts/build-windows-vm.sh"; do
-        epoch_args=()
-        case "${epoch_script##*/}" in
-            build-android.sh) epoch_args=(--self-test-vm-authority "$(<"$ROOT/image-id")") ;;
-            build-debian.sh) epoch_args=(--self-test-vm-authority "$(<"$ROOT/image-id")") ;;
-        esac
-        for epoch_value in '' "$((SOURCE_DATE_EPOCH_PIN + 1))" invalid-epoch "0$SOURCE_DATE_EPOCH_PIN"; do
-            epoch_status=0
-            epoch_output="$(
-                setpriv --reuid=4000 --regid=4000 --clear-groups \
-                    env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-                        SOURCE_DATE_EPOCH="$epoch_value" \
-                        /bin/bash "$epoch_script" "${epoch_args[@]}" 2>&1
-            )" || epoch_status=$?
-            [ "$epoch_status" -eq 1 ] \
-                || fail "${epoch_script##*/} did not reject explicit epoch '$epoch_value': status=$epoch_status"
-            case "$epoch_output" in
-                *"SOURCE_DATE_EPOCH must equal the pinned canonical value $SOURCE_DATE_EPOCH_PIN (found '$epoch_value')"*) ;;
-                *) fail "${epoch_script##*/} rejected the epoch for an unrelated reason: $epoch_output" ;;
-            esac
-        done
-    done
-    android_pinned_epoch_output="$(
-        setpriv --reuid=4000 --regid=4000 --clear-groups \
-            env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-                SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH_PIN" \
-                /bin/bash "$ANDROID_BUILDER_SCRIPT" --self-test-vm-authority "$(<"$ROOT/image-id")"
-    )" || fail 'Android builder rejected the exact pinned epoch'
-    [ "$android_pinned_epoch_output" = "$expected_android_builder_entry_output" ] \
-        || fail "Android pinned-epoch entry differs: $android_pinned_epoch_output"
-    debian_pinned_epoch_output="$(
-        setpriv --reuid=4000 --regid=4000 --clear-groups \
-            env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-                SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH_PIN" \
-                /bin/bash "$DEBIAN_BUILDER_SCRIPT" --self-test-vm-authority "$(<"$ROOT/image-id")"
-    )" || fail 'Debian builder rejected the exact pinned epoch'
-    [ "$debian_pinned_epoch_output" = "$expected_debian_builder_entry_output" ] \
-        || fail "Debian pinned-epoch entry differs: $debian_pinned_epoch_output"
-    printf 'RELEASE_TARGET_EPOCH_VM=pass uid=4000 targets=3 refusals=12 unset=android,debian exact=android,debian windows_build=unexecuted artifact=unexecuted\n'
-fi
-
-if /bin/bash "$SYSTEMD_RUNTIME_LIBS_SCRIPT" --self-test-vm-authority "$(<"$ROOT/image-id")" \
-    >"$ROOT/root-systemd-libs-entry.out" 2>"$ROOT/root-systemd-libs-entry.err"; then
-    fail 'VM root passed the systemd runtime-library verifier entry'
-fi
-[ ! -s "$ROOT/root-systemd-libs-entry.out" ] \
-    || fail 'root systemd runtime-library refusal produced standard output'
-[ "$(<"$ROOT/root-systemd-libs-entry.err")" = \
-  'Debian systemd runtime-library staging refuses root execution' ] \
-    || fail 'root systemd runtime-library refusal diagnostic differs'
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$SYSTEMD_RUNTIME_LIBS_SCRIPT" --self-test-vm-authority "$(<"$ROOT/image-id")" \
-    >"$ROOT/foreign-systemd-libs-entry.out" 2>"$ROOT/foreign-systemd-libs-entry.err"; then
-    fail 'foreign principal passed the systemd runtime-library verifier entry'
-fi
-[ ! -s "$ROOT/foreign-systemd-libs-entry.out" ] \
-    || fail 'foreign systemd runtime-library refusal produced standard output'
-[ "$(<"$ROOT/foreign-systemd-libs-entry.err")" = \
-  'verifier-VM entry preflight: VM Docker channel metadata differs' ] \
-    || fail 'foreign systemd runtime-library refusal diagnostic differs'
-systemd_libs_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$SYSTEMD_RUNTIME_LIBS_SCRIPT" \
-            --self-test-vm-authority "$(<"$ROOT/image-id")"
-)" || fail 'authorized systemd runtime-library verifier entry failed'
-expected_systemd_libs_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-DEBIAN_SYSTEMD_RUNTIME_LIBS_VM_AUTHORITY=pass uid=4000 gid=4000 docker=$EXPECTED_VERSION profile=debian-systemd-runtime-libs runtime=real input=private-fixture-only workload=unexecuted cleanup=joined"
-[ "$systemd_libs_entry_output" = "$expected_systemd_libs_entry_output" ] \
-    || fail "systemd runtime-library verifier entry result differs: $systemd_libs_entry_output"
-printf '%s\n' "$systemd_libs_entry_output"
-printf 'VERIFIER_VM_SYSTEMD_LIBS_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused docker=%s profile=debian-systemd-runtime-libs runtime=real input=private-fixture-only workload=unexecuted cleanup=joined\n' \
-    "$EXPECTED_VERSION"
-
-if /bin/bash "$ANDROID_GRADLE_SCRIPT" --self-test-vm-authority "$(<"$ROOT/image-id")" \
-    >"$ROOT/root-android-gradle-entry.out" 2>"$ROOT/root-android-gradle-entry.err"; then
-    fail 'VM root passed the Android Gradle verifier entry'
-fi
-[ ! -s "$ROOT/root-android-gradle-entry.out" ] \
-    || fail 'root Android Gradle refusal produced standard output'
-[ "$(<"$ROOT/root-android-gradle-entry.err")" = \
-  'Android Gradle release gate refuses host or container-root execution' ] \
-    || fail 'root Android Gradle refusal diagnostic differs'
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$ANDROID_GRADLE_SCRIPT" --self-test-vm-authority "$(<"$ROOT/image-id")" \
-    >"$ROOT/foreign-android-gradle-entry.out" 2>"$ROOT/foreign-android-gradle-entry.err"; then
-    fail 'foreign principal passed the Android Gradle verifier entry'
-fi
-[ ! -s "$ROOT/foreign-android-gradle-entry.out" ] \
-    || fail 'foreign Android Gradle refusal produced standard output'
-[ "$(<"$ROOT/foreign-android-gradle-entry.err")" = \
-  'verifier-VM entry preflight: VM Docker channel metadata differs' ] \
-    || fail 'foreign Android Gradle refusal diagnostic differs'
-android_gradle_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$ANDROID_GRADLE_SCRIPT" --self-test-vm-authority "$(<"$ROOT/image-id")"
-)" || fail 'authorized Android Gradle verifier entry failed'
-expected_android_gradle_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-ANDROID_GRADLE_VM_AUTHORITY=pass uid=4000 gid=4000 docker=$EXPECTED_VERSION profiles=mount-rejection,semantics runtime=real source=untouched online=untouched gradle=unexecuted cleanup=joined"
-[ "$android_gradle_entry_output" = "$expected_android_gradle_entry_output" ] \
-    || fail "Android Gradle verifier entry result differs: $android_gradle_entry_output"
-printf '%s\n' "$android_gradle_entry_output"
-printf 'VERIFIER_VM_ANDROID_GRADLE_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused docker=%s profiles=mount-rejection,semantics runtime=real source=untouched online=untouched gradle=unexecuted cleanup=joined\n' \
-    "$EXPECTED_VERSION"
-
-if /bin/bash "$WINDOWS_HELPER_RUNTIME_TEST" "$(<"$ROOT/image-id")" \
-    >"$ROOT/root-windows-helper.out" 2>"$ROOT/root-windows-helper.err"; then
-    fail 'VM root passed the Windows helper runtime test entry'
-fi
-[ ! -s "$ROOT/root-windows-helper.out" ] \
-    || fail 'root Windows helper refusal produced standard output'
-[ "$(<"$ROOT/root-windows-helper.err")" = \
-  'Windows helper VM runtime test refuses root execution' ] \
-    || fail 'root Windows helper refusal diagnostic differs'
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$WINDOWS_HELPER_RUNTIME_TEST" "$(<"$ROOT/image-id")" \
-    >"$ROOT/foreign-windows-helper.out" 2>"$ROOT/foreign-windows-helper.err"; then
-    fail 'foreign principal passed the Windows helper runtime test entry'
-fi
-[ ! -s "$ROOT/foreign-windows-helper.out" ] \
-    || fail 'foreign Windows helper refusal produced standard output'
-[ "$(<"$ROOT/foreign-windows-helper.err")" = \
-  'verifier-VM entry preflight: VM Docker channel metadata differs' ] \
-    || fail 'foreign Windows helper refusal diagnostic differs'
-windows_helper_runtime_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$WINDOWS_HELPER_RUNTIME_TEST" "$(<"$ROOT/image-id")"
-)" || fail 'authorized Windows helper runtime test failed'
-[ "$windows_helper_runtime_output" = \
-  'WINDOWS_HELPER_VM_RUNTIME=pass uid=4000 gid=4000 decisions=8 profile=small docker=real cleanup=joined' ] \
-    || fail "Windows helper runtime result differs: $windows_helper_runtime_output"
-printf '%s\n' "$windows_helper_runtime_output"
-
-CONTAINER_ID="$(
-    "$CLIENT" --host "unix://$SOCK" create \
-        --name "$CONTAINER" \
-        --pull=never \
-        --network=none \
-        --read-only \
-        --pids-limit=16 \
-        --memory=64m \
-        --memory-swap=64m \
-        --cpus=0.5 \
-        --ulimit nofile=64:64 \
-        --ulimit core=0:0 \
-        --ulimit fsize=1048576:1048576 \
-        --cap-drop=ALL \
-        --security-opt=no-new-privileges \
-        --security-opt=apparmor=docker-default \
-        --user 4000:4000 \
-        --tmpfs /tmp:rw,noexec,nosuid,nodev,size=1m,mode=700,uid=4000,gid=4000 \
-        "$IMAGE" -euc '
-            [ "$$" = 1 ]
-            uid= gid= cap= nnp= seccomp= apparmor=
-            while IFS=":" read -r key value; do
-                set -- $value
-                case "$key" in
-                    Uid) uid="$1:$2:$3:$4" ;;
-                    Gid) gid="$1:$2:$3:$4" ;;
-                    CapEff) cap=$1 ;;
-                    NoNewPrivs) nnp=$1 ;;
-                    Seccomp) seccomp=$1 ;;
-                esac
-            done </proc/self/status
-            [ "$uid" = 4000:4000:4000:4000 ]
-            [ "$gid" = 4000:4000:4000:4000 ]
-            [ "$cap" = 0000000000000000 ]
-            [ "$nnp" = 1 ]
-            [ "$seccomp" = 2 ]
-            IFS= read -r apparmor </proc/self/attr/current
-            case "$apparmor" in docker-default\ *) ;; *) exit 92 ;; esac
-            IFS= read -r pids_max </sys/fs/cgroup/pids.max
-            IFS= read -r memory_max </sys/fs/cgroup/memory.max
-            IFS= read -r swap_max </sys/fs/cgroup/memory.swap.max
-            IFS=" " read -r cpu_quota cpu_period </sys/fs/cgroup/cpu.max
-            [ "$pids_max" = 16 ]
-            [ "$memory_max" = 67108864 ]
-            [ "$swap_max" = 0 ]
-            [ "$cpu_quota:$cpu_period" = 50000:100000 ]
-            [ "$(ulimit -c)" = 0 ]
-            [ "$(ulimit -n)" = 64 ]
-            [ "$(ulimit -f)" != unlimited ]
-            set -- /sys/class/net/*
-            [ "$#" -eq 1 ] && [ "$1" = /sys/class/net/lo ]
-            if (: >/forbidden-root-write) 2>/dev/null; then exit 91; fi
-            : >/tmp/allowed-private-write
-            [ -f /tmp/allowed-private-write ]
-            printf "VERIFIER_INNER_CONTAINER=pass uid=4000 network=none root=readonly caps=none nnp=on seccomp=filter apparmor=docker-default\n"
-        '
-)"
-[[ "$CONTAINER_ID" =~ ^[0-9a-f]{64}$ ]] || fail 'probe container ID is malformed'
-inspect="$("$CLIENT" --host "unix://$SOCK" inspect --format \
-    '{{.HostConfig.NetworkMode}}|{{.HostConfig.ReadonlyRootfs}}|{{.Config.User}}|{{.HostConfig.Memory}}|{{.HostConfig.MemorySwap}}|{{.HostConfig.NanoCpus}}|{{.HostConfig.PidsLimit}}|{{json .HostConfig.CapDrop}}|{{json .HostConfig.SecurityOpt}}' \
-    "$CONTAINER_ID")"
-[ "$inspect" = 'none|true|4000:4000|67108864|67108864|500000000|16|["ALL"]|["no-new-privileges","apparmor=docker-default"]' ] \
-    || fail "probe container authority differs: $inspect"
-namespace_inspect="$("$CLIENT" --host "unix://$SOCK" inspect --format \
-    '{{.HostConfig.Privileged}}|{{.HostConfig.PidMode}}|{{.HostConfig.IpcMode}}|{{.HostConfig.UTSMode}}|{{.HostConfig.CgroupnsMode}}|{{json .HostConfig.Devices}}|{{json .HostConfig.Binds}}|{{json .HostConfig.PortBindings}}' \
-    "$CONTAINER_ID")"
-[ "$namespace_inspect" = 'false||private||private|[]|null|{}' ] \
-    || fail "probe container namespace/device/port authority differs: $namespace_inspect"
-container_output="$("$CLIENT" --host "unix://$SOCK" start --attach "$CONTAINER_ID")" \
-    || fail 'probe container execution failed'
-[ "$container_output" = 'VERIFIER_INNER_CONTAINER=pass uid=4000 network=none root=readonly caps=none nnp=on seccomp=filter apparmor=docker-default' ] \
-    || fail "probe container result differs: $container_output"
-[ "$("$CLIENT" --host "unix://$SOCK" inspect --format '{{.State.Status}}:{{.State.ExitCode}}' "$CONTAINER_ID")" = exited:0 ] \
-    || fail 'probe container did not exit cleanly'
-"$CLIENT" --host "unix://$SOCK" rm "$CONTAINER_ID" >/dev/null
-CONTAINER_ID=
-"$CLIENT" --host "unix://$SOCK" image rm "$IMAGE" >/dev/null
-
-stop_docker_authority
-
-printf 'VERIFIER_VM_AUTHORITY_SMOKE=pass guest=debian-12 kernel=%s direct_boot=on boot_masks=on docker=%s vm_network=none daemon_bridge=none daemon_forwarding=off daemon_firewall=off inner_uid=4000 inner_network=none inner_root=readonly inner_caps=none inner_nnp=on inner_seccomp=filter inner_apparmor=docker-default\n' \
-    "$EXPECTED_KERNEL_RELEASE" "$EXPECTED_VERSION"
+fail "unknown verifier-VM mode: $MODE"

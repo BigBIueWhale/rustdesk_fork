@@ -3,7 +3,7 @@
 #
 # ASCII-ONLY (see winenv.ps1 for why).
 #
-# Why it exists: the Linux verify.sh compiles only cfg(not(windows)) code. A whole
+# Why it exists: a check on Linux compiles only cfg(not(windows)) code. A whole
 # class of fork edits -- the R-X8/R-X9/R-X4 cfg(windows) excisions, plus every
 # audio / IPC / clipboard / input path under #[cfg(windows)] -- is invisible to it.
 # This closes that blind spot the only way Windows can be type-checked: on Windows.

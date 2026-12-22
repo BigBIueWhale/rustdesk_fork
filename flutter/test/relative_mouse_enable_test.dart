@@ -70,7 +70,7 @@ void main() {
     model = RelativeMouseModel(
       getSessionId: () => session, enabled: enabled,
       keyboardPerm: () => allowed, isViewCamera: () => camera,
-      peerVersion: () => '1.4.7', peerPlatform: () => 'Windows',
+      peerVersion: () => '1.4.7',
       modify: (message) => message,
       getPointerInsideImage: () => inside,
       setPointerInsideImage: (value) => inside = value,

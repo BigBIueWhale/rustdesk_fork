@@ -482,7 +482,6 @@ class InputModel {
       keyboardPerm: () => keyboardPerm,
       isViewCamera: () => isViewCamera,
       peerVersion: () => peerVersion,
-      peerPlatform: () => peerPlatform,
       modify: (msg) => modify(msg),
       getPointerInsideImage: () => _pointerInsideImage,
       setPointerInsideImage: (inside) => _pointerInsideImage = inside,

@@ -21,7 +21,6 @@ class RelativeMouseModel {
   final bool Function() keyboardPerm;
   final bool Function() isViewCamera;
   final String Function() peerVersion;
-  final String? Function() peerPlatform;
 
   final Map<String, dynamic> Function(Map<String, dynamic> msg) modify;
 
@@ -34,7 +33,6 @@ class RelativeMouseModel {
     required this.keyboardPerm,
     required this.isViewCamera,
     required this.peerVersion,
-    required this.peerPlatform,
     required this.modify,
     required this.getPointerInsideImage,
     required this.setPointerInsideImage,
@@ -197,13 +195,6 @@ class RelativeMouseModel {
   VoidCallback? onDisabled;
 
   bool get isSupported {
-    // Relative mouse mode is unsupported on remote Linux:
-    // 1. Long-press key events are unsupported.
-    // 2. The Wayland display server lacks cursor warping support.
-    final platform = peerPlatform();
-    if (platform == kPeerPlatformLinux) {
-      return false;
-    }
     final v = peerVersion();
     if (v.isEmpty) return false;
     return versionCmp(v, kMinVersionForRelativeMouseMode) >= 0;

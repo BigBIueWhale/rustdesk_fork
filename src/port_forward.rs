@@ -826,8 +826,12 @@ pub(crate) async fn run_forward(
             }
         }
     };
-    cancellable_phase(cancellation, TunnelPhase::Relay, relay).await?;
-    Ok(())
+    let result = cancellable_phase(cancellation, TunnelPhase::Relay, relay).await;
+    // Otherwise the host waits for this viewer to come back, and keeps its program waiting.
+    if let Err(error) = stream.flush_writer().await {
+        log::debug!("The host does not learn that a tunnel is closed: {error}");
+    }
+    result.map(|_| ())
 }
 
 #[cfg(test)]

@@ -2036,6 +2036,12 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                     }
                 }
+                if lost.is_none() {
+                    // Otherwise the host waits for this viewer to come back.
+                    if let Err(error) = peer.flush_writer().await {
+                        log::debug!("The host does not learn that the session is over: {error}");
+                    }
+                }
                 log::debug!("Exit io_loop of id={}", self.handler.get_id());
             }
             Some(Err(err)) => self.report_failed_start(round, &err),

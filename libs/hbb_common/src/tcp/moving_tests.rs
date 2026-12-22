@@ -179,15 +179,15 @@ async fn nothing_goes_on_after_another_password_or_the_end_of_the_session() {
 }
 
 #[tokio::test]
-async fn a_host_waits_for_its_viewer_only_for_a_while_and_a_regular_end_is_one() {
+async fn a_host_waits_for_its_viewer_only_for_a_while_and_not_after_a_word() {
     set_password(4);
     let (viewer, mut host) = session(CONTROL).await;
-    host.lose();
+    // Somebody has killed the viewer.
     let started = Instant::now();
+    drop(viewer);
     let error = host.next().await.unwrap().unwrap_err();
     assert_eq!(error.kind(), ErrorKind::TimedOut);
     assert!(started.elapsed() >= CONTROL.keep && host.next().await.is_none());
-    drop(viewer);
 
     // The last messages arrive before the end.
     let (mut viewer, mut host) = session(CONTROL).await;
@@ -197,6 +197,41 @@ async fn a_host_waits_for_its_viewer_only_for_a_while_and_a_regular_end_is_one()
     let bytes = host.next().await.unwrap().unwrap();
     assert_eq!(Msg::parse_from_bytes(&bytes).unwrap(), text("last"));
     assert!(host.next().await.is_none());
+
+    // The program at the host has ended the session while the network was away.
+    let (mut viewer, mut host) = session(FILES).await;
+    host.lose();
+    host.send(&text("last")).await.unwrap();
+    host.flush_writer().await.unwrap();
+    assert!(matches!(ask(&mut viewer, &mut host).await, Ok(Answer::Moved)));
+    assert_eq!(next(&mut viewer, &mut host).await, "last");
+    assert!(viewer.next().await.is_none());
+}
+
+/// A router, a proxy or a killed program ends a connection too, regularly or with a reset. And after a reset
+/// the reader sees a regular end if the writer was the first to learn of it.
+#[tokio::test]
+async fn the_end_of_a_connection_is_not_the_end_of_the_session() {
+    set_password(15);
+    for is_reset in [false, true] {
+        let (mut viewer, mut host) = session(FILES).await;
+        viewer.send(&text("typed")).await.unwrap();
+        host.send(&text("said")).await.unwrap();
+        let StreamState::Keyed(former) = std::mem::replace(&mut viewer.state, StreamState::Gone) else {
+            panic!("there is a connection");
+        };
+        if is_reset {
+            former.retire();
+        } else {
+            drop(former);
+        }
+        let a_while = Duration::from_millis(100);
+        assert!(tokio::time::timeout(a_while, host.keep_up()).await.is_err());
+        assert!(host.is_lost(), "the host waits for another one");
+        assert!(matches!(ask(&mut viewer, &mut host).await, Ok(Answer::Moved)));
+        assert_eq!(next(&mut host, &mut viewer).await, "typed");
+        assert_eq!(next(&mut viewer, &mut host).await, "said");
+    }
 }
 
 #[tokio::test]

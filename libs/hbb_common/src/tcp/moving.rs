@@ -201,8 +201,10 @@ pub(super) struct Moving {
     inbox: VecDeque<Frame>,
     inbox_bytes: usize,
     longest_message: Option<usize>,
-    /// The peer has ended its connection regularly.
+    /// The peer has said that the session is over.
     has_ended: bool,
+    /// This side has said so.
+    has_said_end: bool,
     /// Whether the peer's frames have a form already. The viewer says so.
     has_begun: bool,
     unreported: usize,
@@ -427,6 +429,7 @@ impl FramedStream {
             inbox_bytes: 0,
             longest_message: None,
             has_ended: false,
+            has_said_end: false,
             has_begun: role == Role::Viewer,
             unreported: 0,
             report_at: None,
@@ -498,8 +501,8 @@ impl FramedStream {
         Some(whole(ask))
     }
 
-    /// Leaves a connection on which this side has asked, and has no answer. The host may have agreed. A
-    /// regular end would then be the end of the session.
+    /// Leaves a connection on which this side has asked, and has no answer. The host may have agreed, and
+    /// learns at once that nobody is there.
     pub fn abandon(self) {
         if let StreamState::Keyed(connection) = self.into_state() {
             connection.retire();
@@ -737,7 +740,6 @@ impl FramedStream {
             result = read_frame(&mut self.state, waiting) => match result {
                 Ok(Input::Frame(bytes)) => self.arrived(bytes),
                 Ok(Input::WriterIsReady) => self.write_backlog(),
-                Ok(Input::End) => moving.has_ended = true,
                 Err(error) => {
                     log::info!("The connection of a session has broken: {error}");
                     self.lose();
@@ -790,6 +792,10 @@ impl FramedStream {
             Ok(frame @ (Frame::Message(_) | Frame::Fleeting(_))) => {
                 moving.inbox_bytes += cost_of(&frame);
                 moving.inbox.push_back(frame);
+                Ok(())
+            }
+            Ok(Frame::End) => {
+                moving.has_ended = true;
                 Ok(())
             }
             Ok(frame) => match moving.half.link() {
@@ -854,6 +860,9 @@ impl FramedStream {
         let rest = moving.half.send_rest();
         log::info!("A session goes on with another connection and sends {} messages again", rest.len());
         moving.backlog.extend(rest.into_iter().map(|frame| (frame, None)));
+        if moving.has_said_end {
+            moving.backlog.push_back((Frame::End, None));
+        }
         moving.signals.0.moved.notify_one();
         self.state = StreamState::Keyed(connection);
         self.write_backlog();
@@ -867,8 +876,14 @@ impl FramedStream {
         receipt
     }
 
-    /// Writes what is waiting, before the program ends the session.
+    /// Writes what is waiting and that the session is over. The program ends it now.
     pub(super) async fn flush_moving(&mut self) -> ResultType<()> {
+        if let Some(moving) = &mut self.moving {
+            let is_first = !std::mem::replace(&mut moving.has_said_end, true);
+            if is_first && matches!(self.state, StreamState::Keyed(_)) {
+                self.transmit(Frame::End, None);
+            }
+        }
         let written = async {
             loop {
                 match (&self.moving, &mut self.state) {
@@ -908,7 +923,6 @@ impl WriterAdmission {
 enum Input {
     Frame(BytesMut),
     WriterIsReady,
-    End,
 }
 
 /// `waiting` is the length of a message that the writer had no place for.
@@ -923,7 +937,8 @@ async fn read_frame(state: &mut StreamState, waiting: Option<usize>) -> Result<I
         _ = writer.closed() => Err(Error::new(ErrorKind::BrokenPipe, "TCP writer terminated")),
         frame = connection.read.next() => match frame {
             Some(frame) => frame.map(Input::Frame),
-            None => Ok(Input::End),
+            // After a reset it looks like this too, if the writer was the first to learn of that.
+            None => Err(Error::new(ErrorKind::UnexpectedEof, "It has ended")),
         },
         _ = async {
             match waiting {

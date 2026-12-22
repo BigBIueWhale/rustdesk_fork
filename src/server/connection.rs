@@ -7272,6 +7272,10 @@ impl Connection {
             .try_port_forward_loop(&mut rx_from_cm, &cancellation)
             .await
         {
+            // Otherwise the viewer takes this for an outage, and tells its user so.
+            if let Err(error) = conn.stream.flush_writer().await {
+                log::debug!("#{id}: the viewer does not learn that a tunnel is closed: {error}");
+            }
             conn.on_close(&err.to_string(), false).await;
         }
 

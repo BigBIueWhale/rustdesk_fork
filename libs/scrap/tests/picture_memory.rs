@@ -1,7 +1,7 @@
 //! All decoders share one budget. This is a process of its own, because the test uses the budget up.
 
 use scrap::codec::{EncoderApi, EncoderCfg};
-use scrap::picture_memory::{room, Held};
+use scrap::picture_memory::{room, taken, Held};
 use scrap::vpxcodec::{VpxDecoder, VpxDecoderConfig, VpxEncoder, VpxEncoderConfig, VpxVideoCodecId};
 use scrap::{Error, GoogleImage, ImageFormat, ImageRgb};
 use VpxVideoCodecId::{VP8, VP9};
@@ -37,14 +37,13 @@ fn decode(decoder: &mut VpxDecoder, packets: &[Vec<u8>], rgb: &mut ImageRgb) -> 
 
 #[test]
 fn decoders_stay_inside_of_one_budget_and_give_it_back() {
-    let all = room();
-    assert!(all > 1024 * MIB, "the budget of this computer is only {} MiB", all / MIB);
+    assert!(room() > 1024 * MIB, "the budget of this computer is only {} MiB", room() / MIB);
     for codec in [VP8, VP9] {
         let (small, large) = (stream(codec, 640, 480, 3), stream(codec, 3840, 2160, 30));
         let mut first = decoder(codec);
         let mut rgb = ImageRgb::new(ImageFormat::ABGR, 1);
         assert_eq!(decode(&mut first, &large, &mut rgb).unwrap(), (3840, 2160));
-        let used = all - room();
+        let used = taken();
         println!("{codec:?} 3840x2160 holds {} MiB, the picture itself included", used / MIB);
         assert!(used > 3840 * 2160 * 4 + 2 * 3840 * 2160 * 3 / 2 && used < 180 * MIB, "{}", used);
 
@@ -64,11 +63,11 @@ fn decoders_stay_inside_of_one_budget_and_give_it_back() {
         // A smaller picture takes less, not what the largest one took.
         drop((second, second_rgb));
         assert_eq!(decode(&mut first, &small, &mut rgb).unwrap(), (640, 480));
-        assert!(all - room() < 10 * MIB, "{codec:?} still holds {} MiB", (all - room()) / MIB);
+        assert!(taken() < 10 * MIB, "{codec:?} still holds {} MiB", taken() / MIB);
         drop(first);
         rgb.clear();
-        assert_eq!(room(), all);
+        assert_eq!(taken(), 0);
     }
-    assert!(Held::default().resize(all + 1).is_err());
-    assert_eq!(room(), all);
+    assert!(Held::default().resize(usize::MAX).is_err());
+    assert_eq!(taken(), 0);
 }

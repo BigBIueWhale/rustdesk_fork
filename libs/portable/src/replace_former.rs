@@ -421,9 +421,13 @@ impl Update {
             if former.number < 6 {
                 self.copy_former_settings()?;
             }
-            // The first attempt may only undo what a power cut has interrupted.
+            // The former release has not waited until its password was on the disk, and may need it again.
+            write_everything(&former.folder)?;
             let code = self.install(former).or_else(|err| {
                 self.log(&err);
+                // A power cut may have interrupted an attempt before this one. Windows Installer has undone it now. If it
+                // was the removal of hardened.5, its files are gone, and its package cannot be removed without them.
+                self.attempt(copy_folder(&self.folder.join(FORMER), &former.folder));
                 self.install(former)
             })?;
             write_everything(&former.folder)?;
@@ -439,10 +443,16 @@ impl Update {
         let folder = self.folder.join(SETTINGS);
         fs::create_dir_all(&folder).map_err(|err| format!("failed to create {}: {err}", folder.display()))?;
         for name in SETTINGS_FILES {
+            // After a power cut the first copy is better than the file itself, which may not have been on the disk.
+            if folder.join(name).exists() {
+                continue;
+            }
             if let Some(mut file) = open_former_settings(name)? {
                 let mut content = Vec::new();
                 file.read_to_end(&mut content).map_err(|err| format!("{name} cannot be read: {err}"))?;
-                write_file(&folder.join(name), &content)?;
+                let unfinished = folder.join("unfinished");
+                write_file(&unfinished, &content)?;
+                fs::rename(&unfinished, folder.join(name)).map_err(|err| format!("{name} cannot be copied: {err}"))?;
             }
         }
         Ok(())
@@ -569,15 +579,20 @@ fn remove_former_settings(name: &str) -> Result<(), String> {
         .map_err(|err| format!("the former settings cannot be deleted: {err}"))
 }
 
-/// Whatever Windows still has only in its memory: changes of the registry, and the files of Windows Installer.
+/// Whatever Windows still has only in its memory: changes of the registry, the files of Windows Installer, and those of
+/// the former release.
 fn write_everything(folder: &Path) -> Result<(), String> {
     write_registry()?;
-    let drive = folder.to_string_lossy().chars().take(2).collect::<String>();
-    fs::OpenOptions::new()
-        .write(true)
-        .open(format!(r"\\.\{drive}"))
-        .and_then(|drive| drive.sync_all())
-        .map_err(|err| format!("the drive {drive} cannot be written: {err}"))
+    let drive = |path: &Path| path.to_string_lossy().chars().take(2).collect::<String>();
+    let drives = [drive(folder), drive(&system_program("")?)];
+    for drive in &drives[..if drives[0].eq_ignore_ascii_case(&drives[1]) { 1 } else { 2 }] {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(format!(r"\\.\{drive}"))
+            .and_then(|drive| drive.sync_all())
+            .map_err(|err| format!("the drive {drive} cannot be written: {err}"))?;
+    }
+    Ok(())
 }
 
 /// Ends the installed program with all its windows. One that goes on would keep files in use, and a server that hangs

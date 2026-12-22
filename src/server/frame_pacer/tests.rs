@@ -753,6 +753,8 @@ mod two_viewers {
     use crate::server::video_qos::VideoQoS;
 
     const ROUND_TRIP: f64 = 0.020;
+    /// A window takes a picture only when its screen shows the next one.
+    const SCREEN: f64 = 1.0 / 60.0;
     /// Until then the desktop is still and changes twice in a second. Then a video plays.
     const VIDEO_FROM: f64 = 10.0;
     const SECONDS: f64 = 40.0;
@@ -789,6 +791,8 @@ mod two_viewers {
         /// When its decoder can take the next frame, and when its window has drawn the last picture.
         decoded: f64,
         drawn: f64,
+        /// What its decoder has not taken yet.
+        waiting: VecDeque<u64>,
         shown: Vec<(f64, f64)>,
     }
 
@@ -806,6 +810,7 @@ mod two_viewers {
                 lets_capture_go_on: false,
                 decoded: 0.0,
                 drawn: 0.0,
+                waiting: VecDeque::new(),
                 shown: Vec::new(),
             }
         }
@@ -908,17 +913,22 @@ mod two_viewers {
                     let viewer = &mut viewers[index];
                     let takes = viewer.decoded.max(now);
                     let work = (viewer.work)(takes);
-                    viewer.decoded = (takes + work.decoding_ms / 1000.0).max(viewer.drawn);
+                    let taken_by_window = (takes + work.decoding_ms / 1000.0).max(viewer.drawn);
+                    viewer.decoded = (taken_by_window / SCREEN).ceil() * SCREEN;
                     viewer.drawn = viewer.decoded + work.drawing_ms / 1000.0;
                     viewer.shown.push((viewer.drawn, captured));
                     let is_taken = takes == now;
-                    let taken = if is_taken { generation } else { generation - 1 };
+                    if !is_taken {
+                        viewer.waiting.push_back(generation);
+                    }
+                    let taken = viewer.waiting.front().map_or(generation, |oldest| oldest - 1);
                     push(&mut events, now + ROUND_TRIP / 2.0, Event::Receipt { viewer: index, display, generation, taken });
                     if !is_taken {
                         push(&mut events, takes, Event::Takes { viewer: index, display, generation });
                     }
                 }
                 Event::Takes { viewer: index, display, generation } => {
+                    viewers[index].waiting.pop_front();
                     let told = Event::Receipt { viewer: index, display, generation: 0, taken: generation };
                     push(&mut events, now + ROUND_TRIP / 2.0, told);
                 }
@@ -1000,7 +1010,7 @@ mod two_viewers {
             let settled = VIDEO_FROM + 5.0;
             let late = key_frames.iter().filter(|time| **time > settled).count();
             let [fast, slow] = [0, 1].map(|index| viewers[index].measured(settled));
-            let could = 1000.0 / slow_ms;
+            let could = 1.0 / ((slow_ms / 1000.0 / SCREEN).ceil() * SCREEN);
             let line = format!(
                 "{slow_ms} ms: slow {:.0} ms old, {:.1} of {could:.1}/s, fast {:.0} ms old, {:.1}/s; {late} key frames",
                 slow.0, slow.1, fast.0, fast.1
@@ -1061,13 +1071,24 @@ mod two_viewers {
     #[test]
     fn a_window_that_draws_slowly_shows_fresh_pictures_at_its_own_rate() {
         let mut lines = Vec::new();
-        for drawing_ms in [50.0, 120.0, 300.0] {
-            let mut viewers = [Viewer::new(1, move |_| Work { decoding_ms: 2.0, drawing_ms })];
+        for (decoding_ms, drawing_ms) in [(2.0, 2.0), (3.0, 14.0), (10.0, 14.0), (3.0, 20.0), (15.0, 30.0), (2.0, 50.0), (2.0, 120.0), (2.0, 300.0)] {
+            let mut viewers = [Viewer::new(1, move |_| Work { decoding_ms, drawing_ms })];
             simulate(&mut viewers);
             let (oldest, rate) = viewers[0].measured(VIDEO_FROM + 5.0);
-            let could = 1000.0 / drawing_ms;
-            let good = rate > 0.8 * could.min(30.0) && oldest < 100.0 + 3.5 * drawing_ms;
-            lines.push((good, format!("{drawing_ms} ms: {rate:.1} of {could:.1} a second, {oldest:.0} ms old at most")));
+            let could = (1.0 / ((drawing_ms / 1000.0 / SCREEN).ceil() * SCREEN)).min(WANTED as f64);
+            let good = rate > if could < 29.0 { 0.8 * could } else { 28.0 } && oldest < 100.0 + 3.7 * drawing_ms;
+            lines.push((good, format!("{decoding_ms} and {drawing_ms} ms: {rate:.1} of {could:.1} a second, {oldest:.0} ms old at most")));
+        }
+        // On a busy computer one picture takes much longer than the next.
+        for (least_ms, most_ms, least_rate) in [(5.0, 30.0, 28.5), (10.0, 45.0, 24.0), (10.0, 60.0, 19.0), (50.0, 150.0, 8.0)] {
+            let mut viewers = [Viewer::new(1, move |now| {
+                let random = (now * 12_989.8).sin() * 43_758.5;
+                Work { decoding_ms: 3.0, drawing_ms: least_ms + (most_ms - least_ms) * (random - random.floor()) }
+            })];
+            simulate(&mut viewers);
+            let (oldest, rate) = viewers[0].measured(VIDEO_FROM + 5.0);
+            let good = rate > least_rate && oldest < 100.0 + 3.5 * most_ms;
+            lines.push((good, format!("between {least_ms} and {most_ms} ms: {rate:.1} a second, {oldest:.0} ms old at most")));
         }
         let text = lines.iter().map(|(_, line)| line.as_str()).collect::<Vec<_>>().join("\n");
         assert!(lines.iter().all(|(good, _)| *good), "\n{text}");

@@ -4,6 +4,7 @@ use crate::{
     ui_session_interface::{InvokeUiSession, Session},
 };
 use flutter_rust_bridge::StreamSink;
+use scrap::picture_memory::Held;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use hbb_common::libloading::{Library, Symbol};
 use hbb_common::{
@@ -1081,6 +1082,13 @@ fn ui_rgba_frame(pixels: &[u8], info: RgbaFrameInfo) -> Vec<u8> {
     frame
 }
 
+/// How many copies of a picture a window can hold when Dart draws it: three here, and in Dart and the engine those that are
+/// on their way and the image that is shown.
+const IMAGE_COPIES: usize = 8;
+/// The same for a native texture: the picture that is being copied, the one that waits, the one that is shown, and the
+/// texture itself.
+const TEXTURE_COPIES: usize = 4;
+
 #[derive(Default)]
 struct RgbaData {
     // `data` is immutable while `valid` is true. The exact publication token atomically takes an
@@ -1097,6 +1105,7 @@ struct RgbaData {
     // Empty reusable capacity from the previously published frame. This avoids allocating a third
     // frame buffer each time a delayed consumer catches up; it never represents queued work.
     spare: Vec<u8>,
+    held: Held,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -1246,6 +1255,7 @@ struct DisplaySessionInfo {
     texture_rgba_ptr: TextureRgbaPtr,
     size: (usize, usize),
     render_notified: bool,
+    held: Held,
 }
 
 // Video Texture Renderer in Flutter
@@ -1331,6 +1341,7 @@ impl VideoRenderer {
                     texture_rgba_ptr: usize::default(),
                     size: (width, height),
                     render_notified: false,
+                    held: Default::default(),
                 },
             );
             false
@@ -1391,6 +1402,7 @@ impl VideoRenderer {
                     texture_rgba_ptr: ptr,
                     size: (0, 0),
                     render_notified: false,
+                    held: Default::default(),
                 },
             );
         }
@@ -1398,16 +1410,21 @@ impl VideoRenderer {
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    pub fn on_rgba<F>(&self, display: usize, rgba: &scrap::ImageRgb, notify: F) -> bool
+    pub fn on_rgba<F>(
+        &self,
+        display: usize,
+        rgba: &scrap::ImageRgb,
+        notify: F,
+    ) -> scrap::Result<()>
     where
         F: FnOnce() -> bool,
     {
         let mut write_lock = self.map_display_sessions.write().unwrap();
         let Some(info) = write_lock.get_mut(&display) else {
-            return false;
+            return Ok(());
         };
         if info.texture_rgba_ptr == usize::default() {
-            return false;
+            return Ok(());
         }
 
         if info.size.0 != rgba.w || info.size.1 != rgba.h {
@@ -1421,12 +1438,13 @@ impl VideoRenderer {
             // Peer info's handling is async and may be late than video frame's handling
             // Allow peer info not set, but not allow wrong width/height for correct local cursor position
             if info.size != (0, 0) {
-                return false;
+                return Ok(());
             }
         }
         let Some(func) = &self.on_rgba_func else {
-            return false;
+            return Ok(());
         };
+        info.held.resize(rgba.raw.len() * TEXTURE_COPIES)?;
         let frame_admitted = unsafe {
             func(
                 info.texture_rgba_ptr as _,
@@ -1437,7 +1455,8 @@ impl VideoRenderer {
                 rgba.align() as _,
             ) != 0
         };
-        commit_first_texture_notification(&mut info.render_notified, frame_admitted, notify)
+        commit_first_texture_notification(&mut info.render_notified, frame_admitted, notify);
+        Ok(())
     }
 
     pub fn reset_all_display_notification(&self) {
@@ -2362,18 +2381,19 @@ impl InvokeUiSession for FlutterHandler {
 
     #[inline]
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb) {
+    fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb) -> scrap::Result<()> {
         let use_texture_render = self.use_texture_render.load(Ordering::Relaxed);
-        self.on_rgba_flutter_texture_render(use_texture_render, display, rgba);
+        self.on_rgba_flutter_texture_render(use_texture_render, display, rgba)?;
         if !use_texture_render {
-            self.on_rgba_soft_render(display, rgba);
+            self.on_rgba_soft_render(display, rgba)?;
         }
+        Ok(())
     }
 
     #[inline]
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb) {
-        self.on_rgba_soft_render(display, rgba);
+    fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb) -> scrap::Result<()> {
+        self.on_rgba_soft_render(display, rgba)
     }
 
     fn bind_initial_display_owner(
@@ -2721,7 +2741,11 @@ impl InvokeUiSession for FlutterHandler {
 
 impl FlutterHandler {
     #[inline]
-    fn on_rgba_soft_render(&self, display: usize, rgba: &mut scrap::ImageRgb) {
+    fn on_rgba_soft_render(
+        &self,
+        display: usize,
+        rgba: &mut scrap::ImageRgb,
+    ) -> scrap::Result<()> {
         // Give a chance for plugins or etc to hook a rgba data.
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         for (key, hook) in self.hooks.read().unwrap().iter() {
@@ -2751,9 +2775,18 @@ impl FlutterHandler {
             height: rgba.h,
             refresh_requests: self.refresh_requests.load(Ordering::Acquire),
         };
+        for session_id in &session_ids {
+            let key = (*session_id, display);
+            let mut mailboxes = self.display_rgbas.write().unwrap();
+            let held = &mut mailboxes.entry(key).or_default().held;
+            if let Err(error) = held.resize(rgba.raw.len() * IMAGE_COPIES) {
+                mailboxes.remove(&key);
+                return Err(error);
+            }
+        }
         let notifications = self.offer_rgba_to_sessions(&session_ids, display, &mut rgba.raw, info);
         if notifications.is_empty() {
-            return;
+            return Ok(());
         }
 
         let mut failed = Vec::new();
@@ -2777,6 +2810,7 @@ impl FlutterHandler {
                 mailboxes.remove(&(session_id, display));
             }
         }
+        Ok(())
     }
 
     #[inline]
@@ -2786,7 +2820,7 @@ impl FlutterHandler {
         use_texture_render: bool,
         display: usize,
         rgba: &mut scrap::ImageRgb,
-    ) {
+    ) -> scrap::Result<()> {
         for (_, session) in self.session_handlers.read().unwrap().iter() {
             if !session.displays.contains(&display) {
                 continue;
@@ -2797,9 +2831,10 @@ impl FlutterHandler {
                 };
                 session
                     .renderer
-                    .on_rgba(display, rgba, || stream.add(EventToUI::Texture(display)));
+                    .on_rgba(display, rgba, || stream.add(EventToUI::Texture(display)))?;
             }
         }
+        Ok(())
     }
 }
 

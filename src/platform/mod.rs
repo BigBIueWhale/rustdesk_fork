@@ -11,9 +11,8 @@ pub mod windows;
 #[cfg(windows)]
 pub mod win_device;
 
-#[cfg(any(windows, test))]
-#[path = "windows/restarts.rs"]
-mod windows_restarts;
+#[cfg(any(windows, target_os = "linux", test))]
+mod restarts;
 
 #[cfg(target_os = "macos")]
 pub mod macos;

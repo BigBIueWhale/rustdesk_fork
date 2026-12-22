@@ -145,6 +145,16 @@ pub(crate) fn news(kind: Kind) -> Message {
     message
 }
 
+/// Whether the peer has copied something, or brings it.
+#[cfg(target_os = "android")]
+pub(crate) fn tells_of_copy(message: &Message) -> bool {
+    match &message.union {
+        Some(message::Union::ClipboardNews(news)) => news.kind.enum_value() == Ok(Kind::Copied),
+        Some(message::Union::ClipboardPart(_)) => true,
+        _ => is_clip(message),
+    }
+}
+
 /// Whether a message brings a clip.
 pub(crate) fn is_clip(message: &Message) -> bool {
     use message::Union::{Clipboard, MultiClipboards};
@@ -494,7 +504,7 @@ impl Inbox {
             match news.kind.enum_value() {
                 Ok(Kind::Copied) => self.gate.announced(),
                 Ok(Kind::Nothing) => self.gate.nothing(),
-                // For the viewer.
+                // For the viewer, or `Wanted` for a phone.
                 _ => return Some(message),
             }
             return None;

@@ -103,7 +103,8 @@ elif [ "$REQUEST" = --flutter-peer-archives ] \
     readonly VM_TIMEOUT_SECONDS=300
     readonly OVERLAY_SIZE=8G
     readonly VM_MEMORY=4096
-elif [ "$REQUEST" = --fixed-archives ] || [ "$REQUEST" = --vcpkg-distfiles ]; then
+elif [ "$REQUEST" = --fixed-archives ] || [ "$REQUEST" = --vcpkg-distfiles ] \
+     || [ "$REQUEST" = --maintenance-stage-android-emulator-inputs ]; then
     readonly VM_TIMEOUT_SECONDS=1800
     readonly OVERLAY_SIZE=8G
     readonly VM_MEMORY=4096

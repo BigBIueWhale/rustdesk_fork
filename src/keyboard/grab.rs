@@ -246,6 +246,8 @@ trait Sessions {
     /// What to send for a key. This may ask the X11 server.
     fn encode(&self, session: &Self::Session, event: &Event) -> ResultType<Vec<Self::Message>>;
     fn send(&self, session: &Self::Session, message: Self::Message);
+    /// The user has gone from the window of this session to another one.
+    fn lost_focus(&self, _id: SessionID) {}
 }
 
 struct Grabber<'a, K, S: Sessions> {
@@ -375,6 +377,9 @@ impl<'a, K: Keyboard, S: Sessions> Grabber<'a, K, S> {
     /// anything. A window that still has the focus gets the keyboard again in the next turn.
     fn focus_moved(&mut self) -> ResultType<()> {
         self.focus = None;
+        if let (Some(owner), Some(_)) = (self.owner, self.grabbed_at) {
+            self.sessions.lost_focus(owner);
+        }
         self.release_held();
         self.release_grab()
     }
@@ -922,6 +927,12 @@ mod viewer {
 
         fn send(&self, session: &FlutterSession, message: Message) {
             session.send(Data::Message(message));
+        }
+
+        fn lost_focus(&self, id: SessionID) {
+            if let Some(session) = self.find(id) {
+                session.ask_for_phone_clip();
+            }
         }
     }
 }

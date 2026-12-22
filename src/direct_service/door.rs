@@ -3,16 +3,23 @@
 //! The server child is replaced when the desktop moves to another session and when something goes
 //! wrong with it. If each child opened the port itself, any local program could take it in between
 //! and keep the owner out, and whoever connected at that moment was refused. So the service opens
-//! the port and gives every child the same socket. A connection that arrives while there is no
-//! child waits in the queue of the kernel, and the next child serves it.
+//! the port. A connection that arrives while there is no child waits in the queue of the kernel, and
+//! the next child serves it.
 //!
-//! The service never accepts a connection. It opens the port only while a password is stored. Who
-//! may come in is decided by the child, with the password that the service gave it.
+//! On Windows every child gets the same socket. On Linux the child belongs to the user of the desktop,
+//! who could keep that socket for good, so the service gives it the accepted connections instead.
+//!
+//! The service reads nothing from a connection. It opens the port only while a password is stored.
+//! Who may come in is decided by the child, with the password that the service gave it.
 
-use hbb_common::log;
+use hbb_common::{
+    config::{self, Config},
+    log,
+};
 use std::{
     io,
     net::TcpListener,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -21,21 +28,45 @@ const REPORT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DoorState {
-    Open,
-    NoPassword,
+    Open = 1,
+    NoPassword = 2,
     /// Another program has the port, or the system refuses it.
-    Unavailable,
+    Unavailable = 3,
+}
+
+#[cfg(target_os = "linux")]
+impl DoorState {
+    pub(crate) fn from_byte(byte: u8) -> Option<Self> {
+        [Self::Open, Self::NoPassword, Self::Unavailable]
+            .into_iter()
+            .find(|state| *state as u8 == byte)
+    }
+}
+
+/// Whether anybody may connect at all: there is a password, and the program does not only connect to
+/// others.
+pub(crate) fn is_wanted() -> bool {
+    Config::has_permanent_password() && !config::is_outgoing_only()
 }
 
 #[derive(Default)]
 pub(crate) struct Door {
-    listener: Option<TcpListener>,
+    listener: Option<Arc<TcpListener>>,
     has_password: bool,
     next_attempt: Option<Instant>,
     next_report: Option<Instant>,
 }
 
 impl Door {
+    /// Begins with a port that is open already.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with(listener: Option<TcpListener>) -> Self {
+        Self {
+            listener: listener.map(Arc::new),
+            ..Self::default()
+        }
+    }
+
     /// Opens the port when there is a password, and closes it when there is none. Returns whether
     /// that changed anything. The child that runs has no use then: it has no socket, or one that
     /// must not stay open.
@@ -56,7 +87,7 @@ impl Door {
         match open() {
             Ok(listener) => {
                 log::info!("The service holds the public port open");
-                self.listener = Some(listener);
+                self.listener = Some(Arc::new(listener));
                 self.next_attempt = None;
                 self.next_report = None;
                 true
@@ -75,7 +106,7 @@ impl Door {
         }
     }
 
-    pub(crate) fn listener(&self) -> Option<&TcpListener> {
+    pub(crate) fn listener(&self) -> Option<&Arc<TcpListener>> {
         self.listener.as_ref()
     }
 
@@ -89,11 +120,13 @@ impl Door {
 }
 
 /// A port that is reserved for us in the system.
+#[cfg(any(windows, test))]
 #[derive(Default)]
 pub(crate) struct ReservedPort {
     failing_since: Option<Instant>,
 }
 
+#[cfg(any(windows, test))]
 impl ReservedPort {
     const PATIENCE: Duration = Duration::from_secs(60);
 

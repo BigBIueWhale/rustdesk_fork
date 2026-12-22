@@ -226,6 +226,11 @@ class _RemotePageState extends State<RemotePage>
       _ffi.inputModel.enterOrLeave(false);
     }
     stateGlobal.isFocused.value = false;
+    // The grab on Linux takes the focus as soon as the pointer enters. Its thread asks when the user
+    // really goes to another window.
+    if (!isLinux || isInputSourceFlutter) {
+      bind.sessionAskForPhoneClip(sessionId: sessionId);
+    }
 
     // When window loses focus, temporarily release relative mouse mode constraints
     // to allow user to interact with other applications normally.
@@ -632,6 +637,7 @@ class _RemotePageState extends State<RemotePage>
 
     _cursorOverImage.value = false;
     _firstEnterImage.value = false;
+    bind.sessionAskForPhoneClip(sessionId: sessionId);
     if (_onEnterOrLeaveImage4Toolbar != null) {
       try {
         _onEnterOrLeaveImage4Toolbar!(false);

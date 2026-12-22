@@ -658,10 +658,10 @@ about the network that were corrected and have not run again. The rest of this l
 4. A folder in `ProgramData` that somebody has planted before the installation, with links or open handles, and a planted `msi.dll` beside the
    setup.
 5. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
-6. For `hardened.8`: a Ctrl+P that the remote user types, for example to print, ends privacy mode. The screen of the computer is then
+6. A Ctrl+P that the remote user types, for example to print, ends privacy mode. The screen of the computer is then
    visible to everybody there, and the program does not get the keys.
-7. For `hardened.8`: if the server process is killed while the wallpaper is hidden, the desktop stays black.
-8. For `hardened.8`: a connection manager counts as reached only when it has answered the login. The 45 seconds double after each
+7. If the server process is killed while the wallpaper is hidden, the desktop stays black.
+8. A connection manager counts as reached only when it has answered the login. The 45 seconds double after each
    replacement, so that a slow computer does not lose its manager every time.
 
 Known limits:

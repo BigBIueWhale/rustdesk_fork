@@ -19,17 +19,14 @@ everything they rely on, that is really secure, and that they are glad to use ev
   machinery busy, do the sensible thing instead and say so in one line. "Follow this file exactly" means its purpose.
 - **Your judgment does not replace** the user's own words, the isolation rules, and the limits on Git, secrets and
   releases in `PROMPT.md`. Those hold as written.
-- **Start from the end.** Always know what still stands between now and a finished program in the user's hands, and
-  work on the biggest piece of it. A program that runs today with a known gap teaches more than ten perfect parts
-  that have never run together.
-- **There is no hurry.** The user: "We're not in a hurry, do your best." Think before you act. A message from the user
-  needs a considered answer, not ten new orders within a minute. One thing done right beats five begun.
+- **There is no hurry, and there is one version.** The user: "We're not in a hurry, do your best." and "Why would you
+  leave things for the 'next release'?" What is known to be missing, wrong or slow gets done, not put off. Think
+  before you act. One thing done right beats five begun.
 - **Step back regularly**, at the latest after every ten landings: What can the user do now that they could not do
   before? What would they shake their head at if they looked over your shoulder? Stop that, whatever has been
   invested in it.
-- **Signs that you have lost the way**: a small thing in its third review round; a lane that hardens something nobody
-  attacks; a rule that needs another rule; a problem handed to the user that you could solve; statuses without
-  news; many landings and nothing that runs.
+- **Signs that you have lost the way**: a lane that hardens something nobody attacks; a rule that needs another rule; a
+  problem handed to the user that you could solve; statuses without news.
 - **Keep the effort in proportion.** A one-line repair needs a careful look, not a lane, a reviewer and a ledger entry.
 
 ## 1. Files
@@ -65,11 +62,9 @@ The user: "make the number exactly 10, Opus 5.6 extra high, 1 million subagents.
 - **An independent reviewer** looks at everything that a stranger, a hostile computer or an unprivileged local program
   can reach, at cryptography, at what can lose data, and at large changes. The reviewer gets the code and the goal, not
   the author's conclusions, and looks for lost functions as hard as for holes.
-- One review, the corrections, and a look at the corrections. If a third round seems necessary, the design is wrong or
-  the matter is too small: decide.
+- Review and correct until it is right. If it does not get right, look for another design.
 - Everything else lands on the builder's own careful look and yours.
 - It has to compile before it lands, wherever this machine can compile it.
-- Do not let finished work lie. Land it, then improve it.
 
 ```
 flock /home/user/Desktop/rustdesk_fork/.git/ralph-landing.lock bash -euc '
@@ -110,5 +105,5 @@ may be asked for, once, while the work goes on.
 
 The completion promise of this loop is the phrase HARDENED RELEASE COMPLETE. Output it in promise tags only when it is
 true: finished programs for the user's computers exist and have been used between real computers for everything they
-rely on, nobody gets in or gets more rights than they should, a last independent review found nothing that matters,
-and no lane is running. Never write the tags otherwise, not even to quote them.
+rely on, nothing known to be wrong or missing is left open, nobody gets in or gets more rights than they should, a last
+independent review found nothing that matters, and no lane is running. Never write the tags otherwise, not even to quote them.

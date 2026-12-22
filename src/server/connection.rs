@@ -5024,7 +5024,7 @@ mod cm_process_generation_tests {
         let state = StdMutex::new(None);
         let launches = AtomicUsize::new(0);
         let reaps = Arc::new(AtomicUsize::new(0));
-        let launch = |_: &str| {
+        let launch = || {
             let identity = launches.fetch_add(1, Ordering::SeqCst) as u64 + 1;
             Ok(FakeCmProcess {
                 identity,

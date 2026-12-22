@@ -16,6 +16,8 @@ object FFI {
     external fun releaseService(service: Context): Boolean
     external fun setMobileAtRestStorageKey(key: ByteArray): Boolean
     external fun onAppStart(ctx: Context): Boolean
+    external fun startBeforeUnlock(value: ByteArray): Boolean
+    external fun passwordValue(): ByteArray?
     external fun setSharedStorageDirectory(path: String)
     external fun setClipboardManager(clipboardManager: RdClipboardManager)
     external fun startServer(service: Context): Long

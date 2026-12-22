@@ -18,6 +18,7 @@ pub use tokio_util;
 pub const VIDEO_FRAME_RECEIPT_VERSION: u32 = 1;
 pub mod cpace;
 pub mod socket_client;
+pub mod moving_session;
 pub mod tcp;
 #[cfg(test)]
 #[path = "../../../scripts/fixtures/tcp-constructor-before-resolution-boundary.rs"]

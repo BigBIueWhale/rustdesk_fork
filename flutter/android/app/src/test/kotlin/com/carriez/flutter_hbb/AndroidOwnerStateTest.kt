@@ -468,6 +468,72 @@ private fun aCopyOfARecordingIsWholeOrGone() {
     }
 }
 
+/** A folder with the files [there], or one that cannot be read. New files fail as [failing] says. */
+private class FakeCopyFolder(
+    private val there: Map<String, Long>?,
+    private val failing: Map<String, Set<String>> = emptyMap(),
+) : CopyFolder {
+    val copies = linkedMapOf<String, FakeCopyTarget>()
+
+    override fun sizes(): Map<String, Long> = there ?: throw IOException("folder")
+    override fun create(name: String): CopyTarget {
+        val steps = failing[name].orEmpty()
+        if ("create" in steps) {
+            throw IOException("create")
+        }
+        return FakeCopyTarget(0, steps).also { copies[name] = it }
+    }
+}
+
+private fun allRecordingsAreSavedIndependently() {
+    val recording = byteArrayOf(7)
+    fun saveAll(names: List<String>, folder: FakeCopyFolder): String = copyAllRecordings(
+        names,
+        { name -> FinishedRecording(1, recording::inputStream).takeIf { name != "in use" } },
+        folder,
+    )
+
+    val folder = FakeCopyFolder(
+        mapOf("there" to 1L, "incomplete" to 0L),
+        mapOf("refused" to setOf("create"), "full" to setOf("write"), "stuck" to setOf("write", "delete")),
+    )
+    expectOwner(
+        saveAll(listOf("refused", "full", "stuck", "in use", "there", "new", "incomplete"), folder).lines() == listOf(
+            "Copies saved: {2}.",
+            "Already in the folder: {1}.",
+            "Not copied, in use or deleted: {1}.",
+            "Not saved: {3}.",
+            "Check the folder: an incomplete file can be left there, and its name can end in \".part\".",
+            "If you chose a cloud service, check there that the upload has finished.",
+        ),
+        "the outcome of saving all recordings was told wrongly",
+    )
+    expectOwner(
+        folder.copies.keys.toList() == listOf("full", "stuck", "new", "incomplete"),
+        "the wrong recordings were copied: ${folder.copies.keys}",
+    )
+    for (name in listOf("new", "incomplete")) {
+        expectOwner(
+            folder.copies.getValue(name).content.toByteArray().contentEquals(recording),
+            "a failed copy kept $name back",
+        )
+    }
+
+    val again = FakeCopyFolder(mapOf("there" to 1L))
+    expectOwner(
+        saveAll(listOf("there"), again) == "Copies saved: {0}.\nAlready in the folder: {1}.",
+        "a second attempt was told wrongly",
+    )
+    expectOwner(again.copies.isEmpty(), "a recording was saved twice")
+
+    val unreadable = FakeCopyFolder(null)
+    expectOwner(
+        saveAll(listOf("new"), unreadable) == "No copy was saved, because the folder cannot be read.",
+        "an unreadable folder was told wrongly",
+    )
+    expectOwner(unreadable.copies.isEmpty(), "a file was made in an unreadable folder")
+}
+
 fun main() {
     connectionTypePolicyIsClosedAndExact()
     captureOwnersRejectStaleAndUnauthorizedDemand()
@@ -480,6 +546,7 @@ fun main() {
     injectedInputNeverReachesConsent()
     startsWaitOnlyForAnEndingListener()
     aCopyOfARecordingIsWholeOrGone()
-    check(ownerAssertions == 304) { "owner-state assertion inventory changed: $ownerAssertions" }
-    println("ANDROID_OWNER_STATE_TEST=pass scenarios=11 assertions=$ownerAssertions kotlin=2.0.21")
+    allRecordingsAreSavedIndependently()
+    check(ownerAssertions == 312) { "owner-state assertion inventory changed: $ownerAssertions" }
+    println("ANDROID_OWNER_STATE_TEST=pass scenarios=12 assertions=$ownerAssertions kotlin=2.0.21")
 }

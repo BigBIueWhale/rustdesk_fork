@@ -206,20 +206,31 @@ class MainActivity : FlutterActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         when (requestCode) {
             REQ_PERMISSION -> finishPermissionRequest()
-            REQ_SAVE_RECORDING ->
-                copyRecordingTo(if (resultCode == RESULT_OK) data?.data else null)
+            REQ_SAVE_RECORDING, REQ_SAVE_ALL_RECORDINGS ->
+                copyRecordingsTo(
+                    if (resultCode == RESULT_OK) data?.data else null,
+                    all = requestCode == REQ_SAVE_ALL_RECORDINGS,
+                )
             else -> super.onActivityResult(requestCode, resultCode, data)
         }
     }
 
     /** Answers with the text of a [CopyOutcome]. */
     private fun saveRecordingCopy(name: String?, result: MethodChannel.Result) {
-        if (name == null || copyListener != null || Recordings.finished(this, name) == null) {
+        if (name == null || Recordings.finished(this, name) == null) {
+            result.success(CopyOutcome.FAILED.text)
+            return
+        }
+        askWhereToCopy(Recordings.chooseTarget(name), REQ_SAVE_RECORDING, name, result)
+    }
+
+    private fun askWhereToCopy(dialog: Intent, requestCode: Int, name: String?, result: MethodChannel.Result) {
+        if (copyListener != null) {
             result.success(CopyOutcome.FAILED.text)
             return
         }
         try {
-            startActivityForResult(Recordings.chooseTarget(name), REQ_SAVE_RECORDING)
+            startActivityForResult(dialog, requestCode)
             recordingToCopy = name
             copyListener = result
         } catch (e: ActivityNotFoundException) {
@@ -228,35 +239,36 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun copyRecordingTo(target: Uri?) {
+    private fun copyRecordingsTo(target: Uri?, all: Boolean) {
         val name = recordingToCopy
         val listener = copyListener
         recordingToCopy = null
         if (target == null) {
-            tellCopyOutcome(CopyOutcome.CANCELLED, listener)
+            tellCopyOutcome(CopyOutcome.CANCELLED.text, listener)
             return
         }
         val context = applicationContext
         thread(name = "save-recording") {
-            val outcome = Recordings.copy(context, name, target)
+            val outcome =
+                if (all) Recordings.copyAll(context, target) else Recordings.copy(context, name, target).text
             runOnUiThread { tellCopyOutcome(outcome, listener) }
         }
     }
 
     /**
      * Tells the page that started the copy. That page is gone if Android has recreated this Activity
-     * since, or if the person has closed it.
+     * since, or if the person has closed it. Each line of [outcome] is translated by itself.
      */
-    private fun tellCopyOutcome(outcome: CopyOutcome, listener: MethodChannel.Result?) {
+    private fun tellCopyOutcome(outcome: String, listener: MethodChannel.Result?) {
         if (listener != null && !isDestroyed) {
             copyListener = null
-            listener.success(outcome.text)
+            listener.success(outcome)
             return
         }
-        if (outcome == CopyOutcome.CANCELLED) {
+        if (outcome.isEmpty()) {
             return
         }
-        val text = translate(outcome.text)
+        val text = outcome.lines().joinToString(" ") { translate(it) }
         val activity = running?.takeUnless { it.isFinishing || it.isDestroyed }
         if (activity == null) {
             Toast.makeText(applicationContext, text, Toast.LENGTH_LONG).show()
@@ -572,6 +584,8 @@ class MainActivity : FlutterActivity() {
                 }
                 "recordings" -> result.success(Recordings.list(this))
                 "save_recording_copy" -> saveRecordingCopy(call.arguments as? String, result)
+                "save_all_recordings" ->
+                    askWhereToCopy(Recordings.chooseFolder(), REQ_SAVE_ALL_RECORDINGS, null, result)
                 "delete_recording" -> {
                     val recording = (call.arguments as? String)?.let { Recordings.finished(this, it) }
                     result.success(recording?.delete() == true)

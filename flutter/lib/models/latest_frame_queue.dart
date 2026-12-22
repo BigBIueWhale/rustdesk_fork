@@ -136,6 +136,18 @@ class LatestFrameQueue<Owner, Key, Frame> {
   final Map<Key, int> _activeDrains = {};
   bool _retired = false;
   bool _suspended = false;
+  int _laneGeneration = 0;
+
+  /// Captures lane ownership for the operation that is starting now.
+  ///
+  /// An operation starts synchronously with its lane, so calling this before
+  /// its first await is exact. The returned check becomes false for good once
+  /// suspension, recovery, or retirement detaches the operation, which may then
+  /// finish its engine work but must not publish anything.
+  bool Function() captureLane() {
+    final generation = _laneGeneration;
+    return () => generation == _laneGeneration;
+  }
 
   Future<LatestFrameDisposition> submit(
     Owner expectedOwner,
@@ -384,6 +396,7 @@ class LatestFrameQueue<Owner, Key, Frame> {
   }
 
   void _detachLanes() {
+    _laneGeneration += 1;
     for (final lane in _lanes.values) {
       final waiter = lane.poolWaiter;
       if (waiter != null) {

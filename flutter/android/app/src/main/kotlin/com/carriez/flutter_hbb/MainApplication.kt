@@ -1,7 +1,6 @@
 package com.carriez.flutter_hbb
 
 import android.app.Application
-import android.os.Build
 import android.util.Log
 import ffi.FFI
 
@@ -13,9 +12,7 @@ class MainApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         // LaunchActivity's own process needs neither the storage key nor the native library.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
-            Application.getProcessName() != applicationInfo.processName
-        ) {
+        if (Application.getProcessName() != applicationInfo.processName) {
             return
         }
         Log.d(TAG, "App start")

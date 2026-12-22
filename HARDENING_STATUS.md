@@ -242,14 +242,12 @@ checks and all 74 payload hashes verified. `floating-app-build-27bf28eb.json`
 binds that reusable artifact, four zero listener deltas and exact VM/RAM retirement;
 no native panel scenario ran. PE/linker validation, concurrent logging remain.
 
-**Android permission denial — Kotlin component correction verified.**
-`c868c6eb` delivers ordinary/permanent denial through the exact-request callback,
-preserving grants and OS consent instead of leaving Flutter pending for 120 seconds.
-The unchanged nineteen-case comparison uses real XXPermissions 18.5 and passes
-after both denial failures are reproduced. Evidence and joined cleanup:
-`permission-{before-2b554b43,fixed-c868c6eb}.json`. Actual Android dialogs,
-looper/MethodChannel, complete settings, final APK/device and release acceptance
-remain OPEN; native-workflow work is open above.
+**Android permission requests — platform calls instead of XXPermissions; not compiled, native evidence OPEN.**
+`MainActivity` asks for the microphone, notifications, all-files access and the battery exemption through
+Android's own API and reports the state of the permission itself when it returns. The library, its callback
+adapter and the adapter's test are deleted, so the nineteen-case comparison at `c868c6eb` no longer describes
+the product. Open in an emulator, for each permission: already granted, granted, refused, refused for good,
+granted later in the settings, and the Activity recreated or closed while the system screen is open.
 
 **Floating-panel viewport ownership — Flutter component correction verified.**
 `f08e0ba3` passes each panel's local viewport into position adjustment and
@@ -5125,20 +5123,18 @@ static screen.
 TARGET/PACKAGE/DEVICE EVIDENCE OPEN.** One private serialized status owner publishes only the exact active
 service generation and MediaProjection readiness. Current begin is idempotent, replacement resets
 readiness, stale updates/retirement cannot affect a replacement, and Activity-visible status remains
-observation rather than capture/listener/connection authority. Passive attachment to an existing
-service binds with flags `0`; `BIND_AUTO_CREATE` is used only for explicit initialization when no status
-is published. Dart Start/Stop requests have one bounded in-flight latch and never overwrite observed status;
+observation rather than capture/listener/connection authority. Nothing binds to the service; it exists
+only while it is started. Dart Start/Stop requests have one bounded in-flight latch and never overwrite observed status;
 current native snapshots and lifecycle publications alone change that observation, identical observations do
-not rebuild, and MediaProjection status cannot re-enter Start. Explicit Stop contains the framework request and
-always attempts Activity unbinding even if `Context.stopService` throws; absent, removed, and uncertain bindings
-remain distinct, uncertain bookkeeping is retained for retry, and failure stays visible. The sole resource
+not rebuild, and MediaProjection status cannot re-enter Start. Explicit Stop is the framework request alone, and
+its failure stays visible. The sole resource
 teardown remains `MainService.onDestroy`. The duplicate callable `destroy()`/plain `stopSelf()` path,
 generationless companion booleans, and dead clipboard capture-status replica are absent; the internal exact-
 failed-start `stopSelfResult(startId)` path remains intentional. One historical confined run compiled and executed
 the exact production status owner with the now-deleted standalone driver; no retained Kotlin unit or instrumentation
 regression currently covers it. The focused Flutter regression is authored and wired but unexecuted here;
 the native emulator baseline now exercises installed Activity start, observed projection-ready status, passive
-task removal/reopen, and Force Stop finality. Explicit Stop, uncertain binding, failed start, service replacement,
+task removal/reopen, and Force Stop finality. Explicit Stop, failed start, service replacement,
 stale status, repeated-resource, physical-device, and release-artifact scenarios remain open in the global matrix.
 R-S11en owns the complete contract.
 
@@ -5188,7 +5184,7 @@ exist; it does not upgrade those checks into target-native, package, latency, so
   the merged manifest, approved permissions and component inventory, explicit non-exported service/activity
   boundaries, `allowBackup=false`, and the single exported launcher/deep-link activity. A current APK build,
   install, and device run remain part of the open mobile/release matrix.
-- **R-X6/R-S14 Android legacy JAR-signature META-INF authority** — Source/build gate closed. API 24 is the
+- **R-X6/R-S14 Android legacy JAR-signature META-INF authority** — Source gate closed. API 30 is the
   intentional support floor; v1 signing is disabled, v2/v3 are required, and `apksigner -Werr` plus final-
   manifest inspection precede artifact hashing. Android 5/6 compatibility is intentionally absent.
 - **R-S15 — viewer PeerConfig write authority** — Source closed. Peer strings and service IDs are bounded;
@@ -12408,24 +12404,27 @@ sandbox implementation and checker-repair history remain in Git.
   - `MainActivity` is not exported, is `singleTask`, and is started without a result, so it has one instance.
     `singleTask` alone would not do: Android puts an Activity that is started for a result into the caller's
     task, whatever its launch mode is. Its own task affinity keeps Recents at one card.
+  - Should Android start a second instance nevertheless, it closes without running Dart and brings the running
+    one to the front. Nothing binds to `MainService` any more, so no instance can keep it alive after Stop.
   - A recreated `MainActivity`, or one opened from Recents, no longer offers its first link again.
   - Refusing or dismissing the capture prompt changes nothing. It used to stop the service, and was the only
     way to stop one without capture. The Share page now has a Stop button whenever the service runs.
-  - `MainService.onTaskRemoved` ends viewer sessions only when the task of `MainActivity` was removed. The
+  - `MainService.onTaskRemoved` ends viewer sessions only when the task of the running instance is gone. The
     capture prompt now has a task of its own, and Android removes that one when the person leaves it.
 
   Supported by reasoning over the code, the Flutter embedding 3.24.5 and 3.47.9 and AOSP 11 to 16; see the
   2026-12-22 entry of the deep audit. Known limits: two quick crashes of `:launch` put the app into Android's
-  restricted standby bucket, unless it has the battery exemption; on Android 11 and 12 an old Recents card can
-  survive if the app is opened within seconds of a quick switch between apps, and tapping it would then start a
-  second instance; and a service that keeps running only because its cleanup failed is not reported as running,
-  so it has no Stop button.
+  restricted standby bucket, unless it has the battery exemption; after the update, an old Recents card that a
+  third-party launcher or a link had made may refuse to open, because it starts `MainActivity` with their uid; and
+  a service that keeps running with a closed port, only because its cleanup failed, is not reported as running, so
+  it has no Stop button.
   Still open: independent review, the Android compile, and these checks in an emulator: the launcher icon, a link
   and the notification each reach the one `MainActivity`, with the app closed, open, and holding a viewer
   session; the former crash extras, malformed extras and an `android.bluetooth.` Intent inside the clip data,
   all sent to `LaunchActivity`, leave the main process and the service unchanged; `am start -n` on
   `MainActivity` is refused; a link is offered once across recreation and Recents; open by link, Back, open by
-  icon leaves one Recents card; leaving or refusing the capture prompt keeps service, listener and viewer
+  icon leaves one Recents card; a second instance, forced on Android 11 or 12, closes and leaves the sessions
+  and Stop intact; leaving or refusing the capture prompt keeps service, listener and viewer
   sessions; Stop works without capture; and a cold start through the second process is fast enough.
 
 - **Android unattended access after a crash — OPEN.** Nothing starts `MainService` again after its process

@@ -19943,7 +19943,10 @@ guard only against another local account that changes names while a privileged r
    of root and of the receiving user are followed. A link of another user is followed only to a
    directory of that user which he can reach himself. In the names that the peer sends, no link is
    followed. On Windows, a process without administrator rights opens the selected path as the system
-   does, including shares, junctions and mapped drives; one with these rights follows no link.
+   does, including shares, junctions and mapped drives. One with these rights follows a junction, a
+   volume mounted in a folder or a symbolic link if no other account can change it, or if each
+   account that can may also change the directory to which it leads (`fs/windows_links.rs`). The second
+   case is the usual one: most folders at the top of a drive let every account change what is in them.
 2. *The part* `<name>.<key>.rustdesk.part` is created exclusively in this directory and written only
    through its descriptor. The key is a hash of the name, size and time that the sender states. The
    name is in front so that a filesystem refuses a character it does not allow before the first byte
@@ -19972,9 +19975,10 @@ stays. Creating, renaming and removing in the file manager use the same rule for
 filesystem cannot rename without replacing (NFS, many FUSE mounts), a file that is there already is
 still refused, but in two steps. On Windows, removal and rename also work on FAT and on shares.
 
-*Still refused.* A privileged Windows process and a path through a junction or symbolic link: other
-accounts can usually change these, because directories inherit that permission. On Unix, another
-user's link to a directory that is not his, or that he cannot reach. In both cases the real path works.
+*Still refused.* On Windows, a process with administrator rights and a link that other accounts can
+change, to a directory that they cannot. On Unix, another user's link to a directory that is not his,
+or that he cannot reach. In both cases that account could lead the receiver elsewhere, and the real
+path works.
 
 *Evidence.* With `scripts/fast` (Rust 1.75, one unprivileged account, no VM) the main crate compiles for
 Linux with and without Flutter, Windows and Android. All `fs::` tests of `hbb_common` pass, among them a

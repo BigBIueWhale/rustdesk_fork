@@ -17976,9 +17976,7 @@ before its extension, and files that would share a name are numbered. Only an em
 `..` still end the item, because no honest host lists one.
 
 Transfers: at most 32 run at a time in each direction, which is what a host accepts. The others wait
-in the viewer (`src/client/io_loop/transfer_queue.rs`) and are saved for a reconnect. From `377d73774`
-until this correction every finished upload, remote delete, rename and new folder was reported as an
-error.
+in the viewer (`src/client/io_loop/transfer_queue.rs`) and are saved for a reconnect.
 
 Clipboard: only a Remote session with the live view-only, option and host-permission state open
 exchanges anything, for every CLIPRDR variant and for text in both directions. Each file-clipboard

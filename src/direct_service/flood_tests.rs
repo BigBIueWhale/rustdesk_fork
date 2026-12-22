@@ -1,13 +1,16 @@
 //! How long the owner needs while strangers flood the listener over real sockets.
 //!
 //! The whole flood runs in this process, so it competes with the listener for the same processors.
-//! Each stranger has an address of its own in 127.0.0.0/8, and so has the owner at every attempt.
+//! The strangers have thousands of addresses in 127.0.0.0/8 and the owner another one at every attempt.
+//! Or they all share one with him, as behind the same router. Then his viewer has a ticket.
 
-use super::*;
+use super::{super::guesses, *};
 use hbb_common::{
     config::Config,
-    cpace::run_initiator,
+    cpace::{run_initiator_with_ticket, Ticket},
     libc,
+    message_proto::{cpace::Union, Cpace, CpaceStep1, CpaceStep3},
+    protobuf::Message as _,
     sodiumoxide::base64,
     tcp::FramedStream,
     tokio::{
@@ -21,6 +24,8 @@ use std::{
 };
 
 const ADDRESSES: u32 = 5_000;
+/// Longer than this nobody waits for a login.
+const TOO_LONG: Duration = Duration::from_secs(40);
 /// With two for each address there are more than the listener holds, so many come back all the time.
 const CONNECTIONS: u32 = 2 * ADDRESSES;
 
@@ -32,27 +37,45 @@ enum Attack {
     Drip,
     /// Send a valid first message and never the proof.
     Greeting,
+    /// Try a wrong password. It takes no computation, and nobody waits for the pause to end.
+    Guess,
     /// Connect and leave.
     Churn,
 }
 
 /// A valid first message. Whoever sends one needs neither the password nor any computation.
 fn greeting() -> Vec<u8> {
-    use hbb_common::{
-        message_proto::{cpace::Union, Cpace, CpaceStep1},
-        protobuf::Message as _,
-    };
+    message(Union::Step1(CpaceStep1 {
+        sid_a: vec![7; 16].into(),
+        ad_a: b"viewer".to_vec().into(),
+        ..Default::default()
+    }))
+}
+
+/// A proof that is well formed, because its point is the base point of ristretto255, and wrong.
+fn wrong_proof() -> Vec<u8> {
+    const POINT: [u8; 32] = *b"\xe2\xf2\xae\x0a\x6a\xbc\x4e\x71\xa8\x84\xa9\x61\xc5\x00\x51\x5f\
+        \x58\xe3\x0b\x6a\xa5\x82\xdd\x8d\xb6\xa6\x59\x45\xe0\x8d\x2d\x76";
+    message(Union::Step3(CpaceStep3 {
+        ya: POINT.to_vec().into(),
+        ta: vec![7; 64].into(),
+        ..Default::default()
+    }))
+}
+
+fn message(union: Union) -> Vec<u8> {
     let message = Cpace {
-        union: Some(Union::Step1(CpaceStep1 {
-            sid_a: vec![7; 16].into(),
-            ad_a: b"viewer".to_vec().into(),
-            ..Default::default()
-        })),
+        union: Some(union),
         ..Default::default()
     }
     .write_to_bytes()
     .unwrap();
-    [vec![(message.len() << 2) as u8], message].concat()
+    let length = message.len() << 2;
+    // A header of one byte holds lengths up to 63, one of two bytes says so in its lowest bits.
+    match u8::try_from(length) {
+        Ok(header) => [vec![header], message].concat(),
+        Err(_) => [(length as u16 | 1).to_le_bytes().to_vec(), message].concat(),
+    }
 }
 
 async fn connect_from(address: Ipv4Addr, listener: SocketAddr) -> std::io::Result<TcpStream> {
@@ -79,6 +102,12 @@ async fn attack(attack: Attack, address: Ipv4Addr, listener: SocketAddr, greetin
             Attack::Greeting => {
                 stream.write_all(&greeting).await.ok();
             }
+            Attack::Guess => {
+                stream.write_all(&greeting).await.ok();
+                if matches!(stream.read(&mut sink).await, Ok(1..)) {
+                    stream.write_all(&wrong_proof()).await.ok();
+                }
+            }
             Attack::Drip => {
                 for byte in &greeting[..greeting.len() - 1] {
                     if stream.write_all(&[*byte]).await.is_err() {
@@ -98,6 +127,7 @@ async fn time_to_get_in(
     address: Ipv4Addr,
     listener: SocketAddr,
     delay: Duration,
+    ticket: Option<Ticket>,
 ) -> (Duration, u32) {
     let started = Instant::now();
     let mut pause = 1;
@@ -122,12 +152,15 @@ async fn time_to_get_in(
                 tokio::select! { _ = outward => {}, _ = inward => {} }
             });
             let mut viewer = FramedStream::from(near, listener);
-            let keyed = run_initiator(&mut viewer, &password()).await.is_ok();
+            let keyed = run_initiator_with_ticket(&mut viewer, &password(), ticket).await;
             drop(viewer);
             link.abort();
-            if keyed {
+            if keyed.is_ok() {
                 return (started.elapsed(), attempt);
             }
+        }
+        if started.elapsed() > TOO_LONG {
+            return (started.elapsed(), attempt);
         }
         tokio::time::sleep(Duration::from_secs(pause)).await;
         pause = (pause * 2).min(30);
@@ -177,19 +210,20 @@ fn the_owner_gets_in_within_seconds_during_a_flood() {
     Config::set_permanent_password_prs_for_runtime(&password()).unwrap();
     let greeting = Arc::new(greeting());
     let processors = std::thread::available_parallelism().unwrap().get();
-    for (name, attacks) in [
-        ("silence", &[Attack::Silence][..]),
-        ("greetings", &[Attack::Greeting]),
-        (
-            "mixture",
-            &[
-                Attack::Silence,
-                Attack::Drip,
-                Attack::Greeting,
-                Attack::Churn,
-            ],
-        ),
+    let mixture = [
+        Attack::Silence,
+        Attack::Drip,
+        Attack::Greeting,
+        Attack::Churn,
+    ];
+    for (name, attacks, addresses) in [
+        ("silence", &[Attack::Silence][..], ADDRESSES),
+        ("greetings", &[Attack::Greeting], ADDRESSES),
+        ("guesses", &[Attack::Guess], ADDRESSES),
+        ("mixture", &mixture, ADDRESSES),
+        ("neighbour", &[Attack::Greeting], 1),
     ] {
+        let shared = addresses == 1;
         let served = runtime(processors);
         let accepted = Arc::new(AtomicU64::new(0));
         let mut strangers = Strangers::new(Room::within(16_384));
@@ -216,7 +250,7 @@ fn the_owner_gets_in_within_seconds_during_a_flood() {
         let flood = runtime(2);
         for index in 0..CONNECTIONS {
             let attack_of = attacks[index as usize % attacks.len()];
-            let from = Ipv4Addr::from(0x7f10_0000 + index % ADDRESSES);
+            let from = Ipv4Addr::from(0x7f10_0000 + index % addresses);
             flood.spawn(attack(attack_of, from, address, Arc::clone(&greeting)));
         }
         std::thread::sleep(Duration::from_secs(4));
@@ -224,14 +258,19 @@ fn the_owner_gets_in_within_seconds_during_a_flood() {
         let started = Instant::now();
         let mut times = Vec::new();
         for attempt in 0..12 {
-            let from = Ipv4Addr::from(0x7f20_0000 + attempt);
+            let from = Ipv4Addr::from(if shared {
+                0x7f10_0000
+            } else {
+                0x7f20_0000 + attempt
+            });
+            let ticket = shared.then(|| guesses::new_ticket().unwrap());
             let delay = Duration::from_millis(if attempt % 2 == 0 { 0 } else { 600 });
-            times.push(served.block_on(time_to_get_in(from, address, delay)));
+            times.push(served.block_on(time_to_get_in(from, address, delay, ticket)));
         }
         let seconds = started.elapsed().as_secs_f64();
         let per_second = (accepted.load(Ordering::Relaxed) - before) as f64 / seconds;
         println!(
-            "FLOOD={name} addresses={ADDRESSES} connections={CONNECTIONS} connections_per_second={per_second:.0} \
+            "FLOOD={name} addresses={addresses} connections={CONNECTIONS} connections_per_second={per_second:.0} \
              waiting={} processors_used={:.1}/{processors} seconds_and_attempts_of_owner={:.1?}",
             strangers.count(),
             (processor_seconds() - used) / seconds,

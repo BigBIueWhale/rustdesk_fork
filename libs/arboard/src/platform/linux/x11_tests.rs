@@ -4,7 +4,7 @@
 //! these tests run, so a thread for each connection plays the server and the clipboard's owner. It
 //! knows only the requests that a reader sends.
 
-use super::{encode_as_png, x11::Clipboard, LinuxClipboardKind};
+use super::{encode_as_png, x11::Clipboard, LinuxClipboardKind, WaitConfig};
 use crate::{
 	common::Error,
 	item::{Mark, Room},
@@ -269,6 +269,7 @@ impl Connection {
 				GET_SELECTION_OWNER_REQUEST => {
 					self.reply(0, [self.window.load(Ordering::Relaxed), 0, 0], &[])?
 				}
+				SET_SELECTION_OWNER_REQUEST => self.window.store(word(0), Ordering::Relaxed),
 				GET_INPUT_FOCUS_REQUEST => self.reply(0, [ROOT, 0, 0], &[])?,
 				// There is none.
 				QUERY_EXTENSION_REQUEST => self.reply(0, [0; 3], &[])?,
@@ -288,8 +289,12 @@ impl Connection {
 
 type Items = Result<Option<Vec<ClipboardData>>, Error>;
 
-/// Reads the formats unless "mark" is 1. Also returns the targets that were requested, and the time.
-fn read(owner: Owner, room: Room, formats: &[ClipboardFormat]) -> (Items, Vec<String>, Duration) {
+/// Runs `test` with our clipboard and the window that owns the selection. Also returns the targets that the
+/// owner was asked for.
+fn with_clipboard<T>(
+	owner: Owner,
+	test: impl FnOnce(&Clipboard, &AtomicU32) -> T,
+) -> (T, Vec<String>) {
 	// The display is a variable of the process, and one clipboard is shared by all of its threads.
 	static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 	static READS: AtomicU32 = AtomicU32::new(0);
@@ -302,16 +307,17 @@ fn read(owner: Owner, room: Room, formats: &[ClipboardFormat]) -> (Items, Vec<St
 	let listener = UnixListener::bind_addr(&address).unwrap();
 	let requests = Arc::new(Mutex::new(Vec::new()));
 	let recorded = Arc::clone(&requests);
+	let window = Arc::new(AtomicU32::new(OWNER));
+	let served_window = Arc::clone(&window);
 	thread::spawn(move || {
 		let atoms = Arc::new(Mutex::new(Vec::new()));
-		let window = Arc::new(AtomicU32::new(OWNER));
 		for (stream, id) in listener.incoming().zip(1..) {
 			let connection = Connection {
 				stream: stream.unwrap(),
 				owner,
 				atoms: Arc::clone(&atoms),
 				requests: Arc::clone(&recorded),
-				window: Arc::clone(&window),
+				window: Arc::clone(&served_window),
 				sequence: 0,
 				property: None,
 				parts: VecDeque::new(),
@@ -322,13 +328,39 @@ fn read(owner: Owner, room: Room, formats: &[ClipboardFormat]) -> (Items, Vec<St
 	});
 	std::env::set_var("DISPLAY", format!(":{display}"));
 	let clipboard = Clipboard::new().unwrap();
-	let mark = Mark { name: "mark", is_ours: &|data| data == [1] };
-	let started = Instant::now();
-	let items = clipboard.get_formats(room, Some(mark), formats, LinuxClipboardKind::Clipboard);
-	let elapsed = started.elapsed();
+	let result = test(&clipboard, &window);
 	drop(clipboard);
 	let requests = requests.lock().unwrap().clone();
+	(result, requests)
+}
+
+/// Reads the formats unless "mark" is 1. Also returns the targets that were requested, and the time.
+fn read(owner: Owner, room: Room, formats: &[ClipboardFormat]) -> (Items, Vec<String>, Duration) {
+	let ((items, elapsed), requests) = with_clipboard(owner, |clipboard, _| {
+		let mark = Mark { name: "mark", is_ours: &|data| data == [1] };
+		let started = Instant::now();
+		let items = clipboard.get_formats(room, Some(mark), formats, LinuxClipboardKind::Clipboard);
+		(items, started.elapsed())
+	});
 	(items, requests, elapsed)
+}
+
+#[test]
+fn our_own_clipboard_is_known_without_asking_a_program() {
+	let ((), requests) = with_clipboard(
+		|_| Answer::Silence,
+		|clipboard, owner| {
+			assert!(!clipboard.is_set_by_us());
+			let text = "text".into();
+			clipboard.set_text(text, LinuxClipboardKind::Clipboard, WaitConfig::None).unwrap();
+			// The server takes the requests of a connection in their order.
+			assert!(clipboard.is_set_by_us());
+			// Another program copies.
+			owner.store(OWNER, Ordering::Relaxed);
+			assert!(!clipboard.is_set_by_us());
+		},
+	);
+	assert!(requests.is_empty(), "{requests:?}");
 }
 
 #[test]

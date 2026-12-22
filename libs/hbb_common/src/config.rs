@@ -6302,6 +6302,10 @@ pub struct LocalConfig {
     // Various data for flutter ui
     #[serde(default)]
     ui_flutter: HashMap<String, String>,
+    /// What each computer gave this viewer after the password (`cpace::Ticket`). They are not in
+    /// the file of the computer, where a write could undo the one that saves a new password.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    tickets: HashMap<String, String>,
 }
 
 impl LocalConfig {
@@ -6347,6 +6351,24 @@ impl LocalConfig {
             } else {
                 let selected: HashSet<_> = ids.iter().collect();
                 candidate.fav.retain(|id| !selected.contains(id));
+            }
+        })
+    }
+
+    pub fn get_ticket(id: &str) -> Option<crate::cpace::Ticket> {
+        let config = LOCAL_CONFIG.read().unwrap();
+        let ticket = base64::decode(config.tickets.get(id)?, base64::Variant::Original).ok()?;
+        std::convert::TryInto::try_into(&ticket[..]).ok()
+    }
+
+    pub fn set_ticket(id: &str, ticket: Option<crate::cpace::Ticket>) -> crate::ResultType<()> {
+        let ticket = ticket.map(|ticket| base64::encode(ticket, base64::Variant::Original));
+        Self::update(|candidate| match &ticket {
+            Some(ticket) => {
+                candidate.tickets.insert(id.to_owned(), ticket.clone());
+            }
+            None => {
+                candidate.tickets.remove(id);
             }
         })
     }

@@ -1792,6 +1792,23 @@ CREDENTIAL_BADGE_SUITES = {
 
 
 MODEL_TESTS = {
+    "cm_file_owner_test.dart": {
+        "CM file-log envelopes have fixed exact-owner fields",
+        "same-ID replacement retires its table and delayed selection",
+    },
+    "input_modifier_utils_test.dart": {
+        "shouldReleaseStaleMobileShift " + name for name in (
+            "does not release when cached shift is already false",
+            "releases one-shot mobile shift after a text key",
+            "does not release manually toggled shift without tracked key down",
+            "does not release when shift is still physically pressed",
+            "does not release on non-mobile platforms",
+            "releases on enter key",
+            "releases on arrow key",
+            "does not release on modifier events",
+            "does not release on shiftRight modifier events",
+        )
+    },
     "android_permission_request_coordinator_test.dart": {
         "immediate grant completes the already-owned request",
         "denial completes instead of leaving the request pending",
@@ -2033,8 +2050,23 @@ CM_DURATION_TESTS = {
 }
 
 
-def parse_result(path, profile="models"):
-    require(profile in {"models", "frame-queue", "direct-address", "file-metadata", "password-fields", "share-rdp", "connect-password", "credential-dialog", "terminal-output", "settings-navigation", "settings-sidebar", "recording-directory", "mobile-build-date", "desktop-theme", "cm-duration", "window-dispatch", "menu-button", "help-button", "keyboard-layout", "hold-drag", "locales", "path-labels", "setting-checkbox", "draggable-divider", "list-search", "credential-badge", "peer-search", "tab-selection", "connection-page", "status-refresh", "peer-data", "file-progress", "restart-dialog", "custom-scale", "trackpad-speed", "floating-position", "virtual-joystick", "virtual-mouse-buttons", "screenshot-save", "clipboard-keystrokes", "file-search", "file-columns", "audio-input", "reconnect", "file-navigation", "directory-ordering", "modifier-release", "auto-disconnect", "combo-box", "image-quality", "audio-mute", "view-mode", "incoming-recording"}, "test profile is unknown")
+PROFILES = (
+    "models", "frame-queue", "direct-address", "file-metadata", "password-fields", "share-rdp",
+    "connect-password", "credential-dialog", "terminal-output", "settings-navigation",
+    "settings-sidebar", "recording-directory", "mobile-build-date", "desktop-theme", "cm-duration",
+    "window-dispatch", "menu-button", "help-button", "keyboard-layout", "hold-drag", "locales",
+    "path-labels", "setting-checkbox", "draggable-divider", "list-search", "credential-badge",
+    "peer-search", "tab-selection", "connection-page", "status-refresh", "peer-data",
+    "file-progress", "restart-dialog", "custom-scale", "trackpad-speed", "floating-position",
+    "virtual-joystick", "virtual-mouse-buttons", "screenshot-save", "clipboard-keystrokes",
+    "file-search", "file-columns", "audio-input", "reconnect", "file-navigation",
+    "directory-ordering", "modifier-release", "auto-disconnect", "combo-box", "image-quality",
+    "audio-mute", "view-mode", "incoming-recording",
+)
+
+
+def expected_results(profile):
+    require(profile in PROFILES, "test profile is unknown")
     expected_suites = set(MODEL_TESTS)
     expected_by_suite = None
     if profile == "frame-queue":
@@ -2288,6 +2320,18 @@ def parse_result(path, profile="models"):
         expected_names = {(suite, name) for suite, names in MODEL_TESTS.items()
                           for name in names}
         expected_tests = model_test_count()
+    return expected_suites, expected_by_suite, expected_names, expected_tests
+
+
+def unlisted_test_files(directory):
+    """Returns the test files that no profile names, so that none goes unnoticed."""
+    listed = set().union(*(expected_results(profile)[0] for profile in PROFILES))
+    return sorted(name for _, _, names in os.walk(directory) for name in names
+                  if name.endswith("_test.dart") and name not in listed)
+
+
+def parse_result(path, profile="models"):
+    expected_suites, expected_by_suite, expected_names, expected_tests = expected_results(profile)
     suites = {}
     tests = {}
     completed = set()
@@ -2391,10 +2435,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("result")
     parser.add_argument(
-        "--profile", choices=("models", "frame-queue", "direct-address", "file-metadata", "password-fields", "share-rdp", "connect-password", "credential-dialog", "terminal-output", "settings-navigation", "settings-sidebar", "recording-directory", "mobile-build-date", "desktop-theme", "cm-duration", "window-dispatch", "menu-button", "help-button", "keyboard-layout", "hold-drag", "locales", "path-labels", "setting-checkbox", "draggable-divider", "list-search", "credential-badge", "peer-search", "tab-selection", "connection-page", "status-refresh", "peer-data", "file-progress", "restart-dialog", "custom-scale", "trackpad-speed", "floating-position", "virtual-joystick", "virtual-mouse-buttons", "screenshot-save", "clipboard-keystrokes", "file-search", "file-columns", "audio-input", "reconnect", "file-navigation", "directory-ordering", "modifier-release", "auto-disconnect", "combo-box", "image-quality", "audio-mute", "view-mode", "incoming-recording"), default="models"
+        "--profile", choices=PROFILES, default="models"
     )
+    parser.add_argument("--test-directory", help="refuse test files here that no profile names")
     arguments = parser.parse_args()
     try:
+        if arguments.test_directory is not None:
+            unlisted = unlisted_test_files(arguments.test_directory)
+            require(not unlisted, "no profile runs these test files: {}".format(", ".join(unlisted)))
         suites, tests = parse_result(arguments.result, arguments.profile)
     except (OSError, ResultError) as error:
         print("FLUTTER MODEL TEST RESULT: FAILED — {}".format(error), file=sys.stderr)

@@ -13005,7 +13005,7 @@ run_flutter_model_tests() {
              "$(( ${#model_test_count} + 1 ))" ] \
         || fail 'focused Flutter model-test count is malformed'
     if [ "$FLUTTER_TEST_PROFILE" = models ]; then
-        expected_result="suites=28 tests=$model_test_count"
+        expected_result="suites=30 tests=$model_test_count"
     fi
     chown -R 1000:1000 "$source_root" "$work_root"
     chmod 0700 "$work_root"
@@ -13716,6 +13716,8 @@ run_flutter_model_tests() {
                         test/rgba_presenter_test.dart
                         test/display_view_test.dart
                         test/owned_image_paint_test.dart
+                        test/cm_file_owner_test.dart
+                        test/input_modifier_utils_test.dart
                         test/blockable_overlay_test.dart
                         test/custom_cursor_registry_test.dart
                         test/start_ellipsis_text_test.dart
@@ -13725,7 +13727,7 @@ run_flutter_model_tests() {
                         test/terminal_output_decoder_test.dart
                         test/terminal_model_lifecycle_test.dart
                     )
-                    [ "${#tests[@]}" -eq 28 ]
+                    [ "${#tests[@]}" -eq 30 ]
                     test_budget=900s
                 fi
                 test_name_filter=()
@@ -13876,9 +13878,12 @@ run_flutter_model_tests() {
                     parser_args=(--restart-dialog)
                 fi
                 /usr/bin/python3 -I -S /source/scripts/test-flutter-model-test-result.py "${parser_args[@]}"
-                printf "FLUTTER_TEST_RESULT_PARSER=pass tests=3\n"
+                printf "FLUTTER_TEST_RESULT_PARSER=pass tests=4\n"
+                result_arguments=()
+                [ "$FLUTTER_TEST_PROFILE" != models ] \
+                    || result_arguments=(--test-directory /source/flutter/test)
                 if ! /usr/bin/python3 -I -S /authority/result.py \
-                        /work/test.json --profile "$FLUTTER_TEST_PROFILE"; then
+                        /work/test.json --profile "$FLUTTER_TEST_PROFILE" "${result_arguments[@]}"; then
                     tail -c 4194304 /work/test.json >&2
                     exit 1
                 fi
@@ -14262,7 +14267,7 @@ run_flutter_model_tests() {
         || { tail -n 240 "$output" >&2; fail 'Flutter-tools offline-freshness receipt is absent'; }
     [ "$(grep -Fc 'FLUTTER_TOOLS_OFFLINE_FRESHNESS=' "$output")" -eq 1 ] \
         || fail 'Flutter-tools offline-freshness receipt is duplicated'
-    [ "$(grep -Fxc 'FLUTTER_TEST_RESULT_PARSER=pass tests=3' "$output")" -eq 1 ] \
+    [ "$(grep -Fxc 'FLUTTER_TEST_RESULT_PARSER=pass tests=4' "$output")" -eq 1 ] \
         || fail 'Flutter-test result parser regression receipt differs'
     result_line="$(grep -Fx "$result_prefix=pass $expected_result" "$output")" \
         || { tail -n 240 "$output" >&2; fail 'focused Flutter-test success summary is absent'; }
@@ -14297,7 +14302,7 @@ run_flutter_model_tests() {
     umount "$sealed_root" || fail 'cannot retire the sealed focused-test input mount'
     SEALED_INPUTS_MOUNTED=0
     printf '%s\n' "$tools_freshness_line"
-    printf 'FLUTTER_TEST_RESULT_PARSER=pass tests=3\n'
+    printf 'FLUTTER_TEST_RESULT_PARSER=pass tests=4\n'
     printf '%s\n' "$result_line"
     if [[ "$FLUTTER_TEST_PROFILE" = file-progress || "$FLUTTER_TEST_PROFILE" = peer-search || "$FLUTTER_TEST_PROFILE" = audio-input ]]; then
         local resource_prefix=FLUTTER_FILE_PROGRESS
@@ -14661,7 +14666,7 @@ run_flutter_model_tests() {
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
             "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     else
-        printf 'FLUTTER_MODEL_TESTS_VM=pass commit=%s tree=%s suites=28 tests=%s flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' rust=1.75.0 llvm=15.0.6 frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none root=readonly caps=none nnp=on apparmor=docker-default evidence=generated-bridge-model-tests cleanup=joined\n' \
+        printf 'FLUTTER_MODEL_TESTS_VM=pass commit=%s tree=%s suites=30 tests=%s flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' rust=1.75.0 llvm=15.0.6 frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none root=readonly caps=none nnp=on apparmor=docker-default evidence=generated-bridge-model-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" "$model_test_count" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" \
             "$SHA256_CARGO_VENDOR_CLOSURE_V1" \

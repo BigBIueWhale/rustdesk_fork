@@ -1,5 +1,9 @@
 package com.carriez.flutter_hbb
 
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.OutputStream
+
 private var ownerAssertions = 0
 
 private fun expectOwner(value: Boolean, description: String) {
@@ -360,6 +364,74 @@ private fun startsWaitOnlyForAnEndingListener() {
     expectOwner(!worker.isEnding, "a new listener inherited the stop request")
 }
 
+/** Records every step and fails at [failing]. */
+private class FakeCopyTarget(private val failing: Set<String> = emptySet()) : CopyTarget {
+    val steps = mutableListOf<String>()
+    val content = ByteArrayOutputStream()
+
+    private fun step(name: String) {
+        steps.add(name)
+        if (name in failing) {
+            throw IOException(name)
+        }
+    }
+
+    override fun markUnfinished() = step("unfinished")
+    override fun markFinished() = step("finished")
+    override fun delete() = step("delete")
+    override fun open(): OutputStream {
+        step("open")
+        return object : OutputStream() {
+            override fun write(byte: Int) {
+                step("write")
+                content.write(byte)
+            }
+
+            override fun close() = step("close")
+        }
+    }
+}
+
+private fun aCopyOfARecordingIsWholeOrGone() {
+    val recording = byteArrayOf(7)
+    val whole = FakeCopyTarget()
+    expectOwner(copyRecording(recording::inputStream, 1, whole) == CopyOutcome.SAVED, "a whole copy was not saved")
+    expectOwner(whole.content.toByteArray().contentEquals(recording), "the copy differs from the recording")
+    expectOwner(
+        whole.steps == listOf("unfinished", "open", "write", "close", "finished"),
+        "a copy got its name before it was whole: ${whole.steps}",
+    )
+
+    for (failing in listOf("unfinished", "open", "write", "close", "finished")) {
+        val target = FakeCopyTarget(setOf(failing))
+        expectOwner(
+            copyRecording(recording::inputStream, 1, target) == CopyOutcome.FAILED,
+            "a copy that failed at $failing was reported as something else",
+        )
+        expectOwner(
+            target.steps.last() == "delete" && ("finished" !in target.steps || failing == "finished"),
+            "a copy that failed at $failing stayed or got its name: ${target.steps}",
+        )
+    }
+
+    // The recording ends early, or cannot be read at all.
+    val short = FakeCopyTarget()
+    expectOwner(copyRecording(recording::inputStream, 2, short) == CopyOutcome.FAILED, "a short copy was saved")
+    expectOwner("finished" !in short.steps && short.steps.last() == "delete", "a short copy stayed")
+    val unreadable = FakeCopyTarget()
+    expectOwner(
+        copyRecording({ throw IOException("unreadable") }, 1, unreadable) == CopyOutcome.FAILED,
+        "an unreadable recording was saved",
+    )
+    expectOwner(unreadable.steps == listOf("unfinished", "delete"), "an empty file stayed: ${unreadable.steps}")
+
+    val stuck = FakeCopyTarget(setOf("write", "delete"))
+    expectOwner(
+        copyRecording(recording::inputStream, 1, stuck) == CopyOutcome.LEFTOVER,
+        "an incomplete file that could not be deleted was not reported",
+    )
+}
+
 fun main() {
     connectionTypePolicyIsClosedAndExact()
     captureOwnersRejectStaleAndUnauthorizedDemand()
@@ -371,6 +443,7 @@ fun main() {
     serviceGenerationRetirementPlansAreStableAndExact()
     injectedInputNeverReachesConsent()
     startsWaitOnlyForAnEndingListener()
-    check(ownerAssertions == 263) { "owner-state assertion inventory changed: $ownerAssertions" }
-    println("ANDROID_OWNER_STATE_TEST=pass scenarios=10 assertions=$ownerAssertions kotlin=2.0.21")
+    aCopyOfARecordingIsWholeOrGone()
+    check(ownerAssertions == 281) { "owner-state assertion inventory changed: $ownerAssertions" }
+    println("ANDROID_OWNER_STATE_TEST=pass scenarios=11 assertions=$ownerAssertions kotlin=2.0.21")
 }

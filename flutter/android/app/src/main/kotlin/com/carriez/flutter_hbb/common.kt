@@ -34,6 +34,7 @@ const val EXT_MEDIA_PROJECTION_RES_INTENT = "MEDIA_PROJECTION_RES_INTENT"
 
 // Activity requestCode
 const val REQ_PERMISSION = 102
+const val REQ_SAVE_RECORDING = 103
 const val REQ_REQUEST_MEDIA_PROJECTION = 201
 
 // Flutter channel

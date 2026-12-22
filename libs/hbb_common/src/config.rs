@@ -1998,7 +1998,7 @@ lazy_static::lazy_static! {
 #[cfg(target_os = "android")]
 lazy_static::lazy_static! {
     /// The app's own directory on the shared storage of a phone. No other app can read it, and
-    /// Android deletes it with the app. Empty if the storage was not there when the app started.
+    /// Android deletes it with the app. Empty until `scrap::android::own_storage_dir` has found it.
     pub static ref ANDROID_OWN_DIR: RwLock<String> = Default::default();
 }
 

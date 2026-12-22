@@ -15,13 +15,24 @@ const REFUSAL: &str = "This path is not in the shared storage of the phone.";
 
 /// Whether `path` names something in the shared storage.
 ///
-/// The name decides it: `..` is refused, and Android's shared storage offers no symbolic links that
-/// could lead out of it. `/sdcard` is a link of the system to the storage of the current user.
+/// The name decides it: `..` is refused, and no symbolic link leads out of there. Android's FUSE
+/// layer behind `/storage` cannot make one, and the drives below `/mnt/media_rw`, which an app with
+/// access to all files reads directly, are FAT or exFAT, which have none. `/sdcard` is a link of the
+/// system to the storage of the current user.
 pub(super) fn is_shared(path: &str) -> bool {
-    let mut parts = Path::new(path).components();
-    parts.next() == Some(Component::RootDir)
-        && matches!(parts.next(), Some(Component::Normal(top)) if top == "storage" || top == "sdcard")
-        && parts.all(|part| matches!(part, Component::Normal(_)))
+    let names: Option<Vec<&str>> = Path::new(path)
+        .components()
+        .skip(1)
+        .map(|part| match part {
+            Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
+        .collect();
+    path.starts_with('/')
+        && matches!(
+            names.as_deref(),
+            Some(["storage" | "sdcard", ..] | ["mnt", "media_rw", ..])
+        )
 }
 
 /// The answer to an action outside the shared storage, or `None` if it may go on.
@@ -52,7 +63,7 @@ mod tests {
     use super::*;
     use hbb_common::message_proto::*;
 
-    const PRIVATE: [&str; 13] = [
+    const PRIVATE: [&str; 19] = [
         "",
         "/",
         ".",
@@ -66,6 +77,12 @@ mod tests {
         "/storage/emulated/0/../../../data/data/com.carriez.flutter_hbb",
         "/sdcard/../data",
         "/storage2/file",
+        "/mnt",
+        "/mnt/user/0/primary",
+        "/mnt/pass_through/0/emulated/0",
+        "/mnt/expand/11111111-2222-3333-4444-555555555555/user/0/com.carriez.flutter_hbb",
+        "/mnt/media_rw/../user/0",
+        "/mnt/media_rw/12AB-34CD/../../../data/data/com.carriez.flutter_hbb",
     ];
 
     fn action(union: file_action::Union) -> FileAction {
@@ -127,6 +144,8 @@ mod tests {
             "/storage/12AB-34CD/DCIM/..hidden",
             "/storage/self/primary/Music",
             "/sdcard/Documents",
+            "/mnt/media_rw",
+            "/mnt/media_rw/12AB-34CD/a file",
         ] {
             assert!(is_shared(path), "{path}");
             for action in actions_on(path) {

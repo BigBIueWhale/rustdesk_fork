@@ -28,6 +28,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.util.Locale
 import java.util.UUID
+import kotlin.concurrent.thread
 
 
 class MainActivity : FlutterActivity() {
@@ -76,7 +77,7 @@ class MainActivity : FlutterActivity() {
             return context.getSystemService(ActivityManager::class.java).appTasks.firstOrNull {
                 try {
                     it.taskInfo.taskId == taskId
-                } catch (_: IllegalArgumentException) {
+                } catch (e: IllegalArgumentException) {
                     false // This task was removed since the list was made.
                 }
             }
@@ -92,6 +93,9 @@ class MainActivity : FlutterActivity() {
     private var isActivityStopped = false
     private var permissionRequest: PermissionRequest? = null
     private var coveredTouchTime: Long? = null
+
+    /** The recording that is being copied, and who waits for the outcome. */
+    private var recordingCopy: Pair<String, MethodChannel.Result>? = null
 
     // FlutterActivity.onCreate starts Dart in an engine that it creates itself, but not in this one.
     override fun provideFlutterEngine(context: Context): FlutterEngine? =
@@ -193,12 +197,51 @@ class MainActivity : FlutterActivity() {
         )
     }
 
-    // The results of our own permission screens are not passed on to the Flutter engine (R-X6).
+    // The results of our own system screens are not passed on to the Flutter engine (R-X6).
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (requestCode == REQ_PERMISSION) {
-            finishPermissionRequest()
-        } else {
-            super.onActivityResult(requestCode, resultCode, data)
+        when (requestCode) {
+            REQ_PERMISSION -> finishPermissionRequest()
+            REQ_SAVE_RECORDING ->
+                copyRecordingTo(if (resultCode == RESULT_OK) data?.data else null)
+            else -> super.onActivityResult(requestCode, resultCode, data)
+        }
+    }
+
+    /** Answers with the name of a [CopyOutcome], or with "CANCELLED". */
+    private fun saveRecordingCopy(name: String?, result: MethodChannel.Result) {
+        if (name == null || recordingCopy != null || Recordings.finished(this, name) == null) {
+            result.success(CopyOutcome.FAILED.name)
+            return
+        }
+        recordingCopy = Pair(name, result)
+        try {
+            startActivityForResult(Recordings.chooseTarget(name), REQ_SAVE_RECORDING)
+        } catch (e: ActivityNotFoundException) {
+            Log.e(logTag, "This device has no screen to save a file", e)
+            recordingCopy = null
+            result.success(CopyOutcome.FAILED.name)
+        }
+    }
+
+    private fun copyRecordingTo(target: Uri?) {
+        val copy = recordingCopy
+        if (target == null) {
+            recordingCopy = null
+            copy?.second?.success("CANCELLED")
+            return
+        }
+        val context = applicationContext
+        thread(name = "save-recording") {
+            if (copy == null) {
+                // Android has recreated this Activity meanwhile, and nobody waits for the copy.
+                Recordings.discard(context, target)
+            } else {
+                val outcome = Recordings.copy(context, copy.first, target)
+                runOnUiThread {
+                    recordingCopy = null
+                    copy.second.success(outcome.name)
+                }
+            }
         }
     }
 
@@ -496,6 +539,12 @@ class MainActivity : FlutterActivity() {
                     // A few seconds, so that a window which disappears right after the tap counts.
                     val time = coveredTouchTime
                     result.success(time != null && SystemClock.elapsedRealtime() - time < 3000)
+                }
+                "recordings" -> result.success(Recordings.list(this))
+                "save_recording_copy" -> saveRecordingCopy(call.arguments as? String, result)
+                "delete_recording" -> {
+                    val recording = (call.arguments as? String)?.let { Recordings.finished(this, it) }
+                    result.success(recording?.delete() == true)
                 }
                 "stop_input" -> {
                     InputService.ctx?.disableSelf()

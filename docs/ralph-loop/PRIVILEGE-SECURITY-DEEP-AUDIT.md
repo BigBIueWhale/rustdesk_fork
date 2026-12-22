@@ -155589,12 +155589,30 @@ or a bug report. They are deleted, with the positions of the cursor in other app
 
 **Recordings and log files (13).** Both went to `RustDesk/` on the shared storage. An app with the ordinary permission for
 videos can read recordings there. `getExternalFilesDir` is the platform's place for files of one app: since Android 11
-no other app reads it, with or without all-files access. The internal directory would be as private, but the user could
-not get at the recordings. A `.nomedia` file in the shared folder would keep them out of the video index only, and rests on
-how MediaProvider treats such folders. The cost is that Android deletes the recordings with the app.
+no other app reads it, with or without all-files access. A `.nomedia` file in the shared folder would keep them out of the
+video index only, and rests on how MediaProvider treats such folders. The costs are that Android deletes the recordings
+with the app, and that no file app on the phone can open the directory. A peer with a file transfer can, recordings and
+log files alike; it already has the full control that R-S16 gives it.
 
-`MainApplication` sets this directory and the shared storage before any component runs. Dart used to set the second one,
-so in a service that started at boot it was empty: file transfers had no start directory, and a recording had no place.
+**Save a copy.** The settings therefore list the recordings. A person picks a place in the dialog of the system
+(`ACTION_CREATE_DOCUMENT`), so no permission and no exported component is needed.
+
+| Event | Result |
+|---|---|
+| dialog cancelled | no file, nothing is said |
+| recorder still writes to the file | refused; `/proc/self/fd` shows it exactly, and no recorder opens a closed file again |
+| copy runs | the target is called `….part`; a renamed document gets a grant of its own (`DocumentsProvider`, 11 and 14) |
+| all bytes written, `fsync` and close succeeded | renamed to its final name, "saved" |
+| any step fails, or fewer bytes than the recording has | the target is deleted, "not saved"; if that fails too, the text says that a file is left |
+| Activity recreated while the dialog was open | nobody waits for the copy, so the empty target is deleted |
+| process ends during the copy | the `.part` file stays; without renaming, an incomplete file with its final name |
+
+`copyRecording` holds this order without Android types, and the JVM test fails it at every step. The copy runs on its own
+thread. Deleting asks first and refuses a file that is open.
+
+`MainApplication` names the shared storage before any component runs. Dart used to do that, so in a service that started
+at boot it was empty, and file transfers had no start directory. The app's own directory can come later than such a
+service. `own_storage_dir` therefore asks Android again until there is an answer, at each start of a recording.
 
 **Windows of other apps (15).** From Android 13 on, keys and text go through `FLAG_INPUT_METHOD_EDITOR`, and gestures need
 `canPerformGestures`. `AccessibilityManagerService.requestImeLocked` and the input connection ask for no window
@@ -155608,14 +155626,16 @@ also before the delayed first listing.
 
 | Path | Decision |
 |---|---|
-| below `/storage` or `/sdcard`, no `..` | goes on |
+| below `/storage`, `/sdcard` or `/mnt/media_rw`, no `..` | goes on |
 | empty, reading one directory | the start directory |
 | empty, any other action | refused: the server would resolve names against `/` |
 | anything else, also an action that the list does not know | refused, with the job's number |
 
 The name decides, and that is enough. `..` is refused; the names of received files are checked where they are admitted
 (`validate_transfer_file_list`); and the shared storage holds no symbolic links, because the FUSE layer implements no
-such operation (`FuseDaemon.cpp`, 11 and 14) and the protocol cannot create one. A login that names another directory
+such operation (`FuseDaemon.cpp`, 11 and 14) and the protocol cannot create one. USB drives lie below `/mnt/media_rw`, where an
+app with all-files access reads them directly (`ProcessList.java`, 14; `init.rc`). Only vold mounts something there, and
+only FAT and exFAT (`PublicVolume.cpp`, 11 and 14), which have no links either. A login that names another directory
 gets the start directory. The jobs of `Cancel` and `SendConfirm` were checked when they began.
 
 **Clipboard owner.** Only `MainActivity` created `RdClipboardManager`. `MainApplication` now owns it, so it lives as long as
@@ -155633,8 +155653,9 @@ monitor of `MainService`, so admission and `remove_connection` waited too.
 - *A removed peer starts no new event.* `nextKeyAction` takes an event and checks its owner in one step under the
   monitor. `retireInputOwner` removes the owner and its queued events under the same monitor. If the retirement comes
   first, neither the owner nor an event is left. If the event comes first, it is the one in progress.
-- *The event in progress ends early.* `NodeBudget` asks before each request whether the owner is still active. After the
-  removal only the request that is already waiting can finish. From Android 13 on there is no such wait.
+- *The event in progress ends early.* `NodeBudget` asks before each request, the first one included, whether the owner is
+  still active. After the removal only the request that is already waiting can finish. From Android 13 on the same question
+  comes directly before the text or key is handed over.
 - *Consent screens.* The app's permission requests and its capture prompt start on the main thread, so none of them can
   open while a key is being processed. A key that is in progress when the capture ends may finish, but the prompt for a
   new capture comes after it.

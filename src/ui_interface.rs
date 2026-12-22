@@ -588,9 +588,8 @@ pub fn get_langs() -> String {
 /// A recording shows what was on a screen, so it goes where no other app can read it.
 #[cfg(target_os = "android")]
 pub fn video_save_directory(_root: bool) -> String {
-    let own = config::ANDROID_OWN_DIR.read().unwrap().clone();
+    let own = scrap::android::own_storage_dir();
     if own.is_empty() {
-        log::error!("The app has no directory for recordings");
         return String::new();
     }
     let path = std::path::Path::new(&own).join("ScreenRecord");

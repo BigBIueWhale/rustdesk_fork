@@ -7,7 +7,10 @@ use jni::{
     JavaVM,
 };
 
-use hbb_common::{anyhow::anyhow, message_proto::MultiClipboards, protobuf::Message, ResultType};
+use hbb_common::{
+    anyhow::anyhow, config::ANDROID_OWN_DIR, message_proto::MultiClipboards, protobuf::Message,
+    ResultType,
+};
 use jni::errors::{Error as JniError, Result as JniResult};
 use lazy_static::lazy_static;
 use serde::Deserialize;
@@ -339,22 +342,67 @@ fn android_app_dir_from_context(env: &mut JNIEnv, context: &JObject) -> ResultTy
         .map_err(|error| anyhow!("failed to obtain Android app directory: {error}"))?
         .l()
         .map_err(|error| anyhow!("Android app directory was not an object: {error}"))?;
-    if directory.is_null() {
-        return Err(anyhow!("Android app directory is null"));
+    path_of_java_file(env, &directory)
+}
+
+fn path_of_java_file(env: &mut JNIEnv, file: &JObject) -> ResultType<String> {
+    if file.is_null() {
+        return Err(anyhow!("Android named no directory"));
     }
     let path = env
-        .call_method(&directory, "getPath", "()Ljava/lang/String;", &[])
-        .map_err(|error| anyhow!("failed to obtain Android app-directory path: {error}"))?
+        .call_method(file, "getPath", "()Ljava/lang/String;", &[])
+        .map_err(|error| anyhow!("failed to obtain the path of a directory: {error}"))?
         .l()
-        .map_err(|error| anyhow!("Android app-directory path was not a string: {error}"))?;
+        .map_err(|error| anyhow!("the path of a directory was not a string: {error}"))?;
     if path.is_null() {
-        return Err(anyhow!("Android app-directory path is null"));
+        return Err(anyhow!("the path of a directory is null"));
     }
     let path = JString::from(path);
     let path = env
         .get_string(&path)
-        .map_err(|error| anyhow!("failed to decode Android app-directory path: {error}"))?;
+        .map_err(|error| anyhow!("failed to decode the path of a directory: {error}"))?;
     Ok(path.into())
+}
+
+/// The app's own directory on the shared storage, or "" while Android cannot name it. A service that
+/// starts at boot can come before the storage, so this asks again until there is an answer.
+pub fn own_storage_dir() -> String {
+    let known = ANDROID_OWN_DIR.read().unwrap().clone();
+    if !known.is_empty() {
+        return known;
+    }
+    match ask_own_storage_dir() {
+        Ok(path) => {
+            *ANDROID_OWN_DIR.write().unwrap() = path.clone();
+            path
+        }
+        Err(error) => {
+            log::error!("the app has no storage directory of its own yet: {error}");
+            String::new()
+        }
+    }
+}
+
+fn ask_own_storage_dir() -> ResultType<String> {
+    let context = APPLICATION_CONTEXT.read().unwrap().clone();
+    let jvm = JVM.read().unwrap();
+    let (Some(context), Some(jvm)) = (context, jvm.as_ref()) else {
+        return Err(anyhow!("the application context is missing"));
+    };
+    let mut env = jvm.attach_current_thread_as_daemon()?;
+    call_java(&mut env, "Context.getExternalFilesDir", |env| {
+        let directory = env
+            .call_method(
+                context.as_obj(),
+                "getExternalFilesDir",
+                "(Ljava/lang/String;)Ljava/io/File;",
+                &[JValue::Object(&JObject::null())],
+            )
+            .map_err(|error| anyhow!("failed to ask for the directory: {error}"))?
+            .l()
+            .map_err(|error| anyhow!("the directory was not an object: {error}"))?;
+        path_of_java_file(env, &directory)
+    })
 }
 
 pub fn bind_main_service_generation<Begin, Rollback>(

@@ -682,6 +682,9 @@ class InputService : AccessibilityService() {
             }
         }
 
+        if (!isActive(owner)) {
+            return
+        }
         if (Build.VERSION.SDK_INT >= 33) {
             getInputMethod()?.let { inputMethod ->
                 inputMethod.getCurrentInputConnection()?.let { inputConnection ->
@@ -818,7 +821,8 @@ class InputService : AccessibilityService() {
         val linkedList = LinkedList<AccessibilityNodeInfo>()
         val latestList = LinkedList<AccessibilityNodeInfo>()
 
-        val focusInput = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        val focusInput =
+            if (budget.take()) findFocus(AccessibilityNodeInfo.FOCUS_INPUT) else null
         val focusAccessibilityInput =
             if (budget.take()) findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY) else null
 

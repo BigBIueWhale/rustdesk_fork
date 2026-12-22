@@ -938,7 +938,7 @@ class MainService : Service() {
         while (thread.isAlive) {
             try {
                 thread.join()
-            } catch (_: InterruptedException) {
+            } catch (e: InterruptedException) {
                 interrupted = true
             }
         }

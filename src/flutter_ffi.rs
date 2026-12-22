@@ -93,6 +93,8 @@ fn initialize(app_dir: &str, custom_client_config: &str) {
                 .with_max_level(log::LevelFilter::Debug) // limit log level
                 .with_tag("ffi"), // logs will show under mytag tag
         );
+        // Log files go there, and only this call makes the directory known.
+        scrap::android::own_storage_dir();
         #[cfg(not(debug_assertions))]
         hbb_common::init_log(false, "");
         #[cfg(feature = "mediacodec")]
@@ -2523,23 +2525,16 @@ pub mod server_side {
         }
     }
 
-    /// `shared` is the shared storage, where file transfers begin, and `own` the app's own directory
-    /// on it. Either is empty if Android cannot name it.
+    /// The shared storage, where file transfers begin.
     #[no_mangle]
-    pub unsafe extern "system" fn Java_ffi_FFI_setStorageDirectories(
+    pub unsafe extern "system" fn Java_ffi_FFI_setSharedStorageDirectory(
         mut env: JNIEnv,
         _class: JClass,
-        shared: JString,
-        own: JString,
+        path: JString,
     ) {
-        for (value, directory) in [
-            (shared, &*config::APP_HOME_DIR),
-            (own, &*config::ANDROID_OWN_DIR),
-        ] {
-            match env.get_string(&value) {
-                Ok(value) => *directory.write().unwrap() = value.into(),
-                Err(error) => log::error!("Failed to receive a storage directory: {error}"),
-            }
+        match env.get_string(&path) {
+            Ok(path) => *config::APP_HOME_DIR.write().unwrap() = path.into(),
+            Err(error) => log::error!("Failed to receive the shared storage directory: {error}"),
         }
     }
 

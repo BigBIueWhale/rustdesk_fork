@@ -12732,24 +12732,30 @@ sandbox implementation and checker-repair history remain in Git.
 
 - **Android privacy: logs, recordings, windows and private files (R-D7a, R-S11ei) — OPEN; corrected in source; the
   path rule has Rust unit tests; no Kotlin compiled, no device evidence.** Findings 10, 13, 15 and 18 of the Android
-  audit of 2026-12-22.
+  audit of 2026-12-22. A JVM test covers the order of a copy.
   - *Logs.* The text of key events was gone already. The coordinates of every tap were still logged, which spell out a
     PIN on the lock screen; they and the cursor positions in other apps' fields are gone.
   - *Files that others could read.* Recordings and log files went to `RustDesk/` on the shared storage, where every app
     with the ordinary video permission can read recordings. They now go to the app's own directory,
-    `Android/data/com.carriez.flutter_hbb/files`. The user reaches it over USB or with a file transfer to the phone.
-    Android deletes it with the app. Files from before the update stay where they are.
+    `Android/data/com.carriez.flutter_hbb/files`, which no file app on the phone can open. The settings list the
+    recordings, save a copy of one through the dialog of the system, and delete one. The page says that Android
+    deletes them with the app and that older ones lie in the shared folder. A peer with a file transfer reaches the new
+    directory as well: recordings and log files, which name addresses and times of connections.
+    An incomplete copy is deleted, and carries `.part` until it is whole. A storage provider that cannot rename does not
+    show this; if the process ends during such a copy, an incomplete file keeps its final name.
   - *Windows of other apps.* From Android 13 on the accessibility service no longer asks for their content.
   - *Private files.* A file-transfer peer could delete or replace the configuration of the app and the envelope of its
-    storage key. `phone_files.rs` now refuses every path outside the shared storage.
-  - *A service that started at boot* has the clipboard manager, the start directory of file transfers and the directory
-    for recordings from the start of the process. It had none of them until someone opened the app.
+    storage key. `phone_files.rs` now refuses every path outside the shared storage, which includes USB drives.
+  - *A service that started at boot* has the clipboard manager and the start directory of file transfers from the start of
+    the process, and asks for the directory for recordings until Android names it. It had none of them until someone
+    opened the app.
   - *Deleted:* the path on which a controlled phone would have sent its clipboard. It had no caller, and Android does
     not show the clipboard to an app in the background.
 
   Open in an emulator: typing on Android 11, 12, 13 and 16; a peer removed while an app delays its accessibility nodes; a
-  recording, incoming and outgoing, and its path; a clip and a file transfer after a reboot without opening the app; a
-  path outside the shared storage; and an SD card.
+  recording, incoming and outgoing, listed, saved to the phone, to a USB drive and to a cloud provider, cancelled, and cut
+  short by a full storage and by the end of the process; a clip and a file transfer after a reboot without opening the app; a
+  path outside the shared storage; and an SD card and a USB drive.
 
 - **Android storage access refused (R-X6, R-D7a) — OPEN; corrected in source; not compiled, no device evidence.**
   A phone without all-files access that opens a file transfer explains why it did not start and offers the setting

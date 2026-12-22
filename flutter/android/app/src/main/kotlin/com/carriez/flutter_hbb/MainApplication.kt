@@ -28,10 +28,7 @@ class MainApplication : Application() {
         if (!FFI.onAppStart(applicationContext)) {
             Log.e(TAG, "Android application context or app directory initialization failed")
         }
-        FFI.setStorageDirectories(
-            Environment.getExternalStorageDirectory().path,
-            getExternalFilesDir(null)?.path.orEmpty(),
-        )
+        FFI.setSharedStorageDirectory(Environment.getExternalStorageDirectory().path)
         FFI.setClipboardManager(clipboard)
         ServiceEndNotice.check(this)
     }

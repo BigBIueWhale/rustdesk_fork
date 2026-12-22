@@ -131,7 +131,8 @@ async fn network(address: SocketAddr, host: SocketAddr, delay: Duration, weather
             tokio::spawn(async move {
                 // The first round trip of a connection.
                 sleep(delay * 2).await;
-                let host = TcpStream::connect(host).await.unwrap();
+                // The scene may be over.
+                let Ok(host) = TcpStream::connect(host).await else { return };
                 viewer.set_nodelay(true).unwrap();
                 host.set_nodelay(true).unwrap();
                 let ((from_viewer, to_viewer), (from_host, to_host)) =

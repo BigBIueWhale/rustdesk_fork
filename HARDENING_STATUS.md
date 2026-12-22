@@ -144,9 +144,9 @@ control only. (tested on Linux; read elsewhere)
   | Round trip | Median, picture / key | Longest, picture / key |
   | --- | --- | --- |
   | 20 ms | 0.4 / 0.5 s | 0.6 / 0.6 s |
-  | 100 ms | 0.7 / 0.9 s | 0.9 / 1.0 s |
-  | 300 ms | 1.5 / 1.8 s | 1.7 / 2.0 s |
-  | 600 ms | 2.7 / 3.3 s | 2.9 / 3.5 s |
+  | 100 ms | 0.7 / 0.8 s | 0.9 / 1.0 s |
+  | 300 ms | 1.5 / 1.8 s | 1.7 / 2.1 s |
+  | 600 ms | 2.7 / 3.4 s | 2.9 / 3.5 s |
 
   This is for outages of 5 to 60 seconds. After 300 seconds at 100 ms it was up to 1.8 seconds.
 - What a healthy tunnel pays for this at 100 MB per second: one byte per frame, a report of some 80 bytes for each 64 KB, and

@@ -352,7 +352,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 2. Restart, log out, switch the user, lock, UAC, unplug the last monitor, kill the server process.
 3. Update from `hardened.6` with an existing password; an update from the RustDesk terminal; a refused older version; removal.
 4. A standard user tries: the pipes, the folder in `ProgramData` (planted folder, link, open handles), a planted `msi.dll`
-   beside the setup, a change of the password.
+   beside the setup, a change of the password, the token of the reserved port.
 5. Privacy mode with one and several screens. Only a real run can tell whether the cover lies above the question for administrator
    rights and the login screen, whether Windows lets it stay out of the captured picture there, and what the On-Screen Keyboard, the
    Magnifier and full-screen programs do to it.
@@ -361,6 +361,9 @@ Known limits:
 
 - After a restart of the service itself, Windows can refuse the port until the last connections of the former one have
   ended, which their other side can delay (`SO_EXCLUSIVEADDRUSE`).
+- If the service was killed and not stopped before somebody goes back to an older version, the reservation of the port
+  stays and keeps that version out. An administrator removes it with
+  `netsh int ipv4 delete excludedportrange protocol=tcp startport=21118 numberofports=1`.
 - A package that is given to `msiexec` by hand in the RustDesk terminal depends on the terminal, which ends with the service.
 - A user who creates the folder in `ProgramData` before the first installation and keeps it open can make that installation
   fail. He gains nothing else.

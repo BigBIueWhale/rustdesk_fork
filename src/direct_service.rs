@@ -819,7 +819,7 @@ pub async fn start_direct_only(
             #[cfg(windows)]
             tokio::spawn(async {
                 loop {
-                    crate::platform::windows::note_network_turn();
+                    crate::platform::windows::note_network_turn(true);
                     sleep(1.).await;
                 }
             });
@@ -1166,7 +1166,7 @@ async fn direct_server(
     let mut connection_tasks = tokio::task::JoinSet::<DirectConnectionTaskResult>::new();
     'admission: loop {
         #[cfg(windows)]
-        crate::platform::windows::note_network_turn();
+        crate::platform::windows::note_network_turn(listener.is_some());
         reap_ready_direct_connection_tasks(&mut connection_tasks);
         // R-T9 (§20): on graceful shutdown, leave admission. The common tail drops the listener,
         // cancels every task admitted by this owner, and joins the complete set before returning to

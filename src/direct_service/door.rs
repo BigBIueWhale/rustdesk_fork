@@ -88,6 +88,38 @@ impl Door {
     }
 }
 
+/// A port that is reserved for us in the system.
+#[derive(Default)]
+pub(crate) struct ReservedPort {
+    failing_since: Option<Instant>,
+}
+
+impl ReservedPort {
+    const PATIENCE: Duration = Duration::from_secs(60);
+
+    /// Opens the reserved port. If that fails for a minute, whatever the reason that the system
+    /// gives, the reservation itself may be what keeps us out. Then `open_ordinary` gives it up and
+    /// tries once without it, and the next attempt begins again with a reservation.
+    pub(crate) fn open(
+        &mut self,
+        now: Instant,
+        open_reserved: impl FnOnce() -> io::Result<TcpListener>,
+        open_ordinary: impl FnOnce() -> io::Result<TcpListener>,
+    ) -> io::Result<TcpListener> {
+        let reserved = open_reserved();
+        if reserved.is_ok() {
+            self.failing_since = None;
+            return reserved;
+        }
+        let since = *self.failing_since.get_or_insert(now);
+        if now.duration_since(since) < Self::PATIENCE {
+            return reserved;
+        }
+        self.failing_since = None;
+        open_ordinary()
+    }
+}
+
 /// Opens the public port for a process that hands the socket on.
 pub(crate) fn open_public_port() -> io::Result<TcpListener> {
     listen(hbb_common::tcp::bind_listener(super::public_address(), |_| Ok(()))?)
@@ -139,6 +171,28 @@ mod tests {
         let mut greeting = [0; 5];
         served.read_exact(&mut greeting).await.unwrap();
         assert_eq!(&greeting, b"hello");
+    }
+
+    #[test]
+    fn a_reservation_that_does_not_work_keeps_nobody_out() {
+        let start = Instant::now();
+        let mut port = ReservedPort::default();
+        let in_use = || Err(io::Error::from(io::ErrorKind::AddrInUse));
+        for cycle in 0..3 {
+            let start = start + ReservedPort::PATIENCE * 2 * cycle;
+            let mut ordinary = Vec::new();
+            for second in (0..=60).step_by(5) {
+                let now = start + Duration::from_secs(second);
+                let opened = port.open(now, in_use, || {
+                    ordinary.push(second);
+                    in_use()
+                });
+                assert!(opened.is_err());
+            }
+            assert_eq!(ordinary, [60]);
+        }
+        let opened = port.open(start, || open(0), || panic!("gave the reservation up"));
+        assert!(opened.is_ok());
     }
 
     #[tokio::test]

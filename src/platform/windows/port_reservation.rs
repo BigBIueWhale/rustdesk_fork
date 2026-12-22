@@ -11,7 +11,7 @@
 
 use crate::direct_service::{door, public_address};
 use hbb_common::{log, tcp::bind_listener};
-use std::{io, net::TcpListener, os::windows::io::AsRawSocket};
+use std::{io, net::TcpListener, os::windows::io::AsRawSocket, time::Instant};
 use windows::Win32::{
     NetworkManagement::IpHelper::{
         CreatePersistentTcpPortReservation, DeletePersistentTcpPortReservation,
@@ -83,7 +83,7 @@ fn open_reserved(token: u64) -> io::Result<TcpListener> {
 }
 
 /// Opens the public port, and reserves it if Windows allows that.
-pub(super) fn open_public_port() -> io::Result<TcpListener> {
+pub(super) fn open_public_port(port: &mut door::ReservedPort) -> io::Result<TcpListener> {
     let token = match reserve() {
         Ok(token) => token,
         Err(err) => {
@@ -91,14 +91,10 @@ pub(super) fn open_public_port() -> io::Result<TcpListener> {
             return door::open_public_port();
         }
     };
-    open_reserved(token).or_else(|err| {
-        // Another program still has the port from before. It does not get it again.
-        if err.kind() == io::ErrorKind::AddrInUse {
-            return Err(err);
-        }
-        // A reservation that does not serve us must not keep us out.
-        log::error!("The reserved public port cannot be used: {err}");
+    let open_ordinary = || {
+        log::warn!("The reserved public port does not open. Trying once without the reservation");
         release();
         door::open_public_port()
-    })
+    };
+    port.open(Instant::now(), || open_reserved(token), open_ordinary)
 }

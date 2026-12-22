@@ -3,7 +3,7 @@ use super::{
     CursorData, ResultType,
 };
 use crate::{
-    direct_service::door::Door,
+    direct_service::door::{Door, ReservedPort},
     ipc,
 };
 use hbb_common::{
@@ -1663,6 +1663,8 @@ fn authorize_service_scoped_ipc_connection(
 /// configuration and binds a listener it does not have. A missing service listener costs only its
 /// own operations and never stops the service, which also carries remote access.
 const WINDOWS_SERVICE_UPKEEP_INTERVAL: Duration = Duration::from_secs(10);
+/// How often the service looks for a password if it has none that can be read.
+const WINDOWS_SERVICE_PASSWORD_SEARCH_INTERVAL: Duration = Duration::from_secs(60);
 
 fn restore_windows_service_configuration(last_error: &mut Option<String>) {
     let error = Config::maintain_windows_service_root()
@@ -2572,6 +2574,7 @@ fn windows_service_child_is_silent(err: &hbb_common::anyhow::Error) -> bool {
 /// The server child in the session of the desktop. Nothing that goes wrong with it ends the service.
 struct WindowsServerChild {
     door: Door,
+    port: ReservedPort,
     tree: Option<WindowsServiceProcessTree>,
     restarts: Restarts,
     next_question: Instant,
@@ -2582,6 +2585,7 @@ impl WindowsServerChild {
     fn new() -> Self {
         Self {
             door: Door::default(),
+            port: ReservedPort::default(),
             tree: None,
             restarts: Restarts::default(),
             next_question: Instant::now(),
@@ -2609,10 +2613,11 @@ impl WindowsServerChild {
         status_transition: &Mutex<()>,
     ) {
         let has_password = Config::has_permanent_password();
-        let open = port_reservation::open_public_port;
+        let port = &mut self.port;
+        let open = || port_reservation::open_public_port(port);
         if self.door.follow(has_password, Instant::now(), open) {
-            // It gets the port when it starts, and must not keep one that is closed. Without a
-            // password or without the port it has no sessions that could end.
+            // A child gets the port only when it starts, and must not keep one that is closed. If
+            // the password was cleared, that ends the sessions, as every change of it does.
             self.stop(true, None).await;
         }
         if let Some(tree) = self.tree.as_mut() {
@@ -2844,6 +2849,7 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
         .ok();
     let mut password_listener = bind_service_password_listener(&mut unclaimed_password_requests);
     let mut next_upkeep = Instant::now() + WINDOWS_SERVICE_UPKEEP_INTERVAL;
+    let mut next_password_search = Instant::now() + WINDOWS_SERVICE_PASSWORD_SEARCH_INTERVAL;
     let mut upkeep_error = None;
     let mut desired_session_id = current_service_session_id();
     let mut server = WindowsServerChild::new();
@@ -3051,6 +3057,11 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                 }
                 // A password change knows the child it began with.
                 if credential_tasks.is_empty() {
+                    if Instant::now() >= next_password_search {
+                        next_password_search =
+                            Instant::now() + WINDOWS_SERVICE_PASSWORD_SEARCH_INTERVAL;
+                        Config::find_missing_password();
+                    }
                     server
                         .look_after(desired_session_id, &stop_latched, &status_transition)
                         .await;
@@ -4522,6 +4533,7 @@ pub fn is_win_10_or_greater() -> bool {
 
 pub fn bootstrap() -> bool {
     if crate::common::is_service_owned_server_process() {
+        server_page::adopt_page();
         let root = program_data_dir().and_then(|program_data| {
             Config::initialize_windows_service_owned_root(&program_data, false)
         });

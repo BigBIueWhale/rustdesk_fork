@@ -7,7 +7,7 @@
 use super::{set_inheritable, ServiceOwnedWindowsHandle};
 use crate::direct_service::door::{Door, DoorState};
 use crate::ipc;
-use hbb_common::{anyhow::anyhow, log, tokio, ResultType};
+use hbb_common::{anyhow::anyhow, config::Config, log, tokio, ResultType};
 use std::{
     cell::UnsafeCell,
     io,
@@ -151,7 +151,13 @@ impl Drop for ServerPage {
     }
 }
 
-/// The side of the child.
+/// Takes the page over at the very start of the child, before it starts any other process that could
+/// inherit the handle.
+pub(super) fn adopt_page() {
+    page_from_service();
+}
+
+/// The side of the child. There is no log file yet at the first call.
 fn page_from_service() -> Option<&'static Content> {
     static PAGE: OnceLock<Option<&'static Content>> = OnceLock::new();
     *PAGE.get_or_init(|| {
@@ -162,26 +168,30 @@ fn page_from_service() -> Option<&'static Content> {
             .ok()
             .and_then(|handle| handle.parse::<usize>().ok());
         let Some(handle) = handle else {
-            log::error!("The service did not say which page it shares with this server");
+            Config::report_windows_event("The service shares no page with its server process");
             return None;
         };
         let handle = HANDLE(handle as _);
         let content = map(handle);
-        // No helper of this process inherits it.
         unsafe { CloseHandle(handle) }.ok();
         // The view stays until this process ends.
         content
             .map(|content| unsafe { &*content })
-            .map_err(|err| log::error!("{err}"))
+            .map_err(|err| Config::report_windows_event(&err.to_string()))
             .ok()
     })
 }
 
-/// Tells the service that the network runtime of its child turns. The service replaces a child that
-/// does not say so for a minute, because nobody can connect to it.
-pub(crate) fn note_network_turn() {
+/// Tells the service that the network runtime of its child turns, and that it `serves` the public
+/// port. The service replaces a child that does not say so for a minute, because nobody can connect
+/// to it. That includes one that has the port and does not take it, for example because it could
+/// not read the password. Where there is no port to serve, turning is enough.
+pub(crate) fn note_network_turn(serves: bool) {
     if let Some(page) = page_from_service() {
-        page.turns.fetch_add(1, Ordering::Relaxed);
+        let door = page.door.load(Ordering::Relaxed);
+        if serves || matches!(door, DOOR_NO_PASSWORD | DOOR_UNAVAILABLE) {
+            page.turns.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 

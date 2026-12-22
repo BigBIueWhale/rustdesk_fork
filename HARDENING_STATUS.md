@@ -5224,8 +5224,6 @@ exist; it does not upgrade those checks into target-native, package, latency, so
 - **R-X6/R-S14 Android legacy JAR-signature META-INF authority** — Source gate closed. API 30 is the
   intentional support floor; v1 signing is disabled, v2/v3 are required, and `apksigner -Werr` plus final-
   manifest inspection precede artifact hashing. Android 5/6 compatibility is intentionally absent.
-  Code for older versions remains in `InputService.kt`: the checks for Android 7 and 8 and `endGestureBelowO`. The lane
-  that owns that file deletes it; the checks for Android 13 stay. The other Kotlin files have none left.
 - **R-S15 — viewer PeerConfig write authority** — Source closed. Peer strings and service IDs are bounded;
   unsolicited privacy-mode status cannot persist policy; and peer platform/version metadata affects only
   runtime keyboard compatibility, never the operator-owned saved keyboard mode.
@@ -12674,11 +12672,13 @@ sandbox implementation and checker-repair history remain in Git.
   and Stop during an outgoing call without microphone access; a listener that ends by itself; and an injected failure
   of `deactivateServer` followed by a second Stop.
 
-- **Android storage access refused (R-X6) — OPEN; the viewer side is corrected in source, the controlled side is not.**
-  A phone without all-files access that opens a file transfer now explains why it did not start and offers the setting
-  again; it used to return silently. A phone that is controlled still accepts a file transfer without that access.
-  The peer then sees folders with only the files of the app itself, and no reason. The login should refuse it with
-  the reason, and the phone should offer the setting; that needs `connection.rs` and the JNI layer.
+- **Android storage access refused (R-X6, R-D7a) — OPEN; corrected in source; not compiled, no device evidence.**
+  A phone without all-files access that opens a file transfer explains why it did not start and offers the setting
+  again; it used to return silently. A controlled phone without that access refuses the login of a file transfer, and
+  the peer reads why and what the person at the phone has to do. It used to accept it and show folders with only the
+  files of the app itself. The person at the phone gets a notice that opens the app.
+  Open in an emulator: both refusals, the notice, a new attempt after the grant, and the access withdrawn while files
+  are being transferred.
 
 - **Linux wallpaper restoration — OPEN; corrected in source; unit tests pass on Linux; no native evidence yet.**
   The pinned wallpaper.rs saved the first Xfce `last-image` and wrote it to every monitor and
@@ -12899,14 +12899,19 @@ sandbox implementation and checker-repair history remain in Git.
   - *Java calls.* `call_java` in `libs/scrap/src/android/ffi.rs` makes every call into Java. It frees
     the local references of each call and turns an exception into an error. Before, an exception ended the process or
     made every later call on that thread fail, including the removal of a connection, which left capture running.
-    A peer's clip above 512 KiB is refused, text and HTML together as Android writes them, and the user is told, at
-    most every 30 seconds.
+    A peer's clip above 512 KiB is refused: text and HTML together as Android writes them, and 4 KiB for everything
+    else. The user is told, at most every 30 seconds.
   - *Input.* Characters are validated in `validate_key_input` for every mode. Pointer coordinates are clamped to
     the screen before JNI and once more where touch movements add up. Viewers send no position with a button, so
     each connection keeps the newest one that its peer sent, injected or not, and every event carries it. An event
     that fails is dropped inside the queue. The search through another app's accessibility nodes is bounded in
     requests, depth and time. No Kotlin code logs typed text or node contents any more.
-  - *Residual.* The copy time decides, so the system clock matters. If the clock is set back during a session, clips
+  - *Residual.* A clip that the user copies while the connection is dying is lost: the round that it belonged to
+    has ended, and it is older than the next one. DECIDED: a reconnect of the same UI session to the same host keeps
+    its `after` time. The desktop clip owner's slice implements that for every viewer.
+    An app or a synchronized clipboard that puts older content back gives it a new time. A password that was copied
+    elsewhere before the login can therefore still be sent, unless it is marked sensitive.
+    The copy time decides, so the system clock matters. If the clock is set back during a session, clips
     are refused until it has passed the login time again or the session reconnects. If the user leaves the app while
     it connects, the login completes meanwhile and the clock is set back in just these moments, a clip copied before
     the login can pass for a newer one. A clip that was visible when the user started the connection, or on a return
@@ -12918,11 +12923,12 @@ sandbox implementation and checker-repair history remain in Git.
     capture stopped; key, wheel and touch extremes; and typing into an app with hostile nodes on Android 11 and 12.
     There one key event can still hold the main thread, and the monitor of `InputService`, for about 12 seconds: the
     search and the sending may each run for one second and then wait up to 5 seconds for the one request in progress
-    (`AccessibilityInteractionClient`).
+    (`AccessibilityInteractionClient`). Behind it wait the input calls of every peer, which take that monitor while
+    they hold the one of `MainService`, and through that one the admission and the removal of connections.
   - *Open elsewhere, found here.* (1) Only `MainActivity` creates `RdClipboardManager`, so a phone whose service
     started at boot cannot take a peer's clip until the app was opened. (2) A controlled phone never sends its
     clipboard: `syncClipboard(false)` has had no caller since the floating window was removed. Restore an action
-    or delete the path, with `clipboard_service.rs` and `isServiceClipboardEnabled`.
+    or delete the path, with `clipboard_service.rs`.
   - *Desktop viewers, OPEN.* They do not follow the rule yet. `send_clipboard_msg` (`src/flutter.rs`) sends a clip to
     every session whose permission flags allow it. That includes a session that is still connecting, because its flags
     start as allowed, and `src/client/io_loop.rs` sends the clip as soon as the connection is keyed, before the login

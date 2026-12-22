@@ -53,6 +53,7 @@ const val DEFAULT_NOTIFY_TITLE = "RustDesk Hardened Fork"
 const val DEFAULT_NOTIFY_TEXT = "Service is running"
 const val DEFAULT_NOTIFY_ID = 1
 const val NOTIFY_CHANNEL_ID = "RustDesk"
+private const val FILE_ACCESS_NOTIFY_ID = 3
 private const val NOTIFY_ID_OFFSET = 100
 
 internal fun clientNotificationId(clientId: Int): Int = clientId + NOTIFY_ID_OFFSET
@@ -275,6 +276,18 @@ class MainService : Service() {
             Log.e(logTag, "Failed to publish admitted controlled connection notification", e)
         }
         return true
+    }
+
+    /** Whether peers can see the files of this phone. Only a person at the phone can change that. */
+    @Keep
+    fun rustHasFileAccess(): Boolean {
+        val granted = isPermissionGranted(this, Manifest.permission.MANAGE_EXTERNAL_STORAGE)
+        if (!granted) {
+            showNotice(this, FILE_ACCESS_NOTIFY_ID, translate(
+                "A device could not transfer files, because RustDesk may not access all files. " +
+                    "Open RustDesk and allow it on the page \"Share screen\"."))
+        }
+        return granted
     }
 
     @Keep

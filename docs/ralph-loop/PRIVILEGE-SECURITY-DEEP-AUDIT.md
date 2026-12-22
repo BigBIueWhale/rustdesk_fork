@@ -155501,7 +155501,7 @@ update through `MethodChannel.invokeMethod` on the calling Rust thread, and Flut
 ten calls from this repository into Java go through it. The start of the TLS verifier, a library call that did not, is
 gone from master. The oversized direct-buffer format between Rust and Kotlin, with a
 second copy of every limit, is replaced by two string arguments. `android_clip.rs` bounds the clip before the
-handoff: 512 KiB for text and HTML together, plus a fixed allowance, counted as `ClipData.writeToParcel` writes them
+handoff: 512 KiB for the whole clip, 4 KiB of it reserved for everything but text and HTML, counted as `ClipData.writeToParcel` writes them
 since Android 11 (`Parcel.writeString8`: UTF-8, with two bytes for a zero character). HTML that does not fit is not dropped quietly; the whole clip is
 refused and the user is told. A failing `setPrimaryClip` is reported too, because half the buffer can still be
 taken by others.
@@ -155553,3 +155553,25 @@ Rust 1.75, Linux x86_64):
 
 The change and the logs are in `evidence/android-jni-clipboard/` on the SSD. Not compiled at all: the Android branches
 in `client.rs`, `connection.rs` and `flutter.rs`, and all Kotlin. No test calls Java, and nothing ran on a device.
+
+## 2026-12-22 — Android: refused storage access, and leftovers of the four Android landings
+
+**A controlled phone without all-files access (R-X6, R-D7a).** Its login of a file transfer succeeded. The peer then
+saw the folders of the shared storage with only the files that the app itself had made there, and nothing said why.
+`rustHasFileAccess` now asks Android at each such login. Without the access `connection.rs` refuses it before
+`file_transfer` is set, so no directory is read, and the text of the refusal names the cause and the page where the
+person at the phone can change it. A viewer shows any refusal that starts with "No permission of" as final and does
+not retry (`src/client.rs`). An error of the call counts as refused. The person gets one notice, which a repeated
+attempt replaces. Only a peer that knows the password comes this far.
+
+The answer cannot go stale during a transfer: when the access is withdrawn, Android ends the process of the app
+(`StorageManagerService`, `killAppForOpChange`, 11 and 14). That ends the service too, and the notice after an
+unexpected end follows.
+
+**Dead code.** `getLocalOption`, `getBuildinOption` and `isServiceClipboardEnabled` had no caller in Kotlin, and
+`is_clipboard_service_ok` none but the last of them.
+
+**A lost report.** The page said that the port "is about to open" while a service waited for a listener whose report
+had been lost. That state has a name in Rust (`unreleased`), and the page now names it and what helps.
+
+**Limits.** The Kotlin code and the Android part of the Rust code are not compiled, and nothing ran on a device.

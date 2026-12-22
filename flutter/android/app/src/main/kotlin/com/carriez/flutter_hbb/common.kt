@@ -2,6 +2,8 @@ package com.carriez.flutter_hbb
 
 import android.Manifest.permission.*
 import android.annotation.SuppressLint
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -15,6 +17,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.provider.Settings.*
 import android.util.Log
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat.getSystemService
 import ffi.FFI
 import java.nio.ByteBuffer
@@ -73,6 +76,25 @@ internal fun mainActivityIntent(context: Context, link: String? = null): Intent 
         data = link?.let(Uri::parse)
         flags = Intent.FLAG_ACTIVITY_NEW_TASK
     }
+
+/** Tells a person at the phone something. A tap opens the app. */
+internal fun showNotice(context: Context, id: Int, text: String) {
+    val openApp = PendingIntent.getActivity(
+        context,
+        0,
+        mainActivityIntent(context),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+    val notification = NotificationCompat.Builder(context, NOTIFY_CHANNEL_ID)
+        .setSmallIcon(R.mipmap.ic_stat_logo)
+        .setContentTitle(DEFAULT_NOTIFY_TITLE)
+        .setContentText(text)
+        .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+        .setAutoCancel(true)
+        .setContentIntent(openApp)
+        .build()
+    context.getSystemService(NotificationManager::class.java).notify(id, notification)
+}
 
 fun startAction(context: Context, action: String) {
     try {

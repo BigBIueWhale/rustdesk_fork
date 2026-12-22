@@ -118,14 +118,19 @@ async fn remote_cursor_retirement_waits_for_native_query_and_thread_context() {
         let retired = unsafe { probe(0) == 0 && probe(1) == 2 && probe(2) == 2
             && probe(3) == 0 && probe(5) == 1 && probe(6) > 0 };
         let invalidated = recorded_cursor_pos_for_test() == (i32::MIN, i32::MIN);
+        // A thread that has been joined leaves /proc a moment later.
+        let _ = wait_for(|| resources("/proc/self/task") == baseline_tasks).await;
         let fd_delta = resources("/proc/self/fd") as isize - baseline_fds as isize;
         let task_delta = resources("/proc/self/task") as isize - baseline_tasks as isize;
         // Only the fixture's observer connection remains until final cleanup.
         if outcome.as_ref().map_or(true, |value| *value != (true, true, true, 1, true, true, true, true, true, true))
             || successor_error.is_some() || !position_observed || !retired || !invalidated
             || fd_delta != 0 || task_delta != 0 {
+            let probes: Vec<_> = (0..7).map(|index| unsafe { probe(index) }).collect();
             unsafe { finish(); }
-            panic!("cursor retirement is incomplete: outcome={outcome:?}, successor={successor_error:?}");
+            panic!("cursor retirement is incomplete in round {generation}: outcome={outcome:?}, \
+                successor={successor_error:?}, position={position_observed}, retired={retired}, \
+                invalidated={invalidated}, descriptors={fd_delta:+}, threads={task_delta:+}, probes={probes:?}");
         }
     }
     unsafe { finish(); }

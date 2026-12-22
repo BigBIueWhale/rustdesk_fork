@@ -119,6 +119,9 @@ class InputService : AccessibilityService() {
     private var lastX = 0
     private var lastY = 0
 
+    /** For the clipboard: Android shows it only to the app that has the focus. */
+    internal val momentOfFocus by lazy { MomentOfFocus(this) }
+
     private val volumeController: VolumeController by lazy { VolumeController(applicationContext.getSystemService(AUDIO_SERVICE) as AudioManager) }
 
     private data class PendingOwnedAction(
@@ -1043,6 +1046,7 @@ class InputService : AccessibilityService() {
             mainHandler.removeCallbacks(wheelDrain)
             mainHandler.removeCallbacks(keyDrain)
         }
+        momentOfFocus.end()
         if (ctx === this) {
             ctx = null
         }

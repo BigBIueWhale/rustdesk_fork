@@ -946,6 +946,17 @@ impl<T: InvokeUiSession> Session<T> {
             .is_some_and(|sender| sender.restart_requested())
     }
 
+    /// The user leaves the picture, perhaps to paste somewhere else what was copied in it. A computer has
+    /// sent that already, but a phone hears of no copy and looks only when it is asked.
+    #[cfg(feature = "flutter")]
+    pub fn ask_for_phone_clip(&self) {
+        let is_phone = self.peer_platform() == whoami::Platform::Android.to_string();
+        if is_phone && self.lc.read().unwrap().text_clipboard_allowed() {
+            let wanted = crate::clipboard::wire::news(clipboard_news::Kind::Wanted);
+            self.send(Data::Message(wanted));
+        }
+    }
+
     #[inline]
     pub fn peer_platform(&self) -> String {
         self.lc.read().unwrap().info.platform.clone()

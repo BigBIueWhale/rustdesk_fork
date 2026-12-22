@@ -226,6 +226,7 @@ class _RemotePageState extends State<RemotePage>
       _ffi.inputModel.enterOrLeave(false);
     }
     stateGlobal.isFocused.value = false;
+    bind.sessionAskForPhoneClip(sessionId: sessionId);
 
     // When window loses focus, temporarily release relative mouse mode constraints
     // to allow user to interact with other applications normally.
@@ -632,6 +633,7 @@ class _RemotePageState extends State<RemotePage>
 
     _cursorOverImage.value = false;
     _firstEnterImage.value = false;
+    bind.sessionAskForPhoneClip(sessionId: sessionId);
     if (_onEnterOrLeaveImage4Toolbar != null) {
       try {
         _onEnterOrLeaveImage4Toolbar!(false);

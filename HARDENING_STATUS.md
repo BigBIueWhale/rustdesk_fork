@@ -200,8 +200,10 @@ sessions take no keys.
 
 **Works** (tested on Linux; type-checked for Windows and Android; used on Linux for text, pictures and files):
 
-- Text, formatted text, pictures, files and folders in both directions, also when copied before connecting, and from
-  password managers.
+- Text, formatted text, pictures, files and folders in both directions, and from password managers. What the viewer has
+  copied before connecting can be pasted too.
+- A controlled phone sends the text that was copied on it when the user of the viewer leaves the picture. Only then the phone
+  looks at its clipboard, because Android shows it only to the app that has the focus. (compiled, not used yet)
 - Several computers: what was copied on one is there to paste on the next one that the user enters. Files are the exception.
 - A clip can have 256 MiB, on Windows 90 MiB for the list of files, which are about 159,000 files. Large ones travel in parts
   beside input and picture. A clip never ends a session.
@@ -216,8 +218,9 @@ sessions take no keys.
 - Pictures above 32 MiB, large texts and thousands of files between Windows and Linux: never used.
 - Nobody is told what was left out of a copied folder; only the log says it.
 - A path of more than 260 characters inside of a copied folder is cut (`as_bin` in `libs/clipboard/src/platform/unix/local_file.rs`).
-- **First: a controlled phone does not send its own clipboard.** Android shows it only to the app in front. A way that needs
-  nobody at the phone: when the peer asks, the accessibility service opens an invisible Activity for a moment and reads it.
+- What was copied on a controlled computer or phone before the login does not come to the viewer. The host only reports
+  what is copied from then on, and the clip that the viewer brings replaces the older one.
+- A controlled phone sends its clipboard only while Input Control is on and the screen is unlocked. Pictures stay on it.
 - The iOS viewer gets text only.
 - On Linux the listener for changes follows `WAYLAND_DISPLAY`, although a controlled computer is served through X11. In a
   server process both `libs/arboard/src/platform/linux/mod.rs` and `src/clipboard.rs` should choose X11, by one switch. Do not

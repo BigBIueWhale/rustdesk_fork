@@ -881,6 +881,14 @@ pub fn call_clipboard_manager_offer_clip() -> JniResult<()> {
     })
 }
 
+/// Asks for the clip that is on the phone, whichever app is on the screen. The answer comes on the main
+/// thread.
+pub fn call_clipboard_manager_look_for_peers() -> JniResult<()> {
+    call_clipboard_manager("rustLookForPeers", |env, manager| {
+        env.call_method(manager, "rustLookForPeers", "()V", &[])?.v()
+    })
+}
+
 /// Puts a peer's text on the phone's clipboard. `number` identifies the clip, and `sensitive` says
 /// that the app which made it wants it to be hidden.
 pub fn call_clipboard_manager_set_peer_clip(

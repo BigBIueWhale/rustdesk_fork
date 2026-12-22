@@ -4597,6 +4597,8 @@ struct ViewerCommandControl {
     large_clip: Mutex<Option<Message>>,
     keyboard_round: uuid::Uuid,
     restart_requested: AtomicBool,
+    /// Nobody empties the queue while the viewer looks for the host, perhaps for hours.
+    is_connecting: AtomicBool,
     terminal: Mutex<ViewerCommandTerminal>,
     changed: hbb_common::tokio::sync::watch::Sender<ViewerCommandTerminal>,
 }
@@ -4634,6 +4636,7 @@ fn viewer_command_channel_with_limits(
         large_clip: Mutex::new(None),
         keyboard_round: uuid::Uuid::new_v4(),
         restart_requested: AtomicBool::new(false),
+        is_connecting: AtomicBool::new(false),
         terminal: Mutex::new(ViewerCommandTerminal::Open),
         changed,
     });
@@ -4664,6 +4667,14 @@ fn checked_string_bytes(values: &[&str]) -> Option<usize> {
 }
 
 impl Data {
+    fn is_input(&self) -> bool {
+        match self {
+            Self::KeyboardInput(_) => true,
+            Self::Message(message) => silence::is_input(message),
+            _ => false,
+        }
+    }
+
     fn viewer_command_payload_bytes(&self) -> Option<usize> {
         match self {
             Self::Close
@@ -4811,6 +4822,10 @@ impl ViewerCommandSender {
         if *terminal != ViewerCommandTerminal::Open {
             return Err(Self::existing_terminal_error(*terminal));
         }
+        // On the new connection this would go into something else, and it would soon fill the queue.
+        if self.control.is_connecting.load(Ordering::Acquire) && data.is_input() {
+            return Ok(());
+        }
 
         let payload_bytes = data.viewer_command_payload_bytes();
         let accounted_bytes =
@@ -4928,6 +4943,12 @@ impl ViewerCommandSender {
 }
 
 impl ViewerCommandReceiver {
+    pub(crate) fn set_connecting(&self, is_connecting: bool) {
+        self.control
+            .is_connecting
+            .store(is_connecting, Ordering::Release);
+    }
+
     pub(crate) fn take_large_clip(&self) -> Option<Message> {
         self.control.large_clip.lock().unwrap().take()
     }
@@ -5522,6 +5543,27 @@ mod tests {
         assert!(receiver.commands.try_recv().is_err());
         sender.send_view_mode_with_commit(Message::new(), || Ok(())).unwrap();
         assert!(matches!(receiver.commands.try_recv().unwrap().data, Data::Message(_)));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn input_does_not_fill_the_queue_while_the_viewer_looks_for_the_host() {
+        let (sender, mut receiver) = viewer_command_channel();
+        let key = || KeyboardInputCommand::new(vec![KeyEvent::new()]).unwrap();
+        receiver.set_connecting(true);
+        for _ in 0..VIEWER_COMMAND_QUEUE_CAPACITY * 2 {
+            let mut pointer = Message::new();
+            pointer.set_mouse_event(MouseEvent::new());
+            sender.send(Data::Message(pointer)).unwrap();
+            // A key that has not been sent must not count as held.
+            sender
+                .send_keyboard_with_commit(key(), || panic!("it was dropped"))
+                .unwrap();
+        }
+        sender.send(Data::OfferClip).unwrap();
+        receiver.set_connecting(false);
+        sender.send(Data::KeyboardInput(key())).unwrap();
+        assert!(matches!(receiver.recv().await, Some(Ok(Data::OfferClip))));
+        assert!(matches!(receiver.recv().await, Some(Ok(Data::KeyboardInput(_)))));
     }
 
     #[test]

@@ -1581,6 +1581,7 @@ impl<T: InvokeUiSession> Remote<T> {
         // races Client::start against both final UI-owner retirement and explicit replacement of
         // this exact connecting round.
         let peer_id = self.handler.get_id();
+        self.receiver.set_connecting(true);
         let start_result = self
             .handler
             .connection_round_owner
@@ -1591,6 +1592,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 Self::start(&peer_id, conn_type, self.handler.clone(), again),
             )
             .await;
+        self.receiver.set_connecting(false);
 
         match start_result {
             None => {

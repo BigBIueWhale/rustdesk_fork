@@ -7,7 +7,9 @@
 //!
 //! - *How long the way is.* A frame that comes late can mean a longer way or a slower line, and the wrong answer builds up a
 //!   queue. So this is asked with a tiny message that the viewer sends back, just before a frame and only while nothing else
-//!   is under way. A queue of ours can therefore never make the way look longer. Receipts can only show that it is shorter.
+//!   of ours is under way. Receipts can only show that the way is shorter. The queue of another device counts as a part of the
+//!   way, because we cannot empty it. When it goes, our own frames could take its place unseen. So the pacer rests for a
+//!   moment now and then: if frames were waiting for each other, the next ones are faster.
 //! - *How long the line is busy with a frame.* That is what a receipt took beyond the way, or beyond the receipt before it.
 
 use hbb_common::tokio::time::{Duration, Instant};
@@ -17,22 +19,30 @@ use std::collections::VecDeque;
 const MOST_FRAMES: usize = 8;
 /// Of all displays, unless it is a single frame. 100 Mbit/s over 250 ms hold 3 MiB, and large frames overlap.
 const MOST_BYTES: usize = 8 * 1024 * 1024;
+/// Of all displays, that the system has not taken yet. They wait among keys, probes and sound, and sound is dropped when 64
+/// messages wait (`tcp::moving`). On a line that carries them, the system takes each at once.
+const MOST_UNWRITTEN: usize = 8;
 /// How long a frame may wait for those before it. Without any wait, the line would stand still after each small mistake.
 const QUEUE: Duration = Duration::from_millis(30);
 /// A frame that takes this much longer than the fastest one is late. If all are for a while, the way may have become longer.
 const LATE: Duration = Duration::from_millis(30);
 const LATE_FOR: Duration = Duration::from_millis(500);
 const MEASURE_EVERY: Duration = Duration::from_secs(1);
-/// To measure the way, the line has to be empty for a round trip. If it had not changed, that waits twice as long each time.
-const SHORTEST_PAUSE: Duration = Duration::from_secs(1);
-const LONGEST_PAUSE: Duration = Duration::from_secs(8);
+/// A rest shows whether the way is shorter than it seems, and then it is measured. That is more likely while it is new.
+const REST: Duration = Duration::from_millis(50);
+const REST_EVERY: Duration = Duration::from_millis(1_500);
+const REST_LATER_EVERY: Duration = Duration::from_secs(10);
+const NEW_FOR: Duration = Duration::from_secs(10);
+/// To measure the way, the line has to be empty for a round trip. If it had not changed, late frames are no doubt for so long.
+const TRUSTED_FOR: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Opening {
     Now,
-    /// Or with the next receipt, if that comes earlier.
+    /// Or earlier, as `Later`.
     At(Instant),
-    WithReceipt,
+    /// When a receipt has come, or the system has taken a frame.
+    Later,
 }
 
 struct UnderWay {
@@ -55,6 +65,22 @@ enum Way {
     Known,
 }
 
+/// No frame goes before `ends`. So many from after it tell what it has shown, because a large one can be slow.
+struct Rest {
+    ends: Instant,
+    round_trip_before: Duration,
+    frames_to_come: usize,
+}
+
+/// Whether other data of ours, such as a clip, can be under way. It would be measured as well.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum OtherData {
+    None,
+    Sent,
+    /// The answer to a question from after it tells that it has arrived.
+    Asked,
+}
+
 /// The pictures that are on their way to one viewer.
 pub(super) struct FramePacer {
     under_way: VecDeque<UnderWay>,
@@ -65,9 +91,15 @@ pub(super) struct FramePacer {
     question: Option<(i64, Instant)>,
     last_question: i64,
     measured: Option<Instant>,
+    /// Since when the way is as long as it is, or longer than before.
+    new_since: Option<Instant>,
+    rest: Option<Rest>,
+    next_rest: Option<Instant>,
+    other_data: OtherData,
+    /// When the last other data was known to have arrived. A frame from before may have waited for it.
+    other_data_arrived: Option<Instant>,
     last_receipt: Option<Instant>,
     late_since: Option<Instant>,
-    pause: Duration,
     no_doubt_before: Option<Instant>,
     // Sums over the last frames, in which each older one counts less.
     frames: f64,
@@ -88,9 +120,13 @@ impl Default for FramePacer {
             question: None,
             last_question: 0,
             measured: None,
+            new_since: None,
+            rest: None,
+            next_rest: None,
+            other_data: OtherData::None,
+            other_data_arrived: None,
             last_receipt: None,
             late_since: None,
-            pause: SHORTEST_PAUSE,
             no_doubt_before: None,
             frames: 0.0,
             bytes: 0.0,
@@ -118,20 +154,35 @@ impl FramePacer {
             Way::Asked | Way::Known => self.held_by_the_way(interval),
         };
         let bytes: usize = self.under_way.iter().map(|frame| frame.bytes).sum();
-        if of_display >= most || bytes >= MOST_BYTES {
-            return Opening::WithReceipt;
+        let unwritten = self.under_way.iter().filter(|frame| !frame.written).count();
+        if of_display >= most || bytes >= MOST_BYTES || unwritten >= MOST_UNWRITTEN {
+            return Opening::Later;
         }
-        match self.line_is_free() {
-            Some(free) if free > now + QUEUE => Opening::At(free - QUEUE),
+        let free = self.line_is_free().and_then(|free| free.checked_sub(QUEUE));
+        let rested = self.rest.as_ref().map(|rest| rest.ends);
+        match free.max(rested) {
+            Some(time) if time > now => Opening::At(time),
             _ => Opening::Now,
         }
+    }
+
+    /// Something else goes to the viewer that takes the line longer than a key or a probe does.
+    pub(super) fn sends_other_data(&mut self) {
+        self.other_data = OtherData::Sent;
     }
 
     /// A frame goes to the writer now. If this returns a number, a `TestDelay` with it as `time` has to go before.
     pub(super) fn send(&mut self, display: usize, generation: u64, bytes: usize, now: Instant) -> Option<i64> {
         let due = self.measured.map_or(true, |measured| now >= measured + MEASURE_EVERY);
-        let ask = self.under_way.is_empty() && self.question.is_none() && (self.way != Way::Known || due);
+        let ask = self.question.is_none()
+            && match self.other_data {
+                OtherData::None => self.under_way.is_empty() && (self.way != Way::Known || due),
+                OtherData::Sent | OtherData::Asked => true,
+            };
         if ask {
+            if self.other_data != OtherData::None {
+                self.other_data = OtherData::Asked;
+            }
             // The latency probe counts upwards from one.
             self.last_question -= 1;
             self.question = Some((self.last_question, now));
@@ -163,33 +214,44 @@ impl FramePacer {
     }
 
     fn settle(&mut self) {
-        while let Some((frame, received)) = self.under_way.front().and_then(|frame| {
-            frame.received.filter(|_| frame.written).map(|received| (frame, received))
-        }) {
+        while self.under_way.front().map_or(false, |frame| frame.written && frame.received.is_some()) {
+            let Some(frame) = self.under_way.pop_front() else { return };
+            let Some(received) = frame.received else { return };
             if self.way == Way::Known {
-                let start = self.line_starts(frame, self.line_was_free());
-                let beyond = received.saturating_duration_since(start + self.round_trip);
-                // A line that was free is late now and then without being slow. In a row of frames that does not add up.
-                let busy = if start > frame.sent { beyond } else { beyond.saturating_sub(LATE) };
-                let (bytes, took) = (frame.bytes, received.saturating_duration_since(frame.sent));
-                self.fastest = self.fastest.min(took);
-                self.round_trip = self.round_trip.min(took);
-                if took <= self.fastest + LATE {
-                    self.late_since = None;
-                } else if received >= *self.late_since.get_or_insert(received) + LATE_FOR.max(self.round_trip * 2)
-                    && self.no_doubt_before.map_or(true, |end| received >= end)
-                {
-                    self.way = Way::Unknown;
-                }
-                const KEPT: f64 = 0.875;
-                self.frames = self.frames * KEPT + 1.0;
-                self.bytes = self.bytes * KEPT + bytes as f64;
-                self.took = self.took * KEPT + took.as_secs_f64();
-                self.busy = self.busy * KEPT + busy.as_secs_f64();
+                self.learn_from(&frame, received);
             }
             self.last_receipt = Some(received);
-            self.under_way.pop_front();
         }
+    }
+
+    fn learn_from(&mut self, frame: &UnderWay, received: Instant) {
+        let took = received.saturating_duration_since(frame.sent);
+        let start = self.line_starts(frame, self.line_was_free());
+        let beyond = received.saturating_duration_since(start + self.round_trip);
+        self.fastest = self.fastest.min(took);
+        self.round_trip = self.round_trip.min(took);
+        if self.other_data != OtherData::None
+            || self.other_data_arrived.map_or(false, |arrived| frame.sent < arrived)
+        {
+            // It may have waited for that. So it is not late, and the line not slow.
+            self.late_since = None;
+            return;
+        }
+        if took <= self.fastest + LATE {
+            self.late_since = None;
+        } else if received >= *self.late_since.get_or_insert(received) + LATE_FOR.max(self.round_trip * 2)
+            && self.no_doubt_before.map_or(true, |end| received >= end)
+        {
+            self.way = Way::Unknown;
+        }
+        const KEPT: f64 = 0.875;
+        // A line that was free is late now and then without being slow. In a row of frames that does not add up.
+        let busy = if start > frame.sent { beyond } else { beyond.saturating_sub(LATE) };
+        self.frames = self.frames * KEPT + 1.0;
+        self.bytes = self.bytes * KEPT + frame.bytes as f64;
+        self.took = self.took * KEPT + took.as_secs_f64();
+        self.busy = self.busy * KEPT + busy.as_secs_f64();
+        self.rest_now_and_then(frame.sent, received);
     }
 
     /// The viewer has sent a `TestDelay` back. Returns whether it was the answer to our question.
@@ -198,15 +260,27 @@ impl FramePacer {
             return false;
         };
         self.question = None;
+        if self.other_data != OtherData::None {
+            // This was no measurement. If more has gone since the question, the next one asks for that.
+            if self.other_data == OtherData::Asked {
+                self.other_data = OtherData::None;
+                self.other_data_arrived = Some(now);
+                if self.way == Way::Asked {
+                    self.way = Way::Unknown;
+                }
+            }
+            return true;
+        }
         let before = self.measured.map(|_| self.round_trip + LATE);
         self.measured = Some(now);
         self.round_trip = now.saturating_duration_since(asked);
+        if before.map_or(true, |before| self.round_trip > before) {
+            self.new_since = Some(now);
+        }
+        self.next_rest = Some(self.rest_after(now));
         if self.way != Way::Known {
             if before.map_or(false, |before| self.round_trip <= before) {
-                self.no_doubt_before = Some(now + self.pause);
-                self.pause = (self.pause * 2).min(LONGEST_PAUSE);
-            } else {
-                self.pause = SHORTEST_PAUSE;
+                self.no_doubt_before = Some(now + TRUSTED_FOR);
             }
             // What a longer way took had counted as the time of a slow line.
             (self.frames, self.bytes, self.took, self.busy) = (0.0, 0.0, 0.0, 0.0);
@@ -215,6 +289,37 @@ impl FramePacer {
             self.way = Way::Known;
         }
         true
+    }
+
+    /// Begins a rest when it is time for one, or looks at what it has shown.
+    fn rest_now_and_then(&mut self, sent: Instant, now: Instant) {
+        if let Some(rest) = self.rest.as_mut() {
+            if sent < rest.ends {
+                return;
+            }
+            rest.frames_to_come -= 1;
+            let shorter = self.round_trip + LATE / 3 < rest.round_trip_before;
+            if shorter {
+                self.way = Way::Unknown;
+            }
+            if shorter || rest.frames_to_come == 0 {
+                self.rest = None;
+                self.next_rest = Some(self.rest_after(now));
+            }
+        } else if self.next_rest.map_or(false, |next| now >= next) && self.other_data == OtherData::None {
+            // First what waits now has to go. Only what comes on top can make a frame faster than the way seems to be.
+            let waits = Duration::from_secs_f64(self.took / self.frames).saturating_sub(self.round_trip);
+            self.rest = Some(Rest {
+                ends: now + waits + self.round_trip.min(REST),
+                round_trip_before: self.round_trip,
+                frames_to_come: 3,
+            });
+        }
+    }
+
+    fn rest_after(&self, now: Instant) -> Instant {
+        let is_new = self.new_since.map_or(false, |since| now < since + NEW_FOR);
+        now + if is_new { REST_EVERY } else { REST_LATER_EVERY }
     }
 
     /// How many frames of a display are sent until the receipt of the first one, if it takes as long as usual. A queue makes it

@@ -7,6 +7,8 @@
 //! - *Lost packets*, 0.6 per second, delay a frame and all behind it by one and a quarter round trips. No more frames than one
 //!   round trip holds are under way, so the next one waits until then, and it can be lost as well. Both delays are allowed on
 //!   top. On average over the sequences, at least 24 frames per second arrive.
+//! - *Another device fills a line that is too slow already*: nine of ten times the picture is as fresh as before within 2.5
+//!   seconds after that, and always within 7.
 //! - *A line that carries only half of what the encoder makes*: at least 80 % of it is used, and the picture is not older than
 //!   the round trip, 150 ms and three times what the line needs for a large frame.
 //!
@@ -14,7 +16,7 @@
 //!
 //! The simulation has the capture and encoder of each display, the mailbox with one waiting frame per display, a line that
 //! carries one byte after the other in order, and a viewer that answers at once. It does not have the rate control
-//! (`VideoQoS`), which makes the encoder follow a slow line within seconds.
+//! (`VideoQoS`). That sees no delay when the pacer lets none arise, so it has to learn from the pacer how busy the line is.
 
 use super::*;
 use std::{cmp::Reverse, collections::BinaryHeap};
@@ -55,6 +57,10 @@ struct Scene<'a> {
     jitter_ms: f64,
     /// A key frame of so many bytes, every five seconds.
     key_frame: Option<usize>,
+    /// All other frames have the same size.
+    even: bool,
+    /// From when to when another device keeps so many seconds of its own data in the buffer before the line.
+    foreign: Option<(f64, f64, f64)>,
     frames_per_second: u32,
     seed: u64,
     seconds: f64,
@@ -70,6 +76,8 @@ impl Default for Scene<'_> {
             loss: None,
             jitter_ms: 0.0,
             key_frame: None,
+            even: false,
+            foreign: None,
             frames_per_second: 30,
             seed: 0x2545_f491_4f6c_dd1d,
             seconds: 20.0,
@@ -160,7 +168,11 @@ fn simulate(scene: &Scene) -> Vec<Shown> {
                 generation[display] += 1;
                 captured[display] = now;
                 let usual = scene.encoder_mbits * 1e6 / 8.0 * interval.as_secs_f64();
-                let part = if generation[display] == 1 { 8.0 } else { 0.5 + (random() % 1000) as f64 / 1000.0 };
+                let part = match generation[display] {
+                    1 => 8.0,
+                    _ if scene.even => 1.0,
+                    _ => 0.5 + (random() % 1000) as f64 / 1000.0,
+                };
                 let mut bytes = (usual * part) as usize;
                 if let Some(key) = scene.key_frame {
                     if generation[display] % (scene.frames_per_second as u64 * 5) == 0 {
@@ -198,7 +210,7 @@ fn simulate(scene: &Scene) -> Vec<Shown> {
         let mut look: Option<Instant> = None;
         let opening = |pacer: &FramePacer, under_way: usize, display| match scene.rule {
             Rule::Pacer => pacer.opening(display, interval, at(now)),
-            Rule::OneFrame if under_way > 0 => Opening::WithReceipt,
+            Rule::OneFrame if under_way > 0 => Opening::Later,
             _ => Opening::Now,
         };
         // Each display in its turn, and none waits for another one that may not send.
@@ -206,6 +218,9 @@ fn simulate(scene: &Scene) -> Vec<Shown> {
         while turn < mailbox.len() {
             match opening(&pacer, under_way, mailbox[turn].display) {
                 Opening::Now => {
+                    if let Some((_, _, wait)) = scene.foreign.filter(|(from, to, _)| (*from..*to).contains(&now)) {
+                        forth = forth.max(now + wait);
+                    }
                     let frame = mailbox.remove(turn).unwrap();
                     let question = pacer.send(frame.display, frame.generation, frame.bytes, at(now));
                     pacer.written();
@@ -230,7 +245,7 @@ fn simulate(scene: &Scene) -> Vec<Shown> {
                     look = Some(look.map_or(time, |look| look.min(time)));
                     turn += 1;
                 }
-                Opening::WithReceipt => turn += 1,
+                Opening::Later => turn += 1,
             }
         }
         // The capture of a display goes on when its next frame could be sent.
@@ -245,7 +260,7 @@ fn simulate(scene: &Scene) -> Vec<Shown> {
                     push(&mut events, next, Event::Capture(display));
                 }
                 Opening::At(time) => look = Some(look.map_or(time, |look| look.min(time))),
-                Opening::WithReceipt => {}
+                Opening::Later => {}
             }
         }
         alarm += 1;
@@ -450,6 +465,41 @@ fn jitter_large_frames_and_hours_do_not_make_the_picture_old() {
     verdict.check("half an hour", last, first.0 + 50.0, first.1 - 1.0);
 }
 
+/// Another device keeps 200 ms of its own data before a line that carries three quarters of what the encoder makes. When it
+/// stops, our own frames could take that place for good, and all of them would be late in the same way.
+#[test]
+fn a_queue_of_our_own_does_not_replace_a_foreign_one() {
+    let mut verdict = Verdict(Vec::new());
+    for round_trip_ms in [20.0, 80.0, 150.0] {
+        for (begins, displays, even) in [(8.0, 1, false), (8.0, 3, false), (8.0, 1, true), (0.0, 1, false)] {
+            let lines = [Line { from: 0.0, round_trip_ms, mbits: 3.0 }];
+            let ends = begins + 3.0;
+            let foreign = Some((begins, ends, 0.2));
+            let encoder_mbits = 4.0 / displays as f64;
+            let scene = Scene { lines: &lines, encoder_mbits, displays, seconds: 20.0, even, foreign, ..Default::default() };
+            // As fresh as without the other device: half of the pictures of a second are, and so are those of the next one.
+            let fresh = round_trip_ms / 2000.0 + 0.130;
+            let mut times: Vec<f64> = (0..10)
+                .flat_map(|more| SEQUENCES.map(move |seed| seed + more * 1000))
+                .map(|seed| {
+                    let shown = simulate(&Scene { seed, ..scene });
+                    let is_fresh = |from: f64| {
+                        let ages = || shown.iter().filter(|shown| shown.0 >= from && shown.0 < from + 0.5).map(|shown| shown.0 - shown.2);
+                        ages().filter(|age| *age <= fresh).count() * 2 > ages().count()
+                    };
+                    let quarters = (0..32).map(|quarter| quarter as f64 / 4.0);
+                    quarters.clone().find(|after| is_fresh(ends + after) && is_fresh(ends + after + 0.5)).unwrap_or(f64::MAX)
+                })
+                .collect();
+            times.sort_unstable_by(f64::total_cmp);
+            let (most, all) = (times[times.len() * 9 / 10 - 1], times[times.len() - 1]);
+            if most > RECOVERY || all > 7.0 {
+                verdict.0.push(format!("{round_trip_ms} ms, from {begins} s, {displays} displays, even {even}: {most} s, all {all} s"));
+            }
+        }
+    }
+}
+
 /// The simulated line shows what the rule is for: the slow picture of one frame per round trip, and the picture that falls
 /// behind without a limit.
 #[test]
@@ -473,9 +523,62 @@ fn another_connection_begins_with_one_frame_and_ignores_the_former_answers() {
     pacer.written();
     let later = now + Duration::from_millis(250);
     assert!(!pacer.answer(former, later) && !pacer.receipt(0, 1, later));
-    assert_eq!(pacer.opening(0, A_FRAME, later), Opening::WithReceipt);
+    assert_eq!(pacer.opening(0, A_FRAME, later), Opening::Later);
     assert!(pacer.answer(question, later));
     assert_eq!(pacer.opening(0, A_FRAME, later), Opening::Now, "the way holds more than one");
+}
+
+#[test]
+fn a_clip_beside_the_pictures_is_not_measured_as_the_way() {
+    let ms = Duration::from_millis;
+    let now = Instant::now();
+    let mut pacer = FramePacer::default();
+    let mut generation = 0;
+    // Sends one frame. The question and the frame come back after `takes`.
+    let mut exchange = |pacer: &mut FramePacer, at: Instant, takes: Duration| {
+        generation += 1;
+        let question = pacer.send(0, generation, 1000, at);
+        pacer.written();
+        if let Some(number) = question {
+            assert!(pacer.answer(number, at + takes));
+        }
+        assert!(pacer.receipt(0, generation, at + takes));
+        question.is_some()
+    };
+    assert!(exchange(&mut pacer, now, ms(20)));
+    assert_eq!(pacer.round_trip, ms(20));
+    for second in 2..8 {
+        // Another piece goes each time, and the line is busy with it for a second and a half.
+        pacer.sends_other_data();
+        assert!(exchange(&mut pacer, now + ms(second * 2000), ms(1500)));
+        assert!(pacer.round_trip == ms(20) && pacer.way == Way::Known, "the pictures wait, but no doubt arises");
+    }
+    // The last answer has told that everything has arrived. So the next question measures again.
+    assert!(exchange(&mut pacer, now + ms(20_000), ms(70)));
+    assert_eq!(pacer.round_trip, ms(70));
+
+    // A clip that begins before the way is known: each display has one frame under way until it can be measured.
+    pacer.begin_anew();
+    pacer.sends_other_data();
+    assert!(exchange(&mut pacer, now + ms(30_000), ms(1500)));
+    assert!(pacer.way == Way::Unknown && pacer.round_trip.is_zero());
+    assert!(exchange(&mut pacer, now + ms(32_000), ms(20)));
+    assert!(pacer.way == Way::Known && pacer.round_trip == ms(20));
+}
+
+#[test]
+fn no_more_than_eight_frames_wait_among_the_other_messages() {
+    let now = Instant::now();
+    let mut pacer = FramePacer::default();
+    for display in 0..16 {
+        let opens = pacer.opening(display, A_FRAME, now) == Opening::Now;
+        assert_eq!(opens, display < MOST_UNWRITTEN);
+        if opens {
+            pacer.send(display, 1, 1000, now);
+        }
+    }
+    pacer.written();
+    assert_eq!(pacer.opening(9, A_FRAME, now), Opening::Now);
 }
 
 #[test]
@@ -491,7 +594,7 @@ fn a_viewer_that_lies_gains_nothing() {
         assert!(!pacer.receipt(1, generation, now), "another display");
         assert!(pacer.receipt(0, generation, now));
         assert!(!pacer.receipt(0, generation, now), "twice");
-        assert_eq!(pacer.opening(0, A_FRAME, now), Opening::WithReceipt);
+        assert_eq!(pacer.opening(0, A_FRAME, now), Opening::Later);
         assert_eq!(pacer.under_way.len(), 1);
         pacer.written();
         assert_eq!(pacer.opening(0, A_FRAME, now), Opening::Now);
@@ -503,7 +606,7 @@ fn a_viewer_that_lies_gains_nothing() {
     pacer.written();
     for seconds in 0..100 {
         let later = now + Duration::from_secs(seconds);
-        assert_eq!(pacer.opening(0, A_FRAME, later), Opening::WithReceipt);
+        assert_eq!(pacer.opening(0, A_FRAME, later), Opening::Later);
     }
     // Large frames for many displays: so many bytes, and then no more.
     let mut pacer = FramePacer::default();
@@ -515,6 +618,7 @@ fn a_viewer_that_lies_gains_nothing() {
         let opens = pacer.opening(display, A_FRAME, later) == Opening::Now;
         if opens {
             pacer.send(display, 2, 1024 * 1024, later);
+            pacer.written();
         }
         opens
     });

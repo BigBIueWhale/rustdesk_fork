@@ -1,7 +1,9 @@
 #!/usr/bin/python3 -I
 """Build the finished program from the current commit.
 
-    scripts/build deb [--once]
+    scripts/build deb [--once]           rustdesk.deb for Linux
+    scripts/build apk [--once]           rustdesk.apk for phones and tablets (arm64)
+    scripts/build apk-x86_64 [--once]    the same application for the Android emulator
 
 It builds twice from nothing and compares, so the package is what the commit and the pinned inputs give, and nothing
 else; --once leaves out the second build. The result goes to build/packages/VERSION-COMMIT/ on the SSD.
@@ -10,6 +12,8 @@ What it rests on:
 - The source is the commit itself, taken out of Git, not the files of the worktree.
 - Every input is compared with its own pin first. Inside, only these inputs exist, read-only.
 - The build runs in the sandbox of scripts/fast: no network, no privileges, and it can write only to its own directory.
+- An .apk is signed after the comparison, in a sandbox of its own, so no build sees the key. Until the final key exists
+  this is a test key, and the name of the file says so. Android updates an application only if both have the same key.
 """
 
 import hashlib
@@ -23,6 +27,7 @@ import signal
 import subprocess
 import sys
 import time
+import zipfile
 
 SCRIPTS = Path(__file__).resolve().parent
 TREE = SCRIPTS.parent
@@ -43,6 +48,12 @@ PINS = dict(re.findall(r'^(\w+)="([^"]*)"', (SCRIPTS / "pins.env").read_text(), 
 FLUTTER_VERSION, FLUTTER_SHA256 = PINS["FLUTTER_VERSION"], PINS["SHA256_FLUTTER_LINUX"]
 FLUTTER_TOOLS_LOCK = PINS["SHA256_FLUTTER_TOOLS_LOCK"]
 FLUTTER, PUB_CACHE, PUB_CACHE_SHA256 = fast.flutter_inputs(PINS)
+fetch = load("fetch-android-inputs")
+GRADLE = f"gradle-{PINS['ANDROID_GRADLE_WRAPPER']}-bin.zip"
+TEST_KEY = fast.queue.STORAGE_PROJECT / ".harness-state/android-test-key"
+# What each .apk is for: the ABI, the target of our C libraries, that of Rust and that of Flutter.
+ANDROID = {"apk": ("arm64-v8a", "arm64-android", "aarch64-linux-android", "android-arm64"),
+           "apk-x86_64": ("x86_64", "x64-android", "x86_64-linux-android", "android-x64")}
 
 ENVIRONMENT = {
     "PATH": "/tmp/shim:/opt/flutter/bin:/opt/flutter/bin/cache/dart-sdk/bin:/opt/rust/bin:/online/frb-tool/bin"
@@ -51,6 +62,8 @@ ENVIRONMENT = {
     "CARGO_HOME": "/tmp/cargo-home", "CARGO_NET_OFFLINE": "true", "LIBCLANG_PATH": "/opt/llvm/lib",
     "VCPKG_ROOT": "/native", "PUB_CACHE": "/online/pub-cache", "PUB_HOSTED_URL": "https://pub.dev",
     "REAL_FLUTTER": "/opt/flutter/bin/flutter", "FLUTTER_SUPPRESS_ANALYTICS": "true", "GIT_CONFIG_GLOBAL": "/dev/null",
+    "ANDROID_HOME": "/opt/android-sdk", "ANDROID_API": PINS["ANDROID_NDK_API"], "GRADLE_USER_HOME": "/gradle",
+    "ANDROID_NDK_HOME": f"/opt/android-sdk/ndk/{PINS['ANDROID_NDK_REVISION']}",
 }
 
 UNPACK = fast.LAYERS.replace("verifier-images/devcheck", "build-images/deb-builder") + r"""
@@ -64,14 +77,25 @@ tar -xf /online/llvm-15.0.6.tar.xz -C root/opt/llvm --no-same-owner --strip-comp
     "$llvm"/lib/libclang.so{,.15,.15.0.6} "$llvm/lib/clang/15.0.6/include"
 printf 'root:x:0:0:root:/root:/bin/sh\nbuild:x:1000:1000:build:/tmp/home:/bin/sh\n' >root/etc/passwd
 """
+UNPACK_ANDROID = UNPACK.replace("deb-builder", "android-builder").replace("engine/android-*", "engine/linux-x64-*") \
+    + r"""mkdir -p root/gradle root/maven root/opt/android-sdk/{build-tools,ndk,platforms}
+for target in aarch64-linux-android x86_64-linux-android; do
+    tar -xf "/std/$target" -C root/opt/rust --no-same-owner --strip-components=2 --exclude=manifest.in \
+        "rust-std-1.75.0-$target/rust-std-$target"
+done
+"""
+# Every archive of the SDK has one directory of its own.
+FINISH_ANDROID = """place() { mkdir /opt/one; unzip -q "$1" -d /opt/one; mv /opt/one/* "/opt/android-sdk/$2"; rmdir /opt/one; }
+place /online/android-ndk-r28c.zip "ndk/${ANDROID_NDK_HOME##*/}"
+""" + "".join(f"place /tmp/android/{name} {place}\n" for name, (_, place) in fetch.SDK.items())
 SHIM = """mkdir /tmp/shim; cp /src/scripts/flutter-offline-shim.sh /tmp/shim/flutter; chmod 755 /tmp/shim/flutter
 """
 FINISH_FLUTTER = SHIM + """cd /opt/flutter/packages/flutter_tools; dart pub get --offline --enforce-lockfile
 /src/scripts/finalize-flutter-tools-offline.sh /opt/flutter "$1" "$2"; flutter --version
 """
 # Flutter itself has to resolve the packages: `dart pub get` does not connect the plugins.
-BUILD = SHIM + r"""step() { echo "build: $* after $SECONDS s"; }
-bash scripts/build-native-libraries.sh x64-linux /online /native
+BRIDGE = SHIM + r"""step() { echo "build: $* after $SECONDS s"; }
+bash scripts/build-native-libraries.sh "$1" /online /native
 step native libraries
 (cd flutter; "$REAL_FLUTTER" pub get --offline --enforce-lockfile)
 flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs --dart-output ./flutter/lib/generated_bridge.dart \
@@ -79,7 +103,8 @@ flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs --dart-output ./fl
     || { grep -vF '[WARN]' /tmp/bridge; exit 1; }
 if grep -F '[SEVERE]' /tmp/bridge; then exit 1; fi
 step bridge
-python3 build.py --flutter --unix-file-copy-paste
+"""
+BUILD_DEB = BRIDGE + r"""python3 build.py --flutter --unix-file-copy-paste
 # The root service loads these libraries. A search path into a build directory, which does not exist on the owner's
 # computer, would let any account there create it and put a library of its own into the service.
 dpkg-deb -x rustdesk-*.deb /tmp/package
@@ -89,6 +114,42 @@ find /tmp/package -type f | while IFS= read -r file; do
     fi
 done
 step package
+"""
+# Gradle asks three servers and Flutter's. Here every one of them is the directory of what we downloaded from them, and
+# Gradle compares each file with flutter/android/gradle/verification-metadata.xml before it uses it.
+BUILD_APK = BRIDGE + r"""target=$3 tools=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64
+clang=$tools/bin/$target$ANDROID_API-clang name=${target//-/_}
+export "CARGO_TARGET_${name^^}_LINKER=$clang" "CC_$name=$clang" "CXX_$name=$clang++" "AR_$name=$tools/bin/llvm-ar"
+export BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$tools/sysroot --target=$target$ANDROID_API"
+cargo build --release --locked --lib --features flutter --target "$target"
+libraries=flutter/android/app/src/main/jniLibs/$2
+mkdir -p "$libraries"
+cp "target/$target/release/liblibrustdesk.so" "$libraries/librustdesk.so"
+cp "$tools/sysroot/usr/lib/$target/libc++_shared.so" "$libraries/"
+step librustdesk.so
+mkdir -p "$GRADLE_USER_HOME/init.d"
+cat >"$GRADLE_USER_HOME/init.d/downloads.gradle" <<'END'
+def downloads = { it.withType(MavenArtifactRepository).configureEach { repository -> repository.url = 'file:///maven' } }
+beforeSettings { settings ->
+    downloads(settings.pluginManagement.repositories)
+    downloads(settings.dependencyResolutionManagement.repositories)
+}
+allprojects {
+    downloads(buildscript.repositories)
+    downloads(repositories)
+}
+END
+(cd flutter; flutter build apk --release --target-platform "$4" --split-per-abi)
+step application
+"""
+SIGN = """/opt/android-sdk/build-tools/*/apksigner sign --key /tmp/key/key.pk8 --cert /tmp/key/certificate.pem \\
+    --out /tmp/out/signed.apk /tmp/unsigned.apk
+"""
+# Everything that check_apk() reads.
+READ_APK = """cd /opt/android-sdk/build-tools/*/; ./apksigner verify --verbose --print-certs /tmp/signed.apk
+./aapt2 dump badging /tmp/signed.apk | sed -n 1p
+python3 -I /src/scripts/verify-android-apk-manifest.py --apk /tmp/signed.apk --aapt2 "$PWD/aapt2"
+mkdir /tmp/apk; cd /tmp/apk; unzip -q /tmp/signed.apk 'classes*.dex'; "$OLDPWD/dexdump" classes*.dex
 """
 
 
@@ -130,21 +191,50 @@ def checked_inputs():
     return [*mounts, "--ro-bind", INPUTS / "cargo-vendor-config.toml", "/tmp/cargo-home/config.toml"]
 
 
+def checked_downloads():
+    """The mounts for Gradle: itself where its wrapper expects it, and the files that it may use."""
+    root = fast.ONLINE / "android"
+    for name, (_, digest) in fetch.wanted(PINS).items():
+        if not fetch.matches(root / name, digest):
+            sys.exit(f"build: {root / name} is missing or damaged; run scripts/fetch-android-inputs")
+    address = fetch.wanted(PINS)[GRADLE][0]
+    number, name = int.from_bytes(hashlib.md5(address.encode()).digest()), ""
+    while number:
+        number, digit = divmod(number, 36)
+        name = "0123456789abcdefghijklmnopqrstuvwxyz"[digit] + name
+    return ["--ro-bind", root / "maven", "/maven",
+            "--ro-bind", root / GRADLE, f"/gradle/wrapper/dists/{GRADLE.removesuffix('.zip')}/{name}/{GRADLE}"]
+
+
 def inside(image):
     return ["--ro-bind", image, "/", "--proc", "/proc", "--dev", "/dev", "--perms", "0700", "--tmpfs", "/tmp",
             "--dir", "/tmp/home"]
 
 
-def prepare_image(inputs):
+def prepare_image(kind, inputs):
     """Unpack the builder image and the tools once for these pins; no build can change them."""
     archives = {
-        INPUTS / "build-images/deb-builder.docker.tar.gz": PINS["SHA256_DEB_BUILDER_IMAGE_ARCHIVE"],
         INPUTS / "rust-1.75.tar.xz": PINS["SHA256_RUST_1_75"],
         INPUTS / "llvm-15.0.6.tar.xz": PINS["SHA256_LLVM_15_0_6"],
         FLUTTER: FLUTTER_SHA256,
     }
-    recipe = "".join([*archives.values(), UNPACK, FINISH_FLUTTER])
-    image = STORE / f"images/deb-{hashlib.sha256(recipe.encode()).hexdigest()[:12]}"
+    android = kind != "deb"
+    if android:
+        std = {"aarch64-linux-android": INPUTS / "rust-std-1.75-aarch64-linux-android.tar.xz",
+               "x86_64-linux-android": fast.ONLINE / "candidates/android-emulator/rust-std-1.75-x86_64-linux-android.tar.xz"}
+        archives |= {
+            INPUTS / "build-images/android-builder.docker.tar.gz": PINS["SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE"],
+            std["aarch64-linux-android"]: PINS["SHA256_RUST_STD_ANDROID_1_75"],
+            std["x86_64-linux-android"]: PINS["SHA256_RUST_STD_ANDROID_X86_64_1_75"],
+            INPUTS / "android-ndk-r28c.zip": PINS["SHA256_ANDROID_NDK_R28C"],
+        }
+        archives |= {fast.ONLINE / "android" / name: PINS[pin] for name, (pin, _) in fetch.SDK.items()}
+        unpack, finish = UNPACK_ANDROID, FINISH_FLUTTER + FINISH_ANDROID
+    else:
+        archives = {INPUTS / "build-images/deb-builder.docker.tar.gz": PINS["SHA256_DEB_BUILDER_IMAGE_ARCHIVE"], **archives}
+        unpack, finish = UNPACK, FINISH_FLUTTER
+    recipe = "".join([*archives.values(), unpack, finish])
+    image = STORE / f"images/{'android' if android else 'deb'}-{hashlib.sha256(recipe.encode()).hexdigest()[:12]}"
     if image.exists():
         return image
     held = fast.lock(image.parent)
@@ -158,8 +248,13 @@ def prepare_image(inputs):
         host = [*inside("/usr"), "--ro-bind", INPUTS, "/online", "--ro-bind", FLUTTER, "/flutter.tar.xz", "--bind", new, "/out"]
         host[:3] = ["--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
                     "--symlink", "usr/lib64", "/lib64"]
-        tools = ["--bind", new / "root/opt/flutter", "/opt/flutter", "--ro-bind", TREE, "/src"]
-        if fast.sandbox("", host, UNPACK) or fast.sandbox("", [*inside(new / "root"), *inputs, *tools], FINISH_FLUTTER,
+        tools = ["--bind", new / "root/opt", "/opt", "--ro-bind", TREE, "/src"]
+        if android:
+            for target, archive in std.items():
+                host += ["--ro-bind", archive, f"/std/{target}"]
+            tools += ["--ro-bind", INPUTS / "android-ndk-r28c.zip", "/online/android-ndk-r28c.zip",
+                      "--ro-bind", fast.ONLINE / "android", "/tmp/android"]
+        if fast.sandbox("", host, unpack) or fast.sandbox("", [*inside(new / "root"), *inputs, *tools], finish,
                                                           FLUTTER_VERSION, FLUTTER_TOOLS_LOCK, environment=ENVIRONMENT):
             sys.exit("build: the tools could not be unpacked")
         (new / "root").rename(image)
@@ -172,7 +267,7 @@ def git(*words, **options):
     return subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", TREE, *words], check=True, **options)
 
 
-def build_deb(commit, image, inputs, work):
+def build_once(kind, commit, image, inputs, work):
     """Build once from nothing. Return the package."""
     fast.remove(work)
     (work / "src").mkdir(parents=True)
@@ -184,16 +279,32 @@ def build_deb(commit, image, inputs, work):
     # Flutter writes into its own directory. Let it do that in a layer that is new for every build. This also runs when
     # the build starts again after it had to give way to a VM.
     layer = work / "flutter"
-    setup = f"rm -rf {layer} {work}/native; mkdir -p {layer}/up {layer}/work {layer}/all {work}/native\n" \
+    setup = f"rm -rf {layer} {work}/native {work}/gradle\n" \
+            f"mkdir -p {layer}/up {layer}/work {layer}/all {work}/native {work}/gradle\n" \
             f"mount -t overlay overlay -o userxattr,lowerdir={image}/opt/flutter,upperdir={layer}/up," \
             f"workdir={layer}/work {layer}/all"
-    mounts = [*inside(image), *inputs, "--bind", work / "src", "/src", "--bind", work / "native", "/native",
+    mounts = [*inside(image), "--bind", work / "src", "/src", "--bind", work / "native", "/native",
               "--bind", layer / "all", "/opt/flutter"]
-    if status := fast.sandbox(setup, mounts, "cd /src\n" + BUILD, need=NEED, limit=12 * fast.GIB, seconds=3600,
-                              environment=ENVIRONMENT, show=lambda line: print(line, flush=True)):
+    if kind == "deb":
+        script, arguments, result = BUILD_DEB, ["x64-linux"], "rustdesk-*.deb"
+    else:
+        abi, native, rust, flutter = ANDROID[kind]
+        script, arguments = BUILD_APK, [native, abi, rust, flutter]
+        result = f"flutter/build/app/outputs/flutter-apk/app-{abi}-release.apk"
+        mounts += ["--bind", work / "gradle", "/gradle"]
+    if status := fast.sandbox(setup, [*mounts, *inputs], "cd /src\n" + script, *arguments, need=NEED,
+                              limit=12 * fast.GIB, seconds=3600, environment=ENVIRONMENT,
+                              show=lambda line: print(line, flush=True)):
         sys.exit(f"build: failed with status {status}")
-    [package] = (work / "src").glob("rustdesk-*.deb")
+    [package] = (work / "src").glob(result)
     return package
+
+
+def check_library(library):
+    # Only the libvpx in res/vcpkg has these texts. Another copy would decode frames of any size.
+    for text in (b"Frame size beyond the allowed number of pixels", b"beyond allowed %d pixels"):
+        if text not in library:
+            sys.exit("build: the package does not contain the patched libvpx")
 
 
 def check_deb(package, version):
@@ -201,16 +312,69 @@ def check_deb(package, version):
         return subprocess.run(words, check=True, stdout=subprocess.PIPE).stdout
     if output("dpkg-deb", "-f", package, "Version").decode().strip() != version:
         sys.exit("build: the version of the package is not that of FORK_VERSION")
-    library = output("bash", "-o", "pipefail", "-c",
-                     'dpkg-deb --fsys-tarfile "$1" | tar -xO ./usr/share/rustdesk/lib/librustdesk.so', "bash", package)
-    # Only the libvpx in res/vcpkg has these texts. Another copy would decode frames of any size.
-    for text in (b"Frame size beyond the allowed number of pixels", b"beyond allowed %d pixels"):
-        if text not in library:
-            sys.exit("build: the package does not contain the patched libvpx")
+    check_library(output("bash", "-o", "pipefail", "-c",
+                         'dpkg-deb --fsys-tarfile "$1" | tar -xO ./usr/share/rustdesk/lib/librustdesk.so', "bash", package))
+
+
+def sign_test_apk(image, package, work):
+    """Sign with the test key, which is made when there is none. Return the signed file."""
+    if not TEST_KEY.exists():
+        new = TEST_KEY.with_name(TEST_KEY.name + ".new")
+        fast.remove(new)
+        new.mkdir(mode=0o700, parents=True)
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:4096", "-noenc", "-sha256", "-days", "10000",
+                        "-subj", "/CN=RustDesk TEST BUILD", "-keyout", new / "key.pem", "-out", new / "certificate.pem"],
+                       check=True, umask=0o077, stderr=subprocess.DEVNULL)
+        subprocess.run(["openssl", "pkcs8", "-topk8", "-nocrypt", "-outform", "DER", "-in", new / "key.pem",
+                        "-out", new / "key.pk8"], check=True, umask=0o077)
+        (new / "key.pem").unlink()
+        new.rename(TEST_KEY)
+    output = work / "signed"
+    fast.remove(output)
+    output.mkdir()
+    if fast.sandbox("", [*inside(image), "--ro-bind", TEST_KEY, "/tmp/key", "--bind", output, "/tmp/out",
+                         "--ro-bind", package, "/tmp/unsigned.apk"], SIGN, environment=ENVIRONMENT):
+        sys.exit("build: the package could not be signed")
+    return output / "signed.apk"
+
+
+def check_apk(image, package, abi, version):
+    lines = []
+    if fast.sandbox("", [*inside(image), "--ro-bind", TREE, "/src", "--ro-bind", package, "/tmp/signed.apk"], READ_APK,
+                    environment=ENVIRONMENT, show=lines.append):
+        sys.exit("\n".join(["build: the package is refused", *lines[-20:]]))
+    code = subprocess.run(["/usr/bin/python3", "-I", SCRIPTS / "package-identity.py", f"android_version_code:{abi}"],
+                          check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+    # Android accepts an update only with a higher number.
+    if not any(f" versionCode='{code}' versionName='{version}'" in line for line in lines):
+        sys.exit("build: the version of the package is not that of FORK_VERSION")
+    with zipfile.ZipFile(package) as archive:
+        library = archive.read(f"lib/{abi}/librustdesk.so")
+    check_library(library)
+    # Rust finds Kotlin's methods by name and type, and Kotlin finds Rust's functions by name, only when they are needed.
+    methods, native, owner, name, kind = set(), set(), None, None, None
+    for line in lines:
+        if match := re.match(r"\s+(?:Class descriptor +: '(.*)'|#\d+ +: \(in (.*)\)|name +: '(.*)'|type +: '(.*)'"
+                             r"|access +: 0x\w+ \((.*)\))$", line):
+            if match[2]:
+                owner = match[2]
+            elif match[3]:
+                name = match[3]
+            elif match[4]:
+                kind = match[4]
+            elif match[5] and owner and owner.startswith(("Lcom/carriez/", "Lffi/")):
+                (native if "NATIVE" in match[5].split() else methods).add((name, kind))
+    names = {name for name, _ in methods}
+    called = re.findall(r'"(rust[A-Z]\w*)"(?:,\s*"(\([^"]*)")?', (TREE / "libs/scrap/src/android/ffi.rs").read_text())
+    missing = [f"{name}{kind}" for name, kind in called if (name, kind) not in methods and (kind or name not in names)]
+    missing += [name for name, _ in native if f"Java_ffi_FFI_{name}\0".encode() not in library]
+    if missing or not called or not native:
+        sys.exit(f"build: Kotlin and Rust do not find each other's functions: {missing}")
 
 
 def main():
-    if sys.argv[1:] not in (["deb"], ["deb", "--once"]):
+    kind = sys.argv[1] if len(sys.argv) > 1 else ""
+    if kind not in ("deb", *ANDROID) or sys.argv[2:] not in ([], ["--once"]):
         sys.exit(__doc__)
     os.umask(0o022)
     fast.queue.storage_device()  # Refuses when the SSD is not mounted.
@@ -225,22 +389,33 @@ def main():
         sys.exit("build: FORK_VERSION does not belong to the version in Cargo.toml")
     began = time.monotonic()
     inputs = checked_inputs()
-    image = prepare_image(inputs)
-    held = fast.lock(STORE / f"work-{commit[:12]}")
+    image = prepare_image(kind, inputs)
+    if kind != "deb":
+        inputs += checked_downloads()
+    work = STORE / f"work-{commit[:12]}-{kind}"
+    held = fast.lock(work)
     packages, digests = [], []
     for name in ("first", "second")[:1 if "--once" in sys.argv else 2]:
-        package = build_deb(commit, image, inputs, STORE / f"work-{commit[:12]}/{name}")
-        check_deb(package, version)
+        package = build_once(kind, commit, image, inputs, work / name)
+        if kind == "deb":
+            check_deb(package, version)
         packages.append(package)
         digests.append(hashlib.sha256(package.read_bytes()).hexdigest())
         print(f"build: {name} package {digests[-1]}, {package.stat().st_size} bytes", flush=True)
     if len(set(digests)) != 1:
-        sys.exit(f"build: the two builds differ; both are in {STORE}/work-{commit[:12]}")
-    result = STORE / f"packages/{version}-{commit[:12]}/{packages[0].name}"
+        sys.exit(f"build: the two builds differ; both are in {work}")
+    package, name = packages[0], packages[0].name
+    if kind != "deb":
+        abi = ANDROID[kind][0]
+        package, name = sign_test_apk(image, package, work), f"rustdesk-{version}-{abi}-TEST-KEY.apk"
+        check_apk(image, package, abi, version)
+    result = STORE / f"packages/{version}-{commit[:12]}/{name}"
     result.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(packages[0], result)
-    (result.parent / "SHA256SUMS").write_text(f"{digests[0]}  {result.name}\n")
-    fast.remove(STORE / f"work-{commit[:12]}")
+    shutil.copyfile(package, result)
+    files = sorted(path for path in result.parent.iterdir() if path.name != "SHA256SUMS")
+    (result.parent / "SHA256SUMS").write_text(
+        "".join(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n" for path in files))
+    fast.remove(work)
     os.close(held)
     print(f"build: {result} after {(time.monotonic() - began) / 60:.0f} minutes, built {len(digests)} time(s)")
 

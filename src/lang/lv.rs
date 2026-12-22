@@ -3,7 +3,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
     [
         ("Status", "Statuss"),
         ("Your Desktop", "Jūsu darbvirsma"),
-        ("desk_tip", "Jūsu darbvirsmai var piekļūt ar šo ID un paroli."),
+        ("desk_tip", "Jūsu darbvirsmai var piekļūt ar tās adresi un šo paroli."),
         ("Password", "Parole"),
         ("Ready", "Gatavs"),
         ("Established", "Izveidots"),

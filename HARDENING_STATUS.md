@@ -3286,8 +3286,8 @@ pass; other compiles and native acceptance OPEN (R-S9, R-S19(d), R-S11bq, R-X8).
   audio service is created for a host or for a viewer and keeps that role. The system sound no longer follows
   the call's device, and the default input no longer replaces a system sound that cannot be recorded; on macOS
   without ScreenCaptureKit every session used to get the microphone that way. That no other session hears the
-  microphone is tested on Linux only. On Windows and macOS it rests on reading the code. On Android it does
-  not hold yet, see below.
+  microphone is tested on Linux only. On Windows, macOS and Android it rests on reading the code. The next item
+  has the recorders of Linux and Android.
 - *macOS.* Terminal is refused while nobody is logged in and whenever the receiver runs as root.
 
 At `8edb94d5` the library compiled for Linux with the file clipboard and without Flutter, and 61 tests of
@@ -3295,21 +3295,15 @@ this area and four `config_it` tests passed in the verifier VM. The Linux server
 (`--linux-service-artifact-build`), but nothing ran it. The tests run the session loop and a tunnel's relay
 over loopback sockets with changed, repeated and removed passwords, a user switch, a silent owner until its
 time is over, a peer that never leaves, and privacy mode with every session type next to it. They also cover
-the subscriptions of a call, the late release of its lease, and the device that each audio service requests
-from the capture process. No test logs in through the connection manager, turns on a real privacy mode,
-records sound, or runs a terminal, and none runs on macOS.
+the subscriptions of a call and the device that each audio service requests from the capture process. No test
+logs in through the connection manager, turns on a real privacy mode, records sound, or runs a terminal, and
+none runs on macOS.
 
 **Still required:** Windows, macOS, Android and Flutter compiles; a password change from another session, from
 the same session and from a terminal, in the user-owned and service-owned mode of each platform; privacy mode
 with a second viewer on Windows and macOS; a call next to a second session on every platform; and Terminal at
 the macOS login window. **Open defects of this area:**
 
-- On Linux and Android the other sessions hear nothing during a call. `start_pa` (`src/ipc/pulse_audio.rs`)
-  serves one capture at a time, and `AudioRecordHandle.kt` has one recorder. Both have to record twice at once
-  before R-S11bq is met there; `Recording::is_paused` then goes away.
-- On Android the recorder leaves the microphone only when the connection manager has handled the end of the
-  call. The system sound stays paused until that message is on its way and for one second more. The second is a
-  guess and not a proof. The Kotlin side has to label its samples.
 - For ten minutes after a password change, 100 terminals of the former password can still refuse every new
   Terminal login. A program that has detached itself from its terminal survives the terminal.
 
@@ -3357,6 +3351,41 @@ and unplugging a display while a viewer switches to it. **Open defects of this a
   last picture. The capturer has to return an error, which ends the run.
 - On Windows two `Remote` sessions still share the process-wide stop flag. If files are copied on the host
   while one of them has the file clipboard off, the waiting paste of the other one is abandoned.
+
+**Microphone and system sound at the same time (R-S11bq, R-S11br) — works against PulseAudio in the VM; the Kotlin
+part is not compiled; no real call yet.**
+
+During a call every other session keeps the sound of the computer. The caller gets the microphone instead of it, as in
+the original, because it would otherwise hear its own voice. The system sound, the microphone for accepted calls and
+the microphone for calls that this computer makes each have their own recorder. The audio service that sends a sound
+opens its recorder when somebody listens, reads it and closes it (`src/server/audio_service/linux.rs`, `android.rs`).
+The end of a call removes the listener before anything that can wait. If another caller joins, the microphone is
+recorded anew for both, so nobody hears what was said before the own call; the first caller misses about 0.2 seconds.
+
+- *Linux.* The connection manager serves two captures at once. A viewer captures in its own process: after one call it
+  used to occupy `_pa`, and sessions that later connected to the same desktop had no sound.
+- *Android.* Kotlin only allows or stops a recorder; Rust opens and reads it. An outgoing call that lost its connection
+  used to keep the microphone on while its page stayed open. By the source of Android 11 to 16, recording the system
+  sound is never silenced for another recorder, and two recorders of one app do not silence each other. If another app
+  takes the microphone, ours delivers silence until that app stops.
+- *Tested.* 20 Linux unit tests: who gets a frame, who joins too late, the ends of a call, and Android's recording loop
+  with a recorder of the test. A real PulseAudio with two tones: each stream had only its own, and one went on when
+  the other ended. The owner states of Kotlin. The Rust code compiles for Linux, Windows and Android,
+  not yet for macOS.
+
+**Still required:** the compile of the app with R8, because Rust finds the Kotlin methods by name. On an installed Linux
+system and in an emulator: a call next to a second session, a call made while others control the device, and a look at
+the active recorders after every end of a call (hang-up, lost connection, app swiped away, Stop, killed process).
+On Android also a screen capture that ends and returns during a call, and another app that takes the microphone.
+**Open defects of this area:**
+
+- An app that is not visible gets silence from its microphone since Android 11, unless input control is on. `MainService`
+  has only the type `mediaProjection` (`AndroidManifest.xml`); it needs `microphone` too, from the moment a call is
+  accepted. That belongs to the Android service, not to the recorders.
+- On Linux an unplugged microphone leaves a call silent until it returns or another one is chosen. Windows and macOS
+  take the default input.
+- `src/ui_session_interface.rs` still calls `start_pa` in a viewer, where it returns at once. The call and the check in
+  `start_pa` can go together.
 
 Focused source gates in `scripts/verify.sh` bind derivation-before-options, dispatcher and sink allowlists,
 exact screenshot ownership, viewer/mobile confinement, voice-call ownership, and the Linux response router;
@@ -5847,6 +5876,35 @@ counts, per-run hashes, and superseded designs remain in Git history beginning w
 `57bcb529e0fa7477bb8a5ed542e013dfbb7bb56f`. Normative behavior is in R-S11, R-S11a, R-S11b, R-S11c,
 R-S11i, R-S16, R-S19, and Appendix C #25-#29 of `requirements.html`. The index below is retained for
 requirement and verifier traceability; it does not upgrade source evidence into native behavior.
+
+### Linux: the service neither limits nor locks out its owner (R-D3a, R-S11a); installed test OPEN
+
+- The server child sets no `no_new_privs`, and the unit has no capability, system-call, address-family, task or
+  memory limit and no mount namespace. Before, `sudo` failed in the terminal and pasted files never reached the
+  desktop. `PATH` and the language of the system reach the child.
+- A login no longer asks the root service for the recording setting. A child that cannot learn it at its start works
+  without recording and keeps asking. A saved change that does not reach the child is reported as uncertain; the
+  child then learns it at the next status query or at its next start.
+- The three sockets of the service refuse other accounts by the kernel's peer UID before a place is taken, and
+  clients wait while the queue is full. Before, any local account could stop logins and the start of the child.
+- The child starts with `fs.suid_dumpable=2`, which Ubuntu's crash handler sets at every start. Before, the service
+  never ran on an ordinary Ubuntu desktop. No signal reaches the forked child between its UID change and the end of
+  its core dumps, so a program of the desktop's account gets no core of the supervisor's memory.
+- A stop of the unit ends the supervisor, its server child and their helpers, but not the owner's programs
+  (`KillMode=process`), so `sudo apt install ./rustdesk.deb` in the RustDesk terminal lives to start the new version.
+  The unit has no limit on tasks. The package depends on `fuse3 | fuse`, which pasting files needs.
+- When logind names no display, as in GNOME sessions on Xorg, the X server is found on kernels before 6.5 too, and
+  also when it runs outside of the session's own cgroup. Before, Debian 12 and Ubuntu 22.04 showed no picture.
+- Without its own mount namespace the service also accepts the processes of the desktop again (R-S11ht) and learns the
+  X11 cookie file of SDDM and of LightDM from their environment.
+- `--debian-maintainer-tests` starts the shipped unit and one with the former settings under a real systemd, and
+  looks from outside for files that their processes mount.
+- Open: `--linux-service-owner-access-tests` on an installed service (logins under a flood by another account, `sudo`,
+  a mount that the desktop sees); an update from the RustDesk terminal in the VM; `dpkg -i` there dies when the
+  terminal hangs up and leaves the service stopped, so the package has to finish such a change by itself; the pinned
+  closure of the package's dependencies (`stage-debian-runtime-candidate.py`) lacks `fuse3` and has to be fetched
+  again; a program that runs as the desktop's own account can still occupy the places of the settings sockets, which
+  no longer affects a login.
 
 ### Credential action authority — R-S11ia through R-S11io
 
@@ -12963,7 +13021,7 @@ sandbox implementation and checker-repair history remain in Git.
     authority. The historical numeric-PID fallback is deleted.
   - Launch derives the principal from the selected numeric UID, opens the exact executable before
     a non-root credential transition, clears ambient environment and descriptors, supplies only
-    the passwd-derived principal plus selected-desktop state, sets no-new-privileges, binds parent
+    the passwd-derived principal, selected-desktop state, `PATH` and the language, binds parent
     death across exec, and publishes the record before the child is resumed.
   - The package's systemd, SysV, OpenRC, runit, and manual integrations all start the same
     foreground `/usr/bin/rustdesk --service` supervisor. Manager containment is additional;
@@ -13224,19 +13282,19 @@ sandbox implementation and checker-repair history remain in Git.
   The two `r_s11e83_` Rust tests exercise concurrent-owner retention/final release and owner-count failure. They
   do not prove native capture, Android recorder aggregation, Activity/service handoff, reconnect, cancellation,
   or packaged cleanup; R-S11br and the global native matrix retain those obligations.
-- **R-S11br/R-S11e-84 — Android native voice-call capture has exact process-wide owners — SOURCE
+- **R-S11br/R-S11e-84 — Android native audio capture has exact process-wide owners — SOURCE
   IMPLEMENTED; EXACT-CURRENT PACKAGED NATIVE/DEVICE EVIDENCE OPEN.** One serialized
-  `VoiceCallAudioCoordinator` owns the process-wide `AudioRecordHandle`. Controlled owners are
+  `VoiceCallAudioCoordinator` decides which recorders may run. Controlled owners are
   registered and activated independently by exact service, connection, and registry generation; outgoing
   ownership uses the exact positive Activity generation and canonical isolate UUID. Stale updates,
   teardown, Activity callbacks, and service generations cannot alter their replacements, and neither owner
   domain clears the other.
 
-  Recorder reconciliation selects active voice capture before exact-projection playback capture and otherwise
-  stops. Construction and start prove permission, initialized/recording state, and bounded buffer arithmetic;
-  failures release partial resources. Stop invalidates work, unblocks and joins the exact reader, restores
-  interruption, and clears the recorder, reader, mode, projection, and raw-audio state. The outgoing Rust path
-  constructs its subscription, lease, and bounded receiver before publishing native/UI started state.
+  The audio service in Rust opens each recorder, reads it and closes it on its own thread. The coordinator refuses
+  or stops one whose call or projection is not active; see "Microphone and system sound at the same time".
+  Construction and start prove permission and the initialized and recording states, and release a partial recorder.
+  The outgoing Rust path constructs its subscription, lease, and bounded receiver before publishing native/UI
+  started state.
 
   The deleted 5,638-line aggregate Android source verifier did not execute this lifecycle and no longer counts
   as evidence. The shared gate retains a narrow source backstop and relevant Rust behavior-test invocations.
@@ -13620,14 +13678,12 @@ sandbox implementation and checker-repair history remain in Git.
   `rustdesk-service-child` is a byte-identical root:root 0711 image. Before privilege
   drop, root opens the fixed running primary and no-follow child objects, proves
   protected ancestry, owner/mode/length, streaming byte equality and selected child
-  inode, and requires `fs.suid_dumpable=0`. A root-owned execute-only manual service
-  may use its current inode. The final image verifies it began nondumpable, reasserts
+  inode, and requires `fs.suid_dumpable` 0 or 2. A root-owned execute-only manual service
+  may use its current inode. The final image verifies it began closed to its user, sets
   and reads back `PR_SET_DUMPABLE(0)`, emits a bounded readiness marker and stops.
   Root durably publishes its exact child record before resuming it; root-principal
   children share this stop/publication boundary. Metadata, policy, marker, identity,
-  record, resume and cleanup failures refuse launch. The systemd unit excludes the
-  `ptrace` syscall and `@debug`; retained `CAP_SYS_PTRACE` permits root's exact-child
-  proof and does not replace nondumpability. The unsupervised fixture is debug-only,
+  record, resume and cleanup failures refuse launch. The unsupervised fixture is debug-only,
   false in release, and absent from the supervisor's cleared environment. Native
   same-UID inspection denial and installed startup/change/restart convergence remain
   unproved by the historical compiler and component tests.
@@ -18389,13 +18445,8 @@ a successor; active failure wakes the worker without another packet.
 `OwnedMediaThread` and the bounded completion pool retain close/join authority.
 Controlled playback keeps accepted-call input authority and its separate format.
 
-Android `FrameRaw`, which now carries audio only, swaps the owned frame at
-consumer handoff and returns cleared destination storage for reuse. Ingress
-still copies JNI bytes synchronously. Reservation before borrowing/copying
-preserves pending bytes, allocation and original freshness on refusal; expired
-frames remain expired and later
-successful publication recovers. Existing enable/comparison/timeout guards
-remain. Video uses the generation-owned slot described under R-S11em.
+The audio of Android no longer passes through a shared slot: `FrameRaw` and its tests are deleted.
+Video uses the generation-owned slot described under R-S11em.
 
 | Surface / named source | Accepted observation and material limit | Retained capsule |
 | --- | --- | --- |
@@ -19285,65 +19336,13 @@ handle cleanup, sustained lifecycle soak, cross-version behavior, cold release
 equality, independent reproduction, causation, and external review remain
 STOP-SHIP.
 
-### R-S11hs/R-S11e-256 — exact-session X11 empty-Display recovery
+### R-S11hs/R-S11e-256 — the display of a session for which logind names none; installed test OPEN
 
-**State.** Source recovery is implemented, including the follow-up correction
-for X servers that legitimately retain root. Exact native compilation,
-installed GDM/Xorg execution, artifacts, independent reproduction, and external
-review remain open.
-
-**Boundary and implementation.** The exact selected logind session supplies one
-typed `Display` plus canonical `session-<id>.scope`. A nonempty canonical local
-display is final; malformed, remote, or unavailable nonempty data fails closed.
-Only explicit emptiness admits a bounded `/tmp/.X11-unix` recovery. The
-directory must be root-owned and sticky, names must be canonical `X<decimal>`,
-the candidate set is capped at 64, each nonblocking connection receives at most
-25 ms within one 500 ms total deadline, and exactly one validated display must
-remain.
-
-The X-server principal may be the selected UID or root. Supporting root is
-required because the supported Xorg wrapper may retain privilege when hardware
-access requires it. Pathname owner, `SO_PEERCRED` UID, and credential-PID
-process owner must agree exactly. The connected peer must additionally yield a
-live `SO_PEERPIDFD`; two bounded cgroup-v2 reads must be identical and terminate
-at the selected session's exact scope; and the pathname device, inode, type, and
-owner must survive revalidation. Missing kernel support, another UID, owner
-mismatch, PID reuse, exit, malformed/changing/deleted/descendant/foreign scope,
-timeout, overflow, no match, or ambiguity returns no display. Process-name or
-environment endpoint discovery, `w`, Xorg argv, hostname rewriting,
-cross-owner pathname trust, and invented `:0` remain absent.
-
-A process-supplied Xauthority path is only a credential hint: it must be
-absolute and control-free and come from the same admitted process record as a
-display naming the selected X server. Otherwise Xlib uses the selected user's
-standard home authority, with only the selected-UID GDM runtime authority file
-retained as an explicit fallback.
-
-**Evidence.** The original empty-`Display` implementation is at
-`da827ab3ce59372a7fab7e8a6b96b516d77fbb38`. Subsequent review against GDM's
-`-displayfd` launch and Xorg's supported root-retaining wrapper mode found and
-removed its selected-UID-only availability assumption. Pure regressions cover
-typed empty-display scope, canonical names, selected-user/root principal
-admission, unrelated-UID refusal, exact terminal scope, and ambiguity. The
-focused gate binds the ownership conjunction and legacy-fallback absence. These
-checks do not execute Xorg or prove capture.
-
-**Open evidence.** Compile and run the exact current source, then install the
-exact Debian artifact in disposable Linux VMs covering both unprivileged Xorg
-and root-retaining Xorg, with logind `Display` empty and populated. Admit only
-the exact selected session; reject foreign scopes, every pathname/peer/process
-ownership mismatch, unrelated UIDs, stale/replaced sockets, dead/reused
-peers, unsupported pidfd, and multiple displays. Exercise service restart and
-desktop replacement, actual capture and control, and bound discovery/CPU/
-memory/descriptor cleanup. Cold R-B2/R-B10 equality, independent reproduction,
-and external review remain STOP-SHIP.
-
-`SO_PEERPIDFD` entered upstream Linux in 6.5, while the disposable Debian 12
-base is from the 6.1 kernel family unless its package carries a backport. The
-supported-kernel matrix must therefore prove the option before this recovery is
-shippable. If it is absent, selecting and documenting a minimum kernel or
-designing one equally race-free older-kernel authority remains an explicit
-decision; numeric-PID inference is not an acceptable silent fallback.
+- A display that logind names is final. Only if it names none, the sockets in `/tmp/.X11-unix` are searched: at most
+  64, within 500 ms. The owner of the socket and the kernel's credential of its server must both be the user or root.
+- The server inside the session's cgroup comes first; without one, the only server of the user is taken. The kernel
+  does not have to know `SO_PEERPIDFD` (6.5).
+- Open: `--linux-service-owner-access-tests` on Debian 12 (kernel 6.1), and a root-retaining Xorg.
 
 ### R-S11ht/R-S11e-257 Linux desktop-selector namespace authority
 
@@ -22024,7 +22023,7 @@ Service deactivation waits for an in-flight acknowledgment to commit/publish
 or abort before clearing controlled resources. A same-ID replacement first
 retires predecessor input, voice demand/activity, and notification under the
 Service monitor, then publishes the successor; uncertain retirement refuses
-admission. Recorder readiness is separate from owner-map admission. After
+admission. Whether a recorder can start is separate from owner-map admission. After
 Login, the CM listener checks its current owner before every observed command;
 superseded work is terminal before another filesystem or voice effect, while
 already admitted work may finish without invented rollback. Voice-state

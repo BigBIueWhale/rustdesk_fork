@@ -243,20 +243,36 @@ int main() {
   g_object_weak_ref(G_OBJECT(closed_texture), mark_finalized,
                     &closed_texture_finalized);
   plugin->renderers->emplace(102, closed_texture);
+  raster_grace_ms = 20;
+  registrar->mark_result = TRUE;
+  passed &= check(
+      texture_rgba_mark_frame(closed_texture, frame_a, sizeof(frame_a), 2, 2,
+                              16),
+      "last frame before the close was rejected");
+  copied = nullptr;
+  passed &= check(copy_pixels(closed_texture, &copied, &width, &height, &error),
+                  "last frame before the close was not copied");
   passed &= check(close_texture(plugin, 102),
                   "successful unregister did not close its exact texture");
   passed &= check(registrar->unregister_count == 2,
                   "successful close did not issue one exact unregister");
-  passed &= check(closed_texture_finalized,
-                  "successful unregister retained native texture storage");
+  passed &= check(!closed_texture_finalized && copied != nullptr &&
+                      std::memcmp(copied, packed_a, sizeof(packed_a)) == 0,
+                  "close freed the pixels under a frame in progress");
+  while (!closed_texture_finalized &&
+         g_main_context_iteration(nullptr, TRUE)) {
+  }
   passed &= check(plugin->renderers->find(102) == plugin->renderers->end(),
                   "successful close retained its renderer-map entry");
 
   g_object_unref(plugin);
   passed &= check(registrar->unregister_count == 3,
                   "plugin teardown did not retry the retained exact owner");
-  passed &= check(failed_texture_finalized,
-                  "successful outer teardown did not finalize retained storage");
+  passed &= check(!failed_texture_finalized,
+                  "teardown freed a texture under a frame in progress");
+  while (!failed_texture_finalized &&
+         g_main_context_iteration(nullptr, TRUE)) {
+  }
   g_object_unref(registrar);
   if (!passed) {
     return 1;

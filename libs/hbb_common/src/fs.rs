@@ -3574,6 +3574,13 @@ pub fn new_file_error<T: std::string::ToString>(id: i32, err: T, file_num: i32) 
     message
 }
 
+/// The folder of a `ReadDir` cannot be listed.
+pub fn new_folder_error<T: std::string::ToString>(folder: String, err: T) -> Message {
+    let mut message = new_error(0, err, 0);
+    message.mut_file_response().mut_error().folder = Some(folder);
+    message
+}
+
 #[inline]
 pub fn new_dir(id: i32, path: String, files: Vec<FileEntry>) -> Message {
     let mut resp = FileResponse::new();

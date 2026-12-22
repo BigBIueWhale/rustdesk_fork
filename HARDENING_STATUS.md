@@ -43,7 +43,11 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
   skipping
 - the network lost and back, the remote computer restarted, logged out, its login screen, and logging in over the
   connection
-- the terminal with `sudo`, IPv6 tools, and an update of RustDesk inside of it with `apt`
+- the terminal with `sudo`, IPv6 tools, an update of RustDesk inside of it with `apt`, a program that prints without end and
+  Ctrl+C, fast typing, and Korean with its input method
+- a folder of 20,000 files opened over 800 kbit/s, a home folder with odd names sent to an SMB drive and to a FAT stick
+- a photo of 42 MB pasted right after it was copied, and Esc while a larger one was on its way
+- five wrong passwords, the pause after them, and a viewer that knows the password during that pause
 - a second and a third monitor, plugged in and out
 
 What was found there and is still wrong:
@@ -105,8 +109,8 @@ directions.
 - On Linux every server process opens port 21118 itself (`direct_server` in `src/direct_service.rs`). While one follows
   another, as at the change from the login screen to the desktop, viewers are refused and any local account can take the
   port. The service should hold the socket and hand it over. The server process closes every descriptor except its program
-  and the socket pair over which it reports to the service (`ServiceChildBootstrap` in `src/platform/linux.rs`); that pair can
-  carry the listener. Without a password nothing may listen, so the service has to open and close the port with the
+  and the socket to the service, its standard input (`src/platform/linux/service_child.rs`); that socket can carry the
+  listener. Without a password nothing may listen, so the service has to open and close the port with the
   password. The counts of wrong passwords (`GUESSES`) also end with the process, and each address gets its five free ones
   again.
 - A dead tunnel keeps its place for a minute or longer. `TCP_USER_TIMEOUT` on the accepted socket would bound that.
@@ -128,6 +132,8 @@ control only. (tested on Linux; read elsewhere)
 - A request for a display that has just been unplugged waits for it and does not end the session.
 - A failed clean-up after a session, such as a resolution that cannot be restored, refuses nobody. It is logged and tried
   again.
+- The window that shows the incoming sessions opens in the taskbar. It covers nothing and does not take the keyboard; a message
+  or a call brings it to the front.
 - Everything that a logged-in owner can do is switched on and cannot be switched off by a program on the computer.
 
 **Open.**
@@ -145,6 +151,10 @@ while input still worked is corrected: it needed a slow viewer without texture r
 (tested; not yet seen on a phone)
 
 - The viewer decodes only the displays that its windows show.
+- How many processor cores the video uses depends on the size of the picture and the computer. Being busy at the moment of
+  connecting no longer slows down the whole session. (measured on a PC)
+- The picture goes on when the remote screen gets another resolution or a phone is turned. (tested with the real encoder and
+  decoder)
 - A computer that needs more than a second to decode a picture still shows it, and after a slow period the frame rate is
   measured anew each second. (the measurement is tested, the rest read)
 - Android keeps the newest screen content, so a new viewer or a slow one also gets it when the screen no longer changes.
@@ -200,10 +210,14 @@ sessions take no keys.
 - A paste that is pressed right after a copy waits for that copy. Nothing else waits.
 - The newest copy wins on every way.
 - On Linux files are pasted through a mount that belongs to the account; root and several accounts at once work.
+- When a folder is copied on Linux, what cannot be read is left out, and the rest can be pasted. Links are followed, except back
+  into a folder that they are in. (tested)
 
 **Open.**
 
 - Pictures above 32 MiB, large texts and thousands of files between Windows and Linux: never used.
+- Nobody is told what was left out of a copied folder; only the log says it.
+- A path of more than 260 characters inside of a copied folder is cut (`as_bin` in `libs/clipboard/src/platform/unix/local_file.rs`).
 - **First: a controlled phone does not send its own clipboard.** Android shows it only to the app in front. A way that needs
   nobody at the phone: when the peer asks, the accessibility service opens an invisible Activity for a moment and reads it.
 - The iOS viewer gets text only.
@@ -227,6 +241,8 @@ sessions take no keys.
 - A file replaces another one only after a confirmation. A hostile computer cannot choose where a file lands, and it can read
   only files that the user has offered.
 - A transfer as root is safe beside other local accounts: links and temporary files of others are not used.
+- A folder that cannot be opened says why, and a large one on a slow line has a minute. Only the folder that was clicked last
+  appears. The lists show at once what a copy has brought, also when it ended with an error, and keep the selection. (tested)
 - Any number of selected items. 32 run at a time in each direction, and the others wait, also over a lost connection. (tested,
   not yet used)
 - A name that the receiving system does not allow is changed, also in a paste: `12:30.log` becomes `12_30.log`. Files that
@@ -237,11 +253,14 @@ sessions take no keys.
 **Open.**
 
 - Folders with more than about 325,000 files do not fit into the one message that lists them.
+- Links inside of a folder are not sent, and nothing says so. The report at the end should count them.
+- A stick or network drive on a Linux computer can refuse names such as `12:30.log`. These files are left out and named. They
+  should get another name, as on Windows.
 - A Windows host refuses a fifth folder listing at the same time (`src/ui_cm_interface.rs`).
 - File names from the other computer are shown as they are. Characters that turn the direction of writing can disguise the ending of
   a name.
 - When the cancellation of a transfer fails, the button does nothing visible.
-- Never run: NTFS and shares on Windows, SMB and NFS, shared storage on Android, macOS.
+- Never run: NTFS and shares on Windows, NFS, shared storage on Android, macOS.
 - *Still refused, on purpose:* on Windows, a process with administrator rights does not follow a link that other accounts can
   change, if it leads to a directory that they cannot change. On Unix, root does not follow another user's link to a directory
   that is not his. Another account could lead the receiver elsewhere. The direct path works.
@@ -297,6 +316,19 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 - Ordinary desktops of Debian and Ubuntu with GDM, LightDM or SDDM and Xorg. A session for which the system names no display is
   found through its X server. (tested; used with LightDM)
+- A changed password is in use within 4 seconds, also when an intruder with the old one stops the server process or removes its
+  sockets: a server process that does not confirm the change is replaced. (tested with real processes of one account; an
+  installed service has not run with this)
+- When the login manager answers late, everything stays as it was. Without somebody at the screen, the desktop that is
+  controlled stays when another account logs in through xrdp or VNC, and only its user can change the password and the
+  recording in the program. It also stays behind a text console where nobody has logged in. (tested)
+- The server process starts as root and gives root up as its first step. Programs of the desktop's user cannot stop it before
+  that, which would have held up the service for good. Stopped later, it goes on after ten seconds. (tested as root with a
+  second account; an installed service has not run with this)
+- Root can always change the password, also while somebody holds every other place with prompts that he does not answer.
+  (tested for the places, not with real prompts)
+- A user without a home folder can be controlled; his settings are not kept. (type check only)
+- The kernel ends the server process when the service ends, however that happens. (tested)
 - The settings are found and saved when the home folder or `~/.config` is a link to another disk. A folder that cannot be
   synchronized gives an entry in the log; the settings count as saved. (tested)
 - Neither the unit nor the service takes rights from the owner's programs: `sudo`, mounts, network tools and services work in
@@ -310,14 +342,14 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 **Open.**
 
-- The service leaves a record of its child in `/run/rustdesk/service-child.record`. If another process gets the same number in
-  the same boot, the service refuses to start until a restart or until the file is deleted.
 - A settings *file* that is itself a link is still refused; a linked folder on the way to it is followed.
-- When a slow computer does not answer `loginctl` within a second, the server process and with it the connection end.
 - Hiding the wallpaper works by tests only, on GNOME and Xfce. After a crash it stays hidden until the next session.
 - Services that are installed and flooded by another account: the test exists (`--linux-service-owner-access-tests`) and has
   not run.
 - A program of the desktop's own account can occupy the places of the settings sockets. That does not affect a login.
+- When a desktop ends, another account can take the number of its X display. Until the service notices, within a second or
+  two, the server process could connect there and show that account's desktop.
+- SysV, runit and the manual supervisor have no test that a command can start.
 - Without a graphics driver, Mesa before 23.2 can crash a viewer with two windows. That is a fault of Mesa and is not worked
   around.
 
@@ -394,6 +426,8 @@ Everything here is read only. A legitimate Apple computer is needed.
   positions are not logged. The stored settings are encrypted with a key of the Android key store and excluded from backups.
 - *Service.* The page shows the real state of the port and the reason when it is closed. Stop, a quick Start afterwards and the
   end of a session each finish on their own. If the service ends without being asked to, a notice says so.
+- *Video.* The codecs use the NEON instructions of the processor, which takes a third to a sixth of the work of before. How fast
+  a phone is with them has not been measured.
 - *As viewer.* The clip of the phone goes to every open session, whenever it was copied.
 
 **Open: a complete app, and then in an emulator and on a phone** connecting in both directions, swiping the app away, changing
@@ -446,7 +480,7 @@ This is where a mistake is most likely. In order of who can reach them:
 | --- | --- | --- | --- |
 | A stranger | our copy of protobuf, libsodium | 4 KiB per message, only the CPace messages, 10 seconds in all | No hole found. |
 | A hostile host | protobuf | 32 MiB per message, 128 MiB for what it becomes in memory, unknown fields skipped | tested |
-| A hostile host | libvpx (VP8, VP9) | 42 million pixels per frame, only displays that were asked for | Built from source with later upstream fixes and our limit. See below. |
+| A hostile host | libvpx (VP8, VP9) | 42 million pixels per frame, only displays that were asked for, no picture predicted from one of another size | Built from source with later upstream fixes and our limits. 180,000 damaged sessions led to no memory error (tested). See below. |
 | A hostile host | libyuv | the sizes of the decoded frame | Unused code deleted, overflows corrected. |
 | A hostile host | opus | one or two channels, fixed rates, 4 KiB per packet | No hole found. |
 | A peer, any side | zstd | size of the result and of the window | The decoders for old formats are not compiled. |
@@ -463,10 +497,9 @@ No byte of a peer reaches the picture decoders of Flutter.
   [the codec watch](docs/NATIVE-CODEC-WATCH.md).
 - A frame that is too large makes the viewer ask for a new one forever. It should say that this resolution is not supported and
   go on when the size changes.
-- VP9 accepts reference frames of another size, which needs a code path that our encoder never uses. Refuse them.
 - zstd 1.5.6 can put up to 64 KiB of old memory into its output. The new version is chosen and not yet taken over.
 - `wf_cliprdr.c` trusts the list of files that another Windows program puts on the clipboard. Use `DragQueryFileW`.
-- Nobody has fed damaged input to protobuf, xterm, VP8, VP9 and the picture decoders on purpose.
+- Nobody has fed damaged input to protobuf, xterm and the picture decoders on purpose.
 - `libs/scrap/src/common/mediacodec.rs`, `hwcodec.rs` and `vram.rs` are in no build. Delete or replace them.
 - The databases for known holes in Rust and Dart packages have expired and must be fetched again. Neither scanner looks at Git
   dependencies or at our own copies (`arboard`, `enigo`, `libsodium-sys`, `nokhwa-bindings-linux`, `portable_pty`, `protobuf`,

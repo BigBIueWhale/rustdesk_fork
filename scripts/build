@@ -73,6 +73,13 @@ FINISH_FLUTTER = SHIM + """cd /opt/flutter/packages/flutter_tools; dart pub get 
 BUILD = SHIM + r"""step() { echo "build: $* after $SECONDS s"; }
 bash scripts/build-native-libraries.sh x64-linux /online /native
 step native libraries
+if [ "${1:-}" = test ]; then
+    # Only here do these tests meet our own libvpx: those of scripts/fast use Debian's, which has none of our limits.
+    CARGO_TARGET_DIR=/native/tests cargo test --offline --locked -p scrap --test frame_size_limit --test size_change \
+        >/tmp/tests 2>&1 || { tail -n 60 /tmp/tests; exit 1; }
+    rm -rf /native/tests
+    step the tests of libvpx
+fi
 (cd flutter; "$REAL_FLUTTER" pub get --offline --enforce-lockfile)
 flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs --dart-output ./flutter/lib/generated_bridge.dart \
     --llvm-path /opt/llvm --llvm-compiler-opts=-I/opt/llvm/lib/clang/15.0.6/include >/tmp/bridge 2>&1 \
@@ -172,8 +179,8 @@ def git(*words, **options):
     return subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", TREE, *words], check=True, **options)
 
 
-def build_deb(commit, image, inputs, work):
-    """Build once from nothing. Return the package."""
+def build_deb(commit, image, inputs, work, *test):
+    """Build once from nothing. Return the package. With the word "test", also run the tests of our libvpx."""
     fast.remove(work)
     (work / "src").mkdir(parents=True)
     source = subprocess.Popen(["/usr/bin/git", "--no-replace-objects", "-C", TREE, "archive", "--format=tar", commit],
@@ -189,7 +196,7 @@ def build_deb(commit, image, inputs, work):
             f"workdir={layer}/work {layer}/all"
     mounts = [*inside(image), *inputs, "--bind", work / "src", "/src", "--bind", work / "native", "/native",
               "--bind", layer / "all", "/opt/flutter"]
-    if status := fast.sandbox(setup, mounts, "cd /src\n" + BUILD, need=NEED, limit=12 * fast.GIB, seconds=3600,
+    if status := fast.sandbox(setup, mounts, "cd /src\n" + BUILD, *test, need=NEED, limit=12 * fast.GIB, seconds=3600,
                               environment=ENVIRONMENT, show=lambda line: print(line, flush=True)):
         sys.exit(f"build: failed with status {status}")
     [package] = (work / "src").glob("rustdesk-*.deb")
@@ -229,7 +236,7 @@ def main():
     held = fast.lock(STORE / f"work-{commit[:12]}")
     packages, digests = [], []
     for name in ("first", "second")[:1 if "--once" in sys.argv else 2]:
-        package = build_deb(commit, image, inputs, STORE / f"work-{commit[:12]}/{name}")
+        package = build_deb(commit, image, inputs, STORE / f"work-{commit[:12]}/{name}", *([] if packages else ["test"]))
         check_deb(package, version)
         packages.append(package)
         digests.append(hashlib.sha256(package.read_bytes()).hexdigest())

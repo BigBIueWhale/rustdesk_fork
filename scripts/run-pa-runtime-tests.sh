@@ -60,18 +60,8 @@ else
         return "$status"
     }
     if [ "${2:-}" = --playback ]; then
-        before_status=0
-        run_tests client::audio_playback_before::audio_playback_tests:: --ignored --show-output \
-            >"$WORK/playback-before.out" 2>&1 || before_status=$?
-        cat "$WORK/playback-before.out"
-        [ "$before_status" -eq 101 ] \
-            && grep -Fq 'test result: FAILED. 0 passed; 2 failed; 0 ignored;' "$WORK/playback-before.out" \
-            && grep -Fq 'failed playback must release its native connection' "$WORK/playback-before.out" \
-            && grep -Fq 'failed playback must release its decoder' "$WORK/playback-before.out" \
-            || { echo 'native old playback did not reproduce both resource failures' >&2; exit 1; }
-        printf 'PA_PLAYBACK_BASELINE=pass old_exit=101 failed_tests=2 block_sha256=402f1f1ec861a8e9fac810e30072f70a6fbeffa0d2d0a3f62c2c4b366d7d4db5\n'
         run_tests client::audio_playback_tests:: --ignored --show-output
-        printf 'PA_PLAYBACK_ARTIFACT=pass sha256=%s executable=%s baseline_failed=2 corrected_passed=2 unchanged=before-between-after execution_seconds=%s\n' \
+        printf 'PA_PLAYBACK_ARTIFACT=pass sha256=%s executable=%s tests=2 unchanged=before-after execution_seconds=%s\n' \
             "$artifact_sha" "$test_executable" "$((SECONDS - execution_started))"
     else
     run_tests r_s11iu_pa_capture_

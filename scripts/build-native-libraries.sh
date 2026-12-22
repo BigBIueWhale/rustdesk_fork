@@ -1,10 +1,10 @@
 #!/bin/bash
-# usage: build-native-libraries.sh x64-linux|arm64-android|x64-android INPUTS OUTPUT
+# usage: build-native-libraries.sh x64-linux|arm64-android|x64-android|x64-windows-static INPUTS OUTPUT
 #
 # Builds the four C libraries that the application links, from the pinned source archives in INPUTS (online/inputs) and with the
 # patches in res/vcpkg, into OUTPUT/installed/TRIPLET/{lib,include}. Set VCPKG_ROOT=OUTPUT for cargo afterwards. It needs no
 # network. Run it unprivileged in the builder image of the target. Android needs ANDROID_NDK_HOME and ANDROID_API.
-# build-windows.ps1 builds the same ports with vcpkg.
+# On Windows it runs in the bash of Git for Windows, with make and nasm in PATH, and uses Visual Studio and LLVM.
 set -euo pipefail
 umask 022
 
@@ -16,22 +16,27 @@ mkdir "$output" "$output/lib" "$output/include"
 work=$(mktemp -d "$3/work.XXXXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-sodium=() vpx_tools=() vpx=(--target=generic-gnu) opus=()
+sodium=() vpx_tools=() opus=()
 case "$triplet" in
     x64-linux)
         export CC=${CC:-gcc-8} CXX=${CXX:-g++-8} AR=ar RANLIB=ranlib
         vpx=(--target=x86_64-linux-gcc --as=nasm)
         ;;
     arm64-android|x64-android)
-        arch=x86_64 abi=x86_64
-        [ "$triplet" = x64-android ] || { arch=aarch64; abi=arm64-v8a; }
+        # Android's ABI promises NEON on every arm64 phone, and nothing newer. libvpx's code for newer instructions saves up to 8 %
+        # more in the encoder and nothing in the decoder. It would have to be chosen at run time, and would crash where a kernel
+        # reports instructions that only some of the cores have, as that of the Exynos 9810 does.
+        arch=aarch64 abi=arm64-v8a vpx=(--target=arm64-android-gcc --disable-neon-dotprod --disable-runtime-cpu-detect)
+        [ "$triplet" = arm64-android ] || { arch=x86_64 abi=x86_64 vpx=(--target=x86_64-android-gcc --as=nasm); }
         tools=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
         export CC=$tools/$arch-linux-android$ANDROID_API-clang CXX=$tools/$arch-linux-android$ANDROID_API-clang++
         export AR=$tools/llvm-ar RANLIB=$tools/llvm-ranlib STRIP=$tools/llvm-strip
-        sodium=(--host="$arch-linux-android") vpx_tools=(LD="$CXX" AS="$CC")
+        sodium=(--host="$arch-linux-android") vpx_tools=(LD="$CXX")
+        [ "$triplet" = x64-android ] || vpx_tools+=(AS="$CC")
         opus=(-DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI="$abi"
             -DANDROID_PLATFORM="android-$ANDROID_API")
         ;;
+    x64-windows-static) ;;
     *) echo "unknown target: $triplet" >&2; exit 2 ;;
 esac
 
@@ -48,6 +53,48 @@ unpack() { # PORT ARCHIVE STRIPPED_DIRECTORIES
 logged() { # A build prints a lot, so show it only when it fails.
     "$@" >"$work/log" 2>&1 || { tail -n 60 "$work/log" >&2; echo "failed: $*" >&2; exit 1; }
 }
+
+if [ "$triplet" = x64-windows-static ]; then
+    unset LINK # linker options such as /Brepro: bash would turn them into a path, and nothing is linked here
+    vs=$(cygpath -u "$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -products '*' -latest -property installationPath)")
+    # Rust cannot read the symbols of objects that Microsoft's linker is to optimize (/GL).
+    build() { logged "$vs/MSBuild/Current/Bin/MSBuild.exe" "$1" -p:Configuration="$2" -p:Platform=x64 -p:PlatformToolset=v143 -p:WindowsTargetPlatformVersion=10.0 -p:WholeProgramOptimization=false -m -nologo; }
+
+    unpack libsodium "$inputs/vcpkg-distfiles/libsodium-1.0.22.tar.gz" 1
+    build builds/msvc/vs2022/libsodium/libsodium.vcxproj ReleaseLIB
+    cp bin/x64/Release/v143/static/libsodium.lib "$output/lib/"
+
+    unpack libvpx "$inputs/vcpkg-distfiles/libvpx-v1.17.0.tar.gz" 1
+    mkdir out
+    cd out
+    # It only writes the project files here; Visual Studio compiles.
+    logged ../configure --target=x86_64-win64-vs17 --enable-external-build --enable-static-msvcrt --as=nasm --enable-pic \
+        --disable-examples --disable-tools --disable-docs --disable-unit-tests --disable-dependency-tracking
+    logged make dist
+    build vpx.vcxproj Release
+    cp x64/Release/vpx.lib "$output/lib/"
+    mkdir "$output/include/vpx"
+    cp ../vpx/*.h "$output/include/vpx/"
+
+    unpack libyuv "$inputs/libyuv-0faf8dd0e004520a61a603a4d2996d5ecc80dc3f.tar.gz" 0
+    # Visual C++ leaves out most of the fast code, clang-cl does not.
+    sources=$(sed -n '/^SET ( ly_source_files/,/^)/s/.*ly_src_dir}\/\([a-z0-9_]*\.cc\).*/source\/\1/p' CMakeLists.txt)
+    logged xargs -P "$jobs" -n 1 clang-cl -nologo -O2 -DNDEBUG -MT -GS -EHsc -Iinclude -c <<<"$sources"
+    logged llvm-lib -nologo -out:yuv.lib $(sed 's/^source\/\(.*\)\.cc$/\1.obj/' <<<"$sources")
+    cp yuv.lib "$output/lib/"
+    cp -r include/libyuv include/libyuv.h "$output/include/"
+
+    unpack opus "$inputs/vcpkg-distfiles/opus-v1.5.2.tar.gz" 1
+    logged "$vs/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe" -S . -B out -G 'Visual Studio 17 2022' -A x64 \
+        -DPACKAGE_VERSION=1.5.2 -DOPUS_X86_MAY_HAVE_AVX2=OFF -DOPUS_STATIC_RUNTIME=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+    build out/opus.vcxproj Release
+    cp out/Release/opus.lib "$output/lib/"
+    mkdir "$output/include/opus"
+    cp include/*.h "$output/include/opus/"
+
+    (cd "$output/lib" && sha256sum ./*.lib)
+    exit
+fi
 
 unpack libsodium "$inputs/vcpkg-distfiles/libsodium-1.0.22.tar.gz" 1
 logged ./configure "${sodium[@]}" --disable-shared --enable-static --disable-pie

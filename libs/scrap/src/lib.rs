@@ -38,6 +38,10 @@ mod android_pointer_input_tests;
 
 mod common;
 
+// The file below belongs to the application and names this crate from outside.
+#[cfg(test)]
+extern crate self as scrap;
+
 #[cfg(all(test, target_os = "linux"))]
 #[path = "../../../src/peer_text.rs"]
 mod peer_text;

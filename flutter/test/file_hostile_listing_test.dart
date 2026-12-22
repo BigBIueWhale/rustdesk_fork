@@ -61,6 +61,7 @@ class _Harness {
     fileFetcher: fetcher,
     getOtherSideDirectoryData: () => destination,
     translateText: (text) => text,
+    showMessage: (_) {},
     requests: FileControllerRequests(
       sendFiles: (_, __, path, to, ___, ____, isRemote, _____) async {
         sent.add({'path': path, 'to': to, 'isRemote': isRemote});

@@ -96,7 +96,14 @@ impl EncoderApi for VpxEncoder {
                 // When the data buffer falls below this percentage of fullness, a dropped frame is indicated. Set the threshold to zero (0) to disable this feature.
                 // In dynamic scenes, low bitrate gets low fps while high bitrate gets high fps.
                 c.rc_dropframe_thresh = 25;
-                c.g_threads = codec_thread_num(64) as _;
+                c.g_threads = match config.codec {
+                    // Several threads of VP8 wait for each other without sleeping. On a busy computer that takes the very cores
+                    // that the others need: 300 ms for a picture instead of 12.
+                    VpxVideoCodecId::VP8 => 1,
+                    VpxVideoCodecId::VP9 => {
+                        codec_thread_num(config.width as usize * config.height as usize) as _
+                    }
+                };
                 c.g_error_resilient = VPX_ERROR_RESILIENT_DEFAULT;
                 // https://developers.google.com/media/vp9/bitrate-modes/
                 // Constant Bitrate mode (CBR) is recommended for live streaming with VP9.
@@ -548,7 +555,12 @@ impl VpxDecoder {
         };
         let mut ctx = Default::default();
         let cfg = vpx_codec_dec_cfg_t {
-            threads: codec_thread_num(64) as _,
+            threads: match config.codec {
+                // The encoder writes VP8 in one part, and libvpx decodes one part in one thread.
+                VpxVideoCodecId::VP8 => 1,
+                // The size is not known yet. A small picture has fewer tiles, and the threads without one sleep.
+                VpxVideoCodecId::VP9 => codec_thread_num(usize::MAX) as _,
+            },
             w: 0,
             h: 0,
         };

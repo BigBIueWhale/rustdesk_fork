@@ -1080,7 +1080,8 @@ pub fn session_read_local_dir_sync(
     path: String,
     show_hidden: bool,
 ) -> Result<String> {
-    let fd = fs::read_dir(&fs::get_path(&path), show_hidden)?;
+    let fd = fs::read_dir(&fs::get_path(&path), show_hidden)
+        .map_err(|error| anyhow!(fs::explain(&error, fs::Task::Read)))?;
     Ok(make_fd_to_json(fd.id, path, &fd.entries))
 }
 
@@ -2432,7 +2433,8 @@ pub fn main_get_common(key: String) -> String {
         #[cfg(any(target_os = "android", target_os = "ios"))]
         return "".to_owned();
     } else if key == "permanent-password-set" {
-        return ui_interface::is_permanent_password_set().to_string();
+        return ui_interface::is_permanent_password_set()
+            .map_or_else(String::new, |set| set.to_string());
     } else if key == "permanent-password-user-owned-writable" {
         return ui_interface::can_set_user_owned_permanent_password().to_string();
     } else if key == "permanent-password-writable" {

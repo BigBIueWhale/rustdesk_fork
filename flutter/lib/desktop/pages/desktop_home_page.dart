@@ -46,6 +46,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   var watchIsInputMonitoring = false;
 
   /// Null until the server has answered.
+  bool? _passwordSet;
   bool? _passwordIsCommon;
   static const _passwordTip = 'show-common-password-tip';
   bool get _mayRecommendPassword =>
@@ -164,22 +165,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     );
   }
 
+  /// Says whether there is a password, never which one.
   buildPasswordBoard(BuildContext context) {
-    return ChangeNotifierProvider.value(
-        value: gFFI.serverModel,
-        child: Consumer<ServerModel>(
-          builder: (context, model, child) {
-            return buildPasswordBoard2(context, model);
-          },
-        ));
-  }
-
-  buildPasswordBoard2(BuildContext context, ServerModel model) {
-    // R-G4 / R-X7 / R-G1: the rotating OTP credential is EXCISED (R-X7 removed the temporary
-    // password), and verification-method is pinned use-permanent-password (R-S16), so this board
-    // only ever shows the PERMANENT password. The inherited OTP label + the rotate/refresh button
-    // were dead-under-the-pin surface for a feature that no longer exists — removed, not greyed
-    // (R-G1), and the mislabel corrected (R-G3: misreporting a credential is worse than omitting).
     RxBool editHover = false.obs;
     final textColor = Theme.of(context).textTheme.titleLarge?.color;
     return Container(
@@ -207,21 +194,22 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                   ),
                   Row(
                     children: [
-                      // R-G3/R-G1: serverPasswd is the hidden "-" placeholder under the pin —
-                      // server_model sets it to "-" whenever verification-method ==
-                      // use-permanent-password (which R-S16 pins), so the permanent password is
-                      // never shown here. The value is displayed hidden and is NOT copyable (a copy
-                      // of "-" would be misleading); the password is changed via the edit affordance.
                       Expanded(
-                        child: TextFormField(
-                          controller: model.serverPasswd,
-                          readOnly: true,
-                          decoration: InputDecoration(
-                            border: InputBorder.none,
-                            contentPadding:
-                                EdgeInsets.only(top: 14, bottom: 10),
-                          ),
-                          style: TextStyle(fontSize: 15),
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 12, bottom: 8),
+                          child: _passwordSet == false
+                              ? InkWell(
+                                  onTap: bind.isDisableSettings()
+                                      ? null
+                                      : setPasswordDialog,
+                                  child: Text(
+                                    translate("Set Password"),
+                                    style: TextStyle(
+                                        fontSize: 15, color: MyTheme.accent),
+                                  ),
+                                )
+                              : Text(_passwordSet == true ? '••••••••' : '',
+                                  style: const TextStyle(fontSize: 15)),
                         ),
                       ),
                       if (!bind.isDisableSettings())
@@ -504,6 +492,16 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     if (stopped != svcStopped.value) {
       svcStopped.value = stopped;
       setState(() {});
+    }
+    final passwordSet = switch (
+        await bind.mainGetCommon(key: 'permanent-password-set')) {
+      'true' => true,
+      'false' => false,
+      _ => null,
+    };
+    if (!mounted) return;
+    if (_passwordSet != passwordSet) {
+      setState(() => _passwordSet = passwordSet);
     }
     // A common password is refused when it is set, so a password that is not one never becomes one.
     if (_passwordIsCommon != false && !stopped && _mayRecommendPassword) {

@@ -43,7 +43,6 @@ DATA_EXECUTABLES = {
     "./usr/share/rustdesk/files/openrc/rustdesk",
     "./usr/share/rustdesk/files/runit/run",
     "./usr/share/rustdesk/rustdesk",
-    "./usr/share/rustdesk/rustdesk-service-child",
 }
 FLUTTER_LIBRARIES = {
     "./usr/share/rustdesk/lib/libapp.so",
@@ -107,7 +106,6 @@ DATA_REQUIRED_FILES = {
     "./usr/share/rustdesk/files/native-xdo-COPYRIGHT",
     "./usr/share/rustdesk/files/native-xdo-SOURCE.txt",
     "./usr/share/rustdesk/rustdesk",
-    "./usr/share/rustdesk/rustdesk-service-child",
 }
 DATA_REQUIRED_FILES.update(FLUTTER_LIBRARIES)
 DATA_REQUIRED_SYMLINKS = {
@@ -115,8 +113,7 @@ DATA_REQUIRED_SYMLINKS = {
 }
 DATA_VARIABLE_ROOT = "./usr/share/rustdesk/data/flutter_assets"
 PRIMARY_BINARY = "./usr/share/rustdesk/rustdesk"
-SERVICE_CHILD_BINARY = "./usr/share/rustdesk/rustdesk-service-child"
-RUNNER_BINARIES = {PRIMARY_BINARY, SERVICE_CHILD_BINARY}
+RUNNER_BINARIES = {PRIMARY_BINARY}
 NATIVE_XDO_LIBRARY = "./usr/lib/rustdesk-fork/libxdo.so.3"
 MANDATORY_ELVES = RUNNER_BINARIES | FLUTTER_LIBRARIES | {NATIVE_XDO_LIBRARY}
 DATA_REQUIRED = {
@@ -125,9 +122,7 @@ DATA_REQUIRED = {
 DATA_REQUIRED.update({
     name: (
         "file",
-        0o711
-        if name == SERVICE_CHILD_BINARY
-        else 0o755
+        0o755
         if name in DATA_EXECUTABLES
         else 0o644,
     )
@@ -396,8 +391,6 @@ def validate_data_members(members, label):
             if member.issym()
             else 0o755
             if member.isdir()
-            else 0o711
-            if name == SERVICE_CHILD_BINARY
             else 0o755
             if name in DATA_EXECUTABLES
             else 0o644
@@ -751,7 +744,6 @@ def validate_elf_identity(contents, name, label):
 def validate_elf_runpaths(deb, data_tar, members):
     try:
         with tarfile.open(fileobj=io.BytesIO(data_tar), mode="r:*") as archive:
-            runner_contents = {}
             for name, member in sorted(members.items()):
                 if not member.isfile():
                     continue
@@ -764,14 +756,8 @@ def validate_elf_runpaths(deb, data_tar, members):
                     raise ValidationError(f"{deb}:data:{name}: required runtime object is not ELF")
                 if not is_elf:
                     continue
-                if name in RUNNER_BINARIES:
-                    runner_contents[name] = contents
                 actual, present = validate_elf_identity(contents, name, f"{deb}:data:{name}")
                 validate_runpath_policy(actual, present, name, f"{deb}:data:{name}")
-            if runner_contents.get(PRIMARY_BINARY) != runner_contents.get(SERVICE_CHILD_BINARY):
-                raise ValidationError(
-                    f"{deb}:data: service-child executable is not byte-identical to the primary runner"
-                )
     except tarfile.TarError as err:
         raise ValidationError(f"{deb}: failed to inspect data archive ELF runpaths: {err}") from err
 
@@ -983,11 +969,8 @@ def build_synthetic_elf(path, runpath=None, shared=False, legacy_rpath=False):
 
 def populate_valid_synthetic_elves(root):
     primary = root / "usr/share/rustdesk/rustdesk"
-    service_child = root / "usr/share/rustdesk/rustdesk-service-child"
     build_synthetic_elf(primary, "$ORIGIN/lib")
-    shutil.copyfile(primary, service_child)
     primary.chmod(0o755)
-    service_child.chmod(0o711)
     for name in sorted(FLUTTER_LIBRARIES | {NATIVE_XDO_LIBRARY}):
         basename = Path(name).name
         runpath = "$ORIGIN" if basename == "libflutter_linux_gtk.so" or basename.endswith("_plugin.so") else None
@@ -1446,13 +1429,6 @@ def run_elf_role_self_test():
             for name in RUNNER_BINARIES:
                 validate_elf_identity(payload, name, name)
         baseline.validate_elf_identity(fixed_runner, PRIMARY_BINARY, PRIMARY_BINARY)
-        try:
-            baseline.validate_elf_identity(fixed_runner, SERVICE_CHILD_BINARY, SERVICE_CHILD_BINARY)
-        except baseline.ValidationError as err:
-            if "expected ET_DYN" not in str(err):
-                raise
-        else:
-            raise ValidationError("baseline did not reproduce the service-child role mismatch")
         invalid = bytearray(runner)
         struct.pack_into("<H", invalid, 16, 1)
         for name in RUNNER_BINARIES:
@@ -1979,32 +1955,6 @@ def run_self_test(repo, polkit_policy):
             f"bytes differ from {POLKIT_POLICY_SOURCE}",
             expected_polkit_policy=polkit_policy,
         )
-
-        readable_service_deb = tmp / "readable-service.deb"
-        write_modified_deb(
-            good_deb,
-            readable_service_deb,
-            data_transform=replace_tar_member(
-                SERVICE_CHILD_BINARY,
-                mode=0o755,
-            ),
-        )
-        expect_validation_failure(readable_service_deb, "mode 755, expected 711")
-
-        mismatched_service_bytes = bytearray(
-            (good_tree / PRIMARY_BINARY[2:]).read_bytes()
-        )
-        mismatched_service_bytes[-1] ^= 1
-        mismatched_service_deb = tmp / "mismatched-service-child.deb"
-        write_modified_deb(
-            good_deb,
-            mismatched_service_deb,
-            data_transform=replace_tar_member(
-                SERVICE_CHILD_BINARY,
-                contents=bytes(mismatched_service_bytes),
-            ),
-        )
-        expect_validation_failure(mismatched_service_deb, "not byte-identical")
 
         wrong_command_target_deb = tmp / "wrong-command-target.deb"
         write_modified_deb(

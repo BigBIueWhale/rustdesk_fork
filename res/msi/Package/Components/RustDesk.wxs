@@ -9,7 +9,6 @@
 				<File Id="App.exe" Name="$(var.Product).exe" KeyPath="yes" Checksum="yes">
 					<fire:FirewallException Id="App.Firewall" Name="$(var.Product) Service" Port="21118" Protocol="tcp" Scope="any" IgnoreFailure="no" />
 				</File>
-				<RemoveFile Id="Remove.RuntimeBroker" Name="RuntimeBroker_rustdesk.exe" On="uninstall" />
 				<ServiceInstall Id="App.Service.Install"
 					Name="$(var.Product)"
 					DisplayName="$(var.Product) Service"

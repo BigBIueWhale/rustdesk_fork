@@ -995,6 +995,8 @@ impl PendingPrivacyModeRequest {
 #[derive(Default)]
 struct ParsedPeerInfo {
     platform: String,
+    /// A Linux computer with hardened.6 or older. See `update_hint`.
+    ends_its_own_update: bool,
     is_installed: bool,
     idd_impl: String,
     support_view_camera: bool,
@@ -1002,6 +1004,28 @@ struct ParsedPeerInfo {
     display_count: usize,
     // The most displays that this connection has announced at any one time.
     announced_displays: usize,
+}
+
+/// Up to hardened.6, an update on Linux ends everything in the terminal of RustDesk, and the computer can
+/// be reached again only after a restart. The new package prevents that if `apt` installs it, but not
+/// with `dpkg`. Nobody can see that coming, so it is said there.
+fn ends_its_own_update(pi: &PeerInfo) -> bool {
+    pi.platform == "Linux" && pi.clipboard_parts_version == 0
+}
+
+fn update_hint(terminal_id: i32) -> hbb_common::message_proto::TerminalResponse {
+    use hbb_common::message_proto::TerminalData;
+
+    const HINT: &str = "\x1b[1;33mThis computer has an older version of RustDesk. Update it with \
+        `sudo apt install ./FILE.deb` only. In this terminal, `dpkg -i` ends itself halfway, and then nobody \
+        can connect until a restart.\x1b[0m\r\n";
+    let mut response = hbb_common::message_proto::TerminalResponse::new();
+    response.set_data(TerminalData {
+        terminal_id,
+        data: HINT.into(),
+        ..Default::default()
+    });
+    response
 }
 
 impl ParsedPeerInfo {
@@ -4871,8 +4895,16 @@ impl<T: InvokeUiSession> Remote<T> {
                             );
                         }
                     }
+                    let opened = match &response.union {
+                        Some(Union::Opened(opened)) if opened.success => Some(opened.terminal_id),
+                        _ => None,
+                    };
                     let cost = self.handler.handle_terminal_response(response);
                     self.handler.terminal_output.hand_over(cost);
+                    if let Some(terminal_id) = opened.filter(|_| self.peer_info.ends_its_own_update) {
+                        let cost = self.handler.handle_terminal_response(update_hint(terminal_id));
+                        self.handler.terminal_output.hand_over(cost);
+                    }
                 }
                 _ => {}
             }
@@ -4882,6 +4914,7 @@ impl<T: InvokeUiSession> Remote<T> {
 
     fn set_peer_info(&mut self, pi: &PeerInfo) {
         self.peer_info.platform = pi.platform.clone();
+        self.peer_info.ends_its_own_update = ends_its_own_update(pi);
         self.peer_info.display_count = pi.displays.len().min(MAX_PEER_VIDEO_DISPLAYS);
         self.peer_info.announced_displays = self
             .peer_info
@@ -6164,6 +6197,20 @@ mod tests {
         let mut pi = PeerInfo::new();
         pi.displays = (0..count).map(|_| DisplayInfo::new()).collect();
         pi
+    }
+
+    #[test]
+    fn only_an_old_linux_computer_gets_the_hint_about_updates() {
+        for (platform, clipboard_parts_version, expected) in
+            [("Linux", 0, true), ("Linux", 1, false), ("Windows", 0, false)]
+        {
+            let pi = PeerInfo {
+                platform: platform.to_owned(),
+                clipboard_parts_version,
+                ..Default::default()
+            };
+            assert_eq!(ends_its_own_update(&pi), expected);
+        }
     }
 
     #[test]

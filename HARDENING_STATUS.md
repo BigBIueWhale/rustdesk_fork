@@ -121,14 +121,23 @@ directions.
   one that was set lies in a second file beside the settings and repairs them at the next start. A former password never
   comes back that way, and a change that fails leaves both files as they were. (tested on Linux; not with a full disk or a
   power cut)
+- An update on Linux from `hardened.6` or older keeps the passwords. Each account had one of its own there, and each goes on
+  opening only the desktop of its account, until a new password is set. Without a desktop, and mostly at the login screen,
+  nobody is served until then, as before. The window, the log and the update say so. (used on Debian 12 with LightDM and the
+  published `hardened.5`; GDM only read)
+- The old version ends everything in its RustDesk terminal when it is updated. If `apt` runs there, the new package starts the
+  same command once more outside of it before anything has changed. `dpkg -i` cannot do that, nor can `apt` without `apt-utils`:
+  then nobody can connect until a restart. The viewer says so in every terminal that it opens on such a computer. (used on
+  Debian 12 with `apt`; the line in the viewer only tested)
 - An administrator chooses another port with `--port` or on the page "Security" of the settings; polkit asks for his password
   and names the port. It is opened first and stored then, so a port that another program has changes nothing. It takes a second,
   no restart, and sessions go on. The former port stays open too, by the same rules, until somebody has proved the password on
   the new one from another computer, also over a restart: a firewall that blocks the new port locks nobody out. The window and `--port` say so, and
   the same number once more closes the former one. There is no time limit, because an owner who comes back after a week would
   stand before a closed door. The number lies beside the password in both files of the settings, so damage does not bring
-  21118 back. (tested with the real sockets and files; no installed service has done it, and on Windows and macOS it is a
-  type check or less)
+  21118 back. (used between two Debian computers with the finished package: over IPv4 and IPv6, with a packet filter that dropped the
+  new port, over a restart of the service and of the computer, with damaged settings, a taken port, open sessions, updates with
+  a chosen port, and an older release and back; on Windows and macOS it is a type check or less)
 - The viewer takes an IPv4 or IPv6 address or a host name, each with or without a port. A name with addresses of both
   families is tried in turns, ten of them at most, so a network without IPv6 costs a quarter of a second. Looking up a
   name counts against the 18 seconds of a connection and ends with the session. A saved computer is found again however its
@@ -156,6 +165,9 @@ directions.
 - The system's resolver may use UDP to look up a host name.
 - An open session finds its host again by the address that it was opened with. If the port has changed and somebody has logged in
   on the new one, a session of the old address does not come back after its next outage.
+- Until somebody has logged in on the new port, the former one is closed for a moment when the service starts again. systemd
+  keeps only the chosen one open meanwhile, so another program could take the former one.
+- On Linux, a window that was open during an update cannot change the port any more and does not name it. It says so.
 - On macOS only `sudo rustdesk --port` changes the port, and it cannot say whether the port is open. On Android the port is fixed.
 - If the system has no IPv6 yet when the port is opened, the port serves IPv4 only, and is opened again for both within a
   minute after IPv6 has come. Not so with an installed service on Windows, where the server process would have to end.
@@ -750,12 +762,13 @@ measured.
 **Open.**
 
 - The Windows packages are built in a virtual machine by hand, once. `scripts/build` cannot do it yet.
-- The modes of the VM launcher for the Android emulator and for the Kotlin tests read an old Gradle cache and cannot run. An emulator
-  runs in a VM of 6 GiB; they should use the app of `scripts/build apk-x86_64` and the downloads of `scripts/fetch-android-inputs`.
+- No mode uses two finished programs with each other, on Linux or in the Android emulator (`scripts/build apk-x86_64`, a VM of 6 GiB).
+  That is done by hand.
 - The patched Flutter engine for Linux is not built with the present Flutter version, so the package uses the stock one. Its faults
   are listed under "Windows of the program".
 - The programs can be built on one computer only, because the scripts expect their files at a fixed place
-  (`STORAGE_MOUNT` in `scripts/vm-transient-storage.py`).
+  (`STORAGE_MOUNT` in `scripts/vm-transient-storage.py`), and because the images with the compilers are not published. Others can make
+  images of their own, but nobody has compared what comes out ([how](scripts/README.md#the-images-with-the-compilers)).
 - The older downloads have no record of where their pin comes from.
 - The Android app has an old target SDK (33).
 - The key of `hardened.1` and `.5` for the Android app is lost, so phones have to remove that app once. The new key has to be copied to two

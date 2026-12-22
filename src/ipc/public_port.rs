@@ -132,13 +132,20 @@ async fn may_change(stream: &Connection, _port: u16) -> ResultType<bool> {
     super::ipc_auth::windows_ipc_client_is_administrator(stream)
 }
 
+/// What this user's own server says about its port. After an update, a window that is still open is not
+/// the installed program any more, and the service refuses it. The server belongs to the service then
+/// and says nothing.
+fn own_server() -> ResultType<Report> {
+    match super::get_config(super::PUBLIC_PORT_CONFIG_NAME)? {
+        Some(state) => Ok(serde_json::from_str(&state)?),
+        None => bail!("The service answers only the installed program"),
+    }
+}
+
 /// Asks the service about the port, or this user's own server.
 pub fn current() -> ResultType<Report> {
     if !crate::platform::is_installed() {
-        return match super::get_config(super::PUBLIC_PORT_CONFIG_NAME)? {
-            Some(state) => Ok(serde_json::from_str(&state)?),
-            None => bail!("The server does not say which port it has"),
-        };
+        return own_server();
     }
     match ask_service(ServiceIpcRequest::PublicPort {}, SERVICE_IPC_REQUEST_TIMEOUT_MS)? {
         ServiceIpcResponse::PublicPort(report) => Ok(report),
@@ -149,6 +156,7 @@ pub fn current() -> ResultType<Report> {
 /// Changes the port and returns once the change has taken effect.
 pub fn change(port: u16) -> ResultType<PublicPortChange> {
     if !crate::platform::is_installed() {
+        own_server()?;
         return change_own_server(port);
     }
     match ask_service(ServiceIpcRequest::SetPublicPort { port }, ANSWER_LIMIT_MS)? {

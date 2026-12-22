@@ -466,7 +466,6 @@ preflight() {
         "llvm-${LLVM_VERSION}.tar.xz"                           "${SHA256_LLVM_15_0_6}" \
         "android-ndk-${ANDROID_NDK_VERSION}.zip"               "${SHA256_ANDROID_NDK_R28C}" \
         "android-cmdline-tools.zip"                            "${SHA256_ANDROID_CMDLINE_TOOLS}"
-    require_current_vcpkg_natives arm64-android "$VCPKG_ARM64_ANDROID_OUTPUT_KEY_V1"
     case "$SHA256_BASEIMAGE_UBUNTU_2404" in *"${SHA_PENDING}"*) die "the ubuntu:24.04 base digest is the R-B12 sentinel — record it in pins.env first" ;; esac
     [ -n "$KEYSTORE" ] && [ -f "$KEYSTORE" ] || die "set ANDROID_KEYSTORE to the existing keystore matching ANDROID_SIGNING_CERT_SHA256 (R-B2); recover a verified backup using docs/ANDROID-SIGNING-RECOVERY.md"
     [ -n "$KEYSTORE_PASS_FILE" ] && [ -f "$KEYSTORE_PASS_FILE" ] || die "set ANDROID_KEYSTORE_PASS_FILE to the matching password file (R-B2; password bytes never in env/argv); see docs/ANDROID-SIGNING-RECOVERY.md"
@@ -541,6 +540,10 @@ verify_apk_artifact() {
                 --apk /verify/app.apk \
                 --dexdump /online/android-sdk/build-tools/'"${ANDROID_BUILD_TOOLS}"'/dexdump \
                 --readelf /usr/bin/readelf
+            # Only the libvpx in res/vcpkg has these texts. Another copy would decode frames of any size.
+            unzip -p /verify/app.apk lib/arm64-v8a/librustdesk.so > /tmp/librustdesk.so
+            grep -aqF "Frame size beyond the allowed number of pixels" /tmp/librustdesk.so
+            grep -aqF "beyond allowed %d pixels" /tmp/librustdesk.so
         '; then
         verify_active_online_snapshot
         die "APK certificate or signed-artifact authority verification failed"

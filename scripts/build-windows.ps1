@@ -1169,6 +1169,11 @@ if /I "%~1"=="build" (
     # through and Emit-Artifacts reports "complete" with no .exe.
     & $PYTHON_EXE build.py --flutter
     if ($LASTEXITCODE -ne 0) { Die "build.py --flutter failed (exit $LASTEXITCODE) -- Python missing/not on PATH, or the cargo/flutter build errored (see above)" }
+    # Only the libvpx in res\vcpkg has these texts. Another copy would decode frames of any size.
+    $shippedText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Join-Path $msiDist 'librustdesk.dll')))
+    foreach ($message in @('Frame size beyond the allowed number of pixels', 'beyond allowed %d pixels')) {
+        if (-not $shippedText.Contains($message)) { Die 'librustdesk.dll does not contain the patched libvpx' }
+    }
 
     # R-S11fp: the portable callback-core test uses a deliberately small Flutter
     # registrar shim. Build and execute the same production source and test body

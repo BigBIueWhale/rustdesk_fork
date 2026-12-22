@@ -388,7 +388,6 @@ preflight() {
         "rust-${RUST_VERSION}.tar.xz"       "${SHA256_RUST_1_75}" \
         "flutter-${FLUTTER_VERSION}.tar.xz" "${SHA256_FLUTTER_LINUX}" \
         "llvm-${LLVM_VERSION}.tar.xz"       "${SHA256_LLVM_15_0_6}"
-    require_current_vcpkg_natives x64-linux "$VCPKG_X64_LINUX_OUTPUT_KEY_V1"
     case "$SHA256_BASEIMAGE_UBUNTU_1804" in *"${SHA_PENDING}"*) die "the ubuntu:18.04 base digest is the R-B12 sentinel — record it in pins.env first" ;; esac
     case "${DOUBLE_BUILD:-1}" in
         0|1) ;;
@@ -459,6 +458,11 @@ verify_deb_control_scripts() {
             "$tmp_data/usr/share/rustdesk/files/$template" || {
             die "built .deb service-manager template $template differs from its source"
         }
+    done
+    # Only the libvpx in res/vcpkg has these texts. Another copy would decode frames of any size.
+    for message in "Frame size beyond the allowed number of pixels" "beyond allowed %d pixels"; do
+        grep -aqF "$message" "$tmp_data/usr/share/rustdesk/lib/librustdesk.so" \
+            || die "built .deb does not contain the patched libvpx"
     done
     local masked
     masked="$(grep -RInE '\|\|[[:space:]]*true|deb-systemd-(invoke|helper).*\|\|' "$tmp_control" || true)"
@@ -644,9 +648,7 @@ build_one() {
             # comes from /online (R-B5a), nothing is fetched (--network=none).
             TC=/tmp/tc; mkdir -p "$TC"
             # Extract the pinned toolchains from the ./online tarballs that
-            # online-fetch.sh materialized (Rust 1.75, Flutter, NDK, LLVM 15,
-            # vcpkg snapshot) and put their bins on PATH. vcpkg then builds the
-            # native set offline from res/vcpkg overlay ports.
+            # online-fetch.sh materialized (Rust 1.75, Flutter, LLVM 15) and put their bins on PATH.
             # rust-1.* (NOT rust-*) so the glob does not also grab the android cross-std
             # online/rust-std-1.75-aarch64-linux-android.tar.xz (added for the .apk build).
             for t in /online/rust-1.*.tar.xz "/online/flutter-$RUSTDESK_FLUTTER_VERSION.tar.xz" /online/llvm-*.tar.xz; do
@@ -659,14 +661,10 @@ build_one() {
                 --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu,rustfmt-preview >/dev/null
             LLVM_ROOT="$(echo "$TC"/clang+llvm-*)"
             export LIBCLANG_PATH="$LLVM_ROOT/lib"
-            # libsodium and the native codecs (vpx/yuv/opus) come from the vcpkg overlay tree that
-            # online-fetch'\''s stage_vcpkg_natives built (R-R1 pinned, x64-linux static).
-            # libsodium-sys, scrap and magnum-opus link them from VCPKG_ROOT/installed/x64-linux (the shipped
-            # feature set has linux-pkg-config OFF, so build.rs find_package needs VCPKG_ROOT).
             # Only the development images may link their system libsodium (libs/libsodium-sys).
             [ -z "${SODIUM_USE_PKG_CONFIG+x}" ] || { echo "[FATAL] a release build must link the pinned libsodium"; exit 1; }
-            export VCPKG_ROOT=/online/vcpkg
-            [ -d "$VCPKG_ROOT/installed/x64-linux/lib" ] || { echo "[FATAL] /online/vcpkg/installed/x64-linux missing -- run online-fetch.sh (stage_vcpkg_natives)"; exit 1; }
+            bash scripts/build-native-libraries.sh x64-linux /online /tmp/native
+            export VCPKG_ROOT=/tmp/native
             export CARGO_PROFILE_RELEASE_RPATH=false
             # Use a build-time CARGO_HOME so the vendored/offline config does NOT
             # overwrite the repo'\''s TRACKED .cargo/config.toml (which carries the

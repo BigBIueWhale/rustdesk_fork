@@ -233,8 +233,8 @@ verifier_vm_docker run --rm --pull=never --network=none --read-only \
       printf "[net]\noffline = true\n"
       sed "s#directory = .*#directory = \"/online/cargo-vendor\"#" /online/cargo-vendor-config.toml
     } >"$CARGO_HOME/config.toml"
-    export VCPKG_ROOT=/online/vcpkg
-    [ -d "$VCPKG_ROOT/installed/x64-linux/lib" ]
+    bash /src/scripts/build-native-libraries.sh x64-linux /online /tmp/native
+    export VCPKG_ROOT=/tmp/native
     export CARGO_TARGET_DIR=/src/.dart-verify-cargo-target CARGO_INCREMENTAL=0
     cargo_lock_before="$(sha256sum /src/Cargo.lock | awk "{print \$1}")"
     (cd "$toolchain/flutter/packages/flutter_tools" && dart pub get --offline --enforce-lockfile >/dev/null)

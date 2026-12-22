@@ -46,16 +46,13 @@ ANDROID_NDK_LIB_TRIPLE=aarch64-linux-android
 FLUTTER_TARGET_PLATFORM=android-arm64
 ANDROID_STD_ARCHIVE=/online/rust-std-1.75-aarch64-linux-android.tar.xz
 ANDROID_STD_INSTALLER_NAME=rust-std-1.75.0-aarch64-linux-android
-ANDROID_VCPKG_ROOT=/online/vcpkg
+ANDROID_NATIVE_TARGET=arm64-android
 if [ "$APK_MODE" = emulator-test ]; then
     [ -d /android-candidate ] && [ ! -L /android-candidate ] \
         || { echo "[FATAL] x86_64 Android candidate root is absent or ambiguous" >&2; exit 1; }
     [ -f /android-candidate/rust-std-1.75-x86_64-linux-android.tar.xz ] \
         && [ ! -L /android-candidate/rust-std-1.75-x86_64-linux-android.tar.xz ] \
         || { echo "[FATAL] x86_64 Android Rust std candidate is absent or ambiguous" >&2; exit 1; }
-    [ -d /android-candidate/vcpkg/installed/x64-android ] \
-        && [ ! -L /android-candidate/vcpkg/installed/x64-android ] \
-        || { echo "[FATAL] x86_64 Android native candidate is absent or ambiguous" >&2; exit 1; }
     [ "$(stat -c '%u:%g:%a:%h:%s' -- \
         /android-candidate/rust-std-1.75-x86_64-linux-android.tar.xz)" = \
       "$(id -u):$(id -g):400:1:${RUSTDESK_ANDROID_X86_STD_SIZE:?}" ] \
@@ -63,9 +60,6 @@ if [ "$APK_MODE" = emulator-test ]; then
     [ "$(sha256sum /android-candidate/rust-std-1.75-x86_64-linux-android.tar.xz \
         | awk '{ print $1 }')" = "${RUSTDESK_ANDROID_X86_STD_SHA256:?}" ] \
         || { echo "[FATAL] x86_64 Android Rust std candidate digest differs" >&2; exit 1; }
-    python3 -I -S /src/scripts/online-input-provenance.py verify-subtree \
-        --tree /android-candidate/vcpkg/installed/x64-android \
-        --expected "${RUSTDESK_ANDROID_X86_VCPKG_SHA256:?}"
     [ "${FLUTTER_STORAGE_BASE_URL:-}" = file:///flutter-storage ] \
         || { echo "[FATAL] x86_64 runtime build must use the exact local Flutter storage root" >&2; exit 1; }
     flutter_maven=/flutter-storage/download.flutter.io/io/flutter
@@ -93,7 +87,7 @@ if [ "$APK_MODE" = emulator-test ]; then
     FLUTTER_TARGET_PLATFORM=android-x64
     ANDROID_STD_ARCHIVE=/android-candidate/rust-std-1.75-x86_64-linux-android.tar.xz
     ANDROID_STD_INSTALLER_NAME=rust-std-1.75.0-x86_64-linux-android
-    ANDROID_VCPKG_ROOT=/android-candidate/vcpkg
+    ANDROID_NATIVE_TARGET=x64-android
 fi
 if [ "$APK_MODE" != emulator-test ]; then
     [ -z "${FLUTTER_STORAGE_BASE_URL+x}" ] \
@@ -101,7 +95,7 @@ if [ "$APK_MODE" != emulator-test ]; then
 fi
 readonly ANDROID_RUST_TARGET ANDROID_JNI_ABI ANDROID_CLANG_TARGET \
     ANDROID_NDK_LIB_TRIPLE FLUTTER_TARGET_PLATFORM ANDROID_STD_ARCHIVE \
-    ANDROID_STD_INSTALLER_NAME ANDROID_VCPKG_ROOT
+    ANDROID_STD_INSTALLER_NAME ANDROID_NATIVE_TARGET
 
 # Android SDK preferences are distinct from shell HOME: AGP runs in a JVM whose
 # user.home comes from the image account. In the pinned 30.3.1 tool stack, current
@@ -182,7 +176,8 @@ export BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$ANDROID_NDK_HOME/toolchains/llvm/pre
 # Only the development images may link their system libsodium (libs/libsodium-sys).
 [ -z "${SODIUM_USE_PKG_CONFIG+x}" ] \
     || { echo "[FATAL] a release build must link the pinned libsodium" >&2; exit 1; }
-export VCPKG_ROOT="$ANDROID_VCPKG_ROOT"
+ANDROID_API=21 bash /src/scripts/build-native-libraries.sh "$ANDROID_NATIVE_TARGET" /online /tmp/native
+export VCPKG_ROOT=/tmp/native
 export ANDROID_SDK_ROOT="$ANDROID_BUILD_SDK" ANDROID_HOME="$ANDROID_BUILD_SDK"
 # Build-time CARGO_HOME (do NOT clobber the tracked /src/.cargo/config.toml).
 export CARGO_HOME=/tmp/cargo-home; mkdir -p "$CARGO_HOME"

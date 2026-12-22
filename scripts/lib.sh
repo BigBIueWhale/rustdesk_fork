@@ -147,15 +147,6 @@ verify_private_online_snapshot() {
         || die "private ./online snapshot changed during build use"
 }
 
-# A native tree records the key of the recipe that built it. Refuse one built from other ports,
-# patches or tools than the pinned recipe, so that a release cannot link superseded libraries.
-require_current_vcpkg_natives() {
-    local kind="${1:?}" key="${2:?}"
-    local marker="$ONLINE_DIR/vcpkg/installed/$kind/.rustdesk-vcpkg-native-output-key-v1"
-    [ -f "$marker" ] && [ ! -L "$marker" ] && [ "$(<"$marker")" = "$key" ] \
-        || die "the $kind native libraries do not come from the pinned recipe; move online/inputs/vcpkg/installed/$kind aside, then rebuild it with online-fetch.sh, which never replaces a stale tree"
-}
-
 # Dart 3.13 records in the root of the Pub cache which projects use it, also with --offline. Give the container a
 # private root, and the packages of the pinned cache read-only inside it. Prints NUL-separated Docker arguments.
 pub_cache_mount_args() { # CACHE TARGET UID GID

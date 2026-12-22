@@ -7477,12 +7477,10 @@ fixture and pinned dependencies, unchanged-product `ee93ff6a` fails the capacity
 and truncated EOF refusal. All 34 component tests pass in 0.33 seconds (97 seconds including
 VM setup/build), covering exact contents of eight real loopback TCP frames through pinned
 Tokio `FramedRead`, fragmented writes, coalesced frames, clean EOF and a joined sender.
-The focused inventory now includes four previously omitted existing EOF controls and that
-new TCP test. Its named `clipboard-response` profile uses a 2 GiB guest, 6 GiB RAM scratch
-and 4 GiB overlay ceiling instead of standard scratch sizing; admission, 6 GiB host headroom,
-monitoring, hard limits and joined retirement remain enforced. Both A/B RAM workspaces are
-retired. Source/artifact/raw bindings and the profile checks are retained in
-`.harness-state/verifier-vm/frame-header-capacity-9ace55c5.json`.
+The receipts are in `.harness-state/verifier-vm/frame-header-capacity-9ace55c5.json`. The program that
+ran them, `--cm-clipboard-response-tests`, is deleted: it rebuilt modules whose tests are ordinary crate
+tests. Run those with `--named-tests rustdesk lib linux-pkg-config clipboard_non_file:: + hbb_common lib -
+compress::tests bytes_codec::tests`.
 Capacity observations establish no total-allocation or whole-service memory bound, installed
 IPC/Windows clipboard acceptance, new LPE closure or R-F5 presentation/latency result.
 
@@ -8338,9 +8336,10 @@ No retained run added a non-loopback host listener. Not executed: a product comp
 reboot, the acquisition launcher with these changes, and a guest that exceeds a share limit in a real run.
 A file that a guest unlinks but keeps open escapes the share limit and is bounded only by the disk
 headroom. The acquisition launcher still writes `online/` on the root disk without a byte limit: **OPEN**.
-The default authority workload stops before its admission cases because
-`verify-flutter-peer-presentation.py` requires `--connect 127.0.0.1`, which the committed stage script
-does not contain; that failure predates this change and is **OPEN**.
+The default authority workload stopped before its admission cases, because a string check of the Flutter
+peer scripts wanted text that a later commit had changed. That check is deleted: it only read source, and
+the launcher and the harness enforce the same properties while they run. The default workload has not run
+since: **OPEN**.
 
 The per-profile figures below that count RAM scratch are historical measurements of the earlier
 `/dev/shm` workspace; their scratch and overlay limits still apply, now on the SSD. The standard profile
@@ -12317,9 +12316,20 @@ sandbox implementation and checker-repair history remain in Git.
   `--local-file-listing-tests`, `--android-client-drain-tests`, `--cm-read-tick-tests`,
   `--cm-file-log-tests`, `--cm-duration-tests`, `--idle-timeout-tests` and
   `--android-rust-lifecycle-tests` without a shard. It must use the candidate SDK and the migrated
-  cache, as `--flutter-model-tests` does. That cache (`online/candidates/flutter-plugin-migration`) was
-  absent from this machine on 2026-12-21. Until both are fixed, `src/flutter*.rs` is not compiled by any
-  Rust test profile.
+  cache (`online/candidates/flutter-plugin-migration`, staged again on 2026-12-22), as
+  `--flutter-model-tests` does. Until then, `src/flutter*.rs` is not compiled by any Rust test profile.
+
+- **Focused tests that rebuild extracted source — OPEN.** `--control-egress-tests`, `--audio-mailbox-tests`,
+  `--android-key-modifier-tests` and `--apple-conform --cursor-compile` cut fragments out of the source by
+  text markers and compile them against stand-in types. They test real behavior that nothing else covers,
+  but a change near a fragment breaks them. After `087f5e99` replaced crates.io protobuf with
+  `libs/protobuf`, none of the four can reach its first test; `51d63ac1` and `f4f544cf` broke the first one
+  again. All are repaired in source and have not run since. Most of these tests can be ordinary crate
+  tests: the manager registry, queues, tunnels, saved mappings and cursor state are reachable there, and
+  `src/server/connection/session_type_tests.rs` builds a real `Connection`. The allocation tests need the
+  test allocator of `src/ipc/clipboard_non_file.rs` in a shared module. Code that only Windows, Android or
+  macOS compiles stays outside until it is moved into platform-neutral functions. Move them group by
+  group, and delete the extracted copy each time.
 
 - **Android entry from other apps (R-X6) — OPEN; corrected in source; not compiled, no device evidence yet.**
   `MainActivity` was exported and handed the caller's Intent to Flutter. An unknown `cached_engine_id`, a
@@ -17143,7 +17153,9 @@ do not explain the older Android/Windows/Debian symptoms.  consolidation changes
 
 **Named Linux components accepted; current whole-application, installed/native,
 other-platform and release acceptance OPEN.** R-S11gw–R-S11gz below share the
-focused command `bash scripts/smoke-verifier-vm-authority.sh --control-egress-tests`.
+focused command `bash scripts/smoke-verifier-vm-authority.sh --control-egress-tests`, repaired on
+2026-12-22 and not yet run since. It now runs 94 tests; `control_egress_tests::` and
+`r_s11gy_cm_egress` run with `--named-tests rustdesk lib linux-pkg-config`.
 The latest retained run is `91e4a699`: all 92 named component tests, 37 source inputs
 and 62 extracted production parts are bound in `session-tunnel-mode-6e51cedc.json`.
 It predates the later receive-parent correction and is not current whole-app proof.

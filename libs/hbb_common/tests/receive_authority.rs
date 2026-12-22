@@ -7,7 +7,7 @@ mod linux {
         anyhow::{anyhow, ensure},
         fs::{rename_file, JobType, TransferJob},
         libc,
-        message_proto::{FileEntry, FileTransferBlock, FileTransferDigest},
+        message_proto::{file_transfer_send_confirm_request, FileEntry, FileTransferBlock, FileTransferDigest},
         ResultType,
     };
     use std::{

@@ -157,9 +157,6 @@ case "$#:${1:-}" in
             CM_DIRECTORY_DOWNLOAD=1
         fi
         ;;
-    1:--android-storage-key-tests)
-        MODE=android-storage-key-tests
-        ;;
     1:--debian-systemd-lifecycle|2:--debian-systemd-lifecycle)
         MODE=debian-systemd-lifecycle
         LIFECYCLE_PACKAGE=${2:-}
@@ -187,9 +184,6 @@ readonly DEB_BUILDER_ARCHIVE="$ONLINE_INPUTS/build-images/deb-builder.docker.tar
 readonly DEV_CHECK_IMAGE_ARCHIVE="$ONLINE_INPUTS/verifier-images/devcheck.docker.tar.gz"
 readonly PA_RUNTIME_CANDIDATE="$PROJECT_STORAGE/online/candidates/pa-runtime/pa-runtime-candidate.tar.gz"
 SEALED_INPUT_ROOT=$ONLINE_INPUTS
-if [ "$MODE" = android-storage-key-tests ]; then
-    SEALED_INPUT_ROOT=$PROJECT_STORAGE/online
-fi
 readonly SEALED_INPUT_ROOT
 readonly OUTER_SOURCE="$SCRIPT_DIR/smoke-verifier-vm-authority.sh"
 readonly GUEST_SCRIPT="$SCRIPT_DIR/smoke-verifier-vm-authority-guest.sh"
@@ -265,10 +259,6 @@ elif [ "$MODE" = cm-file-replay ]; then
     readonly VM_TIMEOUT_SECONDS=2400
     readonly OVERLAY_SIZE=40G
     readonly VM_MEMORY=8192
-elif [ "$MODE" = android-storage-key-tests ]; then
-    readonly VM_TIMEOUT_SECONDS=1800
-    readonly VM_MEMORY=10240
-    readonly OVERLAY_SIZE=32G
 else
     readonly VM_TIMEOUT_SECONDS=150
     readonly OVERLAY_SIZE=6G
@@ -1315,9 +1305,6 @@ elif [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ]; then
         cm_pa_input_inventory >/dev/null
     fi
     verify_sha512 "$VIRTIOFSD_PACKAGE" "$SHA512_VERIFIER_VM_VIRTIOFSD_PACKAGE"
-elif [ "$MODE" = android-storage-key-tests ]; then
-    # What it takes from the downloads is compared in the guest.
-    verify_sha512 "$VIRTIOFSD_PACKAGE" "$SHA512_VERIFIER_VM_VIRTIOFSD_PACKAGE"
 fi
 /usr/bin/python3 -I -S - "$BASE" <<'PY'
 import json
@@ -1746,8 +1733,6 @@ elif [ "$MODE" = cm-file-replay ]; then
     if [ "$CM_DIRECTORY_DOWNLOAD" -eq 1 ]; then
         guest_invocation+=' --directory-download'
     fi
-elif [ "$MODE" = android-storage-key-tests ]; then
-    guest_invocation+=" --android-storage-key-tests"
 fi
 guest_report=VERIFIER_VM_CLOUD_INIT
 guest_output=') 2>&1 | /usr/bin/python3 -I -S /mnt/rustdesk-verifier-inputs/repo/scripts/bounded-unix-stream-capture.py --guest-output'
@@ -1836,7 +1821,7 @@ if [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engin
     /usr/bin/comm -13 "$LISTENERS_BEFORE" "$LISTENERS_DURING" >"$NEW_DURING"
     report_listener_delta during "$NEW_DURING"
 fi
-if [ "$MODE" = rust-tests ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ] || [ "$MODE" = android-storage-key-tests ]; then
+if [ "$MODE" = rust-tests ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ]; then
     start_virtiofsd sealed-input "$SEALED_INPUT_ROOT" \
         "$(/usr/bin/stat -c '%d:%i' -- "$SEALED_INPUT_ROOT")" \
         "$VIRTIOFS_SOCKET" "$VIRTIOFSD_LOG"

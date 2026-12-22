@@ -43,8 +43,6 @@ elif [[ "${MODE:-}:${LINUX_RECEIVER_PROFILE:-}" = linux-service-receiver-tests:a
     readonly VM_STORAGE_PROFILE=linux-service-receiver
 elif [ "${MODE:-}" = linux-flutter-engine-prepare ] || [ "${MODE:-}" = linux-flutter-engine-build ]; then
     readonly VM_STORAGE_PROFILE="$MODE"
-elif [ "${MODE:-}" = android-storage-key-tests ]; then
-    readonly VM_STORAGE_PROFILE=android-storage-key
 else
     case "${MODE:-}" in
         cm-file-replay|debian-systemd-lifecycle|harness-tests|\

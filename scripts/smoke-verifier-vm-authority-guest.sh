@@ -86,9 +86,6 @@ case "$#:${8:-}" in
         MODE=cm-file-replay
         CM_DIRECTORY_DOWNLOAD=1
         ;;
-    8:--android-storage-key-tests)
-        MODE=android-storage-key-tests
-        ;;
     12:--debian-systemd-lifecycle)
         MODE=debian-systemd-lifecycle
         ;;
@@ -1366,38 +1363,6 @@ LAYOUT
         "$DEV_CHECK_IMAGE_CONFIG_ID" "$SHA256_CARGO_VENDOR_CLOSURE_V1"
 }
 
-run_android_storage_key_tests() {
-    local inputs=/mnt/rustdesk-sealed-inputs probe=$ROOT/storage-key-probe
-    local -a confined
-    mkdir "$inputs"
-    mount -t virtiofs -o ro,nodev,nosuid,noexec rustdesk-sealed-inputs "$inputs" || fail 'the downloads cannot be mounted'
-    SEALED_INPUTS_MOUNTED=1
-    confined=(run --rm --pull=never --network=none --read-only --user 1000:1000 --cap-drop=ALL
-        --security-opt=no-new-privileges --security-opt=apparmor=docker-default --pids-limit=768 --ulimit core=0:0
-        --tmpfs /tmp:rw,exec,nosuid,nodev,size=10g,mode=700,uid=1000,gid=1000
-        --mount "type=bind,source=$VERIFY_REPO,target=/source,readonly"
-        --mount "type=bind,source=$inputs/candidates/android-build,target=/downloads,readonly")
-    install -d -o 1000 -g 1000 -m 0700 "$probe"
-    load_image 1000 "$inputs/inputs/build-images/android-builder.docker.tar.gz" \
-        "$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE" "$ANDROID_BUILDER_CONFIG_ID"
-    "$CLIENT" --host "unix://$SOCK" "${confined[@]}" --memory=2g --memory-swap=2g \
-        --mount "type=bind,source=$probe,target=/out" "$ANDROID_BUILDER_CONFIG_ID" \
-        /bin/bash /source/scripts/build-android-storage-key-test.sh /downloads /out/probe.apk \
-        || fail 'the app for the storage key test cannot be built'
-    load_image 1000 "$inputs/inputs/verifier-images/devcheck.docker.tar.gz" \
-        "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" "$DEV_CHECK_IMAGE_CONFIG_ID"
-    # Only this account in the guest may use the virtual processors for the emulator.
-    chown 0:1000 /dev/kvm
-    "$CLIENT" --host "unix://$SOCK" "${confined[@]}" --memory=8g --memory-swap=8g --shm-size=1g --device /dev/kvm:/dev/kvm:rw \
-        --mount "type=bind,source=$inputs/candidates/android-emulator,target=/emulator,readonly" \
-        --mount "type=bind,source=$probe,target=/probe,readonly" "$DEV_CHECK_IMAGE_CONFIG_ID" \
-        /bin/bash /source/scripts/test-android-storage-key.sh /emulator /downloads /probe/probe.apk \
-        || fail 'the storage key test failed'
-    stop_docker_authority
-    umount "$inputs"
-    SEALED_INPUTS_MOUNTED=0
-}
-
 cleanup() {
     local status=$? daemon_status=0
     trap - EXIT HUP INT TERM
@@ -1596,7 +1561,7 @@ done
 [ "$server_version" = "$EXPECTED_VERSION" ] || fail 'Docker server version differs'
 [ "$(<"$PIDFILE")" = "$DAEMON_PID" ] || fail 'Docker daemon PID file differs'
 docker_socket_gid=4000
-if [ "$MODE" = rust-tests ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ] || [ "$MODE" = android-storage-key-tests ] || [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engine-build ] || [ "$MODE" = linux-service-receiver-tests ]; then
+if [ "$MODE" = rust-tests ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ] || [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engine-build ] || [ "$MODE" = linux-service-receiver-tests ]; then
     docker_socket_gid=1000
 fi
 chown "0:$docker_socket_gid" "$SOCK"
@@ -1686,10 +1651,6 @@ if [ "$MODE" = cm-file-replay ]; then
     exit 0
 fi
 
-if [ "$MODE" = android-storage-key-tests ]; then
-    run_android_storage_key_tests
-    exit 0
-fi
 
 
 

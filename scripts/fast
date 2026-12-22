@@ -318,13 +318,15 @@ def inside(image, pub):
             "--ro-bind", ONLINE / "inputs/vcpkg/installed/x64-linux/include", "/inputs/native-headers"]
 
 
-# The compiler and the libraries are those of the app. What imports nothing of Android runs here too.
+# The compiler and the libraries are those of the app. What imports nothing of Android runs here too, and the storage key with
+# stand-ins for the few things that it needs of Android.
 KOTLIN = r"""jar() { echo "/maven/org/jetbrains/$1/$2/${1##*/}-$2.jar"; }
 library=$(jar kotlin/kotlin-stdlib "$1"):$(jar annotations "$4")
 compiler=$library:$(jar kotlin/kotlin-reflect "$2"):$(jar kotlinx/kotlinx-coroutines-core-jvm "$3")
 for part in compiler-embeddable script-runtime daemon-embeddable; do compiler+=:$(jar "kotlin/kotlin-$part" "$1"); done
 cd /src/flutter/android/app/src; mkdir /tmp/classes
 mapfile -t sources < <(grep -rLE '^import (android|io\.flutter|com\.hjq|ffi)' main/kotlin test/kotlin)
+sources+=({main,test}/kotlin/com/carriez/flutter_hbb/*StorageKey*.kt test/android/*.kt)
 java -Xmx512m -cp "$compiler" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -Werror -jvm-target 1.8 \
     -Xjdk-release=8 -classpath "$library" -d /tmp/classes "${sources[@]}"
 for test in $(cd test/kotlin; find . -name '*Test.kt' -printf '%P\n' | sort); do

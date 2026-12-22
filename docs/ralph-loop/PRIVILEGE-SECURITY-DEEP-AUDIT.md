@@ -154848,8 +154848,9 @@ quick switch between apps (`mFreezeTaskListReordering`), and that card can then 
 - `super.onCreate` cannot be skipped, and it starts Dart: `setUpFlutterEngine` calls `createAndRunEngine`, which
   calls `executeDartEntrypoint` (3.24.5 and 3.47.9). Dart would register its event stream with the Rust library
   and so take it from the running instance. `provideFlutterEngine` therefore returns an engine that nothing runs.
-  The other start, `doInitialFlutterViewRun`, belongs to `onStart`, and `handleStartActivity` returns early for
-  an Activity that finished in `onCreate` (AOSP 11, 14 and 16).
+  The other start, `doInitialFlutterViewRun`, belongs to `onStart`. `handleStartActivity` skips that call once
+  `finish` has succeeded in `onCreate` (AOSP 11, 14 and 16). `finishActivity` refuses only the last task of a
+  pinned screen, where no card can be tapped, and on behalf of a test's activity controller.
 - `configureFlutterEngine` returns before it registers plugins or replaces the channel, no session owner is
   created, and `shouldDestroyEngineWithHost` retires the unused engine.
 - The second one brings the task of the first to the front instead of starting `MainActivity` again, which could
@@ -154908,15 +154909,19 @@ used, and neither result callback passes it to Flutter, whose plugins would othe
 | --- | --- |
 | Already granted | Answered at once, no screen |
 | Granted now, or refused | The state after the screen closed |
-| Refused for good | Android closes its dialog unseen. For the microphone, which is asked for only on "Grant", the settings page of the app opens. Notifications are asked for at every start of sharing, so there a refusal stands |
-| Dialog closed without an answer, or by opening the app again | Refused; the result is empty and no settings page opens |
+| Refused for good | Android closes its dialog unseen. For the microphone, which is asked for only on "Grant", the settings page of the app opens instead. Notifications are asked for at every start of sharing, so there a refusal stands |
+| Dialog left with Back | Refused; no settings page opens |
+| Dialog closed by opening the app again | Refused; the result is empty |
 | Granted or withdrawn later in the settings | `ServerPage` reads the states again whenever the app resumes |
 | Left open, then granted after 120 seconds | Dart has given up; the late answer has an old UUID, and the resume refreshes the state |
 | Activity recreated | The result reaches an instance without a request and is dropped |
 | Activity finished | Android delivers nothing; the request is gone with its instance |
 | No such system screen | Refused, with a log entry |
 
-Android does not tell a permanent refusal from closing the first dialog with Back. Back therefore also opens the
-settings page once.
+Android reports a dialog left with Back like a permanent refusal: denied, and no rationale wanted. A person who
+only left the dialog should not land in the settings. A permanent refusal always follows an ordinary one, after
+which Android does want a rationale, so the app remembers having seen that until the permission is granted. Two
+cases stay inexact. A refusal made only in the system settings is not known, so "Grant" then reports a refusal
+without opening them. If the person or Android later resets the permission to "ask", Back opens them once.
 
 **Limits.** Reasoning over the code and AOSP only. Nothing was compiled or run on a device.

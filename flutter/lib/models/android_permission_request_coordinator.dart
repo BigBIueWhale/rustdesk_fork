@@ -25,11 +25,6 @@ class AndroidPermissionRequestCoordinator {
     return _pending = AndroidPermissionRequest(type: type, id: id);
   }
 
-  String? pendingId(String type) {
-    final pending = _pending;
-    return pending?.type == type ? pending?.id : null;
-  }
-
   bool complete({
     required String type,
     required String id,

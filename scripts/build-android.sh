@@ -596,7 +596,7 @@ sign_apk() {
     local pass_output="$1" unsigned_apk="$2"
     [ -f "$unsigned_apk" ] && [ ! -L "$unsigned_apk" ] && [ -s "$unsigned_apk" ] \
         || die "private unsigned Android APK is unavailable"
-    # Android 7+ only: v2/v3 protect the whole APK, including runtime META-INF resources.
+    # v2/v3 protect the whole APK, including runtime META-INF resources.
     # Password from the mounted file, never on argv: apksigner reads it via the file: provider.
     log "signing the APK with the stable local key (alias $KEY_ALIAS, R-B2)"
     verify_active_online_snapshot

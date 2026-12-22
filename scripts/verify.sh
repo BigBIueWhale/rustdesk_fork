@@ -10820,7 +10820,7 @@ activity, service, dart, rust, flutter_ffi, model, start_queue, stream_finality,
 )
 
 on_create = activity[activity.index("override fun onCreate("):activity.index("override fun onDestroy()")]
-activity_destroy = activity[activity.index("override fun onDestroy()"):activity.index("private fun bindMainService(")]
+activity_destroy = activity[activity.index("override fun onDestroy()"):activity.index("private fun requestMainServiceHealthCheck(")]
 on_stop = activity[activity.index("override fun onStop()"):activity.index("override fun onStart()")]
 on_start = activity[activity.index("override fun onStart()"):]
 task_removed = service[service.index("override fun onTaskRemoved("):service.index("private var isHalfScale")]
@@ -13227,7 +13227,6 @@ generation_start_block=$(sed -n '/private fun initializeControlledServiceGenerat
 generation_retirement_block=$(sed -n '/private fun retireControlledServiceGeneration/,/override fun onCreate()/p' "$r_s14_kt")
 on_create_block=$(sed -n '/override fun onCreate()/,/override fun onDestroy()/p' "$r_s14_kt")
 update_voice_block=$(sed -n '/"update_voice_call_state" -> {/,/            else -> {/p' "$r_s14_kt")
-activity_destroy_block=$(sed -n '/override fun onDestroy()/,/private fun bindMainService/p' "$r_s14_activity_kt")
 activity_stop_block=$(sed -n '/"stop_service" -> {/,/"check_permission" -> {/p' "$r_s14_activity_kt")
 printf '%s\n' "$on_destroy_block" | grep -qF 'releaseControlledConnectionResources()' || r_s14_missing="$r_s14_missing onDestroy-no-exact-owner-teardown"
 printf '%s\n' "$on_destroy_block" | grep -qF 'retireControlledServiceGeneration(generation, "MainService destruction")' || r_s14_missing="$r_s14_missing onDestroy-stop-not-generation-bound"

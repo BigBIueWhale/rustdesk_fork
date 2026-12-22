@@ -206,19 +206,32 @@ class MainActivity : FlutterActivity() {
             super.onRequestPermissionsResult(requestCode, permissions, grantResults)
             return
         }
-        // Android stops showing its dialog after repeated refusal, and "Grant" would then do nothing.
-        // Only the settings of the app remain. An empty result means that the dialog was closed.
         val request = permissionRequest ?: return
         if (request.type == Manifest.permission.RECORD_AUDIO &&
             grantResults.isNotEmpty() &&
-            !isPermissionGranted(this, request.type) &&
-            !request.refusedOnce &&
-            !shouldShowRequestPermissionRationale(request.type)
+            isMicrophoneRefusedForGood(request)
         ) {
             openPermissionScreen(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
         } else {
             finishPermissionRequest()
         }
+    }
+
+    /**
+     * After repeated refusal Android no longer shows its dialog, and "Grant" would do nothing. Only
+     * the settings of the app remain. Android reports a dialog that the person left with Back in the
+     * same way, but it asks for a rationale after a real refusal, so that is remembered.
+     */
+    private fun isMicrophoneRefusedForGood(request: PermissionRequest): Boolean {
+        val granted = isPermissionGranted(this, request.type)
+        val refusedNow = shouldShowRequestPermissionRationale(request.type)
+        val preferences = getPreferences(Context.MODE_PRIVATE)
+        val refusedBefore = preferences.getBoolean(KEY_MICROPHONE_REFUSED, false)
+        val refused = !granted && (refusedBefore || refusedNow || request.refusedOnce)
+        if (refused != refusedBefore) {
+            preferences.edit().putBoolean(KEY_MICROPHONE_REFUSED, refused).apply()
+        }
+        return !granted && refusedBefore && !refusedNow && !request.refusedOnce
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -229,7 +242,12 @@ class MainActivity : FlutterActivity() {
             Log.w(logTag, "Closing a second MainActivity")
             isDuplicate = true
             super.onCreate(null)
-            runningTask.moveToFront()
+            try {
+                runningTask.moveToFront()
+            } catch (e: RuntimeException) {
+                // The task can disappear at any time. An exception here would end the service too.
+                Log.w(logTag, "The running MainActivity cannot come to the front", e)
+            }
             finishAndRemoveTask()
             return
         }

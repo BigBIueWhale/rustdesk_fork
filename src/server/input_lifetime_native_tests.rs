@@ -22,7 +22,7 @@ impl Worker {
         let (tx, responses) = control_egress_channel();
         let join = std::thread::Builder::new()
             .name(format!("input-lifetime-native-{id}"))
-            .spawn(move || Connection::handle_input(id, receiver, tx, execution))
+            .spawn(move || Connection::handle_input(id, receiver, tx, execution, Default::default()))
             .unwrap();
         Self { queue, join: Some(join), _responses: responses }
     }

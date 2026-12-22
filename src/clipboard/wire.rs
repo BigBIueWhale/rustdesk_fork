@@ -3,21 +3,24 @@
 //!
 //! The newest copy wins, whatever it is and however long an older one takes.
 
-use super::limits::MAX_NATIVE_CLIPBOARD_TOTAL_BYTES;
+use super::{gate::Gate, limits::MAX_NATIVE_CLIPBOARD_TOTAL_BYTES};
 use hbb_common::{
     bytes::Bytes,
     compress::{compress, try_decompress_with_limit},
     log,
     message_proto::{
-        cliprdr, message, Clipboard, ClipboardFormat, ClipboardPart, Cliprdr,
-        CliprdrServerFormatDataResponse, Message, MultiClipboards,
+        cliprdr, clipboard_news::Kind, message, Clipboard, ClipboardFormat, ClipboardNews,
+        ClipboardPart, Cliprdr, CliprdrServerFormatDataResponse, Message, MultiClipboards,
     },
     protobuf::Message as _,
     tcp::WriterReceipt,
     ResultType, Stream,
 };
 use std::{
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        atomic::{AtomicU32, AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
     time::{Duration, Instant},
 };
 
@@ -27,11 +30,19 @@ pub(crate) const CLIPBOARD_PARTS_VERSION: u32 = 1;
 /// The most that a clip may have on the wire. It limits what a hostile peer can make us keep.
 const MAX_CLIP_BYTES: usize = MAX_NATIVE_CLIPBOARD_TOTAL_BYTES + 64 * 1024;
 
+/// The most that this computer takes. Phones put only text on their clipboard.
+const MAX_ARRIVING_BYTES: usize = if cfg!(any(target_os = "android", target_os = "ios")) {
+    8 * 1024 * 1024
+} else {
+    MAX_CLIP_BYTES
+};
+
 /// The most that a peer without `ClipboardPart` takes in one message.
 const MAX_MESSAGE_BYTES: usize = hbb_common::cpace::MAX_SESSION_PACKET - 1024;
 
 /// Between two parts other messages are sent, so this decides how long they may have to wait.
-const PART_BYTES: usize = 256 * 1024;
+/// On a line of 10 Mbit/s that is a twentieth of a second.
+const PART_BYTES: usize = 64 * 1024;
 
 /// Tells the user why a paste does not bring everything that was copied.
 const INCOMPLETE: &str = "What was copied is too large, so a part of it is missing.";
@@ -47,6 +58,23 @@ const ONE_COPY: Duration = Duration::from_secs(1);
 const RESPONSE_OK: i32 = 1;
 const RESPONSE_FAIL: i32 = 2;
 
+/// What a peer can do with a clip.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Peer {
+    pub(crate) takes_parts: bool,
+    /// Phones put nothing but text on their clipboard.
+    phone: bool,
+}
+
+impl Peer {
+    pub(crate) fn new(parts_version: u32, platform: &str) -> Self {
+        Self {
+            takes_parts: parts_version >= CLIPBOARD_PARTS_VERSION,
+            phone: ["Android", "iOS"].contains(&platform),
+        }
+    }
+}
+
 /// What one peer gets of a clip.
 struct Outgoing {
     clip: Option<Wire>,
@@ -60,9 +88,14 @@ enum Wire {
 }
 
 /// Prepares a clip for one peer.
-fn for_peer(clips: &MultiClipboards, takes_parts: bool, whole: usize) -> Outgoing {
+fn for_peer(clips: &MultiClipboards, peer: Peer) -> Outgoing {
+    let takes_parts = peer.takes_parts;
     // The contents are shared, not copied.
     let mut clips = clips.clone();
+    if peer.phone {
+        use ClipboardFormat::{Html, Text};
+        clips.clipboards.retain(|clip| matches!(clip.format.enum_value(), Ok(Text | Html)));
+    }
     let limit = if takes_parts { MAX_CLIP_BYTES } else { MAX_MESSAGE_BYTES };
     if takes_parts {
         // The peer makes the pixels from the PNG itself.
@@ -86,7 +119,7 @@ fn for_peer(clips: &MultiClipboards, takes_parts: bool, whole: usize) -> Outgoin
     if clips.clipboards.is_empty() {
         return Outgoing { clip: None, incomplete };
     }
-    if takes_parts && size(&clips) > whole {
+    if takes_parts && size(&clips) > PART_BYTES {
         let parts = Parts::of_clip(&clips);
         incomplete |= parts.is_none();
         return Outgoing { clip: parts.map(Wire::Parts), incomplete };
@@ -106,10 +139,31 @@ fn fits(message: &Message) -> bool {
     usize::try_from(message.compute_size()).is_ok_and(|size| size <= MAX_MESSAGE_BYTES)
 }
 
+pub(crate) fn news(kind: Kind) -> Message {
+    let mut message = Message::new();
+    message.set_clipboard_news(ClipboardNews { kind: kind.into(), ..Default::default() });
+    message
+}
+
 /// Whether a message brings a clip.
 pub(crate) fn is_clip(message: &Message) -> bool {
     use message::Union::{Clipboard, MultiClipboards};
     matches!(message.union, Some(MultiClipboards(_) | Clipboard(_)))
+}
+
+/// Whether nothing more comes of a copy when this message was handled. Files only begin with their
+/// announcement if this computer asks for the list.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn ends_copy(message: &Message, asks_for_files: bool) -> bool {
+    is_clip(message)
+        || is_file_announcement(message) && !asks_for_files
+        || matches!(
+            &message.union,
+            Some(message::Union::Cliprdr(Cliprdr {
+                union: Some(cliprdr::Union::FormatDataResponse(_)),
+                ..
+            }))
+        )
 }
 
 /// The clip that a message carries, if it carries one.
@@ -231,15 +285,14 @@ pub(crate) struct Outbox {
 
 impl Outbox {
     /// Takes a message of the clipboard. A clip replaces one that has not been sent to its end, and a
-    /// list of files another list. If the peer takes parts, a clip of up to `whole` bytes still stays
-    /// in one message, which keeps its place among the others.
-    pub(crate) fn queue(&mut self, message: Message, takes_parts: bool, whole: usize) -> Queued {
+    /// list of files another list.
+    pub(crate) fn queue(&mut self, message: Message, peer: Peer) -> Queued {
         if is_file_announcement(&message) {
             // The files are the newer copy.
             self.clip = None;
         }
         if let Some(clips) = clip_of(&message) {
-            let Outgoing { clip, incomplete } = for_peer(clips, takes_parts, whole);
+            let Outgoing { clip, incomplete } = for_peer(clips, peer);
             self.clip = None;
             let now = clip.and_then(|clip| self.now_or_later(clip, false));
             return Queued {
@@ -256,7 +309,7 @@ impl Outbox {
         };
         // Every request gets an answer, also the one whose list is given up now.
         let mut now: Vec<_> = self.file_list.take().map(|_| file_list_refusal()).into_iter().collect();
-        let list = if takes_parts {
+        let list = if peer.takes_parts {
             // Most of a list are zeros.
             let packed = (files.len() <= MAX_CLIP_BYTES).then(|| compress(&files));
             packed.and_then(Result::ok).map(|packed| Wire::Parts(Parts::new(packed.into(), true)))
@@ -271,30 +324,47 @@ impl Outbox {
         Queued { now, notice: None }
     }
 
-    /// Gives up what the peer may not have any more. Returns an answer for a list that it waits for.
-    pub(crate) fn keep(&mut self, clips: bool, files: bool) -> Option<Message> {
+    /// Gives up what the peer may not have any more. Returns what it has to know about that.
+    pub(crate) fn keep(&mut self, clips: bool, files: bool) -> Vec<Message> {
+        let mut now = Vec::new();
         if !clips {
-            self.clip = None;
+            if let Some(Wire::Parts(_)) = self.clip.take() {
+                // An empty clip ends the unfinished one, and no paste waits for it.
+                now.push(Parts::new(Bytes::new(), false).take().0);
+            }
         }
-        if files {
-            return None;
+        if !files {
+            now.extend(self.file_list.take().map(|_| file_list_refusal()));
         }
-        self.file_list.take().map(|_| file_list_refusal())
+        now
     }
 
+    /// How much of the clip has been sent, and how much it has. `None` if nothing is left of it.
+    pub(crate) fn progress(&self) -> Option<(usize, usize)> {
+        match &self.clip {
+            Some(Wire::Parts(parts)) => Some((parts.sent, parts.data.len())),
+            _ => None,
+        }
+    }
+
+    /// The first part of a large clip goes at once, so that the peer knows about it before the input
+    /// that follows.
     fn now_or_later(&mut self, wire: Wire, file_list: bool) -> Option<Message> {
-        match wire {
+        let (now, later) = match wire {
+            Wire::Parts(mut parts) => {
+                let (first, more) = parts.take();
+                (Some(first), more.then_some(Wire::Parts(parts)))
+            }
             Wire::Whole(message)
                 if message.compute_size() <= PART_BYTES as u64 || self.writer_is_free() =>
             {
-                Some(message)
+                (Some(message), None)
             }
-            wire => {
-                let place = if file_list { &mut self.file_list } else { &mut self.clip };
-                *place = Some(wire);
-                None
-            }
-        }
+            whole => (None, Some(whole)),
+        };
+        let place = if file_list { &mut self.file_list } else { &mut self.clip };
+        *place = later;
+        now
     }
 
     fn writer_is_free(&mut self) -> bool {
@@ -340,16 +410,71 @@ impl Outbox {
     }
 }
 
-/// Puts together what arrives in parts.
+/// The memory for what arrives in parts. A computer has one clipboard, and the newest copy wins. So one
+/// clip and one list are enough for all sessions together, whatever hostile peers send.
 #[derive(Default)]
+struct Shelf {
+    /// Whose clip this is: the inbox, and the number that the peer gave the clip.
+    owner: (u64, u32),
+    data: Vec<u8>,
+}
+
+#[derive(Default)]
+struct Shelves {
+    clip: Mutex<Shelf>,
+    file_list: Mutex<Shelf>,
+}
+
+lazy_static::lazy_static! {
+    static ref SHELVES: Arc<Shelves> = Default::default();
+}
+
+fn lock(shelf: &Mutex<Shelf>) -> MutexGuard<'_, Shelf> {
+    shelf.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Puts together what arrives in parts.
 pub(crate) struct Inbox {
+    id: u64,
+    shelves: Arc<Shelves>,
     clip: Incoming,
     file_list: Incoming,
     /// When the peer announced files, unless it has copied something else since.
     files_copied: Option<Instant>,
+    /// What a paste on this computer waits for.
+    gate: Gate,
+}
+
+impl Default for Inbox {
+    fn default() -> Self {
+        Self::with(Gate::default(), Arc::clone(&SHELVES))
+    }
+}
+
+impl Drop for Inbox {
+    fn drop(&mut self) {
+        self.clip.give_up(&self.shelves.clip, self.id);
+        self.file_list.give_up(&self.shelves.file_list, self.id);
+    }
 }
 
 impl Inbox {
+    pub(crate) fn new(gate: Gate) -> Self {
+        Self::with(gate, Arc::clone(&SHELVES))
+    }
+
+    fn with(gate: Gate, shelves: Arc<Shelves>) -> Self {
+        static INBOX: AtomicU64 = AtomicU64::new(1);
+        Self {
+            id: INBOX.fetch_add(1, Ordering::Relaxed),
+            shelves,
+            clip: Default::default(),
+            file_list: Default::default(),
+            files_copied: None,
+            gate,
+        }
+    }
+
     /// Returns every other message as it is, and the parts of a clip or a list as one message when
     /// the last one is there.
     pub(crate) fn receive(&mut self, message: Message) -> Option<Message> {
@@ -359,27 +484,48 @@ impl Inbox {
     fn receive_at(&mut self, mut message: Message, now: Instant) -> Option<Message> {
         if is_file_announcement(&message) {
             // The peer has given up a clip that is not complete.
-            self.clip.give_up();
+            self.clip.give_up(&self.shelves.clip, self.id);
             self.files_copied = Some(now);
+            self.gate.on_its_way();
         } else if is_clip(&message) {
-            self.clip.give_up();
+            self.clip.give_up(&self.shelves.clip, self.id);
             self.clip_begins(now);
+        } else if let Some(message::Union::ClipboardNews(news)) = &message.union {
+            match news.kind.enum_value() {
+                Ok(Kind::Copied) => self.gate.announced(),
+                Ok(Kind::Nothing) => self.gate.nothing(),
+                // For the viewer.
+                _ => return Some(message),
+            }
+            return None;
         } else if let Some(message::Union::ClipboardPart(part)) = &mut message.union {
             let part = std::mem::take(part);
+            self.gate.heard();
             if part.file_list {
-                let files = self.file_list.add(part)?;
-                let files = try_decompress_with_limit(&files, MAX_CLIP_BYTES)
-                    .map_err(|error| log::warn!("ignoring a malformed list of files: {error}"));
-                message = files
-                    .map(|files| file_list_message(RESPONSE_OK, files.into()))
-                    .unwrap_or_else(|()| file_list_refusal());
+                let files = match self.file_list.add(part, &self.shelves.file_list, self.id)? {
+                    Arrived::Whole(files) => try_decompress_with_limit(&files, MAX_CLIP_BYTES)
+                        .map_err(|error| log::warn!("ignoring a malformed list of files: {error}"))
+                        .ok(),
+                    Arrived::Lost => None,
+                };
+                message = match files {
+                    Some(files) => file_list_message(RESPONSE_OK, files.into()),
+                    None => file_list_refusal(),
+                };
             } else {
                 if self.clip.clip != Some(part.clip) {
                     self.clip_begins(now);
                 }
-                let clips = MultiClipboards::parse_from_tokio_bytes(&self.clip.add(part)?)
-                    .map_err(|error| log::warn!("ignoring a malformed clip: {error}"))
-                    .ok()?;
+                let clips = match self.clip.add(part, &self.shelves.clip, self.id)? {
+                    Arrived::Whole(clips) => MultiClipboards::parse_from_tokio_bytes(&clips)
+                        .map_err(|error| log::warn!("ignoring a malformed clip: {error}"))
+                        .ok(),
+                    Arrived::Lost => None,
+                };
+                let Some(clips) = clips else {
+                    self.gate.given_up();
+                    return None;
+                };
                 message.set_multi_clipboards(clips);
             }
         }
@@ -393,6 +539,7 @@ impl Inbox {
 
     fn clip_begins(&mut self, now: Instant) {
         self.files_copied = self.files_copied.filter(|copied| now < *copied + ONE_COPY);
+        self.gate.on_its_way();
     }
 }
 
@@ -402,60 +549,85 @@ struct Incoming {
     clip: Option<u32>,
     /// What is still missing. Zero also if the rest is ignored.
     missing: usize,
-    data: Vec<u8>,
+}
+
+enum Arrived {
+    Whole(Bytes),
+    /// It does not come, or something newer took its place.
+    Lost,
 }
 
 impl Incoming {
     /// Adds a part and returns the whole when it is complete. A bad part ends this clip and nothing
     /// else.
-    fn add(&mut self, part: ClipboardPart) -> Option<Bytes> {
+    fn add(&mut self, part: ClipboardPart, shelf: &Mutex<Shelf>, inbox: u64) -> Option<Arrived> {
+        let mut shelf = lock(shelf);
+        let owner = (inbox, part.clip);
         if self.clip != Some(part.clip) {
+            self.give_up_locked(&mut shelf, inbox);
+            self.clip = Some(part.clip);
             let size = usize::try_from(part.size).unwrap_or(usize::MAX);
-            let fits = size <= MAX_CLIP_BYTES;
-            if !fits {
-                log::warn!("ignoring a clip of {} bytes", part.size);
+            if size == 0 || size > MAX_ARRIVING_BYTES {
+                if size != 0 {
+                    log::warn!("ignoring a clip of {} bytes", part.size);
+                }
+                return Some(Arrived::Lost);
             }
-            *self = Self {
-                clip: Some(part.clip),
-                missing: if fits { size } else { 0 },
-                data: Vec::new(),
-            };
+            self.missing = size;
+            *shelf = Shelf { owner, data: Vec::new() };
         }
         if self.missing == 0 {
             return None;
         }
-        if part.data.len() > self.missing || !self.append(&part.data) {
+        let is_ours = shelf.owner == owner;
+        if part.data.len() > self.missing
+            || is_ours && !append(&mut shelf.data, &part.data, self.missing)
+        {
             log::warn!("ignoring the rest of a clip: too long or no memory");
-            self.give_up();
-            return None;
+            self.give_up_locked(&mut shelf, inbox);
+            return Some(Arrived::Lost);
         }
         self.missing -= part.data.len();
-        (self.missing == 0).then(|| std::mem::take(&mut self.data).into())
+        if self.missing > 0 {
+            return None;
+        }
+        Some(if is_ours {
+            Arrived::Whole(std::mem::take(&mut *shelf).data.into())
+        } else {
+            Arrived::Lost
+        })
     }
 
     /// Ignores the rest.
-    fn give_up(&mut self) {
-        self.missing = 0;
-        self.data = Vec::new();
+    fn give_up(&mut self, shelf: &Mutex<Shelf>, inbox: u64) {
+        self.give_up_locked(&mut lock(shelf), inbox);
     }
 
-    /// Memory grows with what arrives, not with what is announced.
-    fn append(&mut self, data: &[u8]) -> bool {
-        let len = self.data.len() + data.len();
-        if len > self.data.capacity() {
-            let capacity = len.max(self.data.capacity() * 2).min(self.data.len() + self.missing);
-            if self.data.try_reserve_exact(capacity - self.data.len()).is_err() {
-                return false;
-            }
+    fn give_up_locked(&mut self, shelf: &mut Shelf, inbox: u64) {
+        self.missing = 0;
+        if shelf.owner.0 == inbox {
+            *shelf = Shelf::default();
         }
-        self.data.extend_from_slice(data);
-        true
     }
+}
+
+/// Memory grows with what arrives, not with what is announced.
+fn append(whole: &mut Vec<u8>, part: &[u8], missing: usize) -> bool {
+    let len = whole.len() + part.len();
+    if len > whole.capacity() {
+        let capacity = len.max(whole.capacity() * 2).min(whole.len() + missing);
+        if whole.try_reserve_exact(capacity - whole.len()).is_err() {
+            return false;
+        }
+    }
+    whole.extend_from_slice(part);
+    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clipboard::gate::Waits;
     use hbb_common::tokio;
 
     const MIB: usize = 1024 * 1024;
@@ -484,16 +656,30 @@ mod tests {
         clips.clipboards.iter().map(|clip| clip.format.enum_value().unwrap()).collect()
     }
 
+    const NEW: Peer = Peer { takes_parts: true, phone: false };
+    const OLD: Peer = Peer { takes_parts: false, phone: false };
+
+    /// An inbox whose shelves are not shared with other tests.
+    fn inbox() -> Inbox {
+        Inbox::with(Gate::default(), Default::default())
+    }
+
+    fn shelved(inbox: &Inbox) -> usize {
+        lock(&inbox.shelves.clip).data.capacity() + lock(&inbox.shelves.file_list).data.capacity()
+    }
+
     fn message_of(clips: MultiClipboards) -> Message {
         let mut message = Message::new();
         message.set_multi_clipboards(clips);
         message
     }
 
-    fn in_parts(outbox: &mut Outbox, message: Message) {
-        let queued = outbox.queue(message, true, MIB);
-        assert!(queued.now.is_empty() && queued.notice.is_none());
+    /// Returns the first part, which is sent at once.
+    fn in_parts(outbox: &mut Outbox, message: Message) -> Message {
+        let mut queued = outbox.queue(message, NEW);
+        assert!(queued.now.len() == 1 && queued.notice.is_none());
         assert!(!outbox.is_empty());
+        queued.now.remove(0)
     }
 
     fn announcement() -> Message {
@@ -523,11 +709,12 @@ mod tests {
         // More files than one message can hold, even when they are compressed.
         let files = many_files(33 * MIB);
         let mut outbox = Outbox::default();
-        let mut inbox = Inbox::default();
+        let mut inbox = inbox();
         let mut received = Vec::new();
         assert!(inbox.receive(announcement()).is_some());
-        in_parts(&mut outbox, message_of(clips.clone()));
-        let mut count = 0;
+        let first = in_parts(&mut outbox, message_of(clips.clone()));
+        assert!(inbox.receive(first).is_none());
+        let mut count = 1;
         while !outbox.is_empty() {
             let part = outbox.next().await.unwrap();
             assert!(part.compute_size() < PART_BYTES as u64 + 100);
@@ -535,12 +722,13 @@ mod tests {
             count += 1;
             if count == 5 {
                 // The answer to a request for files comes in between. Neither spoils the other.
-                in_parts(&mut outbox, file_list_message(RESPONSE_OK, files.clone()));
+                let first = in_parts(&mut outbox, file_list_message(RESPONSE_OK, files.clone()));
+                assert!(inbox.receive(first).is_none());
             }
         }
-        assert!(count > 13 + 32 * MIB / PART_BYTES);
+        assert!(count > 35 * MIB / PART_BYTES);
         assert_eq!(received, [file_list_message(RESPONSE_OK, files), message_of(clips)]);
-        assert_eq!(inbox.clip.data.capacity() + inbox.file_list.data.capacity(), 0);
+        assert_eq!(shelved(&inbox), 0);
         assert!(outbox.next().await.is_none());
     }
 
@@ -554,12 +742,12 @@ mod tests {
             file_list_message(RESPONSE_FAIL, Bytes::new()),
             other,
         ] {
-            for takes_parts in [false, true] {
+            for peer in [OLD, NEW] {
                 let mut outbox = Outbox::default();
-                let queued = outbox.queue(message.clone(), takes_parts, MIB);
+                let queued = outbox.queue(message.clone(), peer);
                 assert!(queued.now == [message.clone()] && queued.notice.is_none());
                 assert!(outbox.is_empty());
-                let mut inbox = Inbox::default();
+                let mut inbox = inbox();
                 inbox.receive(announcement());
                 assert_eq!(inbox.receive(message.clone()).as_ref(), Some(&message));
             }
@@ -568,10 +756,10 @@ mod tests {
 
     #[test]
     fn a_list_that_is_too_long_is_answered() {
-        for (takes_parts, len) in [(true, MAX_CLIP_BYTES + 1), (false, MAX_MESSAGE_BYTES)] {
+        for (peer, len) in [(NEW, MAX_CLIP_BYTES + 1), (OLD, MAX_MESSAGE_BYTES)] {
             let mut outbox = Outbox::default();
             let list = file_list_message(RESPONSE_OK, vec![0; len].into());
-            let queued = outbox.queue(list, takes_parts, MIB);
+            let queued = outbox.queue(list, peer);
             assert_eq!(queued.now, [file_list_refusal()]);
             assert_eq!(queued.notice, Some(TOO_MANY_FILES));
             assert!(outbox.is_empty());
@@ -579,11 +767,11 @@ mod tests {
         // A very old peer gets a text in a message of its own.
         let mut text = Message::new();
         text.set_clipboard(item(ClipboardFormat::Text, 33 * MIB));
-        let queued = Outbox::default().queue(text, false, MIB);
+        let queued = Outbox::default().queue(text, OLD);
         assert!(queued.now.is_empty() && queued.notice == Some(INCOMPLETE));
         // An older peer still gets what fits into one message.
         let list = file_list_message(RESPONSE_OK, vec![0; MAX_MESSAGE_BYTES - 100].into());
-        let queued = Outbox::default().queue(list.clone(), false, MIB);
+        let queued = Outbox::default().queue(list.clone(), OLD);
         assert!(queued.now == [list] && queued.notice.is_none());
     }
 
@@ -603,28 +791,26 @@ mod tests {
         let text = || message_of(clip(&[(Text, 10)]));
         let list = |files: &Bytes| file_list_message(RESPONSE_OK, files.clone());
         for newer in [announcement(), text(), message_of(clip(&[(ImagePng, 2 * MIB)]))] {
-            let (mut outbox, mut inbox) = (Outbox::default(), Inbox::default());
-            in_parts(&mut outbox, picture());
+            let (mut outbox, mut inbox) = (Outbox::default(), inbox());
             // One part of the picture has arrived.
-            assert!(inbox.receive(outbox.next().await.unwrap()).is_none());
-            let now = outbox.queue(newer.clone(), true, MIB).now;
+            assert!(inbox.receive(in_parts(&mut outbox, picture())).is_none());
+            let now = outbox.queue(newer.clone(), NEW).now;
             assert_eq!(deliver(&mut outbox, &mut inbox, now).await, [newer]);
-            assert_eq!(inbox.clip.data.capacity(), 0);
+            assert_eq!(shelved(&inbox), 0);
         }
 
         // Files, then a text or a picture, while the list of the files is on its way.
         let files = many_files(MIB);
         for newer in [text(), picture()] {
             for one_copy in [false, true] {
-                let (mut outbox, mut inbox) = (Outbox::default(), Inbox::default());
+                let (mut outbox, mut inbox) = (Outbox::default(), inbox());
                 let copied = Instant::now() - if one_copy { Duration::ZERO } else { ONE_COPY };
                 assert!(inbox.receive_at(announcement(), copied).is_some());
-                in_parts(&mut outbox, list(&files));
-                assert!(inbox.receive(outbox.next().await.unwrap()).is_none());
-                let now = outbox.queue(newer.clone(), true, MIB).now;
-                let whole = !now.is_empty();
+                assert!(inbox.receive(in_parts(&mut outbox, list(&files))).is_none());
+                let now = outbox.queue(newer.clone(), NEW).now;
+                let whole = is_clip(&now[0]);
                 let received = deliver(&mut outbox, &mut inbox, now).await;
-                let old = cfg!(target_os = "linux") && !one_copy && whole;
+                let old = cfg!(target_os = "linux") && !one_copy;
                 let answer = if old { file_list_refusal() } else { list(&files) };
                 // What is set last stays.
                 let expected = if whole { [newer.clone(), answer] } else { [answer, newer.clone()] };
@@ -633,12 +819,11 @@ mod tests {
         }
 
         // Files after files: both requests are answered, the first one with a refusal.
-        let (mut outbox, mut inbox) = (Outbox::default(), Inbox::default());
+        let (mut outbox, mut inbox) = (Outbox::default(), inbox());
         inbox.receive(announcement());
-        in_parts(&mut outbox, list(&files));
-        assert!(inbox.receive(outbox.next().await.unwrap()).is_none());
+        assert!(inbox.receive(in_parts(&mut outbox, list(&files))).is_none());
         let newer = many_files(MIB + 1);
-        let now = outbox.queue(list(&newer), true, MIB).now;
+        let now = outbox.queue(list(&newer), NEW).now;
         let received = deliver(&mut outbox, &mut inbox, now).await;
         assert!(received == [file_list_refusal(), list(&newer)]);
     }
@@ -652,21 +837,75 @@ mod tests {
             outbox
         };
         let mut outbox = both();
-        assert!(outbox.keep(true, true).is_none());
+        assert!(outbox.keep(true, true).is_empty());
         assert!(outbox.clip.is_some() && outbox.file_list.is_some());
-        assert!(outbox.keep(false, true).is_none());
+        // The peer frees the memory for the clip, and no paste waits for it.
+        let given_up = outbox.keep(false, true);
         assert!(outbox.clip.is_none() && outbox.file_list.is_some());
+        let mut inbox = inbox();
+        let mut first = Outbox::default();
+        inbox.receive(in_parts(&mut first, message_of(clip(&[(ClipboardFormat::Text, 2 * MIB)]))));
+        assert!(shelved(&inbox) > 0 && inbox.gate.waits(Instant::now()) == Waits::Yes);
+        for message in given_up {
+            assert!(inbox.receive(message).is_none());
+        }
+        assert!(shelved(&inbox) == 0 && inbox.gate.waits(Instant::now()) == Waits::No);
         // Somebody waits for the files.
-        assert_eq!(outbox.keep(false, false), Some(file_list_refusal()));
+        assert_eq!(outbox.keep(false, false), [file_list_refusal()]);
         assert!(outbox.is_empty());
-        assert!(outbox.keep(false, false).is_none());
+        assert!(outbox.keep(false, false).is_empty());
+    }
+
+    /// A computer has one clipboard, so hostile peers can fill the memory for one clip, not one each.
+    #[tokio::test]
+    async fn all_sessions_together_hold_one_clip() {
+        use ClipboardFormat::*;
+        let shelves = Arc::new(Shelves::default());
+        let session = || Inbox::with(Gate::default(), Arc::clone(&shelves));
+        let picture = || message_of(clip(&[(ImagePng, 3 * MIB)]));
+        let (mut one, mut two) = (session(), session());
+        let (mut to_one, mut to_two) = (Outbox::default(), Outbox::default());
+        assert!(one.receive(in_parts(&mut to_one, picture())).is_none());
+        for _ in 0..20 {
+            assert!(one.receive(to_one.next().await.unwrap()).is_none());
+        }
+        // The second peer copies later, so its clip is the one that counts.
+        let first = in_parts(&mut to_two, picture());
+        assert!(two.receive(first).is_none());
+        assert!(shelved(&two) < 2 * PART_BYTES);
+        assert_eq!(deliver(&mut to_one, &mut one, Vec::new()).await, []);
+        assert_eq!(one.gate.waits(Instant::now()), Waits::No);
+        assert_eq!(deliver(&mut to_two, &mut two, Vec::new()).await, [picture()]);
+
+        // A list that had to make room is still answered, and an end of the session frees the memory.
+        let list = || file_list_message(RESPONSE_OK, many_files(MIB));
+        one.receive(announcement());
+        assert!(one.receive(in_parts(&mut to_one, list())).is_none());
+        assert!(two.receive(in_parts(&mut to_two, list())).is_none());
+        assert_eq!(deliver(&mut to_one, &mut one, Vec::new()).await, [file_list_refusal()]);
+        assert!(shelved(&one) > 0);
+        drop(one);
+        assert!(shelved(&two) > 0);
+        drop(two);
+        assert_eq!(lock(&shelves.file_list).data.capacity(), 0);
+    }
+
+    #[test]
+    fn a_phone_gets_only_text() {
+        use ClipboardFormat::*;
+        let clips = clip(&[(Text, 1), (Html, 1), (Rtf, 1), (ImagePng, MIB)]);
+        for (platform, expected) in [("Android", 2), ("iOS", 2), ("Linux", 4), ("Windows", 4)] {
+            assert_eq!(formats(&for_peer(&clips, Peer::new(1, platform))).len(), expected);
+        }
+        let picture = for_peer(&clip(&[(ImagePng, MIB)]), Peer::new(1, "Android"));
+        assert!(picture.clip.is_none() && !picture.incomplete);
     }
 
     #[tokio::test]
     async fn only_one_large_message_waits_in_the_writer() {
         use ClipboardFormat::*;
         let old = |outbox: &mut Outbox, format, len| {
-            let mut now = outbox.queue(message_of(clip(&[(format, len)])), false, MIB).now;
+            let mut now = outbox.queue(message_of(clip(&[(format, len)])), OLD).now;
             assert!(now.len() <= 1);
             now.pop()
         };
@@ -698,7 +937,7 @@ mod tests {
     fn a_picture_is_sent_once_and_nothing_is_too_large_for_the_session() {
         use ClipboardFormat::*;
         let photo = clip(&[(Text, 1), (ImageRgba, 25 * MIB), (ImagePng, 15 * MIB)]);
-        let new = for_peer(&photo, true, MIB);
+        let new = for_peer(&photo, NEW);
         assert_eq!(formats(&new), [Text, ImagePng]);
         assert!(!new.incomplete);
         // An older peer gets what fits, and the pixels if there is a choice.
@@ -709,8 +948,7 @@ mod tests {
         ] {
             let old = for_peer(
                 &clip(&[(Text, 1), (ImageRgba, rgba * MIB), (ImagePng, png * MIB)]),
-                false,
-                MIB,
+                OLD,
             );
             assert_eq!(formats(&old), expected);
             assert!(!old.incomplete);
@@ -718,12 +956,12 @@ mod tests {
             assert!((message.compute_size() as usize) < hbb_common::cpace::MAX_SESSION_PACKET - 100);
         }
         // Something is lost here, and the user has to know.
-        let old = for_peer(&clip(&[(Text, 1), (ImageRgba, 40 * MIB)]), false, MIB);
+        let old = for_peer(&clip(&[(Text, 1), (ImageRgba, 40 * MIB)]), OLD);
         assert_eq!(formats(&old), [Text]);
         assert!(old.incomplete);
-        let old = for_peer(&clip(&[(Text, 40 * MIB)]), false, MIB);
+        let old = for_peer(&clip(&[(Text, 40 * MIB)]), OLD);
         assert!(old.clip.is_none() && old.incomplete);
-        assert!(for_peer(&MultiClipboards::default(), false, MIB).clip.is_none());
+        assert!(for_peer(&MultiClipboards::default(), OLD).clip.is_none());
     }
 
     #[test]
@@ -736,12 +974,12 @@ mod tests {
         };
         let good = clip(&[(ClipboardFormat::Text, 4)]);
         let encoded = good.write_to_bytes().unwrap();
-        let mut inbox = Inbox::default();
+        let mut inbox = inbox();
         let mut add = |part| {
             let mut message = Message::new();
             message.set_clipboard_part(part);
             let received = inbox.receive(message);
-            (received, inbox.clip.data.capacity())
+            (received, shelved(&inbox))
         };
         // Too large, too long, malformed, empty: each is ignored to its end.
         for (id, size, data) in [

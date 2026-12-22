@@ -102,7 +102,10 @@ def build():
         core.tokens[option.start].offset:core.tokens[option.end].offset] + '}\n'
     (work / 'option_cli.rs').write_text(option_cli)
     shutil.copyfile(repo / 'scripts/test-cli-option-read.rs', work / 'cli_option_read.rs')
-    transport = ''.join(function(ipc, name) for name in ('connect', 'connect_with_path', 'connect_for_uid', 'new_listener'))
+    transport = ''.join(function(ipc, name) for name in (
+        'connect', 'connect_unix_endpoint', 'connect_with_path', 'connect_for_uid'))
+    # The Windows definition comes first.
+    transport += function(ipc, 'new_listener', index=1)
     listener = ipc.item('struct', 'IpcListener')
     start = ipc.all().require(('struct', 'IpcListener'), 'owned IPC listener', unique=True)
     transport += ipc.text[ipc.tokens[start].offset:ipc.tokens[listener.end].offset + 1] + '\n'

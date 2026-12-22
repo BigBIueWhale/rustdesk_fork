@@ -756,7 +756,7 @@ pub fn session_switch_display(
     session_id: SessionID,
     client_owner_id: SessionID,
     value: Vec<i32>,
-) -> Result<()> {
+) -> Result<bool> {
     sessions::session_switch_display(session_id, client_owner_id, value)
 }
 
@@ -1330,11 +1330,11 @@ pub fn main_set_local_option(key: String, value: String) -> Result<()> {
     set_local_option(key.clone(), value)?;
     if is_texture_render_key {
         let value = get_local_option(key);
-        let session_event = [("v", &value)];
         for session in sessions::get_sessions() {
-            session.push_event("use_texture_render", &session_event, &[]);
+            // Request the frame last. An earlier one could be retired with the old renderer, and
+            // a static screen sends no second one.
+            session.ui_handler.change_renderer(&value);
             session.use_texture_render_changed();
-            session.ui_handler.update_use_texture_render();
         }
     }
     if is_d3d_render_key {

@@ -7,8 +7,16 @@ private fun expect(value: Boolean, description: String) {
     check(value) { description }
 }
 
-private fun expectCapture(state: VoiceCallOwnerState, expected: Boolean, description: String) {
-    expect(state.requiresVoiceCapture == expected, description)
+private fun expectCalls(
+    state: VoiceCallOwnerState,
+    controlled: Boolean,
+    outgoing: Boolean,
+    description: String,
+) {
+    expect(
+        state.hasControlledVoiceCall == controlled && state.hasOutgoingVoiceCall == outgoing,
+        description,
+    )
 }
 
 private fun controlledServiceGenerationIsMonotonic() {
@@ -34,18 +42,18 @@ private fun controlledRegistryGenerationPreventsConnectionAba() {
     expect(state.registerControlledConnection(10, 7, 100), "controlled connection registration failed")
     expect(!state.isControlledConnectionAbsent(10, 7), "registered voice owner appeared absent")
     expect(state.setControlledVoiceCallActive(10, 7, 100, true), "controlled voice activation failed")
-    expectCapture(state, true, "active controlled owner did not require capture")
+    expectCalls(state, true, false, "active controlled owner did not require capture")
     expect(!state.registerControlledConnection(10, 7, 100), "duplicate registry generation was admitted")
     expect(state.registerControlledConnection(10, 7, 101), "new registry generation was refused")
     expect(!state.isControlledConnectionAbsent(10, 7), "replacement voice owner appeared absent")
-    expectCapture(state, false, "connection replacement retained predecessor activity")
+    expectCalls(state, false, false, "connection replacement retained predecessor activity")
     expect(!state.setControlledVoiceCallActive(10, 7, 100, true), "stale registry generation became active")
     expect(!state.unregisterControlledConnection(10, 7, 100), "stale registry generation retired successor")
     expect(state.setControlledVoiceCallActive(10, 7, 101, true), "replacement controlled owner did not activate")
-    expectCapture(state, true, "replacement controlled owner did not require capture")
+    expectCalls(state, true, false, "replacement controlled owner did not require capture")
     expect(state.unregisterControlledConnection(10, 7, 101), "replacement controlled owner did not retire")
     expect(state.isControlledConnectionAbsent(10, 7), "retired voice owner remained present")
-    expectCapture(state, false, "retired replacement still required capture")
+    expectCalls(state, false, false, "retired replacement still required capture")
     expect(state.unregisterControlledConnection(10, 7, 101), "exact controlled retirement was not idempotent")
     expect(!state.isControlledConnectionAbsent(9, 7), "stale service generation confirmed voice retirement")
 }
@@ -57,13 +65,13 @@ private fun concurrentControlledOwnersRetireIndependently() {
     expect(state.registerControlledConnection(20, 2, 1), "second controlled owner registration failed")
     expect(state.setControlledVoiceCallActive(20, 1, 1, true), "first controlled owner activation failed")
     expect(state.setControlledVoiceCallActive(20, 2, 1, true), "second controlled owner activation failed")
-    expectCapture(state, true, "concurrent controlled owners did not require capture")
+    expectCalls(state, true, false, "concurrent controlled owners did not require capture")
     expect(state.setControlledVoiceCallActive(20, 1, 1, false), "first controlled owner deactivation failed")
-    expectCapture(state, true, "first deactivation stopped the second controlled owner")
+    expectCalls(state, true, false, "first deactivation stopped the second controlled owner")
     expect(state.unregisterControlledConnection(20, 1, 1), "first controlled owner retirement failed")
-    expectCapture(state, true, "first retirement stopped the second controlled owner")
+    expectCalls(state, true, false, "first retirement stopped the second controlled owner")
     expect(state.unregisterControlledConnection(20, 2, 1), "second controlled owner retirement failed")
-    expectCapture(state, false, "final controlled retirement retained capture")
+    expectCalls(state, false, false, "final controlled retirement retained capture")
 }
 
 private fun outgoingOwnerIsExact() {
@@ -76,13 +84,13 @@ private fun outgoingOwnerIsExact() {
     expect(state.registerOutgoingOwner(first), "exact outgoing registration was not idempotent")
     expect(!state.registerOutgoingOwner(replacement), "parallel outgoing owner was admitted")
     expect(state.setOutgoingVoiceCallActive(first, true), "outgoing owner activation failed")
-    expectCapture(state, true, "active outgoing owner did not require capture")
+    expectCalls(state, false, true, "active outgoing owner did not require capture")
     expect(!state.setOutgoingVoiceCallActive(replacement, false), "foreign outgoing owner changed activity")
-    expectCapture(state, true, "foreign outgoing update stopped capture")
+    expectCalls(state, false, true, "foreign outgoing update stopped capture")
     expect(!state.unregisterOutgoingOwner(replacement), "foreign outgoing owner retired current owner")
-    expectCapture(state, true, "foreign outgoing retirement stopped capture")
+    expectCalls(state, false, true, "foreign outgoing retirement stopped capture")
     expect(state.unregisterOutgoingOwner(first), "current outgoing owner retirement failed")
-    expectCapture(state, false, "retired outgoing owner still required capture")
+    expectCalls(state, false, false, "retired outgoing owner still required capture")
     expect(!state.setOutgoingVoiceCallActive(first, false), "retired outgoing owner changed activity")
 }
 
@@ -93,16 +101,16 @@ private fun outgoingResumeTransfersOnlyToSameSessionAndNewerGeneration() {
     expect(state.registerOutgoingOwner(previous), "outgoing resume setup failed")
     expect(state.setOutgoingVoiceCallActive(previous, true), "outgoing resume activation failed")
     expect(state.resumeOutgoingOwner(previous, previous), "same-generation resume was not idempotent")
-    expectCapture(state, true, "same-generation resume lost active state")
+    expectCalls(state, false, true, "same-generation resume lost active state")
     expect(!state.resumeOutgoingOwner(previous, OutgoingVoiceCallOwner(29, "same-session")), "older outgoing generation resumed")
     expect(!state.resumeOutgoingOwner(previous, OutgoingVoiceCallOwner(31, "other-session")), "cross-session outgoing owner resumed")
     expect(state.resumeOutgoingOwner(previous, newer), "newer same-session outgoing owner did not resume")
-    expectCapture(state, true, "newer outgoing resume lost active state")
+    expectCalls(state, false, true, "newer outgoing resume lost active state")
     expect(!state.setOutgoingVoiceCallActive(previous, false), "predecessor outgoing owner changed successor")
-    expectCapture(state, true, "predecessor outgoing update stopped successor capture")
+    expectCalls(state, false, true, "predecessor outgoing update stopped successor capture")
     expect(!state.unregisterOutgoingOwner(previous), "predecessor outgoing owner retired successor")
     expect(state.unregisterOutgoingOwner(newer), "resumed outgoing owner did not retire")
-    expectCapture(state, false, "retired resumed owner still required capture")
+    expectCalls(state, false, false, "retired resumed owner still required capture")
 }
 
 private fun controlledAndOutgoingDomainsRetireIndependently() {
@@ -113,11 +121,11 @@ private fun controlledAndOutgoingDomainsRetireIndependently() {
     expect(controlledSurvives.setControlledVoiceCallActive(40, 1, 1, true), "controlled activation failed")
     expect(controlledSurvives.registerOutgoingOwner(outgoing), "outgoing registration failed")
     expect(controlledSurvives.setOutgoingVoiceCallActive(outgoing, true), "outgoing activation failed")
-    expectCapture(controlledSurvives, true, "overlapping owner domains did not require capture")
+    expectCalls(controlledSurvives, true, true, "overlapping owner domains did not require capture")
     expect(controlledSurvives.unregisterOutgoingOwner(outgoing), "outgoing retirement failed")
-    expectCapture(controlledSurvives, true, "outgoing retirement stopped controlled capture")
+    expectCalls(controlledSurvives, true, false, "outgoing retirement stopped controlled capture")
     expect(controlledSurvives.clearControlledConnections(40), "controlled retirement failed")
-    expectCapture(controlledSurvives, false, "final controlled retirement retained capture")
+    expectCalls(controlledSurvives, false, false, "final controlled retirement retained capture")
 
     val outgoingSurvives = VoiceCallOwnerState()
     expect(outgoingSurvives.beginControlledServiceGeneration(41), "second controlled setup failed")
@@ -126,9 +134,9 @@ private fun controlledAndOutgoingDomainsRetireIndependently() {
     expect(outgoingSurvives.registerOutgoingOwner(outgoing), "second outgoing registration failed")
     expect(outgoingSurvives.setOutgoingVoiceCallActive(outgoing, true), "second outgoing activation failed")
     expect(outgoingSurvives.clearControlledConnections(41), "controlled generation did not clear")
-    expectCapture(outgoingSurvives, true, "controlled teardown stopped outgoing capture")
+    expectCalls(outgoingSurvives, false, true, "controlled teardown stopped outgoing capture")
     expect(outgoingSurvives.unregisterOutgoingOwner(outgoing), "surviving outgoing owner did not retire")
-    expectCapture(outgoingSurvives, false, "final outgoing retirement retained capture")
+    expectCalls(outgoingSurvives, false, false, "final outgoing retirement retained capture")
 }
 
 private fun activityInvalidationPreservesControlledOwners() {
@@ -140,11 +148,11 @@ private fun activityInvalidationPreservesControlledOwners() {
     expect(state.registerOutgoingOwner(outgoing), "outgoing registration failed")
     expect(state.setOutgoingVoiceCallActive(outgoing, true), "outgoing activation failed")
     state.invalidateOutgoingOwner()
-    expectCapture(state, true, "Activity invalidation stopped controlled capture")
+    expectCalls(state, true, false, "Activity invalidation stopped controlled capture")
     expect(!state.setOutgoingVoiceCallActive(outgoing, false), "invalidated outgoing owner changed state")
     expect(!state.unregisterOutgoingOwner(outgoing), "invalidated outgoing owner retired state")
     expect(state.unregisterControlledConnection(50, 1, 1), "controlled owner did not retire after Activity invalidation")
-    expectCapture(state, false, "final controlled retirement retained capture")
+    expectCalls(state, false, false, "final controlled retirement retained capture")
 }
 
 fun main() {

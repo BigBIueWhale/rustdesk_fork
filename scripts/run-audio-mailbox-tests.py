@@ -21,7 +21,7 @@ INPUTS = (
     "libs/hbb_common/build.rs", "libs/hbb_common/src/protos/mod.rs",
     "libs/hbb_common/protos/message.proto", "libs/hbb_common/protos/rendezvous.proto",
     "scripts/test-audio-mailbox.rs", "scripts/run-audio-mailbox-tests.py",
-    "libs/scrap/src/android/frame_raw.rs", "libs/scrap/src/android/frame_raw_generation.rs",
+    "libs/scrap/src/android/frame_raw_generation.rs",
     "libs/scrap/src/common/frame_compare.rs",
 )
 
@@ -145,13 +145,13 @@ def main():
             if (repo / name).read_bytes() != data:
                 raise ValueError(f"mailbox test source changed before execution: {name}")
             print(f"AUDIO_MAILBOX_INPUT=pass path={name} bytes={len(data)} sha256={digest(data)}")
-        print(f"AUDIO_MAILBOX_BUILD=sha256={artifact_sha} tests=57", flush=True)
+        print(f"AUDIO_MAILBOX_BUILD=sha256={artifact_sha} tests=53", flush=True)
         try:
             run([str(artifact), "--test-threads=1", "--color", "never", "--show-output"], fixture, timeout=30)
         finally:
             if digest(artifact.read_bytes()) != artifact_sha:
                 raise ValueError("mailbox artifact changed during execution")
-            print(f"AUDIO_MAILBOX_ARTIFACT_AFTER=observed sha256={artifact_sha} tests=57 unchanged=before-after", flush=True)
+            print(f"AUDIO_MAILBOX_ARTIFACT_AFTER=observed sha256={artifact_sha} tests=53 unchanged=before-after", flush=True)
             if digest(opus.read_bytes()) != opus_sha:
                 raise ValueError("native Opus runtime changed during execution")
         if digest(artifact.read_bytes()) != artifact_sha or (fixture / "Cargo.lock").read_bytes() != lock_bytes:
@@ -161,7 +161,7 @@ def main():
                 raise ValueError(f"mailbox test source changed: {name}")
         if (fixture / "output-method.rs").read_bytes() != generated:
             raise ValueError("extracted output method changed")
-        print(f"AUDIO_MAILBOX_ARTIFACT=pass sha256={artifact_sha} tests=57 unchanged=before-after", flush=True)
+        print(f"AUDIO_MAILBOX_ARTIFACT=pass sha256={artifact_sha} tests=53 unchanged=before-after", flush=True)
 
 
 if __name__ == "__main__":

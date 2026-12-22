@@ -7,6 +7,7 @@ import 'dart:ui' as ui;
 
 import 'package:bot_toast/bot_toast.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -106,24 +107,63 @@ class _SessionOwner {
   int get hashCode => Object.hash(sessionId, clientOwnerId);
 }
 
+/// Announces that the native mailbox holds a frame. It says nothing about which
+/// frame or topology: the bytes are whatever is newest when they are taken.
 class _SoftwareRgbaPublication {
-  _SoftwareRgbaPublication(
-      this.display,
-      this.publication,
-      this.presentationRevision,
-      this.stageClock);
+  const _SoftwareRgbaPublication(
+      this.display, this.publication, this.stageClock);
 
   final int display;
   final int publication;
-  final int presentationRevision;
   final Stopwatch? stageClock;
 }
 
-class _WebRgbaPublication {
-  const _WebRgbaPublication(this.data, this.presentationRevision);
+/// One decoded picture with the size its decoder gave it.
+class RgbaFrame {
+  RgbaFrame(this.width, this.height, this.pixels, {this.refreshRequests = 0}) {
+    if (width <= 0 ||
+        height <= 0 ||
+        pixels.length % height != 0 ||
+        rowBytes < width * 4) {
+      throw ArgumentError('RGBA frame size does not match its pixels');
+    }
+  }
 
-  final Uint8List data;
-  final int presentationRevision;
+  /// Reads the native form: width, height and request count as little-endian
+  /// 64-bit integers, then the pixel rows.
+  factory RgbaFrame.fromNative(Uint8List bytes) {
+    const headerBytes = 24;
+    final header = ByteData.sublistView(bytes, 0, headerBytes);
+    return RgbaFrame(
+        header.getUint64(0, Endian.little),
+        header.getUint64(8, Endian.little),
+        Uint8List.sublistView(bytes, headerBytes),
+        refreshRequests: header.getUint64(16, Endian.little));
+  }
+
+  final int width;
+  final int height;
+  final Uint8List pixels;
+
+  /// How many frames had been requested when this one was decoded.
+  final int refreshRequests;
+
+  int get rowBytes => pixels.length ~/ height;
+}
+
+enum RgbaOutcome {
+  /// The picture is the current image.
+  committed,
+
+  /// A higher publication is the current image, or its operation owes it.
+  superseded,
+
+  /// The session, topology or presentation changed, so the attempt says nothing
+  /// about the bytes.
+  moved,
+
+  /// The bytes could not be shown although nothing had changed.
+  failed,
 }
 
 class _WebCursorPosition {
@@ -284,12 +324,69 @@ class CachedPeerData {
   }
 }
 
+/// The native display commands of one session.
+abstract class DisplayCommands {
+  /// Submits the complete selection of one view. Completes with false if it was
+  /// overtaken by a newer display list or by the end of the network round, and
+  /// throws if it was refused.
+  Future<bool> select(
+      SessionID sessionId, SessionID clientOwnerId, List<int> displays);
+
+  /// Returns an error text, or an empty string on success.
+  String registerSize(SessionID sessionId, SessionID clientOwnerId, int display,
+      int width, int height);
+
+  bool isOptionOn(SessionID sessionId, String option);
+}
+
+class _SessionDisplayCommands implements DisplayCommands {
+  const _SessionDisplayCommands();
+
+  @override
+  Future<bool> select(SessionID sessionId, SessionID clientOwnerId,
+      List<int> displays) async {
+    // The browser bridge reports no outcome.
+    final Future<Object?> admission = bind.sessionSwitchDisplay(
+        sessionId: sessionId,
+        clientOwnerId: clientOwnerId,
+        value: Int32List.fromList(displays));
+    return await admission != false;
+  }
+
+  @override
+  String registerSize(SessionID sessionId, SessionID clientOwnerId, int display,
+          int width, int height) =>
+      bind.sessionSetSizeSync(
+          sessionId: sessionId,
+          clientOwnerId: clientOwnerId,
+          display: display,
+          width: width,
+          height: height);
+
+  @override
+  bool isOptionOn(SessionID sessionId, String option) =>
+      bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: option);
+}
+
+enum _DisplaySelection {
+  admitted,
+
+  /// A newer display list or connection round will decide the selection again.
+  overtaken,
+
+  /// The native side refused the request itself, and the user has been told.
+  refused,
+}
+
 class FfiModel with ChangeNotifier {
   final int Function(String, String) _compareVersion;
+  final DisplayCommands _displayCommands;
   CachedPeerData cachedPeerData = CachedPeerData();
   PeerInfo _pi = PeerInfo();
   Rect? _rect;
   int _displayTopologyRevision = 0;
+  // The connected round still has to be told which displays this view shows.
+  bool _displaySelectionOwed = false;
 
   var _inputBlocked = false;
   final _permissions = <String, bool>{};
@@ -348,8 +445,11 @@ class FfiModel with ChangeNotifier {
     _inputBlocked = v;
   }
 
-  FfiModel(this.parent, {int Function(String, String) compareVersion = versionCmp})
-      : _compareVersion = compareVersion {
+  FfiModel(this.parent,
+      {int Function(String, String) compareVersion = versionCmp,
+      DisplayCommands? displayCommands})
+      : _compareVersion = compareVersion,
+        _displayCommands = displayCommands ?? const _SessionDisplayCommands() {
     clear();
     virtualMouseMode = VirtualMouseMode(this);
   }
@@ -464,6 +564,7 @@ class FfiModel with ChangeNotifier {
   clear() {
     _presentationReady.clear();
     ++_displayTopologyRevision;
+    _displaySelectionOwed = false;
     cachedPeerData = CachedPeerData();
     _pi = PeerInfo();
     _rect = null;
@@ -556,6 +657,11 @@ class FfiModel with ChangeNotifier {
     return (evt) {
       if (!_isCurrentSession(sessionId)) return null;
       final name = evt['name'];
+      if (name == 'peer_info' || name == 'use_texture_render') {
+        // Count these where the ordered stream delivers them. Their handlers may
+        // wait in the state lane while the successor's first frame arrives.
+        parent.target?.imageModel.beginPresentationRound();
+      }
       final operation = () => _handleSessionEvent(evt, sessionId, peerId);
       if (name == 'cursor_position' && isWeb) {
         final ffi = parent.target;
@@ -948,26 +1054,38 @@ class FfiModel with ChangeNotifier {
     if (newRect == null) {
       return isCurrentDisplayTopology(sessionId, expectedTopologyRevision);
     }
-    if (newRect != _rect) {
+    final rectChanged = newRect != _rect;
+    if (rectChanged) {
       if (newRect.left != _rect?.left || newRect.top != _rect?.top) {
         parent.target?.cursorModel.updateDisplayOrigin(
             newRect.left, newRect.top,
             updateCursorPos: updateCursorPos);
       }
       _rect = newRect;
+    }
+    // The renderer refuses frames of any other size. Register the sizes with the
+    // topology itself: a display can change size inside an unchanged combined
+    // rectangle, and the canvas update below can be retired on its own.
+    _updateSessionWidthHeight(sessionId, expectedClientOwnerId);
+    if (rectChanged) {
       // Await updateViewStyle to ensure view geometry is fully updated before
       // updating pointer lock center. This prevents stale center calculations.
       final canvas = ffi.canvasModel;
-      final owner = canvas.captureUpdateOwner(
-          expectedSessionId: sessionId,
-          expectedDisplayTopologyRevision: expectedTopologyRevision);
-      if (!await canvas.updateViewStyle(
-          owner: owner, refreshMousePos: updateCursorPos)) return false;
-      if (!ffi.isCurrentSessionOwner(sessionId, expectedClientOwnerId) ||
-          !isCurrentDisplayTopology(sessionId, expectedTopologyRevision)) {
-        return false;
+      while (true) {
+        final owner = canvas.captureUpdateOwner(
+            expectedSessionId: sessionId,
+            expectedDisplayTopologyRevision: expectedTopologyRevision);
+        final updated = await canvas.updateViewStyle(
+            owner: owner, refreshMousePos: updateCursorPos);
+        if (!ffi.isCurrentSessionOwner(sessionId, expectedClientOwnerId) ||
+            !isCurrentDisplayTopology(sessionId, expectedTopologyRevision)) {
+          return false;
+        }
+        // Suspending or resuming the presentation retires the canvas owner but
+        // not this topology change, which nothing else would complete. Any other
+        // refusal means that a newer view choice or no canvas at all took over.
+        if (updated || owner == null || owner.isCurrent) break;
       }
-      _updateSessionWidthHeight(sessionId, expectedClientOwnerId);
 
       // Keep pointer lock center in sync when using relative mouse mode.
       // Note: updatePointerLockCenter is async-safe (handles errors internally),
@@ -1253,26 +1371,19 @@ class FfiModel with ChangeNotifier {
     } else {
       final displays = _pi.getCurDisplays();
       if (displays.length == 1) {
-        final error = bind.sessionSetSizeSync(
-          sessionId: sessionId,
-          clientOwnerId: expectedClientOwnerId,
-          display:
-              pi.currentDisplay == kAllDisplayValue ? 0 : pi.currentDisplay,
-          width: displays[0].width,
-          height: displays[0].height,
-        );
+        final error = _displayCommands.registerSize(
+            sessionId,
+            expectedClientOwnerId,
+            pi.currentDisplay == kAllDisplayValue ? 0 : pi.currentDisplay,
+            displays[0].width,
+            displays[0].height);
         if (error.isNotEmpty) {
           throw StateError(error);
         }
       } else {
         for (int i = 0; i < displays.length; ++i) {
-          final error = bind.sessionSetSizeSync(
-            sessionId: sessionId,
-            clientOwnerId: expectedClientOwnerId,
-            display: i,
-            width: displays[i].width,
-            height: displays[i].height,
-          );
+          final error = _displayCommands.registerSize(sessionId,
+              expectedClientOwnerId, i, displays[i].width, displays[i].height);
           if (error.isNotEmpty) {
             throw StateError(error);
           }
@@ -1281,13 +1392,85 @@ class FfiModel with ChangeNotifier {
     }
   }
 
+  /// The view to show once the peer has [displayCount] displays.
+  ///
+  /// The all-displays view needs at least two. With one left it becomes the view
+  /// of that display, which is also how the native side renders it.
+  int _displayViewFor(int displayCount) {
+    final view = _pi.currentDisplay;
+    if (view == kAllDisplayValue) return displayCount == 1 ? 0 : view;
+    if (view >= 0 && view < displayCount) return view;
+    final primary = _pi.primaryDisplay;
+    return primary >= 0 && primary < displayCount ? primary : 0;
+  }
+
+  /// The displays that [view] shows out of [displayCount], or none if the peer
+  /// has no such view.
+  List<int> _displaysOfView(int view, int displayCount) {
+    if (view == kAllDisplayValue) {
+      return displayCount > 1
+          ? List.generate(displayCount, (index) => index)
+          : const [];
+    }
+    return view >= 0 && view < displayCount ? [view] : const [];
+  }
+
+  /// Makes the native selection match [view], unless it already does.
+  Future<_DisplaySelection> _selectDisplayView(int view, int displayCount,
+      SessionID sessionId, int expectedTopologyRevision) async {
+    final displays = _displaysOfView(view, displayCount);
+    if (!_displaySelectionOwed &&
+        listEquals(displays, _pi.selectedDisplays)) {
+      return _DisplaySelection.admitted;
+    }
+    return _selectDisplays(displays, sessionId, expectedTopologyRevision);
+  }
+
+  /// Submits [displays] as the complete native selection and records it once it
+  /// is admitted. The caller runs in the ordered state lane.
+  Future<_DisplaySelection> _selectDisplays(List<int> displays,
+      SessionID sessionId, int expectedTopologyRevision) async {
+    final ffi = parent.target;
+    if (ffi == null ||
+        !isCurrentDisplayTopology(sessionId, expectedTopologyRevision)) {
+      return _DisplaySelection.overtaken;
+    }
+    final bool admitted;
+    try {
+      admitted = await _displayCommands.select(
+          sessionId, ffi.clientOwnerId, displays);
+    } catch (error) {
+      if (!_isCurrentSession(sessionId)) return _DisplaySelection.overtaken;
+      debugPrint('Display selection failed: $error');
+      handleMsgBox({
+        'type': 'error',
+        'title': 'Connection Error',
+        'text': 'Display selection failed: $error',
+        'link': '',
+        'hasRetry': 'false',
+      }, sessionId, ffi.id);
+      return _DisplaySelection.refused;
+    }
+    if (!admitted ||
+        !isCurrentDisplayTopology(sessionId, expectedTopologyRevision)) {
+      return _DisplaySelection.overtaken;
+    }
+    final leavesTextures = _pi.forceTextureRender && displays.length == 1;
+    _pi.selectedDisplays = List.unmodifiable(displays);
+    _displaySelectionOwed = false;
+    if (leavesTextures) {
+      // The image is older than the textures that have just been left.
+      ffi.imageModel.clearImage();
+    }
+    return _DisplaySelection.admitted;
+  }
+
   /// Handle the peer info event based on [evt].
   Future<void> handlePeerInfo(Map<String, dynamic> evt, String peerId,
       bool isCache, SessionID expectedSessionId) async {
     final topologyRevision =
         _beginDisplayTopologyMutation(expectedSessionId);
     if (topologyRevision == null) return;
-    final previousCurrentDisplay = _pi.currentDisplay;
     final restoreDisplaySelection = !isCache && _pi.isSet.value;
     final preserveDisplaySelection = isCache || restoreDisplaySelection;
     parent.target?.chatModel.voiceCallStatus.value = VoiceCallStatus.notStarted;
@@ -1330,6 +1513,8 @@ class FfiModel with ChangeNotifier {
                 id: peerId, connType: parent.target!.connType.index) <=
             1) {
       _pi.currentDisplay = currentDisplay;
+      // The native side bound this display before it announced the peer.
+      _pi.selectedDisplays = [currentDisplay];
     }
 
     try {
@@ -1379,28 +1564,35 @@ class FfiModel with ChangeNotifier {
       for (int i = 0; i < displays.length; ++i) {
         newDisplays.add(evtToDisplay(displays[i]));
       }
-      _pi.displays.value = newDisplays;
-      _pi.displaysCount.value = _pi.displays.length;
-      if (restoreDisplaySelection) {
-        final ffi = parent.target;
-        final reconnectDisplays = previousCurrentDisplay == kAllDisplayValue
-            ? List.generate(_pi.displays.length, (index) => index)
-            : [previousCurrentDisplay];
-        if (ffi == null ||
-            reconnectDisplays.isEmpty ||
-            !await selectRemoteDisplays(
-                ffi, expectedSessionId, reconnectDisplays,
-                expectedTopologyRevision: topologyRevision)) {
-          ffi?._reportSessionStreamFailure(expectedSessionId, peerId,
+      var view = _pi.currentDisplay;
+      var listApplies = true;
+      if (preserveDisplaySelection && newDisplays.isNotEmpty) {
+        // A new connection starts from the peer's own display, so tell it again
+        // what this view shows, even if the native side already agrees.
+        if (restoreDisplaySelection) _displaySelectionOwed = true;
+        view = _displayViewFor(newDisplays.length);
+        final selection = await _selectDisplayView(view, newDisplays.length,
+            expectedSessionId, topologyRevision);
+        if (!isCurrentDisplayTopology(
+            expectedSessionId, topologyRevision)) return;
+        if (selection == _DisplaySelection.refused) {
+          parent.target?._reportSessionStreamFailure(expectedSessionId, peerId,
               'The previous display selection could not be restored');
           return;
         }
-        if (!isCurrentDisplayTopology(
-            expectedSessionId, topologyRevision)) return;
+        // If the selection was overtaken, the newer list or round restores it.
+        listApplies = selection == _DisplaySelection.admitted;
       }
-      if (_pi.currentDisplay < _pi.displays.length) {
-        if (!await updateCurDisplay(
-            expectedSessionId, topologyRevision)) return;
+      if (listApplies) {
+        _pi.displays.value = newDisplays;
+        _pi.displaysCount.value = _pi.displays.length;
+        if (view != _pi.currentDisplay) {
+          if (!await _applyDisplaySwitch(view, expectedSessionId, peerId,
+              expectedTopologyRevision: topologyRevision)) return;
+        } else if (_pi.currentDisplay < _pi.displays.length) {
+          if (!await updateCurDisplay(
+              expectedSessionId, topologyRevision)) return;
+        }
       }
       if (displays.isNotEmpty) {
         _reconnects = 1;
@@ -1478,10 +1670,9 @@ class FfiModel with ChangeNotifier {
     // 0 is assumed to be the primary display here, for now.
 
     // move to the first display and set fullscreen
-    final ffi = parent.target;
-    if (ffi == null ||
-        !await selectRemoteDisplays(ffi, expectedSessionId, [0],
-            expectedTopologyRevision: expectedTopologyRevision)) {
+    if (await _selectDisplays(
+            [0], expectedSessionId, expectedTopologyRevision) !=
+        _DisplaySelection.admitted) {
       return;
     }
     if (!await _applyDisplaySwitch(0, expectedSessionId, peerId,
@@ -1552,50 +1743,39 @@ class FfiModel with ChangeNotifier {
       for (int i = 0; i < displays.length; ++i) {
         newDisplays.add(evtToDisplay(displays[i]));
       }
+      final previousView = _pi.currentDisplay;
+      final view = _displayViewFor(newDisplays.length);
+      // Select before publishing the list. The widgets create a texture for a new
+      // display at once, and the native side accepts it only for a selected one.
+      if (newDisplays.isNotEmpty &&
+          await _selectDisplayView(
+                  view, newDisplays.length, sessionId, topologyRevision) !=
+              _DisplaySelection.admitted) {
+        return;
+      }
       _pi.displays.value = newDisplays;
       _pi.displaysCount.value = _pi.displays.length;
 
-      if (_pi.currentDisplay == kAllDisplayValue) {
-        if (!await updateCurDisplay(sessionId, topologyRevision)) return;
-        // to-do: What if the displays are changed?
-      } else {
-        if (_pi.currentDisplay >= 0 &&
-            _pi.currentDisplay < _pi.displays.length) {
-          if (!await updateCurDisplay(sessionId, topologyRevision)) return;
-        } else {
-          if (_pi.displays.isNotEmpty) {
-            // Notify to switch display
-            msgBox(sessionId, 'custom-nook-nocancel-hasclose-info', 'Prompt',
-                'display_is_plugged_out_msg', '', parent.target!.dialogManager);
-            final isPeerPrimaryDisplayValid =
-                pi.primaryDisplay == kInvalidDisplayIndex ||
-                    pi.primaryDisplay >= pi.displays.length;
-            final newDisplay =
-                isPeerPrimaryDisplayValid ? 0 : pi.primaryDisplay;
-            final ffi = parent.target;
-            if (ffi == null ||
-                !await selectRemoteDisplays(ffi, sessionId, [newDisplay],
-                    expectedTopologyRevision: topologyRevision)) {
-              return;
-            }
-            if (!isCurrentDisplayTopology(sessionId, topologyRevision)) {
-              return;
-            }
-
-            if (_pi.isSupportMultiUiSession) {
-              // If the peer supports multi-ui-session, no switch display message will be send back.
-              // We need to update the display manually.
-              if (!await _applyDisplaySwitch(newDisplay, sessionId, peerId,
-                  expectedTopologyRevision: topologyRevision)) return;
-            }
-          } else {
-            final owner = parent.target;
-            if (owner == null) return;
-            msgBox(sessionId, 'nocancel-error', 'Prompt', 'No Displays', '',
-                owner.dialogManager,
-                onSubmit: owner.viewCloseCallback(sessionId));
-          }
+      if (newDisplays.isEmpty && previousView != kAllDisplayValue) {
+        final owner = parent.target;
+        if (owner == null) return;
+        msgBox(sessionId, 'nocancel-error', 'Prompt', 'No Displays', '',
+            owner.dialogManager,
+            onSubmit: owner.viewCloseCallback(sessionId));
+      } else if (view != previousView) {
+        if (previousView != kAllDisplayValue) {
+          // Notify to switch display
+          msgBox(sessionId, 'custom-nook-nocancel-hasclose-info', 'Prompt',
+              'display_is_plugged_out_msg', '', parent.target!.dialogManager);
         }
+        if (_pi.isSupportMultiUiSession) {
+          // If the peer supports multi-ui-session, no switch display message will be send back.
+          // We need to update the display manually.
+          if (!await _applyDisplaySwitch(view, sessionId, peerId,
+              expectedTopologyRevision: topologyRevision)) return;
+        }
+      } else {
+        if (!await updateCurDisplay(sessionId, topologyRevision)) return;
       }
       if (!isCurrentDisplayTopology(sessionId, topologyRevision)) return;
       final canvas = parent.target!.canvasModel;
@@ -1643,22 +1823,28 @@ class FfiModel with ChangeNotifier {
 
   Future<void> handleFollowCurrentDisplay(
       Map<String, dynamic> evt, SessionID sessionId, String peerId) async {
-    if (evt['display_idx'] != null) {
-      if (pi.currentDisplay == kAllDisplayValue) {
-        return;
-      }
-      final topologyRevision = _beginDisplayTopologyMutation(sessionId);
-      if (topologyRevision == null) return;
-      final display = int.parse(evt['display_idx']);
-      final ffi = parent.target;
-      if (ffi == null ||
-          !await selectRemoteDisplays(ffi, sessionId, [display],
-              expectedTopologyRevision: topologyRevision)) {
-        return;
-      }
-      if (!await _applyDisplaySwitch(display, sessionId, peerId,
-          expectedTopologyRevision: topologyRevision)) return;
+    if (!_isCurrentSession(sessionId)) return;
+    final display = int.tryParse(evt['display_idx'] ?? '');
+    // The peer only proposes a display, with the same message for its cursor and
+    // its window focus. This viewer follows it when its user enabled either, and
+    // only to another display that the peer has announced.
+    if (display == null ||
+        display < 0 ||
+        display >= pi.displays.length ||
+        display == pi.currentDisplay ||
+        pi.currentDisplay == kAllDisplayValue ||
+        !const ['follow-remote-cursor', 'follow-remote-window'].any(
+            (option) => _displayCommands.isOptionOn(sessionId, option))) {
+      return;
     }
+    final topologyRevision = _beginDisplayTopologyMutation(sessionId);
+    if (topologyRevision == null) return;
+    if (await _selectDisplays([display], sessionId, topologyRevision) !=
+        _DisplaySelection.admitted) {
+      return;
+    }
+    if (!await _applyDisplaySwitch(display, sessionId, peerId,
+        expectedTopologyRevision: topologyRevision)) return;
     notifyListeners();
   }
 
@@ -1683,11 +1869,13 @@ class FfiModel with ChangeNotifier {
           applied = true;
           return;
         }
-        if (!await selectRemoteDisplays(ffi, sessionId, displays,
-            expectedTopologyRevision: topologyRevision)) return;
-        if (pi.forceTextureRender && display != kAllDisplayValue) {
-          ffi.imageModel.clearImage();
+        // This waited its turn, so the list it was chosen from may be gone.
+        if (displays.isEmpty ||
+            !listEquals(displays, _displaysOfView(display, pi.displays.length))) {
+          return;
         }
+        if (await _selectDisplays(displays, sessionId, topologyRevision) !=
+            _DisplaySelection.admitted) return;
         applied = await _applyDisplaySwitch(display, sessionId, ffi.id,
             updateCursorPos: updateCursorPos);
       });
@@ -1863,8 +2051,14 @@ class ImageModel with ChangeNotifier {
   int? _presentationDisplay;
   int? _presentationPublication;
   int _presentationRevision = 0;
+  int _presentationRound = 0;
   final ExactRgbaPublicationOrder<SessionID> _rgbaPublicationOrder =
       ExactRgbaPublicationOrder<SessionID>();
+  // The publication order restarts with every topology change, but frames are
+  // tried again across one. Remember the newest committed publication for the
+  // whole session, so that an older frame can never replace a newer image.
+  SessionID? _committedSession;
+  int _committedPublication = 0;
 
   ui.Image? get image => _image;
   int? get presentationDisplay => _presentationDisplay;
@@ -1891,6 +2085,17 @@ class ImageModel with ChangeNotifier {
   bool isCurrentPresentationRevision(int expectedRevision) =>
       expectedRevision == _presentationRevision;
 
+  /// Counts the connection rounds and renderers this session has announced.
+  ///
+  /// The native side retires every earlier frame before it announces either one,
+  /// and the successor always sends a frame of its own. Bytes taken in an earlier
+  /// round are therefore obsolete and never the only copy of the newest picture.
+  int get presentationRound => _presentationRound;
+
+  void beginPresentationRound() {
+    _presentationRound += 1;
+  }
+
   void retirePresentation() {
     _presentationRevision += 1;
     _rgbaPublicationOrder.retire();
@@ -1908,41 +2113,52 @@ class ImageModel with ChangeNotifier {
     }
   }
 
-  Future<bool> onRgba(
-      SessionID expectedSessionId, int display, Uint8List rgba,
+  Future<RgbaOutcome> onRgba(
+      SessionID expectedSessionId, int display, RgbaFrame frame,
       {int? publication,
       required int expectedDisplayTopologyRevision,
       required int expectedPresentationRevision}) async {
-    RgbaPublicationAdmission<SessionID>? admission;
-    if (!isCurrentPresentationRevision(expectedPresentationRevision)) {
-      return false;
+    bool isCurrent() =>
+        isCurrentPresentationRevision(expectedPresentationRevision) &&
+        parent.target?.ffiModel.isCurrentDisplayTopology(
+                expectedSessionId, expectedDisplayTopologyRevision) ==
+            true;
+    if (!isCurrent()) {
+      return RgbaOutcome.moved;
     }
+    RgbaPublicationAdmission<SessionID>? admission;
     if (publication != null) {
-      if (parent.target?.ffiModel.isCurrentDisplayTopology(
-                  expectedSessionId, expectedDisplayTopologyRevision) ==
-              true &&
-          isCurrentPresentationRevision(expectedPresentationRevision)) {
-        admission = _rgbaPublicationOrder.admit(
-            expectedSessionId, display, publication);
+      if (_committedSession == expectedSessionId &&
+          publication <= _committedPublication) {
+        return RgbaOutcome.superseded;
       }
+      admission =
+          _rgbaPublicationOrder.admit(expectedSessionId, display, publication);
       if (admission == null) {
-        return false;
+        return RgbaOutcome.superseded;
       }
     }
     try {
-      return await decodeAndUpdate(expectedSessionId, display, rgba,
+      if (await decodeAndUpdate(expectedSessionId, display, frame,
           expectedRgbaPublication: admission,
-          expectedDisplayTopologyRevision:
-              expectedDisplayTopologyRevision,
-          expectedPresentationRevision: expectedPresentationRevision);
+          expectedDisplayTopologyRevision: expectedDisplayTopologyRevision,
+          expectedPresentationRevision: expectedPresentationRevision)) {
+        return RgbaOutcome.committed;
+      }
     } catch (e) {
       debugPrint('onRgba error: $e');
-      return false;
     }
+    if (!isCurrent()) {
+      return RgbaOutcome.moved;
+    }
+    if (admission != null && !_rgbaPublicationOrder.canComplete(admission)) {
+      return RgbaOutcome.superseded;
+    }
+    return RgbaOutcome.failed;
   }
 
   Future<bool> decodeAndUpdate(
-      SessionID expectedSessionId, int display, Uint8List rgba,
+      SessionID expectedSessionId, int display, RgbaFrame frame,
       {RgbaPublicationAdmission<SessionID>? expectedRgbaPublication,
       required int expectedDisplayTopologyRevision,
       required int expectedPresentationRevision}) async {
@@ -1954,7 +2170,6 @@ class ImageModel with ChangeNotifier {
             !_rgbaPublicationOrder.canComplete(expectedRgbaPublication))) {
       return false;
     }
-    final rect = parent.target?.ffiModel.pi.getDisplayRect(display);
     final publication = expectedRgbaPublication?.publication;
     final traceClock = publication != null &&
             _traceSoftwareRgbaPublication(publication)
@@ -1965,12 +2180,13 @@ class ImageModel with ChangeNotifier {
           display, publication, traceClock);
     }
     final image = await img.decodeImageFromPixels(
-      rgba,
-      rect?.width.toInt() ?? 0,
-      rect?.height.toInt() ?? 0,
+      frame.pixels,
+      frame.width,
+      frame.height,
       isWeb | isWindows | isLinux
           ? ui.PixelFormat.rgba8888
           : ui.PixelFormat.bgra8888,
+      rowBytes: frame.rowBytes,
       onStage: publication == null || traceClock == null
           ? null
           : (stage) => _traceSoftwareRgbaStage(stage, expectedSessionId,
@@ -2056,9 +2272,12 @@ class ImageModel with ChangeNotifier {
       if (identical(retiring, image)) {
         return true;
       }
-      if (expectedRgbaPublication != null &&
-          !_rgbaPublicationOrder.commit(expectedRgbaPublication)) {
-        return false;
+      if (expectedRgbaPublication != null) {
+        if (!_rgbaPublicationOrder.commit(expectedRgbaPublication)) {
+          return false;
+        }
+        _committedSession = expectedRgbaPublication.session;
+        _committedPublication = expectedRgbaPublication.publication;
       }
       _image = image;
       adopted = true;
@@ -4611,6 +4830,262 @@ enum ConnType {
   terminal
 }
 
+/// Carries one session's decoded frames to the screen.
+///
+/// The native mailbox announces nothing further while a frame stays untaken,
+/// and a static remote screen sends no second copy of a frame that was taken.
+/// One lane operation therefore takes the bytes before it checks anything and
+/// then owns them until one of these holds:
+///
+///  * they are the current image;
+///  * a higher publication is the current image, or its operation owes it;
+///  * the lane detached the operation, which only suspension, recovery and
+///    retirement do, and recovery requests a frame;
+///  * a later connection round, renderer or display selection took over, each of
+///    which is followed by a frame of its own;
+///  * the display list announces another size, whose change to this size
+///    requests a frame when it is registered;
+///  * they could not be shown, and a replacement was requested.
+///
+/// A topology change is none of these. It only sends the operation back to
+/// wait for the state lane and try the same bytes again.
+class RgbaPresenter<Owner> {
+  RgbaPresenter({
+    required FFI ffi,
+    required this.sessionId,
+    required this.clientOwnerId,
+    required SessionEventQueue<Owner> sessionEvents,
+    required Uint8List? Function(int display, int publication) takeLatest,
+    required Future<void> Function() requestFrame,
+  })  : _ffi = ffi,
+        _sessionEvents = sessionEvents,
+        _takeLatest = takeLatest,
+        _requestFrame = requestFrame;
+
+  /// Replacements that may fail in a row, without one committed image, before
+  /// the session fails visibly.
+  static const maxFailedReplacements = 3;
+
+  final SessionID sessionId;
+  final SessionID clientOwnerId;
+  final FFI _ffi;
+  final SessionEventQueue<Owner> _sessionEvents;
+  final Uint8List? Function(int display, int publication) _takeLatest;
+  final Future<void> Function() _requestFrame;
+  int _replacements = 0;
+  int _requests = 0;
+  // The request count of the frame whose loss led to the latest request. Frames
+  // with a higher count were decoded after that request.
+  int? _replacedAt;
+  bool _stageReported = false;
+
+  /// Whether the first committed image has reported its stage timings.
+  bool get stageReported => _stageReported;
+
+  /// Runs one software publication. [ownsLane] must come from the lane that is
+  /// starting this operation.
+  Future<void> presentPublication(int display, int publication,
+      {required bool Function() ownsLane, Stopwatch? stageClock}) async {
+    final handlerEntryUs = stageClock?.elapsedMicroseconds;
+    _traceSoftwareRgbaStage(
+        'dart-drain-started', sessionId, display, publication, stageClock);
+    final bytes = _takeLatest(display, publication);
+    // The mailbox was re-armed, replaced or retired since this announcement.
+    if (bytes == null) return;
+    _traceSoftwareRgbaStage(
+        'native-mailbox-taken', sessionId, display, publication, stageClock);
+    final takeCompleteUs = stageClock?.elapsedMicroseconds;
+    final frame = RgbaFrame.fromNative(bytes);
+
+    int? checkpointCompleteUs;
+    int? imageCommitCompleteUs;
+    final committed = await _present(
+      display,
+      (width, height) =>
+          frame.width == width && frame.height == height ? frame : null,
+      ownsLane: ownsLane,
+      publication: publication,
+      onSettled: () {
+        checkpointCompleteUs = stageClock?.elapsedMicroseconds;
+        _traceSoftwareRgbaStage('topology-checkpoint-complete', sessionId,
+            display, publication, stageClock);
+      },
+      onCommitted: () {
+        imageCommitCompleteUs = stageClock?.elapsedMicroseconds;
+        _traceSoftwareRgbaStage('image-model-committed', sessionId, display,
+            publication, stageClock);
+      },
+    );
+    final uiFinalizeCompleteUs = stageClock?.elapsedMicroseconds;
+    if (!committed ||
+        _stageReported ||
+        handlerEntryUs == null ||
+        takeCompleteUs == null ||
+        checkpointCompleteUs == null ||
+        imageCommitCompleteUs == null ||
+        uiFinalizeCompleteUs == null) {
+      return;
+    }
+    _stageReported = true;
+    final takeUs = takeCompleteUs - handlerEntryUs;
+    final checkpointUs = checkpointCompleteUs! - takeCompleteUs;
+    final decodeCommitUs = imageCommitCompleteUs! - checkpointCompleteUs!;
+    final uiFinalizeUs = uiFinalizeCompleteUs - imageCommitCompleteUs!;
+    debugPrint(
+        'RUSTDESK_PRESENTATION_STAGE stage=dart-image-notified session=$sessionId display=$display publication=$publication wall_ms=${DateTime.now().millisecondsSinceEpoch} event_queue_us=$handlerEntryUs take_us=$takeUs checkpoint_us=$checkpointUs decode_commit_us=$decodeCommitUs ui_finalize_us=$uiFinalizeUs total_us=$uiFinalizeCompleteUs image_conversions_active=${_softwareRgbaDrainPool.activeDrains} image_conversions_waiting=${_softwareRgbaDrainPool.waitingDrains} image_conversions_peak=${_softwareRgbaDrainPool.peakActiveDrains} client_owner=$clientOwnerId');
+  }
+
+  /// Runs one web frame, whose bytes the lane already owns. The browser core
+  /// passes no size, so the pixel count is the only check available.
+  Future<void> presentWebFrame(int display, Uint8List pixels,
+      {required bool Function() ownsLane}) {
+    final refreshRequests = _requests;
+    return _present(
+        display,
+        (width, height) => pixels.length == width * height * 4
+            ? RgbaFrame(width, height, pixels, refreshRequests: refreshRequests)
+            : null,
+        ownsLane: ownsLane);
+  }
+
+  /// Ends the wait for a first image after a native texture received one. The
+  /// native side announces that only once per round.
+  Future<void> announceTexture(int display) =>
+      _announceImage(_captureOwnership(display),
+          imageGeometryInitialized: false);
+
+  /// Returns whether the frame was committed and announced.
+  Future<bool> _present(
+      int display, RgbaFrame? Function(int width, int height) frameOfSize,
+      {required bool Function() ownsLane,
+      int? publication,
+      void Function()? onSettled,
+      void Function()? onCommitted}) async {
+    final isCurrentOwner = _captureOwnership(display);
+    bool ownsFrame() => ownsLane() && isCurrentOwner();
+    while (true) {
+      final authority = await _settledAuthority(ownsFrame);
+      if (authority == null) return false;
+      if (!authority.isCurrent) continue;
+      onSettled?.call();
+
+      final rect = _ffi.ffiModel.pi.getDisplayRect(display);
+      final frame = rect == null
+          ? null
+          : frameOfSize(rect.width.toInt(), rect.height.toInt());
+      if (frame == null) return false;
+
+      final outcome = await _ffi.imageModel.onRgba(sessionId, display, frame,
+          publication: publication,
+          expectedDisplayTopologyRevision: authority.topology,
+          expectedPresentationRevision: authority.presentation);
+      switch (outcome) {
+        case RgbaOutcome.committed:
+          _replacements = 0;
+          onCommitted?.call();
+          return _announceImage(ownsFrame, imageGeometryInitialized: true);
+        case RgbaOutcome.superseded:
+          return false;
+        case RgbaOutcome.moved:
+          continue;
+        case RgbaOutcome.failed:
+          await _requestReplacement(frame.refreshRequests);
+          return false;
+      }
+    }
+  }
+
+  /// Captures the connection round, renderer and display selection that bytes
+  /// taken now belong to. Frames for a display that is still being selected
+  /// arrive before the selection is recorded, so only a selection that moves
+  /// away from [display] ends ownership.
+  bool Function() _captureOwnership(int display) {
+    final round = _ffi.imageModel.presentationRound;
+    final selected = _ffi.ffiModel.pi.currentDisplay;
+    return () {
+      final current = _ffi.ffiModel.pi.currentDisplay;
+      return _ffi.isCurrentSessionOwner(sessionId, clientOwnerId) &&
+          round == _ffi.imageModel.presentationRound &&
+          (current == selected || current == display);
+    };
+  }
+
+  /// Waits until no session-state work is outstanding and returns the revisions
+  /// that hold then, or null once [isOwned] no longer does. Only newly accepted
+  /// state work makes this wait again.
+  Future<_PresentationAuthority?> _settledAuthority(
+      bool Function() isOwned) async {
+    while (isOwned()) {
+      final checkpoint = _sessionEvents.checkpoint(_sessionEvents.owner);
+      final disposition = await checkpoint.done;
+      if (disposition != SessionEventDisposition.completed || !isOwned()) {
+        return null;
+      }
+      if (!_sessionEvents.isCurrent(checkpoint)) continue;
+      final topology = _ffi.ffiModel.currentDisplayTopologyRevision(sessionId);
+      if (topology == null) return null;
+      return _PresentationAuthority(
+          _ffi, sessionId, topology, _ffi.imageModel.presentationRevision);
+    }
+    return null;
+  }
+
+  /// Ends the wait for a first image, trying again if the topology moves first.
+  Future<bool> _announceImage(bool Function() isOwned,
+      {required bool imageGeometryInitialized}) async {
+    while (true) {
+      final authority = await _settledAuthority(isOwned);
+      if (authority == null) return false;
+      if (await _ffi.onEvent2UIRgba(sessionId, authority.topology,
+          imageGeometryInitialized: imageGeometryInitialized)) {
+        return true;
+      }
+      // Nothing moved, so only a retired canvas can have refused this.
+      if (authority.isCurrent) return false;
+    }
+  }
+
+  /// Requests a frame in place of one that could not be shown.
+  /// [refreshRequests] is the request count that frame was decoded under.
+  Future<void> _requestReplacement(int refreshRequests) async {
+    final replacedAt = _replacedAt;
+    if (replacedAt != null && refreshRequests <= replacedAt) {
+      // Decoded before the latest request, whose answer is still to come.
+      return;
+    }
+    if (_replacements >= maxFailedReplacements) {
+      throw StateError('decoded frames cannot be shown');
+    }
+    _replacements += 1;
+    _replacedAt = refreshRequests;
+    _requests += 1;
+    try {
+      await _requestFrame();
+    } catch (error) {
+      // Refused if the network round or session has ended, or if a newer list has
+      // dropped a selected display. The next round starts with a frame of its
+      // own, and the list that brings the display back requests one.
+      _replacedAt = null;
+      debugPrint('Replacement frame request failed: ${error.runtimeType}');
+    }
+  }
+}
+
+/// The revisions one frame may be committed under.
+class _PresentationAuthority {
+  const _PresentationAuthority(
+      this._ffi, this._sessionId, this.topology, this.presentation);
+
+  final FFI _ffi;
+  final SessionID _sessionId;
+  final int topology;
+  final int presentation;
+
+  bool get isCurrent =>
+      _ffi.ffiModel.isCurrentDisplayTopology(_sessionId, topology) &&
+      _ffi.imageModel.isCurrentPresentationRevision(presentation);
+}
+
 /// Flutter state manager and data communication with the Rust core.
 class FFI {
   late final audioMute = SessionAudioMute(WeakReference<FFI>(this));
@@ -4653,13 +5128,13 @@ class FFI {
       SessionStreamGeneration<_SessionOwner>();
   late LatestFrameQueue<_SessionOwner, int, _SoftwareRgbaPublication>
       _softwareRgbaFrames;
-  late LatestFrameQueue<_SessionOwner, int, _WebRgbaPublication> _webRgbaFrames;
+  late LatestFrameQueue<_SessionOwner, int, Uint8List> _webRgbaFrames;
+  late RgbaPresenter<_SessionOwner> _rgbaPresenter;
   late LatestFrameQueue<_SessionOwner, int, _WebCursorPosition>
       _webCursorPositions;
   late LatestFrameQueue<_SessionOwner, int, _WebCursorShape>
       _webCursorShapes;
   Future<bool>? _firstImageInitialization;
-  bool _presentationStageCommitted = false;
   final _mobileView = MobileConnectionView();
 
   // Terminal model registry for multiple terminals
@@ -4878,8 +5353,17 @@ class FFI {
     _webRgbaFrames = LatestFrameQueue(nextOwner, drainPool: _webRgbaDrainPool);
     _webCursorPositions = LatestFrameQueue(nextOwner, maxKeys: 1);
     _webCursorShapes = LatestFrameQueue(nextOwner, maxKeys: 1);
+    _rgbaPresenter = RgbaPresenter(
+      ffi: this,
+      sessionId: nextSessionId,
+      clientOwnerId: clientOwnerId,
+      sessionEvents: _sessionEvents,
+      takeLatest: (display, publication) =>
+          platformFFI.takeLatestRgba(nextSessionId, display, publication),
+      requestFrame: () => bind.sessionRefresh(
+          sessionId: nextSessionId, clientOwnerId: clientOwnerId),
+    );
     _firstImageInitialization = null;
-    _presentationStageCommitted = false;
   }
 
   void _retireSessionOwner(SessionID retiringSessionId) {
@@ -5086,75 +5570,6 @@ class FFI {
     return ffiModel.currentDisplayTopologyRevision(activeSessionId);
   }
 
-  Future<void> _handleSoftwareRgba(
-      SessionEventQueue<_SessionOwner> sessionEvents,
-      _SessionOwner streamOwner,
-      SessionID activeSessionId,
-      _SoftwareRgbaPublication frame) async {
-    final stageClock = frame.stageClock;
-    final handlerEntryUs = stageClock?.elapsedMicroseconds;
-    _traceSoftwareRgbaStage('dart-drain-started', activeSessionId,
-        frame.display, frame.publication, stageClock);
-    if (!imageModel
-        .isCurrentPresentationRevision(frame.presentationRevision)) {
-      return;
-    }
-    // Atomically take the newest bytes represented by this exact token before
-    // any asynchronous UI work. Native flow control never waits for Flutter's
-    // paint or compositor scheduling.
-    final rgba = platformFFI.takeLatestRgba(
-        activeSessionId, frame.display, frame.publication);
-    if (rgba == null) return;
-    _traceSoftwareRgbaStage('native-mailbox-taken', activeSessionId,
-        frame.display, frame.publication, stageClock);
-    final takeCompleteUs = stageClock?.elapsedMicroseconds;
-
-    final topologyRevision = await _displayTopologyAfterCheckpoint(
-        sessionEvents, streamOwner, activeSessionId);
-    if (topologyRevision == null ||
-        !imageModel
-            .isCurrentPresentationRevision(frame.presentationRevision)) {
-      return;
-    }
-    final checkpointCompleteUs = stageClock?.elapsedMicroseconds;
-    _traceSoftwareRgbaStage('topology-checkpoint-complete', activeSessionId,
-        frame.display, frame.publication, stageClock);
-
-    final committed = await imageModel.onRgba(
-        activeSessionId, frame.display, rgba,
-        publication: frame.publication,
-        expectedDisplayTopologyRevision: topologyRevision,
-        expectedPresentationRevision: frame.presentationRevision);
-    final imageCommitCompleteUs = stageClock?.elapsedMicroseconds;
-    if (committed) {
-      _traceSoftwareRgbaStage('image-model-committed', activeSessionId,
-          frame.display, frame.publication, stageClock);
-    }
-    if (committed &&
-        imageModel
-            .isCurrentPresentationRevision(frame.presentationRevision)) {
-      await onEvent2UIRgba(activeSessionId, topologyRevision,
-          imageGeometryInitialized: true);
-      final uiFinalizeCompleteUs = stageClock?.elapsedMicroseconds;
-      if (!_presentationStageCommitted &&
-          handlerEntryUs != null &&
-          takeCompleteUs != null &&
-          checkpointCompleteUs != null &&
-          imageCommitCompleteUs != null &&
-          uiFinalizeCompleteUs != null &&
-          isCurrentSessionOwner(
-              activeSessionId, streamOwner.clientOwnerId)) {
-        _presentationStageCommitted = true;
-        final takeUs = takeCompleteUs - handlerEntryUs;
-        final checkpointUs = checkpointCompleteUs - takeCompleteUs;
-        final decodeCommitUs = imageCommitCompleteUs - checkpointCompleteUs;
-        final uiFinalizeUs = uiFinalizeCompleteUs - imageCommitCompleteUs;
-        debugPrint(
-            'RUSTDESK_PRESENTATION_STAGE stage=dart-image-notified session=$activeSessionId display=${frame.display} publication=${frame.publication} wall_ms=${DateTime.now().millisecondsSinceEpoch} event_queue_us=$handlerEntryUs take_us=$takeUs checkpoint_us=$checkpointUs decode_commit_us=$decodeCommitUs ui_finalize_us=$uiFinalizeUs total_us=$uiFinalizeCompleteUs image_conversions_active=${_softwareRgbaDrainPool.activeDrains} image_conversions_waiting=${_softwareRgbaDrainPool.waitingDrains} image_conversions_peak=${_softwareRgbaDrainPool.peakActiveDrains} client_owner=${streamOwner.clientOwnerId}');
-      }
-    }
-  }
-
   Future<void> _handleCursorPosition(
       SessionEventQueue<_SessionOwner> sessionEvents,
       _SessionOwner streamOwner,
@@ -5276,48 +5691,6 @@ class FFI {
     }
   }
 
-  Future<void> _handleTextureRgba(
-      SessionEventQueue<_SessionOwner> sessionEvents,
-      _SessionOwner streamOwner,
-      SessionID activeSessionId,
-      int display) async {
-    final topologyRevision = await _displayTopologyAfterCheckpoint(
-        sessionEvents, streamOwner, activeSessionId);
-    if (topologyRevision == null) return;
-    debugPrint('EventToUI_Texture display:$display');
-    await onEvent2UIRgba(activeSessionId, topologyRevision,
-        imageGeometryInitialized: false);
-  }
-
-  Future<void> _handleWebRgba(
-      SessionEventQueue<_SessionOwner> sessionEvents,
-      _SessionOwner streamOwner,
-      SessionID activeSessionId,
-      int display,
-      _WebRgbaPublication frame) async {
-    if (!imageModel
-        .isCurrentPresentationRevision(frame.presentationRevision)) {
-      return;
-    }
-    final topologyRevision = await _displayTopologyAfterCheckpoint(
-        sessionEvents, streamOwner, activeSessionId);
-    if (topologyRevision == null ||
-        !imageModel
-            .isCurrentPresentationRevision(frame.presentationRevision)) {
-      return;
-    }
-    final presented = await imageModel.onRgba(
-        activeSessionId, display, frame.data,
-        expectedDisplayTopologyRevision: topologyRevision,
-        expectedPresentationRevision: frame.presentationRevision);
-    if (presented &&
-        imageModel
-            .isCurrentPresentationRevision(frame.presentationRevision)) {
-      await onEvent2UIRgba(activeSessionId, topologyRevision,
-          imageGeometryInitialized: true);
-    }
-  }
-
   Future<void> _handleWebCursorShape(
       _SessionOwner streamOwner,
       SessionID activeSessionId,
@@ -5377,6 +5750,7 @@ class FFI {
       return;
     }
     final sessionEvents = _sessionEvents;
+    final rgbaPresenter = _rgbaPresenter;
     if (isWeb) {
       final webRgbaFrames = _webRgbaFrames;
       platformFFI.setRgbaCallback((int display, Uint8List data) {
@@ -5385,14 +5759,12 @@ class FFI {
         // Take ownership synchronously, then retain only one running and the
         // latest pending frame for each display while topology work completes.
         final ownedData = Uint8List.fromList(data);
-        final publication =
-            _WebRgbaPublication(ownedData, imageModel.presentationRevision);
         final frameTask = webRgbaFrames.submit(
             streamOwner,
             display,
-            publication,
-            (publication) => _handleWebRgba(sessionEvents, streamOwner,
-                activeSessionId, display, publication));
+            ownedData,
+            (pixels) => rgbaPresenter.presentWebFrame(display, pixels,
+                ownsLane: webRgbaFrames.captureLane()));
         unawaited(frameTask.then<void>((_) {},
             onError: (Object error, StackTrace stackTrace) {
           debugPrint('Web RGBA presentation failed: ${error.runtimeType}');
@@ -5484,15 +5856,16 @@ class FFI {
         final frame = _SoftwareRgbaPublication(
             message.field0,
             message.field1,
-            imageModel.presentationRevision,
             traceClock ??
-                (!_presentationStageCommitted ? (Stopwatch()..start()) : null));
+                (!rgbaPresenter.stageReported ? (Stopwatch()..start()) : null));
         softwareRgbaFrames.submitObserved(
             streamOwner,
             message.field0,
             frame,
-            (frame) => _handleSoftwareRgba(
-                sessionEvents, streamOwner, activeSessionId, frame),
+            (frame) => rgbaPresenter.presentPublication(
+                frame.display, frame.publication,
+                ownsLane: softwareRgbaFrames.captureLane(),
+                stageClock: frame.stageClock),
             onError: (error, stackTrace) {
           debugPrint('Software RGBA presentation failed: ${error.runtimeType}');
           _reportSessionStreamFailure(activeSessionId, peerId,
@@ -5545,11 +5918,9 @@ class FFI {
             activeSessionId,
             'Cursor-shape fallback');
       } else if (message is EventToUI_Texture) {
-        _observeSessionTask(
-            _handleTextureRgba(sessionEvents, streamOwner, activeSessionId,
-                message.field0),
-            activeSessionId,
-            'Texture presentation');
+        debugPrint('EventToUI_Texture display:${message.field0}');
+        _observeSessionTask(rgbaPresenter.announceTexture(message.field0),
+            activeSessionId, 'Texture presentation');
       }
     }, onError: (Object error, StackTrace stackTrace) {
       if (!_isCurrentSessionStream(streamBinding)) return;
@@ -5713,6 +6084,7 @@ class FFI {
         return activeSessionId;
       }
       ffiModel.pi.currentDisplay = display;
+      ffiModel.pi.selectedDisplays = List.unmodifiable(displays);
       // This existing-window display owner was committed synchronously by
       // sessionAddExistedSync above, so native texture publication may begin
       // before cached peer state is replayed. A fresh peer has no selected
@@ -5758,10 +6130,18 @@ class FFI {
       CanvasUpdateOwner owner, bool imageGeometryInitialized) async {
     if (!owner.isCurrent) return false;
     if (!imageGeometryInitialized) {
-      if (!await canvasModel.updateViewStyle(owner: owner)) return false;
-      if (!await canvasModel.updateScrollStyle(owner: owner)) return false;
-      if (!await canvasModel.initializeEdgeScrollEdgeThickness(owner: owner)) {
-        return false;
+      var initialized = false;
+      try {
+        initialized = await canvasModel.updateViewStyle(owner: owner) &&
+            await canvasModel.updateScrollStyle(owner: owner) &&
+            await canvasModel.initializeEdgeScrollEdgeThickness(owner: owner);
+      } catch (error) {
+        debugPrint('First-image preference failed: ${error.runtimeType}');
+      }
+      if (!initialized && owner.isCurrent) {
+        // The picture is already visible. A newer view choice or an unreadable
+        // preference must not leave the waiting state over it.
+        debugPrint('First-image canvas geometry was not initialized');
       }
     }
 
@@ -6006,6 +6386,9 @@ class PeerInfo with ChangeNotifier {
   bool sasEnabled = false;
   bool isSupportMultiUiSession = false;
   int currentDisplay = 0;
+
+  /// The displays that the native side has admitted for this view.
+  List<int> selectedDisplays = const [];
   int primaryDisplay = kInvalidDisplayIndex;
   RxList<Display> displays = <Display>[].obs;
   Features features = Features();
@@ -6067,7 +6450,9 @@ class PeerInfo with ChangeNotifier {
 
   bool get isSupportMultiDisplay =>
       (isDesktop || isWebDesktop) && isSupportMultiUiSession;
-  bool get forceTextureRender => currentDisplay == kAllDisplayValue;
+  /// One image can show only one display. The native side applies the same rule
+  /// to the same selection (`SessionHandler::presents_textures`).
+  bool get forceTextureRender => selectedDisplays.length > 1;
 
   bool get cursorEmbedded => tryGetDisplay()?.cursorEmbedded ?? false;
 

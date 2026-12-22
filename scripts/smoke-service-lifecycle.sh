@@ -634,7 +634,7 @@ status_lines = open(f"/proc/{pid_number}/status", "r", encoding="ascii").read().
 status = {line.split(":", 1)[0]: line.split(":", 1)[1].strip() for line in status_lines if ":" in line}
 if status.get("PPid") != str(supervisor) or status.get("Uid", "").split() != [uid] * 4:
     raise SystemExit("service child parent or uid differs")
-if uid != expected_uid or status.get("NoNewPrivs") != "1":
+if uid != expected_uid or status.get("NoNewPrivs") != "0":
     raise SystemExit("service child expected uid or no-new-privileges state differs")
 executable = os.stat(f"/proc/{pid_number}/exe")
 if executable.st_dev != int(exe_dev) or executable.st_ino != int(exe_ino):
@@ -669,6 +669,15 @@ for entry in environ:
     if key in parsed_environment:
         raise SystemExit("service child environment has a duplicate key")
     parsed_environment[key] = value
+# PATH and the language come from the system through the supervisor, nothing else does.
+system_environment = {
+    key: value
+    for key, value in (
+        entry.split(b"=", 1)
+        for entry in open(f"/proc/{supervisor}/environ", "rb").read().split(b"\0") if b"=" in entry
+    )
+    if value and (key in (b"PATH", b"LANG", b"LANGUAGE") or key.startswith(b"LC_"))
+}
 bootstrap_fd = parsed_environment.get(b"RUSTDESK_SERVICE_OWNED_SERVER_BOOTSTRAP_FD", b"")
 if not bootstrap_fd.isdigit() or int(bootstrap_fd) <= 2:
     raise SystemExit("service child bootstrap descriptor authority is not canonical")
@@ -677,7 +686,7 @@ if expected_uid == "0":
 
     root_home = pwd.getpwuid(0).pw_dir.encode()
     required_environment = {
-        b"PATH": b"/usr/bin:/bin",
+        **system_environment,
         b"HOME": root_home,
         b"DISPLAY": b":0",
         b"XAUTHORITY": root_home.rstrip(b"/") + b"/.Xauthority",
@@ -717,7 +726,7 @@ else:
         if int(status.get(capability_set, "1"), 16) != 0:
             raise SystemExit(f"non-root service child retained {capability_set}")
     expected_environment = {
-        b"PATH": b"/usr/bin:/bin",
+        **system_environment,
         b"HOME": expected_home.encode("ascii"),
         b"USER": expected_user.encode("ascii"),
         b"LOGNAME": expected_user.encode("ascii"),

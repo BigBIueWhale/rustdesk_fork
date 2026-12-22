@@ -30,32 +30,34 @@ lazy_static::lazy_static! {
     static ref VOICE_CALL_INPUT_STATE: Arc<Mutex<VoiceCallInputState>> = Default::default();
     /// Sends the microphone. It belongs to no `Server`, which would subscribe every new session to it:
     /// only the lease of an accepted call can add a listener.
-    static ref MICROPHONE: GenericService = start("voice-call", Recording::Microphone);
+    static ref MICROPHONE: GenericService = start("voice-call", Recording::AcceptedCalls);
 }
 
-/// What an audio service records, from its creation to its end.
+/// What an audio service records, from its creation to its end. Each service has a recorder of its own,
+/// so its listeners can hear nothing else.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Recording {
     /// What the computer plays, or the input that its owner selected instead.
     SystemSound,
-    /// The input that voice calls use.
-    Microphone,
+    /// The input that voice calls use, for the calls that this computer accepted.
+    AcceptedCalls,
+    /// The input that voice calls use, for the calls that this computer made.
+    OwnCalls,
 }
 
 impl Recording {
-    fn device(self) -> String {
-        let for_calls = match self {
-            Self::SystemSound => None,
-            Self::Microphone => get_voice_call_input_device(),
-        };
-        for_calls.unwrap_or_else(|| Config::get_option("audio-input"))
+    fn is_microphone(self) -> bool {
+        self != Self::SystemSound
     }
 
-    /// The capture process of Linux and the recorder of Android serve one recording at a time, so
-    /// the system sound pauses during a call.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    fn is_paused(self) -> bool {
-        self == Self::SystemSound && VOICE_CALL_INPUT_STATE.lock().unwrap().holds_recorder()
+    #[cfg(not(target_os = "android"))]
+    fn device(self) -> String {
+        let for_calls = if self.is_microphone() {
+            get_voice_call_input_device()
+        } else {
+            None
+        };
+        for_calls.unwrap_or_else(|| Config::get_option("audio-input"))
     }
 }
 
@@ -63,8 +65,6 @@ impl Recording {
 struct VoiceCallInputState {
     device: Option<String>,
     owners: usize,
-    #[cfg(target_os = "android")]
-    last_release: Option<std::time::Instant>,
 }
 
 impl VoiceCallInputState {
@@ -86,10 +86,6 @@ impl VoiceCallInputState {
             return Err("voice-call input owner count underflow");
         };
         self.owners = owners;
-        #[cfg(target_os = "android")]
-        {
-            self.last_release = Some(std::time::Instant::now());
-        }
         if owners == 0 {
             Ok(self.device.take().is_some())
         } else {
@@ -103,21 +99,6 @@ impl VoiceCallInputState {
         }
         self.device = Some(device);
         true
-    }
-
-    #[cfg(target_os = "linux")]
-    fn holds_recorder(&self) -> bool {
-        self.owners > 0
-    }
-
-    /// The connection manager switches the recorder back after it has heard of the end of the call, and
-    /// does not report when. A lease is therefore kept until the connection manager has been told.
-    #[cfg(target_os = "android")]
-    fn holds_recorder(&self) -> bool {
-        self.owners > 0
-            || self
-                .last_release
-                .is_some_and(|release| release.elapsed() < std::time::Duration::from_secs(1))
     }
 }
 
@@ -140,7 +121,7 @@ impl VoiceCallInputLease {
         }
     }
 
-    pub(super) fn stop_listening(&mut self) {
+    fn stop_listening(&mut self) {
         if let Some(id) = self.listener.take() {
             MICROPHONE.on_unsubscribe(id);
         }
@@ -173,7 +154,8 @@ struct PaCaptureAuthority {
 
 #[cfg(target_os = "linux")]
 lazy_static::lazy_static! {
-    static ref PA_CAPTURE_AUTHORITY: Arc<Mutex<Option<PaCaptureAuthority>>> = Default::default();
+    /// One for each recording that is open now.
+    static ref PA_CAPTURE_AUTHORITIES: Mutex<Vec<PaCaptureAuthority>> = Default::default();
 }
 
 #[cfg(target_os = "linux")]
@@ -193,9 +175,8 @@ impl PaCaptureAuthorityGuard {
     }
 
     fn current_subscribers(&self) -> ResultType<Vec<i32>> {
-        let registry = PA_CAPTURE_AUTHORITY.lock().unwrap();
-        let authority = registry
-            .as_ref()
+        let registry = PA_CAPTURE_AUTHORITIES.lock().unwrap();
+        let authority = pa_capture_authority(&registry, &self.token)
             .ok_or_else(|| hbb_common::anyhow::anyhow!("pulse audio capture authority was retired"))?;
         pa_capture_authority_subscribers(authority, &self.token, &self.expected_peer, || {
             if self.expected_peer.pid() == std::process::id() {
@@ -214,15 +195,21 @@ impl PaCaptureAuthorityGuard {
 #[cfg(target_os = "linux")]
 impl Drop for PaCaptureAuthorityGuard {
     fn drop(&mut self) {
-        let mut authority = PA_CAPTURE_AUTHORITY.lock().unwrap();
-        if authority
-            .as_ref()
-            .map(|authority| authority.token == self.token)
-            .unwrap_or(false)
-        {
-            *authority = None;
-        }
+        PA_CAPTURE_AUTHORITIES
+            .lock()
+            .unwrap()
+            .retain(|authority| authority.token != self.token);
     }
+}
+
+#[cfg(target_os = "linux")]
+fn pa_capture_authority<'a>(
+    registry: &'a [PaCaptureAuthority],
+    token: &str,
+) -> Option<&'a PaCaptureAuthority> {
+    registry
+        .iter()
+        .find(|authority| token_eq(&authority.token, token))
 }
 
 #[cfg(target_os = "linux")]
@@ -255,7 +242,7 @@ fn install_pa_capture_authority(service: &GenericService) -> ResultType<PaCaptur
 
     let expected_peer = expected_pa_peer(&conn_ids)?;
     let token = crate::encode64(hbb_common::rand::random::<[u8; 32]>());
-    *PA_CAPTURE_AUTHORITY.lock().unwrap() = Some(PaCaptureAuthority {
+    PA_CAPTURE_AUTHORITIES.lock().unwrap().push(PaCaptureAuthority {
         token: token.clone(),
         service: service.clone(),
         expected_peer: expected_peer.clone(),
@@ -312,10 +299,7 @@ pub(crate) fn validate_pa_capture_authority(
     if token.is_empty() {
         return false;
     }
-    PA_CAPTURE_AUTHORITY
-        .lock()
-        .unwrap()
-        .as_ref()
+    pa_capture_authority(&PA_CAPTURE_AUTHORITIES.lock().unwrap(), token)
         .map(|authority| {
             pa_capture_authority_matches(authority, token, peer, || {
                 if peer.pid() == std::process::id() {
@@ -371,7 +355,7 @@ pub fn new() -> GenericService {
 
 /// The audio of a viewer, for the calls that it makes itself.
 pub fn new_for_viewer() -> GenericService {
-    start(NAME, Recording::Microphone)
+    start(NAME, Recording::OwnCalls)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -386,18 +370,13 @@ fn start(name: &str, recording: Recording) -> GenericService {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn start(name: &str, recording: Recording) -> GenericService {
     let svc = EmptyExtraFieldService::new(name.to_owned(), true);
-    GenericService::run(&svc.clone(), move |sp| pa_impl::run(sp, recording));
+    GenericService::run(&svc.clone(), move |sp| recorder::run(sp, recording));
     svc.sp
 }
 
 #[cfg(all(test, target_os = "linux"))]
 pub(super) fn microphone_listeners() -> Vec<i32> {
     MICROPHONE.subscriber_ids()
-}
-
-#[cfg(all(test, target_os = "linux"))]
-pub(super) fn system_sound_is_paused() -> bool {
-    Recording::SystemSound.is_paused()
 }
 
 #[inline]
@@ -438,83 +417,31 @@ pub fn restart() {
     DEVICE_REVISION.fetch_add(1, Ordering::SeqCst);
 }
 
+/// Admits the listeners that joined since the last time and tells them the format. A listener gets no
+/// sound before that. Only the thread that sends the sound calls this.
+///
+/// A recording of the microphone ends when somebody joins, and the next one starts for all. So nobody
+/// hears what was said before the own call, whatever the recorder and the queues still hold.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-mod pa_impl {
-    use super::*;
-
-    #[tokio::main(flavor = "current_thread")]
-    pub async fn run(sp: EmptyExtraFieldService, recording: Recording) -> ResultType<()> {
-        hbb_common::sleep(0.1).await; // one moment to wait for _pa ipc
-        while recording.is_paused() {
-            if !sp.ok() {
-                return Ok(());
-            }
-            hbb_common::sleep(0.1).await;
-        }
-        // Read before the device, so that a change in between is seen below.
-        let mut revision = DEVICE_REVISION.load(Ordering::SeqCst);
-        let device = recording.device();
-        #[cfg(target_os = "linux")]
-        let pa_authority = super::install_pa_capture_authority(&sp.sp)?;
-        #[cfg(target_os = "linux")]
-        let mut stream = crate::ipc::connect(1000, "_pa").await?;
-        #[cfg(target_os = "linux")]
-        super::ensure_pa_endpoint_matches_authority(&stream, &pa_authority)?;
-        let mut encoder = FrameEncoder::new(crate::platform::PA_SAMPLE_RATE, Stereo)?;
-        #[cfg(target_os = "linux")]
-        stream
-            .send_pulse_audio_request_timeout(
-                &crate::ipc::LinuxPulseAudioIpcRequest::StartCapture {
-                    token: pa_authority.token().to_owned(),
-                    source: device.clone(),
-                },
-                crate::ipc::PULSE_AUDIO_IPC_IO_TIMEOUT_MS,
-            )
-            .await?;
-        #[cfg(target_os = "linux")]
-        let zero_audio_frame: Vec<f32> = vec![0.; AUDIO_DATA_SIZE_U8 / 4];
-        #[cfg(target_os = "android")]
-        let mut android_data = vec![];
-        let mut samples = Vec::new();
-        while sp.ok() && !recording.is_paused() {
-            let latest = DEVICE_REVISION.load(Ordering::SeqCst);
-            if latest != revision {
-                revision = latest;
-                if recording.device() != device {
-                    break;
-                }
-            }
-            sp.snapshot(|sps| {
-                sps.send(create_format_msg(crate::platform::PA_SAMPLE_RATE, 2));
-                Ok(())
-            })?;
-
-            #[cfg(target_os = "linux")]
-            if let Some(data) = stream
-                .next_pulse_audio_frame_timeout(crate::ipc::PULSE_AUDIO_IPC_IO_TIMEOUT_MS)
-                .await?
-            {
-                let recipients = pa_authority.current_subscribers()?;
-                if data.is_empty() {
-                    encoder.encode(&zero_audio_frame, |msg| sp.send_to_ids(msg, &recipients));
-                    continue;
-                }
-
-                let data = pcm::decode(&data, &mut samples)?;
-                encoder.encode(data, |msg| sp.send_to_ids(msg, &recipients));
-            }
-
-            #[cfg(target_os = "android")]
-            if scrap::android::ffi::get_audio_raw(&mut android_data, &mut vec![]).is_some() {
-                let data = pcm::decode(&android_data, &mut samples)?;
-                encoder.encode(data, |msg| sp.send(msg));
-            } else {
-                hbb_common::sleep(0.1).await;
-            }
-        }
+fn admit_listeners(sp: &GenericService) -> ResultType<bool> {
+    let mut joined = false;
+    sp.snapshot(|listeners| {
+        listeners.send(create_format_msg(crate::platform::PA_SAMPLE_RATE, 2));
+        joined = true;
         Ok(())
-    }
+    })?;
+    Ok(joined)
 }
+
+#[cfg(target_os = "linux")]
+#[path = "audio_service/linux.rs"]
+mod recorder;
+#[cfg(target_os = "android")]
+#[path = "audio_service/android.rs"]
+mod recorder;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "audio_service/android.rs"]
+mod android_recorder;
 
 #[inline]
 #[cfg(feature = "screencapturekit")]
@@ -572,7 +499,7 @@ mod cpal_impl {
                     Ok(stream) => state.stream = stream,
                     // The next call of this function tries again. The system sound waits for another
                     // listener or device instead: many computers have no sound device at all.
-                    Err(err) if recording == Recording::Microphone => return Err(err),
+                    Err(err) if recording.is_microphone() => return Err(err),
                     Err(err) => log::error!("The system sound is not recorded: {err}"),
                 }
                 state.device = Some(device);
@@ -698,7 +625,7 @@ mod cpal_impl {
             (Some(device), _) => device,
             (None, Recording::SystemSound) if name.is_empty() => return get_system_sound(),
             (None, Recording::SystemSound) => bail!("the selected audio input is not available"),
-            (None, Recording::Microphone) => HOST
+            (None, Recording::AcceptedCalls | Recording::OwnCalls) => HOST
                 .default_input_device()
                 .with_context(|| "Failed to get default input device")?,
         };
@@ -835,7 +762,7 @@ mod test {
     #[test]
     fn r_s11iu_pa_capture_authority_rejects_missing_wrong_and_stale_tokens() {
         let _lock = PA_CAPTURE_AUTHORITY_TEST_LOCK.lock().unwrap();
-        *PA_CAPTURE_AUTHORITY.lock().unwrap() = None;
+        PA_CAPTURE_AUTHORITIES.lock().unwrap().clear();
 
         let expected_peer = crate::ipc::current_linux_process_identity().unwrap();
         assert!(!validate_pa_capture_authority("", &expected_peer));
@@ -845,12 +772,10 @@ mod test {
         service.on_subscribe(ConnInner::new(42, None, None));
         let authority = install_pa_capture_authority(&service).unwrap();
         let token = authority.token().to_owned();
-        let authority_snapshot = PA_CAPTURE_AUTHORITY
-            .lock()
-            .unwrap()
-            .as_ref()
-            .cloned()
-            .unwrap();
+        let authority_snapshot =
+            pa_capture_authority(&PA_CAPTURE_AUTHORITIES.lock().unwrap(), &token)
+                .unwrap()
+                .clone();
 
         assert!(pa_capture_authority_matches(
             &authority_snapshot,
@@ -887,7 +812,7 @@ mod test {
     #[test]
     fn r_s11iu_pa_capture_authority_rejects_a_stopped_service() {
         let _lock = PA_CAPTURE_AUTHORITY_TEST_LOCK.lock().unwrap();
-        *PA_CAPTURE_AUTHORITY.lock().unwrap() = None;
+        PA_CAPTURE_AUTHORITIES.lock().unwrap().clear();
 
         let service = EmptyExtraFieldService::new(NAME.to_owned(), true).sp;
         service.on_subscribe(ConnInner::new(42, None, None));
@@ -903,7 +828,7 @@ mod test {
     #[test]
     fn r_s11iu_pa_capture_rechecks_exact_current_recipients() {
         let _lock = PA_CAPTURE_AUTHORITY_TEST_LOCK.lock().unwrap();
-        *PA_CAPTURE_AUTHORITY.lock().unwrap() = None;
+        PA_CAPTURE_AUTHORITIES.lock().unwrap().clear();
 
         let service = EmptyExtraFieldService::new(NAME.to_owned(), true).sp;
         service.on_subscribe(ConnInner::new(42, None, None));
@@ -919,16 +844,40 @@ mod test {
 
         service.on_subscribe(ConnInner::new(44, None, None));
         let successor = install_pa_capture_authority(&service).unwrap();
-        assert!(authority.current_subscribers().is_err());
         assert_eq!(successor.current_subscribers().unwrap(), vec![44]);
         drop(authority);
         assert_eq!(successor.current_subscribers().unwrap(), vec![44]);
     }
 
     #[test]
+    fn two_recordings_are_authorized_at_once_and_end_apart() {
+        let _lock = PA_CAPTURE_AUTHORITY_TEST_LOCK.lock().unwrap();
+        PA_CAPTURE_AUTHORITIES.lock().unwrap().clear();
+
+        let peer = crate::ipc::current_linux_process_identity().unwrap();
+        let open = |id| {
+            let service = EmptyExtraFieldService::new(NAME.to_owned(), true).sp;
+            service.on_subscribe(ConnInner::new(id, None, None));
+            install_pa_capture_authority(&service).unwrap()
+        };
+        let system_sound = open(42);
+        let microphone = open(43);
+        assert_ne!(system_sound.token(), microphone.token());
+        assert!(validate_pa_capture_authority(system_sound.token(), &peer));
+        assert!(validate_pa_capture_authority(microphone.token(), &peer));
+        assert_eq!(system_sound.current_subscribers().unwrap(), vec![42]);
+        assert_eq!(microphone.current_subscribers().unwrap(), vec![43]);
+
+        let ended = microphone.token().to_owned();
+        drop(microphone);
+        assert!(!validate_pa_capture_authority(&ended, &peer));
+        assert_eq!(system_sound.current_subscribers().unwrap(), vec![42]);
+    }
+
+    #[test]
     fn r_s11iu_pa_capture_authority_requires_a_positive_subscriber_id() {
         let _lock = PA_CAPTURE_AUTHORITY_TEST_LOCK.lock().unwrap();
-        *PA_CAPTURE_AUTHORITY.lock().unwrap() = None;
+        PA_CAPTURE_AUTHORITIES.lock().unwrap().clear();
 
         let service = EmptyExtraFieldService::new(NAME.to_owned(), true).sp;
         assert!(install_pa_capture_authority(&service).is_err());
@@ -937,48 +886,224 @@ mod test {
         assert!(install_pa_capture_authority(&service).is_err());
     }
 
-    /// Asks both kinds of service for a recording and reads which device each requests from the
-    /// capture process. The subscriber is no session, and that must not matter.
+    type Capture = crate::ipc::ConnectionTmpl<tokio::net::UnixStream>;
+
+    /// A recording for `service`, and the end of its stream where the test plays the capture process.
+    fn open(
+        service: &GenericService,
+        recording: Recording,
+    ) -> (
+        impl std::future::Future<Output = ResultType<()>> + '_,
+        Capture,
+    ) {
+        let (stream, capture) = tokio::net::UnixStream::pair().unwrap();
+        (
+            recorder::record(service, recording, Capture::new_pulse_audio(stream)),
+            Capture::new_pulse_audio(capture),
+        )
+    }
+
+    async fn requested_device(capture: &mut Capture) -> String {
+        let request = capture.next_pulse_audio_request_timeout(5_000).await;
+        let crate::ipc::LinuxPulseAudioIpcRequest::StartCapture { source, .. } =
+            request.unwrap().unwrap();
+        source
+    }
+
+    /// Delivers one frame of sound, unless the recording has ended.
+    async fn play(capture: &mut Capture) {
+        let sample = 0.25f32.to_ne_bytes();
+        let frame = sample.repeat(AUDIO_DATA_SIZE_U8 / sample.len());
+        capture
+            .send_pulse_audio_frame_timeout(frame.into(), 1_000)
+            .await
+            .ok();
+    }
+
+    fn listener(service: &GenericService, id: i32) -> connection::AudioEgressReceiver {
+        let (sender, receiver) = connection::audio_egress_channel();
+        service.on_subscribe(ConnInner::with_audio(id, None, None, Some(sender)));
+        receiver
+    }
+
+    async fn hears(listener: &mut connection::AudioEgressReceiver) -> bool {
+        let wait = std::time::Duration::from_millis(300);
+        while let Ok(Some((_, message))) = tokio::time::timeout(wait, listener.recv()).await {
+            if matches!(message.union, Some(message::Union::AudioFrame(_))) {
+                return true;
+            }
+        }
+        false
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn a_host_records_the_system_sound_and_a_viewer_the_microphone() {
-        use hbb_common::tokio::time::timeout;
-
         let _lock = PA_CAPTURE_AUTHORITY_TEST_LOCK.lock().unwrap();
-        let mut capture_process = crate::ipc::new_listener("_pa").await.unwrap();
         let system_sound = Config::get_option("audio-input");
         set_voice_call_input_device("a microphone".to_owned());
-        for (service, device) in [
-            (new(), system_sound.as_str()),
-            (new_for_viewer(), "a microphone"),
+        for (recording, device) in [
+            (Recording::SystemSound, system_sound.as_str()),
+            (Recording::AcceptedCalls, "a microphone"),
+            (Recording::OwnCalls, "a microphone"),
         ] {
-            service.on_subscribe(ConnInner::new(42, None, None));
-            let request = timeout(std::time::Duration::from_secs(5), async {
-                let stream = capture_process.next().await.unwrap().unwrap();
-                let mut stream = crate::ipc::Connection::new_pulse_audio(stream);
-                stream.next_pulse_audio_request_timeout(1_000).await
-            });
-            let crate::ipc::LinuxPulseAudioIpcRequest::StartCapture { source, .. } =
-                request.await.unwrap().unwrap().unwrap();
-            assert_eq!(source, device);
-            service.on_unsubscribe(42);
-            service.join();
+            let service = EmptyExtraFieldService::new(NAME.to_owned(), true).sp;
+            let _listener = listener(&service, 42);
+            let (recording, mut capture) = open(&service, recording);
+            let script = async move { assert_eq!(requested_device(&mut capture).await, device) };
+            let (ended, ()) = tokio::join!(recording, script);
+            assert!(ended.is_err(), "the capture process left");
         }
         VOICE_CALL_INPUT_STATE.lock().unwrap().device = None;
     }
 
+    /// The peer of a second call gets nothing from a recording that began before that call, also not what
+    /// is recorded during the call. The next recording is for both.
+    #[tokio::test(flavor = "current_thread")]
+    async fn nobody_hears_the_microphone_from_before_the_own_call() {
+        let _lock = PA_CAPTURE_AUTHORITY_TEST_LOCK.lock().unwrap();
+        set_voice_call_input_device("a microphone".to_owned());
+        let service = EmptyExtraFieldService::new(NAME.to_owned(), true).sp;
+        let mut first = listener(&service, 42);
+
+        let (recording, mut capture) = open(&service, Recording::AcceptedCalls);
+        let script = async {
+            requested_device(&mut capture).await;
+            play(&mut capture).await;
+            assert!(hears(&mut first).await);
+            let mut second = listener(&service, 43);
+            play(&mut capture).await;
+            assert!(hears(&mut first).await);
+            play(&mut capture).await;
+            assert!(!hears(&mut second).await);
+            second
+        };
+        let (ended, mut second) = tokio::join!(recording, script);
+        ended.unwrap();
+
+        let (recording, mut capture) = open(&service, Recording::AcceptedCalls);
+        let script = async {
+            requested_device(&mut capture).await;
+            play(&mut capture).await;
+            assert!(hears(&mut first).await && hears(&mut second).await);
+            // The same peer hangs up and calls again. That is another call.
+            service.on_unsubscribe(43);
+            let mut second = listener(&service, 43);
+            play(&mut capture).await;
+            assert!(hears(&mut first).await);
+            play(&mut capture).await;
+            assert!(!hears(&mut second).await);
+        };
+        let (ended, ()) = tokio::join!(recording, script);
+        ended.unwrap();
+        VOICE_CALL_INPUT_STATE.lock().unwrap().device = None;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_new_session_does_not_interrupt_the_system_sound() {
+        let _lock = PA_CAPTURE_AUTHORITY_TEST_LOCK.lock().unwrap();
+        let service = &EmptyExtraFieldService::new(NAME.to_owned(), true).sp;
+        let mut first = listener(service, 42);
+        let (recording, mut capture) = open(service, Recording::SystemSound);
+        let script = async move {
+            requested_device(&mut capture).await;
+            play(&mut capture).await;
+            assert!(hears(&mut first).await);
+            let mut second = listener(service, 43);
+            // The recording admits a listener between two frames.
+            play(&mut capture).await;
+            play(&mut capture).await;
+            assert!(hears(&mut first).await && hears(&mut second).await);
+        };
+        let (ended, ()) = tokio::join!(recording, script);
+        assert!(ended.is_err(), "the capture process left");
+    }
+
+    /// Runs the recording of an Android phone on a thread, with a recorder that delivers a frame for each
+    /// `true` and is stopped by `false`. It is open as long as its sender accepts either.
+    #[tokio::test]
+    async fn an_android_phone_records_only_while_the_same_peers_listen() {
+        use std::{sync::mpsc, thread, time::Duration};
+
+        let service = EmptyExtraFieldService::new(NAME.to_owned(), true).sp;
+        let start = |recording| {
+            let (opened, recorder) = mpsc::channel();
+            let service = service.clone();
+            // Android hears of the call only after the first attempt.
+            let attempts = std::cell::Cell::new(0);
+            let thread = thread::spawn(move || {
+                android_recorder::record(
+                    &service,
+                    recording,
+                    || {
+                        attempts.set(attempts.get() + 1);
+                        if attempts.get() == 1 {
+                            return Ok(None);
+                        }
+                        let (sound, sounds) = mpsc::channel();
+                        opened.send(sound).unwrap();
+                        Ok(Some(sounds))
+                    },
+                    |sounds: &mut mpsc::Receiver<bool>, frame| {
+                        frame.copy_from_slice(&0.25f32.to_ne_bytes().repeat(frame.len() / 4));
+                        Ok(sounds.recv().unwrap())
+                    },
+                )
+                .unwrap();
+            });
+            let sound = recorder.recv_timeout(Duration::from_secs(5)).unwrap();
+            (thread, sound)
+        };
+
+        // A second caller ends the recording and hears nothing of it. The next one is for both.
+        let mut first = listener(&service, 42);
+        let (recording, sound) = start(Recording::AcceptedCalls);
+        sound.send(true).unwrap();
+        assert!(hears(&mut first).await);
+        let mut second = listener(&service, 43);
+        sound.send(true).unwrap();
+        assert!(hears(&mut first).await && !hears(&mut second).await);
+        recording.join().unwrap();
+        assert!(sound.send(true).is_err());
+        let (recording, sound) = start(Recording::AcceptedCalls);
+        sound.send(true).unwrap();
+        assert!(hears(&mut first).await && hears(&mut second).await);
+
+        // The peer that is left keeps the recorder open, and the last one closes it.
+        service.on_unsubscribe(42);
+        sound.send(true).unwrap();
+        assert!(hears(&mut second).await && !hears(&mut first).await);
+        service.on_unsubscribe(43);
+        sound.send(true).unwrap();
+        recording.join().unwrap();
+        assert!(sound.send(true).is_err() && !hears(&mut second).await);
+
+        // Another session does not interrupt the system sound, but the Android side can stop it.
+        let mut first = listener(&service, 44);
+        let (recording, sound) = start(Recording::SystemSound);
+        sound.send(true).unwrap();
+        assert!(hears(&mut first).await);
+        let mut second = listener(&service, 45);
+        sound.send(true).unwrap();
+        sound.send(true).unwrap();
+        assert!(hears(&mut first).await && hears(&mut second).await);
+        sound.send(false).unwrap();
+        recording.join().unwrap();
+        assert!(sound.send(true).is_err());
+    }
+
     #[test]
     fn a_call_changes_neither_the_device_nor_the_recording_of_the_system_sound() {
+        let _lock = PA_CAPTURE_AUTHORITY_TEST_LOCK.lock().unwrap();
         let device = Recording::SystemSound.device();
         let revision = DEVICE_REVISION.load(Ordering::SeqCst);
         let call = acquire_voice_call_input(Some("a microphone".to_owned())).unwrap();
         assert_ne!(DEVICE_REVISION.load(Ordering::SeqCst), revision);
-        assert_eq!(Recording::Microphone.device(), "a microphone");
+        for microphone in [Recording::AcceptedCalls, Recording::OwnCalls] {
+            assert_eq!(microphone.device(), "a microphone");
+        }
         assert_eq!(Recording::SystemSound.device(), device);
-        // One recording at a time: the system sound makes room for the call.
-        assert!(Recording::SystemSound.is_paused() && !Recording::Microphone.is_paused());
         drop(call);
-        assert!(!Recording::SystemSound.is_paused());
-        assert_eq!(Recording::Microphone.device(), device);
+        assert_eq!(Recording::AcceptedCalls.device(), device);
     }
 
     #[test]
@@ -1041,7 +1166,7 @@ impl FrameEncoder {
         })
     }
 
-    fn encode(&mut self, data: &[f32], mut send: impl FnMut(Message)) {
+    fn encode(&mut self, data: &[f32], send: impl FnOnce(Message)) {
         if data.iter().any(|x| *x != 0.) {
             self.zero_count = 0;
         } else {
@@ -1054,32 +1179,7 @@ impl FrameEncoder {
             }
             self.zero_count += 1;
         }
-        #[cfg(target_os = "android")]
-        {
-            // the permitted opus data size are 120, 240, 480, 960, 1920, and 2880
-            // if data size is bigger than BATCH_SIZE, AND is an integer multiple of BATCH_SIZE
-            // then upload in batches
-            const BATCH_SIZE: usize = 960;
-            let input_size = data.len();
-            if input_size > BATCH_SIZE && input_size % BATCH_SIZE == 0 {
-                let n = input_size / BATCH_SIZE;
-                for i in 0..n {
-                    self.encode_frame(
-                        &data[i * BATCH_SIZE..(i + 1) * BATCH_SIZE],
-                        BATCH_SIZE,
-                        &mut send,
-                    );
-                }
-            } else {
-                log::debug!("invalid audio data size:{} ", input_size);
-            }
-        }
-        #[cfg(not(target_os = "android"))]
-        self.encode_frame(data, data.len() * 6, &mut send);
-    }
-
-    fn encode_frame(&mut self, data: &[f32], max_size: usize, send: &mut impl FnMut(Message)) {
-        if let Ok(data) = self.opus.encode_vec_float(data, max_size) {
+        if let Ok(data) = self.opus.encode_vec_float(data, data.len() * 6) {
             let mut msg_out = Message::new();
             msg_out.set_audio_frame(AudioFrame {
                 data: data.into(),

@@ -341,6 +341,19 @@ static gboolean lookup_int(FlValue* args, const char* name, int64_t* value) {
   return TRUE;
 }
 
+// Flutter tells its raster thread through a queue that a texture is gone, and looks
+// textures up without taking a reference. A frame in progress may therefore still
+// upload from this one after it was unregistered, so it is freed only when no such
+// frame can be left.
+static guint raster_grace_ms = 10000;
+
+static void unref_after_raster(TextureRgba* texture) {
+  g_timeout_add_full(
+      G_PRIORITY_DEFAULT_IDLE, raster_grace_ms,
+      [](gpointer) -> gboolean { return G_SOURCE_REMOVE; }, texture,
+      g_object_unref);
+}
+
 static gboolean release_texture(TextureRgbaRendererPlugin* self,
                                 TextureRgba* texture) {
   texture_rgba_retire(texture);
@@ -348,7 +361,7 @@ static gboolean release_texture(TextureRgbaRendererPlugin* self,
                                                FL_TEXTURE(texture))) {
     return FALSE;
   }
-  g_object_unref(texture);
+  unref_after_raster(texture);
   return TRUE;
 }
 
@@ -375,7 +388,7 @@ static gboolean close_texture(TextureRgbaRendererPlugin* self, int64_t key) {
     return FALSE;
   }
   self->renderers->erase(found);
-  g_object_unref(texture);
+  unref_after_raster(texture);
   return TRUE;
 }
 

@@ -19,7 +19,7 @@ class _Recording {
 }
 
 /// The recordings of a phone. They lie where no other app can read them, so this is the only way to
-/// them on the phone itself: save a copy elsewhere, or delete one.
+/// them on the phone itself: save copies elsewhere, or delete one.
 class RecordingsPage extends StatefulWidget {
   const RecordingsPage({super.key});
 
@@ -31,7 +31,9 @@ class _RecordingsPageState extends State<RecordingsPage> {
   List<_Recording>? _recordings;
   bool _failed = false;
 
-  /// The recording that is being copied. Android shows one dialog at a time.
+  /// Whether copies are being saved, and of which recording if not of all. Android shows one dialog
+  /// at a time.
+  bool _saving = false;
   String? _copying;
 
   @override
@@ -55,19 +57,30 @@ class _RecordingsPageState extends State<RecordingsPage> {
     });
   }
 
-  Future<void> _saveCopy(_Recording recording) async {
-    setState(() => _copying = recording.name);
+  /// Saves a copy of the recording [name], or of all into one folder.
+  Future<void> _save([String? name]) async {
+    setState(() {
+      _saving = true;
+      _copying = name;
+    });
     // Kotlin answers with the text for the person, and with none if the dialog was cancelled.
     var outcome = 'The copy was not saved.';
     try {
-      outcome = await platformFFI.invokeMethod(
-          'save_recording_copy', recording.name) as String;
+      outcome = await (name == null
+          ? platformFFI.invokeMethod('save_all_recordings')
+          : platformFFI.invokeMethod('save_recording_copy', name)) as String;
     } catch (error) {
-      debugPrint('Failed to save a copy of a recording: $error');
+      debugPrint('Failed to save copies of recordings: $error');
     }
-    if (outcome.isNotEmpty) showToast(translate(outcome));
+    if (outcome.isNotEmpty) {
+      showToast(outcome.split('\n').map(translate).join(' '),
+          timeout: const Duration(seconds: 10));
+    }
     if (!mounted) return;
-    setState(() => _copying = null);
+    setState(() {
+      _saving = false;
+      _copying = null;
+    });
     await _load();
   }
 
@@ -100,9 +113,12 @@ class _RecordingsPageState extends State<RecordingsPage> {
     if (mounted) await _load();
   }
 
+  static const _progress = SizedBox.square(
+      dimension: 24, child: CircularProgressIndicator(strokeWidth: 2));
+
   Widget _tile(_Recording recording) {
     final time = MaterialLocalizations.of(context);
-    final idle = _copying == null && !recording.isOpen;
+    final idle = !_saving && !recording.isOpen;
     return ListTile(
       title: Text(recording.name, maxLines: 2, overflow: TextOverflow.ellipsis),
       subtitle: Text(recording.isOpen
@@ -111,13 +127,12 @@ class _RecordingsPageState extends State<RecordingsPage> {
               '${time.formatTimeOfDay(TimeOfDay.fromDateTime(recording.time))}, '
               '${readableFileSize(recording.size.toDouble())}'),
       trailing: _copying == recording.name
-          ? const SizedBox.square(
-              dimension: 24, child: CircularProgressIndicator(strokeWidth: 2))
+          ? _progress
           : Row(mainAxisSize: MainAxisSize.min, children: [
               IconButton(
                   icon: const Icon(Icons.save_alt),
                   tooltip: translate('Save a copy'),
-                  onPressed: idle ? () => _saveCopy(recording) : null),
+                  onPressed: idle ? () => _save(recording.name) : null),
               IconButton(
                   icon: const Icon(Icons.delete_outline),
                   tooltip: translate('Delete'),
@@ -143,8 +158,16 @@ class _RecordingsPageState extends State<RecordingsPage> {
           const Center(child: CircularProgressIndicator())
         else if (recordings.isEmpty)
           ListTile(title: Text(translate('No recordings')))
-        else
+        else ...[
+          ListTile(
+            leading: const Icon(Icons.drive_folder_upload),
+            title: Text(translate('Save all to a folder')),
+            trailing: _saving && _copying == null ? _progress : null,
+            enabled: !_saving && recordings.any((it) => !it.isOpen),
+            onTap: _save,
+          ),
           for (final recording in recordings) _tile(recording),
+        ],
       ]),
     );
   }

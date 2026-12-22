@@ -197,7 +197,8 @@ tiny-skia = "0.11"
 softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen"] }
 fontdb = "0.23"
 bytemuck = "1.23"
-ttf-parser = "0.25"
+# gvar-alloc: without it, many glyphs of fonts with variable weight have no outline.
+ttf-parser = { version = "0.25", features = ["gvar-alloc"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libxdo-sys = "0.11"

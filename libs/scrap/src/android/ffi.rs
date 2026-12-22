@@ -779,19 +779,22 @@ fn call_clipboard_manager<T>(
     call_java(&mut env, name, |env| call(env, manager))
 }
 
-/// When the clip that this app can see now was copied, in milliseconds of the system clock.
-///
-/// Android hides the clipboard from an app without the focus, so `None` means that the clipboard is
-/// empty or that the app cannot see it.
-pub fn call_clipboard_manager_clip_time() -> JniResult<Option<i64>> {
-    let copied_at = call_clipboard_manager("rustClipTime", |env, manager| {
-        env.call_method(manager, "rustClipTime", "()J", &[])?.j()
-    })?;
-    Ok((copied_at != 0).then_some(copied_at))
+/// A viewer session has opened. Asks for the clip that is on the phone, if the app can see it now.
+/// The answer comes on the main thread.
+pub fn call_clipboard_manager_offer_clip() -> JniResult<()> {
+    call_clipboard_manager("rustOfferClip", |env, manager| {
+        env.call_method(manager, "rustOfferClip", "()V", &[])?.v()
+    })
 }
 
-/// Puts a peer's text on the phone's clipboard. The caller has bounded its size.
-pub fn call_clipboard_manager_set_peer_clip(text: &str, html: Option<&str>) -> JniResult<()> {
+/// Puts a peer's text on the phone's clipboard. `number` identifies the clip, and `sensitive` says
+/// that the app which made it wants it to be hidden.
+pub fn call_clipboard_manager_set_peer_clip(
+    text: &str,
+    html: Option<&str>,
+    number: i64,
+    sensitive: bool,
+) -> JniResult<()> {
     call_clipboard_manager("rustSetPeerClip", |env, manager| {
         let text = JObject::from(env.new_string(text)?);
         let html = match html {
@@ -801,8 +804,13 @@ pub fn call_clipboard_manager_set_peer_clip(text: &str, html: Option<&str>) -> J
         env.call_method(
             manager,
             "rustSetPeerClip",
-            "(Ljava/lang/String;Ljava/lang/String;)V",
-            &[JValue::Object(&text), JValue::Object(&html)],
+            "(Ljava/lang/String;Ljava/lang/String;JZ)V",
+            &[
+                JValue::Object(&text),
+                JValue::Object(&html),
+                JValue::Long(number),
+                JValue::Bool(jboolean::from(sensitive)),
+            ],
         )?
         .v()
     })

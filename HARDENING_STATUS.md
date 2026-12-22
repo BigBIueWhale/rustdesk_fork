@@ -12379,47 +12379,26 @@ generations, sustained resources and installed/platform/release acceptance remai
 The separate mobile route's six Navigator regressions retain their named `8243b218` pass;
 they do not close those wider terminal obligations.
 
-**R-B13 — native libraries from pinned source — SOURCE CHANGED; rebuild, Windows build and native checks OPEN.**
-All four native libraries now come from ports in `res/vcpkg` and pinned captures:
+**R-B13 — native libraries from pinned source — SOURCE CHANGED; the first finished build, Windows and native checks OPEN.**
+`scripts/build-native-libraries.sh` builds libsodium 1.0.22, libvpx 1.17.0, libyuv 1857 and opus 1.5.2 from the pinned archives and the
+patches in `res/vcpkg`, for x64 Linux and Android, in the builder container and without network. The Debian, Android and Dart builds run
+it every time; Windows builds the same ports. [The codec watch](docs/NATIVE-CODEC-WATCH.md) holds versions, reasons and limits.
 
-- libvpx moves from 1.15.2 to 1.17.0 with five later upstream fixes. The release contains the fix for CVE-2026-1861 /
-  CVE-2026-2447 (Appendix C #129), which is in the VP9 encoder, not the viewer's decoder.
-- libsodium 1.0.22 is new. Until now, the Windows build linked a prebuilt libsodium 1.0.18 that came inside a crate, and
-  the other targets built that crate's own copy. `libs/libsodium-sys` replaces the crate, contains no library, and stops
-  a build that lacks ours. The development and Apple conformance images still use their system's libsodium and select
-  it with `SODIUM_USE_PKG_CONFIG`, which a release build refuses.
-- opus stays at 1.5.2 and libyuv at 1857. Windows now rebuilds opus too, instead of taking it from the golden image, and
-  the libyuv port no longer falls back to the network.
-- libjpeg-turbo, cpu-features and the vcpkg oboe port are gone. Nothing used the first two. The Android build linked the
-  third next to the complete oboe 1.8.1 that `oboe-sys` compiles itself, so audio now uses only that one.
+- *Changed for the user:* libvpx has five later upstream fixes and the fork's frame limit. Windows no longer links a prebuilt libsodium.
+  Android audio uses only the oboe that `oboe-sys` compiles.
+- *Ran, 2026-12-22, in the verifier VM:* all three targets, each built twice in different places with identical results. It takes about 30 seconds for x64 Linux
+  (GCC 8), one to two minutes for each Android target, and at most 345 MiB of memory.
+- *Ran earlier, with the development image's compiler:* the fixed results of libsodium and of the password derivation, and the frame limit.
+  Debian's libvpx 1.12 fails the limit test, as it must: 64 bytes made it allocate 319 MiB.
+- *OPEN:* capture the three new archives with `online-fetch.sh --vcpkg-distfiles`. Link a finished application; each builder then searches it for the
+  two texts of the frame limit. Build on Windows. Check picture quality and latency natively, because the new encoder
+  changes bytes and rate control. Let the Flutter peer build and the emulator lane use the script too, then delete the old trees.
+- *Worth doing:* on Android, libvpx is built as plain C, as before. Its NEON code should make video on phones much faster.
 
-Android libraries are now built for API 21, the level the application links against, instead of vcpkg's 28.
-[The codec watch](docs/NATIVE-CODEC-WATCH.md) holds the versions, reasons and limits.
-
-*Evidence, x64 Linux in the verifier VM, 2026-12-22.* None of it covers a library that ships, because the trees have not been rebuilt.
-For the runs marked *archive*, a temporary commit that is not on `master` built the pinned source archive with the development
-image's compiler, not with the GCC 8 of the release.
-
-- libsodium 1.0.22 (*archive*): default and selected implementations give the fixed results of `vectors.rs`, and all six tests of
-  the production password derivation pass, with the fixed libargon2 results. The CPU has AVX2 and no AVX-512.
-- libvpx 1.17.0 with the seven port patches (*archive*): `frame_size_limit` passes. As a control, the same test ran with Debian's
-  libvpx 1.12. It failed as it must: a VP8 packet of 64 bytes made that library allocate 319 MiB before it refused the frame.
-- `libs/libsodium-sys` stops a build without the pinned library (`tests/pinned.rs`), and the changed libyuv port passes
-  `--libyuv-port-tests` with GCC 8.
-- The self-tests of the native output helper and of the Windows media manifest pass.
-
-OPEN, in this order: rebuild and reproduce the `x64-linux`, `arm64-android` and `x64-android` trees, and pin their digests. Until
-then no Flutter peer, Android emulator or focused Android build works, because the cached trees lack `libsodium.a`; the two Android
-ones also wait for the change to one new Flutter version. Then prove with a symbol check that the application links the new code.
-The new libvpx changes encoded bytes and rate control, so check picture quality and latency natively.
-
-**Release builds need more than the native trees — OPEN.** `build-debian.sh`, `build-android.sh`, the Windows builders and the gates
-`verify.sh` and `dart-verify.sh` authenticate all of `online/inputs` with one digest. On 2026-12-22 that directory lacked
-several Windows inputs, among them the WiX packages and the Flutter Windows engine archive, and the golden Windows image was
-missing as well. So these refuse to run even with new trees. The Pub cache there is also older than `flutter/pubspec.lock`: 32 locked packages are
-missing, and the lock needs Flutter 3.47 while `stage_pub_cache` uses 3.24.5. So `--android-build-inputs` fails, too, until the
-Flutter migration has replaced both. [The codec watch](docs/NATIVE-CODEC-WATCH.md) lists each of them and
-the order of the rebuild.
+**Release builds need more than the native libraries — OPEN.** `build-debian.sh`, `build-android.sh`, the Windows builders, `verify.sh` and
+`dart-verify.sh` authenticate all of `online/inputs` with one digest, `SHA256_ONLINE_CLOSURE_V1`. That directory still lacks the WiX packages and
+the Flutter Windows engine archive, and the golden Windows image is missing, so these refuse to run. The Pub cache is older than
+`flutter/pubspec.lock`, until the Flutter migration has replaced both.
 
 **libsodium is initialized before use — SOURCE CHANGED, tested on x64 Linux; arm64, Windows and AVX-512 results OPEN.** Nothing called
 `sodium_init()`. So libsodium kept its default implementations, and the first use of its random numbers was not guarded
@@ -12449,7 +12428,8 @@ port now refuses more than 41,943,040 pixels first, and `VpxDecoder::decode` and
   only for displays that it has asked for, refuses 4:4:4 color that it did not ask for, and keeps the memory of all decoders within
   one fixed budget. The budget must count bytes that the decoders hold, not the pixels of their present frames, because a VP9
   decoder keeps each buffer at the largest size it ever had. `vpx_codec_set_frame_buffer_functions` lets the viewer count and
-  refuse VP9's buffers exactly. VP8 has no such callback, but it reallocates its buffers for each new size, so there the size of the
+  refuse VP9's frame buffers exactly, but only those. Motion vectors and the decoder's context stay outside, up to about 125 MiB
+  for each decoder, so the budget needs a fixed allowance for them. VP8 has no such callback, but it reallocates its buffers for each new size, so there the size of the
   last key frame gives them.
 - *A failed allocation.* VP8 answered it with a value outside `vpx_codec_err_t`, which was undefined behavior in Rust. The port
   returns a defined error now. `VpxEncoder` also built its configuration from zeros, which is no valid bit depth, before libvpx
@@ -12602,10 +12582,8 @@ sandbox implementation and checker-repair history remain in Git.
   - *What has run.* `--option-ack-tests` passes all 14 tests at `03bf63c0`. That proves the generator, the option-ack Dart
     client and that profile's tests. The unsharded profile, the file-listing Dart client and the tests of the
     other ten profiles have not compiled since `d8d31d75`.
-  - *Builders that still select Flutter 3.24.5.* `build-debian.sh` and `build-android.sh` do not get as far
-    as resolving packages: they refuse first at the staged native libraries, which do not come from the pinned
-    recipe (`require_current_vcpkg_natives`). `--android-rust-target-check` and `--android-emulator-app` also
-    select 3.24.5 and the older cache, which cannot resolve the current lock.
+  - *Builders that still select Flutter 3.24.5.* `build-debian.sh`, `build-android.sh`, `--android-rust-target-check` and
+    `--android-emulator-app` select 3.24.5 and the older cache, which cannot resolve the current lock.
 
 - **Focused tests that rebuild extracted source — OPEN.** `--control-egress-tests`, `--audio-mailbox-tests`,
   `--android-key-modifier-tests` and `--apple-conform --cursor-compile` cut fragments out of the source by
@@ -13055,53 +13033,45 @@ sandbox implementation and checker-repair history remain in Git.
 - **Desktop GPU texture-upload display** — #2b-adjacent native viewer surface
   (`texture_rgba_renderer`), restored 2026-06-28 (f0b9966 revert); accepted
   alongside #2b — already-validated pixels, no parser, viewer/desktop-only.
-- **Clip ownership in viewers, Java calls and controlled input on Android (R-S11ec, R-S11ei, R-S19) — Android
-  corrected in source, desktop viewers OPEN; Rust unit tests and a Linux type-check of the JNI code pass; not
-  compiled for Android, no Kotlin compiled, no device evidence.** Findings 1, 3, 5, 7 and 12 of the Android audit of
+- **The clipboard of the Android viewer, Java calls and controlled input on Android (R-S11ec, R-S11ei, R-S19) —
+  corrected in source; desktop viewers OPEN; Rust compiled for Android, Windows and Linux, unit tests pass; no Kotlin
+  compiled, no device evidence.** Findings 1, 3, 5, 7 and 12 of the Android audit of
   2026-12-22; the audit journal has the derivation.
-  - *Whose a clip is.* A host received text that was copied before its login, such as the password that was needed for
-    another host. `src/clipboard/viewer_clip.rs` now owns the decision. A session is one connection round that is
-    logged in and whose permissions allow text; `text_clipboard_allowed`, which the desktop uses too, refuses view-only
-    mode. It gets only
-    clips copied after it opened, through the command channel of that round, and a waiting clip is dropped when the
-    round or the permission ends. A clip that was read or refused for one session is old for all. Kotlin keeps no
-    clip and reads the content only when Rust asks for it. Clips marked sensitive, and clips that a peer put on the
-    phone, are never sent unasked; "Send clipboard keystrokes" still sends any clip, because there the user names
-    the session and the moment. What the user copies while a session is open belongs to that session, also an
-    unmarked password for another host.
+  - *Which session gets a clip.* The clip on the phone goes to every session that is logged in and has its clipboard
+    on, whenever it was copied: when the session opens and when the user returns to the app.
+    `src/clipboard/viewer_clip.rs` decides this. The first version (`adfa45d5`) refused a clip that was copied before
+    the login and one that its app marks as sensitive. That took away ordinary uses. All it
+    prevented was that a compromised remote computer sees the last clip. ACCEPTED: it sees that clip, as in every
+    release, and everything that the user types or pastes there. A clip that a peer put on the phone does not go back
+    through the connection that it came from. After a reconnect, a clip goes out again by itself if it was handed over
+    within 45 seconds before the old connection ended; the viewer notices a dead connection after 30.
+  - *Sensitive clips.* `Clipboard.sensitive` in `message.proto` carries the mark in both directions. Each system has
+    its own form of it (`SENSITIVE_MARK` in `src/clipboard.rs`, `EXTRA_IS_SENSITIVE` on Android). Older peers ignore
+    the field, and paste works with them as before.
   - *Java calls.* `call_java` in `libs/scrap/src/android/ffi.rs` makes every call into Java. It frees
     the local references of each call and turns an exception into an error. Before, an exception ended the process or
     made every later call on that thread fail, including the removal of a connection, which left capture running.
-    A peer's clip above 512 KiB is refused: text and HTML together as Android writes them, and 4 KiB for everything
-    else. The user is told, at most every 30 seconds.
+    A peer's text above 1 MiB can never fit into Android's Binder buffer and is refused. A smaller one is tried, and if
+    text and HTML do not fit together, the text alone. The user is told about a failure, at most every 30 seconds.
   - *Input.* Characters are validated in `validate_key_input` for every mode. Pointer coordinates are clamped to
     the screen before JNI and once more where touch movements add up. Viewers send no position with a button, so
     each connection keeps the newest one that its peer sent, injected or not, and every event carries it. An event
     that fails is dropped inside the queue. The search through another app's accessibility nodes is bounded in
     requests, depth and time. No Kotlin code logs typed text or node contents any more.
-  - *Residual.* A clip that the user copies while the connection is dying is lost: the round that it belonged to
-    has ended, and it is older than the next one. DECIDED: a reconnect of the same UI session to the same host keeps
-    its `after` time. The desktop clip owner's slice implements that for every viewer, and has to amend R-S11ec, which
-    still lets every round begin anew.
-    An app or a synchronized clipboard that puts older content back gives it a new time. A password that was copied
-    elsewhere before the login can therefore still be sent, unless it is marked sensitive.
-    The copy time decides, so the system clock matters. If the clock is set back during a session, clips
-    are refused until it has passed the login time again or the session reconnects. If the user leaves the app while
-    it connects, the login completes meanwhile and the clock is set back in just these moments, a clip copied before
-    the login can pass for a newer one. A clip that was visible when the user started the connection, or on a return
-    before the login, is recognized without the clock.
-  - *Open here.* `--android-rust-target-check` once the native libraries are rebuilt; a Kotlin compile after the
-    Flutter migration; and on an emulator or device: the clip rules across failed login, reconnect, app switch,
+  - *Accepted.* A new session replaces what the peer had on its clipboard with the clip of the phone. Upstream sends
+    at the login only a clip that it saw on an earlier return to the open session page, so there "copy, connect,
+    paste" needs one more switch between apps.
+  - *Open here.* A Kotlin compile after the Flutter migration; and on an emulator or device: the clip rules across login, reconnect, app switch,
     view-only mode, permission change and process restart on Android 11 to 16, and with a second screen that has its
     own clipboard (Android 14); a refused and a failing `setPrimaryClip` followed by a removed connection with
     capture stopped; key, wheel and touch extremes; and typing into an app with hostile nodes on Android 11 and 12.
     There one key event can still hold the main thread for about 12 seconds: the search and the sending may each run
     for one second and then wait up to 5 seconds for the one request in progress (`AccessibilityInteractionClient`).
     It no longer holds the monitor of `InputService`, so the other peers and the removal of a connection go on.
-  - *Desktop viewers, OPEN.* They do not follow the rule yet. `send_clipboard_msg` (`src/flutter.rs`) sends a clip to
-    every session whose permission flags allow it. That includes a session that is still connecting, because its flags
-    start as allowed, and `src/client/io_loop.rs` sends the clip as soon as the connection is keyed, before the login
-    is answered. The marks that password managers set on Windows, macOS and KDE are ignored.
+  - *Desktop viewers, OPEN.* `send_clipboard_msg` (`src/flutter.rs`) also sends a clip to a session that is still
+    connecting, because its permission flags start as allowed, and `src/client/io_loop.rs` sends it as soon as the
+    connection is keyed, before the login is answered. The clip should wait for the login and then go out, not be
+    dropped. At the login a desktop sends its clip only if `sync-init-clipboard` is on.
 
 - **R-S11bh/R-S11e-74 — mobile at-rest key authority — ANDROID API34 COMPONENT AND HEALTHY FULL-APP
   RELOAD VERIFIED; MIGRATION/DEVICE ACCEPTANCE OPEN.** `5354a130` validates the stored Android envelope before key

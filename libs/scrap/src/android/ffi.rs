@@ -71,11 +71,9 @@ pub fn get_video_raw(
     read_video_frame(&VIDEO_RAW, generation, size, seen, dst)
 }
 
-pub fn is_video_raw_enabled_for_generation(generation: u64) -> bool {
-    VIDEO_RAW
-        .lock()
-        .map(|raw| raw.is_enabled(generation))
-        .unwrap_or(false)
+/// The screen capture that is running, if one is. Each start of the capture has another number.
+pub fn video_capture_for_generation(generation: u64) -> Option<u64> {
+    VIDEO_RAW.lock().ok()?.current_capture(generation)
 }
 
 pub fn screen_size_for_generation(generation: u64) -> Option<(u16, u16, u16)> {

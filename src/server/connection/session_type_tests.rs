@@ -32,7 +32,7 @@ pub(super) async fn connection(id: i32) -> (Connection, ConnectionMailboxes, Fra
             recv: [recv; 32],
         });
     }
-    let (conn, mailboxes) = Connection::new(
+    let (mut conn, mailboxes) = Connection::new(
         super::super::Stream::Tcp(stream),
         id,
         super::super::ServerPtrWeak::new(),
@@ -40,6 +40,7 @@ pub(super) async fn connection(id: i32) -> (Connection, ConnectionMailboxes, Fra
         Config::read_permanent_password_credential_snapshot().generation(),
         None,
     );
+    conn.session_place = SessionPlace::reserve(id);
     (conn, mailboxes, peer)
 }
 

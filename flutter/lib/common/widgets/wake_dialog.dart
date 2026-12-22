@@ -345,12 +345,19 @@ class _WakeDialogState extends State<WakeDialog> {
 }
 
 /// Says on the settings page whether this computer can be woken, if its system tells that.
-class WakeReadinessText extends StatelessWidget {
+class WakeReadinessText extends StatefulWidget {
   const WakeReadinessText({super.key});
 
   @override
+  State<WakeReadinessText> createState() => _WakeReadinessTextState();
+}
+
+class _WakeReadinessTextState extends State<WakeReadinessText> {
+  late final _readiness = bind.mainWakeReadiness(id: '');
+
+  @override
   Widget build(BuildContext context) => FutureBuilder<String>(
-        future: bind.mainWakeReadiness(id: ''),
+        future: _readiness,
         builder: (context, data) {
           final encoded = data.data;
           final isReady =

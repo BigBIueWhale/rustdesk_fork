@@ -18,13 +18,14 @@ import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.OutputStream
 
+private const val MIME_TYPE = "video/webm"
+
 /**
  * The recordings in the app's own directory, where Rust writes them (`video_save_directory`). No
  * other app can read them there, so a person gets at one by saving a copy.
  */
 internal object Recordings {
     private const val TAG = "Recordings"
-    private const val MIME_TYPE = "video/webm"
 
     /** Newest first. `open` means that a recorder may still write to the file. */
     fun list(context: Context): List<Map<String, Any>> {
@@ -64,6 +65,20 @@ internal object Recordings {
         return outcome
     }
 
+    /** Asks a person for a folder for copies of all recordings. */
+    fun chooseFolder(): Intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+
+    /** Saves every finished recording that the folder [tree] does not hold yet, see [copyAllRecordings]. */
+    fun copyAll(context: Context, tree: Uri): String {
+        val text = copyAllRecordings(
+            files(context).map { it.name },
+            { name -> finished(context, name)?.let { FinishedRecording(it.length(), it::inputStream) } },
+            DocumentFolder(context.contentResolver, tree),
+        )
+        Log.i(TAG, text)
+        return text
+    }
+
     private fun files(context: Context): List<File> {
         val own = context.getExternalFilesDir(null) ?: return emptyList()
         return File(own, "ScreenRecord").listFiles { file -> file.isFile }.orEmpty().toList()
@@ -80,21 +95,62 @@ internal object Recordings {
         }?.toSet()
 }
 
+private class DocumentFolder(
+    private val resolver: ContentResolver,
+    private val tree: Uri,
+) : CopyFolder {
+    override fun sizes(): Map<String, Long> {
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(
+            tree, DocumentsContract.getTreeDocumentId(tree))
+        val columns = arrayOf(Document.COLUMN_DISPLAY_NAME, Document.COLUMN_SIZE)
+        val cursor = resolver.query(children, columns, null, null, null)
+            ?: throw FileNotFoundException("the folder does not answer")
+        val sizes = mutableMapOf<String, Long>()
+        cursor.use {
+            while (it.moveToNext()) {
+                val name = it.valueOf(Document.COLUMN_DISPLAY_NAME, Cursor::getString)
+                val size = it.valueOf(Document.COLUMN_SIZE, Cursor::getLong)
+                if (name != null && size != null) {
+                    sizes[name] = size
+                }
+            }
+        }
+        return sizes
+    }
+
+    override fun create(name: String): CopyTarget {
+        val folder = DocumentsContract.buildDocumentUriUsingTree(
+            tree, DocumentsContract.getTreeDocumentId(tree))
+        val document = DocumentsContract.createDocument(resolver, folder, MIME_TYPE, name)
+            ?: throw IOException("the folder takes no new file")
+        return DocumentTarget(resolver, document, isNew = true)
+    }
+}
+
+/** The value in [column], or null without one. A place can answer with other columns than it was asked for. */
+private fun <T : Any> Cursor.valueOf(column: String, read: (Cursor, Int) -> T?): T? {
+    val index = getColumnIndex(column)
+    return if (index < 0 || isNull(index)) null else read(this, index)
+}
+
 private class DocumentTarget(
     private val resolver: ContentResolver,
     private var document: Uri,
+    private val isNew: Boolean = false,
 ) : CopyTarget {
     private var ownName: String? = null
     private var written: Long? = null
 
-    override fun sizeBefore(): Long? = query(Document.COLUMN_SIZE) { if (it.isNull(0)) null else it.getLong(0) }
+    // A file that this app has just made is empty, even if its place does not say so.
+    override fun sizeBefore(): Long? = if (isNew) 0L else query(Document.COLUMN_SIZE, Cursor::getLong)
 
     override fun markUnfinished() {
-        val flags = query(Document.COLUMN_FLAGS) { it.getInt(0) }
-        if ((flags and Document.FLAG_SUPPORTS_RENAME) != 0) {
-            val name = query(Document.COLUMN_DISPLAY_NAME) { it.getString(0) }
-            rename("$name.part")
+        val flags = query(Document.COLUMN_FLAGS, Cursor::getInt) ?: 0
+        val name = displayName()
+        if ((flags and Document.FLAG_SUPPORTS_RENAME) != 0 && name != null) {
+            // Known before the attempt, because a place can rename the file and still report a failure.
             ownName = name
+            rename("$name.part")
         }
     }
 
@@ -129,7 +185,11 @@ private class DocumentTarget(
     override fun sizeWritten(): Long? = written
 
     override fun restoreName() {
-        ownName?.let { rename(it) }
+        val name = ownName ?: return
+        // Android would turn "name" into "name (1)" if the file was called that already.
+        if (displayName() != name) {
+            rename(name)
+        }
         ownName = null
     }
 
@@ -144,14 +204,16 @@ private class DocumentTarget(
             ?: throw IOException("the target of the copy cannot be renamed")
     }
 
-    private fun <T> query(column: String, read: (Cursor) -> T): T {
+    private fun displayName(): String? = query(Document.COLUMN_DISPLAY_NAME, Cursor::getString)
+
+    private fun <T : Any> query(column: String, read: (Cursor, Int) -> T?): T? {
         val cursor = resolver.query(document, arrayOf(column), null, null, null)
             ?: throw FileNotFoundException("the place of the copy does not answer")
         return cursor.use {
             if (!it.moveToFirst()) {
                 throw FileNotFoundException("the target of the copy is gone")
             }
-            read(it)
+            it.valueOf(column, read)
         }
     }
 }

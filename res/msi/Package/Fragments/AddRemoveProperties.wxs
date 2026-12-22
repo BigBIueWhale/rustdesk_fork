@@ -6,17 +6,6 @@
 
 		<Property Id="AddRemovePropertiesFile" Value="1" />
 
-		<!--
-		Support entries shown when clicking "Click here for support information"
-		in Control Panel's Add/Remove Programs https://learn.microsoft.com/en-us/windows/win32/msi/property-reference
-		-->
-		<!--<Property Id="ARPCOMMENTS" Value="!(loc.AR_Comment)" />
-		<Property Id="ARPCONTACT" Value="https://github.com/rustdesk/rustdesk" />
-		<Property Id="ARPHELPLINK" Value="https://github.com/rustdesk/rustdesk" />
-		<Property Id="ARPREADME" Value="https://github.com/rustdesk/rustdesk" />
-		<Property Id="ARPURLINFOABOUT" Value="https://github.com/rustdesk/rustdesk" />
-		<Property Id="ARPURLUPDATEINFO" Value="https://github.com/rustdesk/rustdesk" />-->
-
 		<Property Id="ARPPRODUCTICON" Value="AppIcon" />
 
 		<!--$ArpStart$-->
@@ -29,6 +18,9 @@
 			interface sequence of an interactive installation and the result must reach the execute sequence. -->
 		<Property Id="APP_WINDOWS_INSTALLER" Secure="yes">
 			<RegistrySearch Id="AppWindowsInstallerFolderSearch" Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\$(var.Product)" Name="WindowsInstaller" Type="raw" />
+		</Property>
+		<Property Id="SHARE_RDP" Secure="yes">
+			<RegistrySearch Id="ShareRdpSearch" Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\$(var.Product)" Name="share_rdp" Type="raw" />
 		</Property>
 		<Property Id="HARDENED_PRODUCT_CODE" Secure="yes">
 			<RegistrySearch Id="HardenedProductCodeSearch" Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\$(var.Product)" Name="HardenedProductCode" Type="raw" />

@@ -31,18 +31,58 @@ impl Folder {
     /// Whether no other account can have put this file here.
     pub(super) fn is_own(&self, file: &File) -> bool {
         use std::os::unix::fs::MetadataExt;
-        let owner = || -> io::Result<bool> {
-            let found = file.metadata()?;
-            if found.nlink() > 1 { return Ok(false); }
-            if found.uid() == unsafe { libc::geteuid() } { return Ok(true); }
-            // FAT, SMB, Android's shared storage and others give every file the same owner.
-            let name = super::receive::random_part_name(OsStr::new(""));
-            let new = self.create_file(&name)?;
-            let owner = new.metadata()?.uid();
-            self.remove(&name, &new)?;
-            Ok(owner == found.uid())
+        file.metadata().map_or(false, |found| found.nlink() <= 1 && self.is_own_user(found.uid()).unwrap_or(false))
+    }
+
+    /// Whether this is the owner of what this process creates here.
+    fn is_own_user(&self, owner: u32) -> io::Result<bool> {
+        use std::os::unix::fs::MetadataExt;
+        if owner == unsafe { libc::geteuid() } { return Ok(true); }
+        // FAT, SMB, Android's shared storage and others give every file the same owner.
+        let name = super::receive::random_part_name(OsStr::new(""));
+        let new = self.create_file(&name)?;
+        let own = new.metadata()?.uid();
+        self.remove(&name, &new)?;
+        Ok(own == owner)
+    }
+
+    /// Removes a directory in which earlier versions kept unfinished files, if nothing else is in it and no
+    /// such version uses it. Returns whether it did.
+    #[cfg(target_os = "linux")]
+    pub(super) fn remove_old_container(&self, name: &OsStr) -> io::Result<bool> {
+        use std::os::unix::{fs::MetadataExt, io::AsRawFd};
+        const FILES: [&[u8]; 4] = [b"payload.download", b"resume.digest", b"resume.digest.tmp", b"claim.download.lock"];
+        let open = |parent: &File, name: &std::ffi::CStr| {
+            super::unix_open_directory_at_no_follow(parent.as_raw_fd(), name, None)
         };
-        owner().unwrap_or(false)
+        let name = super::cstring_from_os_str(name, "directory of unfinished files")?;
+        let container = open(&self.0, &name)?;
+        if !self.is_own_user(container.metadata()?.uid())? { return Ok(false); }
+        // The locks stay until everything is removed.
+        let mut files = Vec::new();
+        for entry in super::unix_directory_entry_names(&container)? {
+            let is_key = entry.as_bytes().len() == 64 && entry.as_bytes().iter().all(u8::is_ascii_hexdigit);
+            if entry.as_bytes() == b"identity" {
+                files.push((container.try_clone()?, entry.clone(), super::open_regular_child(&container, &entry)?));
+            } else if is_key {
+                let directory = open(&container, &entry)?;
+                for entry in super::unix_directory_entry_names(&directory)? {
+                    let file = super::open_regular_child(&directory, &entry)?;
+                    if !FILES.contains(&entry.as_bytes()) || !super::try_lock(&file) { return Ok(false); }
+                    files.push((directory.try_clone()?, entry, file));
+                }
+            } else {
+                return Ok(false);
+            }
+        }
+        for (directory, entry, _) in &files {
+            if unsafe { libc::unlinkat(directory.as_raw_fd(), entry.as_ptr(), 0) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        let container = open(&self.0, &name)?;
+        super::unix_remove_directory_tree(&self.0, name, container, true)?;
+        Ok(true)
     }
 
     /// What has this name. Fails if that is a directory.

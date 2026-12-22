@@ -2046,6 +2046,13 @@ impl<T: InvokeUiSession> Remote<T> {
     async fn handle_msg_from_ui(&mut self, data: Data, peer: &mut Stream) -> bool {
         match data {
             Data::Close => {
+                // The user has ended the session on purpose: what arrived of an unfinished file is
+                // removed. After a lost connection it stays, and the next one can continue there.
+                for job in &mut self.write_jobs {
+                    if let Err(error) = job.retire_current_file_state() {
+                        log::warn!("cannot remove an unfinished file: {error}");
+                    }
+                }
                 self.send_close_reason(peer, "").await;
                 return false;
             }

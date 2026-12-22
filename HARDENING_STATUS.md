@@ -20010,9 +20010,11 @@ guard only against another local account that changes names while a privileged r
 4. *Resume* takes the part with the same key if nobody else has it open, it has one name, and it
    belongs to this account or to the one owner that all files there have. The sender compares a hash
    of the content. Everything else starts over.
-5. *Leftovers.* A lost connection leaves the part. Cancellation and failure remove it. Parts of an
-   earlier version of the same file, and parts older than seven days, are removed when the next
-   file is received in that directory.
+5. *Leftovers.* Failure, cancellation and the deliberate end of a session remove the part. A lost
+   connection, a crash and a pulled stick leave it, so that the transfer can continue. The next
+   transfer into that directory removes parts of an earlier version of the same file, parts older
+   than one day, and the `.rustdesk-receive-…` directories of earlier versions if they hold nothing
+   else and nobody uses them.
 
 Missing permissions, owners, locks, directory synchronization and times are no reason to refuse. The
 file gets the permissions of any new file of this user, as with `cp` and as in the original; the

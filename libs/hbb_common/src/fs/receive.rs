@@ -28,7 +28,7 @@ use std::{
 
 const PART_SUFFIX: &str = ".rustdesk.part";
 /// Parts that nobody has continued for this long are removed.
-const PART_LIFETIME: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const PART_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Where a file goes: `name` as the sender calls it, below `base`, which the user has selected. For a
 /// single file `name` is empty and `base` is the whole path.
@@ -84,6 +84,12 @@ fn is_part_name(name: &OsStr) -> bool {
         .is_some_and(|(_, key)| key.len() == 16 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
+#[cfg(target_os = "linux")]
+fn is_old_container_name(name: &OsStr) -> bool {
+    name.to_str().and_then(|name| name.strip_prefix(".rustdesk-receive-"))
+        .is_some_and(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
 /// The part of an earlier attempt, if it can be continued: nobody writes it, and no other account can
 /// have put it there.
 fn open_saved(folder: &Folder, part: &OsStr) -> Option<File> {
@@ -103,6 +109,14 @@ fn open_saved(folder: &Folder, part: &OsStr) -> Option<File> {
 fn remove_leftovers(folder: &Folder, name: &OsStr) -> io::Result<()> {
     let of_this_file = format!("{}.", name.to_string_lossy());
     for part in folder.names()? {
+        #[cfg(target_os = "linux")]
+        if is_old_container_name(&part) {
+            match folder.remove_old_container(&part) {
+                Ok(true) => {}
+                Ok(false) => log::info!("{part:?} is in use or has other files in it"),
+                Err(error) => log::warn!("cannot remove {part:?}: {error}"),
+            }
+        }
         if !is_part_name(&part) { continue; }
         let Some(file) = open_saved(folder, &part) else { continue };
         let age = file.metadata()?.modified().ok()
@@ -475,6 +489,35 @@ mod tests {
         receive(&dir.file("file"), b"abcdef").unwrap();
         assert!(!dir.part("old").exists() && !version.exists() && dir.part("new").exists());
         assert_eq!(dir.names().len(), 6);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn directories_of_earlier_versions_disappear_unless_they_hold_something_else() {
+        let dir = Dir::new();
+        let container = |id: char| dir.0.join(format!(".rustdesk-receive-{}", id.to_string().repeat(32)));
+        let key = "c".repeat(64);
+        for id in ['a', 'b', 'd', 'e'] {
+            std::fs::create_dir_all(container(id).join(&key)).unwrap();
+            std::fs::write(container(id).join("identity"), b"x").unwrap();
+            for name in ["payload.download", "resume.digest", "claim.download.lock"] {
+                std::fs::write(container(id).join(&key).join(name), b"x").unwrap();
+            }
+        }
+        // One is empty, one has a foreign file, one is a link, one is in use.
+        std::fs::create_dir(container('f')).unwrap();
+        std::fs::write(container('b').join(&key).join("letter"), b"x").unwrap();
+        symlink(container('b'), container('9')).unwrap();
+        let lock = File::open(container('d').join(&key).join("claim.download.lock")).unwrap();
+        assert!(super::super::try_lock(&lock));
+        receive(&dir.file("file"), b"abcdef").unwrap();
+        assert!(!container('a').exists() && !container('e').exists() && !container('f').exists());
+        assert!(container('b').join(&key).join("payload.download").exists());
+        assert!(std::fs::symlink_metadata(container('9')).is_ok());
+        assert!(container('d').join(&key).join("payload.download").exists());
+        drop(lock);
+        receive(&dir.file("file"), b"abcdef").unwrap();
+        assert!(!container('d').exists());
     }
 
     #[test]

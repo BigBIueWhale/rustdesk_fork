@@ -4286,7 +4286,7 @@ mod tests {
         if missing {
             std::fs::rename(&first, temp.join("displaced.zip")).unwrap();
         } else {
-            std::fs::OpenOptions::new().write(true).open(&first).unwrap().set_len(6).unwrap();
+            std::fs::OpenOptions::new().write(true).open(&first).unwrap().set_len(2).unwrap();
         }
         (jobs, first, next, parked)
     }
@@ -4344,7 +4344,7 @@ mod tests {
                     match cm_read_tick_native_response(&mut rx, &mut sender, &mut peer).await {
                         ipc::CmFileResponseKind::ReadError { id: 501, generation: 7, file_num: 0, error, continues: false } => {
                             assert!(!error.is_empty());
-                            if !missing { assert!(error.contains("source length changed")); }
+                            if !missing { assert!(error.contains("it became shorter")); }
                         }
                         response => panic!("wrong exact failed-job response: {response:?}"),
                     }

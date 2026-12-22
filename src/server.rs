@@ -35,9 +35,15 @@ pub mod audio_service;
 pub mod terminal_helper;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod terminal_service;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod clipboard_service;
+// A controlled phone does not send its clipboard yet (HARDENING_STATUS.md, "Clips from a phone").
+#[cfg(target_os = "android")]
+mod clipboard_service {
+    pub use crate::clipboard::CLIPBOARD_NAME as NAME;
+}
 cfg_if::cfg_if! {
 if #[cfg(not(target_os = "ios"))] {
-mod clipboard_service;
 #[cfg(target_os = "linux")]
 pub(crate) mod wayland;
 // R-X13 (§8): the uinput + rdp_input injection modules are EXCISED — Wayland uinput (the cross-uid
@@ -736,6 +742,7 @@ fn new_with_audio(
             #[cfg(target_os = "android")]
             android_generation.get(),
         )));
+        #[cfg(not(target_os = "android"))]
         server.add_service(Box::new(clipboard_service::new(
             clipboard_service::NAME.to_owned(),
         )));

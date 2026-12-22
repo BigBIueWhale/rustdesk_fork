@@ -34,21 +34,17 @@ private const val EXTRA_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE"
 class RdClipboardManager(private val clipboardManager: ClipboardManager) {
     private val logTag = "RdClipboardManager"
 
-    /** The user has returned to the viewer ([isClient]), or sends this phone's clip to its peers. */
-    fun syncClipboard(isClient: Boolean) {
+    /** The user has returned to the viewer. */
+    fun offerToViewerSession() {
         try {
-            if (isClient) {
-                offerToViewerSession()
-            } else {
-                clipboardManager.primaryClip?.let { serialize(it) }?.let { FFI.onClipboardUpdate(it) }
-            }
+            offerNewClip()
         } catch (e: RuntimeException) {
             // The clipboard service failed, or another app's clip is malformed.
             Log.e(logTag, "Failed to read the clipboard", e)
         }
     }
 
-    private fun offerToViewerSession() {
+    private fun offerNewClip() {
         val description = clipboardManager.primaryClipDescription ?: return
         if (!description.hasMimeType("text/*") || !maySendUnasked(description)) {
             return

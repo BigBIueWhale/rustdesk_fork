@@ -30,6 +30,11 @@ pub use platform::{ClearExtLinux, GetExtLinux, LinuxClipboardKind, SetExtLinux};
 #[cfg(windows)]
 pub use platform::SetExtWindows;
 
+/// Decodes a PNG from an untrusted source, within the limits that apply to reading the clipboard.
+pub fn decode_png(png: &[u8]) -> Result<ImageRgba<'static>, Error> {
+	pixels::from_png(png, item::Room::new())
+}
+
 /// The OS independent struct for accessing the clipboard.
 ///
 /// Any number of `Clipboard` instances are allowed to exist at a single point in time. Note however
@@ -197,6 +202,14 @@ impl Clipboard {
 		formats: &[ClipboardFormat],
 	) -> Result<Option<Vec<ClipboardData>>, Error> {
 		self.get().platform.formats(Some(item::Mark { name: mark, is_ours }), formats)
+	}
+
+	/// Whether the application itself has set the clipboard, with the special format `mark`. This asks
+	/// only the system and reads nothing, so the answer is there at once.
+	///
+	/// On Windows and Wayland, which do not tell the owner, it is whether the clipboard has the format.
+	pub fn is_set_by_us(&mut self, mark: &str) -> bool {
+		self.platform.is_set_by_us(mark)
 	}
 
 	pub fn set_formats(&mut self, data: &[ClipboardData]) -> Result<(), Error> {

@@ -178,21 +178,29 @@ pub fn nested_destination(
 }
 
 /// Checks every name in the recursive listing of a transferred item.
-pub fn check_listed_files(files: &[FileEntry], from: PathStyle, to: PathStyle) -> ResultType<()> {
+pub fn refused_files(
+    files: &[FileEntry],
+    from: PathStyle,
+    to: PathStyle,
+) -> ResultType<Vec<(usize, String)>> {
+    let mut refused = Vec::new();
     // A transferred file is listed once, with no name relative to itself.
     if matches!(files, [file] if file.name.is_empty()) {
-        return Ok(());
+        return Ok(refused);
     }
-    for file in files {
+    for (index, file) in files.iter().enumerate() {
         for name in file.name.split(from.separators()) {
-            // One name stops the whole item, so say which file it belongs to.
-            to.check_name(name).map_err(|error| PathError::Listed {
+            PathStyle::Unix.check_name(name).map_err(|error| PathError::Listed {
                 path: reported(&file.name),
                 error: Box::new(error),
             })?;
         }
+        let refusal = file.name.split(from.separators()).find_map(|name| to.check_name(name).err());
+        if let Some(error) = refusal {
+            refused.push((index, error.to_string()));
+        }
     }
-    Ok(())
+    Ok(refused)
 }
 
 #[cfg(test)]
@@ -364,7 +372,7 @@ mod tests {
     fn listed_files_are_checked_component_by_component() {
         let check = |names: &[&str], from, to| {
             let files: Vec<_> = names.iter().map(|name| entry(name)).collect();
-            check_listed_files(&files, from, to).is_ok()
+            refused_files(&files, from, to).map_or(false, |refused| refused.is_empty())
         };
         assert!(check(&[], Unix, Unix));
         assert!(check(&[""], Unix, Unix));
@@ -394,13 +402,12 @@ mod tests {
         assert!(error.starts_with("\"\\u{202e}\\n"), "{}", error);
         assert!(error.chars().count() < 400, "{}", error);
 
-        let error = check_listed_files(&[entry("ok"), entry("drivers/i2c/aux.c")], Unix, Windows)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.starts_with("\"drivers/i2c/aux.c\" cannot be transferred: \"aux.c\""),
-            "{}",
-            error
-        );
+        // A name that only the receiving system refuses does not stop the other files.
+        let files = [entry("ok"), entry("drivers/i2c/aux.c"), entry("a:b/c"), entry("d")];
+        let refused = refused_files(&files, Unix, Windows).unwrap();
+        assert_eq!(refused.iter().map(|(index, _)| *index).collect::<Vec<_>>(), [1, 2]);
+        assert!(refused[0].1.contains("aux.c"), "{}", refused[0].1);
+        let error = refused_files(&[entry("ok"), entry("d/../a")], Unix, Windows).unwrap_err().to_string();
+        assert!(error.starts_with("\"d/../a\" cannot be transferred"), "{}", error);
     }
 }

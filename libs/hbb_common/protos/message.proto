@@ -74,7 +74,8 @@ message LoginRequest {
   // parsed), so the LoginRequest carries NO second password credential on the wire. The viewer always sent
   // it empty and the responder's non-empty branch was dead code; tag 2 is reserved (not reused), with
   // os_login's 12 and hwid's 14 — so neither side can speak a second credential (R-A6 greps it absent).
-  reserved 2, 9, 12, 14;
+  // Tag 17 was the sender's picture; the receiver's image decoders are no place for a peer's bytes.
+  reserved 2, 9, 12, 14, 17;
   string my_id = 4;
   string my_name = 5;
   OptionMessage option = 6;
@@ -94,10 +95,11 @@ message LoginRequest {
   // R-S18 / Appendix C #22: the stable device-fingerprint `hwid` (field 14) is deleted — the viewer
   // no longer auto-sends it (a credential-harvest vector for a malicious/substituted peer) and
   // nothing reads it. Field number 14 is left retired (not reused) to avoid wire-tag confusion.
-  string avatar = 17;
   // Version 1 acknowledges an exact {display, generation} after keyed parse and before decode.
   // The retired displayless acknowledgement tag 9 remains reserved above.
   uint32 video_frame_receipt_version = 18;
+  // Not zero if the sender takes ClipboardPart, and makes what its programs need from a PNG.
+  uint32 clipboard_parts_version = 19;
 }
 
 message Terminal {
@@ -144,6 +146,8 @@ message PeerInfo {
   WindowsSessions windows_sessions = 13;
   // The controlled side echoes the exact receipt contract selected for this video session.
   uint32 video_frame_receipt_version = 14;
+  // As in LoginRequest.
+  uint32 clipboard_parts_version = 15;
 }
 
 message WindowsSession {  
@@ -362,6 +366,28 @@ message Clipboard {
 
 message MultiClipboards { repeated Clipboard clipboards = 1; }
 
+// A piece of an encoded MultiClipboards that is too large for one message. The pieces of a clip follow each other
+// in order, with other messages between them. Sent only to a peer that announced clipboard_parts_version.
+message ClipboardPart {
+  uint32 clip = 1; // Another value starts another clip, and the unfinished one is dropped.
+  uint64 size = 2; // Of the whole clip.
+  bytes data = 3;
+  // The parts make up the compressed format_data of a CliprdrServerFormatDataResponse instead of
+  // MultiClipboards.
+  bool file_list = 4;
+}
+
+// What two computers tell each other about a copy beside the copy itself.
+message ClipboardNews {
+  enum Kind {
+    Copied = 0;       // By the viewer: something was copied and is being read. A paste should wait for it.
+    Nothing = 1;      // By the viewer: what was copied has nothing to send.
+    PasteWaits = 2;   // By the host, again and again: a paste waits for the copy.
+    PasteDropped = 3; // By the host: the copy did not come, so nothing was pasted.
+  }
+  Kind kind = 1;
+}
+
 enum FileType {
   Dir = 0;
   DirLink = 2;
@@ -466,6 +492,8 @@ message FileTransferError {
   int32 id = 1;
   string error = 2;
   sint32 file_num = 3;
+  // Only this file failed, or files that are not in the list if file_num is negative.
+  bool transfer_continues = 4;
 }
 
 message FileTransferSendRequest {
@@ -1002,5 +1030,7 @@ message Message {
     TerminalAction terminal_action = 31;
     TerminalResponse terminal_response = 32;
     VideoFrameReceipt video_frame_receipt = 33;
+    ClipboardPart clipboard_part = 34;
+    ClipboardNews clipboard_news = 35;
   }
 }

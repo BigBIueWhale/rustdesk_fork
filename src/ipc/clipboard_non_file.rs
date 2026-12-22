@@ -182,7 +182,7 @@ mod tests {
                     ..Default::default()
                 },
                 Clipboard {
-                    content, compress, format: format.into(), width: 4096, height: 4096,
+                    content, compress, format: format.into(), width: 4096, height: 16384,
                     ..Default::default()
                 },
             ];
@@ -193,7 +193,8 @@ mod tests {
             let refused = result.is_none();
             let unchanged = original[0].content.iter().all(|byte| *byte == b'a')
                 && if compress {
-                    hbb_common::compress::try_decompress(&original[1].content).unwrap().as_slice() == raw.as_ref()
+                    hbb_common::compress::try_decompress_with_limit(&original[1].content, raw.len())
+                        .unwrap().as_slice() == raw.as_ref()
                 } else { original[1].content == raw };
             println!("CLIPBOARD_AGGREGATE_CASE=observed case={case} remaining={remaining} excess_allocations={excess_allocations} refused={refused} unchanged={unchanged}");
             failures += usize::from(!refused || !unchanged || excess_allocations != 0);

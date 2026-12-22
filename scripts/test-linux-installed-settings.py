@@ -1188,6 +1188,15 @@ def user_recording_options():
     return digest(path)
 
 
+def update_ended():
+    """Wait for the observer with which the package restarts the service after an update."""
+    deadline = time.monotonic() + 90
+    while run(['/usr/bin/systemctl', 'list-units', '--all', '--plain', '--no-legend', 'rustdesk-update-*']).strip():
+        if time.monotonic() >= deadline:
+            raise RuntimeError('the observer of a package update did not end')
+        time.sleep(0.1)
+
+
 def service_absent():
     properties = dict(line.split('=', 1) for line in run([
         '/usr/bin/systemctl', 'show', 'rustdesk.service',
@@ -2397,7 +2406,7 @@ def concurrent_stop_scenario(receiver, probe_sha, archive, network_before):
     package_unit()
     package_env = {**ENV, 'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'DEBIAN_FRONTEND': 'noninteractive'}
     clients, retained_logs, pidfds = [], [], {}
-    trace = reference = replacement = None
+    trace = reference = stop = None
 
     def payload_identity():
         return {str(path): {'device': path.stat().st_dev, 'inode': path.stat().st_ino}
@@ -2449,8 +2458,8 @@ def concurrent_stop_scenario(receiver, probe_sha, archive, network_before):
                 or receiver.child_record() != record or receiver.credential() != first_value
                 or user_credential() != profile):
             raise RuntimeError('queued changes lost pending ownership, durable ordering or profile isolation')
-        if replacement is not None and (replacement.poll() is not None or payload_identity() != payload_before):
-            raise RuntimeError('package replacement advanced before admitted credential changes drained')
+        if stop is not None and stop.poll() is not None:
+            raise RuntimeError('service stop ended before admitted credential changes drained')
         for tid in trace.attached:
             proc = Path(f'/proc/{record["pid"]}/task/{tid}')
             status = dict(line.split(':', 1) for line in (proc / 'status').read_text().splitlines() if ':' in line)
@@ -2494,11 +2503,10 @@ def concurrent_stop_scenario(receiver, probe_sha, archive, network_before):
             while time.monotonic() - began < 2:
                 held()
                 time.sleep(0.02)
-            # Dpkg's real prerm must wait for the service drain before unpacking.
-            # Separate configuration exposes the stopped state without a fixture restart.
-            replacement = subprocess.Popen(['/usr/bin/dpkg', '--unpack', str(archive)], env=package_env,
-                                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                           stderr=subprocess.STDOUT, text=True)
+            # The stop must wait for the service drain, as the restart after an update does.
+            stop = subprocess.Popen(['/usr/bin/systemctl', 'stop', 'rustdesk.service'], env=ENV,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True)
             stopping_at = time.monotonic()
             while True:
                 held()
@@ -2508,7 +2516,7 @@ def concurrent_stop_scenario(receiver, probe_sha, archive, network_before):
                         and root_log.count(b'R-T9: graceful shutdown initiated') == 1):
                     break
                 if time.monotonic() - stopping_at > 3:
-                    raise RuntimeError('package replacement did not initiate actual service shutdown')
+                    raise RuntimeError('systemctl did not initiate actual service shutdown')
                 time.sleep(0.05)
             # A fresh caller must not enter the closed admission queue.
             late, late_identity = launch('Post-stop-must-not-apply-2026!')
@@ -2528,9 +2536,7 @@ def concurrent_stop_scenario(receiver, probe_sha, archive, network_before):
             print('LINUX_INSTALLED_SETTINGS_STOP_PENDING=' + json.dumps({**record,
                   'requesters': [first_identity, second_identity], 'threads': sorted(trace.attached),
                   'seconds_after_stop': time.monotonic() - stopping_at, 'unit': current,
-                  'durable': first_value, 'profile_unchanged': True,
-                  'package': {'pid': replacement.pid, 'archive_sha256': digest(archive),
-                              'payload_before': payload_before}}, sort_keys=True), flush=True)
+                  'durable': first_value, 'profile_unchanged': True}, sort_keys=True), flush=True)
             resumed_at = time.monotonic()
             trace.release()
             results = []
@@ -2540,18 +2546,9 @@ def concurrent_stop_scenario(receiver, probe_sha, archive, network_before):
                     raise RuntimeError('admitted change lacked Applied after the shutdown barrier: '
                                        + repr((client.returncode, stdout[-4096:], stderr[-4096:])))
                 results.append({**identity, 'exit': client.returncode, 'stdout': stdout})
-        output, _ = replacement.communicate(timeout=20)
-        if replacement.returncode != 0 or len(output) > 131072:
-            raise RuntimeError('package unpack did not complete after credential drain: ' + output[-8192:])
-        package_status = run(['/usr/bin/dpkg-query', '--show', '--showformat=${Status}', 'rustdesk'])
-        payload_after = payload_identity()
-        if package_status != 'install ok unpacked' or any(
-                payload_after[path] == identity for path, identity in payload_before.items()):
-            raise RuntimeError('package did not replace every executable payload after draining')
-        print('LINUX_DEBIAN_STOP_UNPACK=' + json.dumps({
-            'pid': replacement.pid, 'exit': replacement.returncode, 'output': output,
-            'status': package_status, 'payload_before': payload_before, 'payload_after': payload_after,
-        }, sort_keys=True), flush=True)
+        output, _ = stop.communicate(timeout=20)
+        if stop.returncode != 0 or output:
+            raise RuntimeError('service stop did not complete after credential drain: ' + output[-8192:])
         deadline = resumed_at + 20
         while (any(not select.select([fd], [], [], 0)[0] for fd in pidfds.values())
                or Path('/sys/fs/cgroup/system.slice/rustdesk.service').exists()):
@@ -2578,12 +2575,19 @@ def concurrent_stop_scenario(receiver, probe_sha, archive, network_before):
               'durable': final_value, 'processes_reaped': identities, 'profile_unchanged': True,
               'root_log': log_snapshot}, sort_keys=True), flush=True)
         reference.close()
-        output = run(['/usr/bin/dpkg', '--configure', 'rustdesk'], env=package_env, timeout=45)
-        print('LINUX_DEBIAN_STOP_CONFIGURE=' + json.dumps({'exit': 0, 'output': output}, sort_keys=True), flush=True)
+        output = run(['/usr/bin/dpkg', '--install', str(archive)], env=package_env, timeout=45)
+        update_ended()
+        payload_after = payload_identity()
+        if any(payload_after[path] == identity for path, identity in payload_before.items()):
+            raise RuntimeError('package did not replace every executable payload')
+        print('LINUX_DEBIAN_STOP_INSTALL=' + json.dumps({
+            'exit': 0, 'output': output, 'archive_sha256': digest(archive),
+            'payload_before': payload_before, 'payload_after': payload_after,
+        }, sort_keys=True), flush=True)
         package_unit()
         if (run(['/usr/bin/dpkg-query', '--show', '--showformat=${Status}', 'rustdesk']) != 'install ok installed'
                 or run(['/usr/bin/dpkg', '--verify', 'rustdesk'])):
-            raise RuntimeError('drained package replacement is not configured and intact')
+            raise RuntimeError('package installed after the drain is not configured and intact')
         recovered = receiver.ready(serving=True)
         for pid in (recovered['supervisor'], recovered['pid']):
             package_process(pid)
@@ -2606,9 +2610,9 @@ def concurrent_stop_scenario(receiver, probe_sha, archive, network_before):
                     trace.release()
         finally:
             try:
-                if replacement is not None:
-                    replacement.communicate(timeout=45)
-                    replacement.stdout.close()
+                if stop is not None:
+                    stop.communicate(timeout=45)
+                    stop.stdout.close()
                 for client in clients:
                     if client.poll() is None:
                         client.kill()

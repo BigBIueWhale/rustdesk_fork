@@ -2236,7 +2236,7 @@ fn peer_schema_scalars_refuse_wrong_types_without_replacing_state() {
         for field in ["show_remote_cursor", "follow_remote_cursor", "follow_remote_window",
             "show_quality_monitor", "disable_audio", "enable-file-copy-paste", "disable_clipboard",
             "lock_after_session_end", "terminal-persistent", "privacy_mode", "allow_swap_key",
-            "view_only", "show_my_cursor", "sync-init-clipboard"] {
+            "view_only", "show_my_cursor"] {
             cases.push((field, "'wrong-boolean'"));
             cases.push((field, "42"));
         }

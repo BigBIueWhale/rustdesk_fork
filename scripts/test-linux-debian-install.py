@@ -43,6 +43,12 @@ def command(arguments, phase, timeout=180, expected=0):
         'tail': output[-8192:].decode('utf-8', errors='replace'),
     }, sort_keys=True), flush=True)
     require(result.returncode == expected, f'package command exit differs: {phase}')
+    # An update restarts the service after dpkg has ended.
+    deadline = time.monotonic() + 90
+    while subprocess.run(['/usr/bin/systemctl', 'list-units', '--all', '--plain', '--no-legend', 'rustdesk-update-*'],
+                         env=ENV, capture_output=True, timeout=10, check=True).stdout.strip():
+        require(time.monotonic() < deadline, f'the observer of a package update did not end: {phase}')
+        time.sleep(0.1)
     return result.stdout.decode('utf-8')
 
 
@@ -859,8 +865,8 @@ def main(source, prepared, app_input, manifest_sha, commit, probe_sha, agent_arc
               'purge=retired cleanup=joined', flush=True)
     elif settings_mode == 'concurrent-stop':
         print(f'LINUX_DEBIAN_CONCURRENT_STOP_NATIVE=pass cases=3 app_commit={commit} manifest_sha256={manifest_sha} '
-              'dependencies=apt-checked install=dpkg replace=unpack-configure clients=actual-root-cli '
-              'service=actual queued=2 shutdown=package-prerm barrier=ptrace stop_deadline=extended '
+              'dependencies=apt-checked install=dpkg replace=install clients=actual-root-cli '
+              'service=actual queued=2 shutdown=systemctl barrier=ptrace stop_deadline=extended '
               'outcomes=Applied post_stop=refused restart=retained cpace=3 stale_refusals=1 '
               'reinstall=same-version remove=preserved purge=retired cleanup=joined', flush=True)
     elif settings_mode == 'admin-failure':

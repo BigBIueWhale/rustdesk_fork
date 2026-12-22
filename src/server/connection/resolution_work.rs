@@ -8,10 +8,6 @@ const PENDING: u8 = 0;
 const ADMITTED: u8 = 1;
 const CANCELLED: u8 = 2;
 
-pub(super) trait ResolutionWorkOwner: Send + 'static {
-    fn fail_closed(&self, error: String);
-}
-
 pub(super) struct ResolutionWork<T = ()> {
     admission: Arc<AtomicU8>,
     supervisor: tokio::task::JoinHandle<Result<T, String>>,
@@ -19,7 +15,7 @@ pub(super) struct ResolutionWork<T = ()> {
 
 impl<T: Send + 'static> ResolutionWork<T> {
     pub(super) fn start(
-        owner: impl ResolutionWorkOwner,
+        owner: impl Send + 'static,
         action: impl FnOnce() -> Result<T, String> + Send + 'static,
     ) -> Self {
         let admission = Arc::new(AtomicU8::new(PENDING));
@@ -34,11 +30,7 @@ impl<T: Send + 'static> ResolutionWork<T> {
                 }
                 let result = match catch_unwind(AssertUnwindSafe(action)) {
                     Ok(result) => result,
-                    Err(_) => {
-                        let error = "resolution worker panicked during native execution".to_owned();
-                        owner.fail_closed(error.clone());
-                        Err(error)
-                    }
+                    Err(_) => Err("resolution worker panicked during native execution".to_owned()),
                 };
                 if let Err(error) = &result {
                     log::error!("Resolution work failed: {error}");
@@ -92,9 +84,6 @@ mod tests {
     use std::sync::mpsc;
 
     struct Owner(tokio::sync::oneshot::Sender<()>);
-    impl ResolutionWorkOwner for Owner {
-        fn fail_closed(&self, error: String) { panic!("unexpected native failure: {error}"); }
-    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn r_s11iu_resolution_supervisor_abort_keeps_native_owner() {

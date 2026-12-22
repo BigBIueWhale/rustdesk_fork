@@ -11,8 +11,6 @@ import tempfile
 
 
 def build(output):
-    if os.getuid() == 0 or not Path("/.dockerenv").is_file():
-        raise RuntimeError("native XDO compilation requires the isolated nonroot container")
     output = Path(output)
     if not output.is_absolute() or output.name != "libxdo.so.3":
         raise RuntimeError("native XDO output must be an absolute versioned library path")

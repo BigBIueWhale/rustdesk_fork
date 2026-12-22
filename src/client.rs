@@ -1,5 +1,6 @@
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::clipboard::clipboard_listener;
+use crate::clipboard::wire;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::ui_session_interface::{RdpLaunchCommand, SavedPortForwardRequest};
 use async_trait::async_trait;
@@ -198,6 +199,8 @@ impl std::fmt::Display for ViewerKeyingError {
             Self::Handshake(hbb_common::cpace::HandshakeError::Pake) => {
                 "The secure connection could not be established. Please try again."
             }
+            // `check_if_retry` lets the viewer try again after this. A weak link can cause it, and a
+            // flood of strangers at the other computer.
             Self::Handshake(hbb_common::cpace::HandshakeError::Io) => {
                 "The connection was lost while it was being established. Please try again."
             }
@@ -682,6 +685,7 @@ impl Client {
             .spawn(move || {
                 let mut handler = ClientClipboardHandler {
                     ctx: None,
+                    is_announced: false,
                     #[cfg(not(feature = "flutter"))]
                     client_clip_ctx: context,
                 };
@@ -848,6 +852,8 @@ impl ClipboardState {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 struct ClientClipboardHandler {
     ctx: Option<crate::clipboard::ClipboardContext>,
+    /// The peers were told of a copy, and not yet what came of it.
+    is_announced: bool,
     #[cfg(not(feature = "flutter"))]
     client_clip_ctx: Option<ClientClipboardContext>,
 }
@@ -883,15 +889,34 @@ impl ClientClipboardHandler {
         }
     }
 
+    /// Something was copied. The peers hear of that at once, because it can take seconds to read it, and the
+    /// user may press the keys for pasting before. What a peer has copied and we have put here is no news.
     fn check_clipboard(&mut self) {
+        let changes = clipboard_listener::changes();
+        if !crate::clipboard::is_set_by_us(&mut self.ctx) {
+            self.tell_all(clipboard_news::Kind::Copied, true);
+            self.is_announced = true;
+        }
+        let announced_files = self.send_clipboard();
+        // If it has changed again, a paste goes on waiting for what comes now. That can also be a clip that
+        // we have put here ourselves, and then the announcement before it still needs an answer.
+        if self.is_announced && clipboard_listener::changes() == changes {
+            self.tell_all(clipboard_news::Kind::Nothing, !announced_files);
+            self.is_announced = false;
+        }
+    }
+
+    /// Returns whether files were announced. Whoever may have them waits for them now.
+    fn send_clipboard(&mut self) -> bool {
         #[cfg(feature = "unix-file-copy-paste")]
         if let Some(urls) = check_clipboard_files(&mut self.ctx, ClipboardSide::Client, false) {
             if !urls.is_empty() {
                 #[cfg(target_os = "macos")]
                 if crate::clipboard::is_file_url_set_by_rustdesk(&urls) {
-                    return;
+                    return false;
                 }
                 if self.is_file_required() {
+                    crate::clipboard::found_copy(None);
                     match clipboard::platform::unix::serv_files::list_local_files(&urls) {
                         Ok(files) => clipboard::announce_files_to_viewers(
                             files,
@@ -899,9 +924,10 @@ impl ClientClipboardHandler {
                         ),
                         Err(e) => {
                             log::error!("Failed to list clipboard files: {}", e);
+                            return false;
                         }
                     }
-                    return;
+                    return true;
                 }
             }
         }
@@ -909,6 +935,21 @@ impl ClientClipboardHandler {
         if let Some(msg) = check_clipboard(&mut self.ctx, ClipboardSide::Client, false) {
             if self.is_text_required() {
                 self.send_msg(msg);
+            }
+        }
+        false
+    }
+
+    /// Tells the peers about a copy, also those that may have files if `file_peers` is set.
+    fn tell_all(&self, kind: clipboard_news::Kind, file_peers: bool) {
+        #[cfg(feature = "flutter")]
+        crate::flutter::tell_about_copy(kind, file_peers);
+        #[cfg(not(feature = "flutter"))]
+        if let Some(ctx) = &self.client_clip_ctx {
+            if ctx.cfg.waits_for_copy(file_peers) {
+                if let Err(err) = ctx.tx.send(Data::Message(wire::news(kind))) {
+                    log::debug!("clipboard news outlived its viewer round: {err}");
+                }
             }
         }
     }
@@ -1321,6 +1362,8 @@ impl VideoHandler {
         self.rgb.set_align(crate::get_dst_align_rgba());
         let format = format.unwrap_or(self.decoder.format());
         self.decoder = Decoder::new(format, None);
+        // The next picture makes it anew. The display may have been left for good.
+        self.rgb.raw = Vec::new();
     }
 
 }
@@ -2369,7 +2412,6 @@ impl LoginConfigHandler {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let my_id = Config::get_id();
         let pure_id = self.id.clone();
-        let avatar = get_builtin_option(keys::OPTION_AVATAR).trim().to_owned();
         let mut display_name = get_builtin_option(keys::OPTION_DISPLAY_NAME)
             .trim()
             .to_owned();
@@ -2414,7 +2456,6 @@ impl LoginConfigHandler {
             // are gone; and the OSLogin field (12) + hwid (14) are now DELETED from LoginRequest
             // (message.proto) entirely, so neither can be encoded on the wire. R-S18's symmetric
             // removal is complete.
-            avatar,
             video_frame_receipt_version: if matches!(
                 self.conn_type,
                 ConnType::DEFAULT_CONN | ConnType::VIEW_CAMERA
@@ -2423,6 +2464,7 @@ impl LoginConfigHandler {
             } else {
                 0
             },
+            clipboard_parts_version: wire::CLIPBOARD_PARTS_VERSION,
             ..Default::default()
         };
         match self.conn_type {
@@ -4088,6 +4130,10 @@ pub enum Data {
     ResetDecoder(Option<usize>),
     DisplaySelection(DisplaySelectionCommand),
     KeyboardInput(KeyboardInputCommand),
+    /// The clip in `ViewerCommandControl` is ready.
+    LargeClip,
+    /// The user is in this session, so the peer should have what was copied on another one.
+    OfferClip,
     RenameFile((i32, String, String, bool)),
     TakeScreenshot((i32, String)),
 }
@@ -4132,6 +4178,8 @@ impl KeyboardInputCommand {
 // continuing could strand remote input state or corrupt a multi-step operation. Clean close uses
 // the same out-of-band terminal plane, so it cannot wait behind a full command queue.
 const VIEWER_COMMAND_QUEUE_CAPACITY: usize = 256;
+/// A larger clip has its own place beside the queue, whose limits it could exceed.
+const LARGE_CLIP_BYTES: usize = 1024 * 1024;
 const VIEWER_COMMAND_MAX_PAYLOAD_BYTES: usize =
     hbb_common::cpace::MAX_SESSION_PACKET - hbb_common::sodiumoxide::crypto::secretbox::MACBYTES;
 const VIEWER_COMMAND_QUEUE_MAX_BYTES: usize = hbb_common::cpace::MAX_SESSION_PACKET * 2
@@ -4230,6 +4278,8 @@ enum ViewerCommandTerminal {
 }
 
 struct ViewerCommandControl {
+    /// The newest clip that is too large for the queue, whose overflow ends the session.
+    large_clip: Mutex<Option<Message>>,
     keyboard_round: uuid::Uuid,
     restart_requested: AtomicBool,
     terminal: Mutex<ViewerCommandTerminal>,
@@ -4262,6 +4312,7 @@ fn viewer_command_channel_with_limits(
     let (changed, changed_receiver) =
         hbb_common::tokio::sync::watch::channel(ViewerCommandTerminal::Open);
     let control = Arc::new(ViewerCommandControl {
+        large_clip: Mutex::new(None),
         keyboard_round: uuid::Uuid::new_v4(),
         restart_requested: AtomicBool::new(false),
         terminal: Mutex::new(ViewerCommandTerminal::Open),
@@ -4303,6 +4354,8 @@ impl Data {
             | Self::RecordScreen(_)
             | Self::NewVoiceCall
             | Self::CloseVoiceCall
+            | Self::LargeClip
+            | Self::OfferClip
             | Self::ResetDecoder(_) => Some(0),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             Self::RequestRdpLaunch(_) => Some(0),
@@ -4354,6 +4407,17 @@ impl ViewerCommandSender {
     }
 
     pub(crate) fn send(&self, data: Data) -> Result<(), ViewerCommandAdmissionError> {
+        let data = match data {
+            Data::Message(clip)
+                if wire::is_clip(&clip) && clip.compute_size() > LARGE_CLIP_BYTES as u64 =>
+            {
+                return self.send_with_commit(Data::LargeClip, || {
+                    *self.control.large_clip.lock().unwrap() = Some(clip);
+                    true
+                });
+            }
+            data => data,
+        };
         self.send_with_commit(data, || true)
     }
 
@@ -4518,6 +4582,10 @@ impl ViewerCommandSender {
 }
 
 impl ViewerCommandReceiver {
+    pub(crate) fn take_large_clip(&self) -> Option<Message> {
+        self.control.large_clip.lock().unwrap().take()
+    }
+
     fn mark_producers_gone(&self) {
         let mut terminal = self.control.terminal.lock().unwrap();
         if *terminal == ViewerCommandTerminal::Open {
@@ -4733,8 +4801,17 @@ pub fn check_if_retry(
     text: &str,
     before_first_peer_message: bool,
 ) -> bool {
+    use hbb_common::cpace::HandshakeError;
+    // These do not pass by themselves.
+    let lasting = [
+        ViewerKeyingError::CredentialDerivation,
+        ViewerKeyingError::UnsupportedTransport,
+        ViewerKeyingError::Handshake(HandshakeError::Protocol),
+        ViewerKeyingError::Handshake(HandshakeError::Pake),
+    ];
     msgtype == "error"
         && title == "Connection Error"
+        && lasting.iter().all(|error| text != error.to_string())
         && ((text.contains("10054") || text.contains("104")) && before_first_peer_message
             || (!text.to_lowercase().contains("offline")
                 && !text.to_lowercase().contains("not exist")
@@ -4957,6 +5034,11 @@ mod tests {
         ] {
             let erased = erase_type(error).expect_err("the keying failure must remain terminal");
             assert_eq!(classify_connection_error(&erased), expected, "{error:?}");
+            if expected == ConnectionErrorPresentation::Error {
+                let lost = ViewerKeyingError::Handshake(hbb_common::cpace::HandshakeError::Io);
+                let retries = check_if_retry("error", "Connection Error", &error.to_string(), true);
+                assert_eq!(retries, error == lost, "{error:?}");
+            }
         }
 
         let attacker_text = hbb_common::anyhow::anyhow!(
@@ -5185,6 +5267,33 @@ mod tests {
             receiver.recv().await,
             Some(Ok(Data::CancelJob(13)))
         ));
+    }
+
+    /// A clip larger than a message may be ended the session here.
+    #[tokio::test(flavor = "current_thread")]
+    async fn viewer_clip_of_any_size_waits_until_a_newer_one_replaces_it() {
+        let clip = |bytes| {
+            let mut message = Message::new();
+            message.set_multi_clipboards(MultiClipboards {
+                clipboards: vec![Clipboard {
+                    content: vec![0; bytes].into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+            message
+        };
+        let (sender, mut receiver) = viewer_command_channel();
+        let new = clip(100 * 1024 * 1024);
+        sender.send(Data::Message(clip(40 * 1024 * 1024))).unwrap();
+        sender.send(Data::Message(new.clone())).unwrap();
+        sender.send(Data::Message(clip(10))).unwrap();
+        assert!(matches!(receiver.recv().await, Some(Ok(Data::LargeClip))));
+        assert!(receiver.take_large_clip() == Some(new));
+        assert!(matches!(receiver.recv().await, Some(Ok(Data::LargeClip))));
+        assert!(receiver.take_large_clip().is_none());
+        // A small one keeps its place among the input.
+        assert!(matches!(receiver.recv().await, Some(Ok(Data::Message(_)))));
     }
 
     #[tokio::test(flavor = "current_thread")]

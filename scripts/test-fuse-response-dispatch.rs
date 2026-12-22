@@ -54,7 +54,9 @@ fn observe(case: &str) {
     };
     let app = format!("rustdesk-fuse-dispatch-{}", std::process::id());
     *APP_NAME.write().unwrap() = app.clone();
-    let root = Path::new("/tmp").join(&app);
+    let mount_point = fuse::get_exclude_paths(true);
+    let root = Path::new(mount_point.as_str()).parent().unwrap();
+    assert!(mount_point.contains(&app));
     assert!(!root.exists(), "probe namespace already exists");
 
     let (conn_id, _receiver, _route) = if side == ClipboardSide::Client {
@@ -117,7 +119,7 @@ fn observe(case: &str) {
         }
     }
     if root.exists() {
-        std::fs::remove_dir(&root).unwrap();
+        std::fs::remove_dir(root).unwrap();
     }
     println!("FUSE_DISPATCH_OBSERVATION=case={case} client_dir={client} host_dir={host} context=absent cleanup=removed");
 }

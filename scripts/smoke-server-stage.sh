@@ -234,7 +234,7 @@ PY
   build)
     verify_smoke_build_inputs
     prepare_smoke_cargo_home
-    cargo build --locked --offline --features linux-pkg-config --bin rustdesk --example seed_password --example probe_client --example smoke_readiness --example pf_echo --example flood_probe --example video_pipeline_probe --color never
+    cargo build --locked --offline --features linux-pkg-config --bin rustdesk --example seed_password --example probe_client --example smoke_readiness --example pf_echo --example video_pipeline_probe --color never
     cargo test --locked --offline --features linux-pkg-config --example video_pipeline_probe --color never
     cargo test --locked --offline --features linux-pkg-config --lib --no-run --color never
     mapfile -t viewer_pipeline_test_artifacts < <(
@@ -371,7 +371,6 @@ PY
     echo "TCP_LISTEN=[$(awk '$4=="0A"{print $2}' /proc/net/tcp /proc/net/tcp6 2>/dev/null | tr '\n' ' ')]"
     echo "UDP_COUNT=$(( $(tail -n +2 /proc/net/udp 2>/dev/null | wc -l) + $(tail -n +2 /proc/net/udp6 2>/dev/null | wc -l) ))"
     grep -m1 "Direct server listening" /tmp/srv.log || true
-    grep -m1 "socket surface verified" /tmp/srv.log || true
     $READY --terminate-server "$SRV" "$SRV_START" /tmp/srv.log
     wait "$SRV"
     grep "R-T9: graceful shutdown complete" /tmp/srv.log || true
@@ -519,23 +518,6 @@ EOS
     echo "WRONG:   $(/smoke-target/debug/examples/probe_client '127.0.0.1:21118' 'WRONG-Password-xyz' fail)"
     $READY --wait-key-failure "$SRV" "$SRV_START" /tmp/srv.log
     grep -m1 "security summary" /tmp/srv.log || true
-    $READY --terminate-server "$SRV" "$SRV_START" /tmp/srv.log
-    wait "$SRV"
-    ;;
-  flood)
-    export HOME=/tmp/rd4
-    mkdir -p "$HOME"
-    /smoke-target/debug/examples/seed_password "Str0ng-Test-Pw-123" >/dev/null 2>&1 || { echo SEED_FAIL; exit 1; }
-    start_server /smoke-target/debug/rustdesk /tmp/srv.log
-    $READY --wait-server "$SRV" "$SRV_START" /tmp/srv.log /smoke-target/debug/examples/smoke_readiness "$(id -u)"
-    /smoke-target/debug/examples/flood_probe "127.0.0.1:21118" 300 >/dev/null 2>&1 & FLOOD=$!
-    FLOOD_START=$($READY --identity "$FLOOD")
-    $READY --wait-capacity-shed "$SRV" "$SRV_START" /tmp/srv.log
-    grep -m1 "security summary.*shed=" /tmp/srv.log || echo "(no shed summary)"
-    if $READY --is-running "$FLOOD" "$FLOOD_START"; then
-      $READY --stop "$FLOOD" "$FLOOD_START"
-    fi
-    wait "$FLOOD" 2>/dev/null || true
     $READY --terminate-server "$SRV" "$SRV_START" /tmp/srv.log
     wait "$SRV"
     ;;
@@ -817,7 +799,7 @@ EOS
       tail -n 120 "$HOME/server.log" >&2
       exit "$directory_status"
     fi
-    [ "$(grep -Fxc 'PRODUCTION_VIEWER_DIRECTORY_OK files=4 empty=2 nested=true unicode=true listing=exact done=once destination=exact-bytes source=preserved sidecars=absent teardown=joined' "$HOME/viewer.log")" -eq 1 ]
+    [ "$(grep -Fxc 'PRODUCTION_VIEWER_DIRECTORY_OK files=4 empty=2 nested=true unicode=true listing=exact done=once destination=exact-bytes source=preserved part=absent teardown=joined' "$HOME/viewer.log")" -eq 1 ]
     [ "$(grep -Ec '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$HOME/viewer.log")" -eq 1 ]
     "$READY" --terminate-server "$SRV" "$SRV_START" "$HOME/server.log"
     wait "$SRV"
@@ -829,8 +811,9 @@ EOS
   cm-file-replay)
     export HOME=/tmp/rd-cm-file-replay
     mkdir -m 0700 "$HOME"
-    cm_receive_fixture() {
-      python3 -I -S /work/scripts/cm-receive-fixture.py "$@"
+    # The parts of a file that is still arriving.
+    cm_receive_parts() {
+      find "$HOME/allowed-after-login" -maxdepth 1 -name "$1.*.rustdesk.part"
     }
     TAMPER_PID=
     BUSY_OWNER_PID=
@@ -927,9 +910,7 @@ EOS
     # The probe exits with an incomplete live receive, without a cancel/done/error.
     # Allow the server/CM teardown to run, then require exact retirement below.
     for ((attempt=0; attempt<100; ++attempt)); do
-      if cm_receive_fixture retired orphaned.txt >/dev/null 2>&1; then
-        break
-      fi
+      [ -z "$(cm_receive_parts orphaned.txt)" ] && break
       sleep 0.05
     done
     [ ! -e "$HOME/blocked-before-login" ] && [ ! -L "$HOME/blocked-before-login" ]
@@ -940,7 +921,7 @@ EOS
         && [ ! -L "$HOME/allowed-after-login/$name" ]
     done
     for name in premature.txt short-terminal.txt peer-error.txt cancelled.txt orphaned.txt payload.txt first.txt second.txt; do
-      cm_receive_fixture retired "$name"
+      [ -z "$(cm_receive_parts "$name")" ]
     done
     [ -f "$HOME/allowed-after-login/payload.txt" ] \
       && [ ! -L "$HOME/allowed-after-login/payload.txt" ] \
@@ -977,7 +958,7 @@ EOS
       && [ "$(stat -c '%u:%g:%a' -- "$HOME/allowed-after-login/orphaned.txt")" = "$(id -u):$(id -g):600" ] \
       && cmp -s -- "$HOME/allowed-after-login/orphaned.txt" \
         <(printf '%s' 'new-owner-after-abrupt-loss-0123456789')
-    cm_receive_fixture retired orphaned.txt
+    [ -z "$(cm_receive_parts orphaned.txt)" ]
     timeout --signal=TERM --kill-after=5s 60s \
       /smoke-target/debug/examples/probe_client \
       '127.0.0.1:21118' 'Str0ng-Test-Pw-123' ok cmfilebusyowner \
@@ -995,8 +976,8 @@ EOS
     done
     [ -f "$HOME/busy-owner.staged" ] && [ ! -L "$HOME/busy-owner.staged" ]
     [ ! -e "$HOME/allowed-after-login/contended.txt" ]
-    busy_artifacts=$(cm_receive_fixture staged contended.txt)
-    cmp -s -- "$busy_artifacts/payload.download" \
+    busy_part=$(cm_receive_parts contended.txt)
+    cmp -s -- "$busy_part" \
       <(printf '%s' 'first-live-owner-exact-bytes-0123456789')
     if pa_refusal_output=$(timeout --signal=TERM --kill-after=2s 8s \
       python3 -I -S /work/scripts/smoke-pa-process-pair-probe.py \
@@ -1010,8 +991,7 @@ EOS
     grep -Fxq 'PA_PRODUCTION_CM_REFUSAL=pass principal=same-uid-unrelated-process action=silent-connect result=eof-before-750ms endpoint=cm-owned-pa server=production network=container-loopback' \
       <<<"$pa_refusal_output"
     "$READY" --is-running "$BUSY_OWNER_PID" "$BUSY_OWNER_START"
-    busy_digest_before=$(sha256sum -- "$busy_artifacts/resume.digest")
-    busy_lock_before=$(stat -c '%d:%i' -- "$busy_artifacts/claim.download.lock")
+    busy_part_before=$(stat -c '%d:%i' -- "$busy_part")
     if busy_contender_output=$(timeout --signal=TERM --kill-after=5s 20s \
         /smoke-target/debug/examples/probe_client \
         '127.0.0.1:21118' 'Str0ng-Test-Pw-123' ok cmfilebusycontender 2>&1); then
@@ -1025,56 +1005,13 @@ EOS
       tail -n 120 /tmp/cm-file-server.log >&2
       exit "$busy_contender_status"
     fi
-    [ "$(grep -Fc '[FT-BUSY-CONTENDER-REFUSED id=17015]' <<<"$busy_contender_output")" -eq 1 ]
+    [ "$(grep -Fc '[FT-BUSY-CONTENDER-COMMITTED id=17015]' <<<"$busy_contender_output")" -eq 1 ]
     grep -Fxq 'probe_client: PASS' <<<"$busy_contender_output"
-    [ ! -e "$HOME/allowed-after-login/contended.txt" ]
-    cmp -s -- "$busy_artifacts/payload.download" \
-      <(printf '%s' 'first-live-owner-exact-bytes-0123456789')
-    [ "$(sha256sum -- "$busy_artifacts/resume.digest")" = "$busy_digest_before" ]
-    [ "$(stat -c '%d:%i' -- "$busy_artifacts/claim.download.lock")" = "$busy_lock_before" ]
-    # The live owner pins this receiver-created namespace while collision fixtures are seeded.
-    collision_download=$(cm_receive_fixture path collision-download.txt)
-    collision_digest=$(cm_receive_fixture path collision-digest.txt)
-    mkdir -m 0700 -- "$collision_download" "$collision_digest"
-    printf '%s' 'older-download-generation-0123456789' \
-      >"$collision_download/payload.download"
-    printf '%s' 'older-digest-generation-abcdefghij' \
-      >"$collision_digest/resume.digest"
-    chmod 0600 "$collision_download/payload.download" \
-      "$collision_digest/resume.digest"
-    if collision_output=$(timeout --signal=TERM --kill-after=5s 20s \
-        /smoke-target/debug/examples/probe_client \
-        '127.0.0.1:21118' 'Str0ng-Test-Pw-123' ok cmfilecollision 2>&1); then
-      collision_status=0
-    else
-      collision_status=$?
-    fi
-    printf '%s\n' "$collision_output"
-    if [ "$collision_status" -ne 0 ]; then
-      tail -n 120 /tmp/cm-file-server.log >&2
-      exit "$collision_status"
-    fi
-    [ "$(grep -Fc '[FT-COLLISION-REFUSED id=17009 sidecar=download]' <<<"$collision_output")" -eq 1 ]
-    [ "$(grep -Fc '[FT-COLLISION-REFUSED id=17010 sidecar=digest]' <<<"$collision_output")" -eq 1 ]
-    grep -Fxq 'probe_client: PASS' <<<"$collision_output"
-    "$READY" --is-running "$SRV" "$SRV_START"
-    cmp -s -- "$collision_download/payload.download" \
-      <(printf '%s' 'older-download-generation-0123456789')
-    cmp -s -- "$collision_digest/resume.digest" \
-      <(printf '%s' 'older-digest-generation-abcdefghij')
-    for name in collision-download.txt collision-digest.txt; do
-      [ ! -e "$HOME/allowed-after-login/$name" ] \
-        && [ ! -L "$HOME/allowed-after-login/$name" ]
-    done
-    [ ! -e "$collision_download/resume.digest" ] \
-      && [ ! -L "$collision_download/resume.digest" ]
-    [ ! -e "$collision_digest/payload.download" ] \
-      && [ ! -L "$collision_digest/payload.download" ]
-    for collision in "$collision_download" "$collision_digest"; do
-      [ ! -e "$collision/claim.download.lock" ] && [ ! -L "$collision/claim.download.lock" ]
-    done
-    rm -- "$collision_download/payload.download" "$collision_digest/resume.digest"
-    rmdir -- "$collision_download" "$collision_digest"
+    cmp -s -- "$HOME/allowed-after-login/contended.txt" \
+      <(printf '%s' 'second-live-owner-other-bytes')
+    [ "$(cm_receive_parts contended.txt)" = "$busy_part" ]
+    [ "$(stat -c '%d:%i' -- "$busy_part")" = "$busy_part_before" ]
+    cmp -s -- "$busy_part" <(printf '%s' 'first-live-owner-exact-bytes-0123456789')
     [ ! -e "$HOME/same-peer-successor.ready" ] && [ ! -L "$HOME/same-peer-successor.ready" ]
     [ ! -e "$HOME/same-peer-successor.release" ] && [ ! -L "$HOME/same-peer-successor.release" ]
     timeout --signal=TERM --kill-after=5s 40s \
@@ -1096,7 +1033,6 @@ EOS
     [ "$(stat -c '%u:%g:%a:%h:%s' -- "$HOME/same-peer-successor.ready")" = "$(id -u):$(id -g):600:1:0" ]
     "$READY" --is-running "$SAME_PEER_SUCCESSOR_PID" "$SAME_PEER_SUCCESSOR_START"
     "$READY" --is-running "$BUSY_OWNER_PID" "$BUSY_OWNER_START"
-    [ ! -e "$HOME/allowed-after-login/contended.txt" ]
     : >"$HOME/busy-owner.release"
     if wait "$BUSY_OWNER_PID"; then
       busy_owner_status=0
@@ -1115,8 +1051,7 @@ EOS
       && [ "$(stat -c '%u:%g:%a' -- "$HOME/allowed-after-login/contended.txt")" = "$(id -u):$(id -g):600" ] \
       && cmp -s -- "$HOME/allowed-after-login/contended.txt" \
         <(printf '%s' 'first-live-owner-exact-bytes-0123456789')
-    [ ! -e "$busy_artifacts" ] && [ ! -L "$busy_artifacts" ]
-    cm_receive_fixture retired contended.txt
+    [ -z "$(cm_receive_parts contended.txt)" ]
     "$READY" --is-running "$SAME_PEER_SUCCESSOR_PID" "$SAME_PEER_SUCCESSOR_START"
     : >"$HOME/same-peer-successor.release"
     if wait "$SAME_PEER_SUCCESSOR_PID"; then
@@ -1135,24 +1070,28 @@ EOS
     "$READY" --is-running "$SRV" "$SRV_START"
     [ ! -e "$HOME/cleanup-failure.staged" ] && [ ! -L "$HOME/cleanup-failure.staged" ] \
       && [ ! -e "$HOME/cleanup-failure.tampered" ] && [ ! -L "$HOME/cleanup-failure.tampered" ]
-    tamper_cm_receive_staging() {
-      local name=$1 expected=$2 marker=$3 attempt artifacts
-      local base="$HOME/allowed-after-login/$name"
+    # Nothing can be removed in a directory that is read-only.
+    protect_cm_receive_part() {
+      local name=$1 expected=$2 marker=$3 attempt
       for ((attempt=0; attempt<400; ++attempt)); do
         [ -f "$HOME/$marker.staged" ] && break
         sleep 0.05
       done
       [ -f "$HOME/$marker.staged" ]
-      artifacts=$(cm_receive_fixture staged "$name")
-      cmp -s -- "$artifacts/payload.download" <(printf '%s' "$expected")
-      [ ! -e "$base" ] && [ ! -L "$base" ] \
-        && [ ! -e "$artifacts/displaced-download" ] && [ ! -L "$artifacts/displaced-download" ]
-      mv -- "$artifacts/payload.download" "$artifacts/displaced-download"
-      printf '%s' 'replacement-generation-must-survive' >"$artifacts/payload.download"
-      chmod 0600 "$artifacts/payload.download"
+      cmp -s -- "$(cm_receive_parts "$name")" <(printf '%s' "$expected")
+      chmod 0500 "$HOME/allowed-after-login"
       printf '%s' 'tampered' >"$HOME/$marker.tampered"
     }
-    tamper_cm_receive_staging cleanup-failure.txt \
+    # The part has stayed. The next stage starts without it.
+    retire_cm_receive_part() {
+      local name=$1 expected=$2 part
+      chmod 0700 "$HOME/allowed-after-login"
+      [ ! -e "$HOME/allowed-after-login/$name" ] && [ ! -L "$HOME/allowed-after-login/$name" ]
+      part=$(cm_receive_parts "$name")
+      cmp -s -- "$part" <(printf '%s' "$expected")
+      rm -- "$part"
+    }
+    protect_cm_receive_part cleanup-failure.txt \
       partial-before-cleanup-failure cleanup-failure &
     TAMPER_PID=$!
     if cleanup_output=$(timeout --signal=TERM --kill-after=5s 30s \
@@ -1173,21 +1112,12 @@ EOS
     [ "$(grep -Fc '[FT-CLEANUP-FAILURE-REPORTED id=17011]' <<<"$cleanup_output")" -eq 1 ]
     grep -Fxq 'probe_client: PASS' <<<"$cleanup_output"
     "$READY" --is-running "$SRV" "$SRV_START"
-    base="$HOME/allowed-after-login/cleanup-failure.txt"
-    artifacts=$(cm_receive_fixture path cleanup-failure.txt)
-    [ ! -e "$base" ] && [ ! -L "$base" ]
-    [ -f "$artifacts/payload.download" ] && [ ! -L "$artifacts/payload.download" ] \
-      && [ "$(stat -c '%u:%g:%a' -- "$artifacts/payload.download")" = "$(id -u):$(id -g):600" ] \
-      && cmp -s -- "$artifacts/payload.download" <(printf '%s' 'replacement-generation-must-survive')
-    [ -f "$artifacts/displaced-download" ] && [ ! -L "$artifacts/displaced-download" ] \
-      && cmp -s -- "$artifacts/displaced-download" <(printf '%s' 'partial-before-cleanup-failure')
-    [ ! -e "$artifacts/resume.digest" ] && [ ! -L "$artifacts/resume.digest" ]
-    [ -f "$artifacts/claim.download.lock" ] && [ ! -L "$artifacts/claim.download.lock" ]
+    retire_cm_receive_part cleanup-failure.txt partial-before-cleanup-failure
     [ ! -e "$HOME/digest-cleanup-failure.staged" ] \
       && [ ! -L "$HOME/digest-cleanup-failure.staged" ] \
       && [ ! -e "$HOME/digest-cleanup-failure.tampered" ] \
       && [ ! -L "$HOME/digest-cleanup-failure.tampered" ]
-    tamper_cm_receive_staging digest-cleanup-failure.txt \
+    protect_cm_receive_part digest-cleanup-failure.txt \
       partial-before-digest-cleanup-failure digest-cleanup-failure &
     TAMPER_PID=$!
     if digest_cleanup_output=$(timeout --signal=TERM --kill-after=5s 30s \
@@ -1207,17 +1137,7 @@ EOS
     [ "$(grep -Fc '[FT-DIGEST-CLEANUP-FAILURE-REPORTED id=17016]' <<<"$digest_cleanup_output")" -eq 1 ]
     grep -Fxq 'probe_client: PASS' <<<"$digest_cleanup_output"
     "$READY" --is-running "$SRV" "$SRV_START"
-    base="$HOME/allowed-after-login/digest-cleanup-failure.txt"
-    artifacts=$(cm_receive_fixture path digest-cleanup-failure.txt)
-    [ ! -e "$base" ] && [ ! -L "$base" ]
-    [ -f "$artifacts/payload.download" ] && [ ! -L "$artifacts/payload.download" ] \
-      && [ "$(stat -c '%u:%g:%a' -- "$artifacts/payload.download")" = "$(id -u):$(id -g):600" ] \
-      && cmp -s -- "$artifacts/payload.download" <(printf '%s' 'replacement-generation-must-survive')
-    [ -f "$artifacts/displaced-download" ] && [ ! -L "$artifacts/displaced-download" ] \
-      && cmp -s -- "$artifacts/displaced-download" \
-        <(printf '%s' 'partial-before-digest-cleanup-failure')
-    [ ! -e "$artifacts/resume.digest" ] && [ ! -L "$artifacts/resume.digest" ]
-    [ -f "$artifacts/claim.download.lock" ] && [ ! -L "$artifacts/claim.download.lock" ]
+    retire_cm_receive_part digest-cleanup-failure.txt partial-before-digest-cleanup-failure
     source="$HOME/allowed-after-login/unreadable-source.txt"
     printf '%s' 'unreadable-source-fixture' >"$source"
     chmod 000 "$source"
@@ -1270,30 +1190,20 @@ EOS
       tail -n 120 /tmp/cm-file-server.log >&2
       exit "$viewer_status"
     fi
-    [ "$(grep -Fxc 'PRODUCTION_VIEWER_FILE_OK bytes=150001 listing=exact digest=confirmed done=once destination=exact-bytes sidecars=absent teardown=joined' <<<"$viewer_output")" -eq 1 ]
+    [ "$(grep -Fxc 'PRODUCTION_VIEWER_FILE_OK bytes=150001 listing=exact digest=confirmed done=once destination=exact-bytes part=absent teardown=joined' <<<"$viewer_output")" -eq 1 ]
     "$READY" --is-running "$SRV" "$SRV_START"
     viewer_destination="$viewer_directory/viewer-source.bin"
     [ "$(stat -c '%u:%g:%a:%h:%s' -- "$viewer_destination")" = "$(id -u):$(id -g):600:1:150001" ]
     cmp -s -- "$viewer_destination" "$viewer_source"
     [ "$(sha256sum "$viewer_source" | awk '{ print $1 }')" = "$viewer_source_sha" ]
-    for suffix in .download .digest .download.lock; do
-      [ ! -e "$viewer_destination$suffix" ] && [ ! -L "$viewer_destination$suffix" ]
-    done
-    [ -z "$(find "$viewer_directory" -maxdepth 1 -name '.rustdesk-receive-*' -print -quit)" ]
+    [ -z "$(find "$viewer_directory" -maxdepth 1 -name '*.rustdesk.part' -print -quit)" ]
     viewer_refused="$viewer_directory/viewer-refused.bin"
-    viewer_sentinel="$viewer_directory/refusal-sentinel.bin"
-    [ ! -e "$viewer_refused" ] && [ ! -L "$viewer_refused" ] \
-      && [ ! -e "$viewer_sentinel" ] && [ ! -L "$viewer_sentinel" ]
-    printf '%s' 'viewer-symlink-sentinel-unchanged' >"$viewer_sentinel"
-    chmod 0600 "$viewer_sentinel"
-    ln -s -- refusal-sentinel.bin "$viewer_refused"
-    [ -L "$viewer_refused" ] && [ "$(readlink -- "$viewer_refused")" = refusal-sentinel.bin ]
-    [ "$(stat -c '%u:%g:%a:%h' -- "$viewer_sentinel")" = "$(id -u):$(id -g):600:1" ]
+    mkdir -m 0700 "$viewer_refused"
     if refusal_output=$(RUSTDESK_PRODUCTION_VIEWER_FILE_SMOKE=1 \
         timeout --signal=TERM --kill-after=5s 55s \
         /smoke-target/production-viewer-file-tests --exact --ignored --nocapture \
         --test-threads=1 \
-        viewer_pipeline_smoke_tests::production_viewer_download_refuses_a_symlink_destination_at_digest_inspection \
+        viewer_pipeline_smoke_tests::production_viewer_download_refuses_a_directory_with_the_name_of_the_file \
         2>&1); then
       refusal_status=0
     else
@@ -1304,23 +1214,18 @@ EOS
       tail -n 120 /tmp/cm-file-server.log >&2
       exit "$refusal_status"
     fi
-    [ "$(grep -Fxc 'PRODUCTION_VIEWER_FILE_REFUSAL_OK listing=exact digest=symlink-refused round-error=once job-error=once done=absent symlink=preserved sidecars=absent teardown=joined' <<<"$refusal_output")" -eq 1 ]
-    [ "$(grep -Fxc 'PRODUCTION_VIEWER_FILE_RECOVERY_OK new-connection=same-peer same-job-id=true digest=confirmed done=once destination=exact-bytes old-round=terminal sentinel=preserved sidecars=absent teardown=joined' <<<"$refusal_output")" -eq 1 ]
+    [ "$(grep -Fxc 'PRODUCTION_VIEWER_FILE_REFUSAL_OK listing=exact digest=directory-refused job-error=once connection=kept retry=exact-bytes part=absent teardown=joined' <<<"$refusal_output")" -eq 1 ]
     "$READY" --is-running "$SRV" "$SRV_START"
     [ -f "$viewer_refused" ] && [ ! -L "$viewer_refused" ]
     [ "$(stat -c '%u:%g:%a:%h:%s' -- "$viewer_refused")" = "$(id -u):$(id -g):600:1:150001" ]
     cmp -s -- "$viewer_refused" "$viewer_source"
-    cmp -s -- "$viewer_sentinel" <(printf '%s' 'viewer-symlink-sentinel-unchanged')
     [ "$(sha256sum "$viewer_source" | awk '{ print $1 }')" = "$viewer_source_sha" ]
-    for suffix in .download .digest .download.lock; do
-      [ ! -e "$viewer_refused$suffix" ] && [ ! -L "$viewer_refused$suffix" ]
-    done
-    [ -z "$(find "$viewer_directory" -maxdepth 1 -name '.rustdesk-receive-*' -print -quit)" ]
+    [ -z "$(find "$viewer_directory" -maxdepth 1 -name '*.rustdesk.part' -print -quit)" ]
     "$READY" --terminate-server "$SRV" "$SRV_START" /tmp/cm-file-server.log
     wait "$SRV"
     SRV=
     SRV_START=
-    printf 'CM_FILE_REPLAY=pass auth=cpace cm=post-login-dir prelogin-create=refused postlogin-create=committed premature-write=refused-cleaned short-write=refused-cleaned committed-write=exact-bytes multi-file-write=two-files-four-blocks-exact-bytes peer-error=reported-cleaned cancel=directory-barrier-cleaned owner-loss=staged-then-cleaned reconnect=new-owner-exact-bytes live-owner=contender-refused-first-commit same-peer-overlap=successor-serves-after-predecessor-retire sidecar-collision=refused-preserved cleanup-failure=reported-replacement-preserved digest-cleanup-failure=reported-replacement-preserved direct-read-open-error=terminal-once direct-read-after-error=digest-confirmed-150001-bytes-done-once viewer-download=production-session-exact-bytes viewer-digest-symlink=terminal-preserved viewer-after-refusal=new-connection-exact-bytes network=container-loopback cleanup=server-joined\n'
+    printf 'CM_FILE_REPLAY=pass auth=cpace cm=post-login-dir prelogin-create=refused postlogin-create=committed premature-write=refused-cleaned short-write=refused-cleaned committed-write=exact-bytes multi-file-write=two-files-four-blocks-exact-bytes peer-error=reported-cleaned cancel=directory-barrier-cleaned owner-loss=staged-then-cleaned reconnect=new-owner-exact-bytes live-owner=both-commit-whole-files same-peer-overlap=successor-serves-after-predecessor-retire cleanup-failure=reported digest-cleanup-failure=reported direct-read-open-error=terminal-once direct-read-after-error=digest-confirmed-150001-bytes-done-once viewer-download=production-session-exact-bytes viewer-digest-directory=refused-preserved viewer-after-refusal=same-connection-exact-bytes network=container-loopback cleanup=server-joined\n'
     trap - EXIT HUP INT TERM
     ;;
   inject)

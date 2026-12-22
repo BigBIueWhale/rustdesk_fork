@@ -28,12 +28,12 @@ use std::{
 use log::{error, trace, warn};
 use parking_lot::{Condvar, Mutex, MutexGuard, RwLock};
 use x11rb::{
-	connection::Connection,
+	connection::{Connection, RequestConnection as _},
 	protocol::{
 		xproto::{
-			Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, GetPropertyReply, PropMode,
-			Property, SelectionNotifyEvent, SelectionRequestEvent, Time, Window, WindowClass,
-			SELECTION_NOTIFY_EVENT,
+			Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux, EventMask,
+			GetPropertyReply, PropMode, Property, PropertyNotifyEvent, SelectionNotifyEvent,
+			SelectionRequestEvent, Time, Window, WindowClass, SELECTION_NOTIFY_EVENT,
 		},
 		Event,
 	},
@@ -43,7 +43,11 @@ use x11rb::{
 };
 
 use super::encode_as_png;
-use super::{into_unknown, transfer, LinuxClipboardKind, Png, WaitConfig};
+use super::{
+	into_unknown,
+	outgoing::{Item, Transfers},
+	transfer, LinuxClipboardKind, Png, WaitConfig,
+};
 use crate::item::{self, Mark, Room};
 use crate::{common::ScopeGuard, ClipboardData, ClipboardFormat, Error};
 use crate::{ImageData, ImageRgba};
@@ -96,6 +100,9 @@ x11rb::atom_manager! {
 	}
 }
 
+/// How long the owner may take to list its formats before it is asked again.
+const LIST_TIMEOUT: Duration = Duration::from_secs(2);
+
 thread_local! {
 	static ATOM_NAME_CACHE: RefCell<HashMap<Atom, &'static str>> = Default::default();
 }
@@ -124,6 +131,9 @@ struct Inner {
 	/// requests coming to us.
 	server: XContext,
 	atoms: Atoms,
+
+	/// What the X server takes as the value of a property in one request.
+	max_property_bytes: usize,
 
 	clipboard: Selection,
 	primary: Selection,
@@ -182,7 +192,7 @@ impl XContext {
 
 #[derive(Default)]
 struct Selection {
-	data: RwLock<Option<Vec<ClipboardDataX11>>>,
+	data: RwLock<Option<Arc<Vec<ClipboardDataX11>>>>,
 	/// Mutex around nothing to use with the below condvar.
 	mutex: Mutex<()>,
 	/// A condvar that is notified when the contents of this clipboard are changed.
@@ -192,11 +202,31 @@ struct Selection {
 }
 
 #[derive(Debug, Clone)]
-struct ClipboardDataX11 {
-	bytes: Vec<u8>,
+pub(super) struct ClipboardDataX11 {
+	pub(super) bytes: Vec<u8>,
 
 	/// The atom representing the format in which the data is encoded.
-	format: Atom,
+	pub(super) format: Atom,
+}
+
+/// What is read, and the formats that its owner lists, if it tells.
+#[derive(Clone, Copy)]
+pub(crate) struct Source<'a> {
+	selection: LinuxClipboardKind,
+	offered: Option<&'a [Atom]>,
+}
+
+impl From<LinuxClipboardKind> for Source<'_> {
+	fn from(selection: LinuxClipboardKind) -> Self {
+		Self { selection, offered: None }
+	}
+}
+
+/// What a program that asks for our clipboard gets.
+enum Answer {
+	Whole,
+	InParts,
+	Refusal,
 }
 
 /// The connection that receives one selection.
@@ -204,6 +234,8 @@ struct Receiver<'a> {
 	inner: &'a Inner,
 	context: &'a XContext,
 	target: Atom,
+	/// Whether the owner has reacted to the request.
+	answered: bool,
 }
 
 impl transfer::Link for Receiver<'_> {
@@ -227,6 +259,7 @@ impl transfer::Link for Receiver<'_> {
 			{
 				// According to: https://tronche.com/gui/x/icccm/sec-2.html#s-2.4
 				// the property is NONE if the conversion failed.
+				self.answered = true;
 				if event.property == NONE {
 					transfer::Event::Refused
 				} else {
@@ -275,10 +308,13 @@ impl Inner {
 			.map_err(|e| into_unknown("failed to new atoms", e))?
 			.reply()
 			.map_err(|e| into_unknown("failed to reply", e))?;
+		// The rest is for the request itself.
+		let max_property_bytes = server.conn.maximum_request_bytes().saturating_sub(100);
 
 		Ok(Self {
 			server,
 			atoms,
+			max_property_bytes,
 			clipboard: Selection::default(),
 			primary: Selection::default(),
 			secondary: Selection::default(),
@@ -314,7 +350,7 @@ impl Inner {
 		// Just setting the data, and the `serve_requests` will take care of the rest.
 		let selection = self.selection_of(selection);
 		let mut data_guard = selection.data.write();
-		*data_guard = Some(data);
+		*data_guard = Some(Arc::new(data));
 
 		// Lock the mutex to both ensure that no wakers of `data_changed` can wake us between
 		// dropping the `data_guard` and calling `wait[_for]` and that we don't we wake other
@@ -347,14 +383,15 @@ impl Inner {
 	fn read(
 		&self,
 		formats: &[Atom],
-		selection: LinuxClipboardKind,
+		source: Source<'_>,
 		room: Room,
 	) -> Result<ClipboardDataX11> {
+		let selection = source.selection;
 		// if we are the current owner, we can get the current clipboard ourselves
 		if self.is_owner(selection)? {
 			let data = self.selection_of(selection).data.read();
 			if let Some(data_list) = &*data {
-				for data in data_list {
+				for data in data_list.iter() {
 					for format in formats {
 						if *format == data.format {
 							let mut bytes = Vec::new();
@@ -372,7 +409,10 @@ impl Inner {
 		let reader = XContext::new()?;
 
 		trace!("Trying to get the clipboard data.");
-		for format in formats {
+		// Nothing else is asked for. xclip gives its text for every format. If that is large, it waits
+		// until all of it was read and until then answers nobody, not even us.
+		let is_offered = |format: &&Atom| source.offered.map_or(true, |list| list.contains(format));
+		for format in formats.iter().filter(is_offered) {
 			if Instant::now() >= room.deadline {
 				return Err(Error::OwnerNotResponding);
 			}
@@ -389,6 +429,8 @@ impl Inner {
 		Err(Error::ContentNotAvailable)
 	}
 
+	/// Asks a second time if the owner does not begin to answer. xclip forgets what it is asked while
+	/// it serves somebody else, and a clipboard manager asks at the same moment as we do.
 	fn read_single(
 		&self,
 		reader: &XContext,
@@ -396,6 +438,26 @@ impl Inner {
 		target_format: Atom,
 		room: Room,
 	) -> Result<Vec<u8>> {
+		// Any owner can list its formats at once, but an image may have to be made first.
+		let is_list = target_format == self.atoms.TARGETS;
+		let first_timeout = if is_list { LIST_TIMEOUT } else { room.answer_timeout };
+		let first_room = Room { answer_timeout: first_timeout.min(room.answer_timeout), ..room };
+		let (result, answered) = self.request(reader, selection, target_format, first_room)?;
+		if answered || !matches!(result, Err(Error::OwnerNotResponding)) || room.is_over() {
+			return result;
+		}
+		// The late answer to the first request goes to the other window.
+		self.request(&XContext::new()?, selection, target_format, room)?.0
+	}
+
+	/// Also returns whether the owner has begun to answer.
+	fn request(
+		&self,
+		reader: &XContext,
+		selection: LinuxClipboardKind,
+		target_format: Atom,
+		room: Room,
+	) -> Result<(Result<Vec<u8>>, bool)> {
 		// Delete the property so that we can detect (using property notify)
 		// when the selection owner receives our request.
 		reader
@@ -418,28 +480,31 @@ impl Inner {
 
 		trace!("Finished `convert_selection`");
 
-		let mut link = Receiver { inner: self, context: reader, target: target_format };
+		let mut link =
+			Receiver { inner: self, context: reader, target: target_format, answered: false };
 		let types = [target_format, AtomEnum::ATOM.into()];
 		let types = if target_format == self.atoms.TARGETS { &types[..] } else { &types[..1] };
-		transfer::receive(&mut link, types, self.atoms.INCR, room)
+		let result = transfer::receive(&mut link, types, self.atoms.INCR, room);
+		Ok((result, link.answered))
 	}
 
-	/// Whether the owner may have a format. Every owner has to list its formats (ICCCM, 2.6.2), so a
-	/// list without this one is a certain no.
-	fn may_have(&self, format: Atom, selection: LinuxClipboardKind, room: Room) -> Result<bool> {
+	/// The formats that the owner lists, which every owner has to do (ICCCM, 2.6.2). Returns `None`
+	/// if it gives no list, or if we are the owner.
+	fn offered(&self, selection: LinuxClipboardKind, room: Room) -> Result<Option<Vec<Atom>>> {
 		if self.is_owner(selection)? {
-			return Ok(true);
+			return Ok(None);
 		}
 		// No program has 16,384 formats.
 		let room = Room { bytes: 64 * 1024, ..room };
-		let list = match self.read(&[self.atoms.TARGETS], selection, room) {
+		let list = match self.read(&[self.atoms.TARGETS], selection.into(), room) {
 			Ok(list) => list.bytes,
 			Err(Error::OwnerNotResponding) => return Err(Error::OwnerNotResponding),
-			Err(_) => return Ok(true),
+			Err(_) => return Ok(None),
 		};
-		let lists = |atom: Atom| list.chunks_exact(4).any(|bytes| bytes == atom.to_ne_bytes());
+		let atom = |bytes: &[u8]| Atom::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+		let list: Vec<Atom> = list.chunks_exact(4).map(atom).collect();
 		// Some programs answer a request for any format with what they have, which is no list.
-		Ok(!lists(self.atoms.TARGETS) || lists(format))
+		Ok(list.contains(&self.atoms.TARGETS).then_some(list))
 	}
 
 	fn atom_of(&self, selection: LinuxClipboardKind) -> Atom {
@@ -511,80 +576,30 @@ impl Inner {
 		})
 	}
 
-	fn handle_selection_request(&self, event: SelectionRequestEvent) -> Result<()> {
+	/// Answers a program that asks for our clipboard. Returns whether it has everything now, which it
+	/// has not if the rest follows in parts.
+	fn handle_selection_request(
+		&self,
+		event: SelectionRequestEvent,
+		transfers: &mut Transfers,
+	) -> Result<bool> {
 		let selection = match self.kind_of(event.selection) {
 			Some(kind) => kind,
 			None => {
 				warn!("Received a selection request to a selection other than the CLIPBOARD, PRIMARY or SECONDARY. This is unexpected.");
-				return Ok(());
+				return Ok(false);
 			}
 		};
 
-		let success;
-		// we are asked for a list of supported conversion targets
-		if event.target == self.atoms.TARGETS {
-			trace!("Handling TARGETS, dst property is {}", self.atom_name_dbg(event.property));
-			let mut targets = Vec::with_capacity(10);
-			targets.push(self.atoms.TARGETS);
-			targets.push(self.atoms.SAVE_TARGETS);
-			let data = self.selection_of(selection).data.read();
-			if let Some(data_list) = &*data {
-				for data in data_list {
-					targets.push(data.format);
-					if data.format == self.atoms.UTF8_STRING {
-						// When we are storing a UTF8 string,
-						// add all equivalent formats to the supported targets
-						targets.push(self.atoms.UTF8_MIME_0);
-						targets.push(self.atoms.UTF8_MIME_1);
-					}
-				}
-			}
-			self.server
-				.conn
-				.change_property32(
-					PropMode::REPLACE,
-					event.requestor,
-					event.property,
-					// TODO: change to `AtomEnum::ATOM`
-					self.atoms.ATOM,
-					&targets,
-				)
-				.map_err(|e| into_unknown("failed to change property32", e))?;
-			self.server.conn.flush().map_err(|e| into_unknown("failed to flush conn", e))?;
-			success = true;
-		} else {
-			trace!("Handling request for (probably) the clipboard contents.");
-			let data = self.selection_of(selection).data.read();
-			if let Some(data_list) = &*data {
-				success = match data_list.iter().find(|d| d.format == event.target) {
-					Some(data) => {
-						self.server
-							.conn
-							.change_property8(
-								PropMode::REPLACE,
-								event.requestor,
-								event.property,
-								event.target,
-								&data.bytes,
-							)
-							.map_err(|e| into_unknown("failed to change property8", e))?;
-						self.server
-							.conn
-							.flush()
-							.map_err(|e| into_unknown("failed to flush conn", e))?;
-						true
-					}
-					None => false,
-				};
-			} else {
-				// This must mean that we lost ownership of the data
-				// since the other side requested the selection.
-				// Let's respond with the property set to none.
-				success = false;
-			}
+		let answer = self.write_answer(selection, &event, transfers);
+		if let Err(error) = &answer {
+			error!("Could not hand over {}: {error}", self.atom_name_dbg(event.target));
 		}
 		// on failure we notify the requester of it
-		let property = if success { event.property } else { AtomEnum::NONE.into() };
+		let property = match answer {
+			Ok(Answer::Whole | Answer::InParts) => event.property,
+			Ok(Answer::Refusal) | Err(_) => AtomEnum::NONE.into(),
+		};
 		// tell the requestor that we finished sending data
 		self.server
 			.conn
@@ -604,7 +619,148 @@ impl Inner {
 			)
 			.map_err(|e| into_unknown("failed to send event", e))?;
 
-		self.server.conn.flush().map_err(|e| into_unknown("failed to send flush", e))
+		self.server.conn.flush().map_err(|e| into_unknown("failed to send flush", e))?;
+		Ok(!matches!(answer, Ok(Answer::InParts)))
+	}
+
+	/// Writes what was asked for to the property of the requestor.
+	fn write_answer(
+		&self,
+		selection: LinuxClipboardKind,
+		event: &SelectionRequestEvent,
+		transfers: &mut Transfers,
+	) -> Result<Answer> {
+		// Without a clip we lost the ownership since the other side requested it.
+		let clip = self.selection_of(selection).data.read().clone();
+		// we are asked for a list of supported conversion targets
+		if event.target == self.atoms.TARGETS {
+			trace!("Handling TARGETS, dst property is {}", self.atom_name_dbg(event.property));
+			let mut targets = Vec::with_capacity(10);
+			targets.push(self.atoms.TARGETS);
+			targets.push(self.atoms.SAVE_TARGETS);
+			for data in clip.iter().flat_map(|clip| clip.iter()) {
+				targets.push(data.format);
+				if data.format == self.atoms.UTF8_STRING {
+					// When we are storing a UTF8 string,
+					// add all equivalent formats to the supported targets
+					targets.push(self.atoms.UTF8_MIME_0);
+					targets.push(self.atoms.UTF8_MIME_1);
+				}
+			}
+			self.server
+				.conn
+				.change_property32(
+					PropMode::REPLACE,
+					event.requestor,
+					event.property,
+					// TODO: change to `AtomEnum::ATOM`
+					self.atoms.ATOM,
+					&targets,
+				)
+				.map_err(|e| into_unknown("failed to change property32", e))?;
+			return Ok(Answer::Whole);
+		}
+
+		trace!("Handling request for (probably) the clipboard contents.");
+		let Some(clip) = clip else { return Ok(Answer::Refusal) };
+		let Some(index) = clip.iter().position(|data| data.format == event.target) else {
+			return Ok(Answer::Refusal);
+		};
+		let bytes = &clip[index].bytes;
+		if bytes.len() <= self.max_property_bytes {
+			self.server
+				.conn
+				.change_property8(
+					PropMode::REPLACE,
+					event.requestor,
+					event.property,
+					event.target,
+					bytes,
+				)
+				.map_err(|e| into_unknown("failed to change property8", e))?;
+			return Ok(Answer::Whole);
+		}
+
+		// The requestor deletes the property when it wants the next part, which we have to see.
+		self.watch(event.requestor, EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY)?;
+		let announced = [u32::try_from(bytes.len()).unwrap_or(u32::MAX)];
+		self.server
+			.conn
+			.change_property32(
+				PropMode::REPLACE,
+				event.requestor,
+				event.property,
+				self.atoms.INCR,
+				&announced,
+			)
+			.map_err(|e| into_unknown("failed to announce a transfer", e))?;
+		transfers.start(event.requestor, event.property, Item { clip, index }, Instant::now());
+		Ok(Answer::InParts)
+	}
+
+	/// Selects the events of another program's window.
+	fn watch(&self, window: Window, events: EventMask) -> Result<()> {
+		if window == self.server.win_id {
+			return Ok(());
+		}
+		self.server
+			.conn
+			.change_window_attributes(window, &ChangeWindowAttributesAux::new().event_mask(events))
+			.map_err(|e| into_unknown("failed to select events", e))?;
+		Ok(())
+	}
+
+	/// Writes the next part if the requestor of a transfer has read the one before. Returns whether
+	/// that was the last one.
+	fn continue_transfer(
+		&self,
+		event: PropertyNotifyEvent,
+		transfers: &mut Transfers,
+	) -> Result<bool> {
+		if event.state != Property::DELETE {
+			return Ok(false);
+		}
+		let Some(part) = transfers.next(event.window, event.atom, Instant::now()) else {
+			return Ok(false);
+		};
+		let is_last = part.range.is_empty();
+		let data = part.item.data();
+		self.server
+			.conn
+			.change_property8(
+				PropMode::REPLACE,
+				event.window,
+				event.atom,
+				data.format,
+				&data.bytes[part.range],
+			)
+			.map_err(|e| into_unknown("failed to write a part", e))?;
+		if is_last && !transfers.serves(event.window) {
+			self.watch(event.window, EventMask::NO_EVENT)?;
+		}
+		self.server.conn.flush().map_err(|e| into_unknown("failed to flush conn", e))?;
+		Ok(is_last)
+	}
+
+	/// The next event. Returns `None` after a moment without one, but only while a transfer runs.
+	fn next_event(&self, transfers: &mut Transfers) -> Result<Option<Event>> {
+		if transfers.is_empty() {
+			let event = self.server.conn.wait_for_event();
+			return event.map(Some).map_err(|e| into_unknown("failed to wait for event", e));
+		}
+		for window in transfers.expire(Instant::now()) {
+			warn!("A program stopped reading our clipboard before its end");
+			if !transfers.serves(window) {
+				self.watch(window, EventMask::NO_EVENT)?;
+				self.server.conn.flush().map_err(|e| into_unknown("failed to flush conn", e))?;
+			}
+		}
+		let event =
+			self.server.conn.poll_for_event().map_err(|e| into_unknown("failed to poll", e))?;
+		if event.is_none() {
+			std::thread::sleep(Duration::from_millis(1));
+		}
+		Ok(event)
 	}
 
 	fn ask_clipboard_manager_to_request_our_data(&self) -> Result<()> {
@@ -681,14 +837,16 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
 
 	let mut written = false;
 	let mut notified = false;
+	let mut transfers = Transfers::new(context.max_property_bytes);
 
 	loop {
-		match context
-			.server
-			.conn
-			.wait_for_event()
-			.map_err(|e| into_unknown("failed to wait for event", e))?
-		{
+		let Some(event) = context.next_event(&mut transfers)? else { continue };
+		// Whether a program has now read one of our items to its end.
+		let mut delivered = false;
+		match event {
+			Event::DestroyNotify(event) if event.window != context.server.win_id => {
+				transfers.forget(event.window);
+			}
 			Event::DestroyNotify(_) => {
 				// This window is being destroyed.
 				trace!("Clipboard server window is being destroyed x_x");
@@ -720,25 +878,20 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
 					context.atom_name_dbg(event.selection),
 					context.atom_name_dbg(event.target),
 				);
-				// Someone is requesting the clipboard content from us.
-				context
-					.handle_selection_request(event)
-					.map_err(|e| into_unknown("failed to handle selection request", e))?;
-
-				// if we are in the progress of saving to the clipboard manager
-				// make sure we save that we have finished writing
-				let handover_state = context.handover_state.lock();
-				if *handover_state == ManagerHandoverState::InProgress {
-					// Only set written, when the actual contents were written,
-					// not just a response to what TARGETS we have.
-					if event.target != context.atoms.TARGETS {
-						trace!("The contents were written to the clipboard manager.");
-						written = true;
-						// if we have written and notified, make sure to notify that we are done
-						if notified {
-							handover_finished(&context, handover_state);
-						}
-					}
+				// Someone is requesting the clipboard content from us. Nothing that goes wrong with one
+				// program may end this thread, or nobody could paste any more. If the connection is
+				// gone, waiting for the next event says so.
+				let is_content = event.target != context.atoms.TARGETS;
+				match context.handle_selection_request(event, &mut transfers) {
+					// Not just a response to what TARGETS we have.
+					Ok(whole) => delivered = whole && is_content,
+					Err(error) => error!("Could not answer a selection request: {error}"),
+				}
+			}
+			Event::PropertyNotify(event) => {
+				match context.continue_transfer(event, &mut transfers) {
+					Ok(is_last) => delivered = is_last,
+					Err(error) => error!("Could not go on with a transfer: {error}"),
 				}
 			}
 			Event::SelectionNotify(event) => {
@@ -774,6 +927,20 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
 				// trace!("Received unwanted event: {:?}", event);
 			}
 		}
+
+		// if we are in the progress of saving to the clipboard manager
+		// make sure we save that we have finished writing
+		if delivered {
+			let handover_state = context.handover_state.lock();
+			if *handover_state == ManagerHandoverState::InProgress {
+				trace!("The contents were written to the clipboard manager.");
+				written = true;
+				// if we have written and notified, make sure to notify that we are done
+				if notified {
+					handover_finished(&context, handover_state);
+				}
+			}
+		}
 	}
 }
 
@@ -802,7 +969,12 @@ impl Clipboard {
 		Ok(Self { inner: ctx })
 	}
 
-	pub(crate) fn get_text(&self, selection: LinuxClipboardKind, room: Room) -> Result<String> {
+	/// Whether the X server names us as the owner. If it does not answer, nobody can say.
+	pub(crate) fn is_set_by_us(&self) -> bool {
+		self.inner.is_owner(LinuxClipboardKind::Clipboard).unwrap_or(false)
+	}
+
+	pub(crate) fn get_text(&self, source: Source<'_>, room: Room) -> Result<String> {
 		let formats = [
 			self.inner.atoms.UTF8_STRING,
 			self.inner.atoms.UTF8_MIME_0,
@@ -811,7 +983,7 @@ impl Clipboard {
 			self.inner.atoms.TEXT,
 			self.inner.atoms.TEXT_MIME_UNKNOWN,
 		];
-		let result = self.inner.read(&formats, selection, room)?;
+		let result = self.inner.read(&formats, source, room)?;
 		if result.format == self.inner.atoms.STRING {
 			item::latin1(&result.bytes, room.bytes)
 		} else {
@@ -837,9 +1009,9 @@ impl Clipboard {
 		}
 	}
 
-	pub(crate) fn get_rtf(&self, selection: LinuxClipboardKind, room: Room) -> Result<String> {
+	pub(crate) fn get_rtf(&self, source: Source<'_>, room: Room) -> Result<String> {
 		let formats = [self.inner.atoms.RTF];
-		let result = self.inner.read(&formats, selection, room)?;
+		let result = self.inner.read(&formats, source, room)?;
 		String::from_utf8(result.bytes).map_err(|e| into_unknown("failed to convert from utf8", e))
 	}
 
@@ -857,9 +1029,9 @@ impl Clipboard {
 		ClipboardDataX11 { bytes: text.into_owned().into_bytes(), format: self.inner.atoms.RTF }
 	}
 
-	pub(crate) fn get_html(&self, selection: LinuxClipboardKind, room: Room) -> Result<String> {
+	pub(crate) fn get_html(&self, source: Source<'_>, room: Room) -> Result<String> {
 		let formats = [self.inner.atoms.HTML];
-		let result = self.inner.read(&formats, selection, room)?;
+		let result = self.inner.read(&formats, source, room)?;
 		String::from_utf8(result.bytes).map_err(|e| into_unknown("failed to convert from utf8", e))
 	}
 
@@ -884,28 +1056,28 @@ impl Clipboard {
 
 	pub(crate) fn get_image(
 		&self,
-		selection: LinuxClipboardKind,
+		source: Source<'_>,
 		room: Room,
 	) -> Result<ImageData<'static>> {
-		match self.get_image_svg(selection, room) {
+		match self.get_image_svg(source, room) {
 			Err(Error::ContentNotAvailable) => {
-				self.get_png(selection, room).map(|bytes| ImageData::png(bytes.into()))
+				self.get_png(source, room).map(|bytes| ImageData::png(bytes.into()))
 			}
 			result => result,
 		}
 	}
 
-	fn get_png(&self, selection: LinuxClipboardKind, room: Room) -> Result<Vec<u8>> {
-		self.inner.read(&[self.inner.atoms.PNG_MIME], selection, room).map(|data| data.bytes)
+	fn get_png(&self, source: Source<'_>, room: Room) -> Result<Vec<u8>> {
+		self.inner.read(&[self.inner.atoms.PNG_MIME], source, room).map(|data| data.bytes)
 	}
 
 	pub(crate) fn get_image_svg(
 		&self,
-		selection: LinuxClipboardKind,
+		source: Source<'_>,
 		room: Room,
 	) -> Result<ImageData<'static>> {
 		let formats = [self.inner.atoms.SVG_MIME];
-		let bytes = self.inner.read(&formats, selection, room)?.bytes;
+		let bytes = self.inner.read(&formats, source, room)?.bytes;
 		String::from_utf8(bytes)
 			.map(ImageData::Svg)
 			.map_err(|e| into_unknown("failed to convert from utf8", e))
@@ -969,7 +1141,7 @@ impl Clipboard {
 
 	pub(crate) fn get_file_urls(
 		&self,
-		selection: LinuxClipboardKind,
+		source: Source<'_>,
 		room: Room,
 	) -> Result<Vec<String>, Error> {
 		let formats = [
@@ -977,7 +1149,7 @@ impl Clipboard {
 			self.inner.atoms.X_SPECIAL_GNOME_COPIED_FILES,
 			self.inner.atoms.X_SPECIAL_NAUTILUS_CLIPBOARD,
 		];
-		let result = self.inner.read(&formats, selection, room)?;
+		let result = self.inner.read(&formats, source, room)?;
 		super::url::parse_plain_uri_list(result.bytes, room.bytes)
 	}
 
@@ -1002,11 +1174,11 @@ impl Clipboard {
 	pub(crate) fn get_special(
 		&self,
 		format_name: &str,
-		selection: LinuxClipboardKind,
+		source: Source<'_>,
 		room: Room,
 	) -> Result<Vec<u8>, Error> {
 		let formats = [self.special_atom(format_name)?];
-		self.inner.read(&formats, selection, room).map(|data| data.bytes)
+		self.inner.read(&formats, source, room).map(|data| data.bytes)
 	}
 
 	fn special_atom(&self, format_name: &str) -> Result<Atom> {
@@ -1044,35 +1216,34 @@ impl Clipboard {
 		selection: LinuxClipboardKind,
 	) -> Result<Option<Vec<ClipboardData>>, Error> {
 		let owner = self.inner.owner(selection)?;
-		let asked = match mark {
-			Some(mark) => {
-				let atom = self.special_atom(mark.name)?;
-				self.inner.may_have(atom, selection, room.patient())?.then_some(mark)
-			}
-			None => None,
+		let offered = self.inner.offered(selection, room.patient())?;
+		let source = Source { selection, offered: offered.as_deref() };
+		let asked = match (mark, &offered) {
+			(Some(mark), Some(list)) if !list.contains(&self.special_atom(mark.name)?) => None,
+			(mark, _) => mark,
 		};
 		let mut png = Png::default();
 		let items = item::read_formats(room, asked, formats, |format, room| match format {
-			ClipboardFormat::Text => self.get_text(selection, room).map(ClipboardData::Text),
-			ClipboardFormat::Rtf => self.get_rtf(selection, room).map(ClipboardData::Rtf),
-			ClipboardFormat::Html => self.get_html(selection, room).map(ClipboardData::Html),
+			ClipboardFormat::Text => self.get_text(source, room).map(ClipboardData::Text),
+			ClipboardFormat::Rtf => self.get_rtf(source, room).map(ClipboardData::Rtf),
+			ClipboardFormat::Html => self.get_html(source, room).map(ClipboardData::Html),
 			ClipboardFormat::ImageRgba => {
-				let bytes = png.read(room, |room| self.get_png(selection, room))?;
-				let image = super::decode_from_png(bytes, room)?;
+				let bytes = png.read(room, |room| self.get_png(source, room))?;
+				let image = crate::pixels::from_png(bytes, room)?;
 				Ok(ClipboardData::Image(ImageData::Rgba(image)))
 			}
 			ClipboardFormat::ImagePng => {
-				let bytes = png.read(room, |room| self.get_png(selection, room))?;
+				let bytes = png.read(room, |room| self.get_png(source, room))?;
 				let mut copy = Vec::new();
 				item::append(&mut copy, bytes, room.bytes)?;
 				Ok(ClipboardData::Image(ImageData::png(copy.into())))
 			}
-			ClipboardFormat::ImageSvg => self.get_image_svg(selection, room).map(ClipboardData::Image),
+			ClipboardFormat::ImageSvg => self.get_image_svg(source, room).map(ClipboardData::Image),
 			ClipboardFormat::FileUrl => {
-				self.get_file_urls(selection, room).map(ClipboardData::FileUrl)
+				self.get_file_urls(source, room).map(ClipboardData::FileUrl)
 			}
 			ClipboardFormat::Special(name) => self
-				.get_special(name, selection, room)
+				.get_special(name, source, room)
 				.map(|data| ClipboardData::Special((name.to_string(), data))),
 		})?;
 		if mark.is_some() && items.is_some() && self.inner.owner(selection)? != owner {

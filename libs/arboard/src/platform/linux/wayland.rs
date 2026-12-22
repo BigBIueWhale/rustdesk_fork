@@ -99,6 +99,12 @@ impl TryInto<paste::ClipboardType> for LinuxClipboardKind {
 	}
 }
 
+/// Whether the clipboard is offered in this format. The compositor knows that.
+pub(crate) fn is_offered(format: &str) -> bool {
+	paste::get_mime_types(paste::ClipboardType::Regular, Seat::Unspecified)
+		.is_ok_and(|offered| offered.contains(format))
+}
+
 impl Clipboard {
 	#[allow(clippy::unnecessary_wraps)]
 	pub(crate) fn new() -> Result<Self, Error> {
@@ -393,7 +399,7 @@ impl Clipboard {
 			ClipboardFormat::Html => self.get_html(selection, room).map(ClipboardData::Html),
 			ClipboardFormat::ImageRgba => {
 				let bytes = png.read(room, |room| self.get_png(selection, room))?;
-				let image = super::decode_from_png(bytes, room)?;
+				let image = crate::pixels::from_png(bytes, room)?;
 				Ok(ClipboardData::Image(ImageData::Rgba(image)))
 			}
 			ClipboardFormat::ImagePng => {

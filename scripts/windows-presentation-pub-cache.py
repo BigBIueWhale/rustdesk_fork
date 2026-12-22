@@ -12,18 +12,18 @@ import sys
 from pathlib import Path
 
 
-EXPECTED_FILES = 346
-EXPECTED_DIRECTORIES = 82
-EXPECTED_SIZE = 5_666_684
+EXPECTED_FILES = 362
+EXPECTED_DIRECTORIES = 85
+EXPECTED_SIZE = 7_226_656
 EXPECTED_PACKAGES = {
-    "characters-1.3.0": "04a925763edad70e8443c99234dc3328f442e811f1d8fd1a72f1c8ad0f69a605",
-    "collection-1.18.0": "ee67cb0715911d28db6bf4af1026078bd6f0128b07a5f66fb2ed94ec6783c09a",
-    "material_color_utilities-0.11.1": "f7142bb1154231d7ea5f96bc7bde4bda2a0945d2806bb11670e30b850d56bdec",
-    "meta-1.15.0": "bdb68674043280c3428e9ec998512fb681678676b3c54e773629ffe74419f8c7",
+    "characters-1.4.1": "faf38497bda5ead2a8c7615f4f7939df04333478bf32e4173fcb06d428b5716b",
+    "collection-1.19.1": "2f5709ae4d3d59dd8f7cd309b4e023046b57d8a6c82130785d2b0e5868084e76",
+    "material_color_utilities-0.13.0": "9c337007e82b1889149c82ed242ed1cb24a66044e30979c44912381e9be4c48b",
+    "meta-1.19.0": "307249ce4ff29d58a18e97f6345f539382eb9c9c29ecda628900f31de0443dd9",
     "plugin_platform_interface-2.1.8": "4820fbfdb9478b1ebae27888254d445073732dae3d6ea81f0b7e06d5dedc3f02",
     "url_launcher_platform_interface-2.3.2": "552f8a1e663569be95a8190206a38187b531910283c3e982193e4f2733f01029",
     "url_launcher_windows-3.1.4": "3284b6d2ac454cf34f114e1d3319866fdd1e19cdc329999057e44ffe936cfa77",
-    "vector_math-2.1.4": "80b3257d1492ce4d091729e3a67a60407d227c27241d6927be0130c98e741803",
+    "vector_math-2.4.3": "92b9910f66ed1057fd4da7b040ae7c74cafacf885bdc81be496928d5049b032d",
 }
 
 

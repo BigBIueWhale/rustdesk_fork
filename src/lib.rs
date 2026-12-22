@@ -54,6 +54,13 @@ pub mod cli;
 pub mod cli_command;
 #[cfg(not(target_os = "ios"))]
 mod clipboard;
+/// What both ends of a session need. The app itself sets the clipboard of iOS.
+#[cfg(target_os = "ios")]
+mod clipboard {
+    pub(crate) mod gate;
+    pub(crate) mod limits;
+    pub(crate) mod wire;
+}
 #[cfg(not(any(target_os = "android", target_os = "ios", feature = "cli")))]
 pub mod core_main;
 // R-X4: mod custom_server removed (the custom-rendezvous-server-from-exe-name parser).

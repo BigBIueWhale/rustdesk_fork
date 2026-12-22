@@ -106,7 +106,13 @@
             android:launchMode="singleTask"
             android:taskAffinity="com.carriez.flutter_hbb"
             android:theme="@style/LaunchTheme"
-            android:windowSoftInputMode="adjustResize" />
+            android:windowSoftInputMode="adjustResize">
+            <!-- Links reach Dart through uni_links, which checks them. Since 3.27 Flutter
+                 would also make each one its initial route or push it as a new one. -->
+            <meta-data
+                android:name="flutter_deeplinking_enabled"
+                android:value="false" />
+        </activity>
 
         <activity
             android:name=".PermissionRequestTransparentActivity"
@@ -132,6 +138,10 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <!-- R-F5: keep the renderer of the remote picture until a pixel test has passed with the new one -->
+        <meta-data
+            android:name="io.flutter.embedding.android.EnableImpeller"
+            android:value="false" />
     </application>
 
 </manifest>

@@ -256,6 +256,11 @@ restart_start=$SERVICE_START
 dpkg -i "$FIXTURE/rustdesk-sysv-smoke-2.0.deb" >"$FIXTURE/upgrade.log" 2>&1 \
     || { sed -n '1,240p' "$FIXTURE/upgrade.log" >&2; fail 'package upgrade failed'; }
 assert_package_command_link
+# The package restarts the service a moment after dpkg has ended.
+for _ in $(seq 1 300); do
+    [ -e "/proc/$restart_pid" ] || break
+    sleep 0.1
+done
 capture_service
 assert_prior_service_gone "$restart_pid" "$restart_start"
 [ "$SERVICE_PID:$SERVICE_START" != "$restart_pid:$restart_start" ] \

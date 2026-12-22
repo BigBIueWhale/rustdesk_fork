@@ -38,7 +38,7 @@ elif [ "${MODE:-}:${REQUEST:-}" = transaction:--maintenance-stage-xrandr-runtime
     readonly VM_STORAGE_PROFILE=xrandr-acquisition
 elif [ "${MODE:-}:${REQUEST:-}" = transaction:--maintenance-discover-gradle-dependencies ]; then
     readonly VM_STORAGE_PROFILE=gradle-discovery
-elif [ "${MODE:-}:${REQUEST:-}" = transaction:--maintenance-stage-next-engine-sources ]; then
+elif [ "${MODE:-}:${REQUEST:-}" = transaction:--maintenance-stage-flutter-engine-sources ]; then
     readonly VM_STORAGE_PROFILE=engine-sources
 elif [ "${MODE:-}" = cpace-recovery-tests ]; then
     readonly VM_STORAGE_PROFILE=cpace-recovery-tests
@@ -52,6 +52,9 @@ elif [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = hbb-common-fs:tcp-key-transition ]; 
     readonly VM_STORAGE_PROFILE=tcp-key-transition
 elif [ "${MODE:-}:${HBB_LOGIND_NATIVE:-}" = hbb-common-fs:1 ]; then
     readonly VM_STORAGE_PROFILE=linux-logind
+elif [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = hbb-common-fs:file-metadata ]; then
+    # Its image is larger than the one of the other library tests.
+    readonly VM_STORAGE_PROFILE=linux-parent-libtest
 elif [ "${MODE:-}" = hbb-common-fs ] && [ "${HBB_LOGIND_NATIVE:-}" = 0 ] \
     && [ "${HBB_FUSE_READ_TESTS:-}" = 0 ]; then
     readonly VM_STORAGE_PROFILE=hbb-common-fs
@@ -172,8 +175,6 @@ elif [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:languag
     readonly VM_STORAGE_PROFILE=language-selection
 elif [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:windows-pointer ]; then
     readonly VM_STORAGE_PROFILE=windows-pointer
-elif [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:linux-resource-limits ]; then
-    readonly VM_STORAGE_PROFILE=linux-resource-limits
 elif [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:linux-resolution-lifetime ]; then
     readonly VM_STORAGE_PROFILE=linux-resolution-lifetime
 elif [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:fusermount-process ]; then

@@ -52,6 +52,19 @@ the checked Debian helper policy. Maintainer scripts never create or remove the 
 symlink or another `/usr/bin` path; dpkg owns command installation, conflicts, upgrades,
 and removal.
 
+**Updates.** Install the new `.deb` in the same way, also in the RustDesk terminal: `apt install` and
+`dpkg -i` both work there. The old version serves until `apt` or `dpkg` has ended. A few seconds later
+the service restarts with the new version, and the viewer connects again. If the update dies on the
+way, for example with the connection, the service goes on; repeat the command. After a power cut, `apt`
+may ask for `sudo dpkg --configure -a` first.
+
+The versions up to 1.4.7-hardened.6 still stop the service first and with it everything that was
+started in their terminal. Update them once outside of it, with the full path of the file:
+
+```sh
+sudo systemd-run --collect apt-get install --yes /home/me/rustdesk-x86_64.deb
+```
+
 The vendor unit is a dpkg-owned file. Package scripts do not replace or remove
 `/etc/systemd/system/rustdesk.service`, so an administrator replacement, primary-unit
 link, or `/dev/null` mask remains administrator-owned across install and removal.
@@ -209,9 +222,8 @@ runs after cold A==B comparison. Deployment checks do not supply that release ev
 ## Operational notes
 
 - **Updates:** authenticate each complete release set before installing its `.deb`.
-  Package upgrade scripts request stop/start through the selected service manager
-  and preserve administrator-owned unit files and masks. From `hardened.7` on, the installed
-  version starts again if an upgrade or removal fails. There is no auto-updater. A new release installs over every
+  An update restarts the service only when it has ended (§1) and preserves administrator-owned
+  unit files and masks. From `hardened.7` on, the installed version starts again if a removal fails. There is no auto-updater. A new release installs over every
   older one, and an older release does not install over a newer one; for the version numbers and the
   exceptions see [`VERSIONING.md`](./VERSIONING.md#package-versions).
 - **Stop/disable:** `sudo systemctl disable --now rustdesk`. The `prerm` stops/disables

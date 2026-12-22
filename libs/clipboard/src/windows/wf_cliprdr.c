@@ -39,11 +39,12 @@
 
 #define CLIPRDR_SVC_CHANNEL_NAME "cliprdr"
 
-/* Maximum number of clipboard streams accepted from a remote peer (integer overflow / DoS guard) */
-#define WF_CLIPRDR_MAX_STREAMS 16384
-#define WF_CLIPRDR_MAX_FORMAT_DATA_BYTES (16u * 1024u * 1024u)
+/* The longest list of files, like MAX_NATIVE_FILE_LIST_BYTES in lib.rs */
+#define WF_CLIPRDR_MAX_FORMAT_DATA_BYTES (90u * 1024u * 1024u)
 #define WF_CLIPRDR_MAX_FILE_CONTENTS_BYTES (8u * 1024u * 1024u)
-#define WF_CLIPRDR_MAX_LOCAL_FILES 4096
+#define WF_CLIPRDR_MAX_LOCAL_FILES                                                                 \
+	((WF_CLIPRDR_MAX_FORMAT_DATA_BYTES - offsetof(FILEGROUPDESCRIPTORW, fgd)) /                    \
+	 sizeof(FILEDESCRIPTORW))
 #define WF_CLIPRDR_MAX_DIRECTORY_DEPTH 32
 
 /* Validates the remote descriptor array size after cItems has been read safely. */
@@ -52,7 +53,7 @@ static BOOL wf_cliprdr_file_group_descriptor_size_valid(SIZE_T size, UINT count)
 	SIZE_T header_size = offsetof(FILEGROUPDESCRIPTORW, fgd);
 	SIZE_T descriptors_size;
 
-	if (count == 0 || count > WF_CLIPRDR_MAX_STREAMS)
+	if (count == 0)
 		return FALSE;
 
 	if (size < header_size)
@@ -73,9 +74,6 @@ static BOOL wf_cliprdr_file_group_descriptor_response_size(size_t count, size_t 
 		return FALSE;
 
 	if (count > WF_CLIPRDR_MAX_LOCAL_FILES)
-		return FALSE;
-
-	if (count > (WF_CLIPRDR_MAX_FORMAT_DATA_BYTES - header_size) / sizeof(FILEDESCRIPTORW))
 		return FALSE;
 
 	*out = header_size + count * sizeof(FILEDESCRIPTORW);

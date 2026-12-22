@@ -2,6 +2,9 @@
 mod ipc_auth;
 #[path = "ipc/framed.rs"]
 mod framed;
+#[cfg(any(windows, test))]
+#[path = "ipc/windows_program.rs"]
+mod windows_program;
 use framed::IpcFrameReader;
 #[cfg(any(target_os = "windows", test))]
 #[path = "ipc/clipboard_non_file.rs"]
@@ -298,7 +301,9 @@ const MAIN_PASSWORD_IPC_TRANSACTION_BUDGET: usize = 16;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 static MAIN_PASSWORD_IPC_TRANSACTION_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-const MAIN_IPC_TRANSACTION_BUDGET: usize = 16;
+// The connection manager asks once for each connection that logs in, and a tunnel can open dozens
+// at the same time.
+const MAIN_IPC_TRANSACTION_BUDGET: usize = 64;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 static MAIN_IPC_TRANSACTION_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2262,6 +2267,8 @@ pub enum CmFileResponseKind {
         generation: u64,
         file_num: i32,
         error: String,
+        // Only this file failed.
+        continues: bool,
     },
     ReadDigest {
         id: i32,
@@ -2379,6 +2386,14 @@ pub enum FS {
         file_num: i32,
         conn_id: i32,
         err: String,
+        generation: u64,
+    },
+    /// The peer could not send this file and goes on with the next one.
+    SkipWrite {
+        id: i32,
+        file_num: i32,
+        conn_id: i32,
+        reason: String,
         generation: u64,
     },
     CheckDigest {
@@ -2644,7 +2659,6 @@ pub enum Data {
         is_terminal: bool,
         peer_id: String,
         name: String,
-        avatar: String,
         authorized: bool,
         connected_at: Option<hbb_common::connection_time::BootTime>,
         port_forward: String,
@@ -3015,30 +3029,6 @@ fn windows_credential_client_decision(
 
 #[cfg(any(target_os = "windows", test))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum WindowsJobStopDecision {
-    Empty,
-    Retry,
-    Abort,
-}
-
-#[cfg(any(target_os = "windows", test))]
-pub(crate) fn windows_job_stop_decision(
-    active_processes: Option<u32>,
-    operation_error: Option<i32>,
-) -> WindowsJobStopDecision {
-    if active_processes == Some(0) {
-        return WindowsJobStopDecision::Empty;
-    }
-    if matches!(operation_error, Some(5) | Some(6))
-        || (active_processes.is_none() && operation_error.is_none())
-    {
-        return WindowsJobStopDecision::Abort;
-    }
-    WindowsJobStopDecision::Retry
-}
-
-#[cfg(any(target_os = "windows", test))]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum WindowsCredentialOperationState {
     Active,
     Complete(IpcMutationResult, std::time::Instant),
@@ -3186,201 +3176,6 @@ impl WindowsCredentialOperationLedger {
 
     pub(crate) fn is_shutting_down(&self) -> bool {
         self.shutting_down
-    }
-}
-
-#[cfg(any(target_os = "windows", test))]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum WindowsCredentialTransactionPhase {
-    Admitted,
-    Quiesced,
-    Committed,
-    Complete(IpcMutationResult),
-}
-
-#[cfg(any(target_os = "windows", test))]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct WindowsCredentialTransactionResolution {
-    pub(crate) result: IpcMutationResult,
-    pub(crate) retire_child: bool,
-}
-
-#[cfg(any(target_os = "windows", test))]
-pub(crate) struct WindowsCredentialTransactionModel {
-    expected_child_identity: Option<(u32, u64)>,
-    phase: WindowsCredentialTransactionPhase,
-    stop_requested: bool,
-}
-
-#[cfg(any(target_os = "windows", test))]
-impl WindowsCredentialTransactionModel {
-    pub(crate) fn admitted(expected_child_identity: Option<(u32, u64)>) -> Self {
-        Self {
-            expected_child_identity,
-            phase: WindowsCredentialTransactionPhase::Admitted,
-            stop_requested: false,
-        }
-    }
-
-    pub(crate) fn exact_child_is_live(&self, observed_identity: Option<(u32, u64)>) -> bool {
-        self.expected_child_identity.is_some() && self.expected_child_identity == observed_identity
-    }
-
-    pub(crate) fn note_quiesced(&mut self) -> ResultType<()> {
-        match self.phase {
-            WindowsCredentialTransactionPhase::Admitted
-            | WindowsCredentialTransactionPhase::Quiesced => {
-                self.phase = WindowsCredentialTransactionPhase::Quiesced;
-                Ok(())
-            }
-            _ => bail!("Windows credential quiesce arrived after the durable decision"),
-        }
-    }
-
-    pub(crate) fn precommit_failure(
-        &mut self,
-        resume_proven: bool,
-        result: IpcMutationResult,
-    ) -> ResultType<WindowsCredentialTransactionResolution> {
-        if !matches!(
-            self.phase,
-            WindowsCredentialTransactionPhase::Admitted
-                | WindowsCredentialTransactionPhase::Quiesced
-        ) || result == IpcMutationResult::Applied
-        {
-            bail!("invalid Windows credential precommit completion");
-        }
-        self.phase = WindowsCredentialTransactionPhase::Complete(result);
-        Ok(WindowsCredentialTransactionResolution {
-            result,
-            retire_child: self.expected_child_identity.is_some() && !resume_proven,
-        })
-    }
-
-    pub(crate) fn note_committed(&mut self) -> ResultType<()> {
-        if !matches!(
-            self.phase,
-            WindowsCredentialTransactionPhase::Admitted
-                | WindowsCredentialTransactionPhase::Quiesced
-        ) {
-            bail!("invalid Windows credential durable commit transition");
-        }
-        self.phase = WindowsCredentialTransactionPhase::Committed;
-        Ok(())
-    }
-
-    pub(crate) fn request_stop(&mut self) {
-        self.stop_requested = true;
-    }
-
-    pub(crate) fn should_skip_replica_apply(&self) -> bool {
-        self.stop_requested && self.phase == WindowsCredentialTransactionPhase::Committed
-    }
-
-    pub(crate) fn postcommit_complete(
-        &mut self,
-        exact_replica_applied: bool,
-    ) -> ResultType<WindowsCredentialTransactionResolution> {
-        match self.phase {
-            WindowsCredentialTransactionPhase::Committed
-            | WindowsCredentialTransactionPhase::Complete(IpcMutationResult::Applied) => {}
-            _ => bail!("Windows credential postcommit completion preceded durable commit"),
-        }
-        let skip_replica_apply = self.should_skip_replica_apply();
-        self.phase = WindowsCredentialTransactionPhase::Complete(IpcMutationResult::Applied);
-        Ok(WindowsCredentialTransactionResolution {
-            result: IpcMutationResult::Applied,
-            retire_child: self.expected_child_identity.is_some()
-                && !exact_replica_applied
-                && !skip_replica_apply,
-        })
-    }
-}
-
-#[cfg(any(target_os = "windows", test))]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum WindowsCredentialStopApplyState {
-    Open,
-    Applying,
-    StopBeforeApply,
-    StopPendingApply,
-    ReadyToStop,
-    Stopped,
-}
-
-#[cfg(any(target_os = "windows", test))]
-pub(crate) struct WindowsCredentialStopApplyModel {
-    state: WindowsCredentialStopApplyState,
-}
-
-#[cfg(any(target_os = "windows", test))]
-impl WindowsCredentialStopApplyModel {
-    pub(crate) fn new() -> Self {
-        Self {
-            state: WindowsCredentialStopApplyState::Open,
-        }
-    }
-
-    pub(crate) fn request_stop(&mut self) -> bool {
-        match self.state {
-            WindowsCredentialStopApplyState::Open => {
-                self.state = WindowsCredentialStopApplyState::StopBeforeApply;
-                false
-            }
-            WindowsCredentialStopApplyState::Applying => {
-                self.state = WindowsCredentialStopApplyState::StopPendingApply;
-                false
-            }
-            WindowsCredentialStopApplyState::StopBeforeApply
-            | WindowsCredentialStopApplyState::StopPendingApply
-            | WindowsCredentialStopApplyState::ReadyToStop => false,
-            WindowsCredentialStopApplyState::Stopped => true,
-        }
-    }
-
-    pub(crate) fn admit_apply(&mut self) -> bool {
-        if self.state != WindowsCredentialStopApplyState::Open {
-            return false;
-        }
-        self.state = WindowsCredentialStopApplyState::Applying;
-        true
-    }
-
-    pub(crate) fn finish_apply(&mut self) -> bool {
-        match self.state {
-            WindowsCredentialStopApplyState::Applying => {
-                self.state = WindowsCredentialStopApplyState::Open;
-                false
-            }
-            WindowsCredentialStopApplyState::StopPendingApply => {
-                self.state = WindowsCredentialStopApplyState::ReadyToStop;
-                false
-            }
-            WindowsCredentialStopApplyState::Open
-            | WindowsCredentialStopApplyState::StopBeforeApply
-            | WindowsCredentialStopApplyState::ReadyToStop
-            | WindowsCredentialStopApplyState::Stopped => false,
-        }
-    }
-
-    pub(crate) fn complete_stop(&mut self) -> bool {
-        if matches!(
-            self.state,
-            WindowsCredentialStopApplyState::StopBeforeApply
-                | WindowsCredentialStopApplyState::ReadyToStop
-        ) {
-            self.state = WindowsCredentialStopApplyState::Stopped;
-            return true;
-        }
-        self.state == WindowsCredentialStopApplyState::Stopped
-    }
-
-    pub(crate) fn stop_is_linearized(&self) -> bool {
-        self.state == WindowsCredentialStopApplyState::Stopped
-    }
-
-    pub(crate) fn state(&self) -> WindowsCredentialStopApplyState {
-        self.state
     }
 }
 
@@ -4989,10 +4784,6 @@ async fn handle_main_ipc_request(request: MainIpcRequest, stream: &Connection) -
             MainIpcResponse::Config { key, value }
         }
         MainIpcRequest::SetVoiceCallInput(value) => {
-            if !MainIpcAuthority::for_current_process().allows_main_channel_voice_call_input_write()
-            {
-                return MainIpcResponse::VoiceCallInputSet(IpcMutationResult::Rejected);
-            }
             if value.len() > MAIN_IPC_MAX_OPTION_VALUE_BYTES {
                 return MainIpcResponse::VoiceCallInputSet(IpcMutationResult::Rejected);
             }
@@ -5023,7 +4814,8 @@ async fn handle_main_ipc_request(request: MainIpcRequest, stream: &Connection) -
             MainIpcResponse::PasswordMutation(password_mutations().status(&operation_id, kind))
         }
         MainIpcRequest::SetOption(value) => {
-            if !current_process_allows_main_channel_options_write() {
+            if !MainIpcAuthority::for_current_process().allows_main_channel_option_write(value.key)
+            {
                 return MainIpcResponse::OptionSet {
                     result: IpcMutationResult::Rejected,
                     effective: None,
@@ -5656,11 +5448,13 @@ impl MainIpcAuthority {
     fn allows_main_channel_user_owned_password_write(self) -> bool {
         matches!(self, Self::UserOwned)
     }
-    fn allows_main_channel_options_write(self) -> bool {
-        matches!(self, Self::UserOwned)
-    }
-    fn allows_main_channel_voice_call_input_write(self) -> bool {
-        matches!(self, Self::UserOwned)
+
+    /// The server of an installed computer takes settings here too, from the user at its desktop
+    /// and from root. Everything that decides who gets in and what a session may do is fixed
+    /// (`PINNED_SETTINGS`), so none of them gains anything by the others. Whether incoming sessions
+    /// are recorded is for the administrator of the computer to decide (`recording_policy`).
+    fn allows_main_channel_option_write(self, key: MainStatusOptionKey) -> bool {
+        self == Self::UserOwned || key != MainStatusOptionKey::AllowAutoRecordIncoming
     }
 }
 
@@ -5668,12 +5462,6 @@ impl MainIpcAuthority {
 #[inline]
 fn current_process_allows_user_owned_permanent_password_write() -> bool {
     MainIpcAuthority::for_current_process().allows_main_channel_user_owned_password_write()
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-#[inline]
-fn current_process_allows_main_channel_options_write() -> bool {
-    MainIpcAuthority::for_current_process().allows_main_channel_options_write()
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -7847,10 +7635,7 @@ fn running_server_uids_for_current_exe() -> ResultType<Vec<u32>> {
         if process.cmd().get(1).map_or(true, |arg| arg != "--server") {
             continue;
         }
-        let Ok(process_path) = std::fs::canonicalize(process.exe()) else {
-            continue;
-        };
-        if process_path != current_exe_path {
+        if process.exe() != current_exe_path {
             continue;
         }
         let Some(uid) = process.user_id().map(|uid| **uid as u32) else {
@@ -10550,150 +10335,6 @@ mod test {
     }
 
     #[test]
-    fn windows_credential_stop_before_apply_prevents_replica_admission() {
-        let mut authority = WindowsCredentialStopApplyModel::new();
-        assert!(!authority.request_stop());
-        assert_eq!(
-            authority.state(),
-            WindowsCredentialStopApplyState::StopBeforeApply
-        );
-        assert!(!authority.admit_apply());
-        assert!(!authority.stop_is_linearized());
-        assert!(authority.complete_stop());
-        assert!(authority.stop_is_linearized());
-    }
-
-    #[test]
-    fn windows_credential_apply_before_stop_is_awaited_before_stop_linearizes() {
-        let mut authority = WindowsCredentialStopApplyModel::new();
-        assert!(authority.admit_apply());
-        assert!(!authority.request_stop());
-        assert_eq!(
-            authority.state(),
-            WindowsCredentialStopApplyState::StopPendingApply
-        );
-        assert!(!authority.complete_stop());
-        assert!(!authority.stop_is_linearized());
-        assert!(!authority.finish_apply());
-        assert_eq!(
-            authority.state(),
-            WindowsCredentialStopApplyState::ReadyToStop
-        );
-        assert!(authority.complete_stop());
-        assert!(authority.stop_is_linearized());
-        assert!(!authority.admit_apply());
-    }
-
-    #[test]
-    fn windows_credential_job_stop_retries_until_empty_and_aborts_on_lost_authority() {
-        assert_eq!(
-            windows_job_stop_decision(Some(2), Some(123)),
-            WindowsJobStopDecision::Retry
-        );
-        assert_eq!(
-            windows_job_stop_decision(Some(1), None),
-            WindowsJobStopDecision::Retry
-        );
-        assert_eq!(
-            windows_job_stop_decision(Some(0), None),
-            WindowsJobStopDecision::Empty
-        );
-        assert_eq!(
-            windows_job_stop_decision(None, Some(5)),
-            WindowsJobStopDecision::Abort
-        );
-        assert_eq!(
-            windows_job_stop_decision(None, Some(6)),
-            WindowsJobStopDecision::Abort
-        );
-        assert_eq!(
-            windows_job_stop_decision(None, None),
-            WindowsJobStopDecision::Abort
-        );
-    }
-
-    #[test]
-    fn windows_credential_model_binds_to_exact_child_identity() {
-        let model = WindowsCredentialTransactionModel::admitted(Some((7, 100)));
-        assert!(model.exact_child_is_live(Some((7, 100))));
-        assert!(!model.exact_child_is_live(Some((7, 101))));
-        assert!(!model.exact_child_is_live(Some((8, 100))));
-        assert!(!model.exact_child_is_live(None));
-    }
-
-    #[test]
-    fn windows_credential_model_accepts_idempotent_quiesce_replay() {
-        let mut model = WindowsCredentialTransactionModel::admitted(Some((7, 100)));
-        model.note_quiesced().unwrap();
-        model.note_quiesced().unwrap();
-        let resolution = model
-            .precommit_failure(true, IpcMutationResult::InternalFailure)
-            .unwrap();
-        assert_eq!(resolution.result, IpcMutationResult::InternalFailure);
-        assert!(!resolution.retire_child);
-    }
-
-    #[test]
-    fn windows_credential_model_precommit_death_requires_retirement() {
-        let mut dead = WindowsCredentialTransactionModel::admitted(Some((7, 100)));
-        dead.note_quiesced().unwrap();
-        let resolution = dead
-            .precommit_failure(false, IpcMutationResult::InternalFailure)
-            .unwrap();
-        assert!(resolution.retire_child);
-
-        let mut resumed = WindowsCredentialTransactionModel::admitted(Some((7, 100)));
-        resumed.note_quiesced().unwrap();
-        let resolution = resumed
-            .precommit_failure(true, IpcMutationResult::InternalFailure)
-            .unwrap();
-        assert!(!resolution.retire_child);
-    }
-
-    #[test]
-    fn windows_credential_model_postcommit_death_stays_applied() {
-        let mut model = WindowsCredentialTransactionModel::admitted(Some((7, 100)));
-        model.note_quiesced().unwrap();
-        model.note_committed().unwrap();
-        let resolution = model.postcommit_complete(false).unwrap();
-        assert_eq!(resolution.result, IpcMutationResult::Applied);
-        assert!(resolution.retire_child);
-        assert!(model
-            .precommit_failure(false, IpcMutationResult::InternalFailure)
-            .is_err());
-        assert_eq!(
-            model.postcommit_complete(false).unwrap().result,
-            IpcMutationResult::Applied
-        );
-    }
-
-    #[test]
-    fn windows_credential_model_lost_apply_ack_resolves_as_applied() {
-        let mut model = WindowsCredentialTransactionModel::admitted(Some((7, 100)));
-        model.note_quiesced().unwrap();
-        model.note_committed().unwrap();
-
-        let resolution = model.postcommit_complete(true).unwrap();
-        assert_eq!(resolution.result, IpcMutationResult::Applied);
-        assert!(!resolution.retire_child);
-        assert!(model
-            .precommit_failure(false, IpcMutationResult::InternalFailure)
-            .is_err());
-    }
-
-    #[test]
-    fn windows_credential_model_stop_after_admission_finishes_commit_and_skips_replica() {
-        let mut model = WindowsCredentialTransactionModel::admitted(Some((7, 100)));
-        model.request_stop();
-        model.note_quiesced().unwrap();
-        model.note_committed().unwrap();
-        assert!(model.should_skip_replica_apply());
-        let resolution = model.postcommit_complete(false).unwrap();
-        assert_eq!(resolution.result, IpcMutationResult::Applied);
-        assert!(!resolution.retire_child);
-    }
-
-    #[test]
     fn cm_clipboard_authority_is_remote_only() {
         assert!(CmAuthConnType::Remote.allows_clipboard_authority());
         assert!(!CmAuthConnType::FileTransfer.allows_clipboard_authority());
@@ -11315,16 +10956,25 @@ mod test {
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
-    fn main_authority_keeps_service_owned_mutations_closed() {
+    fn an_installed_server_takes_settings_but_no_password_and_no_recording_policy() {
         let user_owned = MainIpcAuthority::UserOwned;
         let service_owned = MainIpcAuthority::ServiceOwned;
 
         assert!(user_owned.allows_main_channel_user_owned_password_write());
-        assert!(user_owned.allows_main_channel_options_write());
-        assert!(user_owned.allows_main_channel_voice_call_input_write());
         assert!(!service_owned.allows_main_channel_user_owned_password_write());
-        assert!(!service_owned.allows_main_channel_options_write());
-        assert!(!service_owned.allows_main_channel_voice_call_input_write());
+
+        let recording = MainStatusOptionKey::AllowAutoRecordIncoming;
+        assert!(user_owned.allows_main_channel_option_write(recording));
+        assert!(!service_owned.allows_main_channel_option_write(recording));
+        for key in [
+            MainStatusOptionKey::AudioInput,
+            MainStatusOptionKey::KeepAwakeDuringIncomingSessions,
+            MainStatusOptionKey::AllowAutoDisconnect,
+            MainStatusOptionKey::AutoDisconnectTimeout,
+            MainStatusOptionKey::AllowRemoveWallpaper,
+        ] {
+            assert!(service_owned.allows_main_channel_option_write(key));
+        }
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

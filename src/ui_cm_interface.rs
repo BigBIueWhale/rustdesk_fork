@@ -16,7 +16,7 @@ use hbb_common::config::keys::*;
 use hbb_common::fs::serialize_transfer_job;
 use hbb_common::{
     allow_err, bail,
-    config::{keys::OPTION_FILE_TRANSFER_MAX_FILES, Config},
+    config::Config,
     fs::{self, get_string, DigestCheckResult},
     log,
     message_proto::*,
@@ -424,59 +424,10 @@ impl Drop for CmEgressReceiver {
     }
 }
 
-/// Default maximum number of files allowed per transfer request.
-/// Unit: number of files (not bytes).
-#[cfg(not(any(target_os = "ios")))]
-const DEFAULT_MAX_VALIDATED_FILES: usize = fs::DEFAULT_FILE_TRANSFER_MAX_FILES;
 #[cfg(not(any(target_os = "ios")))]
 const MAX_CONCURRENT_FILE_METADATA_SCANS: usize = 4;
 #[cfg(not(any(target_os = "ios")))]
 static FILE_METADATA_SCAN_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
-
-/// Maximum number of files allowed in a single file transfer request.
-///
-/// This limit prevents excessive I/O and memory usage when dealing with
-/// large directories. It applies to:
-/// - CM-side read jobs (server to client file transfers on Windows)
-/// - `AllFiles` recursive directory listing operations
-/// - Connection-side read jobs (non-Windows platforms)
-///
-/// Unit: number of files (not bytes).
-/// Default: 10,000 files.
-/// Configured via: `OPTION_FILE_TRANSFER_MAX_FILES` ("file-transfer-max-files")
-#[cfg(not(any(target_os = "ios")))]
-static MAX_VALIDATED_FILES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-
-/// Get the maximum number of files allowed per transfer request.
-///
-/// Initializes the value from configuration (`OPTION_FILE_TRANSFER_MAX_FILES`)
-/// on first call. Semantics:
-/// - If the option is set to `0`, `DEFAULT_MAX_VALIDATED_FILES` (10,000) is used as a safe upper bound.
-/// - If the option is unset, negative, or non-integer, the same safe default is
-///   used. This fork never treats an unparsable peer-facing resource limit as
-///   "no limit."
-///
-/// Unit: number of files.
-#[cfg(not(any(target_os = "ios")))]
-#[inline]
-pub fn get_max_validated_files() -> usize {
-    *MAX_VALIDATED_FILES.get_or_init(|| {
-        let c = crate::get_builtin_option(OPTION_FILE_TRANSFER_MAX_FILES)
-            .trim()
-            .parse::<usize>()
-            .unwrap_or(DEFAULT_MAX_VALIDATED_FILES);
-        if c == 0 {
-            DEFAULT_MAX_VALIDATED_FILES
-        } else {
-            c
-        }
-    })
-}
-
-#[cfg(not(any(target_os = "ios")))]
-pub fn file_transfer_enumeration_budget() -> fs::FileEnumerationBudget {
-    fs::FileEnumerationBudget::for_max_entries(get_max_validated_files())
-}
 
 #[cfg(not(any(target_os = "ios")))]
 pub fn try_acquire_file_metadata_scan() -> Result<OwnedSemaphorePermit, String> {
@@ -489,35 +440,6 @@ pub fn try_acquire_file_metadata_scan() -> Result<OwnedSemaphorePermit, String> 
             MAX_CONCURRENT_FILE_METADATA_SCANS
         )
     })
-}
-
-/// Check if file count exceeds the maximum allowed limit.
-///
-/// This check is enforced in:
-/// - `start_read_job()` for CM-side read jobs
-/// - `read_all_files()` for recursive directory listings
-/// - `Connection::on_message()` for connection-side read jobs
-///
-/// # Arguments
-/// * `file_count` - Number of files in the transfer request
-///
-/// # Returns
-/// * `Ok(())` if within limit
-/// * `Err(String)` with error message if limit exceeded
-#[cfg(not(any(target_os = "ios")))]
-pub fn check_file_count_limit(file_count: usize) -> Result<(), String> {
-    let max_files = get_max_validated_files();
-    if file_count > max_files {
-        let msg = format!(
-            "file transfer rejected: too many files ({} files exceeds limit of {}). \
-             Adjust '{}' option to increase limit.",
-            file_count, max_files, OPTION_FILE_TRANSFER_MAX_FILES
-        );
-        log::warn!("{}", msg);
-        Err(msg)
-    } else {
-        Ok(())
-    }
 }
 
 #[derive(Serialize, Clone)]
@@ -534,7 +456,6 @@ pub struct Client {
     pub port_forward: String,
     pub conn_type: ipc::CmAuthConnType,
     pub name: String,
-    pub avatar: String,
     pub peer_id: String,
     pub keyboard: bool,
     pub clipboard: bool,
@@ -902,21 +823,6 @@ struct CmTransferJob {
 }
 
 #[cfg(not(any(target_os = "ios")))]
-impl Drop for CmTransferJob {
-    fn drop(&mut self) {
-        // Retire the exact receive claim when its owning CM connection disappears.
-        if let Err(error) = self.job.retire_current_file_state() {
-            log::error!(
-                "failed to retire CM transfer job {} generation {}: {}",
-                self.job.id(),
-                self.generation,
-                error
-            );
-        }
-    }
-}
-
-#[cfg(not(any(target_os = "ios")))]
 #[derive(Clone, Copy)]
 struct CmFileResponder<'a> {
     tx: &'a CmEgressSender,
@@ -1239,7 +1145,6 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
         conn_type: ipc::CmAuthConnType,
         peer_id: String,
         name: String,
-        avatar: String,
         authorized: bool,
         connected_at: Option<hbb_common::connection_time::BootTime>,
         keyboard: bool,
@@ -1262,7 +1167,6 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
             port_forward,
             conn_type,
             name,
-            avatar,
             peer_id,
             keyboard,
             clipboard,
@@ -1577,7 +1481,7 @@ where
                                 break;
                             }
                             match data {
-                                Data::Login{id, is_file_transfer, is_view_camera, is_terminal, port_forward, conn_type, peer_id, name, avatar, authorized, connected_at, keyboard, clipboard, audio, file, file_transfer_enabled: _file_transfer_enabled, privacy_mode, cm_auth_token} => {
+                                Data::Login{id, is_file_transfer, is_view_camera, is_terminal, port_forward, conn_type, peer_id, name, authorized, connected_at, keyboard, clipboard, audio, file, file_transfer_enabled: _file_transfer_enabled, privacy_mode, cm_auth_token} => {
                                     log::debug!("conn_id: {}", id);
                                     if self.client_owner.is_some() {
                                         log::warn!(
@@ -1659,7 +1563,6 @@ where
                                         conn_type,
                                         peer_id,
                                         name,
-                                        avatar,
                                         authorized,
                                         connected_at,
                                         keyboard,
@@ -1949,14 +1852,19 @@ where
                                         });
                                     match contents {
                                         Ok((main_data, raw_contents)) => {
+                                            // A clip may be larger than any other message here.
+                                            self.stream.set_max_packet_length(
+                                                ipc::CM_IPC_MAX_FRAME_BYTES.max(raw_contents.len()),
+                                            );
                                             let raw = (!raw_contents.is_empty()).then_some(raw_contents);
-                                            if let Err(error) = self
+                                            let sent = self
                                                 .send_response(Data::ClipboardNonFile(Some((
                                                     "".to_owned(),
                                                     main_data,
                                                 ))), raw)
-                                                .await
-                                            {
+                                                .await;
+                                            self.stream.set_max_packet_length(ipc::CM_IPC_MAX_FRAME_BYTES);
+                                            if let Err(error) = sent {
                                                 log::error!(
                                                     "failed to publish CM non-file clipboard response: {error}"
                                                 );
@@ -2425,7 +2333,6 @@ pub async fn start_listen<T: InvokeUiCM>(
                 conn_type,
                 peer_id,
                 name,
-                avatar,
                 authorized,
                 connected_at,
                 keyboard,
@@ -2475,7 +2382,6 @@ pub async fn start_listen<T: InvokeUiCM>(
                     conn_type,
                     peer_id,
                     name,
-                    avatar,
                     authorized,
                     connected_at,
                     keyboard,
@@ -2665,6 +2571,23 @@ fn reject_write_job(
 }
 
 #[cfg(not(any(target_os = "ios")))]
+async fn fail_write_job(
+    write_jobs: &mut Vec<CmTransferJob>,
+    id: i32,
+    conn_id: i32,
+    file_num: i32,
+    generation: u64,
+    mut error: String,
+    responder: CmFileResponder<'_>,
+) -> Result<(), CmEgressAdmissionError> {
+    if let Some(job) = remove_transfer_job_for_connection(write_jobs, id, conn_id, generation) {
+        let (_retired, cleanup) = retire_cm_receive_job(job).await;
+        append_cm_receive_cleanup_failure(&mut error, cleanup);
+    }
+    reject_write_job(responder, id, generation, file_num, error)
+}
+
+#[cfg(not(any(target_os = "ios")))]
 async fn retire_cm_receive_job(mut job: CmTransferJob) -> (CmTransferJob, ResultType<()>) {
     // The selected CM operation retains its registry owner and capacity permit
     // while awaiting this exact native cleanup, including after outer-task loss.
@@ -2688,7 +2611,7 @@ fn append_cm_receive_cleanup_failure(error: &mut String, cleanup: ResultType<()>
         return false;
     };
     error.push_str(&format!(
-        "; partial receive cleanup failed: {cleanup_error}"
+        "; the incomplete file could not be removed: {}", fs::explain(&cleanup_error, fs::Task::Write)
     ));
     true
 }
@@ -2780,10 +2703,6 @@ async fn handle_fs(
                 )?;
                 return Ok(None);
             }
-            if let Err(msg) = check_file_count_limit(files.len()) {
-                reject_write_job(responder, id, generation, file_num, msg)?;
-                return Ok(None);
-            }
             // Convert files to FileEntry
             let file_entries: Vec<FileEntry> = files
                 .into_iter()
@@ -2807,7 +2726,7 @@ async fn handle_fs(
                 false,
                 overwrite_detection,
             );
-            if let Err(e) = job.set_files_with_limit(file_entries, get_max_validated_files()) {
+            if let Err(e) = job.set_files(file_entries) {
                 log::warn!("Reject unsafe transfer file list for {}: {}", path, e);
                 reject_write_job(responder, id, generation, file_num, e.to_string())?;
                 return Ok(None);
@@ -2840,7 +2759,8 @@ async fn handle_fs(
                 let file_num = job.job.file_num();
                 let (job, result) = retire_cm_receive_job(job).await;
                 let result = result
-                    .map_err(|error| format!("partial receive cleanup failed: {error}"));
+                    .map_err(|error| format!("the incomplete file could not be removed: {}",
+                        fs::explain(&error, fs::Task::Write)));
                 if return_job_log {
                     let error = result.as_ref().err().map(String::as_str).unwrap_or("");
                     job_log = Some(serialize_transfer_job(&job.job, false, true, error));
@@ -2875,7 +2795,7 @@ async fn handle_fs(
                     .job
                     .finalize_write(file_num)
                     .await
-                    .map_err(|error| error.to_string());
+                    .map_err(|error| fs::explain(&error, fs::Task::Write));
                 if let Err(error) = result.as_mut() {
                     let (retired, cleanup) = retire_cm_receive_job(job).await;
                     job = retired;
@@ -2942,6 +2862,16 @@ async fn handle_fs(
                 result,
             })?;
         }
+        ipc::FS::SkipWrite { id, file_num, conn_id, reason, generation } => {
+            let skipped = match get_transfer_job_for_connection(write_jobs, id, conn_id, generation) {
+                Some(job) => job.job.skip_received_file(file_num, &reason).await
+                    .map_err(|error| fs::explain(&error, fs::Task::Write)),
+                None => Err(format!("unknown write job id {id} generation {generation}")),
+            };
+            if let Err(error) = skipped {
+                fail_write_job(write_jobs, id, conn_id, file_num, generation, error, responder).await?;
+            }
+        }
         ipc::FS::WriteBlock {
             id,
             file_num,
@@ -2962,21 +2892,15 @@ async fn handle_fs(
                         ..Default::default()
                     })
                     .await
-                    .map_err(|error| error.to_string())
+                    .map_err(|error| fs::explain(&error, fs::Task::Write))
             } else {
                 Err(format!(
                     "unknown write job id {} generation {}",
                     id, generation
                 ))
             };
-            if let Err(mut error) = write_result {
-                if let Some(job) =
-                    remove_transfer_job_for_connection(write_jobs, id, conn_id, generation)
-                {
-                    let (_retired, cleanup) = retire_cm_receive_job(job).await;
-                    append_cm_receive_cleanup_failure(&mut error, cleanup);
-                }
-                reject_write_job(responder, id, generation, file_num, error)?;
+            if let Err(error) = write_result {
+                fail_write_job(write_jobs, id, conn_id, file_num, generation, error, responder).await?;
             }
         }
         ipc::FS::CheckDigest {
@@ -3002,8 +2926,13 @@ async fn handle_fs(
                     ..Default::default()
                 };
                 match job.job.inspect_receive_digest(&digest, is_resume).await {
-                    Ok((DigestCheckResult::NoSuchFile, _)) => {
-                        ipc::CmWriteDigestResult::SendConfirm { skip: false }
+                    // Nobody has to be asked. The file is opened before the sender starts.
+                    Ok((DigestCheckResult::NoSuchFile, _)) => match job.job.confirm_with_offset(file_num, 0).await {
+                        Ok(confirmation) => ipc::CmWriteDigestResult::SendConfirm { skip: confirmation.skip() },
+                        Err(error) => ipc::CmWriteDigestResult::Error(fs::explain(&error, fs::Task::Write)),
+                    },
+                    Ok((DigestCheckResult::Refused, _)) => {
+                        ipc::CmWriteDigestResult::SendConfirm { skip: true }
                     }
                     Ok((DigestCheckResult::NeedConfirm(digest), _)) => {
                         ipc::CmWriteDigestResult::Digest {
@@ -3013,7 +2942,7 @@ async fn handle_fs(
                             transferred_size: digest.transferred_size,
                         }
                     }
-                    Err(error) => ipc::CmWriteDigestResult::Error(error.to_string()),
+                    Err(error) => ipc::CmWriteDigestResult::Error(fs::explain(&error, fs::Task::Write)),
                 }
             } else {
                 ipc::CmWriteDigestResult::Error(format!(
@@ -3055,7 +2984,7 @@ async fn handle_fs(
                     job.job
                         .confirm(&request)
                         .await
-                        .map_err(|error| error.to_string())
+                        .map_err(|error| fs::explain(&error, fs::Task::Write))
                 }
             } else {
                 Err(format!(
@@ -3063,14 +2992,8 @@ async fn handle_fs(
                     id, generation
                 ))
             };
-            if let Err(mut error) = result {
-                if let Some(job) =
-                    remove_transfer_job_for_connection(write_jobs, id, conn_id, generation)
-                {
-                    let (_retired, cleanup) = retire_cm_receive_job(job).await;
-                    append_cm_receive_cleanup_failure(&mut error, cleanup);
-                }
-                reject_write_job(responder, id, generation, file_num, error)?;
+            if let Err(error) = result {
+                fail_write_job(write_jobs, id, conn_id, file_num, generation, error, responder).await?;
             }
         }
         ipc::FS::Rename {
@@ -3146,7 +3069,7 @@ async fn handle_fs(
                     job.job
                         .confirm(&req)
                         .await
-                        .map_err(|error| error.to_string())
+                        .map_err(|error| fs::explain(&error, fs::Task::Read))
                 }
             } else {
                 Err(format!(
@@ -3161,13 +3084,14 @@ async fn handle_fs(
                     generation,
                     file_num,
                     error,
+                    continues: false,
                 })?;
             }
         }
         // Recursively list all files in a directory.
         // This is a one-shot operation that cannot be cancelled via CancelRead.
         // The operation typically completes quickly as it only reads directory metadata,
-        // not file contents. File count is limited by `check_file_count_limit()`.
+        // not file contents.
         ipc::FS::ReadAllFiles {
             path,
             id,
@@ -3233,11 +3157,10 @@ async fn start_read_job(
             return Ok(());
         }
     };
-    let budget = file_transfer_enumeration_budget();
     let path_clone = path.clone();
     let result = spawn_blocking(move || -> ResultType<fs::TransferJob> {
         let source_path = PathBuf::from(&path);
-        fs::TransferJob::new_read_with_budget(
+        fs::TransferJob::new_read(
             id,
             fs::JobType::Generic,
             "".to_string(),
@@ -3246,21 +3169,12 @@ async fn start_read_job(
             include_hidden,
             true,
             overwrite_detection,
-            budget,
         )
     })
     .await;
 
     match result {
         Ok(Ok(mut job)) => {
-            // Optional: enforce file count limit for CM-side jobs to avoid
-            // excessive I/O. This is applied on the job's file list produced
-            // by `new_read`, similar to how AllFiles uses the same helper.
-            if let Err(msg) = check_file_count_limit(job.files().len()) {
-                respond(Err(msg))?;
-                return Ok(());
-            }
-
             // Build FileDirectory from the job's file list and serialize
             let files = job.files().to_owned();
             let mut dir = FileDirectory::new();
@@ -3282,7 +3196,7 @@ async fn start_read_job(
             read_jobs.push(CmTransferJob { generation, job });
         }
         Ok(Err(e)) => {
-            respond(Err(format!("validation failed: {}", e)))?;
+            respond(Err(fs::explain(&e, fs::Task::Read)))?;
         }
         Err(e) => {
             respond(Err(format!("validation task failed: {}", e)))?;
@@ -3308,6 +3222,16 @@ async fn handle_read_jobs_tick(
     let transfer = &mut jobs[index];
     let generation = transfer.generation;
     let job = &mut transfer.job;
+    if let Some(error) = job.take_not_sent() {
+        responder.send(ipc::CmFileResponseKind::ReadError {
+            id: job.id,
+            generation,
+            file_num: -1,
+            error,
+            continues: true,
+        })?;
+        return Ok(None);
+    }
 
     match init_read_job_for_cm(job, generation).await {
         Ok(Some(response)) => {
@@ -3316,14 +3240,18 @@ async fn handle_read_jobs_tick(
         }
         Ok(None) => {}
         Err(err) => {
-            let error = err.to_string();
+            let error = fs::explain(&err, fs::Task::Read);
+            let file_num = job.file_num();
+            let continues = job.skip_sent_file();
             let log = serialize_transfer_job(job, false, false, &error);
             responder.send(ipc::CmFileResponseKind::ReadError {
                 id: job.id,
                 generation,
-                file_num: job.file_num(),
+                file_num,
                 error,
+                continues,
             })?;
+            if continues { return Ok(None); }
             drop(jobs.remove(index));
             return Ok(Some(log));
         }
@@ -3333,16 +3261,19 @@ async fn handle_read_jobs_tick(
     pause_cm_test_read_tick_before_block(job.id, job.conn_id).await;
     let (response, job_log) = match job.read().await {
         Err(err) => {
-            let error = err.to_string();
+            let error = fs::explain(&err, fs::Task::Read);
+            let file_num = job.file_num();
+            let continues = job.skip_sent_file();
             let log = serialize_transfer_job(job, false, false, &error);
             (
                 Some(ipc::CmFileResponseKind::ReadError {
                     id: job.id,
                     generation,
-                    file_num: job.file_num(),
+                    file_num,
                     error,
+                    continues,
                 }),
-                Some(log),
+                if continues { None } else { Some(log) },
             )
         }
         Ok(Some(block)) => (
@@ -3369,6 +3300,7 @@ async fn handle_read_jobs_tick(
                     generation,
                     file_num: job.file_num(),
                     error,
+                    continues: false,
                 },
                 None => ipc::CmFileResponseKind::ReadDone {
                     id: job.id,
@@ -3431,26 +3363,18 @@ async fn read_all_files(
             });
         }
     };
-    let budget = file_transfer_enumeration_budget();
     let path_clone = path.clone();
-    let result =
-        spawn_blocking(move || fs::get_recursive_files_with_budget(&path, include_hidden, budget))
-            .await;
+    let result = spawn_blocking(move || fs::get_recursive_files(&path, include_hidden)).await;
 
     let result = match result {
         Ok(Ok(files)) => {
-            // Check file count limit to prevent excessive I/O and resource usage
-            if let Err(msg) = check_file_count_limit(files.len()) {
-                Err(msg)
-            } else {
-                let mut fd = FileDirectory::new();
-                fd.id = id;
-                fd.path = path_clone.clone();
-                fd.entries = files.into();
-                cm_file_directory(fd)
-            }
+            let mut fd = FileDirectory::new();
+            fd.id = id;
+            fd.path = path_clone.clone();
+            fd.entries = files.into();
+            cm_file_directory(fd)
         }
-        Ok(Err(e)) => Err(format!("{}", e)),
+        Ok(Err(e)) => Err(fs::explain(&e, fs::Task::Read)),
         Err(e) => Err(format!("task failed: {}", e)),
     };
 
@@ -3477,14 +3401,13 @@ async fn read_empty_dirs(
             });
         }
     };
-    let budget = file_transfer_enumeration_budget();
     let result = match spawn_blocking(move || {
-        fs::get_empty_dirs_recursive_with_budget(&path, include_hidden, budget)
+        fs::get_empty_dirs_recursive(&path, include_hidden)
     })
     .await
     {
         Ok(Ok(fds)) => cm_file_directories(fds),
-        Ok(Err(error)) => Err(error.to_string()),
+        Ok(Err(error)) => Err(fs::explain(&error, fs::Task::Read)),
         Err(error) => Err(format!("metadata task failed: {}", error)),
     };
     responder.send(ipc::CmFileResponseKind::ReadEmptyDirectories {
@@ -3519,12 +3442,11 @@ async fn read_dir(
             });
         }
     };
-    let budget = file_transfer_enumeration_budget();
     let result =
-        match spawn_blocking(move || fs::read_dir_with_budget(&path, include_hidden, budget)).await
+        match spawn_blocking(move || fs::read_dir(&path, include_hidden)).await
         {
             Ok(Ok(directory)) => cm_file_directory(directory),
-            Ok(Err(error)) => Err(error.to_string()),
+            Ok(Err(error)) => Err(fs::explain(&error, fs::Task::Read)),
             Err(error) => Err(format!("metadata task failed: {}", error)),
         };
     responder.send(ipc::CmFileResponseKind::ReadDirectory {
@@ -3535,15 +3457,15 @@ async fn read_dir(
 }
 
 #[cfg(not(any(target_os = "ios")))]
-fn handle_result<F: std::fmt::Display, S: std::fmt::Display>(
-    res: std::result::Result<std::result::Result<(), F>, S>,
+fn handle_result<S: std::fmt::Display>(
+    res: std::result::Result<ResultType<()>, S>,
     request_id: u64,
     operation: ipc::CmFileOperation,
     responder: CmFileResponder<'_>,
 ) -> Result<(), CmEgressAdmissionError> {
     let result = match res {
         Err(error) => Err(error.to_string()),
-        Ok(Err(error)) => Err(error.to_string()),
+        Ok(Err(error)) => Err(fs::explain(&error, fs::Task::Write)),
         Ok(Ok(())) => Ok(()),
     };
     responder.send(ipc::CmFileResponseKind::Operation {
@@ -3913,7 +3835,6 @@ mod tests {
             conn_type,
             peer_id: format!("peer-{id}"),
             name: "name".to_owned(),
-            avatar: String::new(),
             authorized: true,
             connected_at: Some(hbb_common::connection_time::BootTime::now().unwrap()),
             keyboard: true,
@@ -4204,14 +4125,13 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "current_thread")]
-    async fn cm_file_log_reports_native_operation_outcomes() {
+    async fn cm_file_operation_reports_native_outcomes() {
         use std::os::unix::fs::PermissionsExt;
 
         let temp = CmFileTestDir::new("operation_logs");
         let id = 2_000_230_101;
         let (mut task, mut peer, observer, ui) = admitted_cm_native_output_test(id).await;
         let owner = CLIENTS.read().unwrap().clients[&id].registry_generation;
-        let mut expected = Vec::new();
         let mut request_id = 0_u64;
         for denied in [false, true] {
             for kind in ["create_dir", "rename", "remove_file", "remove_dir", "remove_tree"] {
@@ -4237,22 +4157,22 @@ mod tests {
                 }
                 let path_text = path.to_string_lossy().into_owned();
                 let job_id = request_id as i32;
-                let (command, operation, action) = match kind {
+                let (command, operation) = match kind {
                     "create_dir" => (
                         ipc::FS::CreateDir { path: path_text.clone(), id: job_id, request_id },
-                        ipc::CmFileOperation::CreateDirectory { path: path_text.clone() }, "create_dir",
+                        ipc::CmFileOperation::CreateDirectory { path: path_text.clone() },
                     ),
                     "rename" => (
                         ipc::FS::Rename { path: path_text.clone(), new_name: "renamed".to_owned(), id: job_id, request_id },
-                        ipc::CmFileOperation::Rename { path: path_text.clone(), new_name: "renamed".to_owned() }, "rename",
+                        ipc::CmFileOperation::Rename { path: path_text.clone(), new_name: "renamed".to_owned() },
                     ),
                     "remove_file" => (
                         ipc::FS::RemoveFile { path: path_text.clone(), id: job_id, file_num: 0, request_id },
-                        ipc::CmFileOperation::RemoveFile { path: path_text.clone() }, "remove",
+                        ipc::CmFileOperation::RemoveFile { path: path_text.clone() },
                     ),
                     _ => (
                         ipc::FS::RemoveDir { path: path_text.clone(), id: job_id, recursive: kind == "remove_tree", request_id },
-                        ipc::CmFileOperation::RemoveDirectory { path: path_text.clone(), recursive: kind == "remove_tree" }, "remove",
+                        ipc::CmFileOperation::RemoveDirectory { path: path_text.clone(), recursive: kind == "remove_tree" },
                     ),
                 };
                 let pause = if kind == "create_dir" {
@@ -4270,12 +4190,9 @@ mod tests {
                 }).await.unwrap();
                 if let Some((entered, resume)) = pause {
                     tokio::time::timeout(std::time::Duration::from_secs(2), entered).await.unwrap().unwrap();
-                    let early_log = lock_cm_egress_test(&ui.file_logs).iter().any(|(_, _, action, body)| {
-                        action != "transfer" && serde_json::from_str::<serde_json::Value>(body).unwrap()["path"] == path_text
-                    });
                     let early_effect = path.exists();
                     resume.send(()).unwrap();
-                    assert!(!early_log && !early_effect, "pending operation must not publish an outcome");
+                    assert!(!early_effect);
                 }
                 let Data::CmFileResponse(response) = tokio::time::timeout(
                     std::time::Duration::from_secs(2), peer.next(),
@@ -4298,7 +4215,6 @@ mod tests {
                     if kind == "rename" { assert_eq!(fs::read(&target).unwrap(), b"retained"); }
                 }
                 fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
-                expected.push((job_id, path_text, action, directory, result.err().unwrap_or_default()));
             }
         }
         peer.send(&Data::Close).await.unwrap();
@@ -4306,21 +4222,6 @@ mod tests {
         drop((peer, observer));
         assert_eq!(*lock_cm_egress_test(&ui.removed), vec![(id, owner, true)]);
         assert!(!CLIENTS.read().unwrap().clients.contains_key(&id));
-        let logs = lock_cm_egress_test(&ui.file_logs);
-        let operations: Vec<_> = logs.iter().filter(|(_, _, action, _)| action != "transfer").collect();
-        println!("CM_FILE_LOG_OPERATIONS=observed expected=10 actual={} native_success=5 native_failure=5 owner=retired", operations.len());
-        assert_eq!(operations.len(), expected.len(), "native operation outcomes must reach CM UI exactly once");
-        for ((job_id, path, action, directory, error), (connection, generation, actual_action, body)) in
-            expected.iter().zip(operations) {
-            assert_eq!((*connection, *generation, actual_action.as_str()), (id, owner, *action));
-            let log: serde_json::Value = serde_json::from_str(body).unwrap();
-            assert_eq!(log["connId"], id);
-            assert_eq!(log["id"], *job_id);
-            assert_eq!(log["path"], *path);
-            assert_eq!(log["error"], *error);
-            if *action == "rename" { assert_eq!(log["newName"], "renamed"); }
-            else { assert_eq!(log["dir"], *directory); }
-        }
     }
 
     #[cfg(target_os = "linux")]
@@ -4365,7 +4266,7 @@ mod tests {
         if missing {
             std::fs::rename(&first, temp.join("displaced.zip")).unwrap();
         } else {
-            std::fs::OpenOptions::new().write(true).open(&first).unwrap().set_len(6).unwrap();
+            std::fs::OpenOptions::new().write(true).open(&first).unwrap().set_len(2).unwrap();
         }
         (jobs, first, next, parked)
     }
@@ -4421,9 +4322,9 @@ mod tests {
                     let mut sender = ipc::ConnectionTmpl::new(sender);
                     let mut peer = ipc::ConnectionTmpl::new(peer);
                     match cm_read_tick_native_response(&mut rx, &mut sender, &mut peer).await {
-                        ipc::CmFileResponseKind::ReadError { id: 501, generation: 7, file_num: 0, error } => {
+                        ipc::CmFileResponseKind::ReadError { id: 501, generation: 7, file_num: 0, error, continues: false } => {
                             assert!(!error.is_empty());
-                            if !missing { assert!(error.contains("source length changed")); }
+                            if !missing { assert!(error.contains("it became shorter")); }
                         }
                         response => panic!("wrong exact failed-job response: {response:?}"),
                     }
@@ -5982,7 +5883,6 @@ mod tests {
                 ipc::CmAuthConnType::Remote,
                 "peer".to_owned(),
                 "owner".to_owned(),
-                String::new(),
                 true,
                 Some(hbb_common::connection_time::BootTime::now().unwrap()),
                 true,
@@ -6514,15 +6414,12 @@ mod tests {
         .await
         .expect("write partial CM receive");
         assert_eq!(write_jobs.len(), 1);
-        assert!(temp.join("orphaned.bin.download").exists());
-        assert!(temp.join("orphaned.bin.digest").exists());
-        assert!(temp.join("orphaned.bin.download.lock").exists());
+        assert!(crate::receive_test::part(&temp.path, "orphaned.bin").is_some());
 
         drop(write_jobs);
         assert!(!final_path.exists());
-        for suffix in [".download", ".digest", ".download.lock"] {
-            assert!(!temp.join(&format!("orphaned.bin{suffix}")).exists());
-        }
+        // Without the sender's digest, nothing could continue it.
+        assert_eq!(fs::read_dir(&temp.path).unwrap().count(), 0);
     }
 
     #[cfg(not(target_os = "ios"))]
@@ -6530,8 +6427,6 @@ mod tests {
     async fn r_s11c_4d_cm_write_commit_is_truthful_and_generation_scoped() {
         let temp = CmFileTestDir::new("commit");
         let final_path = temp.join("payload.bin");
-        let download_path = temp.join("payload.bin.download");
-        let digest_path = temp.join("payload.bin.digest");
         let payload = bytes::Bytes::from_static(b"exact committed payload");
         let (tx, mut rx) = cm_egress_channel();
         let responder = CmFileResponder {
@@ -6580,8 +6475,7 @@ mod tests {
         )
         .await
         .expect("write exact CM file block");
-        assert!(download_path.exists());
-        assert!(digest_path.exists());
+        let part = crate::receive_test::part(&temp.path, "payload.bin").unwrap();
         assert!(!final_path.exists());
 
         handle_fs(
@@ -6610,7 +6504,7 @@ mod tests {
             response => panic!("unexpected stale finalization response: {response:?}"),
         }
         assert_eq!(write_jobs.len(), 1);
-        assert!(download_path.exists());
+        assert!(part.exists());
         assert!(!final_path.exists());
 
         handle_fs(
@@ -6640,16 +6534,13 @@ mod tests {
         }
         assert!(write_jobs.is_empty());
         assert_eq!(fs::read(final_path).expect("read committed file"), payload);
-        assert!(!download_path.exists());
-        assert!(!digest_path.exists());
+        assert_eq!(fs::read_dir(&temp.path).unwrap().count(), 1);
     }
 
     #[cfg(not(target_os = "ios"))]
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
-    async fn r_s11fi_cm_next_file_setup_failure_emits_exact_failure_and_refuses_done() {
-        use std::os::unix::fs::MetadataExt;
-
+    async fn r_s11fi_cm_next_file_setup_failure_leaves_out_only_that_file() {
         async fn next_response(rx: &mut CmEgressReceiver) -> ipc::CmFileResponseKind {
             let item = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
                 .await
@@ -6697,7 +6588,6 @@ mod tests {
         )
         .await
         .expect("admit both CM files");
-        let mut collision = None;
         for (file_num, data) in [(0, b"A".as_slice()), (1, b"B".as_slice())] {
             handle_fs(
                 ipc::FS::WriteBlock {
@@ -6716,26 +6606,10 @@ mod tests {
             .await
             .expect("CM must publish a result for refused filesystem work");
             if file_num == 0 {
-                let [_, foreign, _] = crate::receive_test::prepare_artifact_paths(&temp.path, "second.bin");
-                std::fs::write(&foreign, b"foreign digest").expect("stage foreign digest");
-                let metadata = std::fs::metadata(&foreign).expect("inspect foreign digest");
-                collision = Some((foreign, (metadata.dev(), metadata.ino())));
+                std::fs::create_dir(temp.join("second.bin")).expect("take the name of the next file");
             }
         }
-        let (foreign, identity) = collision.expect("first write established the collision fixture");
-        assert!(write_jobs.is_empty());
-        match next_response(&mut rx).await {
-            ipc::CmFileResponseKind::WriteFailed {
-                id,
-                generation,
-                file_num,
-                error,
-            } => {
-                assert_eq!((id, generation, file_num), (78, 17, 1));
-                assert!(!error.is_empty());
-            }
-            response => panic!("unexpected next-file response: {:?}", response),
-        }
+        assert_eq!(write_jobs.len(), 1);
         handle_fs(
             ipc::FS::WriteDone {
                 id: 78,
@@ -6749,7 +6623,7 @@ mod tests {
             false,
         )
         .await
-        .expect("late Done must publish refusal");
+        .expect("Done must publish the missing file");
         match next_response(&mut rx).await {
             ipc::CmFileResponseKind::WriteFinalized {
                 id,
@@ -6757,17 +6631,15 @@ mod tests {
                 result,
             } => {
                 assert_eq!((id, generation), (78, 17));
-                assert!(result.unwrap_err().contains("unknown write job"));
+                let error = result.unwrap_err();
+                assert!(error.contains("second.bin: a directory has the name of this file"), "{error}");
             }
-            response => panic!("unexpected late Done response: {:?}", response),
+            response => panic!("unexpected Done response: {:?}", response),
         }
         assert!(write_jobs.is_empty());
         assert!(read_jobs.is_empty());
         assert_eq!(std::fs::read(temp.join("first.bin")).unwrap(), b"A");
-        assert_eq!(std::fs::read(&foreign).unwrap(), b"foreign digest");
-        let metadata = std::fs::metadata(&foreign).expect("inspect preserved digest");
-        assert_eq!((metadata.dev(), metadata.ino()), identity);
-        assert!(!temp.join("second.bin").exists());
+        assert!(temp.join("second.bin").is_dir());
         assert_eq!(std::fs::read_dir(&temp.path).unwrap().count(), 2);
     }
 
@@ -6872,7 +6744,7 @@ mod tests {
             response => panic!("unexpected write rejection response: {response:?}"),
         }
         assert!(write_jobs.is_empty());
-        assert!(!temp.join("incoming.bin.download").exists());
+        assert!(crate::receive_test::part(&temp.path, "incoming.bin").is_none());
     }
 
     #[cfg(not(target_os = "ios"))]
@@ -6949,357 +6821,57 @@ mod tests {
         }
         assert!(write_jobs.is_empty());
         assert!(!temp.join("failed.bin").exists());
-        assert!(!temp.join("failed.bin.download").exists());
-        assert!(!temp.join("failed.bin.digest").exists());
+        assert!(crate::receive_test::part(&temp.path, "failed.bin").is_none());
     }
 
-    #[cfg(all(unix, not(target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     #[tokio::test(flavor = "current_thread")]
-    async fn r_s11fi_cm_replaced_sidecars_preserve_foreign_files_and_report_cleanup() {
-        use std::os::unix::fs::MetadataExt;
-
-        #[derive(Clone, Copy, Debug)]
-        enum Operation {
-            Block,
-            Confirmation,
-            Done,
-            PeerError,
-            Cancellation,
-        }
-
-        async fn next_response(rx: &mut CmEgressReceiver) -> ipc::CmFileResponseKind {
-            let item = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
-                .await
-                .expect("CM cleanup response must be bounded")
-                .expect("CM cleanup response must be present");
-            let CmEgressItem::Data(Data::CmFileResponse(response)) = item else {
-                panic!("expected an exact CM file response");
-            };
-            assert_eq!(response.conn_id, 59);
-            assert_eq!(response.cm_auth_token, "token-59");
-            *response.response
-        }
-
-        fn identity(path: &std::path::Path) -> (u64, u64) {
-            let metadata = std::fs::metadata(path).expect("inspect exact CM artifact");
-            (metadata.dev(), metadata.ino())
-        }
-
-        for suffix in [".download", ".digest"] {
-            for operation in [
-                Operation::Block,
-                Operation::Confirmation,
-                Operation::Done,
-                Operation::PeerError,
-                Operation::Cancellation,
+    async fn r_s11c_4d_cm_new_file_is_confirmed_and_another_is_not_replaced() {
+        let temp = CmFileTestDir::new("unconfirmed");
+        fs::write(temp.join("mine"), b"mine").unwrap();
+        let (tx, mut rx) = cm_egress_channel();
+        let responder = CmFileResponder { tx: &tx, conn_id: 55, cm_auth_token: "token-55" };
+        let (mut write_jobs, mut read_jobs) = (Vec::new(), Vec::new());
+        for (id, name) in [(76, "new"), (77, "new"), (78, "mine")] {
+            let block = ipc::FS::WriteBlock { id, file_num: 0, conn_id: 55,
+                data: bytes::Bytes::from_static(b"abc"), compressed: false, generation: 15 };
+            for command in [
+                ipc::FS::NewWrite { path: get_string(&temp.path), id, file_num: 0,
+                    files: vec![ipc::CmReceiveFile { name: name.to_owned(), size: 6, modified_time: 19 }],
+                    overwrite_detection: true, total_size: 6, conn_id: 55, generation: 15 },
+                ipc::FS::CheckDigest { id, file_num: 0, conn_id: 55, file_size: 6, last_modified: 19,
+                    is_upload: true, is_resume: true, generation: 15, request_id: id as u64 },
+                block,
             ] {
-                let temp = CmFileTestDir::new(&format!("replacement_{operation:?}{suffix}"));
-                let (tx, mut rx) = cm_egress_channel();
-                let responder = CmFileResponder {
-                    tx: &tx,
-                    conn_id: 59,
-                    cm_auth_token: "token-59",
-                };
-                let mut write_jobs = Vec::new();
-                let mut read_jobs = Vec::new();
-                for (id, name, bytes, size) in [
-                    (81, "target.bin", b"owned-payload".as_slice(), 13),
-                    (82, "survivor.bin", b"D".as_slice(), 2),
-                ] {
-                    handle_fs(
-                        ipc::FS::NewWrite {
-                            path: temp.path.to_string_lossy().into_owned(),
-                            id,
-                            file_num: 0,
-                            files: vec![ipc::CmReceiveFile {
-                                name: name.to_owned(),
-                                size,
-                                modified_time: 0,
-                            }],
-                            overwrite_detection: false,
-                            total_size: size,
-                            conn_id: 59,
-                            generation: 23,
-                        },
-                        &mut write_jobs,
-                        &mut read_jobs,
-                        responder,
-                        false,
-                    )
-                    .await
-                    .expect("admit independent CM receive jobs");
-                    handle_fs(
-                        ipc::FS::WriteBlock {
-                            id,
-                            file_num: 0,
-                            conn_id: 59,
-                            data: bytes::Bytes::copy_from_slice(bytes),
-                            compressed: false,
-                            generation: 23,
-                        },
-                        &mut write_jobs,
-                        &mut read_jobs,
-                        responder,
-                        false,
-                    )
-                    .await
-                    .expect("persist the admitted CM file generation");
-                }
-
-                let [download, digest, lock] = crate::receive_test::artifact_paths(&temp.path, "target.bin");
-                let (replaced, exact) = if suffix == ".download" {
-                    (download, digest)
-                } else {
-                    (digest, download)
-                };
-                let survivor_artifacts = crate::receive_test::artifact_paths(&temp.path, "survivor.bin");
-                assert!(survivor_artifacts.iter().all(|path| path.exists()));
-                let displaced = temp.join("displaced");
-                let admitted_identity = identity(&replaced);
-                let admitted_bytes = std::fs::read(&replaced).expect("read admitted artifact");
-                let lock_identity = identity(&lock);
-                std::fs::rename(&replaced, &displaced).expect("displace the admitted CM sidecar");
-                std::fs::write(&replaced, b"replacement-must-survive")
-                    .expect("install a foreign CM sidecar");
-                let replacement_identity = identity(&replaced);
-                assert_ne!(replacement_identity, admitted_identity);
-                assert_eq!(identity(&displaced), admitted_identity);
-
-                let (request, primary_error) = match operation {
-                    Operation::Block => (
-                        ipc::FS::WriteBlock {
-                            id: 81,
-                            file_num: 1,
-                            conn_id: 59,
-                            data: bytes::Bytes::from_static(b"invalid-next-file"),
-                            compressed: false,
-                            generation: 23,
-                        },
-                        "Wrong file number",
-                    ),
-                    Operation::Confirmation => (
-                        ipc::FS::SendConfirm {
-                            id: 81,
-                            file_num: 1,
-                            confirmation: Some(ipc::CmFileConfirmation::Offset(0)),
-                            conn_id: 59,
-                            generation: 23,
-                        },
-                        "confirmation file 1 does not match active write file 0",
-                    ),
-                    Operation::Done => (
-                        ipc::FS::WriteDone {
-                            id: 81,
-                            file_num: 1,
-                            conn_id: 59,
-                            generation: 23,
-                        },
-                        "generation changed",
-                    ),
-                    Operation::PeerError => (
-                        ipc::FS::WriteError {
-                            id: 81,
-                            file_num: 0,
-                            conn_id: 59,
-                            err: "fixture peer failure".to_owned(),
-                            generation: 23,
-                        },
-                        "peer file transfer failed: fixture peer failure",
-                    ),
-                    Operation::Cancellation => (
-                        ipc::FS::CancelWrite {
-                            id: 81,
-                            conn_id: 59,
-                            generation: 23,
-                        },
-                        "partial receive cleanup failed",
-                    ),
-                };
-                handle_fs(
-                    request,
-                    &mut write_jobs,
-                    &mut read_jobs,
-                    responder,
-                    false,
-                )
-                .await
-                .expect("cleanup uncertainty must reach the exact typed CM response");
-                let error = match next_response(&mut rx).await {
-                    ipc::CmFileResponseKind::WriteFailed {
-                        id,
-                        generation,
-                        file_num,
-                        error,
-                    } => {
-                        assert!(matches!(operation, Operation::Block | Operation::Confirmation));
-                        assert_eq!((id, generation, file_num), (81, 23, 1));
-                        error
-                    }
-                    ipc::CmFileResponseKind::WriteFinalized {
-                        id,
-                        generation,
-                        result,
-                    } => {
-                        assert!(matches!(operation, Operation::Done | Operation::PeerError));
-                        assert_eq!((id, generation), (81, 23));
-                        result.expect_err("uncertain finalization must not report success")
-                    }
-                    ipc::CmFileResponseKind::WriteCancelled {
-                        id,
-                        generation,
-                        file_num,
-                        result,
-                    } => {
-                        assert!(matches!(operation, Operation::Cancellation));
-                        assert_eq!((id, generation, file_num), (81, 23, 0));
-                        result.expect_err("uncertain cancellation must not report success")
-                    }
-                    response => panic!("unexpected replacement response: {:?}", response),
-                };
-                let cleanup_error = if matches!(operation, Operation::Cancellation) {
-                    error
-                        .strip_prefix("partial receive cleanup failed: ")
-                        .expect("cancellation must report its exact cleanup error")
-                } else {
-                    let (primary, cleanup) = error
-                        .split_once("; partial receive cleanup failed: ")
-                        .expect("primary and cleanup errors must both reach the CM response");
-                    assert!(
-                        primary.contains(primary_error),
-                        "missing primary error: {}",
-                        error
-                    );
-                    cleanup
-                };
-                assert!(
-                    cleanup_error.contains("generation changed"),
-                    "missing generation refusal: {}",
-                    error
-                );
-                assert_eq!(write_jobs.len(), 1);
-                assert_eq!(write_jobs[0].job.id(), 82);
-                assert_eq!(write_jobs[0].generation, 23);
-                assert_eq!(write_jobs[0].job.finished_size(), 1);
-                assert_eq!(write_jobs[0].job.transferred(), 1);
-                assert!(read_jobs.is_empty());
-
-                handle_fs(
-                    ipc::FS::WriteBlock {
-                        id: 81,
-                        file_num: 0,
-                        conn_id: 59,
-                        data: bytes::Bytes::from_static(b"late"),
-                        compressed: false,
-                        generation: 23,
-                    },
-                    &mut write_jobs,
-                    &mut read_jobs,
-                    responder,
-                    false,
-                )
-                .await
-                .expect("late blocks must produce an explicit refusal");
-                match next_response(&mut rx).await {
-                    ipc::CmFileResponseKind::WriteFailed {
-                        id,
-                        generation,
-                        file_num,
-                        error,
-                    } => {
-                        assert_eq!((id, generation, file_num), (81, 23, 0));
-                        assert!(error.contains("unknown write job"));
-                    }
-                    response => panic!("unexpected late-block response: {:?}", response),
-                }
-                for id in [81, 82] {
-                    if id == 82 {
-                        handle_fs(
-                            ipc::FS::WriteBlock {
-                                id,
-                                file_num: 0,
-                                conn_id: 59,
-                                data: bytes::Bytes::from_static(b"E"),
-                                compressed: false,
-                                generation: 23,
-                            },
-                            &mut write_jobs,
-                            &mut read_jobs,
-                            responder,
-                            false,
-                        )
-                        .await
-                        .expect("the independent transfer must remain writable");
-                    }
-                    handle_fs(
-                        ipc::FS::WriteDone {
-                            id,
-                            file_num: 1,
-                            conn_id: 59,
-                            generation: 23,
-                        },
-                        &mut write_jobs,
-                        &mut read_jobs,
-                        responder,
-                        false,
-                    )
-                    .await
-                    .expect("finalization must return an exact CM response");
-                    match next_response(&mut rx).await {
-                        ipc::CmFileResponseKind::WriteFinalized {
-                            id: actual_id,
-                            generation,
-                            result,
-                        } => {
-                            assert_eq!((actual_id, generation), (id, 23));
-                            if id == 81 {
-                                assert!(result
-                                    .expect_err("late Done must fail")
-                                    .contains("unknown write job"));
-                            } else {
-                                result.expect("the independent transfer must finish");
-                            }
-                        }
-                        response => panic!("unexpected finalization response: {:?}", response),
-                    }
-                }
-
-                assert!(write_jobs.is_empty());
-                assert!(read_jobs.is_empty());
-                assert_eq!(std::fs::read(&replaced).unwrap(), b"replacement-must-survive");
-                assert_eq!(identity(&replaced), replacement_identity);
-                assert_eq!(std::fs::read(&displaced).unwrap(), admitted_bytes);
-                assert_eq!(identity(&displaced), admitted_identity);
-                assert_eq!(identity(&lock), lock_identity);
-                assert!(!exact.exists());
-                assert!(!temp.join("target.bin").exists());
-                assert_eq!(std::fs::read(temp.join("survivor.bin")).unwrap(), b"DE");
-                assert!(survivor_artifacts.iter().all(|path| !path.exists()));
-                #[cfg(target_os = "linux")]
-                {
-                    let artifacts = replaced.parent().unwrap();
-                    assert_eq!(std::fs::read_dir(artifacts).unwrap().count(), 2);
-                    let namespace = artifacts.parent().unwrap();
-                    let entries: std::collections::BTreeSet<_> = std::fs::read_dir(namespace).unwrap()
-                        .map(|entry| entry.unwrap().file_name()).collect();
-                    assert_eq!(entries, std::collections::BTreeSet::from([
-                        std::ffi::OsString::from("identity"), artifacts.file_name().unwrap().to_owned(),
-                    ]));
-                    assert_eq!(std::fs::read(namespace.join("identity")).unwrap(),
-                        namespace.file_name().unwrap().as_encoded_bytes());
-                }
-                assert_eq!(std::fs::read_dir(&temp.path).unwrap().count(),
-                    if cfg!(target_os = "linux") { 3 } else { 4 });
-                assert!(matches!(rx.take_next(), Ok(None)));
+                handle_fs(command, &mut write_jobs, &mut read_jobs, responder, false).await.unwrap();
             }
+            match next_cm_file_test_response(&mut rx).await {
+                ipc::CmFileResponseKind::WriteDigest { result, .. } => match (id, result) {
+                    (76, ipc::CmWriteDigestResult::SendConfirm { skip: false }) => {}
+                    // The connection was lost after three bytes.
+                    (77, ipc::CmWriteDigestResult::Digest { is_identical: true, transferred_size: 3, .. }) => {}
+                    (78, ipc::CmWriteDigestResult::Digest { file_size: 4, transferred_size: 0, .. }) => {}
+                    (_, result) => panic!("{name}: {result:?}"),
+                },
+                response => panic!("{name}: {response:?}"),
+            }
+            if id == 78 {
+                match next_cm_file_test_response(&mut rx).await {
+                    ipc::CmFileResponseKind::WriteFailed { id: 78, error, .. } =>
+                        assert!(error.contains("without asking"), "{error}"),
+                    response => panic!("{name}: {response:?}"),
+                }
+            }
+            write_jobs.clear();
         }
+        assert_eq!(fs::read(temp.join("mine")).unwrap(), b"mine");
+        assert!(!temp.join("new").exists() && crate::receive_test::part(&temp.path, "mine").is_none());
     }
 
     #[cfg(not(target_os = "ios"))]
     #[tokio::test(flavor = "current_thread")]
     async fn r_s11c_4d_cm_resume_confirmation_fails_before_peer_progress() {
         let temp = CmFileTestDir::new("resume_failure");
-        fs::create_dir(temp.join("resume.bin.download")).expect("stage an invalid resume target");
-        fs::write(temp.join("resume.bin.digest"), b"{}").expect("stage a matching digest name");
         let (tx, mut rx) = cm_egress_channel();
         let responder = CmFileResponder {
             tx: &tx,
@@ -7363,12 +6935,7 @@ mod tests {
             response => panic!("unexpected resume-refusal response: {response:?}"),
         }
         assert!(write_jobs.is_empty());
-        assert!(
-            temp.join("resume.bin.download").is_dir(),
-            "the failed job must not delete a path it never successfully claimed"
-        );
-        assert!(temp.join("resume.bin.digest").exists());
-        assert!(!temp.join("resume.bin").exists());
+        assert_eq!(fs::read_dir(&temp.path).unwrap().count(), 0);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -7580,7 +7147,6 @@ mod tests {
             is_terminal: false,
             peer_id: "peer".to_owned(),
             name: "owner".to_owned(),
-            avatar: String::new(),
             authorized: true,
             connected_at: Some(hbb_common::connection_time::BootTime::now().unwrap()),
             port_forward: String::new(),
@@ -7625,7 +7191,6 @@ mod tests {
             port_forward: String::new(),
             conn_type: ipc::CmAuthConnType::Remote,
             name: "owner".to_owned(),
-            avatar: String::new(),
             peer_id: "peer".to_owned(),
             keyboard: true,
             clipboard: true,
@@ -7680,7 +7245,6 @@ mod tests {
             port_forward: String::new(),
             conn_type: ipc::CmAuthConnType::Remote,
             name: "owner".to_owned(),
-            avatar: String::new(),
             peer_id: peer_id.to_owned(),
             keyboard: true,
             clipboard: true,

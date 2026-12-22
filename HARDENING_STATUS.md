@@ -242,14 +242,12 @@ checks and all 74 payload hashes verified. `floating-app-build-27bf28eb.json`
 binds that reusable artifact, four zero listener deltas and exact VM/RAM retirement;
 no native panel scenario ran. PE/linker validation, concurrent logging remain.
 
-**Android permission denial — Kotlin component correction verified.**
-`c868c6eb` delivers ordinary/permanent denial through the exact-request callback,
-preserving grants and OS consent instead of leaving Flutter pending for 120 seconds.
-The unchanged nineteen-case comparison uses real XXPermissions 18.5 and passes
-after both denial failures are reproduced. Evidence and joined cleanup:
-`permission-{before-2b554b43,fixed-c868c6eb}.json`. Actual Android dialogs,
-looper/MethodChannel, complete settings, final APK/device and release acceptance
-remain OPEN; native-workflow work is open above.
+**Android permission requests — platform calls instead of XXPermissions; not compiled, native evidence OPEN.**
+`MainActivity` asks for the microphone, notifications, all-files access and the battery exemption through
+Android's own API and reports the state of the permission itself when it returns. The library, its callback
+adapter and the adapter's test are deleted, so the nineteen-case comparison at `c868c6eb` no longer describes
+the product. Open in an emulator, for each permission: already granted, granted, refused, refused for good,
+granted later in the settings, and the Activity recreated or closed while the system screen is open.
 
 **Floating-panel viewport ownership — Flutter component correction verified.**
 `f08e0ba3` passes each panel's local viewport into position adjustment and

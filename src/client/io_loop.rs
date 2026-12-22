@@ -1706,7 +1706,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             } else {
                                 if self.handler.is_restarting_remote_device() {
                                     log::info!("Restart remote device");
-                                    self.handler.msgbox("restarting", "Restarting remote device", "remote_restarting_tip", "");
+                                    self.handler.msgbox("restarting", "Restarting remote device", "The remote computer is restarting. This window connects again as soon as it is back.", "");
                                 } else {
                                     log::info!("Reset by the peer");
                                     self.handler.connection_error("Reset by the peer", true);

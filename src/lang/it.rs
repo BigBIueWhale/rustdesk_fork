@@ -288,7 +288,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Restart remote device", "Riavvia dispositivo remoto"),
         ("Are you sure you want to restart", "Vuoi riavviare?"),
         ("Restarting remote device", "Il dispositivo remoto si sta riavviando"),
-        ("remote_restarting_tip", "Riavvia il dispositivo remoto"),
         ("Copied", "Copiato"),
         ("Exit Fullscreen", "Esci dalla modalità schermo intero"),
         ("Fullscreen", "A schermo intero"),
@@ -652,5 +651,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("No picture", "Nessuna immagine"),
         ("The resolution of display {} is too high to be shown. Choose a lower one.", "La risoluzione dello schermo {} è troppo alta per essere mostrata. Scegline una più bassa."),
         ("There is not enough memory to show display {}. Show fewer displays, or choose a lower resolution.", "La memoria non basta per mostrare lo schermo {}. Mostra meno schermi o scegli una risoluzione più bassa."),
+        ("The remote computer is restarting. This window connects again as soon as it is back.", "Il computer remoto si sta riavviando. Questa finestra si ricollegherà appena sarà di nuovo raggiungibile."),
     ].iter().cloned().collect();
 }

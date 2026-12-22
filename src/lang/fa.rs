@@ -288,7 +288,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Restart remote device", "ریستارت کردن از راه دور"),
         ("Are you sure you want to restart", "ایا مطمئن هستید میخواهید راه اندازی مجدد انجام بدید؟"),
         ("Restarting remote device", "در حال راه اندازی مجدد دستگاه راه دور"),
-        ("remote_restarting_tip", "دستگاه راه دور در حال راه اندازی مجدد است. این پیام را ببندید و پس از مدتی با استفاده از یک رمز عبور دائمی دوباره وصل شوید."),
         ("Copied", "کپی شده است"),
         ("Exit Fullscreen", "از حالت تمام صفحه خارج شوید"),
         ("Fullscreen", "تمام صفحه"),

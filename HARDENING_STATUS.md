@@ -558,8 +558,9 @@ about the network that were corrected and have not run again. The rest of this l
   version that already has it, so it works from the second update on.
 - The password can be changed by every administrator, also over Remote Desktop, SSH or in a task. (read; used at the screen)
 - The service stores the settings of the window, such as the sound input. An administrator switches the recording of incoming
-  sessions on with `rustdesk --option allow-auto-record-incoming Y`; the window cannot do it yet. (compiled)
-- With Remote Desktop in use, the viewer chooses which Windows session it sees. (compiled)
+  sessions on with `rustdesk --option allow-auto-record-incoming Y`; the window only names this command. (compiled)
+- With Remote Desktop in use, the viewer chooses which Windows session it sees. If the server fails in the chosen one, or cannot leave
+  the present one within ten seconds, the usual one is shown. (compiled; the rule is tested)
 - Privacy mode covers all screens with a program of its own, without injecting code. It is offered only after a trial on that
   computer has worked. Ctrl+P at the computer ends it.
 - The installer is a normal MSI, loads its libraries only from the system folder, does not start the program, never restarts

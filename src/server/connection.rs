@@ -5832,6 +5832,37 @@ mod control_egress_tests {
         assert!(receiver.take_next().unwrap().is_none());
     }
 
+    /// A clip larger than a message may be ended the session here.
+    #[test]
+    fn a_clip_of_any_size_waits_until_a_newer_one_replaces_it() {
+        let clip = |bytes| {
+            let mut message = Message::new();
+            message.set_multi_clipboards(MultiClipboards {
+                clipboards: vec![Clipboard {
+                    content: vec![0; bytes].into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+            Arc::new(message)
+        };
+        let (sender, mut receiver) = control_egress_channel();
+        let old = clip(CONTROL_EGRESS_MAX_PAYLOAD_BYTES + 1);
+        let old_weak = Arc::downgrade(&old);
+        let new = clip(2 * CONTROL_EGRESS_MAX_PAYLOAD_BYTES);
+        let other = control();
+        sender.send(old).unwrap();
+        sender.send(Arc::clone(&new)).unwrap();
+        assert!(old_weak.upgrade().is_none());
+        sender.send(Arc::clone(&other)).unwrap();
+        // The clip does not hold up anything else.
+        let first = received_message(receiver.blocking_recv().unwrap());
+        let second = received_message(receiver.blocking_recv().unwrap());
+        assert!(Arc::ptr_eq(&first, &other));
+        assert!(Arc::ptr_eq(&second, &new));
+        assert!(receiver.take_next().unwrap().is_none());
+    }
+
     #[test]
     fn r_s11gw_count_saturation_is_terminal_and_releases_exact_messages() {
         let limits = ControlEgressLimits {

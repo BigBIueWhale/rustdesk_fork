@@ -1,0 +1,369 @@
+#!/usr/bin/python3 -I
+"""Compile and test a worktree in seconds, in a sandbox on this machine instead of a VM.
+
+    scripts/fast [-C WORKTREE] PACKAGE TARGETS FEATURES [FILTER...]
+        unit tests, for example: fast hbb_common lib - fs::   or: fast rustdesk lib linux-pkg-config terminal_service::
+        TARGETS is a comma list of lib, test:NAME, bin:NAME, example:NAME; FEATURES is a comma list or -
+    scripts/fast [-C WORKTREE] check [linux] [flutter] [windows] [android]    type-check the main crate; default all
+    scripts/fast [-C WORKTREE] bridge                                         run the Flutter bridge generator
+    scripts/fast [-C WORKTREE] flutter [ARGUMENT...]                          flutter test
+
+It takes the worktree as it is, committed or not; without -C the one that this file belongs to. What runs inside has no
+network and no privileges, sees only the worktree and the pinned inputs, both read-only, and writes only to the build
+directory of that worktree on the SSD. That directory is kept, so a second run compiles only what changed.
+
+Ubuntu lets a program create a user namespace only if it has an AppArmor profile for that. rootlesskit has one, so it
+opens the namespace, and bubblewrap builds the sandbox in it. Only one account exists there: tests that need files of
+a second one (root's files, or an ACL for somebody else) fail here and belong in the VM, with --named-tests.
+"""
+
+import fcntl
+import hashlib
+import importlib.util
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+GIB = 1024 ** 3
+NEED = 4 * GIB      # what one run usually takes
+LIMIT = 8 * GIB     # what it can take at most
+SPARE = 7 * GIB     # stays free on the machine: below 6 GiB the VM queue begins to stop its runs
+SECONDS = 1800
+SCRIPTS = Path(__file__).resolve().parent
+SLICE = Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/fast.slice")
+TOOLCHAIN = "/usr/local/rustup/toolchains/1.75.0-x86_64-unknown-linux-gnu"
+ENVIRONMENT = {
+    "PATH": f"{TOOLCHAIN}/bin:/usr/bin:/bin", "HOME": "/tmp/home", "LC_ALL": "C.UTF-8", "SODIUM_USE_PKG_CONFIG": "1",
+    "CARGO_HOME": "/tmp/cargo-home", "CARGO_TARGET_DIR": "/cargo-target", "CARGO_BUILD_JOBS": "8",
+    "CARGO_PROFILE_DEV_DEBUG": "line-tables-only", "ANDROID_NDK_HOME": "/online/android-ndk",
+    "PUB_CACHE": "/online/pub-cache", "PUB_HOSTED_URL": "https://pub.dev", "REAL_FLUTTER": "/opt/flutter/bin/flutter",
+    "FLUTTER_SUPPRESS_ANALYTICS": "true", "CI": "true", "GIT_CONFIG_GLOBAL": "/dev/null",
+}
+
+# Docker's archive has one tar file per layer. An entry .wh.X in a layer deletes X of the layers below it.
+UNPACK = r"""cd /out; mkdir layers root; tar -xzf /online/verifier-images/devcheck.docker.tar.gz -C layers
+for layer in $(python3 -I -c 'import json; print(*json.load(open("layers/manifest.json"))[0]["Layers"])'); do
+    tar -tf "layers/$layer" | { grep -E '(^|/)\.wh\.' || true; } | while IFS= read -r name; do
+        case "$name" in
+            *.wh..wh..opq) find "root/${name%.wh..wh..opq}" -mindepth 1 -delete ;;
+            *) rm -rf "root/${name/.wh./}" ;;
+        esac
+    done
+    tar -xf "layers/$layer" -C root --no-same-owner --exclude='.wh.*'
+done
+rm -rf layers; mkdir -p root/source root/bridge root/cargo-target root/online root/inputs/native-headers root/opt/llvm
+tar -xf /flutter.tar.xz -C root/opt --no-same-owner --exclude=flutter/.pub-preload-cache \
+    --exclude=flutter/bin/cache/flutter_web_sdk '--exclude=flutter/bin/cache/artifacts/engine/android-*'
+llvm=clang+llvm-15.0.6-x86_64-linux-gnu-ubuntu-18.04
+tar -xf /online/llvm-15.0.6.tar.xz -C root/opt/llvm --no-same-owner --strip-components=1 \
+    "$llvm"/lib/libclang.so{,.15,.15.0.6} "$llvm/lib/clang/15.0.6/include"
+tar -xf /online/rust-1.75.tar.xz -C "root$1" --no-same-owner --strip-components=2 --wildcards '*/rustfmt-preview/bin/rustfmt'
+for target in aarch64-linux-android x86_64-pc-windows-msvc; do
+    tar -xf "/online/rust-std-1.75-$target.tar.xz" -C "root$1" --no-same-owner --strip-components=2 \
+        --wildcards "*/rust-std-$target/lib"
+done
+rm -f root/etc/machine-id; echo 727573746465736b2d76696577657231 >root/etc/machine-id
+printf 'root:x:0:0:root:/root:/bin/sh\nfast:x:1000:1000:fast:/tmp/home:/bin/sh\n' >root/etc/passwd
+"""
+FLUTTER = """mkdir /tmp/shim; cp /source/scripts/flutter-offline-shim.sh /tmp/shim/flutter; chmod 755 /tmp/shim/flutter
+export PATH=/tmp/shim:/opt/flutter/bin:/opt/flutter/bin/cache/dart-sdk/bin:$PATH
+"""
+FINISH_FLUTTER = FLUTTER + """cd /opt/flutter/packages/flutter_tools; dart pub get --offline --enforce-lockfile
+/source/scripts/finalize-flutter-tools-offline.sh /opt/flutter "$1" "$2"; flutter --version
+"""
+PROJECT = FLUTTER + "cd /source/flutter; flutter pub get --offline --enforce-lockfile >/tmp/pub || { cat /tmp/pub; exit 1; }\n"
+BRIDGE = PROJECT + """cd /source; status=0
+/online/frb-tool/bin/flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs --llvm-path /opt/llvm \
+    --dart-output ./flutter/lib/generated_bridge.dart \
+    --llvm-compiler-opts=-I/opt/llvm/lib/clang/15.0.6/include >/tmp/log 2>&1 || status=$?
+if [ $status != 0 ] || grep -qF '[SEVERE]' /tmp/log; then grep -vF '[WARN]' /tmp/log; exit 1; fi
+for file in src/bridge_generated.rs src/bridge_generated.io.rs flutter/lib/generated_bridge{,.freezed}.dart; do
+    cmp -s "$file" "/bridge/$file" || install -D -m 644 "$file" "/bridge/$file"
+done
+"""
+CHECK = "check --offline --locked --color never --lib --features"
+CHECKS = {
+    "linux": f"cargo {CHECK} linux-pkg-config",
+    "flutter": f"cargo {CHECK} flutter,linux-pkg-config",
+    # The headers and stand-ins for Microsoft's tools are those of the complete check in the VM.
+    "windows": f"""rm -rf /cargo-target/windows-tools /cargo-target/windows-native
+exec python3 -I -c 'import importlib.util, os
+spec = importlib.util.spec_from_file_location("check", "/source/scripts/run-windows-rust-check.py")
+check = importlib.util.module_from_spec(spec); spec.loader.exec_module(check); check.prepare()
+os.environ.update(CARGO_BUILD_JOBS="8", CARGO_INCREMENTAL="1")
+os.execvp("cargo", "cargo {CHECK} flutter --target x86_64-pc-windows-msvc".split())'""",
+    # Nothing is linked, so this machine's libsodium does for its build script.
+    "android": f"""export VCPKG_ROOT=/online/vcpkg PKG_CONFIG_ALLOW_CROSS=1 PATH=/online/cargo-ndk-tool/bin:$PATH
+sysroot=/online/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot
+export BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$sysroot --target=aarch64-linux-android21"
+cargo ndk --platform 21 --target aarch64-linux-android {CHECK} flutter""",
+}
+
+
+def load_queue():
+    spec = importlib.util.spec_from_file_location("queue_module", SCRIPTS / "vm-transient-storage.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+queue = load_queue()
+STORE = queue.STORAGE_PROJECT / "build/fast"
+ONLINE = queue.STORAGE_PROJECT / "online"
+
+
+def lock(path):
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print(f"fast: waiting for another run that uses {path}", flush=True)
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+    return descriptor
+
+
+def remove(path):
+    subprocess.run(["rm", "-rf", "--", path], check=True)
+
+
+def scopes():
+    return sorted(SLICE.glob("fast-*.scope"))
+
+
+def room():
+    """Memory for one more run. It may be reserved for a VM that has not used it yet: a sandbox lives for seconds, and
+    gives the memory back as soon as the machine runs short of it."""
+    free = queue.available_memory() - SPARE
+    for scope in scopes():
+        try:
+            free -= max(NEED - int((scope / "memory.current").read_text()), 0)
+        except OSError:
+            pass  # It has just ended.
+    return free
+
+
+def start(command):
+    """Wait for memory, then start the command in a scope of its own. Return the process and its scope."""
+    held, told = lock(STORE / "start"), False
+    (STORE / "state").mkdir(exist_ok=True)
+    shims = STORE / "idmap"
+    if not shims.exists():
+        # An ordinary user may map itself alone, without the setuid tools that rootlesskit looks for.
+        shims.mkdir()
+        (shims / "newuidmap").write_text('#!/bin/sh\necho "$2 $3 1" >"/proc/$1/uid_map"\n')
+        (shims / "newgidmap").write_text('#!/bin/sh\necho deny >"/proc/$1/setgroups"\necho "$2 $3 1" >"/proc/$1/gid_map"\n')
+        for shim in shims.iterdir():
+            shim.chmod(0o755)
+    while (free := room()) < NEED:
+        if not told:
+            print(f"fast: waiting for memory, {NEED // GIB} GiB needed, {max(free, 0) / GIB:.1f} left", flush=True)
+        told = True
+        time.sleep(2)
+    for old in (STORE / "state").glob("fast-*"):
+        if not (SLICE / f"{old.name}.scope").exists():
+            remove(old)
+    name = f"fast-{time.time_ns()}"
+    limits = [f"MemoryMax={LIMIT}", "MemorySwapMax=0", "TasksMax=4096", "CPUWeight=50", "OOMPolicy=kill",
+              f"RuntimeMaxSec={SECONDS}"]
+    process = subprocess.Popen(
+        ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit={name}", "--slice=fast.slice",
+         *(word for limit in limits for word in ("-p", limit)), "setpriv", "--pdeathsig", "KILL",
+         "choom", "-n", "900", "--", "rootlesskit", "--state-dir", STORE / "state" / name, *command],
+        env=dict(os.environ, PATH=f"{shims}:/usr/bin:/bin"), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True, errors="replace")
+    scope = SLICE / f"{name}.scope"
+    while not scope.exists() and process.poll() is None:
+        time.sleep(0.01)
+    os.close(held)
+    return process, scope
+
+
+def sandbox(setup, mounts, script, *arguments, show=print):
+    """Run a bash script in the sandbox and return its status. `setup` runs before, outside the sandbox."""
+    command = ["bash", "-euc", f'ulimit -c 0; umask 022; {setup}\n"$@" || echo "fast: status $?"', "bash", "bwrap",
+               "--unshare-all", "--unshare-user", "--disable-userns", "--uid", "1000", "--gid", "1000",
+               "--cap-drop", "ALL", "--die-with-parent", "--new-session", *map(str, mounts), "--clearenv",
+               *(word for key, value in ENVIRONMENT.items() for word in ("--setenv", key, value)),
+               "bash", "-euo", "pipefail", "-c", script, "fast", *arguments]
+    while True:
+        process, scope = start(command)
+        yielded = threading.Event()
+
+        def stop():
+            try:
+                (scope / "cgroup.kill").write_text("1")
+            except OSError:
+                pass  # It has ended.
+
+        def watch():
+            # The newest sandbox makes room before the VM queue has to stop a VM.
+            while process.poll() is None:
+                if queue.available_memory() < SPARE - GIB // 2 and scopes()[-1:] == [scope]:
+                    yielded.set()
+                    stop()
+                time.sleep(0.3)
+
+        threading.Thread(target=watch, daemon=True).start()
+        status = 0
+        try:
+            for line in process.stdout:
+                if failed := re.fullmatch(r"fast: status (\d+)\n", line):
+                    status = int(failed[1])
+                else:
+                    show(line.rstrip("\n"))
+            process.wait()
+        finally:
+            stop()
+        if not yielded.is_set():
+            if process.returncode:
+                print(f"fast: the sandbox ended early; its limits are {LIMIT // GIB} GiB and {SECONDS // 60} minutes")
+            return status or process.returncode
+        print("fast: stopped, because the machine ran short of memory; it goes on when there is room", flush=True)
+
+
+def inside(image):
+    """The mounts that every sandbox has: the tools, the inputs and an empty /tmp."""
+    pub = ONLINE / "candidates/flutter-plugin-migration/pub-cache"
+    return ["--ro-bind", image, "/", "--proc", "/proc", "--dev", "/dev", "--perms", "0700", "--tmpfs", "/tmp",
+            "--dir", "/tmp/home",
+            "--ro-bind", ONLINE / "inputs", "/online", "--tmpfs", "/online/pub-cache",
+            *(word for name in ("hosted", "hosted-hashes", "git")
+              for word in ("--ro-bind", pub / name, f"/online/pub-cache/{name}")),
+            "--ro-bind", ONLINE / "inputs/cargo-vendor-config.toml", "/tmp/cargo-home/config.toml",
+            "--ro-bind", ONLINE / "inputs/vcpkg/installed/x64-linux/include", "/inputs/native-headers"]
+
+
+def prepare_image(tree):
+    """Unpack the pinned tools once; every worktree with the same pins uses them read-only."""
+    pins = dict(re.findall(r'^(\w+)="([^"]*)"', (tree / "scripts/pins.env").read_text(), re.MULTILINE))
+    version = pins["FLUTTER_PRESENTATION_CANDIDATE_VERSION"]
+    flutter = ONLINE / f"candidates/flutter-presentation/flutter-{version}.tar.xz"
+    archives = {
+        ONLINE / "inputs/verifier-images/devcheck.docker.tar.gz": pins["SHA256_DEV_CHECK_IMAGE_ARCHIVE"],
+        ONLINE / "inputs/llvm-15.0.6.tar.xz": pins["SHA256_LLVM_15_0_6"],
+        ONLINE / "inputs/rust-1.75.tar.xz": pins["SHA256_RUST_1_75"],
+        ONLINE / "inputs/rust-std-1.75-aarch64-linux-android.tar.xz": pins["SHA256_RUST_STD_ANDROID_1_75"],
+        ONLINE / "inputs/rust-std-1.75-x86_64-pc-windows-msvc.tar.xz": pins["SHA256_RUST_STD_WINDOWS_1_75"],
+        flutter: pins["SHA256_FLUTTER_PRESENTATION_CANDIDATE"],
+    }
+    recipe = "".join([*archives.values(), UNPACK, FINISH_FLUTTER])
+    image = STORE / f"image-{hashlib.sha256(recipe.encode()).hexdigest()[:12]}"
+    if image.exists():
+        return image
+    held = lock(STORE / "images")
+    if not image.exists():
+        print("fast: unpacking the tools, once for all worktrees", flush=True)
+        for archive, digest in archives.items():
+            with open(archive, "rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                    sys.exit(f"fast: {archive} differs from its pin")
+        new = STORE / "image-new"
+        remove(new)
+        new.mkdir()
+        host = ["--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
+                "--symlink", "usr/lib64", "/lib64", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+        tools = ["--bind", new / "root/opt/flutter", "/opt/flutter", "--ro-bind", tree, "/source"]
+        if sandbox("", [*host, "--ro-bind", ONLINE / "inputs", "/online", "--ro-bind", flutter, "/flutter.tar.xz",
+                        "--bind", new, "/out"], UNPACK, TOOLCHAIN) \
+                or sandbox("", [*inside(new / "root"), *tools], FINISH_FLUTTER, version,
+                           pins["SHA256_FLUTTER_PRESENTATION_CANDIDATE_TOOLS_LOCK"]):
+            sys.exit("fast: the tools could not be unpacked")
+        (new / "root").rename(image)
+    os.close(held)
+    return image
+
+
+def main():
+    arguments, tree = sys.argv[1:], SCRIPTS.parent
+    if arguments[:1] == ["-C"]:
+        tree, arguments = Path(arguments[1]).resolve(), arguments[2:]
+    kind, rest = (arguments or ["-"])[0], arguments[1:]
+    checks = (rest or list(CHECKS)) if kind == "check" else []
+    testing = kind not in ("check", "bridge", "flutter")
+    if kind.startswith("-") or set(checks) - set(CHECKS) or testing and len(rest) < 2 \
+            or not re.fullmatch(r"[\w./-]+", str(tree)):
+        sys.exit(__doc__)
+    os.umask(0o022)
+    queue.storage_device()  # Refuses when the SSD is not mounted.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    image = prepare_image(tree)
+    for other in STORE.glob("*/worktree"):
+        if not Path(other.read_text()).exists():
+            remove(other.parent)
+    lane = STORE / f"{tree.name}-{hashlib.sha256(str(tree).encode()).hexdigest()[:8]}"
+    held = lock(lane)
+    (lane / "worktree").write_text(str(tree))
+    for name in ("bridge", "target"):
+        (lane / name).mkdir(exist_ok=True)
+
+    # The sandbox writes generated files into a layer above the worktree and above Flutter, new for every run.
+    setup = f"rm -rf {lane}/layers"
+    for name, below in (("source", tree), ("flutter", image / "opt/flutter")):
+        top = lane / "layers" / name
+        setup += f"\nmkdir -p {top}/up {top}/work {top}/all; mount -t overlay overlay " \
+                 f"-o userxattr,lowerdir={below},upperdir={top}/up,workdir={top}/work {top}/all"
+    setup += f"\ncp -a {lane}/bridge/. {lane}/layers/source/all/"
+    mounts = [*inside(image), "--bind", lane / "layers/source/all", "/source", "--bind", lane / "bridge", "/bridge",
+              "--bind", lane / "layers/flutter/all", "/opt/flutter", "--bind", lane / "target", "/cargo-target"]
+
+    tests, hiding = [], False
+
+    def show(line):
+        # Of a compiler's warnings only their number is shown: the code has hundreds. A line that does not clearly
+        # continue a warning is shown.
+        nonlocal hiding
+        if line.startswith("warning: "):
+            hiding = not re.match(r"warning: `[^`]+` \(.*\) generated ", line)
+        elif not re.match(r"\s+[^A-Z\s]|\d+ +[|+~-]|\.\.\.|help: |note: |$", line):
+            hiding = False
+        if not hiding:
+            print(line, flush=True)
+        hiding = hiding and line != ""
+        if match := re.match(r"test (\S+) \.\.\. ", line):
+            tests.append(match[1])
+
+    def run(script, *words):
+        if status := sandbox(setup, mounts, "cd /source; " + script, *words, show=show):
+            sys.exit(f"fast: failed with status {status}")
+
+    if kind in ("bridge", "flutter") or set(checks) - {"linux"} or testing and "flutter" in rest[1].split(","):
+        digest = hashlib.sha256(image.name.encode())
+        for name in ("src/flutter_ffi.rs", "flutter/pubspec.lock"):
+            digest.update((tree / name).read_bytes())
+        made = lane / "bridge-made-from"
+        if kind == "bridge" or not made.exists() or made.read_text() != digest.hexdigest():
+            run(BRIDGE)
+            made.write_text(digest.hexdigest())
+    failed = []
+    for name in checks:
+        print(f"fast: check {name}", flush=True)
+        if sandbox(setup, mounts, "cd /source; " + CHECKS[name], show=show):
+            failed.append(name)
+    if failed:
+        sys.exit(f"fast: failed: {', '.join(failed)}")
+    if kind == "flutter":
+        run(PROJECT + 'flutter test --no-pub "$@"', *rest)
+    if testing:
+        targets, features, *filters = rest
+        words = ["--lib" if target == "lib" else "--{}={}".format(*target.split(":")) for target in targets.split(",")]
+        words += [] if features == "-" else ["--features", features]
+        if kind == "rustdesk-privacy-cover":
+            words += ["--manifest-path", "libs/privacy_cover/Cargo.toml"]  # A workspace of its own.
+        # One at a time, like in the VM: some tests count what the whole process has open.
+        run('cargo test --offline --locked --color never --package "$@"', kind, *words, "--", "--test-threads=1",
+            *filters)
+        names = [name for name in filters if not name.startswith("-")]
+        if missed := [name for name in names or [""] if not any(name in test for test in tests)]:
+            sys.exit(f"fast: no test matches {missed}")
+    os.close(held)
+    print("fast: passed")
+
+
+if __name__ == "__main__":
+    main()

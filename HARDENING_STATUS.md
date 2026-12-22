@@ -16919,10 +16919,10 @@ sandbox implementation and checker-repair history remain in Git.
 
   | Platform | Process that reads | Where |
   | --- | --- | --- |
-  | Linux host | The service child `--server`, as the selected desktop's user, or as root for a root desktop and at a Wayland login screen (`linux.rs:328`) | `clipboard_service.rs:113`, `:171` |
+  | Linux host | The service child `--server`, as the selected desktop's user, or as root for a root desktop and at a Wayland login screen (`linux.rs:328`) | `check_clipboard_file` and `get_clipboard_msg` in `clipboard_service.rs` |
   | Windows host | `--cm`, or `--server` without the service | see the entry above |
-  | macOS host | `--server` | `clipboard_service.rs:113`, `:175` |
-  | Viewer | The app | `client.rs:891`, `:912`, `io_loop.rs:3293` |
+  | macOS host | `--server` | The same two functions |
+  | Viewer | The app | `check_clipboard` in `client.rs`, `get_current_clipboard_msg` from `io_loop.rs:3293` |
 
   arboard's Wayland code is reachable in this fork: it is used whenever `WAYLAND_DISPLAY` is set and the compositor
   offers wlr data-control, and the supervisor passes that variable to the service child (`linux.rs:1994`).

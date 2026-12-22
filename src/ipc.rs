@@ -4750,6 +4750,9 @@ async fn handle_main_ipc_request(request: MainIpcRequest, stream: &Connection) -
                     }
                     .to_owned(),
                 ),
+                MainConfigKey::PermanentPasswordIsCommon {} => {
+                    Some(crate::password_rules::is_common_in_use().to_string())
+                }
                 MainConfigKey::UserOwnedPermanentPasswordWritable {} => Some(
                     if current_process_allows_user_owned_permanent_password_write()
                         && !Config::is_disable_change_permanent_password()
@@ -8455,6 +8458,7 @@ async fn get_config_async(name: &str, ms_timeout: u64) -> ResultType<Option<Stri
 fn main_config_key(name: &str) -> Option<MainConfigKey> {
     match name {
         "permanent-password-set" => Some(MainConfigKey::PermanentPasswordSet {}),
+        "permanent-password-is-common" => Some(MainConfigKey::PermanentPasswordIsCommon {}),
         "permanent-password-user-owned-writable" => {
             Some(MainConfigKey::UserOwnedPermanentPasswordWritable {})
         }
@@ -8826,6 +8830,13 @@ pub fn is_permanent_password_set() -> bool {
     }
     log::warn!("Failed to query permanent password state from daemon");
     false
+}
+
+/// `None` if the server does not answer.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn is_permanent_password_common() -> Option<bool> {
+    let answer = get_config("permanent-password-is-common").ok()??;
+    answer.parse().ok()
 }
 
 /// T1 / BR-4 (verify-ground-truth): query the daemon (`--server`) for the REAL direct-listener

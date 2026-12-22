@@ -5384,6 +5384,7 @@ fn local_source_seed(tag: &str) -> LocalConfig {
         fav: vec![format!("peer-{tag}")],
         options: [("selected".into(), tag.into()), ("unrelated".into(), format!("keep-{tag}"))].into(),
         ui_flutter: [("selected".into(), tag.into()), ("unrelated".into(), format!("keep-{tag}"))].into(),
+        ..Default::default()
     }
 }
 

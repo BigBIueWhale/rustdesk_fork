@@ -83,12 +83,19 @@ fn encrypt_permanent_password_storage(storage: &str) -> Option<String> {
 }
 
 pub(super) fn decrypt_permanent_password_storage(storage: &str) -> Option<String> {
+    open_permanent_password_storage(storage, |sealed| symmetric_crypt(sealed, false))
+}
+
+fn open_permanent_password_storage(
+    storage: &str,
+    open: impl FnOnce(&[u8]) -> Result<Vec<u8>, ()>,
+) -> Option<String> {
     let encoded = storage.strip_prefix(PERMANENT_PASSWORD_ENC_VERSION)?;
     if encoded.is_empty() || encoded.len() > MAX_ENCODED_CREDENTIAL_LEN {
         return None;
     }
     let decoded = base64::decode(encoded.as_bytes(), base64::Variant::Original).ok()?;
-    let plaintext = symmetric_crypt(&decoded, false).ok()?;
+    let plaintext = open(&decoded).ok()?;
     Some(String::from_utf8_lossy(&plaintext).to_string())
 }
 
@@ -225,7 +232,20 @@ pub(super) fn encrypt_permanent_password_prs_storage(prs: &str) -> Option<String
 }
 
 pub(super) fn decrypt_permanent_password_prs_storage(storage: &str) -> Option<String> {
-    let plaintext = decrypt_permanent_password_storage(storage)?;
+    require_permanent_password_prs(decrypt_permanent_password_storage(storage)?)
+}
+
+/// Opens a PRS that was sealed when this machine had another storage key.
+pub(super) fn open_permanent_password_prs_storage_with(
+    storage: &str,
+    storage_key: Vec<u8>,
+) -> Option<String> {
+    require_permanent_password_prs(open_permanent_password_storage(storage, |sealed| {
+        crate::password_security::open(sealed, storage_key)
+    })?)
+}
+
+fn require_permanent_password_prs(plaintext: String) -> Option<String> {
     if validate_permanent_password_prs(&plaintext).is_err() {
         sodiumoxide::utils::memzero(&mut plaintext.into_bytes());
         return None;

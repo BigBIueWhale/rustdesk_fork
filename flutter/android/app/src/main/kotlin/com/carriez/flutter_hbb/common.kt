@@ -34,6 +34,7 @@ const val EXT_MEDIA_PROJECTION_RES_INTENT = "MEDIA_PROJECTION_RES_INTENT"
 
 // Activity requestCode
 const val REQ_PERMISSION = 102
+const val REQ_SAVE_RECORDING = 103
 const val REQ_REQUEST_MEDIA_PROJECTION = 201
 
 // Flutter channel
@@ -45,6 +46,9 @@ const val KEY_IS_SUPPORT_VOICE_CALL = "KEY_IS_SUPPORT_VOICE_CALL"
 
 // Activity preference
 const val KEY_MICROPHONE_REFUSED = "microphone_refused"
+
+// Activity state
+const val KEY_RECORDING_TO_COPY = "recording_to_copy"
 
 @SuppressLint("ConstantLocale")
 val LOCAL_NAME = Locale.getDefault().toString()
@@ -91,6 +95,7 @@ internal fun showNotice(context: Context, id: Int, text: String) {
         .setContentText(text)
         .setStyle(NotificationCompat.BigTextStyle().bigText(text))
         .setAutoCancel(true)
+        .setOnlyAlertOnce(true)
         .setContentIntent(openApp)
         .build()
     context.getSystemService(NotificationManager::class.java).notify(id, notification)

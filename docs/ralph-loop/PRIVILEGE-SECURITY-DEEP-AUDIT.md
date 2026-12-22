@@ -154927,3 +154927,54 @@ permission to "ask" every time, until it is granted. A permission withdrawn in t
 refused for good (`AppPermissionViewModel.kt:800`), so the dialog appears again.
 
 **Limits.** Reasoning over the code and AOSP only. Nothing was compiled or run on a device.
+
+## 2026-12-22 — Android consent and injected input (R-S14, R-S11ei)
+
+**Defect (confirmed).** `startCapture` opens the capture prompt when a Remote session starts without a projection.
+A service with a bound accessibility service may do that from the background, and `rustPointerInput` asked only for
+a Remote session. The peer could therefore tap "Start now", blind but at a predictable place. The dialog sets
+`setFilterTouchesWhenObscured` and hides foreign overlays (`MediaProjectionPermissionActivity`, AOSP 11 to 16).
+Neither concerns injected touches. `View.onFilterTouchEventForSecurity` drops those only from Android 16 on and only
+for views marked as sensitive, which this dialog's code does not do.
+
+**Rule.** Let P be a held projection, S a permission screen that the app opened, and K the lock screen.
+
+| State | Input of a peer |
+| --- | --- |
+| no P | dropped |
+| P, S, no K | dropped, and the screen is closed |
+| P, S, K | delivered; the lock screen covers S |
+| P, no S | delivered |
+
+**Why it holds.**
+
+- Every capture prompt opens without P. `start_screen_sharing` refuses with P, `requestMediaProjection` follows only
+  a missing or released projection, and `PermissionRequestTransparentActivity` closes itself if P exists. A
+  second prompt from before P is closed when the projection is installed.
+- P is the field `mediaProjection`, read and written under the monitor of the service, as is the input call. A
+  configuration change restarts the capture pipeline but not P, so it does not interrupt a peer.
+- S is set before the system screen starts and ends when its result arrives or `MainActivity` resumes with no
+  request open. If the Activity was destroyed below the screen, S stays set until it resumes again.
+- Input that was admitted earlier is ended before P falls and before S opens: queued keys and wheel gestures,
+  delayed long presses and a continuing touch (`retireServiceGeneration`). A gesture that Android already runs
+  belongs to the window that received its start.
+- `closePermissionScreen` opens `MainActivity`, which is `singleTask`, so Android closes everything above it. The
+  bound accessibility service exempts that start from the background rule, and without it there is no input.
+- A dropped event returns success, because a refusal ends the connection. The rest of a touch whose start was
+  dropped is dropped as well; `InputService` would refuse it.
+
+Considered and rejected: blocking all input until a permission screen returns, which would lock a peer out for as
+long as somebody left that screen open, and refusing to open one during a session, which needs a second rule for
+screens that are already open.
+
+**Not covered.** A peer with P has the full control that R-S16 grants and can open Android's settings itself. A
+dialog of the app, such as the confirmation of a link, can be answered by it as well; that gives it nothing that it
+could not enter by hand.
+
+**Stop and a waiting start.** The start waits for permissions, dialogs and a password, and it owned the only command
+latch. A Stop in that time was dropped silently. Stop now cancels the start, which checks this after every wait,
+and closes its dialog and an open capture prompt. An answer that Android still delivers to a closed prompt is
+ignored, because it would start the service again.
+
+**Limits.** `InjectedInputGuard` has a JVM test for the table and for interrupted touches; it is queued. The rest is
+reasoning over the code and AOSP. Nothing was compiled for or run on a device.

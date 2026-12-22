@@ -12355,6 +12355,28 @@ sandbox implementation and checker-repair history remain in Git.
   and Stop intact; leaving or refusing the capture prompt keeps service, listener and viewer
   sessions; Stop works without capture; and a cold start through the second process is fast enough.
 
+- **Android consent through injected input (R-S14) — OPEN; corrected in source; not compiled, no device evidence.**
+  A peer that connected while no capture was granted could tap Android's capture prompt itself: input needed
+  only a Remote session. AOSP 11 to 16 filters covered touches in that dialog, not injected ones.
+  - Without a held projection, input of a peer is dropped. The connection stays, and a touch whose start was
+    dropped does not continue later.
+  - While a permission screen that the app opened is showing, the next input of a peer closes it instead.
+    The lock screen is excepted, because it covers that screen and a peer may unlock the phone.
+  - Stop and the end of the service close an open capture prompt, and only one prompt is open at a time.
+
+  What a person at the phone has to do: after a reboot, after a crash, and after Android ended the capture (its
+  Stop control, or the screen lock from Android 15 QPR1 on), unlock the phone and approve the capture prompt.
+  It appears when a peer connects, or with "Start screen sharing". Until then a peer sees nothing and controls
+  nothing; file transfer works. A held projection keeps working unattended, also with the screen locked where
+  Android keeps it.
+  Known limits: a peer with granted capture has full control (R-S16) and can open Android's settings itself and
+  grant there what it wants; the rule covers the screens that the app opens. On large screens Android may show
+  a settings page in another task and report it closed at once.
+  Open in an emulator: injected taps leave the capture prompt unanswered with and without an earlier capture;
+  the same taps without the rule answer it; "Grant" tapped by a peer opens a screen that its next input closes;
+  a peer unlocks a locked phone while such a screen is open below; a touch across the start or end of capture
+  keeps the connection; and Stop closes the prompt.
+
 - **Android unattended access after a crash — OPEN.** Nothing starts `MainService` again after its process
   ended (`START_NOT_STICKY`, R-D7a). Only a person or a reboot restores the listener, and nobody is told. The
   argument that a restarted service may not enter the foreground holds only without the battery exemption, which

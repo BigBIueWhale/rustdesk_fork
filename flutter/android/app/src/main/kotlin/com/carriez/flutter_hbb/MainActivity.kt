@@ -118,6 +118,10 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (permissionRequest == null) {
+            // This Activity is on top of its task again, so no permission screen is above it.
+            MainService.permissionScreenClosed()
+        }
         val inputPer = InputService.isOpen
         activity.runOnUiThread {
             flutterMethodChannel?.invokeMethod(
@@ -148,6 +152,7 @@ class MainActivity : FlutterActivity() {
             finishPermissionRequest()
             return true
         }
+        MainService.permissionScreenOpens()
         when (type) {
             Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS ->
                 requestPermissions(arrayOf(type), REQ_PERMISSION)
@@ -176,6 +181,7 @@ class MainActivity : FlutterActivity() {
     private fun finishPermissionRequest() {
         val request = permissionRequest ?: return
         permissionRequest = null
+        MainService.permissionScreenClosed()
         activityFlutterMethodChannel?.invokeMethod(
             "on_android_permission_result",
             mapOf(
@@ -429,6 +435,7 @@ class MainActivity : FlutterActivity() {
                             result.success(requestPermission(type, id))
                         } catch (e: RuntimeException) {
                             permissionRequest = null
+                            MainService.permissionScreenClosed()
                             Log.e(logTag, "Failed to dispatch Android permission request", e)
                             result.error(
                                 "PERMISSION_REQUEST_FAILED",

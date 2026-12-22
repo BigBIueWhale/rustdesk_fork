@@ -232,6 +232,59 @@ private fun serviceGenerationRetirementPlansAreStableAndExact() {
     expectOwner(!exhausted.hasActiveGeneration(), "service generation exhaustion left an active owner")
 }
 
+private fun injectedInputNeverReachesConsent() {
+    val guard = InjectedInputGuard()
+    val owner = ControlledInputOwner(1, 2, 3)
+    val other = ControlledInputOwner(1, 4, 1)
+    val deliver = InjectedInputGuard.Decision.DELIVER
+    val drop = InjectedInputGuard.Decision.DROP
+    val close = InjectedInputGuard.Decision.CLOSE_PERMISSION_SCREEN
+    val unlocked = { false }
+    val locked = { true }
+    val unasked = { error("the lock screen was asked about without need") }
+
+    // Without capture consent nothing is delivered, whatever else is open.
+    expectOwner(guard.decide(false, unasked) == drop, "input was delivered without capture consent")
+    guard.permissionScreenOpened()
+    expectOwner(guard.decide(false, unasked) == drop, "input without capture consent closed a screen")
+    guard.permissionScreenClosed()
+    expectOwner(guard.decide(true, unasked) == deliver, "input with capture consent was dropped")
+
+    // A permission screen is closed instead of tapped, but the lock screen covers it.
+    guard.permissionScreenOpened()
+    expectOwner(guard.decide(true, unlocked) == close, "input reached an open permission screen")
+    expectOwner(guard.decide(true, unlocked) == close, "a permission screen was forgotten before it closed")
+    expectOwner(guard.decide(true, locked) == deliver, "an open permission screen blocked the lock screen")
+    expectOwner(guard.decide(true, unlocked) == close, "unlocking made a permission screen reachable")
+    guard.permissionScreenClosed()
+    expectOwner(guard.decide(true, unasked) == deliver, "input stayed blocked after the screen closed")
+
+    // A touch continues only if its start was delivered.
+    expectOwner(!guard.continuesTouch(owner, starts = false, ends = false), "a touch without a start continued")
+    expectOwner(!guard.continuesTouch(owner, starts = false, ends = true), "a touch without a start ended")
+    expectOwner(guard.continuesTouch(owner, starts = true, ends = false), "a touch did not start")
+    expectOwner(guard.continuesTouch(owner, starts = false, ends = false), "a started touch did not continue")
+    expectOwner(!guard.continuesTouch(other, starts = false, ends = false), "a touch continued for another peer")
+    expectOwner(guard.continuesTouch(owner, starts = false, ends = true), "a started touch did not end")
+    expectOwner(!guard.continuesTouch(owner, starts = false, ends = false), "an ended touch continued")
+
+    // Every interruption ends the touches in progress.
+    val interruptions = listOf<Pair<String, () -> Unit>>(
+        "withdrawn consent" to { guard.decide(false, unasked); Unit },
+        "an opened permission screen" to { guard.permissionScreenOpened(); guard.permissionScreenClosed() },
+        "an explicit interruption" to { guard.interrupt() },
+        "the end of the connection" to { guard.retire(owner) },
+    )
+    for ((name, interrupt) in interruptions) {
+        expectOwner(guard.continuesTouch(owner, starts = true, ends = false), "a touch did not start before $name")
+        interrupt()
+        expectOwner(!guard.continuesTouch(owner, starts = false, ends = false), "a touch survived $name")
+    }
+    expectOwner(guard.continuesTouch(owner, starts = true, ends = false), "a touch did not start before retiring another peer")
+    guard.retire(other)
+    expectOwner(guard.continuesTouch(owner, starts = false, ends = false), "retiring one peer ended the touch of another")
+}
+
 fun main() {
     connectionTypePolicyIsClosedAndExact()
     captureOwnersRejectStaleAndUnauthorizedDemand()
@@ -241,6 +294,7 @@ fun main() {
     serviceStatusGenerationIsMonotonicAndIdempotent()
     serviceGenerationCommitsOnlyCompleteStartup()
     serviceGenerationRetirementPlansAreStableAndExact()
-    check(ownerAssertions == 206) { "owner-state assertion inventory changed: $ownerAssertions" }
-    println("ANDROID_OWNER_STATE_TEST=pass scenarios=8 assertions=$ownerAssertions kotlin=2.0.21")
+    injectedInputNeverReachesConsent()
+    check(ownerAssertions == 231) { "owner-state assertion inventory changed: $ownerAssertions" }
+    println("ANDROID_OWNER_STATE_TEST=pass scenarios=9 assertions=$ownerAssertions kotlin=2.0.21")
 }

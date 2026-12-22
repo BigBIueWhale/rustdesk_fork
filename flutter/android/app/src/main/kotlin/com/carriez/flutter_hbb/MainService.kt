@@ -73,6 +73,9 @@ class MainService : Service() {
     @Synchronized
     fun rustPointerInput(connectionId: Int, kind: Int, mask: Int, x: Int, y: Int): Boolean {
         val owner = controlledInputOwner(connectionId) ?: return false
+        if (!mayInject()) {
+            return true
+        }
         val inputService = InputService.ctx ?: return false
         if (!inputService.registerInputOwner(owner)) {
             return false
@@ -89,7 +92,11 @@ class MainService : Service() {
         } else {
             return when (kind) {
                 0 -> { // touch
-                    inputService.onTouchInput(owner, mask, x, y)
+                    !inputGuard.continuesTouch(
+                        owner,
+                        starts = mask == TOUCH_PAN_START,
+                        ends = mask == TOUCH_PAN_END,
+                    ) || inputService.onTouchInput(owner, mask, x, y)
                 }
                 1 -> { // mouse
                     inputService.onMouseInput(owner, mask, x, y)
@@ -103,11 +110,45 @@ class MainService : Service() {
     @Synchronized
     fun rustKeyEventInput(connectionId: Int, input: ByteArray): Boolean {
         val owner = controlledInputOwner(connectionId) ?: return false
+        if (!mayInject()) {
+            return true
+        }
         val inputService = InputService.ctx ?: return false
         if (!inputService.registerInputOwner(owner)) {
             return false
         }
         return inputService.onKeyEvent(owner, input)
+    }
+
+    /** Whether input of a peer may reach the phone now, see [InjectedInputGuard]. */
+    private fun mayInject(): Boolean {
+        val decision = inputGuard.decide(captureGranted = mediaProjection != null) {
+            getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        }
+        if (decision == InjectedInputGuard.Decision.CLOSE_PERMISSION_SCREEN) {
+            closePermissionScreen()
+        }
+        return decision == InjectedInputGuard.Decision.DELIVER
+    }
+
+    /** Opening [MainActivity] again closes what is above it in its task. */
+    private fun closePermissionScreen() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - permissionScreenCloseTime < 1000) {
+            return
+        }
+        permissionScreenCloseTime = now
+        try {
+            startActivity(mainActivityIntent(this))
+        } catch (e: RuntimeException) {
+            Log.e(logTag, "Could not close an open permission screen; remote input stays blocked", e)
+        }
+    }
+
+    /** Ends what admitted input still does, before the consent behind it is gone. */
+    private fun interruptControlledInput() {
+        inputGuard.interrupt()
+        InputService.ctx?.retireServiceGeneration(nativeServerGeneration)
     }
 
     private fun controlledInputOwner(connectionId: Int): ControlledInputOwner? {
@@ -159,9 +200,10 @@ class MainService : Service() {
         }
         if (previousRegistryGeneration != null) {
             try {
-                InputService.ctx?.retireInputOwner(
+                val previousOwner =
                     ControlledInputOwner(generation, request.id, previousRegistryGeneration)
-                )
+                inputGuard.retire(previousOwner)
+                InputService.ctx?.retireInputOwner(previousOwner)
                 val recorderReady = VoiceCallAudioCoordinator.unregisterControlledConnection(
                         generation, request.id, previousRegistryGeneration,
                     )
@@ -242,9 +284,10 @@ class MainService : Service() {
                         "Rejected stale controlled connection removal: $id:$registryGeneration",
                     )
                 } else {
-                    InputService.ctx?.retireInputOwner(
+                    val owner =
                         ControlledInputOwner(nativeServerGeneration, id, registryGeneration)
-                    )
+                    inputGuard.retire(owner)
+                    InputService.ctx?.retireInputOwner(owner)
                     val voiceOwnerRemoved =
                         VoiceCallAudioCoordinator.unregisterControlledConnection(
                             nativeServerGeneration,
@@ -357,6 +400,16 @@ class MainService : Service() {
         private val statusOwner = MainServiceStatusOwner()
 
         internal fun currentStatus(): MainServiceStatus? = statusOwner.snapshot()
+
+        private val inputGuard = InjectedInputGuard()
+
+        /** Call before a permission screen opens. Input that was admitted earlier must not reach it. */
+        internal fun permissionScreenOpens() {
+            inputGuard.permissionScreenOpened()
+            currentStatus()?.let { InputService.ctx?.retireServiceGeneration(it.generation) }
+        }
+
+        internal fun permissionScreenClosed() = inputGuard.permissionScreenClosed()
     }
 
     private val logTag = "LOG_SERVICE"
@@ -370,6 +423,7 @@ class MainService : Service() {
     private var captureRequested = false
     @Volatile
     private var captureActive = false
+    private var permissionScreenCloseTime = 0L
     @Volatile
     private var acceptingControlledConnections = false
     @Volatile
@@ -1154,6 +1208,9 @@ class MainService : Service() {
     private fun releaseMediaProjection() {
         val projection = mediaProjection
         val callback = mediaProjectionCallback
+        if (projection != null) {
+            interruptControlledInput()
+        }
         mediaProjection = null
         mediaProjectionCallback = null
         if (!statusOwner.setMediaProjectionReady(nativeServerGeneration, false)) {
@@ -1178,6 +1235,7 @@ class MainService : Service() {
 
     @Synchronized
     private fun installMediaProjection(projection: MediaProjection) {
+        PermissionRequestTransparentActivity.dismissAll()
         releaseCaptureResources(clearCaptureRequest = false)
         val callback = object : MediaProjection.Callback() {
             override fun onStop() {
@@ -1225,6 +1283,7 @@ class MainService : Service() {
             return
         }
         Log.i(logTag, "MediaProjection stopped; invalidating capture state")
+        interruptControlledInput()
         mediaProjection = null
         mediaProjectionCallback = null
         if (!statusOwner.setMediaProjectionReady(nativeServerGeneration, false)) {

@@ -130,9 +130,11 @@ control only. (tested on Linux; read elsewhere)
 - Sixteen sessions at a time, four of them kept for remote control. Tunnels count separately, 256 connections.
 - A session outlives its connection. After an outage the viewer opens a new one, and everything goes on where it was: files,
   the clipboard, a terminal, a tunnel, a call, privacy mode. The host waits 30 seconds for remote control and cameras, and 5
-  minutes for the others. After that the viewer logs in again by itself. (tested: the state of both sides in every order of
-  loss, delay, repetition and takeover; the transport over real sockets; 57 MB through a tunnel over two outages. Not yet
-  tried between two computers.)
+  minutes for the others. After that the viewer logs in again by itself for remote control, cameras and terminals. A window
+  with files says that the connection is lost and continues its transfers after the next login. The connections in a tunnel
+  end. (tested: the state of both sides in every order of a few messages, losses, delays, repetitions and takeovers; the
+  transport over real sockets; 57 MB through a tunnel over two outages of 10 seconds; a terminal over 280 seconds. Not yet
+  tried between two computers, and an older viewer or host was only read.)
 - Until the first picture and the first answered key after an outage, in 20 runs each with real code on both sides but a
   modelled network and without a screen:
 
@@ -145,8 +147,9 @@ control only. (tested on Linux; read elsewhere)
 
   This is for outages of 5 to 60 seconds. After 300 seconds at 100 ms it was up to 1.8 seconds.
 - What a healthy tunnel pays for this at 100 MB per second: one byte per frame, a report of some 80 bytes for each 64 KB, and
-  about 5 percent more processor time than the encryption already needs. All sessions of a program together keep up to about
-  250 MB for the case that the network goes, on a phone 20 MB. At that bound files and tunnels wait.
+  2 to 11 percent more processor time than the encryption already needs (three comparisons on a busy computer). All sessions
+  of a program together keep up to about 250 MB for the case that the network goes, on a phone 20 MB. At that bound files and
+  tunnels wait. Answers cannot wait: a session may keep a list of a very large folder, at most 32 MB, beyond that bound.
 - When nothing has come from the host for 3 seconds, the window says since when, and that keys and clicks are not sent. The
   host lets go of a silent viewer's keys after 3 to 4 seconds and carries out nothing that was typed before or during the
   silence. A key that repeats is let go after 1 to 2 seconds already, and the viewer's next repetition presses it again.

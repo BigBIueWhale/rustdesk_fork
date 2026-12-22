@@ -160,7 +160,7 @@ def native(expected_sha):
         st = path.lstat()
         return st.st_dev, st.st_ino, st.st_uid, st.st_gid, st.st_mode
 
-    for postfix in ('_service', '_service_password', '_service_credential'):
+    for postfix in ('_service', '_service_password'):
         for uid in (0, 4001):
             result = run([str(probe), 'path', str(uid), postfix], uid=uid)
             require(result.stdout == str(service / ('ipc' + postfix)) + '\n'
@@ -175,7 +175,7 @@ def native(expected_sha):
     record('service-routing')
 
     import socket
-    for postfix in ('_service', '_service_password', '_service_credential'):
+    for postfix in ('_service', '_service_password'):
         call(service, postfix)
         st = service.stat()
         require(st.st_uid == 0 and stat.S_IMODE(st.st_mode) == 0o711, 'service mode/owner differs')

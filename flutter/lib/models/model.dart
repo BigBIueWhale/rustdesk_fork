@@ -22,6 +22,7 @@ import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/models/desktop_render_texture.dart';
+import 'package:flutter_hbb/models/taken_rgba.dart';
 import 'package:flutter_hbb/models/terminal_model.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
@@ -4865,7 +4866,7 @@ class RgbaPresenter<Owner> {
     required this.sessionId,
     required this.clientOwnerId,
     required SessionEventQueue<Owner> sessionEvents,
-    required Uint8List? Function(int display, int publication) takeLatest,
+    required TakenRgba? Function(int display, int publication) takeLatest,
     required Future<void> Function() requestFrame,
   })  : _ffi = ffi,
         _sessionEvents = sessionEvents,
@@ -4880,7 +4881,7 @@ class RgbaPresenter<Owner> {
   final SessionID clientOwnerId;
   final FFI _ffi;
   final SessionEventQueue<Owner> _sessionEvents;
-  final Uint8List? Function(int display, int publication) _takeLatest;
+  final TakenRgba? Function(int display, int publication) _takeLatest;
   final Future<void> Function() _requestFrame;
   int _replacements = 0;
   int _requests = 0;
@@ -4899,9 +4900,24 @@ class RgbaPresenter<Owner> {
     final handlerEntryUs = stageClock?.elapsedMicroseconds;
     _traceSoftwareRgbaStage(
         'dart-drain-started', sessionId, display, publication, stageClock);
-    final bytes = _takeLatest(display, publication);
+    final taken = _takeLatest(display, publication);
     // The mailbox was re-armed, replaced or retired since this announcement.
-    if (bytes == null) return;
+    if (taken == null) return;
+    try {
+      await _presentTaken(display, publication, taken.bytes,
+          ownsLane: ownsLane,
+          stageClock: stageClock,
+          handlerEntryUs: handlerEntryUs);
+    } finally {
+      // The engine has a copy of its own by now, or nobody wants the picture.
+      taken.release();
+    }
+  }
+
+  Future<void> _presentTaken(int display, int publication, Uint8List bytes,
+      {required bool Function() ownsLane,
+      required Stopwatch? stageClock,
+      required int? handlerEntryUs}) async {
     _traceSoftwareRgbaStage(
         'native-mailbox-taken', sessionId, display, publication, stageClock);
     final takeCompleteUs = stageClock?.elapsedMicroseconds;

@@ -30,6 +30,8 @@ use std::{
     },
 };
 
+pub mod taken_frames;
+
 /// tag "main" for [Desktop Main Page] and [Mobile (Client and Server)] (the mobile don't need multiple windows, only one global event stream is needed)
 /// tag "cm" only for [Desktop CM Page]
 pub(crate) const APP_TYPE_MAIN: &str = "main";
@@ -1084,12 +1086,10 @@ fn ui_rgba_frame(pixels: &[u8], info: RgbaFrameInfo) -> Vec<u8> {
 
 /// How many copies of a picture a window can hold when Dart draws it: three here, and in Dart and the engine those that are
 /// on their way and the image that is shown.
-const IMAGE_COPIES: usize = 8;
+const IMAGE_COPIES: usize = 6;
 /// The same for a native texture: the picture that is being copied, the one that waits, the one that is shown, and the
 /// texture itself.
 const TEXTURE_COPIES: usize = 4;
-/// Dart cleans up some time after it has let go of a picture.
-const IMAGES_LEAVE_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Default)]
 struct RgbaData {
@@ -2122,14 +2122,7 @@ impl FlutterHandler {
         self.display_rgbas
             .write()
             .unwrap()
-            .retain(|(owner, display), images| {
-                let stays = owner != session_id || Some(*display) == kept;
-                // Images that follow make Dart clean up. Beside textures nothing does.
-                if !stays && kept.is_none() {
-                    images.held.leave_after(IMAGES_LEAVE_AFTER);
-                }
-                stays
-            });
+            .retain(|(owner, display), _| owner != session_id || Some(*display) == kept);
     }
 }
 

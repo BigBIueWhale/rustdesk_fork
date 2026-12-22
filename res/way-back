@@ -4,7 +4,7 @@
 #
 # The preinst script keeps the former version beside the new one: its files as hard links in $former, and in $state its unit,
 # the settings of that moment and the number of the new version. While they are there, the new version is on trial:
-#   back    The supervisor first starts a server child of its own. If nobody could log in there, this is called.
+#   back    The supervisor first starts a server child of its own. If nobody could log in there, this is called with the reason.
 #   ended   The unit calls this whenever the service has ended. Three failures, spread over ten minutes, lead back.
 #   passed  The supervisor calls this when it has run for ten minutes.
 #   start   The unit calls this before each start. It goes on with what a power cut has interrupted.
@@ -51,7 +51,7 @@ go_back() {
         if [ "$(state_of_package)" = half-installed ] && dpkg_is_at_work; then exit 1; fi
         mv "$state/version" "$state/back" || : >"$state/back"
         sync -f "$state"
-        echo "The update to $(cat "$state/back") did not work. The former version takes its place."
+        echo "The update to $(cat "$state/back") did not work: $1. The former version takes its place."
     fi
     if [ -d "$former" ]; then
         if [ -e "$program" ]; then
@@ -89,10 +89,10 @@ case "$1" in
     start)
         # Halfway through the new files, some are missing or belong to the former version, even if it seems to run.
         if [ -e "$state/back" ] || [ ! -e "$program/rustdesk" ] || { [ "$(state_of_package)" = half-installed ] && ! dpkg_is_at_work; }; then
-            go_back
+            go_back 'it was interrupted'
         fi
         ;;
-    back) go_back ;;
+    back) go_back "$2" ;;
     ended)
         case "$SERVICE_RESULT/$EXIT_STATUS" in
             success/* | oom-kill/* | resources/* | signal/KILL | signal/TERM | signal/INT | signal/HUP) exit 0 ;;
@@ -101,7 +101,7 @@ case "$1" in
         flock -n /run/rustdesk/service-supervisor.lock true || exit 0
         now=$(cut -d. -f1 /proc/uptime)
         echo "$now" >>"$failures"
-        if [ "$(wc -l <"$failures")" -ge 3 ] && [ "$((now - $(head -n 1 "$failures")))" -ge 600 ]; then go_back; fi
+        if [ "$(wc -l <"$failures")" -ge 3 ] && [ "$((now - $(head -n 1 "$failures")))" -ge 600 ]; then go_back "the service has ended again and again, now with $SERVICE_RESULT/$EXIT_STATUS"; fi
         ;;
     passed)
         # During an update, the one that still runs is the former version.

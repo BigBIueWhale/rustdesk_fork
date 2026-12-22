@@ -286,11 +286,11 @@ impl Door {
         self.places.first()?.refused.as_ref()
     }
 
-    /// No port opens, and that is not because another program has it.
+    /// Why no port opens, unless another program has it.
     #[cfg(target_os = "linux")]
-    pub(crate) fn has_failed(&self) -> bool {
-        self.state() == DoorState::Unavailable
-            && self.refused().is_some_and(|err| err.kind() != io::ErrorKind::AddrInUse)
+    pub(crate) fn failure(&self) -> Option<&io::Error> {
+        let is_failure = |err: &&io::Error| err.kind() != io::ErrorKind::AddrInUse;
+        self.refused().filter(|_| self.state() == DoorState::Unavailable).filter(is_failure)
     }
 }
 

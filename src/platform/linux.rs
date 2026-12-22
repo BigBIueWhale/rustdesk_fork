@@ -1231,14 +1231,20 @@ pub fn start_os_service() -> ResultType<()> {
                     log::debug!("systemd took no sign of life: {err}");
                 }
                 public_port.look_after(None, &mut notification);
-                !public_port.door.has_failed() && !trial::has_lost_password()
+                if trial::has_lost_password() {
+                    bail!("it does not find the password that the former version had");
+                }
+                if let Some(err) = public_port.door.failure() {
+                    bail!("it cannot open its port: {err}");
+                }
+                Ok(())
             };
             let start = |password: &SensitivePassword| {
                 try_start_server_(&nobody, ServiceChildPrincipal::RootService, Visitors::Trial(password))
             };
-            if !trial::serves(trial::LIMIT, &running, is_ready, start, trial::lets_owner_in) {
-                trial::go_back();
-                bail!("Nobody can log in to this version");
+            if let Err(err) = trial::serves(trial::LIMIT, &running, is_ready, start, trial::lets_owner_in) {
+                trial::go_back(&err);
+                bail!("Nobody can log in to this version: {err}");
             }
         }
         let mut probation = trial::Probation::new();

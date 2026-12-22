@@ -2113,7 +2113,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             if !self.fps_control(fps.clone()) {
                                 break;
                             }
-                            self.show_what_fits_again();
+                            self.show_what_fits_again(std::time::Instant::now());
                             let chroma = self.chroma.read().unwrap().clone();
                             let chroma = match chroma {
                                 Some(Chroma::I444) => "4:4:4",
@@ -5490,14 +5490,24 @@ impl<T: InvokeUiSession> Remote<T> {
         }
     }
 
-    /// Asks for a picture of each display that had no memory, as soon as others have given enough back.
-    fn show_what_fits_again(&self) {
-        for (display, video) in &self.video_threads {
-            let wanted = video.next_try.load(Ordering::Relaxed);
-            if wanted != 0 && scrap::picture_memory::taken() < wanted {
-                if let Err(err) = self.handler.refresh_video(*display as _) {
-                    log::error!("failed to ask for display {display} again: {err}");
-                }
+    /// Asks for a picture of each display that had no memory, as soon as so much is free as it needs. Each try costs the host a
+    /// new capture, so the next one waits longer if this one fails as well.
+    fn show_what_fits_again(&mut self, now: std::time::Instant) {
+        const FIRST_PAUSE: Duration = Duration::from_secs(5);
+        const LONGEST_PAUSE: Duration = Duration::from_secs(60);
+        for (display, video) in self.video_threads.iter_mut() {
+            let needs = video.needs.load(Ordering::Relaxed);
+            if needs == 0 {
+                video.next_try = None;
+                continue;
+            }
+            let (at, pause) = video.next_try.unwrap_or((now, FIRST_PAUSE));
+            if now < at || scrap::picture_memory::room() < needs {
+                continue;
+            }
+            video.next_try = Some((now + pause, (pause * 2).min(LONGEST_PAUSE)));
+            if let Err(err) = self.handler.refresh_video(*display as _) {
+                log::error!("failed to ask for display {display} again: {err}");
             }
         }
     }
@@ -5508,14 +5518,14 @@ impl<T: InvokeUiSession> Remote<T> {
         let frame_count = Arc::new(RwLock::new(0));
         let handler = self.handler.ui_handler.clone();
         let decoder_frame_count = frame_count.clone();
-        let next_try = Arc::new(AtomicUsize::new(0));
+        let needs = Arc::new(AtomicUsize::new(0));
         let thread = crate::client::start_video_thread(
             self.handler.clone(),
             display,
             video_receiver,
             decode_fps.clone(),
             self.chroma.clone(),
-            next_try.clone(),
+            needs.clone(),
             move |display: usize,
                   data: &mut scrap::ImageRgb,
                   _texture: *mut c_void,
@@ -5532,7 +5542,8 @@ impl<T: InvokeUiSession> Remote<T> {
             decode_fps,
             frame_count,
             fps_control: Default::default(),
-            next_try,
+            needs,
+            next_try: None,
         };
         self.video_threads.insert(display, video_thread);
         if let Some(attempt) = &self.recording {
@@ -6744,5 +6755,7 @@ struct VideoThread {
     frame_count: Arc<RwLock<usize>>,
     fps_control: FpsControl,
     // Bytes that must be free before the display can be shown, or zero (`client::NoPicture`).
-    next_try: Arc<AtomicUsize>,
+    needs: Arc<AtomicUsize>,
+    /// When it may be asked for again, and how long the pause after that is.
+    next_try: Option<(std::time::Instant, Duration)>,
 }

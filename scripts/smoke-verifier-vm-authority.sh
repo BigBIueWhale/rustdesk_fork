@@ -6867,7 +6867,9 @@ elif [ "$MODE" = ledger-token-count ]; then
         'VM storage monitor filesystem lifetime and refusal cases'
     require_exact_fixed_receipt 'VM_TRANSIENT_ACCOUNTING=pass guest_memory=native-memfd counted=once stranger=ignored' \
         'VM memory reservation against real guest memory'
-    require_exact_fixed_receipt 'VM_TRANSIENT_QUEUE=pass overlap=2 third=waits memory=reserved order=arrival pass=bounded unfit=not-blocking dip=tolerated stopped=not-blocking alone=writer,timing outside=exclusive expired=75 caller_held=2' \
+    require_exact_fixed_receipt 'VM_TRANSIENT_SHORTAGE=pass runs=4 dip=tolerated stopped=fewest-youngest-first hung=next' \
+        'VM monitors that decide together during a shortage'
+    require_exact_fixed_receipt 'VM_TRANSIENT_QUEUE=pass overlap=4 fifth=waits memory=reserved order=arrival pass=bounded unfit=not-blocking dip=tolerated stopped=not-blocking old=limit-2 alone=writer,timing,batched outside=exclusive expired=75 caller_held=2' \
         'VM run queue order, overlap and exclusion'
     require_exact_fixed_receipt 'VM_TRANSIENT_QUEUE_KILLS=pass waiting=left admitting=unlocked running=reserved-until-last-process' \
         'VM run queue after killed processes'

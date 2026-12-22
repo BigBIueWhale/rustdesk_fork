@@ -8398,18 +8398,22 @@ headrooms, a 3 GiB limit on a published artifact and a 1 GiB limit on run diagno
 that resources were unavailable, and 2 that a caller holds the slot; neither result counts. The source is
 checked before the wait and again on admission.
 
-At most two runs overlap. Each owns a ticket that all of its processes keep locked: its place in the queue,
+At most four runs overlap. Each owns a ticket that all of its processes keep locked: its place in the queue,
 then its memory and disk reservation, and the name of its workspace, diagnostics and marker. A run starts when
 MemAvailable, less what the active runs reserved but their QEMU processes have not used yet, covers its own
 reservation and 6 GiB. QEMU's use is read before MemAvailable, so a guest that grows in between can only cause
-a refusal. Later runs may pass an earlier one for 15 minutes; this protects the first waiting run that would fit
+a refusal. Later runs may pass an earlier one for 10 minutes; this protects the first waiting run that would fit
 alone, so a run that cannot fit starves nobody behind it. The protection outlasts a lack of memory of up to a
 minute. A run whose launcher is stopped holds up no other run: later runs ignore an exclusive job that is stuck
 behind it, and it releases the slot if its helper still runs. A start step waits 30 seconds for the queue lock
 and then ends with 75. The
 acquisition launcher and a run that publishes the boot cache stay alone, because nearly every workload reads
-what they write, and so do the PAKE timing comparisons, where the noise of a second guest could hide a leak.
-QEMU runs with `mem-merge=off`, because splitting merged pages would take memory that no run reserved. When memory or disk runs short the younger run stops first, with status 75. Every run holds
+what they write, and so do the PAKE timing comparisons, where the noise of another guest could hide a leak.
+When nothing is active such runs start first, within the same 10 minutes, so that the others finish only once
+for several of them. A launcher from a commit with the limit of two still starts beside one run at most.
+QEMU runs with `mem-merge=off`, because splitting merged pages would take memory that no run reserved. When memory or disk stays short for three seconds, or
+half of the headroom is gone, the youngest guests stop with status 75, and only as many as the shortage takes:
+every monitor counts what the younger guests would return, and waits for them in turn. Every run holds
 the machine-wide slot in shared mode, so an exclusive job outside the queue, including a launcher from before
 the queue, overlaps with no run.
 
@@ -8457,6 +8461,10 @@ Evidence for the queue, from groups of real launchers with 2 GiB guests, in `evi
   of one that can, a stopped launcher, a PAKE timing profile and a queue lock that is never released. Its QEMU
   had no mergeable mapping while KSM was active on the host. These rules were not tried with several real
   launchers.
+- `evidence/vm-four-runs/`: at lane commit `535b6237` the fixture run passed with four overlapping stand-ins, a
+  launcher with the old limit, and four monitors that decide together in five shortages. In `probe.log` two real
+  runs joined two of other lanes with the old launcher, a fifth waited, and SIGKILL of the younger launcher left
+  the others running. One of the other two had just passed and ended by itself.
 - Overlapping runs took as long as single ones (44 s). One run in each group failed because of a race in the
   test fixture itself; both races are corrected.
 

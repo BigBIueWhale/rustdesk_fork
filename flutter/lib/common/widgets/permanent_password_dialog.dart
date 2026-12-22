@@ -233,6 +233,10 @@ class _PermanentPasswordDialogState extends State<PermanentPasswordDialog> {
       });
       return;
     }
+    // Another app could make a person set a password that it knows. Removing one needs no question.
+    if (isAndroid && (!await mayGrantAfterTouch() || !mounted)) {
+      return;
+    }
     await _write(password);
   }
 

@@ -28,7 +28,6 @@ git_closed() {
 }
 
 # The ignored inputs are on the SSD, for every checkout. This launcher only reads them.
-PROJECT_STORAGE="$(/usr/bin/python3 -I -S "$SCRIPT_DIR/vm-transient-storage.py" inputs)" || exit 1
 readonly PROJECT_STORAGE
 
 # The Git directory that every linked worktree shares names the main checkout; a standalone

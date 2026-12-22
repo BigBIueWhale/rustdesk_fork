@@ -77,7 +77,7 @@ for argument in "$@"; do
 done
 [ "$PRERELEASE" -eq 1 ] || [ "$SELF_TEST" -eq 0 ] || die "--final and --self-test are mutually exclusive"
 
-readonly SOURCE_DIST="$REPO_ROOT/dist"
+readonly SOURCE_DIST="$PROJECT_STORAGE/dist"
 readonly -a CANONICAL_ASSETS=(
     rustdesk-x86_64.deb
     rustdesk-arm64.apk
@@ -199,7 +199,7 @@ cleanup_publication_workspace() {
 }
 
 create_private_workspace() {
-    WORKSPACE="$(umask 077 && mktemp -d /tmp/rustdesk-publish.XXXXXXXXXX)" \
+    WORKSPACE="$(umask 077 && mktemp -d "$PROJECT_SCRATCH/rustdesk-publish.XXXXXXXXXX")" \
         || die "cannot create private publication workspace"
     chmod 0700 "$WORKSPACE"
     [ "$(stat -c '%u:%a' "$WORKSPACE")" = "$(id -u):700" ] \

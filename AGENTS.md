@@ -6,8 +6,8 @@
 * `src/` Rust app
 * `src/server/` audio / clipboard / input / video / network
 * `src/platform/` platform-specific code
-* `src/ui/` legacy Sciter UI (deprecated)
-* `flutter/` current UI
+* `src/client/` viewer; `src/direct_service.rs` listener; `src/ipc.rs`, `src/ipc/` channels between our processes
+* `flutter/` UI
 * `libs/hbb_common/` config / proto / shared utils
 * `libs/scrap/` screen capture
 * `libs/enigo/` input control
@@ -15,18 +15,21 @@
 * `libs/hbb_common/src/config.rs` all options
 
 ### Key Components
-- **Remote Desktop Protocol**: Custom protocol implemented in `src/rendezvous_mediator.rs` for communicating with rustdesk-server
+- **Connection**: direct TCP, CPace (`libs/pake`, `libs/hbb_common/src/cpace.rs`), then `message.proto`; described in `requirements.html`
 - **Screen Capture**: Platform-specific screen capture in `libs/scrap/`
 - **Input Handling**: Cross-platform input simulation in `libs/enigo/`
 - **Audio/Video Services**: Real-time audio/video streaming in `src/server/`
 - **File Transfer**: Secure file transfer implementation in `libs/hbb_common/`
 
 ### UI Architecture
-- **Legacy UI**: Sciter-based (deprecated) - files in `src/ui/`
-- **Modern UI**: Flutter-based - files in `flutter/`
-  - Desktop: `flutter/lib/desktop/`
-  - Mobile: `flutter/lib/mobile/`
-  - Shared: `flutter/lib/common/` and `flutter/lib/models/`
+- Desktop: `flutter/lib/desktop/`
+- Mobile: `flutter/lib/mobile/`
+- Shared: `flutter/lib/common/` and `flutter/lib/models/`
+
+### State and requirements
+- `HARDENING_STATUS.md`: what works, how that is known, what is open. Change its sentence when you change the thing. No dates, commits or stories.
+- `requirements.html`: what the product must do and must never do, and the protocol.
+- `scripts/fast` compiles and tests in seconds; `scripts/build` makes the packages. See `scripts/README.md`.
 
 ## Rust Rules
 

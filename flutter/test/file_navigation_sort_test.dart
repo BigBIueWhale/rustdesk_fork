@@ -281,7 +281,8 @@ void main() {
             final order = sort == SortBy.size
                 ? previous.size.compareTo(current.size)
                 : previous.modifiedTime.compareTo(current.modifiedTime);
-            ordered = ordered && (ascending ? order <= 0 : order >= 0);
+            // The first click shows the newest or largest first.
+            ordered = ordered && (ascending ? order >= 0 : order <= 0);
           }
           if (!ordered) failures.add('order:$count:$ascending');
           debugPrint('FILE_NUMERIC_SORT sort=${sort.name} count=$count '
@@ -314,7 +315,8 @@ void main() {
           _sortEntry(5, 'link.txt', 3, 5),
         ];
         harness.controller.directory.value.entries = [...entries];
-        harness.controller.selectedItems.add(entries.first);
+        // Drives cannot be selected.
+        harness.controller.selectedItems.add(entries.last);
         harness.controller.changeSortStyle(sort, ascending: ascending);
         final result = harness.controller.directory.value.entries;
         debugPrint('FILE_SORT_ENTRIES sort=${sort.name} ascending=$ascending '
@@ -325,7 +327,7 @@ void main() {
             !entries.every(identities.contains)) {
           failures.add('${sort.name}:$ascending');
         }
-        expect(harness.controller.selectedItems.items, [entries.first]);
+        expect(harness.controller.selectedItems.items, [entries.last]);
         if (sort != SortBy.modified && result.length == entries.length) {
           expect(result.take(4).every((e) => e.isDirectory || e.isDrive), isTrue);
           expect(result.skip(4).every((e) => e.isFile), isTrue);
@@ -338,8 +340,8 @@ void main() {
   final descending = {
     SortBy.name: ['gamma.m', 'beta.a', 'alpha.z'],
     SortBy.type: ['alpha.z', 'gamma.m', 'beta.a'],
-    SortBy.modified: ['beta.a', 'gamma.m', 'alpha.z'],
-    SortBy.size: ['alpha.z', 'gamma.m', 'beta.a'],
+    SortBy.modified: ['alpha.z', 'gamma.m', 'beta.a'],
+    SortBy.size: ['beta.a', 'gamma.m', 'alpha.z'],
   };
 
   for (final sort in descending.keys) {

@@ -204,20 +204,29 @@ pub fn get_peer_option(id: String, name: String) -> String {
 #[inline]
 #[cfg(feature = "flutter")]
 pub fn get_peer_flutter_option(id: String, name: String) -> String {
-    let c = PeerConfig::load(&id);
-    c.ui_flutter.get(&name).unwrap_or(&"".to_owned()).to_owned()
+    match PeerConfig::load(&id) {
+        Ok(mut config) => config.ui_flutter.remove(&name).unwrap_or_default(),
+        Err(err) => {
+            log::error!("Failed to read peer option: {err}");
+            String::new()
+        }
+    }
 }
 
 #[inline]
 #[cfg(feature = "flutter")]
 pub fn set_peer_flutter_option(id: String, name: String, value: String) {
-    let mut c = PeerConfig::load(&id);
-    if value.is_empty() {
-        c.ui_flutter.remove(&name);
-    } else {
-        c.ui_flutter.insert(name, value);
+    let saved = PeerConfig::load_for_write(&id).and_then(|mut config| {
+        if value.is_empty() {
+            config.ui_flutter.remove(&name);
+        } else {
+            config.ui_flutter.insert(name, value);
+        }
+        config.store(&id)
+    });
+    if let Err(err) = saved {
+        log::error!("Failed to save peer option: {err}");
     }
-    hbb_common::allow_err!(c.store(&id));
 }
 
 #[inline]

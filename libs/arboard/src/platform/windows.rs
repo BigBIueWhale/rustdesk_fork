@@ -332,6 +332,11 @@ impl Clipboard {
 		Ok(Self(()))
 	}
 
+	/// We open the clipboard without a window, so Windows cannot name us as its owner.
+	pub(crate) fn is_set_by_us(&self, mark: &str) -> bool {
+		register_format_(mark).is_ok_and(clipboard_win::is_format_avail)
+	}
+
 	fn open(&mut self) -> Result<OpenClipboard, Error> {
 		// Attempt to open the clipboard multiple times. On Windows, its common for something else to temporarily
 		// be using it during attempts.

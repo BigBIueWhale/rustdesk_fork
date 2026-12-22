@@ -44,15 +44,17 @@ use hbb_common::anyhow::anyhow;
 #[cfg(windows)]
 use hbb_common::tokio::sync::OnceCell;
 use hbb_common::{
-    allow_err, bail,
+    allow_err,
+    anyhow::Context as _,
+    bail,
     config::{
-        self, keys, Config, PeerConfig, PeerInfoSerde, Resolution, CONNECT_TIMEOUT, DIRECT_PORT,
-        READ_TIMEOUT,
+        self, keys, Config, LocalConfig, PeerConfig, PeerInfoSerde, Resolution, CONNECT_TIMEOUT,
+        DIRECT_PORT, READ_TIMEOUT,
     },
     fs::JobType,
     get_version_number, log,
     message_proto::{option_message::BoolOption, *},
-    protobuf::{Message as _, MessageField},
+    protobuf::{EnumOrUnknown, Message as _, MessageField},
     rand,
     rendezvous_proto::*,
     sha2::{Digest, Sha256},
@@ -85,6 +87,8 @@ pub mod helper;
 pub mod io_loop;
 pub mod recording;
 pub mod screenshot;
+mod silence;
+pub(crate) use silence::is_new_input;
 #[cfg(test)]
 mod video_handler_tests;
 
@@ -162,6 +166,7 @@ pub struct Client;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ViewerKeyingError {
     MissingCredential,
+    UndecryptableCredential,
     CredentialDerivation,
     UnsupportedTransport,
     Handshake(hbb_common::cpace::HandshakeError),
@@ -172,6 +177,7 @@ impl ViewerKeyingError {
         matches!(
             self,
             Self::MissingCredential
+                | Self::UndecryptableCredential
                 | Self::Handshake(hbb_common::cpace::HandshakeError::Confirmation)
                 | Self::Handshake(
                     hbb_common::cpace::HandshakeError::PeerConfirmationUnavailable
@@ -185,6 +191,7 @@ impl std::fmt::Display for ViewerKeyingError {
         // The owner reads these texts in the connection window.
         let message = match self {
             Self::MissingCredential => "Enter the password of the remote computer.",
+            Self::UndecryptableCredential => "The saved password cannot be decrypted on this computer, for example because its files came from another one. Please enter the password again.",
             Self::CredentialDerivation => "This password could not be processed. Please try again.",
             Self::UnsupportedTransport => "Only direct connections are possible.",
             Self::Handshake(hbb_common::cpace::HandshakeError::Confirmation) => {
@@ -199,10 +206,21 @@ impl std::fmt::Display for ViewerKeyingError {
             Self::Handshake(hbb_common::cpace::HandshakeError::Pake) => {
                 "The secure connection could not be established. Please try again."
             }
-            // `check_if_retry` lets the viewer try again after this. A weak link can cause it, and a
+            // The viewer tries again by itself after this. A weak link can cause it, and a
             // flood of strangers at the other computer.
             Self::Handshake(hbb_common::cpace::HandshakeError::Io) => {
                 "The connection was lost while it was being established. Please try again."
+            }
+            // The viewer tries again by itself here too.
+            Self::Handshake(hbb_common::cpace::HandshakeError::Paused(seconds)) => {
+                let wait = match seconds {
+                    0..=90 => format!("{seconds} seconds"),
+                    _ => format!("{} minutes", seconds / 60 + 1),
+                };
+                return write!(
+                    formatter,
+                    "Too many wrong passwords were entered on this device or in its network. The remote computer accepts the next one in {wait}."
+                );
             }
         };
         formatter.write_str(message)
@@ -218,6 +236,16 @@ enum ConnectionErrorPresentation {
     Error,
 }
 
+/// No TCP connection to the address could be opened. The cause is below it.
+#[derive(Debug)]
+struct Unreachable;
+
+impl std::fmt::Display for Unreachable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Failed to connect")
+    }
+}
+
 fn classify_connection_error(error: &hbb_common::anyhow::Error) -> ConnectionErrorPresentation {
     if let Some(keying_error) = error.downcast_ref::<ViewerKeyingError>() {
         return if keying_error.requests_credential_entry() {
@@ -227,14 +255,7 @@ fn classify_connection_error(error: &hbb_common::anyhow::Error) -> ConnectionErr
         };
     }
 
-    let text = error.to_string();
-    if text.contains("Failed to connect")
-        || text.contains("Connection refused")
-        || text.contains("No route to host")
-        || text.contains("Network is unreachable")
-        || text.contains("timed out")
-        || text.contains("timeout")
-    {
+    if error.is::<Unreachable>() {
         ConnectionErrorPresentation::DirectUnreachable
     } else {
         ConnectionErrorPresentation::Error
@@ -402,7 +423,6 @@ impl Client {
             bail!("connection type does not match the login configuration");
         }
         debug_assert!(peer == interface.get_id());
-        interface.update_received(false);
         let connection_attempt = Self::_start(peer, interface.clone());
         #[cfg(windows)]
         let connection_result = if windows_viewer_cpu_usage_seed_required(conn_type) {
@@ -415,14 +435,7 @@ impl Client {
         #[cfg(not(windows))]
         let connection_result = connection_attempt.await;
         match connection_result {
-            Err(err) => {
-                let err_str = err.to_string();
-                if err_str.starts_with("Failed") {
-                    bail!(err_str + ": Please try later");
-                } else {
-                    return Err(err);
-                }
-            }
+            Err(err) => Err(err),
             Ok((mut stream, stream_type)) => {
                 // R-A1 (initiator analog): `_start` must already have keyed the direct TCP stream.
                 // This handoff assert keeps the message loop from becoming a fallback keying site again.
@@ -464,15 +477,18 @@ impl Client {
     /// Start a new connection.
     async fn _start(peer: &str, interface: impl Interface) -> ResultType<(Stream, &'static str)> {
         if config::is_incoming_only() {
-            bail!("Incoming only mode");
+            return Err(NotPossible("Incoming only mode".to_owned()).into());
         }
         // Validate the direct-only target before doing the memory-hard credential work, but do not
         // acquire a socket yet. The responder starts its unauthenticated first-frame deadline when
         // accept(2) completes, so every local prerequisite for CPace step 1 must be ready first.
         if !hbb_common::is_direct_address(peer) {
-            bail!("Direct-IP only: '{peer}' is not a direct address (use IPv4 or domain:port)");
+            let reason =
+                format!("Direct-IP only: '{peer}' is not a direct address (use IPv4 or domain:port)");
+            return Err(NotPossible(reason).into());
         }
         let target = check_port(peer, DIRECT_PORT);
+        interface.get_lch().write().unwrap().retry_unread_settings();
 
         // R-S13 / R-P14 (initiator): completely prepare the single CPace credential BEFORE TCP
         // connect. Fresh plaintext requires the fixed 64-MiB Argon2id derivation, which may take
@@ -508,15 +524,45 @@ impl Client {
                 (from_session_prs, true, false)
             } else if !from_stored_prs.is_empty() {
                 (from_stored_prs, true, false) // persisted derived PRS: used verbatim
+            } else if g.config.has_undecryptable_credential() {
+                return Err(ViewerKeyingError::UndecryptableCredential.into());
             } else {
                 (String::new(), false, false)
             }
         };
-        let derived_prs = Self::prepare_initiator_credential(&credential, credential_is_derived)?;
+        let mut derived_prs =
+            Self::prepare_initiator_credential(&credential, credential_is_derived)?;
+
+        const WRONG: ViewerKeyingError =
+            ViewerKeyingError::Handshake(hbb_common::cpace::HandshakeError::Confirmation);
+        let lch = interface.get_lch();
+        let (id, refused_prs) = {
+            let lch = lch.read().unwrap();
+            (lch.id.clone(), lch.refused_prs.clone())
+        };
+        if derived_prs == refused_prs {
+            // Another window may have saved the right one since.
+            let saved = PeerConfig::load(&id).map(|config| config.password_prs);
+            derived_prs = String::from_utf8(saved.unwrap_or_default()).unwrap_or_default();
+            if derived_prs.is_empty() || derived_prs == refused_prs {
+                return Err(WRONG.into());
+            }
+        }
 
         // to-do: remember the port for each peer, so that we can retry easier
-        let mut stream = connect_tcp_local(target, None, CONNECT_TIMEOUT).await?;
-        Self::key_initiator(&derived_prs, &mut stream).await?;
+        let mut stream = connect_tcp_local(target, None, CONNECT_TIMEOUT)
+            .await
+            .context(Unreachable)?;
+        let ticket = LocalConfig::get_ticket(&id);
+        let keyed = Self::key_initiator(&derived_prs, ticket, &mut stream).await;
+        if matches!(keyed, Err(WRONG)) {
+            lch.write().unwrap().refused_prs = derived_prs.clone();
+        }
+        if let Some(next) = keyed? {
+            if let Err(error) = LocalConfig::set_ticket(&id, Some(next)) {
+                log::warn!("The next connection will be one of a stranger until it is keyed: {error}");
+            }
+        }
         if onboarding {
             // R-S9/R-P1/R-S16: stage the DERIVED Argon2id PRS (never the plaintext) so the peer-info
             // save path persists the memory-hard viewer twin — and a fresh re-entry OVERWRITES a stale
@@ -564,20 +610,26 @@ impl Client {
     /// any application message. All memory-hard credential preparation has already completed, so
     /// the responder's first-frame deadline measures transport/peer progress rather than local
     /// Argon2id work.
-    async fn key_initiator(prs: &str, conn: &mut Stream) -> Result<(), ViewerKeyingError> {
+    ///
+    /// `ticket` is what this returned after an earlier connection to the same computer.
+    async fn key_initiator(
+        prs: &str,
+        ticket: Option<hbb_common::cpace::Ticket>,
+        conn: &mut Stream,
+    ) -> Result<Option<hbb_common::cpace::Ticket>, ViewerKeyingError> {
         if prs.is_empty() {
             return Err(ViewerKeyingError::MissingCredential);
         }
-        let keys = {
+        let (keys, next_ticket) = {
             let Some(fs) = conn.as_framed_tcp_mut() else {
                 return Err(ViewerKeyingError::UnsupportedTransport);
             };
-            hbb_common::cpace::run_initiator(fs, prs)
+            hbb_common::cpace::run_initiator_with_ticket(fs, prs, ticket)
                 .await
                 .map_err(ViewerKeyingError::Handshake)?
         };
         conn.set_session_keys(keys);
-        Ok(())
+        Ok(next_ticket)
     }
 
     #[inline]
@@ -685,6 +737,7 @@ impl Client {
             .spawn(move || {
                 let mut handler = ClientClipboardHandler {
                     ctx: None,
+                    is_announced: false,
                     #[cfg(not(feature = "flutter"))]
                     client_clip_ctx: context,
                 };
@@ -851,6 +904,8 @@ impl ClipboardState {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 struct ClientClipboardHandler {
     ctx: Option<crate::clipboard::ClipboardContext>,
+    /// The peers were told of a copy, and not yet what came of it.
+    is_announced: bool,
     #[cfg(not(feature = "flutter"))]
     client_clip_ctx: Option<ClientClipboardContext>,
 }
@@ -887,14 +942,19 @@ impl ClientClipboardHandler {
     }
 
     /// Something was copied. The peers hear of that at once, because it can take seconds to read it, and the
-    /// user may press the keys for pasting before.
+    /// user may press the keys for pasting before. What a peer has copied and we have put here is no news.
     fn check_clipboard(&mut self) {
         let changes = clipboard_listener::changes();
-        self.tell_all(clipboard_news::Kind::Copied, true);
+        if !crate::clipboard::is_set_by_us(&mut self.ctx) {
+            self.tell_all(clipboard_news::Kind::Copied, true);
+            self.is_announced = true;
+        }
         let announced_files = self.send_clipboard();
-        // If it has changed again, a paste goes on waiting for what comes now.
-        if clipboard_listener::changes() == changes {
+        // If it has changed again, a paste goes on waiting for what comes now. That can also be a clip that
+        // we have put here ourselves, and then the announcement before it still needs an answer.
+        if self.is_announced && clipboard_listener::changes() == changes {
             self.tell_all(clipboard_news::Kind::Nothing, !announced_files);
+            self.is_announced = false;
         }
     }
 
@@ -1067,7 +1127,11 @@ impl AudioHandler {
         let config = device.default_output_config().map_err(|e| anyhow!(e))?;
         let sample_format = config.sample_format();
         log::info!("Default output format: {:?}", config);
-        log::info!("Remote input format: {:?}", format0);
+        log::info!(
+            "Remote input format: sample_rate={}, channels={}",
+            format0.sample_rate,
+            format0.channels
+        );
         #[allow(unused_mut)]
         let mut config: StreamConfig = config.into();
         #[cfg(not(target_os = "ios"))]
@@ -1456,8 +1520,17 @@ pub struct LoginConfigHandler {
     // pre-connect PRS preparation. Never persisted directly; a successful onboarding stages its
     // derived PRS and clears this one-attempt override (A2).
     pub connect_password: String,
+    /// What the computer has said is not its password (derived, like `password_prs`). This session
+    /// does not send it again before somebody enters one: a forgotten tunnel would use up the tries
+    /// of its address. The saved one stays on the disk, because anybody on the way can forge such an
+    /// answer, and a good password may be stored nowhere else.
+    pub(crate) refused_prs: String,
     pub remember: bool,
     config: PeerConfig,
+    /// Why the saved settings of this host could not be read. The session then starts with the
+    /// protective ones, the user changes them as usual, and nothing is saved over the file.
+    unread_settings: Option<config::HostSettingsError>,
+    is_settings_notice_shown: bool,
     /// The host confirmed privacy mode on this connection and has not ended it since. This is what the
     /// session shows; the saved choice only says what to ask for.
     is_privacy_mode_on: bool,
@@ -1471,7 +1544,6 @@ pub struct LoginConfigHandler {
     features: Option<Features>,
     pub session_id: u64, // used for local <-> server communication
     pub supported_encoding: SupportedEncoding,
-    pub received: bool,
     pub custom_fps: Arc<Mutex<Option<usize>>>,
     pub last_auto_fps: Option<usize>,
     pub mark_unsupported: Vec<CodecFormat>,
@@ -1548,9 +1620,10 @@ impl LoginConfigHandler {
         self.clipboard_permission_revision.advance();
         self.id = id;
         self.conn_type = conn_type;
-        let config = self.load_config();
-        self.remember = !config.password_prs.is_empty();
-        self.config = config;
+        self.unread_settings = None;
+        self.is_settings_notice_shown = false;
+        self.remember = false;
+        self.load_saved_config();
 
         let conn_token = conn_token.and_then(|value| match serde_json::from_str::<ConnToken>(&value) {
             Ok(token) => Some(token),
@@ -1572,7 +1645,6 @@ impl LoginConfigHandler {
         }
         self.session_id = sid;
         self.supported_encoding = Default::default();
-        self.received = false;
         self.selected_windows_session_id = None;
         self.is_privacy_mode_on = false;
         self.privacy_mode_ended_by_host = false;
@@ -1584,42 +1656,127 @@ impl LoginConfigHandler {
     // (deleted now) to auto-type into the remote OS on connect — a stored second OS credential. The
     // manual input_os_password path (operator types a fresh password) is unaffected.
 
-    /// Load [`PeerConfig`].
-    pub fn load_config(&self) -> PeerConfig {
+    fn load_saved_config(&mut self) {
         debug_assert!(self.id.len() > 0);
-        PeerConfig::load(&self.id)
+        match PeerConfig::load(&self.id) {
+            Ok(config) => {
+                // A credential that cannot be decrypted shows that the user wanted it remembered.
+                self.remember |=
+                    !config.password_prs.is_empty() || config.has_undecryptable_credential();
+                self.config = config;
+                self.unread_settings = None;
+            }
+            Err(err) => {
+                log::error!("{err}");
+                // On a reconnect the user may already have changed the protective settings.
+                if self.unread_settings.is_none() {
+                    self.config = PeerConfig::protective();
+                }
+                self.unread_settings = Some(err);
+            }
+        }
     }
 
-    /// Save a [`PeerConfig`] into the handler.
-    ///
-    /// # Arguments
-    ///
-    /// * `config` - [`PeerConfig`] to save.
-    pub fn save_config(&mut self, config: PeerConfig) {
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        if self.config.disable_clipboard.v != config.disable_clipboard.v {
+    /// The user may have repaired the file since the last connection attempt.
+    fn retry_unread_settings(&mut self) {
+        if self.unread_settings.is_some() {
+            self.load_saved_config();
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             self.clipboard_permission_revision.advance();
         }
-        allow_err!(config.store(&self.id));
-        self.config = config;
+    }
+
+    pub(crate) fn has_settings_notice(&self) -> bool {
+        self.unread_settings.is_some() && !self.is_settings_notice_shown
+    }
+
+    /// Tells the user once that this session runs without its saved settings.
+    pub(crate) fn take_settings_notice(&mut self) -> Option<String> {
+        if !self.has_settings_notice() {
+            return None;
+        }
+        self.is_settings_notice_shown = true;
+        let start = if self.conn_type == ConnType::DEFAULT_CONN {
+            "You may have chosen view-only or no clipboard for this host, so this session started \
+             that way. You can change it now. "
+        } else {
+            ""
+        };
+        self.unread_settings.as_ref().map(|err| {
+            format!("{err} {start}What you change in this session, and a password you enter, is not saved.")
+        })
+    }
+
+    /// The file to change, or `None` in a session that runs without its saved settings.
+    fn saved_config_for_write(&self) -> ResultType<Option<PeerConfig>> {
+        match PeerConfig::load_for_write(&self.id) {
+            Ok(saved) => Ok(Some(saved)),
+            Err(_) if self.unread_settings.is_some() => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Saves a change and then applies it to the session. If it cannot be saved, nothing changes.
+    fn save_change(&mut self, change: impl Fn(&mut PeerConfig)) -> ResultType<()> {
+        if let Some(mut saved) = self.saved_config_for_write()? {
+            change(&mut saved);
+            saved.store(&self.id)?;
+        }
+        change(&mut self.config);
+        Ok(())
+    }
+
+    /// Changes the settings of this host in this session and then in its file. An error means that
+    /// the file has the old settings. The session keeps the change, because it may be the one that
+    /// protects the user.
+    pub(crate) fn update_config(&mut self, change: impl Fn(&mut PeerConfig)) -> ResultType<()> {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let was_clipboard_disabled = self.config.disable_clipboard.v;
+        change(&mut self.config);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if self.config.disable_clipboard.v != was_clipboard_disabled {
+            self.clipboard_permission_revision.advance();
+        }
+        if let Some(mut saved) = self.saved_config_for_write()? {
+            change(&mut saved);
+            saved.store(&self.id)?;
+        }
+        Ok(())
+    }
+
+    fn update_config_or_log(&mut self, change: impl Fn(&mut PeerConfig)) {
+        if let Err(err) = self.update_config(change) {
+            log::error!("A setting of this host was not saved: {err}");
+        }
     }
 
     pub fn save_transfer(&mut self, transfer: hbb_common::config::TransferSerde) -> ResultType<()> {
-        PeerConfig::set_transfer(&self.id, &transfer)?;
-        self.config.transfer = transfer;
+        match PeerConfig::set_transfer(&self.id, &transfer) {
+            Err(err) if self.unread_settings.is_none() => return Err(err),
+            _ => self.config.transfer = transfer,
+        }
         Ok(())
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn add_port_forward(&mut self, mapping: &(i32, String, i32)) -> ResultType<()> {
-        let (mappings, _) = PeerConfig::add_port_forward(&self.id, mapping)?;
-        self.config.port_forwards = mappings;
+        match PeerConfig::add_port_forward(&self.id, mapping) {
+            Ok((mappings, _)) => self.config.port_forwards = mappings,
+            Err(err) if self.unread_settings.is_none() => return Err(err),
+            Err(_) => {
+                self.config.insert_port_forward(mapping)?;
+            }
+        }
         Ok(())
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn remove_port_forward(&mut self, port: i32) -> ResultType<()> {
-        self.config.port_forwards = PeerConfig::remove_port_forward(&self.id, port)?;
+        match PeerConfig::remove_port_forward(&self.id, port) {
+            Ok(mappings) => self.config.port_forwards = mappings,
+            Err(err) if self.unread_settings.is_none() => return Err(err),
+            Err(_) => self.config.port_forwards.retain(|entry| entry.0 != port),
+        }
         Ok(())
     }
 
@@ -1630,12 +1787,12 @@ impl LoginConfigHandler {
     /// * `k` - key of option
     /// * `v` - value of option
     pub fn set_option(&mut self, k: String, v: String) {
-        let mut config = self.load_config();
         if v == self.get_option(&k) {
             return;
         }
-        config.options.insert(k, v);
-        self.save_config(config);
+        self.update_config_or_log(|config| {
+            config.options.insert(k.clone(), v.clone());
+        });
     }
 
     //to-do: too many dup code below.
@@ -1649,11 +1806,7 @@ impl LoginConfigHandler {
         if !matches!(value, "original" | "adaptive" | "custom") {
             bail!("Invalid view style");
         }
-        let mut config = PeerConfig::load_for_write(&self.id)?;
-        config.view_style = value.to_owned();
-        config.store(&self.id)?;
-        self.config.view_style = config.view_style;
-        Ok(())
+        self.save_change(|config| config.view_style = value.to_owned())
     }
 
     /// Save keyboard mode to the current config.
@@ -1668,10 +1821,7 @@ impl LoginConfigHandler {
         if !crate::common::is_keyboard_mode_supported(&mode, self.version, &self.config.info.platform) {
             bail!("Keyboard mode is unsupported by the peer");
         }
-        let mut config = PeerConfig::load_for_write(&self.id)?;
-        config.keyboard_mode = value.clone();
-        config.store(&self.id)?;
-        self.config.keyboard_mode = value.clone();
+        self.save_change(|config| config.keyboard_mode.clone_from(&value))?;
         Ok(value)
     }
 
@@ -1684,11 +1834,9 @@ impl LoginConfigHandler {
     }
 
     pub fn save_reverse_mouse_wheel(&mut self, value: bool) -> ResultType<()> {
-        let mut config = PeerConfig::load_for_write(&self.id)?;
-        config.reverse_mouse_wheel = if value { "Y" } else { "N" }.into();
-        config.store(&self.id)?;
-        self.config.reverse_mouse_wheel = config.reverse_mouse_wheel;
-        Ok(())
+        self.save_change(|config| {
+            config.reverse_mouse_wheel = if value { "Y" } else { "N" }.into();
+        })
     }
 
     /// Save "displays_as_individual_windows" ("", "Y") to the current config.
@@ -1697,9 +1845,9 @@ impl LoginConfigHandler {
     ///
     /// * `value` - The "displays_as_individual_windows" value ("", "Y").
     pub fn save_displays_as_individual_windows(&mut self, value: String) {
-        let mut config = self.load_config();
-        config.displays_as_individual_windows = value;
-        self.save_config(config);
+        self.update_config_or_log(|config| {
+            config.displays_as_individual_windows.clone_from(&value);
+        });
     }
 
     /// Save "use_all_my_displays_for_the_remote_session" ("", "Y") to the current config.
@@ -1708,9 +1856,9 @@ impl LoginConfigHandler {
     ///
     /// * `value` - The "use_all_my_displays_for_the_remote_session" value ("", "Y").
     pub fn save_use_all_my_displays_for_the_remote_session(&mut self, value: String) {
-        let mut config = self.load_config();
-        config.use_all_my_displays_for_the_remote_session = value;
-        self.save_config(config);
+        self.update_config_or_log(|config| {
+            config.use_all_my_displays_for_the_remote_session.clone_from(&value);
+        });
     }
 
     pub fn scroll_style(&self) -> ResultType<String> {
@@ -1724,11 +1872,7 @@ impl LoginConfigHandler {
         if !matches!(value, "scrollauto" | "scrollbar" | "scrolledge") {
             bail!("Invalid scroll style");
         }
-        let mut config = PeerConfig::load_for_write(&self.id)?;
-        config.scroll_style = value.to_owned();
-        config.store(&self.id)?;
-        self.config.scroll_style = config.scroll_style;
-        Ok(())
+        self.save_change(|config| config.scroll_style = value.to_owned())
     }
 
     pub fn edge_scroll_edge_thickness(&self) -> ResultType<i32> {
@@ -1743,11 +1887,7 @@ impl LoginConfigHandler {
         if !(20..=150).contains(&value) {
             bail!("Edge scroll thickness must be in 20..=150 pixels");
         }
-        let mut config = PeerConfig::load_for_write(&self.id)?;
-        config.edge_scroll_edge_thickness = value;
-        config.store(&self.id)?;
-        self.config.edge_scroll_edge_thickness = value;
-        Ok(())
+        self.save_change(|config| config.edge_scroll_edge_thickness = value)
     }
 
     pub fn custom_scale_percent(&self) -> ResultType<i32> {
@@ -1766,13 +1906,12 @@ impl LoginConfigHandler {
         if !(5..=1000).contains(&percent) {
             bail!("Custom scale must be in 5..=1000 percent");
         }
-        let mut config = PeerConfig::load_for_write(&self.id)?;
-        config.ui_flutter.insert("custom_scale_percent".to_owned(), percent.to_string());
-        config.view_style = "custom".to_owned();
-        config.store(&self.id)?;
-        self.config.ui_flutter.insert("custom_scale_percent".to_owned(), percent.to_string());
-        self.config.view_style = config.view_style;
-        Ok(())
+        self.save_change(|config| {
+            config
+                .ui_flutter
+                .insert("custom_scale_percent".to_owned(), percent.to_string());
+            config.view_style = "custom".to_owned();
+        })
     }
 
     fn validate_saved_canvas(value: &str) -> ResultType<()> {
@@ -1814,19 +1953,15 @@ impl LoginConfigHandler {
 
     pub fn save_saved_canvas(&mut self, value: &str) -> ResultType<()> {
         Self::validate_saved_canvas(value)?;
-        let mut config = PeerConfig::load_for_write(&self.id)?;
-        if value.is_empty() {
-            config.ui_flutter.remove("canvas");
-        } else {
-            config.ui_flutter.insert("canvas".to_owned(), value.to_owned());
-        }
-        config.store(&self.id)?;
-        if value.is_empty() {
-            self.config.ui_flutter.remove("canvas");
-        } else {
-            self.config.ui_flutter.insert("canvas".to_owned(), value.to_owned());
-        }
-        Ok(())
+        self.save_change(|config| {
+            if value.is_empty() {
+                config.ui_flutter.remove("canvas");
+            } else {
+                config
+                    .ui_flutter
+                    .insert("canvas".to_owned(), value.to_owned());
+            }
+        })
     }
 
     /// Toggle an option in the handler.
@@ -1838,98 +1973,73 @@ impl LoginConfigHandler {
     // It's Ok to check the option empty in this function.
     // `toggle_option()` is only called in a session.
     // Custom client advanced settings will not effect this function.
-    pub fn toggle_option(&mut self, name: String) -> Option<Message> {
+    pub fn toggle_option(&mut self, name: String) -> (Option<Message>, ResultType<()>) {
         if matches!(name.as_str(), "view-only" | "show-my-cursor") {
             log::error!("View mode requires a checked operation");
-            return None;
+            return (None, Ok(()));
         }
         let mut option = OptionMessage::default();
-        let mut config = self.load_config();
-        if name == "show-remote-cursor" {
-            config.show_remote_cursor.v = !config.show_remote_cursor.v;
-            option.show_remote_cursor = (if config.show_remote_cursor.v {
-                BoolOption::Yes
+        let mut saved = Ok(());
+        let mut toggle = |field: fn(&mut PeerConfig) -> &mut bool| -> EnumOrUnknown<BoolOption> {
+            let enabled = !*field(&mut self.config);
+            saved = self.update_config(|config| *field(config) = enabled);
+            if enabled {
+                BoolOption::Yes.into()
             } else {
-                BoolOption::No
-            })
-            .into();
-        } else if name == "follow-remote-cursor" {
-            config.follow_remote_cursor.v = !config.follow_remote_cursor.v;
-            option.follow_remote_cursor = (if config.follow_remote_cursor.v {
-                BoolOption::Yes
-            } else {
-                BoolOption::No
-            })
-            .into();
-        } else if name == "follow-remote-window" {
-            config.follow_remote_window.v = !config.follow_remote_window.v;
-            option.follow_remote_window = (if config.follow_remote_window.v {
-                BoolOption::Yes
-            } else {
-                BoolOption::No
-            })
-            .into();
-        } else if name == "disable-clipboard" {
-            config.disable_clipboard.v = !config.disable_clipboard.v;
-            option.disable_clipboard = (if config.disable_clipboard.v {
-                BoolOption::Yes
-            } else {
-                BoolOption::No
-            })
-            .into();
-        } else if name == "lock-after-session-end" {
-            config.lock_after_session_end.v = !config.lock_after_session_end.v;
-            option.lock_after_session_end = (if config.lock_after_session_end.v {
-                BoolOption::Yes
-            } else {
-                BoolOption::No
-            })
-            .into();
-        } else if name == keys::OPTION_TERMINAL_PERSISTENT {
-            config.terminal_persistent.v = !config.terminal_persistent.v;
-            option.terminal_persistent = (if config.terminal_persistent.v {
-                BoolOption::Yes
-            } else {
-                BoolOption::No
-            })
-            .into();
-        } else if name == "privacy-mode" {
-            // try toggle privacy mode
-            option.privacy_mode = (if self.is_privacy_mode_on {
-                BoolOption::No
-            } else {
-                BoolOption::Yes
-            })
-            .into();
-        } else if name == "enable-file-copy-paste" {
-            config.enable_file_copy_paste.v = !config.enable_file_copy_paste.v;
-            option.enable_file_transfer = (if config.enable_file_copy_paste.v {
-                BoolOption::Yes
-            } else {
-                BoolOption::No
-            })
-            .into();
-        } else if name == "block-input" {
-            option.block_input = BoolOption::Yes.into();
-        } else if name == "unblock-input" {
-            option.block_input = BoolOption::No.into();
-        } else if name == "show-quality-monitor" {
-            config.show_quality_monitor.v = !config.show_quality_monitor.v;
-        } else if name == "allow_swap_key" {
-            config.allow_swap_key.v = !config.allow_swap_key.v;
-        } else {
-            let is_set = self
-                .options
-                .get(&name)
-                .map(|o| !o.is_empty())
-                .unwrap_or(false);
-            if is_set {
-                self.config.options.remove(&name);
-            } else {
-                self.config.options.insert(name, "Y".to_owned());
+                BoolOption::No.into()
             }
-            allow_err!(self.config.store(&self.id));
-            return None;
+        };
+        match name.as_str() {
+            "show-remote-cursor" => {
+                option.show_remote_cursor = toggle(|config| &mut config.show_remote_cursor.v);
+            }
+            "follow-remote-cursor" => {
+                option.follow_remote_cursor = toggle(|config| &mut config.follow_remote_cursor.v);
+            }
+            "follow-remote-window" => {
+                option.follow_remote_window = toggle(|config| &mut config.follow_remote_window.v);
+            }
+            "disable-clipboard" => {
+                option.disable_clipboard = toggle(|config| &mut config.disable_clipboard.v);
+            }
+            "lock-after-session-end" => {
+                option.lock_after_session_end =
+                    toggle(|config| &mut config.lock_after_session_end.v);
+            }
+            keys::OPTION_TERMINAL_PERSISTENT => {
+                option.terminal_persistent = toggle(|config| &mut config.terminal_persistent.v);
+            }
+            "enable-file-copy-paste" => {
+                option.enable_file_transfer = toggle(|config| &mut config.enable_file_copy_paste.v);
+            }
+            "show-quality-monitor" => {
+                toggle(|config| &mut config.show_quality_monitor.v);
+            }
+            "allow_swap_key" => {
+                toggle(|config| &mut config.allow_swap_key.v);
+            }
+            "privacy-mode" => {
+                // try toggle privacy mode
+                option.privacy_mode = (if self.is_privacy_mode_on {
+                    BoolOption::No
+                } else {
+                    BoolOption::Yes
+                })
+                .into();
+            }
+            "block-input" => option.block_input = BoolOption::Yes.into(),
+            "unblock-input" => option.block_input = BoolOption::No.into(),
+            _ => {
+                let is_set = !self.get_option(&name).is_empty();
+                let saved = self.update_config(|config| {
+                    if is_set {
+                        config.options.remove(&name);
+                    } else {
+                        config.options.insert(name.clone(), "Y".to_owned());
+                    }
+                });
+                return (None, saved);
+            }
         }
 
         #[cfg(feature = "unix-file-copy-paste")]
@@ -1937,14 +2047,11 @@ impl LoginConfigHandler {
             crate::clipboard::try_empty_clipboard_files(crate::clipboard::ClipboardSide::Client, 0);
         }
 
-        if !name.contains("block-input") {
-            self.save_config(config);
-        }
         let mut misc = Misc::new();
         misc.set_option(option);
         let mut msg_out = Message::new();
         msg_out.set_misc(misc);
-        Some(msg_out)
+        (Some(msg_out), saved)
     }
 
     pub(crate) fn save_view_mode(
@@ -1957,7 +2064,9 @@ impl LoginConfigHandler {
         }
         let revision = self.view_mode_revision.checked_add(1)
             .ok_or_else(|| hbb_common::anyhow::anyhow!("View mode revision exhausted"))?;
-        let mut config = PeerConfig::load_for_write(&self.id)?;
+        let saved = self.saved_config_for_write()?;
+        let has_file = saved.is_some();
+        let mut config = saved.unwrap_or_else(|| self.config.clone());
         config.view_only.v = self.config.view_only.v;
         config.show_my_cursor.v = self.config.view_only.v && self.config.show_my_cursor.v;
         match change {
@@ -1985,7 +2094,9 @@ impl LoginConfigHandler {
         let mut message = Message::new();
         message.set_misc(misc);
         sender.send_view_mode_with_commit(message, || {
-            config.store(&self.id)?;
+            if has_file {
+                config.store(&self.id)?;
+            }
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             if self.config.view_only.v != view_only {
                 self.clipboard_permission_revision.advance();
@@ -2006,10 +2117,7 @@ impl LoginConfigHandler {
         if self.conn_type != ConnType::DEFAULT_CONN {
             bail!("Audio mute requires a remote-control session");
         }
-        let mut config = PeerConfig::load_for_write(&self.id)?;
-        config.disable_audio.v = muted;
-        config.store(&self.id)?;
-        self.config.disable_audio = config.disable_audio;
+        self.save_change(|config| config.disable_audio.v = muted)?;
         let mut misc = Misc::new();
         misc.set_option(OptionMessage {
             disable_audio: (if muted { BoolOption::Yes } else { BoolOption::No }).into(),
@@ -2054,12 +2162,7 @@ impl LoginConfigHandler {
         if let Some(q) = self.get_image_quality_enum(&q, ignore_default) {
             msg.image_quality = q.into();
         } else if q == "custom" {
-            let config = self.load_config();
-            let quality = if config.custom_image_quality.is_empty() {
-                50
-            } else {
-                config.custom_image_quality[0]
-            };
+            let quality = self.custom_image_quality.first().copied().unwrap_or(50);
             msg.custom_image_quality = quality << 8;
             if let Some(custom_fps) = self.options.get("custom-fps") {
                 let custom_fps = custom_fps.parse().unwrap_or(30);
@@ -2219,12 +2322,10 @@ impl LoginConfigHandler {
         });
         let mut msg_out = Message::new();
         msg_out.set_misc(misc);
-        let mut config = PeerConfig::load_for_write(&self.id)?;
-        config.image_quality = "custom".to_owned();
-        config.custom_image_quality = vec![image_quality as _];
-        config.store(&self.id)?;
-        self.config.image_quality = config.image_quality;
-        self.config.custom_image_quality = config.custom_image_quality;
+        self.save_change(|config| {
+            config.image_quality = "custom".to_owned();
+            config.custom_image_quality = vec![image_quality as _];
+        })?;
         Ok(msg_out)
     }
 
@@ -2242,10 +2343,7 @@ impl LoginConfigHandler {
         });
         let mut message = Message::new();
         message.set_misc(misc);
-        let mut config = PeerConfig::load_for_write(&self.id)?;
-        config.image_quality = value.to_owned();
-        config.store(&self.id)?;
-        self.config.image_quality = config.image_quality;
+        self.save_change(|config| config.image_quality = value.to_owned())?;
         if reset_fps {
             *self.custom_fps.lock().unwrap() = Some(30);
         }
@@ -2256,10 +2354,7 @@ impl LoginConfigHandler {
         if !(10..=1000).contains(&speed) {
             bail!("Trackpad speed must be in 10..=1000");
         }
-        let mut config = PeerConfig::load_for_write(&self.id)?;
-        config.trackpad_speed = speed;
-        config.store(&self.id)?;
-        self.config.trackpad_speed = speed;
+        self.save_change(|config| config.trackpad_speed = speed)?;
         Ok(speed)
     }
 
@@ -2281,12 +2376,11 @@ impl LoginConfigHandler {
         let mut msg_out = Message::new();
         msg_out.set_misc(misc);
         if save_config {
-            let mut config = PeerConfig::load_for_write(&self.id)?;
-            config
-                .options
-                .insert("custom-fps".to_owned(), fps.to_string());
-            config.store(&self.id)?;
-            self.config.options.insert("custom-fps".to_owned(), fps.to_string());
+            self.save_change(|config| {
+                config
+                    .options
+                    .insert("custom-fps".to_owned(), fps.to_string());
+            })?;
         }
         *self.custom_fps.lock().unwrap() = Some(fps as _);
         Ok(msg_out)
@@ -2311,18 +2405,16 @@ impl LoginConfigHandler {
     #[inline]
     pub fn set_custom_resolution(&mut self, display: i32, wh: Option<(i32, i32)>) {
         let display = display.to_string();
-        let mut config = self.load_config();
-        match wh {
+        self.update_config_or_log(|config| match wh {
             Some((w, h)) => {
                 config
                     .custom_resolutions
-                    .insert(display, Resolution { w, h });
+                    .insert(display.clone(), Resolution { w, h });
             }
             None => {
                 config.custom_resolutions.remove(&display);
             }
-        }
-        self.save_config(config);
+        });
     }
 
     /// Get user name.
@@ -2357,19 +2449,22 @@ impl LoginConfigHandler {
             hostname: hbb_common::config::bound_peer_config_string(&pi.hostname),
             platform: hbb_common::config::bound_peer_config_string(&pi.platform),
         };
-        let mut config = self.load_config();
-        config.info = serde;
-        if self.remember {
-            if !self.password_prs.is_empty() {
-                config.password_prs = self.password_prs.clone();
-            }
-        } else {
-            config.password_prs.clear();
-        }
+        let remember = self.remember;
+        let password_prs = self.password_prs.clone();
         // no matter if change, for update file time
-        self.save_config(config);
+        self.update_config_or_log(|config| {
+            config.info = serde.clone();
+            if !remember {
+                config.forget_credential();
+            } else if !password_prs.is_empty() {
+                config.password_prs.clone_from(&password_prs);
+            }
+        });
         self.supported_encoding = pi.encoding.clone().unwrap_or_default();
-        log::info!("peer info supported_encoding:{:?}", self.supported_encoding);
+        log::info!(
+            "peer info supported_encoding: {}",
+            crate::peer_text::supported_encoding_for_log(&self.supported_encoding)
+        );
     }
 
     pub fn get_remote_dir(&self) -> String {
@@ -2977,27 +3072,73 @@ fn handoff_client_clipboard_worker(worker: ClientClipboardWorker) {
     });
 }
 
-/// Owns one decoder worker and the only sender that keeps its input channel open.
-/// Graceful teardown closes admission and joins the exact worker on the fixed
-/// completion pool. Hard-drop teardown transfers that same join authority to the
-/// pool without blocking the dropping thread.
+/// How long the end of a session waits for the thread that plays its sound.
+const SOUND_END_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How many threads may hang with the sound server after their sessions. Later sessions have no
+/// sound then.
+const MOST_HANGING_SOUND_THREADS: usize = 8;
+
+/// How many hang now. Whoever changes the state of a `SoundThread` holds this.
+static HANGING_SOUND_THREADS: Mutex<usize> = Mutex::new(0);
+
+#[derive(Default)]
+struct SoundThread {
+    has_ended: AtomicBool,
+    is_left: AtomicBool,
+}
+
+impl SoundThread {
+    fn end(&self) {
+        let mut hanging = HANGING_SOUND_THREADS.lock().unwrap();
+        self.has_ended.store(true, Ordering::Relaxed);
+        *hanging -= usize::from(self.is_left.load(Ordering::Relaxed));
+    }
+
+    fn leave(&self) {
+        let mut hanging = HANGING_SOUND_THREADS.lock().unwrap();
+        if !self.has_ended.load(Ordering::Relaxed) && !self.is_left.swap(true, Ordering::Relaxed) {
+            *hanging += 1;
+        }
+    }
+}
+
+/// Owns the thread that plays the sound of a session. It ends soon after its owner. If the sound
+/// server hangs, the thread hangs with it, and nobody waits for that.
 pub struct OwnedMediaThread {
-    role: &'static str,
     sender: Option<AudioMailboxSender>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    thread: Arc<SoundThread>,
+    ended: hbb_common::tokio::sync::oneshot::Receiver<()>,
 }
 
 impl OwnedMediaThread {
-    pub(crate) fn new(
-        role: &'static str,
-        sender: AudioMailboxSender,
-        thread: std::thread::JoinHandle<()>,
-    ) -> Self {
-        lazy_static::initialize(&MEDIA_WORKER_REAPER);
+    fn start(sender: AudioMailboxSender, play: impl FnOnce() + Send + 'static) -> Self {
+        struct End(Arc<SoundThread>, #[allow(dead_code)] hbb_common::tokio::sync::oneshot::Sender<()>);
+        impl Drop for End {
+            fn drop(&mut self) {
+                self.0.end();
+            }
+        }
+        let (running, ended) = hbb_common::tokio::sync::oneshot::channel();
+        let thread = Arc::<SoundThread>::default();
+        let end = End(thread.clone(), running);
+        if *HANGING_SOUND_THREADS.lock().unwrap() < MOST_HANGING_SOUND_THREADS {
+            let started = std::thread::Builder::new()
+                .name("audio decoder".to_owned())
+                .spawn(move || {
+                    let _end = end;
+                    play();
+                });
+            if let Err(error) = started {
+                log::error!("This session has no sound: {error}");
+            }
+        } else {
+            log::error!("This session has no sound, because the sound server does not answer");
+        }
         Self {
-            role,
             sender: Some(sender),
-            thread: Some(thread),
+            thread,
+            ended,
         }
     }
 
@@ -3015,23 +3156,25 @@ impl OwnedMediaThread {
         }
     }
 
-    pub(crate) fn close(&mut self) -> Option<(&'static str, std::thread::JoinHandle<()>)> {
-        drop(self.sender.take());
-        self.thread.take().map(|thread| (self.role, thread))
-    }
-
-    pub(crate) async fn close_and_join(mut self) {
-        let workers = self.close().into_iter().collect();
-        drop(self);
-        join_media_workers_off_runtime(workers).await;
+    /// Ends the sound. Returns when the thread has ended, or after a short time.
+    pub(crate) async fn stop(&mut self) {
+        if self.sender.take().is_none() {
+            return;
+        }
+        if hbb_common::tokio::time::timeout(SOUND_END_TIMEOUT, &mut self.ended)
+            .await
+            .is_err()
+        {
+            log::warn!("The sound of a session has not ended yet, because the sound server does not answer");
+        }
+        self.thread.leave();
     }
 }
 
 impl Drop for OwnedMediaThread {
     fn drop(&mut self) {
-        if let Some((role, worker)) = self.close() {
-            reap_media_worker(role, worker);
-        }
+        drop(self.sender.take());
+        self.thread.leave();
     }
 }
 
@@ -3130,9 +3273,7 @@ where
     std::thread::spawn(move || {
         let mut video_handler = None;
         let mut recording: Option<recording::RecordingWriter> = None;
-        let mut count = 0;
-        let mut duration = std::time::Duration::ZERO;
-        let mut skip_beginning = 0;
+        let mut decode_rate = DecodeRate::default();
         let mut decoder_generation = None;
         let mut independent_stage_reported = false;
         loop {
@@ -3198,18 +3339,6 @@ where
                             match decoded {
                                 Ok(rendered) => {
                                     let decoded_at = std::time::Instant::now();
-                                    if !video_frame_is_fresh(received_at, std::time::Instant::now()) {
-                                        if video_receiver.invalidate_generation(generation) {
-                                            if let Err(err) = session.refresh_video(display as _) {
-                                                log::error!(
-                                                    "failed to admit stale-frame recovery for display {display}: {err}"
-                                                );
-                                                break;
-                                            }
-                                        }
-                                        decoder_generation = None;
-                                        continue;
-                                    }
                                     if !video_receiver.generation_is_current(generation) {
                                         continue;
                                     }
@@ -3260,14 +3389,15 @@ where
                                         }
 
                                         // fps calculation
-                                        fps_calculate(
-                                            &mut skip_beginning,
-                                            &fps,
-                                            format_changed,
-                                            start.elapsed(),
-                                            &mut count,
-                                            &mut duration,
-                                        );
+                                        let decoded_in = start.elapsed();
+                                        if format_changed {
+                                            decode_rate = DecodeRate::default();
+                                        }
+                                        if let Some(rate) =
+                                            decode_rate.add(decoded_in, std::time::Instant::now())
+                                        {
+                                            *fps.write().unwrap() = Some(rate);
+                                        }
                                     }
                                 }
                                 Err(e) => {
@@ -3323,9 +3453,10 @@ where
     })
 }
 
-fn new_audio_thread() -> (AudioMailboxSender, std::thread::JoinHandle<()>) {
+/// Start the thread that plays the sound of one session.
+pub fn start_audio_thread() -> OwnedMediaThread {
     let (audio_sender, audio_receiver) = audio_mailbox();
-    let thread = std::thread::spawn(move || {
+    OwnedMediaThread::start(audio_sender, move || {
         let mut audio_handler = AudioHandler::default();
         #[cfg(not(target_os = "linux"))]
         {
@@ -3349,45 +3480,44 @@ fn new_audio_thread() -> (AudioMailboxSender, std::thread::JoinHandle<()>) {
             }
         }
         log::info!("Audio decoder loop exits");
-    });
-    (audio_sender, thread)
+    })
 }
 
-/// Start an audio thread whose channel admission and exact worker have one owner.
-pub fn start_audio_thread() -> OwnedMediaThread {
-    let (audio_sender, thread) = new_audio_thread();
-    OwnedMediaThread::new("audio decoder", audio_sender, thread)
+/// How many frames per second the decoder could do, measured over the last few frames.
+#[derive(Default)]
+struct DecodeRate {
+    skipped: usize,
+    frames: usize,
+    busy: Duration,
+    since: Option<std::time::Instant>,
 }
 
-#[inline]
-fn fps_calculate(
-    skip_beginning: &mut usize,
-    fps: &Arc<RwLock<Option<usize>>>,
-    format_changed: bool,
-    elapsed: std::time::Duration,
-    count: &mut usize,
-    duration: &mut std::time::Duration,
-) {
-    if format_changed {
-        *count = 0;
-        *duration = std::time::Duration::ZERO;
-        *skip_beginning = 0;
-    }
-    // // The first frame will be very slow
-    if *skip_beginning < 3 {
-        *skip_beginning += 1;
-        return;
-    }
-    *duration += elapsed;
-    *count += 1;
-    let ms = duration.as_millis();
-    if *count % 10 == 0 && ms > 0 {
-        *fps.write().unwrap() = Some((*count as usize) * 1000 / (ms as usize));
-    }
-    // Clear to get real-time fps
-    if *count >= 30 {
-        *count = 0;
-        *duration = Duration::ZERO;
+impl DecodeRate {
+    /// The first frames of a decoder are slow, which says nothing about the next ones.
+    const SKIPPED_FRAMES: usize = 3;
+    const FRAMES: usize = 10;
+    /// The host may be sending only one frame per second because an earlier rate was low. The rate
+    /// must then not wait for many frames before it can rise again.
+    const LONGEST: Duration = Duration::from_secs(1);
+
+    /// Returns a new rate when there is one.
+    fn add(&mut self, decoded_in: Duration, now: std::time::Instant) -> Option<usize> {
+        if self.skipped < Self::SKIPPED_FRAMES {
+            self.skipped += 1;
+            self.since = Some(now);
+            return None;
+        }
+        self.frames += 1;
+        self.busy += decoded_in;
+        let elapsed = now.saturating_duration_since(*self.since.get_or_insert(now));
+        if self.frames < Self::FRAMES && elapsed < Self::LONGEST {
+            return None;
+        }
+        let rate = self.frames as f64 / self.busy.as_secs_f64().max(0.001);
+        self.frames = 0;
+        self.busy = Duration::ZERO;
+        self.since = Some(now);
+        Some(rate as usize)
     }
 }
 
@@ -3799,6 +3929,11 @@ pub trait Interface: Send + Clone + 'static + Sized {
     /// Implementations without reconnectable UI state must still make that absence explicit.
     fn require_credential_replacement(&self) -> Option<u64>;
     fn msgbox(&self, msgtype: &str, title: &str, text: &str, link: &str);
+    /// The connection ended or did not begin. If that `passes`, the window tries again by itself.
+    fn connection_error(&self, text: &str, passes: bool) {
+        let _ = passes;
+        self.msgbox("error", "Connection Error", text, "");
+    }
     fn connect_password_prompt(&self, text: &str, prompt_round: u64) {
         let _ = prompt_round;
         self.msgbox("connect-password-prompt", "Password Required", text, "");
@@ -3830,17 +3965,13 @@ pub trait Interface: Send + Clone + 'static + Sized {
 
     fn swap_modifier_mouse(&self, _msg: &mut hbb_common::protos::message::MouseEvent) {}
 
-    fn update_received(&self, received: bool) {
-        self.get_lch().write().unwrap().received = received;
-    }
-
     fn on_establish_connection_error(
         &self,
         error: &hbb_common::anyhow::Error,
         credential_prompt_round: Option<u64>,
     ) {
-        let title = "Connection Error";
         let text = error.to_string();
+        let passes = connection_error_passes(error);
         let presentation = classify_connection_error(error);
         // R-S13/A3 / R-P14c: absent local credential material, a typed CPace
         // key-confirmation mismatch, or the exact initiator WAIT_4 ambiguity authorizes deliberate
@@ -3857,7 +3988,7 @@ pub trait Interface: Send + Clone + 'static + Sized {
                 log::error!(
                     "credential replacement was requested without exact prompt authority"
                 );
-                self.msgbox("error", title, &text, "");
+                self.connection_error(&text, false);
             }
             return;
         }
@@ -3872,9 +4003,9 @@ pub trait Interface: Send + Clone + 'static + Sized {
         // unreachable, replace the raw "Failed to connect …" with the actionable guidance the spec
         // mandates — check the address and that the port is open/forwarded — instead of a bare error.
         if presentation == ConnectionErrorPresentation::DirectUnreachable {
-            self.msgbox("error", title, "direct_unreachable_tip", "");
+            self.connection_error("direct_unreachable_tip", passes);
         } else {
-            self.msgbox("error", title, &text, "");
+            self.connection_error(&text, passes);
         }
     }
 
@@ -4136,11 +4267,14 @@ pub struct KeyboardInputCommand {
 }
 
 impl KeyboardInputCommand {
-    pub(crate) async fn send_to_peer(self, peer: &mut Stream) -> ResultType<()> {
+    /// While the computer `is_away`, only the keys that were let go are sent.
+    pub(crate) async fn send_to_peer(self, peer: &mut Stream, is_away: bool) -> ResultType<()> {
         for event in self.events.into_vec() {
             let mut message = Message::new();
             message.set_key_event(event);
-            peer.send(&message).await?;
+            if !is_away || !silence::is_new_input(&message) {
+                peer.send(&message).await?;
+            }
         }
         Ok(())
     }
@@ -4184,6 +4318,8 @@ struct ViewerCommandLimits {
     max_queued_bytes: usize,
 }
 
+/// One for each file or folder the user selected. They wait here only until the session has read them.
+const MAX_QUEUED_TRANSFERS: usize = 65_536;
 const VIEWER_COMMAND_LIMITS: ViewerCommandLimits = ViewerCommandLimits {
     capacity: VIEWER_COMMAND_QUEUE_CAPACITY,
     max_payload_bytes: VIEWER_COMMAND_MAX_PAYLOAD_BYTES,
@@ -4281,6 +4417,7 @@ struct ViewerCommandControl {
 #[derive(Clone)]
 pub(crate) struct ViewerCommandSender {
     commands: hbb_common::tokio::sync::mpsc::Sender<QueuedViewerCommand>,
+    transfers: hbb_common::tokio::sync::mpsc::Sender<Data>,
     bytes: Arc<hbb_common::tokio::sync::Semaphore>,
     control: Arc<ViewerCommandControl>,
     limits: ViewerCommandLimits,
@@ -4288,6 +4425,7 @@ pub(crate) struct ViewerCommandSender {
 
 pub(crate) struct ViewerCommandReceiver {
     commands: hbb_common::tokio::sync::mpsc::Receiver<QueuedViewerCommand>,
+    transfers: hbb_common::tokio::sync::mpsc::Receiver<Data>,
     control: Arc<ViewerCommandControl>,
     changed: hbb_common::tokio::sync::watch::Receiver<ViewerCommandTerminal>,
     terminal_delivered: bool,
@@ -4301,6 +4439,8 @@ fn viewer_command_channel_with_limits(
     limits: ViewerCommandLimits,
 ) -> (ViewerCommandSender, ViewerCommandReceiver) {
     let (commands, receiver) = hbb_common::tokio::sync::mpsc::channel(limits.capacity);
+    let (transfers, transfer_receiver) =
+        hbb_common::tokio::sync::mpsc::channel(MAX_QUEUED_TRANSFERS);
     let (changed, changed_receiver) =
         hbb_common::tokio::sync::watch::channel(ViewerCommandTerminal::Open);
     let control = Arc::new(ViewerCommandControl {
@@ -4313,6 +4453,7 @@ fn viewer_command_channel_with_limits(
     (
         ViewerCommandSender {
             commands,
+            transfers,
             bytes: Arc::new(hbb_common::tokio::sync::Semaphore::new(
                 limits.max_queued_bytes,
             )),
@@ -4321,6 +4462,7 @@ fn viewer_command_channel_with_limits(
         },
         ViewerCommandReceiver {
             commands: receiver,
+            transfers: transfer_receiver,
             control,
             changed: changed_receiver,
             terminal_delivered: false,
@@ -4501,6 +4643,31 @@ impl ViewerCommandSender {
             return Err(ViewerCommandAdmissionError::Failed(failure));
         }
 
+        if matches!(&data, Data::SendFiles(_) | Data::AddJob(_) | Data::ResumeJob(_)) {
+            use hbb_common::tokio::sync::mpsc::error::TrySendError;
+
+            let permit = match self.transfers.try_reserve() {
+                Ok(permit) => permit,
+                // This item fails. The session and the other transfers go on.
+                Err(TrySendError::Full(())) => {
+                    return Err(ViewerCommandAdmissionError::Failed(
+                        ViewerCommandFailure::CommandCapacity {
+                            queued: MAX_QUEUED_TRANSFERS,
+                            limit: MAX_QUEUED_TRANSFERS,
+                        },
+                    ));
+                }
+                Err(TrySendError::Closed(())) => {
+                    self.set_terminal_locked(&mut terminal, ViewerCommandTerminal::ReceiverGone);
+                    return Err(ViewerCommandAdmissionError::ReceiverGone);
+                }
+            };
+            if commit() {
+                permit.send(data);
+            }
+            return Ok(());
+        }
+
         let command_permit = match self.commands.try_reserve() {
             Ok(permit) => permit,
             Err(hbb_common::tokio::sync::mpsc::error::TrySendError::Full(())) => {
@@ -4614,6 +4781,8 @@ impl ViewerCommandReceiver {
             hbb_common::tokio::select! {
                 biased;
                 _ = self.changed.changed() => {}
+                // First, so that a transfer is known when the command to cancel it arrives.
+                Some(transfer) = self.transfers.recv() => return Some(Ok(transfer)),
                 command = self.commands.recv() => match command {
                     Some(command) => return Some(Ok(command.data)),
                     None => self.mark_producers_gone(),
@@ -4779,42 +4948,48 @@ lazy_static::lazy_static! {
     ].iter().cloned().collect();
 }
 
-/// Check if the given message is an error and can be retried.
-///
-/// # Arguments
-///
-/// * `msgtype` - The message type.
-/// * `title` - The title of the message.
-/// * `text` - The text of the message.
-#[inline]
-pub fn check_if_retry(
-    msgtype: &str,
-    title: &str,
-    text: &str,
-    before_first_peer_message: bool,
-) -> bool {
-    use hbb_common::cpace::HandshakeError;
-    // These do not pass by themselves.
-    let lasting = [
-        ViewerKeyingError::CredentialDerivation,
-        ViewerKeyingError::UnsupportedTransport,
-        ViewerKeyingError::Handshake(HandshakeError::Protocol),
-        ViewerKeyingError::Handshake(HandshakeError::Pake),
-    ];
-    msgtype == "error"
-        && title == "Connection Error"
-        && lasting.iter().all(|error| text != error.to_string())
-        && ((text.contains("10054") || text.contains("104")) && before_first_peer_message
-            || (!text.to_lowercase().contains("offline")
-                && !text.to_lowercase().contains("not exist")
-                && !text.to_lowercase().contains("handshake")
-                && !text.to_lowercase().contains("failed")
-                && !text.to_lowercase().contains("resolve")
-                && !text.to_lowercase().contains("mismatch")
-                && !text.to_lowercase().contains("manually")
-                && !text.to_lowercase().contains("restricted")
-                && !text.to_lowercase().contains("not allowed")))
+/// Reasons of a host to end a session that do not pass by themselves. The host uses these constants.
+pub const CLOSED_BY_HOST: &str = "Closed manually by the peer";
+pub const CLOSED_FOR_INACTIVITY: &str = "Connection failed due to inactivity";
+pub const CAMERA_FAILED: &str = "Camera capture failed";
+pub const TERMINAL_REVOKED: &str = "Terminal authority is no longer valid";
+pub const PASSWORD_CHANGED: &str = "The password of the remote computer was changed. \
+     Connecting with the former password is not allowed.";
+
+/// Whether the viewer tries again by itself after a host has ended the session for `reason`.
+pub fn host_reason_passes(reason: &str) -> bool {
+    ![
+        CLOSED_BY_HOST,
+        CLOSED_FOR_INACTIVITY,
+        CAMERA_FAILED,
+        TERMINAL_REVOKED,
+        PASSWORD_CHANGED,
+    ]
+    .contains(&reason)
 }
+
+/// Whether it tries again after a connection could not begin or broke. Only what this computer or the
+/// other one would do in the same way next time does not pass.
+fn connection_error_passes(error: &hbb_common::anyhow::Error) -> bool {
+    use hbb_common::cpace::HandshakeError;
+    match error.downcast_ref::<ViewerKeyingError>() {
+        Some(ViewerKeyingError::Handshake(HandshakeError::Io | HandshakeError::Paused(_))) => true,
+        Some(_) => false,
+        None => !error.is::<NotPossible>(),
+    }
+}
+
+/// A connection that this program never makes.
+#[derive(Debug)]
+struct NotPossible(String);
+
+impl std::fmt::Display for NotPossible {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotPossible {}
 
 // R-D4/R-SV/§8: the rendezvous HEALTH-CHECK heartbeat (`hc_connection`/`hc_connection_` —
 // a kept-alive TCP connection to the rendezvous server, secured with the legacy single-key
@@ -4866,11 +5041,11 @@ mod tests {
         config.store(id).unwrap();
 
         let mut h = LoginConfigHandler::default();
-        assert_eq!(PeerConfig::load(id).password_prs, config.password_prs);
+        assert_eq!(PeerConfig::load(id).unwrap().password_prs, config.password_prs);
         h.initialize(id.to_owned(), ConnType::DEFAULT_CONN, None);
         assert!(h.remember, "a remembered CPace credential must retain the preference");
         h.handle_peer_info(&PeerInfo::new());
-        assert_eq!(PeerConfig::load(id).password_prs, b"stored-prs");
+        assert_eq!(PeerConfig::load(id).unwrap().password_prs, b"stored-prs");
     }
 
     #[test]
@@ -4884,10 +5059,10 @@ mod tests {
 
         let mut h = handler(id);
         h.remember = false;
-        let stored = PeerConfig::load(id);
+        let stored = PeerConfig::load(id).unwrap();
         assert_eq!(stored.password_prs, config.password_prs);
         h.handle_peer_info(&PeerInfo::new());
-        let saved = PeerConfig::load(id);
+        let saved = PeerConfig::load(id).unwrap();
         assert!(saved.password_prs.is_empty(), "forget must retire the actual CPace credential");
     }
 
@@ -4899,7 +5074,7 @@ mod tests {
         let mut h = handler(id);
         h.password_prs = b"new-derived-prs".to_vec();
         h.handle_peer_info(&PeerInfo::new());
-        let saved = PeerConfig::load(id);
+        let saved = PeerConfig::load(id).unwrap();
         assert_eq!(saved.password_prs, b"new-derived-prs");
     }
 
@@ -4964,7 +5139,7 @@ mod tests {
         h.initialize(id.to_owned(), ConnType::DEFAULT_CONN, None);
         assert!(!h.remember);
         h.handle_peer_info(&PeerInfo::new());
-        let saved = PeerConfig::load(id);
+        let saved = PeerConfig::load(id).unwrap();
         assert!(saved.password_prs.is_empty());
     }
 
@@ -4989,6 +5164,10 @@ mod tests {
         for (error, expected) in [
             (
                 ViewerKeyingError::MissingCredential,
+                ConnectionErrorPresentation::CredentialPrompt,
+            ),
+            (
+                ViewerKeyingError::UndecryptableCredential,
                 ConnectionErrorPresentation::CredentialPrompt,
             ),
             (
@@ -5020,6 +5199,10 @@ mod tests {
                 ConnectionErrorPresentation::Error,
             ),
             (
+                ViewerKeyingError::Handshake(hbb_common::cpace::HandshakeError::Paused(30)),
+                ConnectionErrorPresentation::Error,
+            ),
+            (
                 ViewerKeyingError::UnsupportedTransport,
                 ConnectionErrorPresentation::Error,
             ),
@@ -5027,9 +5210,12 @@ mod tests {
             let erased = erase_type(error).expect_err("the keying failure must remain terminal");
             assert_eq!(classify_connection_error(&erased), expected, "{error:?}");
             if expected == ConnectionErrorPresentation::Error {
-                let lost = ViewerKeyingError::Handshake(hbb_common::cpace::HandshakeError::Io);
-                let retries = check_if_retry("error", "Connection Error", &error.to_string(), true);
-                assert_eq!(retries, error == lost, "{error:?}");
+                use hbb_common::cpace::HandshakeError;
+                let passes = matches!(
+                    error,
+                    ViewerKeyingError::Handshake(HandshakeError::Io | HandshakeError::Paused(_))
+                );
+                assert_eq!(connection_error_passes(&erased), passes, "{error:?}");
             }
         }
 
@@ -5042,7 +5228,7 @@ mod tests {
             "error text must not authorize credential collection"
         );
 
-        let connect_timeout = hbb_common::anyhow::anyhow!("Failed to connect: timed out");
+        let connect_timeout = hbb_common::anyhow::anyhow!("timed out").context(Unreachable);
         assert_eq!(
             classify_connection_error(&connect_timeout),
             ConnectionErrorPresentation::DirectUnreachable
@@ -5458,6 +5644,25 @@ mod tests {
         assert!(receiver.recv().await.is_none());
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_full_transfer_queue_fails_the_item_and_not_the_session() {
+        let (sender, mut receiver) = viewer_command_channel();
+        for id in 0..MAX_QUEUED_TRANSFERS as i32 {
+            sender.send(Data::ResumeJob((id, true))).unwrap();
+        }
+        assert!(sender.send(Data::ResumeJob((-1, true))).is_err());
+        sender.send(Data::CancelJob(7)).unwrap();
+        for id in 0..MAX_QUEUED_TRANSFERS as i32 {
+            assert!(
+                matches!(receiver.recv().await, Some(Ok(Data::ResumeJob((next, true)))) if next == id)
+            );
+        }
+        assert!(matches!(
+            receiver.recv().await,
+            Some(Ok(Data::CancelJob(7)))
+        ));
+    }
+
     #[test]
     fn viewer_command_plane_has_no_unbounded_data_channel() {
         let old_sender = concat!("Unbounded", "Sender<Data>");
@@ -5560,30 +5765,32 @@ mod tests {
     }
 
     #[test]
-    fn early_reset_retry_uses_first_peer_message_boundary() {
-        assert!(check_if_retry(
-            "error",
-            "Connection Error",
-            "Failed: 104",
-            true
-        ));
-        assert!(!check_if_retry(
-            "error",
-            "Connection Error",
-            "Failed: 104",
-            false
-        ));
+    fn the_viewer_tries_again_after_what_passes() {
+        use std::io::{Error, ErrorKind};
+        let lost = Error::new(ErrorKind::ConnectionReset, "Failed handshake (os error 104)");
+        let name = Error::new(ErrorKind::Other, "failed to lookup address information");
+        let refused = Error::from(ErrorKind::ConnectionRefused);
+        for error in [
+            lost.into(),
+            hbb_common::anyhow::Error::from(name).context(Unreachable),
+            hbb_common::anyhow::Error::from(refused).context(Unreachable),
+            hbb_common::anyhow::anyhow!("The writer has ended"),
+        ] {
+            assert!(connection_error_passes(&error), "{error:?}");
+        }
+        let never = NotPossible("This is no address".to_owned()).into();
+        assert!(!connection_error_passes(&never));
+        assert!(host_reason_passes("The server restarts. The handshake failed manually."));
+        assert!(!host_reason_passes(CLOSED_BY_HOST));
     }
 
     #[test]
     fn privacy_mode_switch_shows_the_host_and_not_the_saved_choice() {
         isolate();
         let mut h = handler("r-s15-privacy-mode-switch");
-        let mut config = PeerConfig::default();
-        config.privacy_mode.v = true;
-        h.save_config(config);
+        h.update_config(|config| config.privacy_mode.v = true).unwrap();
         let toggles_to = |h: &mut LoginConfigHandler| {
-            let msg = h.toggle_option("privacy-mode".to_owned()).unwrap();
+            let msg = h.toggle_option("privacy-mode".to_owned()).0.unwrap();
             msg.misc().option().privacy_mode.enum_value().unwrap()
         };
 
@@ -5603,6 +5810,75 @@ mod tests {
         assert!(h.config.privacy_mode.v, "the saved choice must stay");
     }
 
+    fn saved_file(id: &str) -> std::path::PathBuf {
+        Config::path("peers").join(format!("{id}.toml"))
+    }
+
+    #[test]
+    fn unreadable_settings_give_a_careful_session_that_works() {
+        isolate();
+        let id = "unreadable-settings";
+        let mut config = PeerConfig::load(id).unwrap();
+        config.view_only.v = true;
+        config.store(id).unwrap();
+        let healthy = std::fs::read(saved_file(id)).unwrap();
+        std::fs::write(saved_file(id), "view_only = ").unwrap();
+
+        let mut h = LoginConfigHandler::default();
+        h.initialize(id.to_owned(), ConnType::DEFAULT_CONN, None);
+        assert!(h.view_only.v && h.disable_clipboard.v && !h.enable_file_copy_paste.v);
+        let notice = h.take_settings_notice().unwrap();
+        assert!(notice.contains(saved_file(id).to_str().unwrap()), "{notice}");
+        assert!(h.take_settings_notice().is_none(), "the user is told once");
+
+        // Everything can be changed for the session, and the file stays as it is.
+        let (sender, mut receiver) = viewer_command_channel();
+        h.save_view_mode(ViewModeChange::ViewOnly(false), &sender).unwrap();
+        assert!(receiver.commands.try_recv().is_ok());
+        h.save_view_style("adaptive").unwrap();
+        let (message, saved) = h.toggle_option("disable-clipboard".to_owned());
+        saved.unwrap();
+        assert!(message.is_some());
+        h.handle_peer_info(&PeerInfo::new());
+        assert_eq!(std::fs::read(saved_file(id)).unwrap(), b"view_only = ");
+
+        // A reconnect keeps those changes until the file can be read again.
+        h.retry_unread_settings();
+        assert!(!h.view_only.v && !h.disable_clipboard.v && h.view_style == "adaptive");
+        std::fs::write(saved_file(id), &healthy).unwrap();
+        h.retry_unread_settings();
+        assert!(h.view_only.v && h.take_settings_notice().is_none());
+    }
+
+    #[test]
+    fn a_change_reaches_the_session_even_if_it_cannot_be_saved() {
+        isolate();
+        let id = "unsaved-change";
+        let mut h = handler(id);
+        h.config.view_only.v = true;
+        h.config.store(id).unwrap();
+
+        // Another window of the same host left view-only. A toggle here must not import that.
+        PeerConfig::load_for_write(id)
+            .and_then(|mut config| {
+                config.view_only.v = false;
+                config.store(id)
+            })
+            .unwrap();
+        let (message, saved) = h.toggle_option("disable-clipboard".to_owned());
+        saved.unwrap();
+        let option = message.unwrap().misc().option().clone();
+        assert_eq!(option.disable_clipboard.enum_value(), Ok(BoolOption::Yes));
+        let file = PeerConfig::load(id).unwrap();
+        assert!(h.config.view_only.v && !file.view_only.v && file.disable_clipboard.v);
+
+        std::fs::write(saved_file(id), "damaged").unwrap();
+        let (message, saved) = h.toggle_option("lock-after-session-end".to_owned());
+        assert!(saved.is_err() && message.is_some());
+        assert!(h.config.lock_after_session_end.v);
+        assert_eq!(std::fs::read(saved_file(id)).unwrap(), b"damaged");
+    }
+
     #[test]
     fn peer_info_does_not_choose_saved_keyboard_mode() {
         isolate();
@@ -5613,7 +5889,7 @@ mod tests {
         pi.platform = hbb_common::whoami::Platform::Windows.to_string();
         h.handle_peer_info(&pi);
         assert!(
-            PeerConfig::load(id).keyboard_mode.is_empty(),
+            PeerConfig::load(id).unwrap().keyboard_mode.is_empty(),
             "peer metadata may influence runtime compatibility, not persisted keyboard_mode"
         );
     }
@@ -5631,7 +5907,7 @@ mod tests {
         pi.platform = hbb_common::whoami::Platform::Android.to_string();
         h.handle_peer_info(&pi);
         assert_eq!(
-            PeerConfig::load(id).keyboard_mode,
+            PeerConfig::load(id).unwrap().keyboard_mode,
             KeyboardMode::Translate.to_string(),
             "peer metadata must not rewrite the operator-owned keyboard_mode preference"
         );
@@ -5913,7 +6189,7 @@ mod tests {
     }
 
     #[test]
-    fn r_s11ev_video_freshness_budget_includes_decode_time() {
+    fn r_s11ev_a_frame_may_wait_one_second_for_the_decoder() {
         let received_at = std::time::Instant::now();
         assert!(video_frame_is_fresh(
             received_at,
@@ -5923,6 +6199,29 @@ mod tests {
             received_at,
             received_at + MAX_VIDEO_FRAME_QUEUE_AGE + Duration::from_nanos(1)
         ));
+    }
+
+    #[test]
+    fn a_low_decode_rate_rises_again_within_a_second() {
+        let start = std::time::Instant::now();
+        let mut rate = DecodeRate::default();
+        for _ in 0..3 {
+            assert_eq!(rate.add(Duration::from_secs(5), start), None);
+        }
+        // 30 frames per second, of which one takes very long.
+        let mut now = start;
+        for index in 1..=10 {
+            let decoded_in = Duration::from_millis(if index == 1 { 910 } else { 10 });
+            now += Duration::from_millis(33);
+            let expected = (index == 10).then_some(10);
+            assert_eq!(rate.add(decoded_in, now), expected);
+        }
+        // The host now sends one frame per second, and each one is decoded quickly.
+        now += Duration::from_secs(1);
+        assert_eq!(rate.add(Duration::from_millis(10), now), Some(100));
+        // A decoder that needs longer than a second for each frame.
+        now += Duration::from_millis(1500);
+        assert_eq!(rate.add(Duration::from_millis(1500), now), Some(0));
     }
 
     fn recording_control(start: bool) -> VideoControl {
@@ -6302,52 +6601,46 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn owned_media_thread_closes_admission_before_join() {
+    async fn a_hanging_sound_server_does_not_hold_up_the_end_of_a_session() {
+        fn hanging() -> (OwnedMediaThread, mpsc::Sender<()>) {
+            let (sender, receiver) = audio_mailbox();
+            let (release, released) = mpsc::channel();
+            let sound = OwnedMediaThread::start(sender, move || {
+                while receiver.recv().is_some() {}
+                let _ = released.recv();
+            });
+            (sound, release)
+        }
+        let hang = || *HANGING_SOUND_THREADS.lock().unwrap();
+
+        // Usually the end waits for the thread, and then nothing is left.
+        let (mut sound, release) = hanging();
+        drop(release);
+        sound.stop().await;
+        drop(sound);
+        assert_eq!(hang(), 0);
+
+        let started = std::time::Instant::now();
+        let (mut sound, first) = hanging();
+        sound.stop().await;
+        assert!(started.elapsed() < SOUND_END_TIMEOUT * 3);
+        drop(sound);
+        assert_eq!(hang(), 1);
+        let others: Vec<_> = (1..MOST_HANGING_SOUND_THREADS).map(|_| hanging().1).collect();
+        assert_eq!(hang(), MOST_HANGING_SOUND_THREADS);
+
+        // Now a session has no sound, but it begins and ends.
         let (sender, receiver) = audio_mailbox();
-        let finished = Arc::new(AtomicBool::new(false));
-        let finished_by_worker = finished.clone();
-        let worker = std::thread::spawn(move || {
-            while receiver.recv().is_some() {}
-            finished_by_worker.store(true, Ordering::Release);
-        });
-        let owner = OwnedMediaThread::new("test decoder", sender, worker);
+        let mut silent = OwnedMediaThread::start(sender, move || drop(receiver));
+        silent.stop().await;
+        assert_eq!(hang(), MOST_HANGING_SOUND_THREADS);
 
-        owner.close_and_join().await;
-        assert!(finished.load(Ordering::Acquire));
-    }
-
-    #[test]
-    fn owned_media_thread_hard_drop_never_joins_inline() {
-        let (sender, receiver) = audio_mailbox();
-        let (release_sender, release_receiver) = mpsc::channel();
-        let (finished_sender, finished_receiver) = mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            while receiver.recv().is_some() {}
-            let _ = release_receiver.recv();
-            let _ = finished_sender.send(());
-        });
-        let owner = OwnedMediaThread::new("test decoder", sender, worker);
-        let (dropped_sender, dropped_receiver) = mpsc::channel();
-        let dropper = std::thread::spawn(move || {
-            drop(owner);
-            let _ = dropped_sender.send(());
-        });
-
-        let dropped_without_join = dropped_receiver
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .is_ok();
-        let _ = release_sender.send(());
-        assert!(
-            finished_receiver
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .is_ok(),
-            "the reaper must retain the exact worker through completion"
-        );
-        dropper.join().unwrap();
-        assert!(
-            dropped_without_join,
-            "hard-drop teardown must hand the worker to the fixed reaper"
-        );
+        drop((first, others));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while hang() > 0 {
+            assert!(std::time::Instant::now() < deadline, "the threads end once the server answers");
+            hbb_common::tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
     }
 
     fn login_port_forward_target(message: Message) -> (String, i32) {

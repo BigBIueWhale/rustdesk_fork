@@ -71,6 +71,7 @@ GdkWindow *get_gdk_window(FlutterCustomCursorPlugin *self)
 //     'y' : cursor.y,
 //     'length':  cursor.buffer.length
 //   },
+// Returns an empty string if the image cannot become a cursor.
 static string create_custom_cursor(FlutterCustomCursorPlugin *self, FlValue *args)
 {
   auto name = string(fl_value_get_string(fl_value_lookup_string(args, "name")));
@@ -84,7 +85,7 @@ static string create_custom_cursor(FlutterCustomCursorPlugin *self, FlValue *arg
   const uint8_t *cursor_buff = fl_value_get_uint8_list(buffer);
   auto length = fl_value_get_length(buffer);
   if (cursor_buff == nullptr) {
-    return nullptr;
+    return string();
   }
   //  int device = fl_value_get_int(fl_value_lookup_string(args, "device"));
   g_autoptr(GdkPixbufLoader) loader = gdk_pixbuf_loader_new();
@@ -94,12 +95,16 @@ static string create_custom_cursor(FlutterCustomCursorPlugin *self, FlValue *arg
   //   gdk_pixbuf_loader_set_size(loader, width, height);
   // }
   gdk_pixbuf_loader_close(loader, nullptr);
-  pixbuf = gdk_pixbuf_copy(gdk_pixbuf_loader_get_pixbuf(loader));
+  GdkPixbuf *image = gdk_pixbuf_loader_get_pixbuf(loader);
+  if (image == nullptr) {
+    return string();
+  }
+  pixbuf = gdk_pixbuf_copy(image);
   GdkDisplay *display = gdk_display_get_default();
   GdkCursor* cursor = nullptr;
   cursor = gdk_cursor_new_from_pixbuf(display, pixbuf, hot_x, hot_y);
   if (cursor == nullptr) {
-    return nullptr;
+    return string();
   }
   self->cache->insert(std::make_pair(name, cursor));
   return name;
@@ -147,7 +152,12 @@ static void flutter_custom_cursor_plugin_handle_method_call(
   {
     auto args = fl_method_call_get_args(method_call);
     auto ret = create_custom_cursor(self, args);
-    response = FL_METHOD_RESPONSE(fl_method_success_response_new(fl_value_new_string(ret.c_str())));
+    if (ret.empty()) {
+      response = FL_METHOD_RESPONSE(fl_method_error_response_new("-1", "Create the cursor failed", nullptr));
+    } else {
+      g_autoptr(FlValue) name = fl_value_new_string(ret.c_str());
+      response = FL_METHOD_RESPONSE(fl_method_success_response_new(name));
+    }
   }
   else if (strcmp(method, "setCustomCursor") == 0)
   {

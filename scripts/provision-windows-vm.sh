@@ -71,7 +71,7 @@ preflight() {
     verify_sha256 "$ONLINE_DIR/win11.iso"                "${SHA256_WIN11_ISO}"
     verify_sha256 "$ONLINE_DIR/vs-buildtools.layout.tar" "${SHA256_VS_BUILDTOOLS}"
     # The publisher-pinned windows toolchains (online-fetch fetch_windows_toolchains).
-    verify_sha256 "$ONLINE_DIR/flutter-windows-${FLUTTER_VERSION}.zip" "${SHA256_FLUTTER_WIN_3_24_5}"
+    verify_sha256 "$ONLINE_DIR/flutter-windows-${FLUTTER_VERSION}.zip" "${SHA256_FLUTTER_WINDOWS}"
     verify_sha256 "$ONLINE_DIR/llvm-windows-${LLVM_VERSION}.exe"       "${SHA256_LLVM_WIN_15_0_6}"
     verify_sha256 "$ONLINE_DIR/python-windows-${PYTHON_VERSION}.exe"   "${SHA256_PYTHON_WIN_3_11_9}"
     # The windows flutter engine (offline-staged, deterministic) — pinned by SHA (R-B12), not just existence.

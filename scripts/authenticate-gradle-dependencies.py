@@ -49,8 +49,6 @@ from xml.sax.saxutils import quoteattr
 GOOGLE = "https://dl.google.com/dl/android/maven2"
 CENTRAL = "https://repo.maven.apache.org/maven2"
 PORTAL = "https://plugins.gradle.org/m2"
-JITPACK = "https://jitpack.io"
-JITPACK_MODULES = {("com.github.getActivity", "XXPermissions")}
 FLUTTER = "https://storage.googleapis.com/download.flutter.io"
 SDK_FILES = re.compile(r"flutter/(bin/cache/artifacts/engine/android-[a-z0-9-]+/flutter\.jar"
                        r"|engine/src/flutter/tools/androidx/(generate_pom_file\.py|files\.json))")
@@ -58,9 +56,8 @@ KEYSERVER = "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x
 # Each mirror is run by another operator than the repository that it copies.
 MIRRORS = {GOOGLE: ("Aliyun", "https://maven.aliyun.com/repository/google"),
            CENTRAL: ("Google", "https://maven-central.storage-download.googleapis.com/maven2"),
-           PORTAL: ("Aliyun", "https://maven.aliyun.com/repository/gradle-plugin"),
-           JITPACK: ("Tencent", "https://mirrors.cloud.tencent.com/nexus/repository/maven-public")}
-NAMES = {GOOGLE: "Google Maven", CENTRAL: "Maven Central", PORTAL: "Gradle plugin portal", JITPACK: "JitPack"}
+           PORTAL: ("Aliyun", "https://maven.aliyun.com/repository/gradle-plugin")}
+NAMES = {GOOGLE: "Google Maven", CENTRAL: "Maven Central", PORTAL: "Gradle plugin portal"}
 SIDECAR_LIMIT = 64 * 1024
 FILE_LIMIT = 256 * 1024 * 1024
 LOCK = threading.Lock()
@@ -286,9 +283,8 @@ def authenticate(work, group, name, version, source):
         return sha256, "SDK", "Google Storage MD5, " + (
             "same as the POM generator" if source.suffix == ".pom" else "same classes and libraries as flutter.jar"
         ) + " in the pinned Flutter SDK"
-    bases = [JITPACK] if (group, name) in JITPACK_MODULES else [GOOGLE, CENTRAL, PORTAL]
     refusals = []
-    for base in bases:
+    for base in (GOOGLE, CENTRAL, PORTAL):
         digest = None
         for kind, length_, expected in (("sha256", 64, sha256), ("sha1", 40, sha1)):
             value = published(base, path, kind, length_)

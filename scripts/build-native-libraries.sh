@@ -16,19 +16,23 @@ mkdir "$output" "$output/lib" "$output/include"
 work=$(mktemp -d "$3/work.XXXXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-sodium=() vpx_tools=() vpx=(--target=generic-gnu) opus=()
+sodium=() vpx_tools=() opus=()
 case "$triplet" in
     x64-linux)
         export CC=${CC:-gcc-8} CXX=${CXX:-g++-8} AR=ar RANLIB=ranlib
         vpx=(--target=x86_64-linux-gcc --as=nasm)
         ;;
     arm64-android|x64-android)
-        arch=x86_64 abi=x86_64
-        [ "$triplet" = x64-android ] || { arch=aarch64; abi=arm64-v8a; }
+        # Android's ABI promises NEON on every arm64 phone, and nothing newer. libvpx's code for newer instructions saves up to 8 %
+        # more in the encoder and nothing in the decoder. It would have to be chosen at run time, and would crash where a kernel
+        # reports instructions that only some of the cores have, as that of the Exynos 9810 does.
+        arch=aarch64 abi=arm64-v8a vpx=(--target=arm64-android-gcc --disable-neon-dotprod --disable-runtime-cpu-detect)
+        [ "$triplet" = arm64-android ] || { arch=x86_64 abi=x86_64 vpx=(--target=x86_64-android-gcc --as=nasm); }
         tools=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
         export CC=$tools/$arch-linux-android$ANDROID_API-clang CXX=$tools/$arch-linux-android$ANDROID_API-clang++
         export AR=$tools/llvm-ar RANLIB=$tools/llvm-ranlib STRIP=$tools/llvm-strip
-        sodium=(--host="$arch-linux-android") vpx_tools=(LD="$CXX" AS="$CC")
+        sodium=(--host="$arch-linux-android") vpx_tools=(LD="$CXX")
+        [ "$triplet" = x64-android ] || vpx_tools+=(AS="$CC")
         opus=(-DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI="$abi"
             -DANDROID_PLATFORM="android-$ANDROID_API")
         ;;

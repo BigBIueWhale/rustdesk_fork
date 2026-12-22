@@ -106,6 +106,25 @@ impl Stream {
         }
     }
 
+    pub fn remote_addr(&self) -> Option<SocketAddr> {
+        match self {
+            Self::Tcp(tcp) => tcp.remote_addr(),
+        }
+    }
+
+    /// See `FramedStream::reads`.
+    pub fn reads(&self) -> u64 {
+        match self {
+            Self::Tcp(tcp) => tcp.reads(),
+        }
+    }
+
+    pub fn is_broken(&self) -> bool {
+        match self {
+            Self::Tcp(tcp) => tcp.is_broken(),
+        }
+    }
+
     #[inline]
     pub fn from(stream: TcpStream, stream_addr: SocketAddr) -> Self {
         Self::Tcp(tcp::FramedStream::from(stream, stream_addr))

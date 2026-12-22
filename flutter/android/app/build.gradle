@@ -41,6 +41,8 @@ protobuf {
 android {
     namespace "com.carriez.flutter_hbb"
     compileSdkVersion 34
+    // Without the pinned NDK, Flutter's Gradle plugin adds a CMake build so that Gradle downloads one.
+    ndkVersion "28.2.13676358"
     testBuildType "release"
     sourceSets {
         main.java.srcDirs += 'src/main/kotlin'
@@ -99,6 +101,6 @@ flutter {
 dependencies {
     implementation 'com.google.protobuf:protobuf-javalite:3.20.1'
     implementation "androidx.media:media:1.6.0"
-    implementation("org.jetbrains.kotlin:kotlin-stdlib") { version { strictly("2.0.21") } }
+    implementation("org.jetbrains.kotlin:kotlin-stdlib") { version { strictly("2.2.21") } }
     androidTestImplementation 'androidx.core:core-ktx:1.13.1'
 }

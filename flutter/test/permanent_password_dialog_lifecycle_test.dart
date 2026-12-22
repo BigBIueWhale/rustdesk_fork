@@ -9,6 +9,8 @@ Widget _harness({
   required PermanentPasswordWriter writePassword,
   required PermanentPasswordMutationCoordinator mutationCoordinator,
   required VoidCallback close,
+  String Function(String password)? weakness,
+  String Function()? suggestPassword,
 }) {
   return MaterialApp(
     home: Scaffold(
@@ -18,6 +20,8 @@ Widget _harness({
         writePassword: writePassword,
         mutationCoordinator: mutationCoordinator,
         close: close,
+        weakness: weakness,
+        suggestPassword: suggestPassword,
         translateText: (text) => text,
       ),
     ),
@@ -115,6 +119,40 @@ void main() {
       find.byKey(const ValueKey('permanent-password-progress')),
       findsNothing,
     );
+  });
+
+  testWidgets('an easy password is refused with the reason, and a good one offered',
+      (tester) async {
+    final writes = <String>[];
+    var closes = 0;
+    await tester.pumpWidget(_harness(
+      writePassword: (password) async {
+        writes.add(password);
+        return PasswordMutationOutcome.Applied;
+      },
+      mutationCoordinator: PermanentPasswordMutationCoordinator(),
+      close: () => closes += 1,
+      weakness: (password) => password == 'Password1' ? 'It is common.' : '',
+      suggestPassword: () => 'k7Hq-2mXz-Rw9b-Tn4c',
+    ));
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'Password1');
+    await tester.enterText(fields.at(1), 'Password1');
+    await tester.tap(find.text('OK'));
+    await tester.pump();
+    expect(find.textContaining('It is common.'), findsOneWidget);
+    expect(writes, isEmpty);
+
+    await tester.tap(find.byKey(const ValueKey('permanent-password-suggest')));
+    await tester.pump();
+    expect(find.textContaining('It is common.'), findsNothing);
+    expect(find.widgetWithText(SelectableText, 'k7Hq-2mXz-Rw9b-Tn4c'),
+        findsOneWidget);
+    await tester.tap(find.text('OK'));
+    await tester.pump();
+    expect(writes, ['k7Hq-2mXz-Rw9b-Tn4c']);
+    expect(closes, 1);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('retired dialog ignores its outstanding completion',

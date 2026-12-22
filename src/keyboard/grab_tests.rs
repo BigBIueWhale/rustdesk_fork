@@ -78,6 +78,8 @@ struct World<'a> {
     grabbed: bool,
     /// `None` as long as the focus follows the pointer.
     focus: Option<Option<u8>>,
+    /// The number of steps before the thread last asked for the focus.
+    asked: usize,
     alive: [bool; 2],
     /// Typed while grabbed and not read yet, with the step that typed it.
     typed: VecDeque<(Input, usize)>,
@@ -151,6 +153,11 @@ impl Keyboard for &Shared<'_> {
             return Ok(false);
         }
         world.grabbed = true;
+        // Reports from before the last look at the focus are no news.
+        let asked = world.asked;
+        world
+            .typed
+            .retain(|(input, step)| !matches!(input, Input::Focus) || *step >= asked);
         Ok(true)
     }
 
@@ -165,9 +172,12 @@ impl Keyboard for &Shared<'_> {
         Ok(())
     }
 
+    fn begin_visit(&mut self) {}
+
     fn has_focus(&mut self) -> ResultType<bool> {
         let mut world = self.borrow_mut();
         world.race();
+        world.asked = world.next;
         Ok(world.is_focused())
     }
 
@@ -342,6 +352,7 @@ fn explore(script: &[Step], refusals: usize, end: Option<Option<u8>>) -> usize {
             refusals,
             grabbed: false,
             focus: None,
+            asked: 0,
             alive: [true; 2],
             typed: VecDeque::new(),
             read: 0,
@@ -441,6 +452,7 @@ fn a_short_visit_ends_at_once_but_a_loop_is_slowed_down() {
         refusals: 0,
         grabbed: false,
         focus: None,
+        asked: 0,
         alive: [true; 2],
         typed: VecDeque::new(),
         read: 0,
@@ -546,26 +558,33 @@ fn a_key_for_another_window_never_reaches_the_session() {
 
 const CHANGE_WINDOW_ATTRIBUTES: u8 = 2;
 const QUERY_TREE: u8 = 15;
+const INTERN_ATOM: u8 = 16;
+const GET_PROPERTY: u8 = 20;
 const QUERY_POINTER: u8 = 38;
 const GRAB: u8 = 31;
 const UNGRAB: u8 = 32;
 const GET_INPUT_FOCUS: u8 = 43;
 const ROOT: u32 = 0x123;
 
-/// The window of the session inside its frame, and an editor.
+/// The window of the session inside its frame, an editor and the desktop with its icons.
 const FRAME: u32 = 0x500;
 const WINDOW: u32 = 0x501;
 const EDITOR: u32 = 0x600;
+const DESKTOP: u32 = 0x700;
 
 struct Wire {
     stream: UnixStream,
     sequence: u16,
     focus: u32,
+    /// The child of the root window that contains the pointer.
+    under_pointer: u32,
 }
 
 impl Wire {
     fn packet(&mut self, kind: u8, detail: u8, body: &[u8]) {
-        let mut packet = [0; 32];
+        let mut packet = vec![0; (8 + body.len()).max(32)];
+        let extra = (packet.len() as u32 - 32) / 4;
+        packet[4..8].copy_from_slice(&extra.to_ne_bytes());
         packet[0] = kind;
         packet[1] = detail;
         packet[2..4].copy_from_slice(&self.sequence.to_ne_bytes());
@@ -609,6 +628,7 @@ impl Server {
             stream: stream.try_clone().unwrap(),
             sequence: 0,
             focus: InputFocus::POINTER_ROOT.into(),
+            under_pointer: FRAME,
         }));
         let (sees, seen) = mpsc::channel();
         let (answers, answer) = mpsc::channel();
@@ -646,13 +666,29 @@ impl Server {
                 detail = status;
             }
             let mut wire = wire.lock().unwrap();
+            let window = body
+                .get(..4)
+                .map_or(0, |id| u32::from_ne_bytes(id.try_into().unwrap()));
             let reply = match (head[0], head[1]) {
                 (QUERY_EXTENSION, _) => vec![1, XINPUT, 80, 160],
                 (XINPUT, 47) => vec![2, 0, 2, 0],
                 (GRAB, _) => vec![],
                 (GET_INPUT_FOCUS, _) => wire.focus.to_ne_bytes().to_vec(),
-                (QUERY_POINTER, _) => pair(ROOT, FRAME),
-                (QUERY_TREE, _) if body == WINDOW.to_ne_bytes() => pair(ROOT, FRAME),
+                (INTERN_ATOM, _) => pair(300, 0),
+                (GET_PROPERTY, _) if window == WINDOW => {
+                    detail = 32;
+                    // The type, no more bytes, one item, padding and the item itself.
+                    let mut property = pair(AtomEnum::CARDINAL.into(), 0);
+                    property.extend(pair(1, 0));
+                    property.extend([0; 8]);
+                    property.extend(std::process::id().to_ne_bytes());
+                    property
+                }
+                (GET_PROPERTY, _) => vec![],
+                (QUERY_POINTER, _) if window == ROOT => pair(ROOT, wire.under_pointer),
+                (QUERY_POINTER, _) if window == FRAME => pair(ROOT, WINDOW),
+                (QUERY_POINTER, _) => pair(ROOT, NONE),
+                (QUERY_TREE, _) if window == WINDOW => pair(ROOT, FRAME),
                 (QUERY_TREE, _) => pair(ROOT, ROOT),
                 (UNGRAB | CHANGE_WINDOW_ATTRIBUTES | XINPUT, _) => continue,
                 other => panic!("unexpected request {other:?}"),
@@ -837,7 +873,8 @@ fn an_editor_that_gets_the_focus_gets_the_keys() {
     running.server.focus(WINDOW, EDITOR, 39);
     running.expect(A, Key::KeyA, false);
     running.server.expect(UNGRAB);
-    // The editor closes.
+    // The editor closes. Its report can still wait in the queue when the grab begins, and must not
+    // end that grab: the server would hang now, because it has only one answer.
     running.server.answers.send(0).unwrap();
     running.server.focus(EDITOR, WINDOW, 0);
     running.server.expect(GRAB);
@@ -845,6 +882,13 @@ fn an_editor_that_gets_the_focus_gets_the_keys() {
     running.expect(A, Key::KeyD, true);
     running.server.key(40, false);
     running.expect(A, Key::KeyD, false);
+    // The user goes to another desktop. The pointer is over its icons then, and the hidden picture
+    // does not report that it has left.
+    running.server.wire.lock().unwrap().under_pointer = DESKTOP;
+    running.server.focus(WINDOW, DESKTOP, 41);
+    running.server.expect(UNGRAB);
+    std::thread::sleep(FOCUS_RETRY * 2);
+    assert!(running.server.seen.try_recv().is_err());
     running.stop();
 }
 

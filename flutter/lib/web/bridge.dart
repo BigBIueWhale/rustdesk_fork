@@ -797,6 +797,8 @@ class RustdeskImpl {
       required bool isDrag,
       dynamic hint}) {}
 
+  void sessionAskForPhoneClip({required UuidValue sessionId, dynamic hint}) {}
+
   void sessionInputKey(
       {required UuidValue sessionId,
       required UuidValue clientOwnerId,
@@ -1459,6 +1461,10 @@ class RustdeskImpl {
 
   String mainGetDataDirIos({dynamic hint}) {
     throw UnimplementedError("mainGetDataDirIos");
+  }
+
+  String mainPeerIdOf({required String address, dynamic hint}) {
+    throw UnimplementedError("mainPeerIdOf");
   }
 
   String mainPasswordWeakness({required String password, dynamic hint}) {

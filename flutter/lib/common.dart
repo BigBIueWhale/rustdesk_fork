@@ -2550,7 +2550,7 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
     if (hasRelayRouteSyntax(id!)) {
       return false;
     }
-    final cid = id;
+    final cid = bind.mainPeerIdOf(address: id);
     late final VoidCallback doConnect;
     // R-X6 (stricter): NO embedded credential is forwarded into any deep-link/CLI connect.
     // The session window is opened to the address only; the operator authenticates via the
@@ -2822,6 +2822,7 @@ connect(BuildContext context, String address,
     showToast(translate('This is not an address. Use an IPv4 or IPv6 address or a host name, with or without a port.'));
     return;
   }
+  address = bind.mainPeerIdOf(address: address);
   assert(!(isFileTransfer && isTcpTunneling && isRDP),
       "more than one connect type");
 

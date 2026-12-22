@@ -3,39 +3,89 @@
 //! The server child is replaced when the desktop moves to another session and when something goes
 //! wrong with it. If each child opened the port itself, any local program could take it in between
 //! and keep the owner out, and whoever connected at that moment was refused. So the service opens
-//! the port and gives every child the same socket. A connection that arrives while there is no
-//! child waits in the queue of the kernel, and the next child serves it.
+//! the port. A connection that arrives while there is no child waits in the queue of the kernel, and
+//! the next child serves it.
 //!
-//! The service never accepts a connection. It opens the port only while a password is stored. Who
-//! may come in is decided by the child, with the password that the service gave it.
+//! On Windows every child gets the same socket. On Linux the child belongs to the user of the desktop,
+//! who could keep that socket for good, so the service gives it the accepted connections instead.
+//!
+//! The service reads nothing from a connection. It opens the port only while a password is stored.
+//! Who may come in is decided by the child, with the password that the service gave it.
 
-use hbb_common::log;
+use hbb_common::{
+    config::{self, Config},
+    log,
+};
 use std::{
     io,
     net::TcpListener,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 const RETRY: Duration = Duration::from_secs(5);
+/// Others can have a copy of a socket that was closed here, and give it up a moment later.
+#[cfg(target_os = "linux")]
+const REOPENING: Duration = Duration::from_secs(5);
 const REPORT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DoorState {
-    Open,
-    NoPassword,
+    Open = 1,
+    NoPassword = 2,
     /// Another program has the port, or the system refuses it.
-    Unavailable,
+    Unavailable = 3,
+}
+
+#[cfg(target_os = "linux")]
+impl DoorState {
+    pub(crate) fn from_byte(byte: u8) -> Option<Self> {
+        [Self::Open, Self::NoPassword, Self::Unavailable]
+            .into_iter()
+            .find(|state| *state as u8 == byte)
+    }
+}
+
+/// Whether anybody may connect at all: there is a password, and the program does not only connect to
+/// others.
+pub(crate) fn is_wanted() -> bool {
+    Config::has_permanent_password() && !config::is_outgoing_only()
 }
 
 #[derive(Default)]
 pub(crate) struct Door {
-    listener: Option<TcpListener>,
+    listener: Option<Arc<TcpListener>>,
     has_password: bool,
     next_attempt: Option<Instant>,
     next_report: Option<Instant>,
+    /// Until then, every call of `follow` tries again.
+    #[cfg(target_os = "linux")]
+    reopening_until: Option<Instant>,
 }
 
 impl Door {
+    /// Begins with a port that is open already.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with(listener: Option<TcpListener>) -> Self {
+        Self {
+            listener: listener.map(Arc::new),
+            ..Self::default()
+        }
+    }
+
+    /// Gives up a socket that is not the right one any more. `follow` opens the next.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn reopen(&mut self, now: Instant) {
+        self.listener = None;
+        self.next_attempt = None;
+        self.reopening_until = Some(now + REOPENING);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn is_reopening(&self, now: Instant) -> bool {
+        self.listener.is_none() && self.reopening_until.is_some_and(|until| now < until)
+    }
+
     /// Opens the port when there is a password, and closes it when there is none. Returns whether
     /// that changed anything. The child that runs has no use then: it has no socket, or one that
     /// must not stay open.
@@ -48,6 +98,10 @@ impl Door {
         self.has_password = has_password;
         if !has_password {
             self.next_attempt = None;
+            #[cfg(target_os = "linux")]
+            {
+                self.reopening_until = None;
+            }
             return self.listener.take().is_some();
         }
         if self.listener.is_some() || self.next_attempt.is_some_and(|attempt| now < attempt) {
@@ -56,11 +110,13 @@ impl Door {
         match open() {
             Ok(listener) => {
                 log::info!("The service holds the public port open");
-                self.listener = Some(listener);
+                self.listener = Some(Arc::new(listener));
                 self.next_attempt = None;
                 self.next_report = None;
                 true
             }
+            #[cfg(target_os = "linux")]
+            Err(_) if self.is_reopening(now) => false,
             Err(err) => {
                 self.next_attempt = Some(now + RETRY);
                 if self.next_report.map_or(true, |report| now >= report) {
@@ -75,7 +131,7 @@ impl Door {
         }
     }
 
-    pub(crate) fn listener(&self) -> Option<&TcpListener> {
+    pub(crate) fn listener(&self) -> Option<&Arc<TcpListener>> {
         self.listener.as_ref()
     }
 
@@ -89,11 +145,13 @@ impl Door {
 }
 
 /// A port that is reserved for us in the system.
+#[cfg(any(windows, test))]
 #[derive(Default)]
 pub(crate) struct ReservedPort {
     failing_since: Option<Instant>,
 }
 
+#[cfg(any(windows, test))]
 impl ReservedPort {
     const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -165,6 +223,35 @@ mod tests {
         let mut greeting = [0; 5];
         served.read_exact(&mut greeting).await.unwrap();
         assert_eq!(&greeting, b"hello");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_port_that_does_not_fit_any_more_is_opened_anew() {
+        let now = Instant::now();
+        let mut door = Door::with(Some(open(0).unwrap()));
+        let port = door.listener().unwrap().local_addr().unwrap().port();
+        // systemd still has it for a moment.
+        let copy = door.listener().unwrap().try_clone().unwrap();
+        door.reopen(now);
+        for _ in 0..3 {
+            assert!(!door.follow(true, now, || open(port)));
+            assert!(door.is_reopening(now));
+        }
+        drop(copy);
+        assert!(door.follow(true, now, || open(port)));
+        assert!(!door.is_reopening(now));
+
+        // Without a password nothing is opened, and nobody waits for it.
+        door.reopen(now);
+        assert!(!door.follow(false, now, || panic!("opened without a password")));
+        assert!(!door.is_reopening(now));
+
+        // Somebody else has it. This does not go on for ever.
+        door.reopen(now);
+        let later = now + REOPENING;
+        assert!(!door.follow(true, later, || Err(io::ErrorKind::AddrInUse.into())));
+        assert!(!door.follow(true, later, || panic!("tried again without a pause")));
     }
 
     #[test]

@@ -6200,6 +6200,23 @@ impl PeerConfig {
         Ok(record.peer_id)
     }
 
+    /// The id of the computer at `address`. It is the one that is saved already, however its address
+    /// was written then, and otherwise the canonical form.
+    pub fn id_of(address: &str) -> String {
+        use crate::direct_address::canonical;
+        let Some(name) = canonical(address) else {
+            return address.to_owned();
+        };
+        let saved = Self::get_vec_id_modified_time_path(&None);
+        let mut ids = saved.into_iter().map(|(id, _, _)| id);
+        let same: Vec<String> = ids
+            .by_ref()
+            .filter(|id| id == address || canonical(id).as_ref() == Some(&name))
+            .collect();
+        let exact = same.iter().find(|id| *id == address);
+        exact.or(same.first()).cloned().unwrap_or(name)
+    }
+
     // The number of peers to load in the first round when showing the peers card list in the main window.
     // When there're too many peers, loading all of them at once will take a long time.
     // We can load them in two rouds, the first round loads the first 100 peers, and the second round loads the rest.

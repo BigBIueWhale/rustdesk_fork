@@ -1,9 +1,9 @@
 use super::{
-    windows_restarts::{Restarts, Silence},
+    restarts::{Restarts, Silence},
     CursorData, ResultType,
 };
 use crate::{
-    direct_service::door::{Door, ReservedPort},
+    direct_service::door::{self, Door, ReservedPort},
     ipc,
 };
 use hbb_common::{
@@ -2617,10 +2617,9 @@ impl WindowsServerChild {
         stop_latched: &AtomicBool,
         status_transition: &Mutex<()>,
     ) {
-        let has_password = Config::has_permanent_password();
         let port = &mut self.port;
         let open = || port_reservation::open_public_port(port);
-        if self.door.follow(has_password, Instant::now(), open) {
+        if self.door.follow(door::is_wanted(), Instant::now(), open) {
             // A child gets the port only when it starts, and must not keep one that is closed. If
             // the password was cleared, that ends the sessions, as every change of it does.
             self.stop(true, None).await;
@@ -5255,7 +5254,6 @@ pub fn is_process_consent_running() -> ResultType<bool> {
 }
 
 pub struct WakeLock(u32);
-// Failed to compile keepawake-rs on i686
 impl WakeLock {
     pub fn new(display: bool, idle: bool, sleep: bool) -> Self {
         let mut flag = ES_CONTINUOUS;

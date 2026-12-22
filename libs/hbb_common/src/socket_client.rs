@@ -70,6 +70,9 @@ fn reachable_form(address: IpAddr, port: u16) -> SocketAddr {
     (address.to_canonical(), port).into()
 }
 
+/// Whoever answers for a name must not make this computer connect to hundreds of others.
+const MOST_ADDRESSES: usize = 10;
+
 /// IPv4 and IPv6 in turns, so that a network with only one of them is found out early.
 fn taking_turns(addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
     let starts_with_ipv4 = addresses.first().is_some_and(SocketAddr::is_ipv4);
@@ -83,6 +86,7 @@ fn taking_turns(addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
         in_turns.extend(second.next());
     }
     in_turns.extend(second);
+    in_turns.truncate(MOST_ADDRESSES);
     in_turns
 }
 
@@ -157,6 +161,15 @@ mod tests {
         ] {
             assert_eq!(taking_turns(written(&found)), written(&tried));
         }
+    }
+
+    #[test]
+    fn a_name_with_many_addresses_leads_to_a_few_of_both_families() {
+        let many = |address: IpAddr| (1..100).map(move |port| SocketAddr::from((address, port)));
+        let found = many(std::net::Ipv6Addr::LOCALHOST.into()).chain(many(Ipv4Addr::LOCALHOST.into()));
+        let tried = taking_turns(found.collect());
+        assert_eq!(tried.len(), MOST_ADDRESSES);
+        assert_eq!(tried.iter().filter(|address| address.is_ipv4()).count(), MOST_ADDRESSES / 2);
     }
 
     #[tokio::test]

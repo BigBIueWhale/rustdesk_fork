@@ -22,7 +22,7 @@ use std::{
     ffi::c_void,
     ops::Deref,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc, Arc, Condvar, Mutex, RwLock,
     },
 };
@@ -156,6 +156,8 @@ enum ViewerKeyingError {
     CredentialDerivation,
     UnsupportedTransport,
     Handshake(hbb_common::cpace::HandshakeError),
+    /// The session waits so long before it proves the password again (`LostProofs`).
+    Silent(Duration),
 }
 
 impl ViewerKeyingError {
@@ -196,6 +198,14 @@ impl std::fmt::Display for ViewerKeyingError {
             // flood of strangers at the other computer.
             Self::Handshake(hbb_common::cpace::HandshakeError::Io) => {
                 "The connection was lost while it was being established. Please try again."
+            }
+            // Here too.
+            Self::Silent(pause) => {
+                return write!(
+                    formatter,
+                    "The remote computer gave no answer after the password was proved to it, several times. Each proof lets a false computer try one password, so this window waits. It tries again in {} minutes. To try now, open a new connection.",
+                    pause.as_secs() / 60 + 1
+                );
             }
             // The viewer tries again by itself here too.
             Self::Handshake(hbb_common::cpace::HandshakeError::Paused(seconds)) => {
@@ -534,12 +544,20 @@ impl Client {
             }
         }
 
-        // to-do: remember the port for each peer, so that we can retry easier
+        if let Some(pause) = lch.read().unwrap().lost_proofs.pause(std::time::Instant::now()) {
+            return Err(ViewerKeyingError::Silent(pause).into());
+        }
+
         let mut stream = connect_tcp_local(peer, None, CONNECT_TIMEOUT)
             .await
             .context(Unreachable)?;
         let ticket = LocalConfig::get_ticket(&id);
-        let keyed = Self::key_initiator(&derived_prs, ticket, &mut stream).await;
+        let mut has_proved = false;
+        let keyed = Self::key_initiator(&derived_prs, ticket, &mut stream, &mut has_proved).await;
+        if has_proved {
+            let lost_proofs = &mut lch.write().unwrap().lost_proofs;
+            lost_proofs.note(keyed.is_ok(), std::time::Instant::now());
+        }
         if matches!(keyed, Err(WRONG)) {
             lch.write().unwrap().refused_prs = derived_prs.clone();
         }
@@ -601,6 +619,7 @@ impl Client {
         prs: &str,
         ticket: Option<hbb_common::cpace::Ticket>,
         conn: &mut Stream,
+        has_proved: &mut bool,
     ) -> Result<Option<hbb_common::cpace::Ticket>, ViewerKeyingError> {
         if prs.is_empty() {
             return Err(ViewerKeyingError::MissingCredential);
@@ -609,7 +628,7 @@ impl Client {
             let Some(fs) = conn.as_framed_tcp_mut() else {
                 return Err(ViewerKeyingError::UnsupportedTransport);
             };
-            hbb_common::cpace::run_initiator_with_ticket(fs, prs, ticket)
+            hbb_common::cpace::run_viewer(fs, prs, ticket, has_proved)
                 .await
                 .map_err(ViewerKeyingError::Handshake)?
         };
@@ -1405,7 +1424,7 @@ impl VideoHandler {
         let format = format.unwrap_or(self.decoder.format());
         self.decoder = Decoder::new(format, None);
         // The next picture makes it anew. The display may have been left for good.
-        self.rgb.raw = Vec::new();
+        self.rgb.clear();
     }
 
 }
@@ -1485,6 +1504,39 @@ pub(crate) enum ViewModeChange {
     ShowMyCursor(bool),
 }
 
+/// The proofs of the password that led to no connection, one after the other.
+///
+/// Each of them lets the other side try one password. A false computer that says nothing afterwards, or
+/// asks to come back later, would be asked again by a forgotten window all day.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct LostProofs {
+    count: u32,
+    last: Option<std::time::Instant>,
+}
+
+impl LostProofs {
+    /// So many are what a bad network can cause.
+    const FEW: u32 = 5;
+    const PAUSE: Duration = Duration::from_secs(300);
+
+    fn note(&mut self, was_right: bool, now: std::time::Instant) {
+        *self = match was_right {
+            true => Self::default(),
+            false => Self {
+                count: self.count.saturating_add(1),
+                last: Some(now),
+            },
+        };
+    }
+
+    /// How long this session still waits before it proves the password again.
+    fn pause(&self, now: std::time::Instant) -> Option<Duration> {
+        let last = self.last.filter(|_| self.count >= Self::FEW)?;
+        let rest = Self::PAUSE.checked_sub(now.duration_since(last))?;
+        (!rest.is_zero()).then_some(rest)
+    }
+}
+
 /// Login config handler for [`Client`].
 #[derive(Default)]
 pub struct LoginConfigHandler {
@@ -1511,6 +1563,7 @@ pub struct LoginConfigHandler {
     /// of its address. The saved one stays on the disk, because anybody on the way can forge such an
     /// answer, and a good password may be stored nowhere else.
     pub(crate) refused_prs: String,
+    pub(crate) lost_proofs: LostProofs,
     pub remember: bool,
     config: PeerConfig,
     /// Why the saved settings of this host could not be read. The session then starts with the
@@ -2686,7 +2739,26 @@ impl Default for VideoMailboxState {
     }
 }
 
+/// The size of a frame before it is decoded.
+fn encoded_len(frame: &VideoFrame) -> usize {
+    use hbb_common::message_proto::video_frame::Union::*;
+    match &frame.union {
+        Some(Vp8s(f) | Vp9s(f) | Av1s(f) | H264s(f) | H265s(f)) => f.frames.iter().map(|f| f.data.len()).sum(),
+        _ => 0,
+    }
+}
+
 impl VideoMailboxState {
+    fn queued_bytes(&self) -> usize {
+        self.work
+            .iter()
+            .map(|work| match work {
+                VideoWork::Frame(queued) => encoded_len(&queued.frame),
+                VideoWork::Control(_) => 0,
+            })
+            .sum()
+    }
+
     fn clear_frames(&mut self) {
         self.work
             .retain(|work| matches!(work, VideoWork::Control(_)));
@@ -2807,7 +2879,9 @@ impl VideoMailboxSender {
             return VideoFrameAdmission::RefreshRequired;
         }
 
-        if state.frame_count >= VIDEO_FRAME_QUEUE_CAPACITY {
+        if state.frame_count >= VIDEO_FRAME_QUEUE_CAPACITY
+            || state.queued_bytes() + encoded_len(&frame) > scrap::codec::MAX_NATIVE_VIDEO_BATCH_BYTES
+        {
             let open = state.invalidate_frames();
             drop(state);
             if !open {
@@ -3267,21 +3341,72 @@ impl Drop for OwnedVideoThread {
     }
 }
 
+/// The sentence that stands for the picture of a display that cannot be shown.
+struct NoPicture<'a, T: InvokeUiSession> {
+    session: &'a Session<T>,
+    display: usize,
+    text: Option<String>,
+    /// How much of `scrap::picture_memory` has to be free before the display is worth another try, or zero.
+    /// The viewer's loop then asks for a new frame.
+    wanted_memory: Arc<AtomicUsize>,
+}
+
+impl<T: InvokeUiSession> NoPicture<'_, T> {
+    const TYPE: &'static str = "custom-nook-nocancel-hasclose";
+    const TITLE: &'static str = "No picture";
+
+    /// Says that a picture of this size cannot be shown, if that is what `error` means, and frees what it had taken.
+    /// The next one would fail in the same way, so the caller does not ask for it.
+    fn explain(&mut self, error: &hbb_common::anyhow::Error, handler: &mut VideoHandler) -> bool {
+        let display = self.display + 1;
+        let (text, missing) = match error.downcast_ref::<scrap::Error>() {
+            // The host sends a key frame by itself when the resolution changes.
+            Some(scrap::Error::FrameTooLarge) => {
+                (format!("The resolution of display {{{display}}} is too high to be shown. Choose a lower one."), None)
+            }
+            Some(scrap::Error::NoMemory { missing }) => {
+                (format!("There is not enough memory to show display {{{display}}}. Show fewer displays, or choose a lower resolution."), Some(*missing))
+            }
+            _ => return false,
+        };
+        handler.reset(None);
+        if self.text.as_ref() != Some(&text) {
+            self.end();
+            log::warn!("{text} {error}");
+            self.session.msgbox(Self::TYPE, Self::TITLE, &text, "");
+            self.text = Some(text);
+        }
+        let wanted = missing.map_or(0, |missing| scrap::picture_memory::room().saturating_add(missing));
+        self.wanted_memory.store(wanted, Ordering::Relaxed);
+        true
+    }
+
+    /// There is a picture again, or the display starts anew.
+    fn end(&mut self) {
+        self.wanted_memory.store(0, Ordering::Relaxed);
+        if let Some(text) = self.text.take() {
+            self.session.ui_handler.cancel_msgbox(&format!("{}-{}-{text}-", Self::TYPE, Self::TITLE));
+        }
+    }
+}
+
 /// Start video thread.
 ///
 /// # Arguments
 ///
-/// * `video_callback` - The callback for video frame. Being called when a video frame is ready.
+/// * `video_callback` - The callback for video frame. Being called when a video frame is ready. It fails if there is no
+///   memory to show it.
 pub(crate) fn start_video_thread<F, T>(
     session: Session<T>,
     display: usize,
     video_receiver: VideoMailboxReceiver,
     fps: Arc<RwLock<Option<usize>>>,
     chroma: Arc<RwLock<Option<Chroma>>>,
+    wanted_memory: Arc<AtomicUsize>,
     video_callback: F,
 ) -> std::thread::JoinHandle<()>
 where
-    F: 'static + FnMut(usize, &mut scrap::ImageRgb, *mut c_void, bool) + Send,
+    F: 'static + FnMut(usize, &mut scrap::ImageRgb, *mut c_void, bool) -> scrap::Result<()> + Send,
     T: InvokeUiSession,
 {
     let mut video_callback = video_callback;
@@ -3293,6 +3418,7 @@ where
         let mut decode_rate = DecodeRate::default();
         let mut decoder_generation = None;
         let mut independent_stage_reported = false;
+        let mut no_picture = NoPicture { session: &session, display, text: None, wanted_memory };
         loop {
             if let Some(data) = video_receiver.recv() {
                 match data {
@@ -3392,12 +3518,18 @@ where
                                                 "RUSTDESK_PRESENTATION_STAGE stage=viewer-independent-decoded display={display} wire_generation={wire_generation} mailbox_generation={generation} wall_ms={wall_ms} receive_to_admit_us={receive_to_admit_us} admit_to_dequeue_us={admit_to_dequeue_us} decode_us={decode_us}"
                                             );
                                         }
-                                        video_callback(
+                                        if let Err(error) = video_callback(
                                             display,
                                             &mut handler.rgb,
                                             handler.texture.texture,
                                             pixelbuffer,
-                                        );
+                                        ) {
+                                            no_picture.explain(&error.into(), handler);
+                                            video_receiver.invalidate_generation(generation);
+                                            decoder_generation = None;
+                                            continue;
+                                        }
+                                        no_picture.end();
 
                                         // chroma
                                         if tmp_chroma.is_some() && last_chroma != tmp_chroma {
@@ -3419,7 +3551,9 @@ where
                                 }
                                 Err(e) => {
                                     log::error!("handle video frame error, {}", e);
-                                    if video_receiver.invalidate_generation(generation) {
+                                    if no_picture.explain(&e, handler) {
+                                        video_receiver.invalidate_generation(generation);
+                                    } else if video_receiver.invalidate_generation(generation) {
                                         if let Err(err) = session.refresh_video(display as _) {
                                             log::error!(
                                                 "failed to admit decoder-error recovery for display {display}: {err}"
@@ -3453,6 +3587,7 @@ where
                     }
                     VideoMailboxItem::Control(VideoControl::Reset) => {
                         decoder_generation = None;
+                        no_picture.end();
                         if let Some(handler) = video_handler.as_mut() {
                             handler.reset(None);
                         }
@@ -4991,6 +5126,7 @@ fn connection_error_passes(error: &hbb_common::anyhow::Error) -> bool {
     use hbb_common::cpace::HandshakeError;
     match error.downcast_ref::<ViewerKeyingError>() {
         Some(ViewerKeyingError::Handshake(HandshakeError::Io | HandshakeError::Paused(_))) => true,
+        Some(ViewerKeyingError::Silent(_)) => true,
         Some(_) => false,
         None => !error.is::<NotPossible>(),
     }
@@ -5220,6 +5356,10 @@ mod tests {
                 ConnectionErrorPresentation::Error,
             ),
             (
+                ViewerKeyingError::Silent(Duration::from_secs(300)),
+                ConnectionErrorPresentation::Error,
+            ),
+            (
                 ViewerKeyingError::UnsupportedTransport,
                 ConnectionErrorPresentation::Error,
             ),
@@ -5231,6 +5371,7 @@ mod tests {
                 let passes = matches!(
                     error,
                     ViewerKeyingError::Handshake(HandshakeError::Io | HandshakeError::Paused(_))
+                        | ViewerKeyingError::Silent(_)
                 );
                 assert_eq!(connection_error_passes(&erased), passes, "{error:?}");
             }
@@ -5779,6 +5920,44 @@ mod tests {
                 "unexpected Windows CPU-usage seed policy for {conn_type:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_saved_computer_is_found_however_its_address_is_written() {
+        isolate();
+        // Nothing is saved, so the address gets its usual form.
+        assert_eq!(PeerConfig::id_of("[2001:DB8::51]:21118"), "2001:db8::51");
+        // This is how an earlier version saved it.
+        let saved = "192.0.2.51:21118";
+        PeerConfig::default().store(saved).unwrap();
+        for address in ["192.0.2.51", saved, "::ffff:192.0.2.51"] {
+            assert_eq!(PeerConfig::id_of(address), saved);
+        }
+        assert_eq!(PeerConfig::id_of("192.0.2.51:443"), "192.0.2.51:443");
+        // Whoever has saved both keeps both.
+        PeerConfig::default().store("192.0.2.51").unwrap();
+        for id in ["192.0.2.51", saved] {
+            assert_eq!(PeerConfig::id_of(id), id);
+        }
+        assert_eq!(PeerConfig::id_of("no address"), "no address");
+    }
+
+    #[test]
+    fn a_computer_that_stays_silent_gets_a_few_proofs_and_then_one_at_a_time() {
+        let start = std::time::Instant::now();
+        let mut lost = LostProofs::default();
+        let mut proofs = 0;
+        // The window tries again every 30 seconds, all day.
+        for round in 0..24 * 120 {
+            let now = start + Duration::from_secs(30) * round;
+            if lost.pause(now).is_none() {
+                proofs += 1;
+                lost.note(false, now);
+            }
+        }
+        assert!((280..=295).contains(&proofs), "{proofs}");
+        lost.note(true, start);
+        assert!(lost.pause(start).is_none());
     }
 
     #[test]

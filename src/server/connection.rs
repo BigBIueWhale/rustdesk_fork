@@ -107,8 +107,6 @@ use std::{
         Condvar, Mutex as StdMutex, OnceLock,
     },
 };
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-use system_shutdown;
 // R-F1/R-D6/R-S5/R-A9: port-forward/RDP relay tuning. The R-T3 writer-task refactor removed the old
 // SEND_TIMEOUT_*/H1 consts, so the sealed tunnel loop carries its own. SEND bounds a write to the
 // LOCAL target socket (a stuck local service must not stall the relay); IDLE tears down a silent
@@ -6787,6 +6785,10 @@ impl Connection {
                                     continue;
                                 }
                                 let msg_in = if conn.is_authed_remote_conn() {
+                                    #[cfg(target_os = "android")]
+                                    if wire::tells_of_copy(&msg_in) && conn.can_sub_clipboard_service() {
+                                        crate::clipboard::android_host::viewer_copied();
+                                    }
                                     // Parts of a clip or a list of files. Together they are a message
                                     // like every other.
                                     match conn.clips_in.receive(msg_in) {
@@ -9470,6 +9472,14 @@ impl Connection {
                     }
                     self.update_auto_disconnect_timer();
                 }
+                #[cfg(target_os = "android")]
+                Some(message::Union::ClipboardNews(news))
+                    if news.kind.enum_value() == Ok(clipboard_news::Kind::Wanted) =>
+                {
+                    if self.is_authed_remote_conn() && self.can_sub_clipboard_service() {
+                        crate::clipboard::android_host::look();
+                    }
+                }
                 Some(message::Union::Clipboard(cb)) => {
                     // R-S19: the host clipboard is Remote-only. Only a Remote session keeps
                     // self.clipboard, and this sink also checks the type itself.
@@ -10284,17 +10294,7 @@ impl Connection {
                     Some(misc::Union::RestartRemoteDevice(_)) => {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         if self.restart {
-                            // force_reboot, not work on linux vm and macos 14
-                            #[cfg(any(target_os = "linux", target_os = "windows"))]
-                            match system_shutdown::force_reboot() {
-                                Ok(_) => log::info!("Restart by the peer"),
-                                Err(e) => log::error!("Failed to restart: {}", e),
-                            }
-                            #[cfg(any(target_os = "linux", target_os = "macos"))]
-                            match system_shutdown::reboot() {
-                                Ok(_) => log::info!("Restart by the peer"),
-                                Err(e) => log::error!("Failed to restart: {}", e),
-                            }
+                            crate::platform::restart_computer();
                         }
                     }
                     Some(misc::Union::AudioFormat(format)) => {
@@ -13961,6 +13961,10 @@ async fn start_ipc(
             let uid = uid_for_username(&username).await?;
             user = Some((uid, username));
             args = vec!["--cm-no-ui"];
+        } else if headless_service_user && crate::platform::linux::serves_without_desktop() {
+            // Its window needs a screen, but the owner's files do not.
+            user = Some((current_euid().to_string(), String::new()));
+            args = vec!["--cm-no-ui"];
         }
         #[cfg(target_os = "linux")]
         let cm_uid: Option<u32> = match &user {
@@ -15090,7 +15094,8 @@ mod raii {
             use std::sync::Once;
             static _ONCE: Once = Once::new();
             _ONCE.call_once(|| {
-                shutdown_hooks::add_shutdown_hook(connection_shutdown_hook);
+                // It cannot fail for the first few functions.
+                let _ = unsafe { hbb_common::libc::atexit(connection_shutdown_hook) };
             });
         }
 

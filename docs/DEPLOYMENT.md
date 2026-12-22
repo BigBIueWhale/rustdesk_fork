@@ -39,7 +39,8 @@ The program listens on **TCP port 21118**, IPv4 and IPv6, and on nothing else.
 - *Firewall of the host:* `sudo ufw allow 21118/tcp`. To allow only your own network:
   `sudo ufw allow from 192.0.2.0/24 to any port 21118 proto tcp`.
 - *Router:* for IPv4, forward TCP port 21118 to the host. For IPv6, the host has an address of its own, and most routers have to
-  be told to let connections to it in. No UDP is needed.
+  be told to let connections to it in. Some let them in already, so a host that IPv4 hides behind the router can be reachable by
+  IPv6. No UDP is needed.
 
 It is made to stand in the open internet. A firewall that lets in only addresses you know makes it still safer.
 

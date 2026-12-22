@@ -448,6 +448,12 @@ readonly -a ANDROID_EMULATOR_FIXED_ARCHIVE_ARGS=(
     "$SIZE_ANDROID_EMULATOR_SYSTEM_IMAGE_X86_64"
     "$SHA256_ANDROID_EMULATOR_SYSTEM_IMAGE_X86_64"
     "dl.google.com"
+    --entry
+    "x86_64-36_r02.zip"
+    "https://dl.google.com/android/repository/sys-img/android/x86_64-36_r02.zip"
+    "$SIZE_ANDROID_16_SYSTEM_IMAGE_X86_64"
+    "$SHA256_ANDROID_16_SYSTEM_IMAGE_X86_64"
+    "dl.google.com"
 )
 readonly -a RUST_ANDROID_X86_FIXED_ARCHIVE_ARGS=(
     --entry
@@ -5415,11 +5421,10 @@ verify_pub_cache_resolution() {
         [ "$authority_lock" = "$(sha256sum /tmp/project/pubspec.lock | awk "{print \$1}")" ]
 
         git_specs=(
-          "dash_chat_2|bd6b5b41254e57c5bcece202ebfb234de63e6487|.|https://github.com/rustdesk-org/Dash-Chat-2"
           "dynamic_layouts|24cb88413fa5181d949ddacbb30a65d5c459e7d9|.|https://github.com/rustdesk-org/dynamic_layouts.git"
           "window_size|eb3964990cf19629c89ff8cb4a37640c7b3d5601|plugins/window_size|https://github.com/google/flutter-desktop-embedding.git"
         )
-        [ "${#git_specs[@]}" -eq 3 ]
+        [ "${#git_specs[@]}" -eq 2 ]
         for spec in "${git_specs[@]}"; do
             IFS="|" read -r package resolved package_path url <<<"$spec"
             checkouts=(/online/pub-cache/git/*-"$resolved")

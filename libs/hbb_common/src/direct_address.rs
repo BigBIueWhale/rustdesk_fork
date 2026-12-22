@@ -1,7 +1,8 @@
 //! The address of a computer as people write it: IPv4, IPv6 or a host name, each with or without a
 //! port. `isDirectAddress` in Dart accepts the same, and both are tested with the same examples.
 
-use std::net::{Ipv4Addr, Ipv6Addr};
+use crate::config::DIRECT_PORT;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// A name of 253 bytes with its final dot and the longest port.
 const MAX_BYTES: usize = 260;
@@ -53,6 +54,26 @@ impl DirectAddress {
 
 pub fn is_direct_address(address: &str) -> bool {
     DirectAddress::parse(address).is_some()
+}
+
+/// The one way to write `address`, under which its computer is saved: without the usual port, IPv6 in
+/// its shortest form, and names in small letters.
+pub fn canonical(address: &str) -> Option<String> {
+    let DirectAddress { host, port } = DirectAddress::parse(address)?;
+    let (numbers, zone) = match host.split_once('%') {
+        Some((numbers, zone)) => (numbers, Some(zone)),
+        None => (host.as_str(), None),
+    };
+    let host = match (numbers.parse::<IpAddr>(), zone) {
+        (Ok(numbers), None) => numbers.to_canonical().to_string(),
+        (Ok(numbers), Some(zone)) => format!("{numbers}%{zone}"),
+        (Err(_), _) => host.to_ascii_lowercase(),
+    };
+    Some(match port.filter(|port| i32::from(*port) != DIRECT_PORT) {
+        Some(port) if host.contains(':') => format!("[{host}]:{port}"),
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    })
 }
 
 pub fn parse_port(port: &str) -> Option<u16> {
@@ -169,6 +190,26 @@ mod tests {
             let host = host.to_owned();
             assert_eq!(DirectAddress::parse(address), Some(DirectAddress { host, port }));
         }
+    }
+
+    #[test]
+    fn a_computer_has_one_name() {
+        for (written, name) in [
+            ("2001:DB8:0:0::1", "2001:db8::1"),
+            ("[2001:db8::1]:21118", "2001:db8::1"),
+            ("[2001:db8::1]:0443", "[2001:db8::1]:443"),
+            ("192.0.2.1:21118", "192.0.2.1"),
+            ("::ffff:192.0.2.1", "192.0.2.1"),
+            ("[::ffff:192.0.2.1]:443", "192.0.2.1:443"),
+            ("FE80::0:1%Eth0", "fe80::1%Eth0"),
+            ("[fe80::1%eth0]:443", "[fe80::1%eth0]:443"),
+            ("Office.Example:21118", "office.example"),
+            ("office:443", "office:443"),
+        ] {
+            assert_eq!(canonical(written).as_deref(), Some(name));
+            assert_eq!(canonical(name).as_deref(), Some(name));
+        }
+        assert_eq!(canonical("127.1"), None);
     }
 
     #[test]

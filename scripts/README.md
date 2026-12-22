@@ -272,7 +272,9 @@ every file that is in place against its pin.
 | [run-named-tests.py](./run-named-tests.py), [run-windows-rust-check.py](./run-windows-rust-check.py) | the guest part of these two modes |
 | [smoke-flutter-peer-presentation.sh](./smoke-flutter-peer-presentation.sh) | two real programs, host and viewer, measured on the screen of the viewer |
 | [apple-conform-check.sh](./apple-conform-check.sh) | type check for macOS and iOS, as far as Linux can |
-| [audit.sh](./audit.sh), [dart-audit.sh](./dart-audit.sh), [native-codec-watch.sh](./native-codec-watch.sh) | known holes in Rust and Dart packages; pins of the libraries in C |
+| [known-holes](./known-holes) | compares the Rust and Dart packages with the holes that are publicly known today, and says how far the origins of our own copies and of Git packages have moved on; needs the network |
+| [native-codec-watch.sh](./native-codec-watch.sh) | pins of the libraries in C |
+| [audit.sh](./audit.sh), [dart-audit.sh](./dart-audit.sh) | the scanners of before, whose databases have expired |
 | [package-identity.py](./package-identity.py), [fork-version.sh](./fork-version.sh) | [versions](../docs/VERSIONING.md) |
 | [gen-android-keystore.sh](./gen-android-keystore.sh) | a new [signing key](../docs/ANDROID-SIGNING-RECOVERY.md) for Android |
 | [stage-flutter-engine-sources.sh](./stage-flutter-engine-sources.sh) | the sources of the patched Flutter engine for Linux |

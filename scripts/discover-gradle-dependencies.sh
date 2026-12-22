@@ -134,6 +134,8 @@ printf 'org.gradle.dependency.verification=lenient\n' >"$GRADLE_USER_HOME/gradle
 cd flutter
 # No native library is present: which files Gradle resolves does not depend on it.
 logged application flutter build apk --release --target-platform android-arm64 --split-per-abi
+# Flutter copies assets with the read-only mode of the Pub cache and cannot replace them in the next build.
+chmod -R u+w build
 # The runtime test application and its test package resolve the x86_64 engine and test libraries.
 (cd android && logged test-application ./gradlew --no-daemon -Ptarget-platform=android-x64 \
     "-Pflutter.androidSdkRoot=$SDK" "-Pflutter.installedNdkVersions=$NDK_REVISION" \

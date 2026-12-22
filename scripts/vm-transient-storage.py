@@ -173,7 +173,7 @@ def storage_limits(profile, memory_mib):
         require(memory_mib == 10240, 'viewer suspension requires its 10 GiB guest')
         # Retained-app, single-lifecycle replay: one GiB beside the bounded overlay.
         return 6 * GIB, 5 * GIB
-    if profile in ('main-config-key', 'language-selection', 'windows-pointer', 'linux-resource-limits', 'linux-resolution-lifetime', 'fusermount-process', 'linux-service-uid-tests',
+    if profile in ('main-config-key', 'language-selection', 'windows-pointer', 'linux-resolution-lifetime', 'fusermount-process', 'linux-service-uid-tests',
                    'audio-buffer', 'audio-mailbox', 'file-block', 'control-egress',
                    'debian-package-tests'):
         require(memory_mib == 2048, f'{profile} storage profile requires its 2 GiB guest')
@@ -556,12 +556,18 @@ def outside_jobs():
     return held, sorted(waiters)
 
 
+def disturbs(writer, other):
+    """Whether a run that must be alone cannot be active beside the other one. One that only changes
+    the shared inputs disturbs nobody who said that he does not read them."""
+    return not (writer.get('changes_inputs') and other.get('reads_no_inputs'))
+
+
 def misfit(ticket, tickets, used, available, free):
     """Why this run cannot start beside the active ones, whatever the queue order; or None."""
     active = running(tickets)
-    if any(run['writer'] for run in active):
+    if any(run['writer'] and disturbs(run, ticket) for run in active):
         return 'a run that must be alone is active'
-    if ticket['writer'] and active:
+    if ticket['writer'] and any(disturbs(ticket, run) for run in active):
         return 'it must run alone'
     # A launcher of an older commit does not start beside more than one run.
     limit = ticket.get('max_runs', 2)
@@ -718,6 +724,8 @@ def preflight(args):
             'launcher': args.parent, 'helper': os.getpid(), 'label': args.label,
             'checkout': args.checkout,
             'writer': args.writer or args.storage_profile in ALONE_PROFILES,
+            'changes_inputs': args.writer and args.storage_profile not in ALONE_PROFILES,
+            'reads_no_inputs': args.reads_no_inputs,
             'max_runs': MAX_RUNS,
             'memory': args.memory_mib * MIB + OVERHEAD,
             'disk': scratch_limit + DIAGNOSTIC_LIMIT + RESULT_LIMIT})
@@ -1307,7 +1315,7 @@ def main():
                         choices=('standard', 'hbb-common-fs', 'linux-logind', 'cpace-recovery-tests', 'libyuv-port',
                                  'flutter-credential-dialog', 'flutter-dialog-tests', 'flutter-keyboard-layout', 'flutter-locales', 'flutter-divider', 'flutter-password-fields', 'flutter-file-columns', 'flutter-file-progress', 'flutter-peer-search', 'flutter-audio-input', 'linux-service-build',
                                  'ledger-token-count', 'authority-smoke', 'fixed-archive-tests', 'x11-focus', 'x11-key-input', 'linux-parent-libtest',
-                                 'pake-timing', 'pake-allocation', 'main-config-key', 'language-selection', 'windows-pointer', 'linux-resource-limits', 'linux-resolution-lifetime', 'fusermount-process', 'xrandr-acquisition',
+                                 'pake-timing', 'pake-allocation', 'main-config-key', 'language-selection', 'windows-pointer', 'linux-resolution-lifetime', 'fusermount-process', 'xrandr-acquisition',
                                  'linux-service-uid-tests', 'audio-buffer', 'audio-mailbox', 'file-block', 'control-egress',
                                  'linux-service-receiver', 'linux-flutter-build', 'linux-flutter-replay', 'installer-package',
                                  'linux-flutter-engine-prepare', 'linux-flutter-engine-build',
@@ -1320,6 +1328,7 @@ def main():
     parser.add_argument('--label')
     parser.add_argument('--checkout')
     parser.add_argument('--writer', action='store_true')
+    parser.add_argument('--reads-no-inputs', action='store_true')
     parser.add_argument('--slot-fd', type=int)
     parser.add_argument('--root-fd', type=int)
     parser.add_argument('--workspace')

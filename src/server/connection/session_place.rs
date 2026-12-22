@@ -2,12 +2,23 @@
 
 use super::*;
 
-/// A few peers may log in while every place is taken, because the login says whose place they could
-/// take over.
-const MAX_WAITING: usize = 4;
+// Everybody here has proved the password, so these limits stop no attacker. They stop a program
+// that opens connections without end, before it uses up the memory and the descriptors.
 
-/// A viewer sends its login as soon as the connection is keyed.
-pub(super) const WAITING_LOGIN_LIMIT: Duration = Duration::from_secs(10);
+/// Remote control, files, cameras and terminals.
+pub(super) const MAX_SESSIONS: usize = 16;
+
+/// The sessions among them that are not Remote leave some places to it, so that forgotten ones
+/// do not keep the owner from controlling the computer.
+pub(super) const MAX_SESSIONS_BESIDE_REMOTE: usize = 12;
+
+/// A tunnel has a connection for each one that a program opens through it, and a browser opens
+/// many. This is what two viewers can open (`port_forward::MAX_PORT_FORWARD_CONNECTIONS_PROCESS`).
+pub(super) const MAX_TUNNEL_CONNECTIONS: usize = 256;
+
+/// Connections that have not logged in, or wait for a place. The login says which kind of place
+/// they need, and whose they could take over.
+pub(super) const MAX_WAITING: usize = 128;
 
 /// How long a login waits for the session that it replaces to stop.
 const TAKE_OVER_TIMEOUT: Duration = Duration::from_secs(5);
@@ -20,16 +31,28 @@ pub(super) const EARLIER_SESSION: &str = "An earlier session has not ended yet."
 
 struct Place {
     id: i32,
-    /// This connection has none of the `MAX_AUTHED_SESSIONS` places yet.
-    waiting: bool,
+    /// What the connection has a place for, or `None` as long as it waits for one.
+    held_for: Option<AuthConnType>,
     /// The connection that gets this place next, and how it learns of that.
     heir: Option<(i32, oneshot::Sender<()>)>,
 }
 
 static PLACES: StdMutex<Vec<Place>> = StdMutex::new(Vec::new());
 
-fn all_taken(places: &[Place]) -> bool {
-    places.iter().filter(|place| !place.waiting).count() >= MAX_AUTHED_SESSIONS
+fn is_free(places: &[Place], conn_type: AuthConnType) -> bool {
+    let (mut tunnels, mut remotes, mut others) = (0, 0, 0);
+    for held_for in places.iter().filter_map(|place| place.held_for) {
+        match held_for {
+            AuthConnType::PortForward => tunnels += 1,
+            AuthConnType::Remote => remotes += 1,
+            _ => others += 1,
+        }
+    }
+    match conn_type {
+        AuthConnType::PortForward => tunnels < MAX_TUNNEL_CONNECTIONS,
+        AuthConnType::Remote => remotes + others < MAX_SESSIONS,
+        _ => remotes + others < MAX_SESSIONS && others < MAX_SESSIONS_BESIDE_REMOTE,
+    }
 }
 
 /// The number of connections that a peer has keyed, whether or not it has logged in.
@@ -55,23 +78,24 @@ pub(super) struct SessionPlace(i32);
 impl SessionPlace {
     pub(super) fn reserve(id: i32) -> Option<Self> {
         let mut places = PLACES.lock().unwrap();
-        let waiting = all_taken(&places);
-        if waiting && places.iter().filter(|place| place.waiting).count() >= MAX_WAITING {
+        let waiting = places.iter().filter(|place| place.held_for.is_none());
+        if waiting.count() >= MAX_WAITING {
             return None;
         }
         places.push(Place {
             id,
-            waiting,
+            held_for: None,
             heir: None,
         });
         Some(Self(id))
     }
 
+    #[cfg(test)]
     pub(super) fn is_waiting(&self) -> bool {
         let places = PLACES.lock().unwrap();
         places
             .iter()
-            .any(|place| place.id == self.0 && place.waiting)
+            .any(|place| place.id == self.0 && place.held_for.is_none())
     }
 
     /// Returns whether `viewer` may log in here. If it has a session of the same type that no longer
@@ -103,12 +127,14 @@ impl SessionPlace {
             let _ = time::timeout(TAKE_OVER_TIMEOUT, inherited).await;
         }
         let mut places = PLACES.lock().unwrap();
-        let full = all_taken(&places);
+        let free = is_free(&places, conn_type);
         let Some(own) = places.iter_mut().find(|place| place.id == self.0) else {
             return false;
         };
-        own.waiting &= full;
-        !own.waiting
+        if own.held_for.is_none() && free {
+            own.held_for = Some(conn_type);
+        }
+        own.held_for.is_some()
     }
 }
 
@@ -118,11 +144,12 @@ impl Drop for SessionPlace {
         let Some(index) = places.iter().position(|place| place.id == self.0) else {
             return;
         };
-        if let Some((id, heir)) = places.swap_remove(index).heir {
+        let ended = places.swap_remove(index);
+        if let Some((id, heir)) = ended.heir {
             // An heir that has given up is gone, or refuses its login.
             if let Some(place) = places.iter_mut().find(|place| place.id == id) {
                 if heir.send(()).is_ok() {
-                    place.waiting = false;
+                    place.held_for = ended.held_for;
                 }
             }
         }

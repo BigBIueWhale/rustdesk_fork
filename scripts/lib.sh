@@ -39,13 +39,6 @@ ONLINE_STATE_ROOT="$PROJECT_STORAGE/online"
 ONLINE_DIR="${ONLINE_DIR:-$ONLINE_STATE_ROOT/inputs}"
 PINS_FILE="$LIB_DIR/pins.env"
 
-# The stable R-B2 Android signing key lives here by DEFAULT (a gitignored secret under .harness-state,
-# generated ONCE by gen-android-keystore.sh, reused for every release). gen-android-keystore.sh
-# writes to these paths by default. Override with
-# ANDROID_KEYSTORE / ANDROID_KEYSTORE_PASS_FILE only to point at a key kept somewhere else.
-DEFAULT_ANDROID_KEYSTORE="$PROJECT_STORAGE/.harness-state/android-keystore/rustdesk-fork.jks"
-DEFAULT_ANDROID_KEYSTORE_PASS_FILE="$PROJECT_STORAGE/.harness-state/android-keystore/pass"
-
 # ── Logging / failure ─────────────────────────────────────────────────────────
 log()  { printf '\033[0;36m[harness]\033[0m %s\n' "$*" >&2; }
 warn() { printf '\033[0;33m[harness:warn]\033[0m %s\n' "$*" >&2; }

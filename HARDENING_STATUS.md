@@ -12400,10 +12400,14 @@ sandbox implementation and checker-repair history remain in Git.
     disk) names them if they are still there. From then on, older commits cannot run their Flutter modes from this
     checkout. The two SDKs of `online/candidates/flutter-sdk` can be moved to `online/inputs` before, which saves a
     download of 3.5 GB. The Gradle home follows after the native Android libraries were rebuilt.
-  - *Second sources (R-B12).* The Internet Archive's copies of Google's release lists, Scoop Extras `ca07a4b9` and the MD5 in
-    AUR `flutter-bin` `384ab62d` agree with the SDK pins. The first two repeat Google's own digest, so they show
-    that it did not change. How the third was made is not stated. Each file of the 13 new pub.dev archives equals the
-    publishers' Git trees. The Windows engine archive has only Google as its source: **OPEN**.
+  - *First pins (R-B12).* Independently verified: each file of the 13 new pub.dev archives equals the publishers' Git
+    trees. Publisher only, witnessed: both SDK archives and the Windows engine. The Internet Archive's copies of
+    Google's release lists of 2026-11-04 and Scoop Extras `ca07a4b9` of 2026-10-29 repeat the SDK digests, and the MD5 in
+    AUR `flutter-bin` `384ab62d` equals that of the Linux archive. The Windows SDK archive contains all 73 files of the
+    Windows engine archive, by size and CRC-32; the comparison by SHA-256 follows when that archive is on disk.
+    **Accepted residual:** these three are built by Google alone. Rebuilding both SDKs and the Windows engine would need
+    Google's build setup, and a Windows host for the engine. Older pins still say "dual-source" where they mean the
+    publisher's digest and our own download; sorting them into the two classes is **OPEN**.
   - *Android.* Gradle 8.14.7, AGP 8.11.1, Kotlin 2.2.21, Build Tools 35.0.0 and platforms 31, 33, 34 and 36. The application
     keeps compile SDK 34, because no library of the new embedding needs more. Each plugin keeps the level it
     declares; `sqflite_android` and `file_selector_android` need platform 36. Target SDK 33 stays, which AGP 8.11.1's
@@ -12411,6 +12415,39 @@ sandbox implementation and checker-repair history remain in Git.
     configures a CMake build to download one.
   - *Deep links.* Flutter's own handling is off in `AndroidManifest.xml`, where the APK gate requires it, and in the iOS
     `Info.plist`. Links reach Dart through `uni_links` only.
+  - *Renderer (R-F5).* The new engine would draw with Impeller on Windows, Android and macOS. The runner, the
+    secondary windows, `AndroidManifest.xml` and the macOS `Info.plist` select Skia as before; Linux already did, and iOS
+    has always used Impeller. In the engine source of 3.47.9 each setting takes effect; Android also logs that the
+    choice will go away. Before any platform changes, compare pixels at these places: the end of
+    `ui.decodeImageFromPixels` for a software frame (`flutter/lib/models/model.dart:1964`), which with Impeller waits for
+    the upload to the GPU; the scaling filter of the remote picture (`flutter/lib/utils/image.dart:228`), where `high` above
+    ten times and `medium` below may look different; and the hollow cut with `BlendMode.dstOut` inside a
+    `saveLayer` in `flutter/lib/mobile/widgets/floating_mouse.dart:1151`.
+  - *Threads — two sessions under load, OPEN (R-F5).* This Flutter runs Dart on the platform's own thread, on every
+    platform. All windows of a desktop process now share one Dart thread, and a synchronous call into Rust
+    (`SyncReturn` in `src/flutter_ffi.rs`) stops all of them; on Android it stops the main thread. Read from the
+    source, not measured, these can take longer than a few milliseconds:
+    - `session_enter_or_leave`, Linux with the default input source: `rdev::enable_grab` and `disable_grab` each sleep 50 ms on the caller's thread
+      (`rdev` `src/linux/grab.rs:350`). Moving the pointer into or out of a remote picture stops every window for
+      50 ms, and for 100 ms when another session held the keyboard.
+    - `main_init_input_source`, Linux: once per process, 100 ms in `rdev::start_grab_listen`.
+    - `session_set_connect_password`: waits, without a limit, until the session's former network thread and
+      its decoders have ended.
+    - `session_take_latest_rgba`: clones one full software frame in Rust for every picture, 8 MB at 1920x1080 and 33 MB
+      at 3840x2160, and waits for the decoder's lock on it. Android and iOS draw every frame this way.
+    - `session_add_sync`, `main_set_peer_flutter_option_sync`: write a settings file and wait for the disk (`fsync`).
+      The calls that read a peer's settings wait for the disk too, and may rewrite an old file.
+    - `main_get_displays`, `main_get_main_display`: ask the X server or Windows for all monitors. On an installed Windows
+      without a monitor they also plug in a virtual one.
+    - `main_is_installed_daemon`, macOS: compares the installed helper with the one in the application, byte by byte.
+    - `main_get_common_sync`, desktop: a request to the service with a limit of one second. No desktop page calls it.
+    The first one is certain and happens in normal use, so it should be corrected before a Linux release with this
+    Flutter. Then test two sessions under load, each in its own window. If that test fails, the engine can still give
+    Dart a thread of its own on Linux and Windows, and on macOS with a deprecation warning; on Android it refuses.
+  - *Check again with this Flutter:* `RawKeyboardListener` and `RawKeyboard`, which are deprecated
+    (`flutter/lib/main.dart:562`, `flutter/lib/desktop/pages/file_manager_page.dart:1436`); the repeated `terminate` that
+    closes the macOS application (`flutter/lib/common.dart:3028`); and two new defaults of the Apple tools, Swift Package
+    Manager instead of CocoaPods and the `UIScene` life cycle on iOS.
   - *Windows.* Pinned but unproven: no golden image was built with this SDK, and Pub has not checked the
     probe's new lock.
   - *Apple.* This Flutter supports iOS 15 and macOS 12 or later. The projects still say 13.0 and 10.14, so they

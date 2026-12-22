@@ -3466,6 +3466,9 @@ engine_prepare_inputs_before=
 engine_prepare_source_before=
 if [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engine-build ]; then
     [ "$HOST_UID:$HOST_GID" = 1000:1000 ] || fail 'engine candidate consumer requires UID/GID 1000'
+    case "$SHA256_FLUTTER_ENGINE_GRAPH_MANIFEST:$SHA256_FLUTTER_ENGINE_GIT_METADATA_MANIFEST:$SHA256_FLUTTER_ENGINE_SYSROOTS_MANIFEST" in
+        *"$SHA_PENDING"*) fail 'the engine sources of this Flutter version are not acquired or not pinned yet: run scripts/online-fetch.sh --maintenance-stage-flutter-engine-sources and record its values in scripts/pins.env' ;;
+    esac
     verify_committed_test_source "$ENGINE_PREPARE_SOURCE"
     verify_committed_test_source "$ENGINE_RETIREMENT_PATCH"
     verify_committed_test_source "$ENGINE_RETIREMENT_TEST"

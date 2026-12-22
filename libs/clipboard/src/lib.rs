@@ -712,16 +712,6 @@ pub fn served_files(conn_id: i32) -> Option<platform::unix::serv_files::SharedFi
     route_exchange(conn_id)?.lock().unwrap().served_files()
 }
 
-/// Files were copied and `conn_id` was not told.
-#[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
-pub fn retire_file_announcement(conn_id: i32) {
-    if let Some(exchange) = route_exchange(conn_id) {
-        exchange.lock().unwrap().retire_announcement();
-    }
-    #[cfg(target_os = "windows")]
-    release_native_files(conn_id);
-}
-
 /// The file clipboard was withdrawn from a live connection. Returns whether a local paste was
 /// waiting for its peer.
 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -1116,9 +1106,9 @@ mod tests {
             assert!(Arc::ptr_eq(&fetch().unwrap(), &second));
             assert!(Arc::ptr_eq(&served_files(told).unwrap(), &second));
 
-            retire_file_announcement(told);
-            assert!(fetch().is_err());
+            retire_file_exchange(told);
             assert!(served_files(told).is_none());
+            assert!(Arc::ptr_eq(&fetch().unwrap(), &second));
         }
 
         #[test]

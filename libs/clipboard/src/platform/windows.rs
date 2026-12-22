@@ -8,7 +8,7 @@
 use crate::{
     admit_peer_message,
     exchange::{descriptor_format_id, FILE_CONTENTS_FORMAT, FILE_GROUP_DESCRIPTOR_FORMAT},
-    paste_names::check_descriptor_names,
+    paste_names::adapt_descriptor_names,
     send_data, send_data_exclude, ClipboardFile, CliprdrError, CliprdrServiceContext,
     ResultType, ERR_CODE_INVALID_PARAMETER, ERR_CODE_SEND_MSG,
     ERR_CODE_SERVER_FUNCTION_NONE,
@@ -728,15 +728,15 @@ pub fn server_clip_file(
         }
         ClipboardFile::FormatDataResponse {
             msg_flags,
-            format_data,
+            mut format_data,
         } => {
             log::debug!("server_format_data_response called");
-            let checked = if msg_flags == RESPONSE_FAIL {
+            let adapted = if msg_flags == RESPONSE_FAIL {
                 Ok(())
             } else {
-                check_descriptor_names(&format_data)
+                adapt_descriptor_names(&mut format_data)
             };
-            let (msg_flags, format_data) = match checked {
+            let (msg_flags, format_data) = match adapted {
                 Ok(()) => (msg_flags, format_data),
                 Err(reason) => {
                     log::warn!("refused a clipboard file list from conn {conn_id}: {reason}");

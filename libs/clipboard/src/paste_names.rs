@@ -1,21 +1,22 @@
 //! The names a peer gives the files that a paste on Windows is about to create.
 
-use hbb_common::path_style::PathStyle;
+use hbb_common::path_style::{storable_paths, PathStyle};
 
 const DESCRIPTOR_BYTES: usize = 592;
 const DESCRIPTOR_NAME_OFFSET: usize = 72;
 
 /// Explorer creates pasted files at the names in a FILEGROUPDESCRIPTORW, relative to the folder the
 /// user pasted into, and does not reject names that leave it. Unix peers separate components with
-/// `/`, so both separators split a name here.
-pub(crate) fn check_descriptor_names(format_data: &[u8]) -> Result<(), String> {
+/// `/`, so both separators split a name here. Names that Windows cannot store are adapted.
+pub(crate) fn adapt_descriptor_names(format_data: &mut [u8]) -> Result<(), String> {
     let truncated = || "the file list is truncated".to_owned();
     let count = format_data.get(..4).ok_or_else(truncated)?;
     let count = u32::from_le_bytes([count[0], count[1], count[2], count[3]]) as usize;
-    let descriptors = &format_data[4..];
+    let descriptors = &mut format_data[4..];
     if descriptors.len() / DESCRIPTOR_BYTES < count {
         return Err(truncated());
     }
+    let mut names = Vec::new();
     for descriptor in descriptors.chunks_exact(DESCRIPTOR_BYTES).take(count) {
         let name: Vec<u16> = descriptor[DESCRIPTOR_NAME_OFFSET..]
             .chunks_exact(2)
@@ -25,13 +26,26 @@ pub(crate) fn check_descriptor_names(format_data: &[u8]) -> Result<(), String> {
             .iter()
             .position(|unit| *unit == 0)
             .ok_or("a file name is not terminated")?;
-        let name = String::from_utf16(&name[..length])
-            .map_err(|_| "a file name is not valid Unicode".to_owned())?;
-        for component in name.split(['\\', '/']) {
-            PathStyle::Windows
-                .check_name(component)
-                .map_err(|error| error.to_string())?;
+        // Half of a surrogate pair is replaced like any other character that has no meaning.
+        names.push(String::from_utf16_lossy(&name[..length]));
+    }
+    let adapted = storable_paths(
+        names.iter().map(String::as_str),
+        PathStyle::Windows,
+        PathStyle::Windows,
+    )
+    .map_err(|error| error.to_string())?;
+    for (descriptor, name) in descriptors
+        .chunks_exact_mut(DESCRIPTOR_BYTES)
+        .zip(adapted.into_iter().flatten())
+    {
+        let slot = &mut descriptor[DESCRIPTOR_NAME_OFFSET..];
+        let name: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        if name.len() + 2 > slot.len() {
+            return Err("a path is too long".to_owned());
         }
+        slot.fill(0);
+        slot[..name.len()].copy_from_slice(&name);
     }
     Ok(())
 }
@@ -55,13 +69,26 @@ mod tests {
         data
     }
 
-    fn check(name: &str) -> Result<(), String> {
-        check_descriptor_names(&list(&[&name.encode_utf16().collect::<Vec<_>>()]))
+    fn units(name: &str) -> Vec<u16> {
+        name.encode_utf16().collect()
+    }
+
+    /// The list that Explorer gets for `names`.
+    fn pasted(names: &[&str]) -> Result<Vec<u8>, String> {
+        let names: Vec<_> = names.iter().map(|name| units(name)).collect();
+        let names: Vec<_> = names.iter().map(Vec::as_slice).collect();
+        let mut data = list(&names);
+        adapt_descriptor_names(&mut data).map(|()| data)
+    }
+
+    fn expected(names: &[&str]) -> Result<Vec<u8>, String> {
+        let names: Vec<_> = names.iter().map(|name| units(name)).collect();
+        Ok(list(&names.iter().map(Vec::as_slice).collect::<Vec<_>>()))
     }
 
     #[test]
     fn ordinary_names_from_either_system_are_pasted() {
-        assert_eq!(check_descriptor_names(&list(&[])), Ok(()));
+        assert_eq!(pasted(&[]), expected(&[]));
         for name in [
             "report.txt",
             "folder\\nested\\report.txt",
@@ -69,8 +96,48 @@ mod tests {
             "名前.txt",
             ".gitignore",
         ] {
-            assert_eq!(check(name), Ok(()), "{name:?}");
+            assert_eq!(pasted(&[name]), expected(&[name]), "{name:?}");
         }
+    }
+
+    #[test]
+    fn a_name_that_windows_cannot_store_does_not_stop_the_paste() {
+        assert_eq!(
+            pasted(&[
+                "logs",
+                "logs/12:30.log",
+                "src\\aux.c",
+                "ok.txt",
+                "logs/12?30.log"
+            ]),
+            expected(&[
+                "logs",
+                "logs/12_30.log",
+                "src\\aux_.c",
+                "ok.txt",
+                "logs/12_30 (2).log"
+            ])
+        );
+        // Without the changes these would be a drive, a stream, a device or another directory.
+        assert_eq!(
+            pasted(&[
+                "C:evil.dll",
+                "a\\C:evil.dll",
+                "report.txt:stream",
+                "NUL",
+                ".. \\evil.exe"
+            ]),
+            expected(&[
+                "C_evil.dll",
+                "a\\C_evil.dll",
+                "report.txt_stream",
+                "NUL_",
+                ".._\\evil.exe"
+            ])
+        );
+        let mut half_pair = list(&[&[0xd800, u16::from(b':')]]);
+        adapt_descriptor_names(&mut half_pair).unwrap();
+        assert_eq!(Ok(half_pair), expected(&["\u{fffd}_"]));
     }
 
     #[test]
@@ -81,42 +148,29 @@ mod tests {
             "a\\..\\..\\evil.exe",
             "a/../../evil.exe",
             "a/..\\..\\evil.exe",
-            ".. \\evil.exe",
             "..\\",
             "\\Windows\\evil.dll",
             "/evil.exe",
             "\\\\server\\share\\evil.exe",
-            "C:\\Windows\\evil.dll",
-            "C:evil.dll",
-            "a\\C:evil.dll",
-            "report.txt:stream",
             "a\\\\b",
             "folder\\",
-            "a\\NUL",
-            "a\nb",
         ] {
-            assert!(check(name).is_err(), "{name:?}");
+            assert!(pasted(&["good", name]).is_err(), "{name:?}");
         }
     }
 
     #[test]
-    fn every_listed_name_is_checked_and_malformed_lists_are_refused() {
-        let good: Vec<u16> = "good".encode_utf16().collect();
-        let evil: Vec<u16> = "..\\evil".encode_utf16().collect();
-        assert!(check_descriptor_names(&list(&[&good, &good])).is_ok());
-        assert!(check_descriptor_names(&list(&[&good, &evil])).is_err());
-
+    fn malformed_lists_are_refused() {
         let unterminated = vec![u16::from(b'a'); 260];
-        assert!(check_descriptor_names(&list(&[&unterminated])).is_err());
-        assert!(check_descriptor_names(&list(&[&[0xd800, u16::from(b'a')]])).is_err());
+        assert!(adapt_descriptor_names(&mut list(&[&unterminated])).is_err());
 
-        let complete = list(&[&good, &good]);
+        let complete = pasted(&["good", "good.txt"]).unwrap();
         for length in [0, 3, 4, 4 + DESCRIPTOR_BYTES, complete.len() - 1] {
             assert!(
-                check_descriptor_names(&complete[..length]).is_err(),
+                adapt_descriptor_names(&mut complete[..length].to_vec()).is_err(),
                 "{length}"
             );
         }
-        assert!(check_descriptor_names(&u32::MAX.to_le_bytes()).is_err());
+        assert!(adapt_descriptor_names(&mut u32::MAX.to_le_bytes()).is_err());
     }
 }

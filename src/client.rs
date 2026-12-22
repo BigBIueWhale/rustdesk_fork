@@ -681,6 +681,8 @@ impl Client {
             .spawn(move || {
                 let mut handler = ClientClipboardHandler {
                     ctx: None,
+                    #[cfg(feature = "unix-file-copy-paste")]
+                    unannounced_files: None,
                     #[cfg(not(feature = "flutter"))]
                     client_clip_ctx: context,
                 };
@@ -709,6 +711,11 @@ impl Client {
                             log::error!("Clipboard listener stopped with error: {}", err);
                             break;
                         }
+                        #[cfg(feature = "unix-file-copy-paste")]
+                        None => {
+                            handler.announce_files();
+                        }
+                        #[cfg(not(feature = "unix-file-copy-paste"))]
                         None => {}
                     }
                 }
@@ -847,6 +854,9 @@ impl ClipboardState {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 struct ClientClipboardHandler {
     ctx: Option<crate::clipboard::ClipboardContext>,
+    /// The files on the clipboard, until a session may be told about them.
+    #[cfg(feature = "unix-file-copy-paste")]
+    unannounced_files: Option<Vec<String>>,
     #[cfg(not(feature = "flutter"))]
     client_clip_ctx: Option<ClientClipboardContext>,
 }
@@ -882,24 +892,35 @@ impl ClientClipboardHandler {
         }
     }
 
+    /// Returns whether the files on the clipboard were announced.
+    #[cfg(feature = "unix-file-copy-paste")]
+    fn announce_files(&mut self) -> bool {
+        if self.unannounced_files.is_none() || !self.is_file_required() {
+            return false;
+        }
+        let Some(urls) = self.unannounced_files.take() else {
+            return false;
+        };
+        match clipboard::platform::unix::serv_files::list_local_files(&urls) {
+            Ok(files) => {
+                clipboard::announce_files_to_viewers(files, unix_file_clip::get_format_list())
+            }
+            Err(e) => log::error!("Failed to list clipboard files: {}", e),
+        }
+        true
+    }
+
     fn check_clipboard(&mut self) {
         #[cfg(feature = "unix-file-copy-paste")]
-        if let Some(urls) = check_clipboard_files(&mut self.ctx, ClipboardSide::Client, false) {
-            if !urls.is_empty() {
+        {
+            self.unannounced_files = None;
+            if let Some(urls) = check_clipboard_files(&mut self.ctx, ClipboardSide::Client, false) {
                 #[cfg(target_os = "macos")]
                 if crate::clipboard::is_file_url_set_by_rustdesk(&urls) {
                     return;
                 }
-                if self.is_file_required() {
-                    match clipboard::platform::unix::serv_files::list_local_files(&urls) {
-                        Ok(files) => clipboard::announce_files_to_viewers(
-                            files,
-                            unix_file_clip::get_format_list(),
-                        ),
-                        Err(e) => {
-                            log::error!("Failed to list clipboard files: {}", e);
-                        }
-                    }
+                self.unannounced_files = Some(urls);
+                if self.announce_files() {
                     return;
                 }
             }
@@ -4272,6 +4293,8 @@ struct ViewerCommandControl {
 #[derive(Clone)]
 pub(crate) struct ViewerCommandSender {
     commands: hbb_common::tokio::sync::mpsc::Sender<QueuedViewerCommand>,
+    /// One for each file or folder the user selected, however many that are.
+    transfers: hbb_common::tokio::sync::mpsc::UnboundedSender<Data>,
     bytes: Arc<hbb_common::tokio::sync::Semaphore>,
     control: Arc<ViewerCommandControl>,
     limits: ViewerCommandLimits,
@@ -4279,6 +4302,7 @@ pub(crate) struct ViewerCommandSender {
 
 pub(crate) struct ViewerCommandReceiver {
     commands: hbb_common::tokio::sync::mpsc::Receiver<QueuedViewerCommand>,
+    transfers: hbb_common::tokio::sync::mpsc::UnboundedReceiver<Data>,
     control: Arc<ViewerCommandControl>,
     changed: hbb_common::tokio::sync::watch::Receiver<ViewerCommandTerminal>,
     terminal_delivered: bool,
@@ -4292,6 +4316,7 @@ fn viewer_command_channel_with_limits(
     limits: ViewerCommandLimits,
 ) -> (ViewerCommandSender, ViewerCommandReceiver) {
     let (commands, receiver) = hbb_common::tokio::sync::mpsc::channel(limits.capacity);
+    let (transfers, transfer_receiver) = hbb_common::tokio::sync::mpsc::unbounded_channel();
     let (changed, changed_receiver) =
         hbb_common::tokio::sync::watch::channel(ViewerCommandTerminal::Open);
     let control = Arc::new(ViewerCommandControl {
@@ -4303,6 +4328,7 @@ fn viewer_command_channel_with_limits(
     (
         ViewerCommandSender {
             commands,
+            transfers,
             bytes: Arc::new(hbb_common::tokio::sync::Semaphore::new(
                 limits.max_queued_bytes,
             )),
@@ -4311,6 +4337,7 @@ fn viewer_command_channel_with_limits(
         },
         ViewerCommandReceiver {
             commands: receiver,
+            transfers: transfer_receiver,
             control,
             changed: changed_receiver,
             terminal_delivered: false,
@@ -4478,6 +4505,14 @@ impl ViewerCommandSender {
             return Err(ViewerCommandAdmissionError::Failed(failure));
         }
 
+        if matches!(&data, Data::SendFiles(_) | Data::AddJob(_) | Data::ResumeJob(_)) {
+            if commit() && self.transfers.send(data).is_err() {
+                self.set_terminal_locked(&mut terminal, ViewerCommandTerminal::ReceiverGone);
+                return Err(ViewerCommandAdmissionError::ReceiverGone);
+            }
+            return Ok(());
+        }
+
         let command_permit = match self.commands.try_reserve() {
             Ok(permit) => permit,
             Err(hbb_common::tokio::sync::mpsc::error::TrySendError::Full(())) => {
@@ -4587,6 +4622,8 @@ impl ViewerCommandReceiver {
             hbb_common::tokio::select! {
                 biased;
                 _ = self.changed.changed() => {}
+                // First, so that a transfer is known when the command to cancel it arrives.
+                Some(transfer) = self.transfers.recv() => return Some(Ok(transfer)),
                 command = self.commands.recv() => match command {
                     Some(command) => return Some(Ok(command.data)),
                     None => self.mark_producers_gone(),

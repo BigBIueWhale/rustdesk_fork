@@ -984,13 +984,17 @@ impl<T: InvokeUiSession> Session<T> {
         )?)
     }
 
-    /// Checks the names of a transferred item's files against the system that will create them.
-    pub fn check_transferred_files(&self, files: &[FileEntry], is_remote: bool) -> ResultType<()> {
-        path_style::check_listed_files(
+    /// Adapts the names of a transferred item's files to the system that will create them.
+    pub fn adapt_transferred_files(
+        &self,
+        files: &mut [FileEntry],
+        is_remote: bool,
+    ) -> ResultType<()> {
+        Ok(path_style::adapt_listed_files(
             files,
             self.path_style(is_remote),
             self.path_style(!is_remote),
-        )
+        )?)
     }
 
     pub fn get_path_sep(&self, is_remote: bool) -> &'static str {

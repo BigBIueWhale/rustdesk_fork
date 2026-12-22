@@ -93,6 +93,9 @@ mod recording_status_tests;
 ))]
 mod hostile_host_tests;
 
+mod transfer_queue;
+use transfer_queue::{NewTransfer, QueuedTransfer, TransferQueue};
+
 #[derive(Default)]
 struct VideoFrameReceiptTracker {
     last_generation: HashMap<usize, u64>,
@@ -711,6 +714,12 @@ pub struct Remote<T: InvokeUiSession> {
     read_confirmation_checkpoint: Vec<fs::TransferJobMeta>,
     write_confirmation_checkpoint: Vec<fs::TransferJobMeta>,
     remove_jobs: HashMap<i32, RemoveJob>,
+    transfers: TransferQueue,
+    /// The files copied here last, while the host may not be told about them.
+    #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+    unannounced_files: Option<clipboard::ClipboardFile>,
+    #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+    file_clipboard_open_since: Option<Instant>,
     timer: crate::RustDeskInterval,
     last_update_jobs_status: (Instant, HashMap<i32, u64>),
     is_connected: bool,
@@ -1125,6 +1134,11 @@ impl<T: InvokeUiSession> Remote<T> {
             read_confirmation_checkpoint: Vec::new(),
             write_confirmation_checkpoint: Vec::new(),
             remove_jobs: Default::default(),
+            transfers: Default::default(),
+            #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+            unannounced_files: None,
+            #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+            file_clipboard_open_since: None,
             timer: crate::rustdesk_interval(time::interval(SEC30)),
             last_update_jobs_status: (Instant::now(), Default::default()),
             is_connected: false,
@@ -1546,6 +1560,13 @@ impl<T: InvokeUiSession> Remote<T> {
                                 }
                             }
                         }
+                        // One at a time, and only when the last request has left this computer.
+                        _ = std::future::ready(()), if self.file_writes.is_empty()
+                            && self.transfers.has_next(self.retiring_transfers()) => {
+                            if !self.start_next_transfer(&mut peer).await {
+                                break;
+                            }
+                        }
                         completion = self.file_writes.next(), if !self.file_writes.is_empty() => {
                             let Some(completion) = completion else {
                                 let context = ViewerFileWriteContext::control(
@@ -1673,6 +1694,8 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                             fps_instant = Instant::now();
                             self.show_settings_notice();
+                            #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+                            self.announce_waiting_files(&mut peer).await;
                             let mut speed = self.data_count.swap(0, Ordering::Relaxed);
                             speed = speed * 1000 / elapsed as usize;
                             let speed = format!("{:.2}kB/s", speed as f32 / 1024 as f32);
@@ -1766,7 +1789,14 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
-    async fn handle_local_clipboard_msg(&self, peer: &mut Stream, clip: clipboard::ClipboardFile) {
+    async fn handle_local_clipboard_msg(
+        &mut self,
+        peer: &mut Stream,
+        clip: clipboard::ClipboardFile,
+    ) {
+        if matches!(&clip, clipboard::ClipboardFile::FormatList { .. }) {
+            self.unannounced_files = None;
+        }
         match clip {
             clipboard::ClipboardFile::NotifyCallback {
                 r#type,
@@ -1789,10 +1819,10 @@ impl<T: InvokeUiSession> Remote<T> {
                     allow_err!(peer.send(&msg).await);
                     return;
                 }
-                log::debug!("The file clipboard is closed; dropping a local clipboard message");
+                log::debug!("The file clipboard is closed; not sending a local clipboard message");
                 match &clip {
                     clipboard::ClipboardFile::FormatList { .. } => {
-                        clipboard::retire_file_announcement(self.client_conn_id);
+                        self.unannounced_files = Some(clip);
                     }
                     // A paste on this computer is waiting for the host.
                     clipboard::ClipboardFile::FormatDataRequest { .. } => {
@@ -1820,6 +1850,26 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                     _ => {}
                 }
+            }
+        }
+    }
+
+    /// Sends what was copied while the login was not finished or the file clipboard was off.
+    #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+    async fn announce_waiting_files(&mut self, peer: &mut Stream) {
+        // By then the host has the message that switched the file clipboard on.
+        const SETTLED: Duration = Duration::from_millis(500);
+
+        if !self.is_connected || !self.file_clipboard_open() {
+            self.file_clipboard_open_since = None;
+            return;
+        }
+        let since = self
+            .file_clipboard_open_since
+            .get_or_insert_with(Instant::now);
+        if since.elapsed() >= SETTLED {
+            if let Some(files) = self.unannounced_files.take() {
+                self.handle_local_clipboard_msg(peer, files).await;
             }
         }
     }
@@ -1857,8 +1907,8 @@ impl<T: InvokeUiSession> Remote<T> {
         self.handler.is_file_clipboard_required()
     }
 
-    /// Withdraws everything announced to or asked of the host. Opening the file clipboard again
-    /// starts from the next copy.
+    /// Withdraws everything sent to or asked of the host. The files on the clipboard stay announced
+    /// for when the file clipboard is on again.
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
     fn retire_file_clipboard(&self) {
         let _paste_waiting = clipboard::retire_file_exchange(self.client_conn_id);
@@ -2167,196 +2217,42 @@ impl<T: InvokeUiSession> Remote<T> {
                     return false;
                 }
             }
-            Data::SendFiles((id, r#type, path, to, file_num, include_hidden, is_remote)) => {
-                if !self.admit_file_job(id, file_num, is_remote) {
-                    return true;
-                }
-                log::info!("send files, is remote {}", is_remote);
-                let od = can_enable_overwrite_detection(self.handler.lc.read().unwrap().version);
-                if is_remote {
-                    log::debug!("New job {}, write to {} from remote {}", id, to, path);
-                    let to = PathBuf::from(&to);
-                    let job = fs::TransferJob::new_write(
+            Data::SendFiles((id, r#type, path, to, file_num, include_hidden, is_download)) => {
+                if self.is_new_file_job(id, file_num) {
+                    self.transfers.push(QueuedTransfer::New(NewTransfer {
                         id,
                         r#type,
-                        path.clone(),
+                        path,
                         to,
                         file_num,
                         include_hidden,
-                        is_remote,
-                        od,
-                    );
-                    let message = fs::new_send(id, r#type, path, file_num, include_hidden);
-                    if !self.send_tracked_file_action(peer, &message).await {
-                        return false;
-                    }
-                    self.write_jobs.push(job);
-                } else {
-                    match fs::TransferJob::new_read(
-                        id,
-                        r#type,
-                        to.clone(),
-                        PathBuf::from(&path),
-                        file_num,
-                        include_hidden,
-                        is_remote,
-                        od,
-                    ) {
-                        Err(err) => {
-                            self.handle_job_status(id, -1, Some(err.to_string()));
-                        }
-                        Ok(job) => {
-                            if let Err(err) =
-                                self.handler.check_transferred_files(job.files(), false)
-                            {
-                                self.handle_job_status(id, -1, Some(err.to_string()));
-                                return true;
-                            }
-                            log::debug!(
-                                "New job {}, read {} to remote {}, {} files",
-                                id,
-                                path,
-                                to,
-                                job.files().len()
-                            );
-                            self.handler.update_folder_files(
-                                job.id(),
-                                job.files(),
-                                path,
-                                !is_remote,
-                                true,
-                            );
-                            #[cfg(not(windows))]
-                            let files = job.files().clone();
-                            #[cfg(windows)]
-                            let mut files = job.files().clone();
-                            #[cfg(windows)]
-                            if self.handler.peer_platform() != "Windows" {
-                                // peer is not windows, need transform \ to /
-                                fs::transform_windows_path(&mut files);
-                            }
-                            let total_size = job.total_size();
-                            let message = fs::new_receive(id, to, file_num, files, total_size);
-                            if !self.send_tracked_file_action(peer, &message).await {
-                                return false;
-                            }
-                            self.read_jobs.push(job);
-                            self.timer = crate::rustdesk_interval(time::interval(MILLI1));
-                        }
-                    }
+                        is_download,
+                    }));
                 }
             }
-            Data::AddJob((id, r#type, path, to, file_num, include_hidden, is_remote)) => {
-                if !self.admit_file_job(id, file_num, is_remote) {
-                    return true;
-                }
-                let od = can_enable_overwrite_detection(self.handler.lc.read().unwrap().version);
-                if is_remote {
-                    log::debug!(
-                        "new write waiting job {}, write to {} from remote {}",
+            Data::AddJob((id, r#type, path, to, file_num, include_hidden, is_download)) => {
+                if self.is_new_file_job(id, file_num) {
+                    let transfer = NewTransfer {
                         id,
+                        r#type,
+                        path,
                         to,
-                        path
-                    );
-                    let mut job = fs::TransferJob::new_write(
-                        id,
-                        r#type,
-                        path.clone(),
-                        PathBuf::from(&to),
                         file_num,
                         include_hidden,
-                        is_remote,
-                        od,
-                    );
-                    job.is_last_job = true;
-                    self.write_jobs.push(job);
-                } else {
-                    match fs::TransferJob::new_read(
-                        id,
-                        r#type,
-                        to.clone(),
-                        PathBuf::from(&path),
-                        file_num,
-                        include_hidden,
-                        is_remote,
-                        od,
-                    ) {
-                        Err(err) => {
-                            self.handle_job_status(id, -1, Some(err.to_string()));
-                        }
+                        is_download,
+                    };
+                    match self.new_transfer_job(transfer) {
                         Ok(mut job) => {
-                            if let Err(err) =
-                                self.handler.check_transferred_files(job.files(), false)
-                            {
-                                self.handle_job_status(id, -1, Some(err.to_string()));
-                                return true;
-                            }
-                            log::debug!(
-                                "new read waiting job {}, read {} to remote {}, {} files",
-                                id,
-                                path,
-                                to,
-                                job.files().len()
-                            );
-                            self.handler.update_folder_files(
-                                job.id(),
-                                job.files(),
-                                path,
-                                !is_remote,
-                                true,
-                            );
                             job.is_last_job = true;
-                            self.read_jobs.push(job);
-                            self.timer = crate::rustdesk_interval(time::interval(MILLI1));
+                            self.add_transfer_job(job, is_download);
                         }
+                        Err(err) => self.handle_job_status(id, -1, Some(err.to_string())),
                     }
                 }
             }
-            Data::ResumeJob((id, is_remote)) => {
-                if is_remote {
-                    if let Some(job) = get_job(id, &mut self.write_jobs) {
-                        if !job.resume() {
-                            return true;
-                        }
-                        let file_num = job.file_num;
-                        let message = fs::new_send(
-                            id,
-                            fs::JobType::Generic,
-                            job.remote.clone(),
-                            file_num,
-                            job.show_hidden,
-                        );
-                        if !self.send_tracked_file_action(peer, &message).await {
-                            return false;
-                        }
-                    }
-                } else {
-                    if let Some(job) = get_job(id, &mut self.read_jobs) {
-                        if !job.resume() {
-                            return true;
-                        }
-                        #[cfg(not(windows))]
-                        let files = job.files().clone();
-                        #[cfg(windows)]
-                        let mut files = job.files().clone();
-                        #[cfg(windows)]
-                        if self.handler.peer_platform() != "Windows" {
-                            // peer is not windows, need transform \ to /
-                            fs::transform_windows_path(&mut files);
-                        }
-                        let file_num = job.file_num;
-                        let message = fs::new_receive(
-                            id,
-                            job.remote.clone(),
-                            file_num,
-                            files,
-                            job.total_size(),
-                        );
-                        if !self.send_tracked_file_action(peer, &message).await {
-                            return false;
-                        }
-                    }
-                }
+            Data::ResumeJob((id, is_download)) => {
+                self.transfers
+                    .push(QueuedTransfer::Resume { id, is_download });
             }
             Data::SetNoConfirm(id) => {
                 if let Some(job) = self.remove_jobs.get_mut(&id) {
@@ -2714,6 +2610,7 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     async fn cancel_transfer_job(&mut self, id: i32, peer: &mut Stream) -> bool {
+        self.transfers.cancelled(id);
         self.read_confirmations.cancel(id);
         self.write_confirmations.cancel(id);
         let mut msg_out = Message::new();
@@ -2759,6 +2656,12 @@ impl<T: InvokeUiSession> Remote<T> {
         for meta in self.write_confirmation_checkpoint.iter().chain(self.write_confirmations.metas()) {
             transfer_metas.write_jobs.push(serde_json::to_string(meta)?);
         }
+        for meta in self.transfers.metas(false) {
+            transfer_metas.read_jobs.push(serde_json::to_string(&meta)?);
+        }
+        for meta in self.transfers.metas(true) {
+            transfer_metas.write_jobs.push(serde_json::to_string(&meta)?);
+        }
         Ok(Some(transfer_metas))
     }
 
@@ -2766,26 +2669,163 @@ impl<T: InvokeUiSession> Remote<T> {
         self.read_confirmations.contains(id) || self.write_confirmations.contains(id)
     }
 
-    fn admit_file_job(&mut self, id: i32, file_num: i32, receiving: bool) -> bool {
-        if self.file_confirmation_pending(id) {
-            self.handle_job_status(id, file_num, Some("file confirmation is still pending".to_owned()));
-            return false;
+    fn is_new_file_job(&mut self, id: i32, file_num: i32) -> bool {
+        let is_new = !self.transfers.contains(id)
+            && !self.file_confirmation_pending(id)
+            && !self
+                .read_jobs
+                .iter()
+                .chain(&self.write_jobs)
+                .any(|job| job.id() == id);
+        if !is_new {
+            let error = "this transfer already exists".to_owned();
+            self.handle_job_status(id, file_num, Some(error));
         }
-        let (retained, limit, direction) = if receiving {
-            (self.write_jobs.len() + self.write_confirmations.len(),
-                fs::MAX_ACTIVE_FILE_TRANSFER_WRITE_JOBS_PER_CONN, "write")
+        is_new
+    }
+
+    /// Cancelled uploads and downloads whose workers have not finished yet.
+    fn retiring_transfers(&self) -> (usize, usize) {
+        let retiring = |pending: &fs::FileConfirmations| pending.len() - pending.metas().count();
+        (
+            retiring(&self.read_confirmations),
+            retiring(&self.write_confirmations),
+        )
+    }
+
+    fn new_transfer_job(&self, transfer: NewTransfer) -> hbb_common::ResultType<fs::TransferJob> {
+        let NewTransfer {
+            id,
+            r#type,
+            path,
+            to,
+            file_num,
+            include_hidden,
+            is_download,
+        } = transfer;
+        let od = can_enable_overwrite_detection(self.handler.lc.read().unwrap().version);
+        if is_download {
+            return Ok(fs::TransferJob::new_write(
+                id,
+                r#type,
+                path,
+                PathBuf::from(to),
+                file_num,
+                include_hidden,
+                is_download,
+                od,
+            ));
+        }
+        let job = fs::TransferJob::new_read(
+            id,
+            r#type,
+            to,
+            PathBuf::from(&path),
+            file_num,
+            include_hidden,
+            is_download,
+            od,
+        )?;
+        log::debug!("job {id} uploads {} files", job.files().len());
+        self.handler
+            .update_folder_files(id, job.files(), path, true, true);
+        Ok(job)
+    }
+
+    fn add_transfer_job(&mut self, job: fs::TransferJob, is_download: bool) {
+        if is_download {
+            self.write_jobs.push(job);
         } else {
-            (self.read_jobs.len() + self.read_confirmations.len(),
-                fs::MAX_ACTIVE_FILE_TRANSFER_READ_JOBS_PER_CONN, "read")
+            self.read_jobs.push(job);
+            self.timer = crate::rustdesk_interval(time::interval(MILLI1));
+        }
+    }
+
+    /// Starts one transfer that waited until the host had room for it.
+    async fn start_next_transfer(&mut self, peer: &mut Stream) -> bool {
+        let Some(transfer) = self.transfers.next(self.retiring_transfers()) else {
+            return true;
         };
-        // Paused jobs and confirmations retain capacity, including cancelled workers
-        // until their exact completion is collected by this connection owner.
-        if retained >= limit {
-            self.handle_job_status(id, -1,
-                Some(format!("too many retained {direction} jobs (limit {limit})")));
-            return false;
+        let id = transfer.id();
+        let (request, started) = match transfer {
+            QueuedTransfer::New(transfer) => {
+                let is_download = transfer.is_download;
+                let request = self.new_transfer_job(transfer).and_then(|job| {
+                    let request = self.transfer_request(&job, is_download)?;
+                    Ok((request, job))
+                });
+                match request {
+                    Ok((request, job)) => (Ok(request), Some((job, is_download))),
+                    Err(err) => (Err(err), None),
+                }
+            }
+            QueuedTransfer::Resume { id, is_download } => {
+                let jobs = if is_download {
+                    &mut self.write_jobs
+                } else {
+                    &mut self.read_jobs
+                };
+                if !get_job(id, jobs).map_or(false, |job| job.resume()) {
+                    self.transfers.ended(id);
+                    return true;
+                }
+                let jobs = if is_download {
+                    &self.write_jobs
+                } else {
+                    &self.read_jobs
+                };
+                let Some(job) = jobs.iter().find(|job| job.id() == id) else {
+                    return true;
+                };
+                (self.transfer_request(job, is_download), None)
+            }
+        };
+        match request {
+            Ok(request) => {
+                if !self.send_tracked_file_action(peer, &request).await {
+                    return false;
+                }
+                if let Some((job, is_download)) = started {
+                    self.add_transfer_job(job, is_download);
+                }
+            }
+            Err(err) => {
+                self.transfers.ended(id);
+                self.handle_job_status(id, -1, Some(err.to_string()));
+            }
         }
         true
+    }
+
+    /// Asks the host to send or to take the files of `job`.
+    fn transfer_request(
+        &self,
+        job: &fs::TransferJob,
+        is_download: bool,
+    ) -> hbb_common::ResultType<Message> {
+        if is_download {
+            return Ok(fs::new_send(
+                job.id(),
+                job.r#type,
+                job.remote.clone(),
+                job.file_num,
+                job.show_hidden,
+            ));
+        }
+        let mut files = job.files().clone();
+        self.handler.adapt_transferred_files(&mut files, false)?;
+        #[cfg(windows)]
+        if self.handler.peer_platform() != "Windows" {
+            // peer is not windows, need transform \ to /
+            fs::transform_windows_path(&mut files);
+        }
+        Ok(fs::new_receive(
+            job.id(),
+            job.remote.clone(),
+            job.file_num,
+            files,
+            job.total_size(),
+        ))
     }
 
     fn prepare_file_confirmation(
@@ -3432,9 +3472,6 @@ impl<T: InvokeUiSession> Remote<T> {
                                     "file list arrived during pending confirmation",
                                 );
                             }
-                            #[cfg(windows)]
-                            let entries = fd.entries.to_vec();
-                            #[cfg(not(windows))]
                             let mut entries = fd.entries.to_vec();
                             #[cfg(not(windows))]
                             {
@@ -3450,7 +3487,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                 log::info!("job {} lists {} files", fd.id, entries.len());
                                 if let Err(err) = self
                                     .handler
-                                    .check_transferred_files(&entries, true)
+                                    .adapt_transferred_files(&mut entries, true)
                                     .and_then(|()| job.set_files(entries))
                                 {
                                     set_files_err = Some(err.to_string());
@@ -3718,6 +3755,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         Some(file_response::Union::Done(d)) => {
+                            self.transfers.ended(d.id);
                             if self.write_confirmations.contains(d.id) {
                                 self.write_confirmations.cancel(d.id);
                                 return self.record_file_flow_failure(
@@ -3747,15 +3785,23 @@ impl<T: InvokeUiSession> Remote<T> {
                                             Some(error)
                                         }
                                     }
+                                } else if self.transfers.was_download(d.id) {
+                                    // It was cancelled or failed, and the user knows that already.
+                                    log::debug!("job {} ended here before the host did", d.id);
+                                    return true;
+                                } else if self.read_confirmations.contains(d.id)
+                                    || fs::remove_job(d.id, &mut self.read_jobs).is_some()
+                                {
+                                    self.read_confirmations.cancel(d.id);
+                                    Some("the other computer ended the upload early".to_owned())
                                 } else {
-                                    Some(format!(
-                                        "unknown receive-write job {} at terminal file {}",
-                                        d.id, d.file_num
-                                    ))
+                                    // An upload, or something else that the host did for the user.
+                                    None
                                 };
                             self.handle_job_status(d.id, d.file_num, err);
                         }
                         Some(file_response::Union::Error(e)) => {
+                            self.transfers.ended(e.id);
                             self.read_confirmations.cancel(e.id);
                             self.write_confirmations.cancel(e.id);
                             let mut error = e.error;

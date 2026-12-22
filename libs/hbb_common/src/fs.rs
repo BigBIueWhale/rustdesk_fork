@@ -29,6 +29,8 @@ mod confirmation;
 pub use confirmation::{Completion as FileConfirmationCompletion, FileConfirmations};
 mod folder;
 mod receive;
+#[cfg(any(windows, test))]
+mod windows_links;
 mod words;
 pub use words::{explain, explain_io, Task};
 use folder::Folder;
@@ -803,6 +805,12 @@ fn foreign_link() -> std::io::Error {
         "the path leads through a link of another user to a directory that is not his; use its real path")
 }
 
+#[cfg(windows)]
+fn foreign_link() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::PermissionDenied,
+        "the path leads through a link that other users can change to a directory that they cannot; use its real path")
+}
+
 /// The owner and the target of a link, or `None` for anything else.
 #[cfg(unix)]
 fn read_link_at(folder: &std::fs::File, name: &std::ffi::CStr) -> std::io::Result<Option<(u32, std::ffi::CString)>> {
@@ -1453,7 +1461,7 @@ mod nt_nofollow {
 
     use ntapi::ntioapi::{
         FileAttributeTagInformation, FileDirectoryInformation, FileDispositionInformation,
-        FileDispositionInformationEx, FileRenameInformation, NtCreateFile, NtQueryDirectoryFile,
+        FileDispositionInformationEx, FileRenameInformation, NtCreateFile, NtFsControlFile, NtQueryDirectoryFile,
         NtQueryInformationFile, NtSetInformationFile, FILE_ATTRIBUTE_TAG_INFORMATION,
         FILE_DIRECTORY_FILE, FILE_DIRECTORY_INFORMATION, FILE_DISPOSITION_INFORMATION,
         FILE_CREATE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_IF,
@@ -1463,13 +1471,14 @@ mod nt_nofollow {
     use winapi::shared::ntdef::{
         HANDLE, NTSTATUS, NT_SUCCESS, OBJECT_ATTRIBUTES, OBJ_CASE_INSENSITIVE, UNICODE_STRING,
     };
-    use winapi::um::fileapi::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
+    use super::windows_links::{all_can_change, is_trusted, target, who_can_change};
+    use winapi::um::fileapi::{GetFileInformationByHandle, GetVolumeInformationByHandleW, BY_HANDLE_FILE_INFORMATION};
     use winapi::um::winbase::FILE_FLAG_BACKUP_SEMANTICS;
     use winapi::um::winnt::{
         DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
-        SYNCHRONIZE,
+        FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_PERSISTENT_ACLS,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+        READ_CONTROL, SYNCHRONIZE,
     };
 
     const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
@@ -1601,6 +1610,23 @@ mod nt_nofollow {
         follow: bool,
     ) -> io::Result<OwnedHandle> {
         validate_component_wide(name)?;
+        nt_open_raw(parent, name, desired_access, disposition, create_options, share_access, follow)
+    }
+
+    /// Opens the same object again, with other rights.
+    unsafe fn nt_reopen(object: HANDLE, desired_access: u32) -> io::Result<OwnedHandle> {
+        nt_open_raw(object, &[], desired_access, FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, SHARE_ALL, false)
+    }
+
+    unsafe fn nt_open_raw(
+        parent: HANDLE,
+        name: &[u16],
+        desired_access: u32,
+        disposition: u32,
+        create_options: u32,
+        share_access: u32,
+        follow: bool,
+    ) -> io::Result<OwnedHandle> {
         let nbytes = name
             .len()
             .checked_mul(2)
@@ -1684,9 +1710,15 @@ mod nt_nofollow {
         Ok(owned)
     }
 
-    /// Opens one directory of a path. A link is refused. A reparse point that is no link, such as a
-    /// directory of OneDrive, is opened like any other directory.
-    fn open_dir_at(parent: HANDLE, name: &[u16], create: bool) -> io::Result<OwnedHandle> {
+    enum Entry {
+        Directory(OwnedHandle),
+        /// The junction, the mounted volume or the symbolic link itself.
+        Link(OwnedHandle),
+    }
+
+    /// Opens one directory of a path. A reparse point that is no link, such as a directory of OneDrive,
+    /// is opened like any other directory.
+    fn open_dir_at(parent: HANDLE, name: &[u16], create: bool) -> io::Result<Entry> {
         const NAME_SURROGATE: u32 = 0x2000_0000;
         let open = |disposition: u32, follow: bool| unsafe {
             nt_open_at_raw(parent, name, FILE_LIST_DIRECTORY | FILE_TRAVERSE, disposition,
@@ -1694,14 +1726,117 @@ mod nt_nofollow {
         };
         let entry = open(if create { FILE_OPEN_IF } else { FILE_OPEN }, false)?;
         let tag = unsafe { nt_attribute_tag(entry.as_raw_handle() as HANDLE)? };
-        if tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 { return Ok(entry); }
+        if tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 { return Ok(Entry::Directory(entry)); }
         if tag.ReparseTag & NAME_SURROGATE == 0 {
             let folder = open(FILE_OPEN, true)?;
             if nt_file_identity(folder.as_raw_handle() as HANDLE)? == nt_file_identity(entry.as_raw_handle() as HANDLE)? {
-                return Ok(folder);
+                return Ok(Entry::Directory(folder));
             }
         }
-        Err(io::Error::new(io::ErrorKind::PermissionDenied, "the path leads through a link"))
+        Ok(Entry::Link(entry))
+    }
+
+    /// Whether this volume keeps owners and permissions. FAT does not.
+    fn keeps_permissions(object: HANDLE) -> io::Result<bool> {
+        let mut flags = 0;
+        if unsafe {
+            GetVolumeInformationByHandleW(object, null_mut(), 0, null_mut(), null_mut(), &mut flags, null_mut(), 0)
+        } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(flags & FILE_PERSISTENT_ACLS != 0)
+    }
+
+    /// The owner of a file if another account can have put it here. Without administrator rights, this
+    /// process can do nothing with it that the other account could make use of.
+    pub(super) fn foreign_owner(file: &std::fs::File) -> io::Result<Option<String>> {
+        let file = file.as_raw_handle() as HANDLE;
+        if !is_elevated()? || !keeps_permissions(file)? { return Ok(None); }
+        let owner = crate::config::windows_object_security(file)?.owner;
+        Ok(Some(owner).filter(|owner| !matches!(crate::config::windows_user_sid(), Ok(user) if is_trusted(owner, &user))))
+    }
+
+    fn link_target(link: HANDLE) -> io::Result<std::path::PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+        const FSCTL_GET_REPARSE_POINT: u32 = 0x0009_00a8;
+        const MAXIMUM_REPARSE_DATA_BUFFER_SIZE: usize = 16 * 1024;
+        let mut data = vec![0u8; MAXIMUM_REPARSE_DATA_BUFFER_SIZE];
+        let mut iosb: IO_STATUS_BLOCK = unsafe { zeroed() };
+        let status = unsafe {
+            NtFsControlFile(link, null_mut(), None, null_mut(), &mut iosb, FSCTL_GET_REPARSE_POINT, null_mut(), 0,
+                data.as_mut_ptr().cast(), data.len() as u32)
+        };
+        if !NT_SUCCESS(status) { return Err(nt_err(status)); }
+        data.truncate(iosb.Information);
+        target(&data).map(|path| std::ffi::OsString::from_wide(&path).into())
+            .ok_or_else(|| invalid("the path leads through a link of an unknown kind; use its real path"))
+    }
+
+    enum Step {
+        Name(std::ffi::OsString),
+        /// The end of the path of a link. These other accounts can have led this process here.
+        Arrived(Vec<String>),
+    }
+
+    /// Opens the directory that the user has selected, for a process with administrator rights.
+    /// `windows_links` says which links it follows. Each directory is opened in the one before it, so
+    /// that nobody can exchange what has been checked.
+    fn open_selected(selected: &Path, create_missing: bool) -> io::Result<OwnedHandle> {
+        let user = crate::config::windows_user_sid()?;
+        let mut path = std::env::current_dir()?.join(selected);
+        // The next step is the last one.
+        let mut pending = Vec::new();
+        let creates = |pending: &[Step]| create_missing && !pending.iter().any(|step| matches!(step, Step::Arrived(_)));
+        let mut links = 0;
+        loop {
+            let mut parts = Vec::new();
+            for component in path.components() {
+                match component {
+                    Component::ParentDir => { if parts.len() > 2 { parts.pop(); } }
+                    Component::CurDir => {}
+                    component => parts.push(component),
+                }
+            }
+            if parts.get(1) != Some(&Component::RootDir) {
+                return Err(invalid("the path does not start at a drive or a share"));
+            }
+            pending.extend(parts.drain(2..).rev().map(|name| Step::Name(name.as_os_str().to_owned())));
+            let mut here: std::path::PathBuf = parts.iter().collect();
+            let mut folder = open_directory(&here)?;
+            let link = loop {
+                let name = match pending.pop() {
+                    None => return Ok(folder),
+                    Some(Step::Name(name)) => name,
+                    Some(Step::Arrived(led_by)) => {
+                        if !led_by.is_empty() && keeps_permissions(folder.as_raw_handle() as HANDLE)? {
+                            let readable = unsafe { nt_reopen(folder.as_raw_handle() as HANDLE, READ_CONTROL)? };
+                            let directory = crate::config::windows_object_security(readable.as_raw_handle() as HANDLE)?;
+                            if !all_can_change(&directory, &led_by) { return Err(super::foreign_link()); }
+                        }
+                        continue;
+                    }
+                };
+                match open_dir_at(folder.as_raw_handle() as HANDLE, &component_wide(&name)?, creates(&pending))? {
+                    Entry::Directory(next) => folder = next,
+                    Entry::Link(link) => break link,
+                }
+                here.push(name);
+            };
+            links += 1;
+            if links > 40 { return Err(invalid("the path has too many links")); }
+            let link = unsafe { nt_reopen(link.as_raw_handle() as HANDLE, READ_CONTROL)? };
+            let security = crate::config::windows_object_security(link.as_raw_handle() as HANDLE)?;
+            pending.push(Step::Arrived(who_can_change(&security, &user)));
+            path = here.join(link_target(link.as_raw_handle() as HANDLE)?);
+        }
+    }
+
+    /// Opens a directory as the system does, with all links in its path.
+    fn open_directory(path: &Path) -> io::Result<OwnedHandle> {
+        let open = |access: u32| std::fs::OpenOptions::new().access_mode(access).share_mode(SHARE_ALL)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path);
+        // Files can be created, renamed and removed in a directory that cannot be listed.
+        Ok(OwnedHandle::from(open(FILE_LIST_DIRECTORY | FILE_TRAVERSE | SYNCHRONIZE).or_else(|_| open(0))?))
     }
 
     fn is_elevated() -> io::Result<bool> {
@@ -1729,42 +1864,25 @@ mod nt_nofollow {
     /// Opens the directory `below` in `selected`, and creates what is missing. The user chose `selected`.
     /// `below` comes from the other computer, and no link is followed in it.
     ///
-    /// Another account can often change the junctions of this one, because a directory inherits that
-    /// permission from its parent. So a process with administrator rights follows none in `selected`
-    /// either. Without them, this process can do nothing that the other account could make use of.
+    /// A process without administrator rights opens `selected` as the system does. Another account
+    /// that leads it through a link gains only what this account may do by itself.
     pub(super) fn open_folder(selected: &Path, below: &Path, create_missing: bool) -> io::Result<OwnedHandle> {
-        let mut root = selected.to_owned();
-        let mut names = Vec::new();
-        if is_elevated()? {
-            let selected = std::env::current_dir()?.join(selected);
-            let mut steps = Vec::new();
-            for component in selected.components() {
-                match component {
-                    Component::ParentDir => { if steps.len() > 2 { steps.pop(); } }
-                    Component::CurDir => {}
-                    component => steps.push(component),
-                }
-            }
-            if steps.get(1) != Some(&Component::RootDir) {
-                return Err(invalid("the path does not start at a drive or a share"));
-            }
-            names.extend(steps.drain(2..).map(|name| name.as_os_str().to_owned()));
-            root = steps.iter().collect();
-        }
+        let mut folder = if is_elevated()? {
+            open_selected(selected, create_missing)?
+        } else {
+            if create_missing { std::fs::create_dir_all(selected)?; }
+            open_directory(selected)?
+        };
         for component in below.components() {
-            match component {
-                Component::Normal(name) => names.push(name.to_owned()),
-                Component::CurDir => {}
+            let name = match component {
+                Component::Normal(name) => component_wide(name)?,
+                Component::CurDir => continue,
                 _ => return Err(invalid("the path leads out of the selected directory")),
-            }
-        }
-        if create_missing { std::fs::create_dir_all(&root)?; }
-        let open = |access: u32| std::fs::OpenOptions::new().access_mode(access).share_mode(SHARE_ALL)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(&root);
-        // Files can be created, renamed and removed in a directory that cannot be listed.
-        let mut folder = OwnedHandle::from(open(FILE_LIST_DIRECTORY | FILE_TRAVERSE | SYNCHRONIZE).or_else(|_| open(0))?);
-        for name in names {
-            folder = open_dir_at(folder.as_raw_handle() as HANDLE, &component_wide(&name)?, create_missing)?;
+            };
+            folder = match open_dir_at(folder.as_raw_handle() as HANDLE, &name, create_missing)? {
+                Entry::Directory(next) => next,
+                Entry::Link(_) => return Err(invalid("a name from the other computer leads through a link")),
+            };
         }
         Ok(folder)
     }
@@ -5760,6 +5878,19 @@ mod tests {
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false)
+    }
+
+    // The account of this test owns the temporary directory. So this holds with administrator rights, too.
+    #[cfg(windows)]
+    #[test]
+    fn a_selected_path_leads_through_a_junction_and_a_sent_name_does_not() {
+        let tmp = TestTempDir::new("rustdesk_follow_junction");
+        let (target, link) = (tmp.join("target"), tmp.join("link"));
+        std::fs::create_dir_all(&target).unwrap();
+        assert!(make_junction(&link, &target));
+        create_dir(&get_string(&link.join("new").join("deeper"))).unwrap();
+        assert!(target.join("new").join("deeper").is_dir());
+        nt_nofollow::open_folder(&tmp.path, Path::new("link"), false).unwrap_err();
     }
 
     #[cfg(windows)]

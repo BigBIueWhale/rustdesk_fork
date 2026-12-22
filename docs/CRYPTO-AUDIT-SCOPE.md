@@ -72,8 +72,11 @@ Primary references:
   <https://doc.libsodium.org/secret-key_cryptography/secretbox>
 - the exact dependency graph and checksums in `Cargo.lock`, including
   `curve25519-dalek` 4.1.3, `unicode-normalization` 0.1.23,
-  `sodiumoxide`/`libsodium-sys` 0.2.7, `hkdf` 0.12.4, `hmac` 0.12.1,
-  `sha2` 0.10.8, and `zeroize` 1.8.1.
+  `sodiumoxide` 0.2.7, `hkdf` 0.12.4, `hmac` 0.12.1, `sha2` 0.10.8, and
+  `zeroize` 1.8.1;
+- libsodium itself, which is not in `Cargo.lock`: the in-tree binding
+  `libs/libsodium-sys` links version 1.0.22, built by `res/vcpkg/libsodium` from
+  the archive that `scripts/pins.env` pins.
 
 The draft's published vectors stop at CPace outputs such as `ISK`; they do not
 validate the fork-specific channel identifier, HKDF labels, confirmation-MAC

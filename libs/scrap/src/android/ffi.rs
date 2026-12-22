@@ -825,6 +825,23 @@ pub fn call_main_service_admit_controlled_connection_for_generation(
     )
 }
 
+/// Whether this phone lets the app see all files. If not, the service tells the person at the phone.
+pub fn call_main_service_has_file_access_for_generation(generation: u64) -> JniResult<bool> {
+    let jvm = JVM.read().unwrap();
+    let context = MAIN_SERVICE_CTX.read().unwrap();
+    let (Some(jvm), Some(context)) = (jvm.as_ref(), context.as_ref()) else {
+        return Err(JniError::ThrowFailed(-1));
+    };
+    if generation == 0 || !context.generation.is_activation_claimed(generation) {
+        return Err(JniError::ThrowFailed(-1));
+    }
+    let mut env = jvm.attach_current_thread_as_daemon()?;
+    call_java(&mut env, "rustHasFileAccess", |env| -> JniResult<bool> {
+        env.call_method(&context.owner, "rustHasFileAccess", "()Z", &[])?
+            .z()
+    })
+}
+
 pub fn call_main_service_set_by_name_for_generation(
     generation: u64,
     name: &str,

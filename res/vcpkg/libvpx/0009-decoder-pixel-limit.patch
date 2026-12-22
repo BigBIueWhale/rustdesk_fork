@@ -1,0 +1,66 @@
+vp8, vp9: refuse to decode frames larger than 41943040 pixels
+
+Not from upstream. A frame of up to 65536x65536 pixels (VP9) or 16383x16383 (VP8) is a few bytes to
+send, but libvpx allocates its buffers from the declared size before it reads the picture. The limit
+is an area, because real desktops are wide: 7680x4320 and 15360x2160 have 33177600 pixels. It equals
+what libs/scrap converts at most (MAX_NATIVE_VIDEO_DECODED_BYTES, at 4 bytes per pixel).
+
+Upstream's --size-limit does not fit. It limits each side, so it would have to admit 15360x8640, and
+it also limits the encoder's buffers.
+
+VP9 reads a size from key frames, intra-only frames and inter frames, each in any position of a packet
+that holds several. All of them call resize_context_buffers before the first allocation.
+VP8 reads a size only from a key frame, once per packet, in vp8_decode. Upstream's ac888d610 checks its
+own limit at the same place.
+
+diff --git a/vp8/vp8_dx_iface.c b/vp8/vp8_dx_iface.c
+--- a/vp8/vp8_dx_iface.c
++++ b/vp8/vp8_dx_iface.c
+@@ -312,6 +312,16 @@
+     res = VPX_CODEC_OK;
+   }
+ 
++  // Only key frames carry a size. Refuse a large one before the decoder is
++  // created or resized, and forget it, so that the next key frame sets it again.
++  if (!res && ctx->si.is_kf &&
++      (uint64_t)ctx->si.w * ctx->si.h > DECODE_PIXEL_LIMIT) {
++    ctx->si.w = 0;
++    ctx->si.h = 0;
++    ctx->base.err_detail = "Frame size beyond the allowed number of pixels";
++    return VPX_CODEC_UNSUP_FEATURE;
++  }
++
+   if (!ctx->decoder_init && !ctx->si.is_kf) res = VPX_CODEC_UNSUP_BITSTREAM;
+   if (!res && ctx->decoder_init && w == 0 && h == 0 && ctx->si.h == 0 &&
+       ctx->si.w == 0) {
+diff --git a/vp9/decoder/vp9_decodeframe.c b/vp9/decoder/vp9_decodeframe.c
+--- a/vp9/decoder/vp9_decodeframe.c
++++ b/vp9/decoder/vp9_decodeframe.c
+@@ -1477,6 +1477,11 @@
+ }
+ 
+ static void resize_context_buffers(VP9_COMMON *cm, int width, int height) {
++  // Every frame that carries a size passes here before its first allocation.
++  if ((uint64_t)width * height > DECODE_PIXEL_LIMIT)
++    vpx_internal_error(&cm->error, VPX_CODEC_UNSUP_FEATURE,
++                       "Dimensions of %dx%d beyond allowed %d pixels.", width,
++                       height, DECODE_PIXEL_LIMIT);
+ #if CONFIG_SIZE_LIMIT
+   if (width > DECODE_WIDTH_LIMIT || height > DECODE_HEIGHT_LIMIT)
+     vpx_internal_error(&cm->error, VPX_CODEC_CORRUPT_FRAME,
+diff --git a/vpx/internal/vpx_codec_internal.h b/vpx/internal/vpx_codec_internal.h
+--- a/vpx/internal/vpx_codec_internal.h
++++ b/vpx/internal/vpx_codec_internal.h
+@@ -64,6 +64,12 @@
+  */
+ #define VPX_CODEC_INTERNAL_ABI_VERSION (5) /**<\hideinitializer*/
+ 
++/* The largest frame, in pixels, that the decoders accept. A stream declares its
++ * frame size, so a larger one is refused before anything is allocated for it.
++ * VPX_CODEC_UNSUP_FEATURE reports only this refusal.
++ */
++#define DECODE_PIXEL_LIMIT (40 * 1024 * 1024)
++
+ typedef struct vpx_codec_alg_priv vpx_codec_alg_priv_t;
+ typedef struct vpx_codec_priv_enc_mr_cfg vpx_codec_priv_enc_mr_cfg_t;
+ 

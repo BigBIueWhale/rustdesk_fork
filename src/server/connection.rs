@@ -79,7 +79,8 @@ use hbb_common::{
 };
 #[cfg(target_os = "android")]
 use scrap::android::{
-    call_main_service_key_event_for_generation, call_main_service_pointer_input_for_generation,
+    call_main_service_has_file_access_for_generation, call_main_service_key_event_for_generation,
+    call_main_service_pointer_input_for_generation,
 };
 use scrap::camera;
 use serde_derive::Serialize;
@@ -9372,6 +9373,23 @@ impl Connection {
                     ) {
                         self.send_login_error("No permission of file transfer")
                             .await;
+                        sleep(1.).await;
+                        return false;
+                    }
+                    // Without this access the peer would see folders that only look empty.
+                    #[cfg(target_os = "android")]
+                    if !call_main_service_has_file_access_for_generation(
+                        self.android_server_generation,
+                    )
+                    .unwrap_or_else(|err| {
+                        log::error!("Cannot ask for the file access of this phone: {err}");
+                        false
+                    }) {
+                        self.send_login_error(
+                            "No permission of file transfer: RustDesk may not access all files \
+                             on the phone. Allow it there on the page \"Share screen\".",
+                        )
+                        .await;
                         sleep(1.).await;
                         return false;
                     }

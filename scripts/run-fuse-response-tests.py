@@ -53,6 +53,7 @@ def main():
             f'clipboard={{path="{repo / "libs/clipboard"}",features=["unix-file-copy-paste"]}}\n'
             f'hbb_common={{path="{repo / "libs/hbb_common"}"}}\n'
             '[patch.crates-io]\n'
+            f'libsodium-sys={{path="{repo / "libs/libsodium-sys"}"}}\n'
             f'protobuf={{path="{repo / "libs/protobuf"}"}}\n'
             '[lib]\nname="rustdesk_fuse_response"\npath="lib.rs"\n')
         (root / "lib.rs").write_text(
@@ -78,7 +79,7 @@ def main():
         lock = (root / "Cargo.lock").read_bytes()
         for p in tomllib.loads(lock.decode())["package"]:
             if "source" not in p:
-                if p["name"] not in (PACKAGE, "clipboard", "hbb_common", "pake", "protobuf"):
+                if p["name"] not in (PACKAGE, "clipboard", "hbb_common", "libsodium-sys", "pake", "protobuf"):
                     raise ValueError("unrecognized FUSE dispatch path dependency")
                 continue
             expected = root_lock.get((p["name"], p["version"]))

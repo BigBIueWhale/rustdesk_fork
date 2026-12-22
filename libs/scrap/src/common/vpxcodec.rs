@@ -78,8 +78,10 @@ impl EncoderApi for VpxEncoder {
                     VpxVideoCodecId::VP8 => call_vpx_ptr!(vpx_codec_vp8_cx()),
                     VpxVideoCodecId::VP9 => call_vpx_ptr!(vpx_codec_vp9_cx()),
                 };
-                let mut c = unsafe { std::mem::MaybeUninit::zeroed().assume_init() };
-                call_vpx!(vpx_codec_enc_config_default(i, &mut c, 0));
+                let mut c = std::mem::MaybeUninit::<vpx_codec_enc_cfg_t>::zeroed();
+                call_vpx!(vpx_codec_enc_config_default(i, c.as_mut_ptr(), 0));
+                // Only libvpx's defaults make this a valid value: `g_bit_depth` has no variant for zero.
+                let mut c = unsafe { c.assume_init() };
 
                 // https://www.webmproject.org/docs/encoder-parameters/
                 // default: c.rc_min_quantizer = 0, c.rc_max_quantizer = 63
@@ -571,15 +573,15 @@ impl VpxDecoder {
     ///
     /// It matches a call to `vpx_codec_decode`.
     pub fn decode(&mut self, data: &[u8]) -> Result<Option<Image<'_>>> {
-        call_vpx!(vpx_codec_decode(
-            &mut self.ctx,
-            data.as_ptr(),
-            data.len() as _,
-            ptr::null_mut(),
-            0,
-        ));
-
-        self.last_image()
+        let result = unsafe {
+            vpx_codec_decode(&mut self.ctx, data.as_ptr(), data.len() as _, ptr::null_mut(), 0)
+        };
+        match result {
+            VPX_CODEC_OK => self.last_image(),
+            // The pinned libvpx reports nothing else with this code.
+            VPX_CODEC_UNSUP_FEATURE => Err(Error::FrameTooLarge),
+            error => Err(Error::FailedCall(format!("vpx_codec_decode: {error:?}"))),
+        }
     }
 
     /// Notify the decoder to return any pending frame

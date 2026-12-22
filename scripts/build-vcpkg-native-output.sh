@@ -39,28 +39,39 @@ tar -C "$VCPKG_ROOT" --strip-components=1 -xzf "$VCPKG_ARCHIVE"
 export VCPKG_DISABLE_METRICS=1
 export VCPKG_BINARY_SOURCES=clear
 
-case "$1" in
+readonly PORTS=(libsodium libvpx libyuv opus)
+readonly LIBRARIES=(libopus.a libsodium.a libvpx.a libyuv.a)
+readonly TRIPLET=$1
+case "$TRIPLET" in
     x64-linux)
         export CC=/usr/bin/gcc-8 CXX=/usr/bin/g++-8
-        readonly LIBRARIES=(libjpeg.a libopus.a libturbojpeg.a libvpx.a libyuv.a)
-        readonly PORTS=(libvpx libyuv opus)
         ;;
     arm64-android|x64-android)
         export ANDROID_NDK_HOME=/online/android-ndk
         [ -d "$ANDROID_NDK_HOME/toolchains" ] && [ ! -L "$ANDROID_NDK_HOME" ] \
             || fail 'Android NDK authority is absent or ambiguous'
-        readonly LIBRARIES=(libjpeg.a liboboe.a libopus.a libturbojpeg.a libvpx.a libyuv.a)
-        readonly PORTS=(libvpx libyuv opus oboe)
+        [[ "${RUSTDESK_ANDROID_API:-}" =~ ^[1-9][0-9]$ ]] \
+            || fail 'Android API level is absent or malformed'
+        # vcpkg's triplet targets a newer API than the app links and supports. At that level,
+        # libsodium would use getrandom, which older Android versions lack.
+        readonly TRIPLET_FILE="$VCPKG_ROOT/triplets/$TRIPLET.cmake"
+        sed -i "s/^set(VCPKG_CMAKE_SYSTEM_VERSION [0-9]*)\$/set(VCPKG_CMAKE_SYSTEM_VERSION $RUSTDESK_ANDROID_API)/" \
+            "$TRIPLET_FILE"
+        [ "$(grep -c VCPKG_CMAKE_SYSTEM_VERSION "$TRIPLET_FILE")" -eq 1 ] \
+            && grep -qx "set(VCPKG_CMAKE_SYSTEM_VERSION $RUSTDESK_ANDROID_API)" "$TRIPLET_FILE" \
+            || fail 'Android triplet API level is not the pinned one'
         ;;
     *) fail 'native-output kind is outside the closed supported set' ;;
 esac
-readonly TRIPLET=$1
 
 "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics >/dev/null
 "$VCPKG_ROOT/vcpkg" install --triplet "$TRIPLET" --overlay-ports=/overlay \
     "${PORTS[@]}"
 install -d -m 0700 /outputs/native/include /outputs/native/lib
-cp -a "$VCPKG_ROOT/installed/$TRIPLET/include/." /outputs/native/include/
+# libsodium-sys carries its own bindings, so nothing reads the libsodium headers.
+for header in libyuv libyuv.h opus vpx; do
+    cp -a "$VCPKG_ROOT/installed/$TRIPLET/include/$header" /outputs/native/include/
+done
 for archive in "${LIBRARIES[@]}"; do
     cp -a "$VCPKG_ROOT/installed/$TRIPLET/lib/$archive" /outputs/native/lib/
 done

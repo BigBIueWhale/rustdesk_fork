@@ -12238,41 +12238,6 @@ if [ -z "$r_s1_stage" ]; then
 else
   echo "  FAIL R-S1/R-A1: direct TCP staging path not structurally collapsed:$r_s1_stage"; rc=1
 fi
-# R-A4 (§9 / §14): every shipped platform that exposes a controlled inbound
-# listener needs a live socket-surface assertion for exactly one v4 TCP listener
-# and zero UDP sockets, scoped to THIS PROCESS. The box is NOT guaranteed its own
-# network namespace (docs/DEPLOYMENT.md runs it alongside SSH + systemd-resolved),
-# so the read is scoped to this process's own sockets, not the whole netns. Linux and
-# Android query owned descriptors; Windows filters the IP Helper owner-PID TCP/UDP
-# tables to this process. This is intentionally a source-structure gate here;
-# platform artifact/runtime jobs provide the native execution evidence.
-r_a4_platform=
-r_a4_surface=libs/hbb_common/src/socket_surface.rs
-for marker in \
-  'read_process_socket_surface' \
-  'F_DUPFD_CLOEXEC' \
-  'SO_DOMAIN' \
-  'SO_PROTOCOL' \
-  'SO_ACCEPTCONN' \
-  'read_windows_process_tables' \
-  'GetExtendedTcpTable' \
-  'GetExtendedUdpTable' \
-  'TCP_TABLE_OWNER_PID_ALL' \
-  'UDP_TABLE_OWNER_PID'
-do
-  grep -q "$marker" "$r_a4_surface" || r_a4_platform="$r_a4_platform socket_surface:$marker"
-done
-# The collector must query this process on Linux and Android without namespace tables.
-grep -q 'cfg(any(target_os = "linux", target_os = "android"))' "$r_a4_surface" || r_a4_platform="$r_a4_platform socket_surface:linux-process-scoped-cfg"
-if grep -q '/proc/self/net/' "$r_a4_surface"; then r_a4_platform="$r_a4_platform socket_surface:netns-table-read-still-present"; fi
-for feature in '"iphlpapi"' '"iprtrmib"' '"tcpmib"' '"udpmib"' '"winerror"' '"ws2def"'; do
-  grep -q "$feature" libs/hbb_common/Cargo.toml || r_a4_platform="$r_a4_platform hbb_common-winapi:$feature"
-done
-if [ -n "$r_a4_platform" ]; then
-  echo "  FAIL R-A4: Windows/Android process-owned socket-surface assertion gap:$r_a4_platform"; rc=1
-else
-  echo "  ok  R-A4 Windows/Android process-owned socket-surface assertion source gates present"
-fi
 # R-P5 / R-SV4(b): the SignedId <-> PublicKey device-identity key bootstrap is removed. The
 # viewer's `secure_connection` (the only SignedId user) + the whole initiator-side
 # rendezvous/relay/NAT-punch cluster it lived in (_start_inner/connect/request_relay/

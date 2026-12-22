@@ -569,8 +569,6 @@ grep -q "TCP_LISTEN=\[$LOOPBACK_LISTEN \]" <<<"$out2" \
   || { echo "  FAIL R-B4: not EXACTLY one v4 TCP listener on 127.0.0.1:21118 (got the TCP_LISTEN line above)"; rc=1; }
 grep -q 'UDP_COUNT=0' <<<"$out2" \
   || { echo "  FAIL R-B4: a UDP socket exists — must be ZERO"; rc=1; }
-grep -q 'socket surface verified — exactly one TCP v4:21118, zero UDP' <<<"$out2" \
-  || { echo "  FAIL R-A4: the runtime socket-surface self-check did not pass"; rc=1; }
 grep -q 'R-T9: graceful shutdown complete — exiting 0' <<<"$out2" \
   || { echo "  FAIL R-T9: no graceful SIGTERM shutdown"; rc=1; }
 

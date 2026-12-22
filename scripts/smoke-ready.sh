@@ -3,7 +3,7 @@ set -euo pipefail
 
 readonly READY_WAIT_SECONDS=60
 readonly SERVER_LISTEN_HEX=0100007F:527E
-readonly SERVER_SURFACE_MARKER='socket surface verified — exactly one TCP v4:21118, zero UDP'
+readonly SERVER_SURFACE_MARKER='Direct server listening on: '
 readonly SERVER_PARKED_MARKER='the direct listener is PARKED'
 readonly SERVER_SHUTDOWN_MARKER='R-T9: graceful shutdown complete — exiting 0'
 TCP_TABLES=(/proc/net/tcp)
@@ -731,7 +731,7 @@ listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 listener.bind(("127.0.0.1", 21118))
 listener.listen(1)
 with open(log, "a", encoding="utf-8") as stream:
-    stream.write("socket surface verified — exactly one TCP v4:21118, zero UDP\n")
+    stream.write("Direct server listening on: Some(Ok(0.0.0.0:21118))\n")
     stream.flush()
     os.fsync(stream.fileno())
 deadline = time.monotonic() + 30

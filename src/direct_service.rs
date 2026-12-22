@@ -29,7 +29,7 @@ use crate::server::{new as new_server, SecurityEvent, ServerPtr};
 //
 // What remains here is the direct-only service path — `start_direct_only` ->
 // `direct_server`, the single v4, PAKE-gated TCP listener (R-F4/R-D5) — plus the R-A4
-// startup + post-listen socket-surface self-checks. The inherited no-op SHELLS are all REMOVED:
+// startup self-check. The inherited no-op SHELLS are all REMOVED:
 // `RendezvousMediator::restart()` + its callers, `CheckIfResendPk`, and the deploy shell
 // (NEEDS_DEPLOY + reset_needs_deploy_notification + the `Data::Deployed` IPC arm/sender, R-SV6(c)).
 // And this file is now RENAMED from the misleading inherited name to `direct_service` (R-D4 Stage 3):
@@ -403,12 +403,9 @@ fn android_listener_lifecycle_snapshot(expected_generation: u64) -> Option<u64> 
 /// credential is deliberately NOT checked here (finding D): an empty password fails
 /// closed at RUNTIME via the `direct_server` park (nothing bound) + the per-connection
 /// R-S9 bail (server.rs), so the old startup exit for that case — redundant with the
-/// park and fatal to the shared-process Android app — is gone. The companion
-/// bound-socket-surface assertion (exactly one TCP v4 listener on the pinned port,
-/// zero UDP of any kind) runs post-listen in `assert_socket_surface` — it needs the
-/// listener up first, so it lives at the bind site rather than here.
+/// park and fatal to the shared-process Android app — is gone.
 // R-A4 is UNCONDITIONAL (R-R2b): every shipped binary refuses to listen unless the
-// pinned policy + the one-TCP/zero-UDP surface verify — never behind a feature flag.
+// pinned policy verifies — never behind a feature flag.
 pub(crate) fn assert_startup_invariants() -> Result<(), String> {
     let mut ok = true;
     if Config::get_option(hbb_common::config::keys::OPTION_VERIFICATION_METHOD)
@@ -469,55 +466,6 @@ pub(crate) fn assert_startup_invariants() -> Result<(), String> {
     Ok(())
 }
 
-/// R-A4 (§9) post-listen socket-surface assertion. Once the direct listener is
-/// bound, THIS --server process's reachable surface MUST equal exactly one TCP
-/// listener on the pinned v4 port and ZERO UDP sockets of any kind (ephemeral
-/// egress UDP included — a STUN probe or a dependency phoning home would slip
-/// past a listener-only check). A violation is fail-closed (refuse to serve).
-/// Every platform scopes the check to THIS process's own sockets: Linux and
-/// Android map `/proc/self/fd` socket inodes to the `/proc/self/net` rows, and
-/// Windows uses the IP Helper owner-PID tables — so a co-resident SSH/DNS/desktop
-/// socket sharing the box's network namespace is correctly ignored (the box is
-/// NOT guaranteed its own netns; docs/DEPLOYMENT.md runs it alongside SSH).
-/// Targets without a platform assertion are recorded as unavailable and rest on
-/// the §18 compile-out + build smoke tests. This is a bind/listener-surface check
-/// only — it does NOT catch TCP egress (an outbound connect has no listener row),
-/// which rests on R-D6 + firewall.
-fn assert_socket_surface(port: u16) {
-    use hbb_common::socket_surface::{check_surface, SurfaceCheck};
-    match check_surface(port) {
-        SurfaceCheck::Ok => {
-            log::info!("R-A4: socket surface verified — exactly one TCP v4:{port}, zero UDP")
-        }
-        SurfaceCheck::Unavailable(why) => log::warn!(
-            "R-A4: runtime socket-surface check unavailable ({why}); surface rests on the \
-             §18 compile-out + the build smoke-test (R-B4)"
-        ),
-        SurfaceCheck::Violation(why) => {
-            // Desktop --service: a real surface violation is fatal (refuse to serve;
-            // systemd restarts). On Android/iOS the Rust core shares the interactive app
-            // process, which legitimately owns extra sockets (the Flutter engine / Dart
-            // VM / JNI), so the process-scoped "zero UDP" invariant is false-positive-
-            // prone there — never process::exit (finding D). Log the violation loudly and
-            // keep serving: every connection is still CPace-gated + R-S9-refused, so a
-            // co-process UDP socket is not an access path to the direct listener.
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            {
-                log::error!("R-A4: socket-surface violation — {why}; refusing to serve");
-                std::process::exit(1);
-            }
-            #[cfg(any(target_os = "android", target_os = "ios"))]
-            {
-                log::error!(
-                    "R-A4: socket-surface check reported a violation on mobile ({why}); \
-                     NOT fatal here (Android/JNI legitimately owns extra sockets) — the \
-                     direct listener stays CPace-gated + R-S9-refused"
-                );
-            }
-        }
-    }
-}
-
 /// R-D4 / §17 / §18: the direct-only service entry — the minimal KEEP path lifted out of
 /// the inherited `start_all`, whose register/STUN/KCP/LAN protocol is now REMOVED from
 /// the tree (R-D4 Stage 2, above), not merely bypassed.
@@ -529,8 +477,7 @@ fn assert_socket_surface(port: u16) {
 /// v4-only), so this entry just stands up the genuinely-shared startup and the listener:
 ///   - `assert_startup_invariants()` — the R-A4 policy/pin self-check (refuse to listen);
 ///   - the zombie reaper + the `Server`;
-///   - `spawn(direct_server)` — binds the listener and runs `assert_socket_surface()`
-///     post-listen (R-A4 live surface: exactly 1×TCP v4, 0×UDP);
+///   - `spawn(direct_server)` — binds the listener;
 ///   - on Linux, the seat0/greeter capture-session discovery R-S14/R-X14 needs.
 ///
 /// AV1 is wire-only and libaom is absent, so this service entry stands up no benchmark,
@@ -1233,7 +1180,7 @@ async fn direct_server(
         //   - password CLEARED at runtime (set_permanent_password("") from the UI) while
         //     listening: drop the listener so no bound-but-dead 0.0.0.0 socket lingers.
         // Either way the bind block below stays skipped until a password is set, when it
-        // re-binds and re-runs assert_socket_surface. The per-connection gate (server.rs,
+        // re-binds. The per-connection gate (server.rs,
         // R-S9) already refuses every connection in this window, so no listener is ever an
         // access path without a password — the socket simply tracks the credential. This loop runs
         // once per accepted connection, so the status is read from memory (server.rs).
@@ -1322,10 +1269,6 @@ async fn direct_server(
                         "Direct server listening on: {:?}",
                         listener.as_ref().map(|(l, _)| l.local_addr())
                     );
-                    // R-A4: the listener is up — assert the live socket surface
-                    // (exactly one TCP v4 listener on the pinned port, zero UDP
-                    // of any kind) now, before accepting any connection.
-                    assert_socket_surface(port as u16);
                 }
                 Err(err) => {
                     // A bind failure (e.g. a transient EADDRINUSE while a

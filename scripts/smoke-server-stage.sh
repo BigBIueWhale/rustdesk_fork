@@ -371,7 +371,6 @@ PY
     echo "TCP_LISTEN=[$(awk '$4=="0A"{print $2}' /proc/net/tcp /proc/net/tcp6 2>/dev/null | tr '\n' ' ')]"
     echo "UDP_COUNT=$(( $(tail -n +2 /proc/net/udp 2>/dev/null | wc -l) + $(tail -n +2 /proc/net/udp6 2>/dev/null | wc -l) ))"
     grep -m1 "Direct server listening" /tmp/srv.log || true
-    grep -m1 "socket surface verified" /tmp/srv.log || true
     $READY --terminate-server "$SRV" "$SRV_START" /tmp/srv.log
     wait "$SRV"
     grep "R-T9: graceful shutdown complete" /tmp/srv.log || true

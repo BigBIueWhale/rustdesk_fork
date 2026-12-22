@@ -18,11 +18,9 @@ import android.content.Intent
 import android.content.ClipboardManager
 import android.net.Uri
 import android.os.Bundle
-import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import android.view.WindowManager
-import androidx.annotation.RequiresApi
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -310,12 +308,7 @@ class MainActivity : FlutterActivity() {
             action = ACT_ENSURE_CONTROLLED_SERVICE
         }
         return try {
-            val component = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(intent)
-            } else {
-                startService(intent)
-            }
-            if (component == null) {
+            if (startForegroundService(intent) == null) {
                 Log.e(logTag, "Android refused the explicit MainService health-check start")
                 false
             } else {
@@ -471,9 +464,7 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 "stop_input" -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                        InputService.ctx?.disableSelf()
-                    }
+                    InputService.ctx?.disableSelf()
                     InputService.ctx = null
                     Companion.flutterMethodChannel?.invokeMethod(
                         "on_state_changed",
@@ -508,7 +499,7 @@ class MainActivity : FlutterActivity() {
                 GET_VALUE -> {
                     if (call.arguments is String) {
                         if (call.arguments == KEY_IS_SUPPORT_VOICE_CALL) {
-                            result.success(isSupportVoiceCall())
+                            result.success(true)
                         } else {
                             result.error("-1", "No such key", null)
                         }

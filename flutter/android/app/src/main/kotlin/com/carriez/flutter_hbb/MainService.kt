@@ -30,12 +30,10 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkRequest
 import android.os.*
-import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Surface
 import android.view.WindowManager
 import androidx.annotation.Keep
-import androidx.annotation.RequiresApi
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -72,7 +70,6 @@ class MainService : Service() {
     )
 
     @Keep
-    @RequiresApi(Build.VERSION_CODES.N)
     @Synchronized
     fun rustPointerInput(connectionId: Int, kind: Int, mask: Int, x: Int, y: Int): Boolean {
         val owner = controlledInputOwner(connectionId) ?: return false
@@ -103,7 +100,6 @@ class MainService : Service() {
     }
 
     @Keep
-    @RequiresApi(Build.VERSION_CODES.N)
     @Synchronized
     fun rustKeyEventInput(connectionId: Int, input: ByteArray): Boolean {
         val owner = controlledInputOwner(connectionId) ?: return false
@@ -866,21 +862,10 @@ class MainService : Service() {
         var w: Int
         var h: Int
         var dpi: Int
-        val windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-
-        @Suppress("DEPRECATION")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val m = windowManager.maximumWindowMetrics
-            w = m.bounds.width()
-            h = m.bounds.height()
-            dpi = resources.configuration.densityDpi
-        } else {
-            val dm = DisplayMetrics()
-            windowManager.defaultDisplay.getRealMetrics(dm)
-            w = dm.widthPixels
-            h = dm.heightPixels
-            dpi = dm.densityDpi
-        }
+        val bounds = getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+        w = bounds.width()
+        h = bounds.height()
+        dpi = resources.configuration.densityDpi
 
         val max = max(w,h)
         val min = min(w,h)
@@ -1088,20 +1073,18 @@ class MainService : Service() {
             return false
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                if (!VoiceCallAudioCoordinator.setPlaybackCaptureProjection(
-                        nativeServerGeneration,
-                        projection,
-                    )
-                ) {
-                    Log.w(logTag, "Failed to start playback audio capture")
-                }
-            } catch (e: RuntimeException) {
-                // Audio is optional. A device-specific audio failure must not leave an already
-                // active VirtualDisplay recorded as an inactive screen-capture pipeline.
-                Log.w(logTag, "Audio capture failed; continuing with screen capture", e)
+        try {
+            if (!VoiceCallAudioCoordinator.setPlaybackCaptureProjection(
+                    nativeServerGeneration,
+                    projection,
+                )
+            ) {
+                Log.w(logTag, "Failed to start playback audio capture")
             }
+        } catch (e: RuntimeException) {
+            // Audio is optional. A device-specific audio failure must not leave an already
+            // active VirtualDisplay recorded as an inactive screen-capture pipeline.
+            Log.w(logTag, "Audio capture failed; continuing with screen capture", e)
         }
         checkMediaPermission()
         captureActive = true
@@ -1313,33 +1296,24 @@ class MainService : Service() {
 
     private fun initNotification() {
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        notificationChannel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channelId = "RustDesk"
-            val channelName = "RustDesk Service"
-            val channel = NotificationChannel(
-                channelId,
-                channelName, NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = "RustDesk Service Channel"
-            }
-            channel.lightColor = Color.BLUE
-            channel.lockscreenVisibility = Notification.VISIBILITY_PRIVATE
-            notificationManager.createNotificationChannel(channel)
-            channelId
-        } else {
-            ""
+        notificationChannel = "RustDesk"
+        val channel = NotificationChannel(
+            notificationChannel,
+            "RustDesk Service",
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = "RustDesk Service Channel"
         }
+        channel.lightColor = Color.BLUE
+        channel.lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+        notificationManager.createNotificationChannel(channel)
         notificationBuilder = NotificationCompat.Builder(this, notificationChannel)
     }
 
-    @SuppressLint("UnspecifiedImmutableFlag")
     private fun createForegroundNotification() {
-        val intent = mainActivityIntent(this)
-        val pendingIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            PendingIntent.getActivity(this, 0, intent, FLAG_UPDATE_CURRENT or FLAG_IMMUTABLE)
-        } else {
-            PendingIntent.getActivity(this, 0, intent, FLAG_UPDATE_CURRENT)
-        }
+        val pendingIntent = PendingIntent.getActivity(
+            this, 0, mainActivityIntent(this), FLAG_UPDATE_CURRENT or FLAG_IMMUTABLE,
+        )
         val notification = notificationBuilder
             .setOngoing(true)
             .setSmallIcon(R.mipmap.ic_stat_logo)
@@ -1367,9 +1341,6 @@ class MainService : Service() {
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setContentTitle(translate("Do you accept?"))
             .setContentText("$type:$username-$peerId")
-            // .setStyle(MediaStyle().setShowActionsInCompactView(0, 1))
-            // .addAction(R.drawable.check_blue, "check", genLoginRequestPendingIntent(true))
-            // .addAction(R.drawable.close_red, "close", genLoginRequestPendingIntent(false))
             .build()
         notificationManager.notify(clientNotificationId(clientID), notification)
     }
@@ -1407,30 +1378,5 @@ class MainService : Service() {
 
     private fun cancelNotification(clientID: Int) {
         notificationManager.cancel(clientNotificationId(clientID))
-    }
-
-    @SuppressLint("UnspecifiedImmutableFlag")
-    private fun genLoginRequestPendingIntent(res: Boolean): PendingIntent {
-        val intent = Intent(this, MainService::class.java).apply {
-            action = ACT_LOGIN_REQ_NOTIFY
-            putExtra(EXT_LOGIN_REQ_NOTIFY, res)
-        }
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            PendingIntent.getService(this, 111, intent, FLAG_IMMUTABLE)
-        } else {
-            PendingIntent.getService(this, 111, intent, FLAG_UPDATE_CURRENT)
-        }
-    }
-
-    private fun setTextNotification(_title: String?, _text: String?) {
-        val title = _title ?: DEFAULT_NOTIFY_TITLE
-        val text = _text ?: translate(DEFAULT_NOTIFY_TEXT)
-        val notification = notificationBuilder
-            .clearActions()
-            .setStyle(null)
-            .setContentTitle(title)
-            .setContentText(text)
-            .build()
-        notificationManager.notify(DEFAULT_NOTIFY_ID, notification)
     }
 }

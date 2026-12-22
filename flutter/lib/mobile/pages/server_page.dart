@@ -269,7 +269,6 @@ class _PermissionCheckerState extends State<PermissionChecker> {
   @override
   Widget build(BuildContext context) {
     final serverModel = Provider.of<ServerModel>(context);
-    final hasAudioPermission = androidVersion >= 30;
     final hideStopService = isAndroid &&
         bind.mainGetBuildinOption(key: kOptionHideStopService) == 'Y';
     // M1 / R-G1 / R-G7 (§19): the controlled-side "Permissions" surface is split into its TWO honest,
@@ -347,22 +346,10 @@ class _PermissionCheckerState extends State<PermissionChecker> {
           _deviceGrantRow(context, translate("Transfer file"),
               translate("Storage access"), serverModel.fileOk,
               serverModel.requestFilePermission),
-          // Audio Capture = RECORD_AUDIO (Android 10+; below that, capture is unsupported).
-          hasAudioPermission
-              ? _deviceGrantRow(
-                  context,
-                  translate("Audio Capture"),
-                  translate("Microphone access"),
-                  serverModel.audioOk,
-                  serverModel.requestAudioPermission)
-              : Row(children: [
-                  Icon(Icons.info_outline).marginOnly(right: 15),
-                  Expanded(
-                      child: Text(
-                    translate("android_version_audio_tip"),
-                    style: const TextStyle(color: MyTheme.darkGray),
-                  ))
-                ]),
+          // Audio Capture = RECORD_AUDIO.
+          _deviceGrantRow(context, translate("Audio Capture"),
+              translate("Microphone access"), serverModel.audioOk,
+              serverModel.requestAudioPermission),
         ]));
   }
 }

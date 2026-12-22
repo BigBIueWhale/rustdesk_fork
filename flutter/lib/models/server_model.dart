@@ -292,12 +292,11 @@ class ServerModel with ChangeNotifier {
   /// writes here (enable-audio/enable-file-transfer = N) were rejected no-ops (is_option_can_save)
   /// that only desynced the local flag — the R-G1 snap-back footgun — and are EXCISED. What remains
   /// is the honest device-permission state each capability needs to actually function on Android:
-  ///   audio = RECORD_AUDIO held (Android 10+; below that, capture is unsupported);
+  ///   audio = RECORD_AUDIO held;
   ///   file  = MANAGE_EXTERNAL_STORAGE held.
   /// Clipboard has NO device permission (policy-only), so it carries no flag — it is shown read-only.
   checkAndroidPermission() async {
-    _audioOk = androidVersion >= 30 &&
-        await AndroidPermissionManager.check(kRecordAudio);
+    _audioOk = await AndroidPermissionManager.check(kRecordAudio);
 
     _fileOk = await AndroidPermissionManager.check(kManageExternalStorage);
 
@@ -352,7 +351,7 @@ class ServerModel with ChangeNotifier {
     }
   }
 
-  /// M1 / R-G7 / R-S16: request the Android RECORD_AUDIO runtime permission (Android 10+). This is
+  /// M1 / R-G7 / R-S16: request the Android RECORD_AUDIO runtime permission. This is
   /// an on-device OS-permission ONBOARDING affordance, NOT a policy toggle: enable-audio is
   /// policy-pinned Y (R-S16) and shown READ-ONLY in the UI. There is NO enable-audio config write —
   /// the pin rejects it (is_option_can_save), so the inherited write only made the switch snap back

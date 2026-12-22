@@ -154885,7 +154885,7 @@ reasons that hold: capture, the reason to leave a phone unattended, cannot come 
 process that a hostile input ended would offer the same input again. A third holds only without the battery
 exemption: the restarted service may then not call `startForeground` on Android 12 and later and would crash again
 (`ActiveServices.java:2282-2297`). The cost is that after any crash only a person or a reboot restores
-access, and nobody is told. `HARDENING_STATUS.md` records that as open, with a proposal.
+access. The entry on the notice below says how a person learns of it.
 
 **Limits.** Any app can still bring RustDesk to the front or show the confirmation for a link; it cannot answer
 it. Nothing here was compiled or run on a device. `HARDENING_STATUS.md` lists the emulator checks.
@@ -154978,3 +154978,28 @@ ignored, because it would start the service again.
 
 **Limits.** `InjectedInputGuard` has a JVM test for the table and for interrupted touches; it is queued. The rest is
 reasoning over the code and AOSP. Nothing was compiled for or run on a device.
+
+## 2026-12-22 — Android: a notice after an unexpected end of the service (R-D7a)
+
+The service is not restarted, so somebody has to learn that it is gone. `ServiceEndNotice` stores the process ID
+and the boot count when a start succeeds and clears them in `MainService.onDestroy`, which every orderly end
+passes. `MainApplication.onCreate` checks them when the main process starts, but not in `:launch`.
+
+| Mark | How the process ended | Notice |
+| --- | --- | --- |
+| absent | Stop | no |
+| this boot | crash, ANR, low memory, update (Android 14) or any other cause | yes |
+| this boot | Force Stop, or Stop in Android's list of active apps | no |
+| earlier boot, battery exemption granted | restart of the phone | no; `BootReceiver` starts the service |
+| earlier boot, no exemption | restart of the phone | yes; nothing else would say so |
+
+**Hostile records.** Android keeps 16 exit records for all processes of a package together
+(`config_app_exit_info_history_list_size`), and any app can add records by crashing `:launch`. The query names the
+process ID, and the record must also carry the name of the main process. A record of `:launch` can therefore not
+silence the notice, and if ours was pushed out, the mark alone decides for the notice.
+
+**Failure.** The check runs while the process starts and catches every runtime exception. The mark is removed
+before the notice is posted, so one end causes one notice. A crash within the few milliseconds before the mark
+reaches the disk is missed.
+
+**Limits.** Reasoning over the code and AOSP 11 and 14. Nothing was compiled or run on a device.

@@ -12377,16 +12377,21 @@ sandbox implementation and checker-repair history remain in Git.
   a peer unlocks a locked phone while such a screen is open below; a touch across the start or end of capture
   keeps the connection; and Stop closes the prompt.
 
-- **Android unattended access after a crash — OPEN.** Nothing starts `MainService` again after its process
-  ended (`START_NOT_STICKY`, R-D7a). Only a person or a reboot restores the listener, and nobody is told. The
-  argument that a restarted service may not enter the foreground holds only without the battery exemption, which
-  the app asks for. The remaining reasons are that capture cannot return without a person and that a hostile
-  input would be offered again.
-  Proposal, to be decided with the Android status work: record durably that the service runs, clear the record on
-  Stop, and at the next start of the process post a notification if the record is still set and
-  `getHistoricalProcessExitReasons` reports a crash or a kill. With input control enabled, Android restarts the
-  process for the accessibility service at once, so the notice appears without anyone opening the app. It
-  reaches a person at the phone, not the remote owner.
+- **Android unattended access after a crash — OPEN; a notice is implemented; not compiled, no device evidence.**
+  Nothing starts `MainService` again after its process ended (`START_NOT_STICKY`, R-D7a). Only a person or a
+  reboot restores the listener. The argument that a restarted service may not enter the foreground holds only
+  without the battery exemption, which the app asks for. The remaining reasons are that capture cannot return
+  without a person and that a hostile input would be offered again.
+  `ServiceEndNotice` keeps a durable mark while the service runs and removes it on Stop. If the mark is still
+  there when the process starts, it notifies. It stays silent if Android's record for that process says that a
+  person ended it, and after a reboot if the boot start brings the service back. Other apps can push that record
+  out of the short list by crashing `:launch`; the notice then appears.
+  Limits: with input control enabled Android restarts the process at once, otherwise the notice waits until
+  something starts it. It needs the notification permission, reaches only a person at the phone, and is in
+  English until it is translated. On Android 11 to 13 an app update may count as ended by a person.
+  Open in an emulator: a crash with and without input control, Force Stop, Stop in Android's list of active
+  apps, a reboot with and without the battery exemption, an update, and twenty crashes of `:launch` before the
+  main process ends.
 
 - **Linux wallpaper restoration — OPEN; corrected in source; unit tests pass on Linux; no native evidence yet.**
   The pinned wallpaper.rs saved the first Xfce `last-image` and wrote it to every monitor and

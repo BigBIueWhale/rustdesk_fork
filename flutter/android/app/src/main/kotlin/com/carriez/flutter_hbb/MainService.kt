@@ -50,6 +50,7 @@ import kotlin.math.min
 const val DEFAULT_NOTIFY_TITLE = "RustDesk Hardened Fork"
 const val DEFAULT_NOTIFY_TEXT = "Service is running"
 const val DEFAULT_NOTIFY_ID = 1
+const val NOTIFY_CHANNEL_ID = "RustDesk"
 private const val NOTIFY_ID_OFFSET = 100
 
 internal fun clientNotificationId(clientId: Int): Int = clientId + NOTIFY_ID_OFFSET
@@ -851,6 +852,7 @@ class MainService : Service() {
 
     override fun onDestroy() {
         destroying = true
+        ServiceEndNotice.serviceStopped(this)
         PermissionRequestTransparentActivity.dismissAll()
         val generation = nativeServerGeneration
         quiesceControlledConnectionAdmission(generation, "MainService destruction")
@@ -990,6 +992,7 @@ class MainService : Service() {
             }
             return START_NOT_STICKY
         }
+        ServiceEndNotice.serviceRuns(this)
         acquireNetworkKeepaliveWakeLock()
         registerNetworkCallback()
         if (intent?.action == ACT_ENSURE_CONTROLLED_SERVICE) {
@@ -1031,7 +1034,9 @@ class MainService : Service() {
                 }
             }
         }
-        return START_NOT_STICKY // don't use sticky (auto restart), the new service (from auto restart) will lose control
+        // Android must not restart the service: capture cannot come back without a person, and a
+        // hostile input that ended the process would be offered again. See ServiceEndNotice.
+        return START_NOT_STICKY
     }
 
     private fun publishControlledServiceStatus(running: Boolean) {
@@ -1356,7 +1361,7 @@ class MainService : Service() {
 
     private fun initNotification() {
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        notificationChannel = "RustDesk"
+        notificationChannel = NOTIFY_CHANNEL_ID
         val channel = NotificationChannel(
             notificationChannel,
             "RustDesk Service",

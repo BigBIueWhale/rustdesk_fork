@@ -317,6 +317,8 @@ def get_features(args):
     return features
 
 
+# scripts/build compares Depends with the libraries that the files of the package load. libEGL and libGL are loaded when a
+# window opens. Every desktop has them, and a server without one does not need them, so they are only recommended.
 def generate_control_file(version, destination):
     content = """Package: rustdesk
 Section: net
@@ -326,7 +328,7 @@ Architecture: %s
 Maintainer: rustdesk <info@rustdesk.com>
 Homepage: https://rustdesk.com
 Depends: init-system-helpers, polkitd, fuse3 | fuse, libdbus-1-3, libgtk-3-0t64 | libgtk-3-0, libpulse0, libx11-6, libx11-xcb1, libxcb-randr0, libxcb-shm0, libxfixes3, libxkbcommon0, libxkbcommon-x11-0, libxtst6%s
-Recommends: libayatana-appindicator3-1, x11-xserver-utils
+Recommends: libayatana-appindicator3-1, libegl1, libgl1, x11-xserver-utils
 Description: A remote control software.
 
 """ % (version, get_deb_arch(), get_deb_extra_depends())
@@ -635,6 +637,7 @@ def build_flutter_windows(features):
     if not release_pes:
         print(f'R-B2: no PE (*.dll/*.exe) under {flutter_build_dir_2} to canonicalize -- flutter build dir empty?')
         exit(-1)
+    subprocess.run([sys.executable, 'scripts/windows-imports.py', flutter_build_dir_2], check=True)
     for pe in release_pes:
         canonicalizer_input = pe.with_name(f'.canonicalize-input-{pe.name}')
         if os.path.lexists(canonicalizer_input):

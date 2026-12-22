@@ -5314,7 +5314,7 @@ impl Config {
     }
 
     /// The ports that this host listens on: the one that an administrator has chosen, and after it the
-    /// former one for as long as nobody has proved the password on the chosen one from another computer.
+    /// former one for as long as nobody has proved the password on the chosen one from the internet.
     /// A firewall may block that, and whoever is far away would stand before a closed door.
     pub fn public_ports() -> Vec<u16> {
         let ports = CONFIG.read().unwrap().public_ports.clone();

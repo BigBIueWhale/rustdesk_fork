@@ -11,7 +11,7 @@ class PublicPort {
   /// The number that an administrator has chosen.
   final int chosen;
 
-  /// The one before it. It stays until somebody has logged in on the chosen one from another computer,
+  /// The one before it. It stays until somebody has logged in on the chosen one from the internet,
   /// because a firewall may block that.
   final int? former;
 
@@ -196,7 +196,7 @@ class _PublicPortSettingState extends State<PublicPortSetting> {
               'The service does not answer. If RustDesk was updated, close this window and open it again.')),
         if (former != null)
           Text(
-              '${_about('Port {} stays open too until somebody has logged in on the new one from another computer, because a firewall may block that.', former)} '
+              '${_about('Port {} stays open too until somebody has logged in on the new one from the internet, because a firewall may block that.', former)} '
               '${_about('To close port {} now, apply the new one once more.', former)}'),
         if (_message.isNotEmpty)
           Text(

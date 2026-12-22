@@ -7,7 +7,7 @@ use crate::tcp::{bind_listener, PUBLIC_BACKLOG};
 use socket2::SockRef;
 use std::{
     io,
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener},
 };
 use tokio::net::TcpSocket;
 
@@ -62,10 +62,73 @@ pub fn origin(address: SocketAddr) -> SocketAddr {
     (address.ip().to_canonical(), address.port()).into()
 }
 
+/// Whether a connection that came `from` there to `own` has passed the router, and any firewall in it.
+/// One from the same network has not, nor one from a VPN or a container, and those have private
+/// addresses. In IPv6 a neighbour has a public one as well, so the /48 of this computer counts as its
+/// network. A household or a company hardly ever has more.
+pub fn is_from_the_internet(from: IpAddr, own: IpAddr) -> bool {
+    match (from, own) {
+        (IpAddr::V4(from), IpAddr::V4(own)) => {
+            is_public(from) && from.octets()[..3] != own.octets()[..3]
+        }
+        (IpAddr::V6(from), IpAddr::V6(own)) => {
+            // All addresses that are given to networks begin like this.
+            from.segments()[0] & 0xe000 == 0x2000 && from.segments()[..3] != own.segments()[..3]
+        }
+        _ => false,
+    }
+}
+
+fn is_public(address: Ipv4Addr) -> bool {
+    let [first, second, ..] = address.octets();
+    let is_shared_by_a_provider = first == 100 && second & 0xc0 == 64;
+    let is_for_measurements = first == 198 && second & 0xfe == 18;
+    let is_for_a_host = (1..224).contains(&first);
+    is_for_a_host
+        && !address.is_private()
+        && !address.is_loopback()
+        && !address.is_link_local()
+        && !is_shared_by_a_provider
+        && !is_for_measurements
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::{IpAddr, TcpStream};
+    use std::net::TcpStream;
+
+    #[test]
+    fn only_who_has_passed_the_router_comes_from_the_internet() {
+        let comes = |from: &str, own: &str| {
+            is_from_the_internet(from.parse().unwrap(), own.parse().unwrap())
+        };
+        let at_home = "192.168.7.5";
+        for from in ["203.0.113.9", "8.8.8.8", "100.63.255.255", "100.128.0.1", "172.32.0.1"] {
+            assert!(comes(from, at_home), "{from}");
+        }
+        for from in [
+            "192.168.7.9", "10.0.0.1", "172.17.0.1", "169.254.3.4", "127.0.0.1", "0.0.0.0",
+            // A provider's own network, and Tailscale.
+            "100.64.0.1", "100.127.255.254",
+            "198.18.0.1", "224.0.0.1", "255.255.255.255",
+        ] {
+            assert!(!comes(from, at_home), "{from}");
+        }
+        assert!(!comes("203.0.113.9", "203.0.113.200"), "side by side without a router");
+        assert!(comes("203.0.113.9", "203.0.114.200"));
+
+        let own = "2001:db8:1:2::5";
+        for from in ["2001:db8:2:2::5", "2a01:4f8::1"] {
+            assert!(comes(from, own), "{from}");
+        }
+        for from in [
+            // The laptop on the sofa, with an address that the whole world can use.
+            "2001:db8:1:2::9", "2001:db8:1:ff::9",
+            "fe80::1", "fd77::1", "::1", "::", "ff02::1",
+        ] {
+            assert!(!comes(from, own), "{from}");
+        }
+    }
 
     /// Some computers have no IPv6, and some containers only no address for it.
     fn has_ipv6_loopback() -> bool {

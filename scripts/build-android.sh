@@ -87,7 +87,7 @@ require_verifier_vm_android_builder() {
         || die "pinned Android builder image provenance verification failed"
 }
 
-OUT_DIR="${OUT_DIR:-$REPO_ROOT/dist}"
+OUT_DIR="${OUT_DIR:-$PROJECT_STORAGE/dist}"
 OUT_PARENT=""
 OUT_DESTINATION=""
 OUT_PARENT_ID=""

@@ -11,11 +11,11 @@ import ffi.FFI
 
 import android.Manifest
 import android.app.ActivityManager
+import android.app.AlertDialog
 import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.content.ClipboardManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -24,11 +24,13 @@ import android.provider.Settings
 import android.util.Log
 import android.view.MotionEvent
 import android.view.WindowManager
+import android.widget.Toast
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.util.Locale
 import java.util.UUID
+import kotlin.concurrent.thread
 
 
 class MainActivity : FlutterActivity() {
@@ -41,10 +43,7 @@ class MainActivity : FlutterActivity() {
         }
 
         var flutterMethodChannel: MethodChannel? = null
-        private var _rdClipboardManager: RdClipboardManager? = null
         private val stoppedClientSessionOwners = LinkedHashMap<Long, String>()
-        val rdClipboardManager: RdClipboardManager?
-            get() = _rdClipboardManager;
 
         @Synchronized
         private fun markClientSessionOwnerStopped(owner: ClientSessionOwner) {
@@ -80,7 +79,7 @@ class MainActivity : FlutterActivity() {
             return context.getSystemService(ActivityManager::class.java).appTasks.firstOrNull {
                 try {
                     it.taskInfo.taskId == taskId
-                } catch (_: IllegalArgumentException) {
+                } catch (e: IllegalArgumentException) {
                     false // This task was removed since the list was made.
                 }
             }
@@ -96,6 +95,12 @@ class MainActivity : FlutterActivity() {
     private var isActivityStopped = false
     private var permissionRequest: PermissionRequest? = null
     private var coveredTouchTime: Long? = null
+
+    /** The recording to copy while Android asks where to. It survives a new instance of this Activity. */
+    private var recordingToCopy: String? = null
+
+    /** The page that waits for the outcome of a copy. A new instance has none. */
+    private var copyListener: MethodChannel.Result? = null
 
     // FlutterActivity.onCreate starts Dart in an engine that it creates itself, but not in this one.
     override fun provideFlutterEngine(context: Context): FlutterEngine? =
@@ -197,13 +202,76 @@ class MainActivity : FlutterActivity() {
         )
     }
 
-    // The results of our own permission screens are not passed on to the Flutter engine (R-X6).
+    // The results of our own system screens are not passed on to the Flutter engine (R-X6).
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (requestCode == REQ_PERMISSION) {
-            finishPermissionRequest()
-        } else {
-            super.onActivityResult(requestCode, resultCode, data)
+        when (requestCode) {
+            REQ_PERMISSION -> finishPermissionRequest()
+            REQ_SAVE_RECORDING ->
+                copyRecordingTo(if (resultCode == RESULT_OK) data?.data else null)
+            else -> super.onActivityResult(requestCode, resultCode, data)
         }
+    }
+
+    /** Answers with the text of a [CopyOutcome]. */
+    private fun saveRecordingCopy(name: String?, result: MethodChannel.Result) {
+        if (name == null || copyListener != null || Recordings.finished(this, name) == null) {
+            result.success(CopyOutcome.FAILED.text)
+            return
+        }
+        try {
+            startActivityForResult(Recordings.chooseTarget(name), REQ_SAVE_RECORDING)
+            recordingToCopy = name
+            copyListener = result
+        } catch (e: ActivityNotFoundException) {
+            Log.e(logTag, "This device has no screen to save a file", e)
+            result.success(CopyOutcome.FAILED.text)
+        }
+    }
+
+    private fun copyRecordingTo(target: Uri?) {
+        val name = recordingToCopy
+        val listener = copyListener
+        recordingToCopy = null
+        if (target == null) {
+            tellCopyOutcome(CopyOutcome.CANCELLED, listener)
+            return
+        }
+        val context = applicationContext
+        thread(name = "save-recording") {
+            val outcome = Recordings.copy(context, name, target)
+            runOnUiThread { tellCopyOutcome(outcome, listener) }
+        }
+    }
+
+    /**
+     * Tells the page that started the copy. That page is gone if Android has recreated this Activity
+     * since, or if the person has closed it.
+     */
+    private fun tellCopyOutcome(outcome: CopyOutcome, listener: MethodChannel.Result?) {
+        if (listener != null && !isDestroyed) {
+            copyListener = null
+            listener.success(outcome.text)
+            return
+        }
+        if (outcome == CopyOutcome.CANCELLED) {
+            return
+        }
+        val text = translate(outcome.text)
+        val activity = running?.takeUnless { it.isFinishing || it.isDestroyed }
+        if (activity == null) {
+            Toast.makeText(applicationContext, text, Toast.LENGTH_LONG).show()
+        } else {
+            // Not a toast, which Android cuts after two lines.
+            AlertDialog.Builder(activity)
+                .setMessage(text)
+                .setPositiveButton(android.R.string.ok, null)
+                .show()
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(KEY_RECORDING_TO_COPY, recordingToCopy)
     }
 
     override fun onRequestPermissionsResult(
@@ -261,6 +329,7 @@ class MainActivity : FlutterActivity() {
             return
         }
         running = this
+        recordingToCopy = savedInstanceState?.getString(KEY_RECORDING_TO_COPY)
         // Android gives a recreated Activity its first Intent again. Its link was already offered.
         if (savedInstanceState != null ||
             (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
@@ -280,10 +349,6 @@ class MainActivity : FlutterActivity() {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             window.setHideOverlayWindows(true)
-        }
-        if (_rdClipboardManager == null) {
-            _rdClipboardManager = RdClipboardManager(getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-            FFI.setClipboardManager(_rdClipboardManager!!)
         }
     }
 
@@ -505,6 +570,12 @@ class MainActivity : FlutterActivity() {
                     val time = coveredTouchTime
                     result.success(time != null && SystemClock.elapsedRealtime() - time < 3000)
                 }
+                "recordings" -> result.success(Recordings.list(this))
+                "save_recording_copy" -> saveRecordingCopy(call.arguments as? String, result)
+                "delete_recording" -> {
+                    val recording = (call.arguments as? String)?.let { Recordings.finished(this, it) }
+                    result.success(recording?.delete() == true)
+                }
                 "stop_input" -> {
                     InputService.ctx?.disableSelf()
                     InputService.ctx = null
@@ -532,7 +603,7 @@ class MainActivity : FlutterActivity() {
 
                 }
                 "try_sync_clipboard" -> {
-                    rdClipboardManager?.syncClipboard(true)
+                    (application as MainApplication).clipboard.offerToViewerSession()
                     result.success(true)
                 }
                 // R-G7 (§19): the get/set "Start on boot" platform-channel handlers are

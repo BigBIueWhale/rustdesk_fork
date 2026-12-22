@@ -36,7 +36,7 @@ source "$SCRIPT_DIR/windows-helper-runtime.sh"
 # shellcheck source=scripts/windows-libvirt-storage-pools.sh
 source "$SCRIPT_DIR/windows-libvirt-storage-pools.sh"
 
-STATE_DIR="$REPO_ROOT/.harness-state"
+STATE_DIR="$PROJECT_STORAGE/.harness-state"
 GOLDEN="$STATE_DIR/win11-golden.qcow2"
 DOMAIN="${HARNESS_PREFIX:-rustdesk-fork-harness}-win-golden"
 CONTROL_TIMEOUT_SECONDS=30

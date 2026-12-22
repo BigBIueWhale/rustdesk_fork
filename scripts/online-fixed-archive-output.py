@@ -29,8 +29,9 @@ RENAME_NOREPLACE = 1
 MAX_STATE_BYTES = 128 * 1024
 MAX_REDIRECTS = 5
 MAX_ARCHIVE_BYTES = 2_000_000_000
-# The Build Tools layout is larger than every other archive.
-MAX_LAYOUT_BYTES = 3_000_000_000
+# The Windows media and the Build Tools layout are larger than every other archive.
+MAX_LARGE_ARCHIVE_BYTES = 10_000_000_000
+LARGE_ARCHIVES = frozenset({"vs-buildtools.layout.tar", "win11.iso"})
 CHUNK_SIZE = 1024 * 1024
 DOWNLOAD_TIMEOUT_SECONDS = 120
 SYSTEMD_IMAGE_DOWNLOAD_TIMEOUT_SECONDS = 300
@@ -211,6 +212,7 @@ def validate_manifest_shape(specs: Sequence[ArchiveSpec]) -> None:
                 "rust-std-1.75-x86_64-pc-windows-msvc.tar.xz",
                 "vs-buildtools.layout.tar",
                 "win/vcpkg.exe",
+                "win11.iso",
             )
         ):
             fail("the one-entry fixed-archive manifest has a noncanonical destination")
@@ -369,7 +371,7 @@ def parse_specs(raw_entries: Sequence[Sequence[str]]) -> tuple[ArchiveSpec, ...]
         if name in names:
             fail(f"duplicate archive destination: {name}")
         names.add(name)
-        limit = MAX_LAYOUT_BYTES if name == "vs-buildtools.layout.tar" else MAX_ARCHIVE_BYTES
+        limit = MAX_LARGE_ARCHIVE_BYTES if name in LARGE_ARCHIVES else MAX_ARCHIVE_BYTES
         if not size_raw.isdigit() or not 0 < int(size_raw) <= limit:
             fail(f"archive size is invalid or unbounded: {name}")
         if (
@@ -1611,15 +1613,16 @@ def test_windows_archive_specs() -> None:
             ]
         )
 
-    parse(("vs-buildtools.layout.tar", MAX_LAYOUT_BYTES))
+    for name in LARGE_ARCHIVES:
+        parse((name, MAX_LARGE_ARCHIVE_BYTES))
     for name in ("win/vcpkg.exe", "rust-std-1.75-x86_64-pc-windows-msvc.tar.xz"):
         parse((name, MAX_ARCHIVE_BYTES))
     for entries in (
-        (("vs-buildtools.layout.tar", MAX_LAYOUT_BYTES + 1),),
+        (("win11.iso", MAX_LARGE_ARCHIVE_BYTES + 1),),
         (("win/vcpkg.exe", MAX_ARCHIVE_BYTES + 1),),
         (("rust-std-1.75-x86_64-pc-windows-msvc.tar.xz", MAX_ARCHIVE_BYTES + 1),),
-        (("vs-buildtools.layout.tar", 1), ("win/vcpkg.exe", 1)),
-        (("win/other.exe", 1),),
+        (("win/vcpkg.exe", 1), ("win11.iso", 1)),
+        (("win12.iso", 1),),
     ):
         try:
             parse(*entries)

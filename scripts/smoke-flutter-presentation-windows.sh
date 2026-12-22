@@ -22,8 +22,8 @@ source "$SCRIPT_DIR/windows-helper-runtime.sh"
 # shellcheck source=scripts/windows-libvirt-storage-pools.sh
 source "$SCRIPT_DIR/windows-libvirt-storage-pools.sh"
 
-readonly GOLDEN="${WINDOWS_GOLDEN_IMAGE:-$REPO_ROOT/.harness-state/win11-golden.qcow2}"
-readonly STATE_DIR="${HARNESS_STATE_DIR:-$REPO_ROOT/.harness-state}"
+readonly GOLDEN="${WINDOWS_GOLDEN_IMAGE:-$PROJECT_STORAGE/.harness-state/win11-golden.qcow2}"
+readonly STATE_DIR="${HARNESS_STATE_DIR:-$PROJECT_STORAGE/.harness-state}"
 readonly DOMAIN_PREFIX="${WINDOWS_PRESENTATION_DOMAIN_PREFIX:-rustdesk-presentation}"
 readonly VM_TIMEOUT_SECONDS=3600
 readonly CREATE_TIMEOUT_SECONDS=300

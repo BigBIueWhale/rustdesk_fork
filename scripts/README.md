@@ -124,6 +124,13 @@ never writes the shared boot cache; test a changed deriver with `--base-readonly
 Create the worktree with `umask 022`, or run `chmod -R go-w` on it once: the
 launcher refuses to run from group-writable source.
 
+### Compiling and testing in seconds
+
+`scripts/fast` compiles and runs unit tests in a sandbox on this machine, without a VM and without the queue: any
+worktree, committed or not. `fast hbb_common lib - fs::` runs tests, `fast check [linux] [flutter] [windows] [android]`
+type-checks the main crate, `fast bridge` runs the bridge generator and `fast flutter test/NAME_test.dart` Flutter tests.
+Use it first; `fast` alone prints its usage and limits.
+
 ### Running chosen Rust tests
 
 `--named-tests` builds the test targets of one or more packages from the current commit and runs the

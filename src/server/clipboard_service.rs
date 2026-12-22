@@ -1,7 +1,5 @@
 use super::*;
-#[cfg(not(target_os = "android"))]
 use crate::clipboard::clipboard_listener;
-#[cfg(not(target_os = "android"))]
 pub use crate::clipboard::{ClipboardContext, ClipboardSide};
 pub use crate::clipboard::{CLIPBOARD_INTERVAL as INTERVAL, CLIPBOARD_NAME as NAME};
 #[cfg(windows)]
@@ -13,13 +11,11 @@ pub use crate::{
 };
 #[cfg(all(feature = "unix-file-copy-paste", target_os = "linux"))]
 use clipboard::platform::unix::fuse::{init_fuse_context, uninit_fuse_context};
-#[cfg(not(target_os = "android"))]
 use clipboard_master::CallbackResult;
 use std::{io, time::Duration};
 #[cfg(windows)]
 use tokio::runtime::Runtime;
 
-#[cfg(not(target_os = "android"))]
 struct Handler {
     ctx: Option<ClipboardContext>,
     #[cfg(target_os = "windows")]
@@ -34,7 +30,6 @@ pub fn new(name: String) -> GenericService {
     svc.sp
 }
 
-#[cfg(not(target_os = "android"))]
 fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
     #[cfg(all(feature = "unix-file-copy-paste", target_os = "linux"))]
     let _fuse_call_on_ret = {
@@ -94,7 +89,6 @@ fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
 // clipboard-input echo-suppression filter, fed by the excised uinput clipboard-paste injection) are
 // removed — nothing self-injects clipboard text any more, so there is no echo to suppress.
 
-#[cfg(not(target_os = "android"))]
 impl Handler {
     #[cfg(feature = "unix-file-copy-paste")]
     fn check_clipboard_file(&mut self) {
@@ -231,16 +225,3 @@ fn authorized_clipboard_non_file_request(authority: &ipc::CmClipboardAuthority) 
         cm_auth_token: authority.cm_auth_token.clone(),
     }
 }
-
-#[cfg(target_os = "android")]
-fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
-    while sp.ok() {
-        if let Some(msg) = crate::clipboard::get_clipboards_msg(false) {
-            sp.send(msg);
-        }
-        std::thread::sleep(Duration::from_millis(INTERVAL));
-    }
-    Ok(())
-}
-
-// R-X13 (§8): the decode_utf8_prefix unit tests are removed with the decode helpers they covered.

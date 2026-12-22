@@ -1313,6 +1313,9 @@ fn recover_wallpaper() {
     }
 }
 const AUDIO_EGRESS_WAKE_CAPACITY: usize = 1;
+/// A sound server can deliver several frames at once. After an outage, no more than these are late: 80 ms
+/// on Linux.
+const AUDIO_EGRESS_FRAMES: usize = 8;
 const VIDEO_EGRESS_WAKE_CAPACITY: usize = 1;
 const VIDEO_EGRESS_MAX_DISPLAYS: usize = 32;
 const CONTROL_EGRESS_WAKE_CAPACITY: usize = 1;
@@ -1720,7 +1723,7 @@ impl Drop for ControlEgressReceiver {
 #[derive(Default)]
 struct AudioEgressState {
     format: Option<(Instant, Arc<Message>)>,
-    frame: Option<(Instant, Arc<Message>)>,
+    frames: VecDeque<(Instant, Arc<Message>)>,
 }
 
 #[derive(Clone)]
@@ -1768,15 +1771,18 @@ impl AudioEgressSender {
             let mut state = lock_audio_egress_state(&self.state);
             match &queued.1.union {
                 Some(message::Union::AudioFrame(_)) => {
-                    state.frame = Some(queued);
+                    if state.frames.len() == AUDIO_EGRESS_FRAMES {
+                        state.frames.pop_front();
+                    }
+                    state.frames.push_back(queued);
                 }
                 Some(message::Union::Misc(misc))
                     if matches!(&misc.union, Some(misc::Union::AudioFormat(_))) =>
                 {
                     // A new codec generation must be observed before any frame encoded for it.
-                    // Retire a pending old-generation frame rather than delivering it afterwards.
+                    // Retire pending old-generation frames rather than delivering them afterwards.
                     state.format = Some(queued);
-                    state.frame = None;
+                    state.frames.clear();
                 }
                 _ => {
                     log::error!("refusing a non-audio message on the audio egress mailbox");
@@ -1792,7 +1798,7 @@ impl AudioEgressSender {
                 // an exact service unsubscribe is still propagating.
                 let mut state = lock_audio_egress_state(&self.state);
                 state.format = None;
-                state.frame = None;
+                state.frames.clear();
             }
         }
     }
@@ -1801,7 +1807,7 @@ impl AudioEgressSender {
 impl AudioEgressReceiver {
     fn take_next(&mut self) -> Option<(Instant, Arc<Message>)> {
         let mut state = lock_audio_egress_state(&self.state);
-        state.format.take().or_else(|| state.frame.take())
+        state.format.take().or_else(|| state.frames.pop_front())
     }
 
     pub(crate) async fn recv(&mut self) -> Option<(Instant, Arc<Message>)> {
@@ -1829,7 +1835,7 @@ impl Drop for AudioEgressReceiver {
         self.wake.close();
         let mut state = lock_audio_egress_state(&self.state);
         state.format = None;
-        state.frame = None;
+        state.frames.clear();
     }
 }
 
@@ -5635,25 +5641,26 @@ mod audio_egress_tests {
     }
 
     #[test]
-    fn r_s11eh_audio_egress_retains_only_the_latest_frame() {
+    fn r_s11eh_audio_egress_keeps_a_burst_but_nothing_old() {
         let (sender, mut receiver) = audio_egress_channel();
-        sender.send(frame(b"first"));
-        sender.send(frame(b"second"));
-        sender.send(frame(b"latest"));
-
-        let (_, actual) = receiver
-            .blocking_recv()
-            .expect("the latest frame must remain available");
-        assert_eq!(frame_data(&actual), b"latest");
-        assert!(receiver.take_next().is_none());
+        let all: Vec<[u8; 1]> = (0..AUDIO_EGRESS_FRAMES as u8 + 3).map(|number| [number]).collect();
+        // The first three are too old when the connection can send again.
+        for (count, kept) in [(3, &all[..3]), (all.len(), &all[3..])] {
+            all[..count].iter().for_each(|number| sender.send(frame(number)));
+            for number in kept {
+                let (_, actual) = receiver.blocking_recv().unwrap();
+                assert_eq!(frame_data(&actual), number);
+            }
+            assert!(receiver.take_next().is_none());
+        }
     }
 
     #[test]
-    fn r_s11eh_audio_format_precedes_its_latest_frame() {
+    fn r_s11eh_audio_format_precedes_its_frames() {
         let (sender, mut receiver) = audio_egress_channel();
+        sender.send(frame(b"of the former format"));
         sender.send(format(48_000));
         sender.send(frame(b"first"));
-        sender.send(frame(b"latest"));
 
         let (_, actual_format) = receiver
             .blocking_recv()
@@ -5662,7 +5669,7 @@ mod audio_egress_tests {
             .blocking_recv()
             .expect("the pending frame must remain available");
         assert_eq!(format_sample_rate(&actual_format), 48_000);
-        assert_eq!(frame_data(&actual_frame), b"latest");
+        assert_eq!(frame_data(&actual_frame), b"first");
         assert!(receiver.take_next().is_none());
     }
 

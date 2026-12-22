@@ -27,6 +27,27 @@ pub(crate) fn cliprdr_file_request_within_native_limit(cb_requested: i32) -> boo
     cb_requested >= 0 && (cb_requested as usize) <= MAX_NATIVE_CLIPRDR_FILE_CONTENTS_BYTES
 }
 
+/// Ends the wait of a peer whose request this computer will not serve.
+#[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+pub(crate) fn refusal_msg(clip: &ClipboardFile) -> Option<Message> {
+    const RESPONSE_FAIL: i32 = 0x2;
+    let refusal = match clip {
+        ClipboardFile::FormatDataRequest { .. } => ClipboardFile::FormatDataResponse {
+            msg_flags: RESPONSE_FAIL,
+            format_data: vec![],
+        },
+        ClipboardFile::FileContentsRequest { stream_id, .. } => {
+            ClipboardFile::FileContentsResponse {
+                msg_flags: RESPONSE_FAIL,
+                stream_id: *stream_id,
+                requested_data: vec![],
+            }
+        }
+        _ => return None,
+    };
+    Some(clip_2_msg(refusal))
+}
+
 pub fn clip_2_msg(clip: ClipboardFile) -> Message {
     match clip {
         ClipboardFile::NotifyCallback {
@@ -367,29 +388,16 @@ pub mod unix_file_clip {
         }
     }
 
-    #[inline]
-    fn msg_resp_format_data_failure() -> Message {
-        clip_2_msg(ClipboardFile::FormatDataResponse {
-            msg_flags: 0x2,
-            format_data: vec![],
-        })
-    }
-
-    #[inline]
-    fn resp_file_contents_fail(stream_id: i32) -> Message {
-        clip_2_msg(ClipboardFile::FileContentsResponse {
-            msg_flags: 0x2,
-            stream_id,
-            requested_data: vec![],
-        })
-    }
-
     pub fn serve_clip_messages(
         side: ClipboardSide,
         clip: ClipboardFile,
         conn_id: i32,
     ) -> Vec<Message> {
         log::debug!("got clipfile from client peer");
+        if let Err(error) = clipboard::admit_peer_message(conn_id, &clip) {
+            log::debug!("refused a clipboard file message from conn {conn_id}: {error}");
+            return refusal_msg(&clip).into_iter().collect();
+        }
         match clip {
             ClipboardFile::MonitorReady => {
                 log::debug!("client is ready for clipboard");
@@ -416,24 +424,28 @@ pub mod unix_file_clip {
                 let data = ClipboardFile::FormatDataRequest {
                     requested_format_id: file_descriptor_id,
                 };
+                #[cfg(target_os = "linux")]
+                if let Err(error) = clipboard::record_direct_request(conn_id, &data) {
+                    log::debug!("clipboard route of conn {conn_id} retired: {error}");
+                    return vec![];
+                }
                 return vec![clip_2_msg(data)];
             }
             ClipboardFile::FormatListResponse {
                 msg_flags: _msg_flags,
             } => {}
             ClipboardFile::FormatDataRequest {
-                requested_format_id: _requested_format_id,
+                requested_format_id,
             } => {
-                log::debug!("requested format id: {}", _requested_format_id);
-                let format_data = serv_files::get_file_list_pdu();
-                if !format_data.is_empty() {
-                    return vec![clip_2_msg(ClipboardFile::FormatDataResponse {
-                        msg_flags: 1,
-                        format_data,
-                    })];
-                }
-                // empty file list, send failure message
-                return vec![msg_resp_format_data_failure()];
+                log::debug!("requested format id: {}", requested_format_id);
+                let Some(files) = clipboard::serve_announced_files(conn_id) else {
+                    return refusal_msg(&clip).into_iter().collect();
+                };
+                let format_data = files.lock().file_list_pdu();
+                return vec![clip_2_msg(ClipboardFile::FormatDataResponse {
+                    msg_flags: 1,
+                    format_data,
+                })];
             }
             #[cfg(target_os = "linux")]
             ClipboardFile::FormatDataResponse {
@@ -474,7 +486,11 @@ pub mod unix_file_clip {
                 ..
             } => {
                 log::debug!("file contents request: stream_id: {}, list_index: {}, dw_flags: {}, n_position_low: {}, n_position_high: {}, cb_requested: {}", stream_id, list_index, dw_flags, n_position_low, n_position_high, cb_requested);
-                return serv_files::read_file_contents(
+                let Some(files) = clipboard::served_files(conn_id) else {
+                    return refusal_msg(&clip).into_iter().collect();
+                };
+                return match serv_files::read_file_contents(
+                    &files,
                     conn_id,
                     stream_id,
                     list_index,
@@ -482,16 +498,13 @@ pub mod unix_file_clip {
                     n_position_low,
                     n_position_high,
                     cb_requested,
-                )
-                .into_iter()
-                .map(|res| match res {
-                    Ok(data) => clip_2_msg(data),
+                ) {
+                    Ok(data) => vec![clip_2_msg(data)],
                     Err(e) => {
                         log::error!("failed to read file contents: {:?}", e);
-                        resp_file_contents_fail(stream_id)
+                        refusal_msg(&clip).into_iter().collect()
                     }
-                })
-                .collect::<_>();
+                };
             }
             #[cfg(target_os = "linux")]
             ClipboardFile::FileContentsResponse {

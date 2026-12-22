@@ -155111,6 +155111,248 @@ removal started the unit again with a new lease, and the second `apt remove` tes
 Common-Controls assembly although setup has a manifest. Setup no longer names that assembly and refuses to run beside
 such a folder. Windows Installer's dialogs use the older controls as a result.
 
+## 2026-12-22 — Android: service status, Stop and restart (R-D7a, R-S11hq)
+
+**What was wrong.** `deactivateServer` only asks the listener to stop. Its worker first closes the socket, then ends
+every connection, and only then reports back. Until that report the destroyed service owns the native side, and
+`FFI.init` refuses any other service. That is the normal state after every Stop, not a failure.
+
+- A new service called `FFI.init` once, in `onCreate`. Started in that window it could never run, and it ended
+  without a word after the person had approved the capture prompt.
+- If the retirement failed inside a running service, or its listener ended by itself, the service stayed in the
+  foreground. It had no status, so the page offered no Stop.
+- If `deactivateServer` itself failed, the retirement returned before it cleared the status. The page then took the
+  destroyed service for a running one, and its health check would have started a new one after Stop.
+
+**Owner of each fact.** `current` is the service that Android runs. `ending` is the destroyed one that still owns the
+native side. Both change only on the main thread. The status counts only for `current`. The state of the port comes
+from Rust, from the socket and the lifecycle of the listener, and therefore also covers what a service left behind.
+
+| Event | `ending` is empty | `ending` is set |
+|---|---|---|
+| start | one attempt; a failure ends the service and tells a person | repeat the cleanup of `ending`; the start waits if the worker accepted its stop and has not reported, otherwise it fails |
+| report of the worker of `ending` | does not occur | the native side is released, then the waiting starts run once; one that fails now ends the service |
+| report of the worker of `current` | waiting starts run once; without any, the service ends and tells a person | does not occur, `current` has no listener yet |
+| Stop with a service | `onDestroy`; it becomes `ending` until its worker reports | its waiting starts end with it; `ending` stays |
+| Stop without a service | nothing is left; the page is told so | the cleanup of `ending` is repeated |
+
+**Orders that matter.** The report is posted to the main thread, so it cannot run inside `onDestroy` or
+`onStartCommand`. A report before `onDestroy` finds a live service and ends it; one after it finds `ending`. A report
+that comes after a start or a Stop already finished the cleanup carries an old generation and is ignored. A lost
+report no longer blocks the next start, because every start and every Stop repeats the cleanup, and that succeeds as
+soon as the worker has ended.
+
+**When a start may wait.** The first version waited whenever `ending` was set or a generation remained. Retirement can
+also fail for reasons that no event resolves: an outgoing voice call without microphone access made the recorder fail,
+the coordinator reported that as a failed retirement, and the service stayed in the foreground with a closed port. Now
+`ListenerWorker` follows what Rust reports: the worker started, its stop request was accepted, it ended. A start waits
+only between the last two. A stop request that failed produces no report, so nothing waits for it. The coordinator no
+longer lets the recorder of another call decide about the controlled side. A report that is lost during the wait leaves
+the start waiting; the next start or a further Stop finds the ended worker, and Stop is offered all the time.
+
+**The last moment of the worker.** Its drop guard reports the end, but its thread returns a little later, and
+`android_begin_generation` refuses to replace a running thread. The one attempt after the wait could fall into that gap
+and lose the consent. `startServer` now waits up to one second for that thread, before it takes the lock of the callback
+owner: the report needs that lock, so waiting inside it could block both.
+
+**No timer in the service.** R-S11hq forbids delayed retries. The start waits for one exact event, not for a time, then
+makes one last attempt, and Stop is offered meanwhile. Only the page has a limit: after ten seconds it stops
+saying "stopping" and names what is left.
+
+**What a second Stop can do.** It repeats `deactivateServer` and the retirement for the same generation. This finishes
+a lost report and a failure that has passed. It does not help against a mismatch of the generation, for which no path
+was found, or a connection task that hangs in a system call. Only the end of the process helps there. R-S11hq forbids
+the app to do that itself, so the page names Android's force stop.
+
+**Causes of a closed port.** The accept loop notes why it holds no socket: no password, an unreadable password,
+`EADDRINUSE`, or the text of any other error. Android offers no reservation of a port, so another app can hold it;
+the loop keeps trying, and the page now names it.
+
+**Covered touches.** The first version turned every covered touch into a cancel. On Android 11 that also hit the volume
+panel, toasts, the screenshot preview, chat heads and screen filters, and one tiny overlay could block Stop. Now
+`dispatchTouchEvent` only remembers when a covered touch came. What gives access without a screen of the system behind
+it asks for that and refuses within three seconds: setting the permanent password, accepting a voice call, connecting
+by a link, and switching auto-disconnect off or to a longer time. The Share and Settings pages hold no other such
+control: "Start screen sharing", the permission buttons and input control lead to screens of the system, the one-time
+password and the choice of approval do not exist in this fork, and no page shows a credential.
+The input dispatcher marks a touch that passed through a visible window of another process, and,
+since Android 10, one while such a window covers another part of ours. The keyboard, system bars, the divider of split
+screen and accessibility overlays do not count (`InputDispatcher.cpp:2081-2101`, `InputWindow.cpp:46-57`, Android 11).
+The message is drawn by Flutter: Android's own toasts are windows of another process and would cover the next tap. From
+Android 12 `setHideOverlayWindows` removes overlays and toasts of other apps, but not picture-in-picture, which would
+mark every touch. There only the first mark counts. Nothing else in the app has a page of its own; the system protects its own dialogs.
+
+**A peer that leaves.** `remove_connection` ended the input and the voice call before it reconciled the capture, so an
+exception in between left the capture running for nobody. The capture now comes first, and each step runs whatever
+happened to the others. The same callback runs on a Rust thread. A failed voice-call update there called Flutter
+directly, and `FlutterJNI.dispatchPlatformMessage` throws outside the main thread (3.24.5). The other nine calls of a
+method channel in the app already run on the main thread: those in `MainService` are posted, and those in
+`MainActivity` run in the channel's own handler, a lifecycle callback or `runOnUiThread`.
+
+**Two corrections to the notice and the input rule.** Android ends the app at the start of an update and stamps
+`lastUpdateTime` in the same step (`PackageManagerService.java:16855-16893`, `17611`, Android 11). A person's force stop is
+therefore recognized if it came more than a minute earlier. The release of a key closes no permission screen; text
+events carry neither press nor release and still do.
+
+**Limits.** Nothing here was compiled or run on a device. `HARDENING_STATUS.md` lists the emulator checks.
+
+### Viewer files and clipboard against a hostile controlled machine
+
+Principal: the machine being controlled, keyed with the correct password and otherwise free to send
+any message in any order. Source reasoning at 00daa34f; nothing in this entry was compiled or run.
+
+Confirmed at 00daa34f, worst first.
+
+1. HIGH, arbitrary new-file write. `file_model.dart:1006` joined the listed name with
+   `PathUtil.join`, which discards the chosen directory when the name is absolute; `io_loop.rs:2057`
+   made the result the trusted job base, and `io_loop.rs:3514` starts without a prompt when the
+   target is new. `file_model.dart:1037` had the same flaw for empty directories on a Windows
+   viewer; on Unix the remaining `..` was already refused by `fs::create_dir`.
+2. HIGH, clipboard and file disclosure. `io_loop.rs:4309` stopped only MonitorReady and FormatList,
+   with no session-type check. On Unix every session type was answered from the process-wide list in
+   `serv_files.rs:15`, which production code never cleared. On Windows `wf_cliprdr.c:2912` returned
+   any clipboard format to a Remote host, including text in view-only mode. For other session types
+   on Windows the answer had no route (connection id 0) and was dropped.
+3. HIGH, macOS write without a paste. `pasteboard_context.rs:610` kept the last paste's target, so an
+   unsolicited file list wrote new files into that directory, from any connection.
+4. HIGH, Windows paste traversal. The host's FILEGROUPDESCRIPTORW reached Explorer without a check of
+   its names, which are relative paths that may contain `..` or a drive.
+5. HIGH, clipboard text to every session. `flutter.rs:3058` sends each copy to every session whose
+   `is_text_clipboard_required` holds, and that predicate knew neither the session type nor view-only
+   mode. A file-transfer, camera or terminal host received text copied while any Remote session ran.
+6. MEDIUM, freed buffers on Windows. An extra answer freed `hmem` or `req_fdata` while a paste could
+   still be reading it. `CliprdrDataObject_GetData` also kept `hmem` after handing it to the caller,
+   which frees it, so the next answer freed it again. A one-byte size answer was read as eight bytes.
+7. LOW. The viewer sent the host the absolute local paths of copied files (`ClipboardFile::Files`, an
+   audit message whose consumer is gone). A FormatList could register unlimited clipboard format
+   names, which Windows never frees. A Dir reply replaced a local delete job's list
+   (`io_loop.rs:3330`), reachable only without Flutter. macOS let any connection empty the clipboard.
+
+Every value the host supplies that reaches the viewer's files or clipboard, after the correction:
+
+| Value | Reaches | Bound by |
+| --- | --- | --- |
+| Listed name, download | job base | `path_style::item_destination`: one component, destination rules |
+| Listed name, browsing | entry paths shown and sent back | `FileDirectory.checkEntryNames`, peer rules |
+| Recursive listing names | files under the job base | `check_listed_files`, then the existing `fs.rs` checks |
+| Empty-directory path | local mkdir | `nested_destination`; count limited to the file-list limit |
+| Dir reply for a delete job | delete list | remote jobs only |
+| Digest, block and done numbers | current job | unchanged `fs.rs` role, index and size checks |
+| Format list | clipboard offer | open Remote session in focus; two known formats on Windows |
+| File list | FUSE tree, macOS paste, Explorer | one outstanding request; relative names only |
+| File contents | the waiting read | matching connection, stream and requested size |
+| Requested format, index, offset | local reads | list announced to and last sent to that connection |
+| Text and images | clipboard | open Remote session, permission revision (R-S11ec) |
+
+Ownership. A route is minted per network round and never reused, so its exchange cannot outlive the
+round or reach another session. An announcement goes only to routes that exist when files are copied.
+A paste in progress keeps the list it fetched until its peer fetches a newer one. Turning the option,
+view-only mode or a host permission off retires the exchange when that message is processed, so
+turning it on again starts from the next copy. An answer consumes the request it matches. In the
+Windows C code the pending flag, connection and buffer change under one lock, so only the clipboard
+thread holds a buffer once no request is pending.
+
+Controlled side: the same exchange runs under the existing R-S19 capability checks, so a viewer reads
+only files announced to its own connection and no clipboard text through CLIPRDR.
+
+Not done here, and why:
+
+- `src/server/connection.rs` `handle_file_clip` forwards an announcement when only the file option is
+  open; it should test `can_sub_file_clipboard_service`. Inbound requests already do. Its two
+  `Files` arms can then go, with the variant.
+- `src/server/clipboard_service.rs` announces in two calls through `serv_files::sync_files`; one call
+  naming the controlled role would remove that hand-over.
+- `src/flutter.rs` `send_clipboard_msg` keeps an unreachable file branch.
+- `flutter/lib/web/bridge.dart` lacks `sessionCreateTransferredDir`, as it already lacks four other
+  functions shared code calls. There is no `flutter/web` target.
+- A queued Linux SetFiles write has no permission revision, unlike text: a file offer admitted just
+  before the option closes can still be published.
+- File names are shown unescaped, so a bidirectional override can disguise an extension.
+
+FollowCurrentDisplay and the terminal-tab limit from the same audit moved to other lanes.
+
+#### Independent review of that slice, and the corrections
+
+Verified against the code; still source reasoning, with nothing compiled or run.
+
+1. Windows, blocking. Retirement cleared only the Rust state, and a request was marked fetched before
+   the C code had built anything. Copy X and let the host fetch it, turn the option off and on, copy
+   Y, then copy text: the next list request failed in C and index 0 still read X. Both retirement
+   paths and the start of every request now release the C list. A list becomes readable only when its
+   successful answer is sent, which the C code does after publishing the list.
+2. A content answer that arrived after its request timed out could fill a later request, because
+   Windows sent the truncated stream pointer and macOS the list index as the id. Each request now has
+   its own id. File list answers have no id in the protocol, so an abandoned request stays queued
+   for 30 seconds to take its own late answer. The second review below corrects this rule.
+3. Windows, use after free. A stop during `CliprdrDataObject_GetData` empties the clipboard, which
+   drops our reference and the one OLE called on (Wine's `render_format` shows OLE taking no other).
+   `GetData` now holds its own. `CliprdrStream_Read` is the only other object method that waits; its
+   caller owns the reference that `GetData` added for the medium, so the same stop cannot free it.
+4. The other three Windows faults had one cause: several threads used `data_obj`. Only the clipboard
+   thread does now. `empty_cliprdr` posts to it, and the shared named mutex is gone. It empties the
+   clipboard only when the clipboard's owner window belongs to that thread, so something the local
+   user copied is left alone. A failed `init_cliprdr` is now released once, by the context's owner.
+5. `msg_flags` 0x10001 skipped the length check and was success to C, which keeps 16 bits. Only an
+   exact failure is exempt now.
+6. `check_descriptor_names` moved to `paste_names.rs`, where Linux tests can run it. In edition 2018
+   a lone literal in `assert!` is not formatted, so the `path_style` messages now pass arguments. The
+   APFS length claim was wrong: Apple documents that HFS and APFS may exceed `NAME_MAX`.
+7. `verify.sh` counted source lines next to `is_default()` as proof of the clipboard gate. That check
+   is deleted. The FUSE dispatch comparison embedded a copy of the old dispatcher, and the serving
+   comparison pinned a hash of the old file list; neither can build against the new library, so both
+   are deleted and the cases now contrast requested with unrequested answers.
+
+Tests added or strengthened, all unrun: the clipboard library lane selects 27 cases, the FUSE process
+lane 44 and the file-navigation lane 132. `dart-verify.sh` runs the `path_style`, hostile-host and
+dispatcher cases, because only it builds the main crate with `unix-file-copy-paste`.
+
+#### Second independent review, and the corrections
+
+Still source reasoning, with nothing compiled or run.
+
+1. Blocking, and introduced by point 2 above. That rule assumed that every recorded list request
+   gets one answer that reaches `admit`. Three cases break it: the session loop drops a request
+   because the file clipboard closed, the answer arrives while it is closed, or the host never
+   answers. One spare entry then took the answer to the next paste, which ran out and became the
+   next spare entry, so every paste within the window failed after 30 seconds. Now a dropped request
+   is removed, answers stop the waiting paste and spend its request even while the clipboard is
+   closed, and `exchange.rs` remembers when an abandoned request took an answer that a live one was
+   waiting for. If the live one then runs out too, the queue is cleared. The last rule also covers
+   the requests that the connection manager and the controlled side can drop. Limits: a host that
+   never answered one request still costs one later paste, if that follows within 30 seconds of the
+   first one ending. Switching the option off and on while that later paste is failing costs one
+   more paste each time, because retirement forgets the doubt. A host that takes more than 30
+   seconds for two answers in a row can have the second taken for the third paste. That list is the
+   host's own and passes the same checks, but it may be older than the files then read.
+2. Windows teardown could wait forever. `wf_cliprdr_uninit` ends the clipboard thread with a message
+   to its window, and sent none if the window did not exist yet; it runs with the clipboard locks
+   held, so every later Remote session would block. `wf_cliprdr_init` now returns only once the
+   window exists or has failed, and fails with it. The same wait had a second cause, which a host
+   could trigger: each announcement posts a message, so while a paste waits for the host, 10,000 of
+   them fill the queue (the default limit, from Microsoft's `PostMessage` page) and the quit message
+   is lost. It is now posted until it is accepted or the thread has ended.
+3. Windows, smaller. A request that began just after `uninit` cleared the stop flag; teardown has its
+   own flag now, which nothing clears. Buffers left by an answer after its paste gave up are freed. A
+   new offer replaces the old one only after `OleSetClipboard` succeeds, so an offer that stays on
+   the clipboard can still be withdrawn. The unused `streamid` parameter stays: the stand-in for this
+   function in `scripts/test-windows-cliprdr-read.c` requires it.
+
+Tests, unrun: `a_late_list_is_not_taken_for_the_next_one` now covers a third paste, a slow host, a
+paste cut short and a request never sent. `a_paste_works_after_an_earlier_one_met_the_option_switched_off`
+drives both session-loop handlers. No test covers the Windows teardown; it needs a Windows run.
+
+#### First compile and test evidence, 2026-12-22
+
+This replaces "nothing compiled or run" above for Linux x86_64 only. `HARDENING_STATUS.md` lists the
+runs. The queue rules of `exchange.rs`, including the third paste and the request never sent, pass in
+the clipboard library tests. The session-loop handlers compile with `unix-file-copy-paste`, but the
+test that drives them needs the `flutter` feature and has not been compiled. No Windows or macOS code
+of this slice has been compiled.
+
+The FUSE test first failed because its generated package resolved `protobuf` from the registry, while
+the product has used `libs/protobuf` since `087f5e99`. It and the control-egress harness now apply the
+same patch as the root manifest. The FUSE test passes with it; the control-egress run is still open.
+
 ## 2026-12-22 — sessions that the host ends, the microphone, and the macOS login window
 
 Source audit and correction, from base `968d9e74`. Line numbers refer to the base commit. The support is

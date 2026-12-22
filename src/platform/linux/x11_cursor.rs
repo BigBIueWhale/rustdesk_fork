@@ -67,7 +67,7 @@ pub(super) fn capture_serial() -> io::Result<Option<u64>> {
         let Some(image) = image else { return Ok(None); };
         let native = unsafe { &*image.as_ptr() };
         let rgba_len = crate::platform::cursor_rgba_len(i32::from(native.width), i32::from(native.height))
-            .filter(|_| native.xhot < native.width && native.yhot < native.height && !native.pixels.is_null())
+            .filter(|_| !native.pixels.is_null())
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid XFixes cursor image geometry"))?;
         let serial = native.cursor_serial as u64;
         *snapshot = Some(OwnedImage { image, rgba_len });
@@ -97,8 +97,10 @@ pub(super) fn take_data(serial: u64) -> io::Result<CursorSnapshot> {
     }
     Ok(CursorSnapshot {
         id: serial,
-        hotx: i32::from(native.xhot),
-        hoty: i32::from(native.yhot),
+        // X11 lets the hotspot lie on the far edge, as in the empty 1x1 cursor with which
+        // GTK hides the pointer while the user types. The viewer needs one inside the image.
+        hotx: i32::from(native.xhot.min(native.width - 1)),
+        hoty: i32::from(native.yhot.min(native.height - 1)),
         width: i32::from(native.width),
         height: i32::from(native.height),
         colors,

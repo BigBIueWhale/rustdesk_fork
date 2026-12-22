@@ -155801,3 +155801,45 @@ guest script. `--named-tests` passed 107 tests of `client`.
 **Next step.** Replay with the software renderer on the desktop (`use-texture-render=N`), first on the old source
 with conversions slow enough to reach the precondition, then on the new one; then a reconnect while the host
 still holds the dead connection, and a second viewer that joins during changing content.
+
+## 2026-12-22 — The clip of the Android viewer goes out again whenever it was copied
+
+This replaces the parts "Model" and "Sensitive clips" and the size limit of the entry "Android clip ownership, Java
+exceptions and controlled input bounds". That slice (`adfa45d5`) refused two kinds of clips that people use every day.
+The user ordered them back. The last release is `1.4.7-hardened.6` (`57bcb529`); its Android clipboard code behaves
+like upstream 1.4.7 in every row.
+
+| Case | Last release and upstream 1.4.7 | `adfa45d5` | Now |
+| --- | --- | --- | --- |
+| Copied before the login, then a return to the app in the session | sent | refused | sent |
+| Copied, app opened, connected, no further switch between apps | not sent, except after a return to the open session page | refused | sent when the session opens |
+| Marked as sensitive | sent without the mark | refused | sent with the mark |
+| Several sessions | all | the newest | all |
+| The same clip on a second return | not sent, except after a login or permission change | not sent | the same as upstream |
+| The same text copied again | not sent | sent | sent |
+| Copied on host A, session with host B opened later | sent on return | refused | sent |
+| Copied on host A, return to A in the same connection | not sent | not sent | not sent |
+| Copied while the connection was dying | sent on a return after the reconnect | lost | sent after the reconnect |
+| Login not finished, view-only mode, clipboard off | not sent; a clip seen before the login waits for it | not sent | not sent; it goes out when that changes |
+| Peer to phone, text and HTML | ends the process if Android refuses the size | 512 KiB for both | what Android accepts; the text alone if both do not fit; otherwise a notice |
+| Pictures and files, either direction | not supported on Android | the same | the same |
+
+*Decision.* `ViewerClip` keeps the open rounds, the copy time of the clip that each of them got last, and for each
+viewer when it was handed over. The copy time only identifies a clip. It is never compared with a login, so the clock
+of the phone no longer matters. Two sources ask for the clip: Kotlin on a return, and Rust when a round opens. The
+second one is posted to the main thread, and Android answers it only if the app has the focus.
+
+*Loop.* A peer's clip gets a number in its description, and Rust remembers which rounds were open when it came. It does
+not go back through these. All open viewers count as its source, because the handler does not know which one it was.
+So a clip from host A does not reach host B if both were open when it came; upstream did the same.
+
+*The mark.* A new field `sensitive` in `Clipboard`. A desktop reads its own mark into it and never sends the mark as a
+format, so older peers see an ordinary clip. The receiver writes `ExcludeClipboardContentFromMonitorProcessing`,
+`org.nspasteboard.ConcealedType`, `x-kde-passwordManagerHint` or `EXTRA_IS_SENSITIVE`. Not read: the two Windows formats
+that forbid only the history or only the cloud. On a Windows host the field also crosses the IPC in `ClipboardNonFile`.
+
+*Support.* `scripts/fast check` compiles this code with Rust 1.75 for Linux, Flutter, Windows and Android. `scripts/fast`
+passes 63 unit tests on Linux: the rule, the size limit, the session check, the mark from one native clipboard format to
+another, the reading order and the IPC. On Linux the data of the mark must match, because some programs answer a
+request for any format with what they have. Never compiled: Kotlin and macOS. Nothing ran on a device or against a real
+clipboard.

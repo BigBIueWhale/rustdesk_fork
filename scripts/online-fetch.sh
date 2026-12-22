@@ -21,9 +21,8 @@
 # daemons; build-* remains networkless and each creating transaction owns
 # its exact terminal cleanup.
 #
-# R-B12 requires each first pin be established by an audited, dual-sourced
-# bootstrap (publisher hash/signature cross-checked) and recorded in pins.env
-# BEFORE this script is allowed to fetch it. The fixed-archive transaction
+# R-B12 requires each first pin to be audited, and recorded in pins.env with its
+# provenance and class, BEFORE this script may fetch it. The fixed-archive transaction
 # rejects SHA_PENDING, wrong lengths, and wrong digests before publication.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -236,7 +235,6 @@ readonly FIXED_ARCHIVE_HELPER="$SCRIPT_DIR/online-fixed-archive-output.py"
 readonly OSV_PUB_DISCOVERY_HELPER="$SCRIPT_DIR/discover-osv-pub-database.py"
 readonly ANDROID_EMULATOR_DISCOVERY_HELPER="$SCRIPT_DIR/discover-android-emulator-inputs.py"
 readonly RUST_ANDROID_X86_DISCOVERY_HELPER="$SCRIPT_DIR/discover-rust-android-x86-input.py"
-readonly FLUTTER_ANDROID_MAVEN_DISCOVERY_HELPER="$SCRIPT_DIR/discover-flutter-android-maven.py"
 readonly CARGO_VENDOR_OUTPUT_HELPER="$SCRIPT_DIR/online-cargo-vendor-output.py"
 readonly WINDOWS_ENGINE_OUTPUT_HELPER="$SCRIPT_DIR/online-windows-engine-output.py"
 readonly FLUTTER_PUB_CACHE_OUTPUT_HELPER="$SCRIPT_DIR/online-flutter-pub-cache-output.py"
@@ -246,8 +244,6 @@ readonly VS_LAYOUT_MANIFEST="$SCRIPT_DIR/windows-vs-layout.tsv"
 readonly VS_LAYOUT_RECORD="$SCRIPT_DIR/windows-vs-layout-record.tsv"
 readonly RETIRED_ONLINE_INPUT_ROOT="$ONLINE_STATE_ROOT/retired"
 readonly ONLINE_CANDIDATE_ROOT="$ONLINE_STATE_ROOT/candidates"
-readonly FLUTTER_PRESENTATION_CANDIDATE_ROOT="$ONLINE_CANDIDATE_ROOT/flutter-presentation"
-readonly NEXT_FLUTTER_ROOT="$ONLINE_CANDIDATE_ROOT/flutter-sdk"
 readonly WINDOWS_EVALUATION_ROOT="$ONLINE_CANDIDATE_ROOT/windows-evaluation"
 readonly ANDROID_EMULATOR_CANDIDATE_ROOT="$ONLINE_CANDIDATE_ROOT/android-emulator"
 readonly VCPKG_FIXED_ARCHIVE_MANIFEST="$REPO_ROOT/res/vcpkg/libvpx/fixed-archive-acquisition-v1.txt"
@@ -316,14 +312,14 @@ readonly -a FIXED_ARCHIVE_ARGS=(
     --entry
     "flutter-${FLUTTER_VERSION}.tar.xz"
     "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${FLUTTER_VERSION}-stable.tar.xz"
-    "$SIZE_FLUTTER_3_24_5"
-    "$SHA256_FLUTTER_3_24_5"
+    "$SIZE_FLUTTER_LINUX"
+    "$SHA256_FLUTTER_LINUX"
     "storage.googleapis.com"
     --entry
     "flutter-windows-${FLUTTER_VERSION}.zip"
     "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_${FLUTTER_VERSION}-stable.zip"
-    "$SIZE_FLUTTER_WIN_3_24_5"
-    "$SHA256_FLUTTER_WIN_3_24_5"
+    "$SIZE_FLUTTER_WINDOWS"
+    "$SHA256_FLUTTER_WINDOWS"
     "storage.googleapis.com"
     --entry
     "frb-${FLUTTER_RUST_BRIDGE_VERSION}.tar.gz"
@@ -399,8 +395,8 @@ readonly -a FLUTTER_TEST_FIXED_ARCHIVE_ARGS=(
     --entry
     "flutter-${FLUTTER_VERSION}.tar.xz"
     "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${FLUTTER_VERSION}-stable.tar.xz"
-    "$SIZE_FLUTTER_3_24_5"
-    "$SHA256_FLUTTER_3_24_5"
+    "$SIZE_FLUTTER_LINUX"
+    "$SHA256_FLUTTER_LINUX"
     "storage.googleapis.com"
     --entry
     "llvm-${LLVM_VERSION}.tar.xz"
@@ -414,77 +410,6 @@ readonly -a FLUTTER_TEST_FIXED_ARCHIVE_ARGS=(
     "$SIZE_RUST_1_75"
     "$SHA256_RUST_1_75"
     "static.rust-lang.org"
-)
-readonly FLUTTER_PRESENTATION_CANDIDATE_MAVEN_VERSION="1.0.0-${FLUTTER_PRESENTATION_CANDIDATE_ENGINE_REVISION}"
-readonly -a FLUTTER_PRESENTATION_CANDIDATE_FIXED_ARCHIVE_ARGS=(
-    --entry
-    "build-tools_r35_linux.zip"
-    "https://dl.google.com/android/repository/build-tools_r35_linux.zip"
-    "$SIZE_ANDROID_CANDIDATE_BUILD_TOOLS"
-    "$SHA256_ANDROID_CANDIDATE_BUILD_TOOLS"
-    "dl.google.com"
-    --entry
-    "flutter-${FLUTTER_PRESENTATION_CANDIDATE_VERSION}.tar.xz"
-    "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${FLUTTER_PRESENTATION_CANDIDATE_VERSION}-stable.tar.xz"
-    "$SIZE_FLUTTER_PRESENTATION_CANDIDATE"
-    "$SHA256_FLUTTER_PRESENTATION_CANDIDATE"
-    "storage.googleapis.com"
-    --entry
-    "flutter-maven/arm64_v8a_release-${FLUTTER_PRESENTATION_CANDIDATE_MAVEN_VERSION}.jar"
-    "https://storage.googleapis.com/download.flutter.io/io/flutter/arm64_v8a_release/${FLUTTER_PRESENTATION_CANDIDATE_MAVEN_VERSION}/arm64_v8a_release-${FLUTTER_PRESENTATION_CANDIDATE_MAVEN_VERSION}.jar?generation=${GENERATION_FLUTTER_CANDIDATE_ANDROID_ARM64_RELEASE_JAR}"
-    "$SIZE_FLUTTER_CANDIDATE_ANDROID_ARM64_RELEASE_JAR"
-    "$SHA256_FLUTTER_CANDIDATE_ANDROID_ARM64_RELEASE_JAR"
-    "storage.googleapis.com"
-    --entry
-    "flutter-maven/arm64_v8a_release-${FLUTTER_PRESENTATION_CANDIDATE_MAVEN_VERSION}.pom"
-    "https://storage.googleapis.com/download.flutter.io/io/flutter/arm64_v8a_release/${FLUTTER_PRESENTATION_CANDIDATE_MAVEN_VERSION}/arm64_v8a_release-${FLUTTER_PRESENTATION_CANDIDATE_MAVEN_VERSION}.pom?generation=${GENERATION_FLUTTER_CANDIDATE_ANDROID_ARM64_RELEASE_POM}"
-    "$SIZE_FLUTTER_CANDIDATE_ANDROID_ARM64_RELEASE_POM"
-    "$SHA256_FLUTTER_CANDIDATE_ANDROID_ARM64_RELEASE_POM"
-    "storage.googleapis.com"
-    --entry
-    "flutter-maven/flutter_embedding_release-${FLUTTER_PRESENTATION_CANDIDATE_MAVEN_VERSION}.jar"
-    "https://storage.googleapis.com/download.flutter.io/io/flutter/flutter_embedding_release/${FLUTTER_PRESENTATION_CANDIDATE_MAVEN_VERSION}/flutter_embedding_release-${FLUTTER_PRESENTATION_CANDIDATE_MAVEN_VERSION}.jar?generation=${GENERATION_FLUTTER_CANDIDATE_ANDROID_EMBEDDING_RELEASE_JAR}"
-    "$SIZE_FLUTTER_CANDIDATE_ANDROID_EMBEDDING_RELEASE_JAR"
-    "$SHA256_FLUTTER_CANDIDATE_ANDROID_EMBEDDING_RELEASE_JAR"
-    "storage.googleapis.com"
-    --entry
-    "flutter-maven/flutter_embedding_release-${FLUTTER_PRESENTATION_CANDIDATE_MAVEN_VERSION}.pom"
-    "https://storage.googleapis.com/download.flutter.io/io/flutter/flutter_embedding_release/${FLUTTER_PRESENTATION_CANDIDATE_MAVEN_VERSION}/flutter_embedding_release-${FLUTTER_PRESENTATION_CANDIDATE_MAVEN_VERSION}.pom?generation=${GENERATION_FLUTTER_CANDIDATE_ANDROID_EMBEDDING_RELEASE_POM}"
-    "$SIZE_FLUTTER_CANDIDATE_ANDROID_EMBEDDING_RELEASE_POM"
-    "$SHA256_FLUTTER_CANDIDATE_ANDROID_EMBEDDING_RELEASE_POM"
-    "storage.googleapis.com"
-    --entry
-    "flutter-maven/x86_64_release-${FLUTTER_PRESENTATION_CANDIDATE_MAVEN_VERSION}.jar"
-    "https://storage.googleapis.com/download.flutter.io/io/flutter/x86_64_release/${FLUTTER_PRESENTATION_CANDIDATE_MAVEN_VERSION}/x86_64_release-${FLUTTER_PRESENTATION_CANDIDATE_MAVEN_VERSION}.jar?generation=${GENERATION_FLUTTER_CANDIDATE_ANDROID_X86_64_RELEASE_JAR}"
-    "$SIZE_FLUTTER_CANDIDATE_ANDROID_X86_64_RELEASE_JAR"
-    "$SHA256_FLUTTER_CANDIDATE_ANDROID_X86_64_RELEASE_JAR"
-    "storage.googleapis.com"
-    --entry
-    "flutter-maven/x86_64_release-${FLUTTER_PRESENTATION_CANDIDATE_MAVEN_VERSION}.pom"
-    "https://storage.googleapis.com/download.flutter.io/io/flutter/x86_64_release/${FLUTTER_PRESENTATION_CANDIDATE_MAVEN_VERSION}/x86_64_release-${FLUTTER_PRESENTATION_CANDIDATE_MAVEN_VERSION}.pom?generation=${GENERATION_FLUTTER_CANDIDATE_ANDROID_X86_64_RELEASE_POM}"
-    "$SIZE_FLUTTER_CANDIDATE_ANDROID_X86_64_RELEASE_POM"
-    "$SHA256_FLUTTER_CANDIDATE_ANDROID_X86_64_RELEASE_POM"
-    "storage.googleapis.com"
-    --entry
-    "gradle-${ANDROID_CANDIDATE_GRADLE_VERSION}-bin.zip"
-    "https://github.com/gradle/gradle-distributions/releases/download/v${ANDROID_CANDIDATE_GRADLE_VERSION}/gradle-${ANDROID_CANDIDATE_GRADLE_VERSION}-bin.zip"
-    "$SIZE_ANDROID_CANDIDATE_GRADLE_BIN"
-    "$SHA256_ANDROID_CANDIDATE_GRADLE_BIN"
-    "github.com,release-assets.githubusercontent.com,objects.githubusercontent.com"
-)
-readonly -a NEXT_FLUTTER_FIXED_ARCHIVE_ARGS=(
-    --entry
-    "flutter-${NEXT_FLUTTER_VERSION}.tar.xz"
-    "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${NEXT_FLUTTER_VERSION}-stable.tar.xz"
-    "$SIZE_NEXT_FLUTTER_LINUX"
-    "$SHA256_NEXT_FLUTTER_LINUX"
-    "storage.googleapis.com"
-    --entry
-    "flutter-windows-${NEXT_FLUTTER_VERSION}.zip"
-    "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_${NEXT_FLUTTER_VERSION}-stable.zip"
-    "$SIZE_NEXT_FLUTTER_WINDOWS"
-    "$SHA256_NEXT_FLUTTER_WINDOWS"
-    "storage.googleapis.com"
 )
 readonly -a ANDROID_EMULATOR_FIXED_ARCHIVE_ARGS=(
     --entry
@@ -548,8 +473,8 @@ readonly -a ANDROID_BUILD_FIXED_ARCHIVE_ARGS=(
     --entry
     "flutter-${FLUTTER_VERSION}.tar.xz"
     "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${FLUTTER_VERSION}-stable.tar.xz"
-    "$SIZE_FLUTTER_3_24_5"
-    "$SHA256_FLUTTER_3_24_5"
+    "$SIZE_FLUTTER_LINUX"
+    "$SHA256_FLUTTER_LINUX"
     "storage.googleapis.com"
     --entry
     "llvm-${LLVM_VERSION}.tar.xz"
@@ -1798,9 +1723,7 @@ archive_bundle_tool() {
         android-emulator) archive_args=("${ANDROID_EMULATOR_FIXED_ARCHIVE_ARGS[@]}") ;;
         dart-audit) archive_args=("${DART_AUDIT_FIXED_INPUT_ARGS[@]}") ;;
         flutter-peer) archive_args=("${FLUTTER_PEER_FIXED_ARCHIVE_ARGS[@]}") ;;
-        flutter-presentation-candidate) archive_args=("${FLUTTER_PRESENTATION_CANDIDATE_FIXED_ARCHIVE_ARGS[@]}") ;;
         flutter-test) archive_args=("${FLUTTER_TEST_FIXED_ARCHIVE_ARGS[@]}") ;;
-        next-flutter) archive_args=("${NEXT_FLUTTER_FIXED_ARCHIVE_ARGS[@]}") ;;
         rust-android-x86) archive_args=("${RUST_ANDROID_X86_FIXED_ARCHIVE_ARGS[@]}") ;;
         rust-test) archive_args=("${RUST_TEST_FIXED_ARCHIVE_ARGS[@]}") ;;
         systemd) archive_args=("${SYSTEMD_SMOKE_IMAGE_ARGS[@]}") ;;
@@ -2003,46 +1926,23 @@ stage_flutter_test_inputs() {
     stage_pub_cache
 }
 
-stage_flutter_presentation_candidate() {
-    local directory helper="$SCRIPT_DIR/verify-android-build-tools-metadata.py"
-    local metadata_args=(
-        --size "$SIZE_ANDROID_CANDIDATE_BUILD_TOOLS"
-        --sha1 "$SHA1_ANDROID_CANDIDATE_BUILD_TOOLS"
-        --sha256 "$SHA256_ANDROID_CANDIDATE_BUILD_TOOLS"
-    )
-    for directory in "$ONLINE_CANDIDATE_ROOT" "$FLUTTER_PRESENTATION_CANDIDATE_ROOT"; do
-        if [ -e "$directory" ] || [ -L "$directory" ]; then
-            [ -d "$directory" ] && [ ! -L "$directory" ] \
-                || die "Flutter presentation candidate root is not one real directory: $directory"
-        else
-            /usr/bin/install -d -m 0700 -- "$directory"
-        fi
-        [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$directory")" \
-          = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-            || die "Flutter presentation candidate root is not acquisition-identity-owned mode 0700: $directory"
-        [ "$(/usr/bin/stat -c '%d' -- "$directory")" \
-          = "$(/usr/bin/stat -c '%d' -- "$ONLINE_DIR")" ] \
-            || die "Flutter presentation candidate root is not on the online-state filesystem: $directory"
-    done
-    verify_or_load_android_builder_image
-    if [ ! -e "$FLUTTER_PRESENTATION_CANDIDATE_ROOT/build-tools_r35_linux.zip" ] \
-        && [ ! -L "$FLUTTER_PRESENTATION_CANDIDATE_ROOT/build-tools_r35_linux.zip" ]; then
-        [ -f "$helper" ] && [ ! -L "$helper" ] \
-            || die "Android Build Tools metadata verifier is absent or ambiguous"
-        online_docker_run_offline \
-            --mount "type=bind,source=$helper,target=/authority/metadata.py,readonly,bind-recursive=disabled" \
-            "$(online_fetch_builder_runtime_ref "$ANDROID_BUILDER_CONFIG_ID")" \
-            /usr/bin/python3 -I -S /authority/metadata.py "${metadata_args[@]}" --self-test
-        online_docker_run_archive_acquisition \
-            --mount "type=bind,source=$helper,target=/authority/metadata.py,readonly,bind-recursive=disabled" \
-            "$(online_fetch_builder_runtime_ref "$ANDROID_BUILDER_CONFIG_ID")" \
-            /usr/bin/python3 -I -S /authority/metadata.py "${metadata_args[@]}"
-    fi
-    stage_archive_bundle flutter-presentation-candidate \
-        "$FLUTTER_PRESENTATION_CANDIDATE_ROOT" \
-        .rustdesk-flutter-presentation-candidate \
-        "pinned Flutter presentation candidate SDK/Maven/Gradle/Build Tools inputs" \
-        "$ANDROID_BUILDER_CONFIG_ID" android-builder
+# Everything in ./online/inputs that a change of FLUTTER_VERSION replaces, except the Gradle home, which needs the
+# native Android libraries as well. It never removes an input: a person moves superseded ones aside first.
+stage_flutter_inputs() {
+    local superseded
+    superseded="$(/usr/bin/find "$ONLINE_DIR" -mindepth 1 -maxdepth 1 \
+        \( -name 'flutter-[0-9]*.tar.xz' ! -name "flutter-$FLUTTER_VERSION.tar.xz" \
+           -o -name 'flutter-windows-[0-9]*.zip' ! -name "flutter-windows-$FLUTTER_VERSION.zip" \) -printf '%f ')"
+    [ -z "$superseded" ] || die "move the superseded SDKs out of ./online/inputs first: $superseded"
+    load_builder_images
+    # This one refuses a stale tree, so it comes before the long downloads.
+    stage_android_sdk
+    stage_fixed_archives
+    stage_pub_cache
+    stage_windows_engine
+    stage_flutter_pub_cache
+    verify_online_glob_cardinality
+    log "the inputs of Flutter $FLUTTER_VERSION are complete; stage the Gradle home next"
 }
 
 prepare_android_emulator_candidate_root() {
@@ -2091,453 +1991,6 @@ stage_rust_android_x86_input_candidate() {
         .rustdesk-rust-android-x86-archive \
         "pinned Rust x86_64 Android emulator-test archive" \
         "$ANDROID_BUILDER_CONFIG_ID" android-builder
-}
-
-produce_flutter_presentation_pub_discovery() {
-    local lock_output="$1" cache_output="$2" builder="$DEB_BUILDER_CONFIG_ID"
-    [ -d "$lock_output" ] && [ ! -L "$lock_output" ] \
-        && [ -z "$(/usr/bin/find "$lock_output" -mindepth 1 -maxdepth 1 -print -quit)" ] \
-        || die "Flutter presentation Pub discovery lock output is not one empty real directory"
-    [ -d "$cache_output" ] && [ ! -L "$cache_output" ] \
-        && [ -z "$(/usr/bin/find "$cache_output" -mindepth 1 -maxdepth 1 -print -quit)" ] \
-        || die "Flutter presentation Pub discovery cache output is not one empty real directory"
-    online_docker_run \
-        --mount "type=bind,source=$FLUTTER_PRESENTATION_CANDIDATE_ROOT/flutter-${FLUTTER_PRESENTATION_CANDIDATE_VERSION}.tar.xz,target=/inputs/flutter.tar.xz,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$lock_output,target=/candidate-lock" \
-        --mount "type=bind,source=$cache_output,target=/candidate-cache" \
-        --mount "type=bind,source=$GRADLE_SOURCE_BUILD/flutter,target=/project-source,readonly,bind-recursive=disabled" \
-        --env "RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_TOOLS_LOCK" \
-        --workdir /tmp \
-        "$(online_fetch_builder_runtime_ref "$builder")" \
-        /bin/bash --noprofile --norc -euo pipefail -c '
-        umask 077
-        mkdir /tmp/toolchain /tmp/home /tmp/project
-        tar -C /tmp/toolchain -xf /inputs/flutter.tar.xz
-        cp -a /project-source/. /tmp/project/
-        chmod -R u+rwX /tmp/project
-        export HOME=/tmp/home PUB_CACHE=/candidate-cache CI=true
-        export PUB_HOSTED_URL=https://pub.dev
-        export FLUTTER_SUPPRESS_ANALYTICS=true
-        export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_OPTIONAL_LOCKS=0
-        export PATH=/tmp/toolchain/flutter/bin:/tmp/toolchain/flutter/bin/cache/dart-sdk/bin:/usr/bin:/bin
-        tools=/tmp/toolchain/flutter/packages/flutter_tools/pubspec.lock
-        [ "$(sha256sum "$tools" | awk "{print \$1}")" = \
-          "$RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256" ]
-        snapshot=/tmp/toolchain/flutter/bin/cache/flutter_tools.snapshot
-        snapshot_before="$(sha256sum "$snapshot" | awk "{print \$1}")"
-        (cd /tmp/project && flutter pub get)
-        [ "$(sha256sum "$tools" | awk "{print \$1}")" = \
-          "$RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256" ]
-        [ "$(sha256sum "$snapshot" | awk "{print \$1}")" = "$snapshot_before" ]
-        install -m 0400 /tmp/project/pubspec.lock /candidate-lock/pubspec.lock
-        rm -rf -- \
-            "$PUB_CACHE/active_roots" \
-            "$PUB_CACHE/_temp" \
-            "$PUB_CACHE/log" \
-            "$PUB_CACHE/README.md" \
-            "$PUB_CACHE/hosted/pub.dev/.cache"
-        while IFS= read -r -d "" checkout; do
-            rm -rf -- "$checkout/.git/logs"
-            rm -f -- \
-                "$checkout/.git/FETCH_HEAD" \
-                "$checkout/.git/ORIG_HEAD" \
-                "$checkout/.git/COMMIT_EDITMSG" \
-                "$checkout/.git/index" \
-                "$checkout/.git/index.lock"
-            /usr/bin/git -c safe.directory="$checkout" -c index.version=2 \
-                -C "$checkout" read-tree HEAD
-        done < <(find "$PUB_CACHE/git" -mindepth 1 -maxdepth 1 -type d \
-            ! -name cache -print0 | LC_ALL=C sort -z)
-        while IFS= read -r -d "" bare; do
-            rm -rf -- "$bare/logs"
-            rm -f -- "$bare/FETCH_HEAD" "$bare/ORIG_HEAD"
-        done < <(find "$PUB_CACHE/git/cache" -mindepth 1 -maxdepth 1 -type d \
-            -print0 | LC_ALL=C sort -z)
-    '
-}
-
-verify_flutter_presentation_pub_discovery() {
-    local lockfile="$1" cache="$2" runtime_cache="$3"
-    local expected_lock_sha256="$4" builder="$DEB_BUILDER_CONFIG_ID"
-    local lock_root="${lockfile%/*}"
-    [ -d "$cache" ] && [ ! -L "$cache" ] \
-        && [ -d "$lock_root" ] && [ ! -L "$lock_root" ] \
-        && [ "${lockfile##*/}" = pubspec.lock ] \
-        && [ -f "$lockfile" ] && [ ! -L "$lockfile" ] \
-        || die "Flutter presentation Pub discovery candidate is incomplete"
-    [ ! -e "$runtime_cache" ] && [ ! -L "$runtime_cache" ] \
-        || die "Flutter presentation Pub replay cache path is occupied"
-    /usr/bin/install -d -m 0700 -- \
-        "$runtime_cache" "$runtime_cache/hosted" \
-        "$runtime_cache/hosted-hashes" "$runtime_cache/git"
-    online_docker_run_pub_semantic \
-        --mount "type=bind,source=$FLUTTER_PRESENTATION_CANDIDATE_ROOT/flutter-${FLUTTER_PRESENTATION_CANDIDATE_VERSION}.tar.xz,target=/inputs/flutter.tar.xz,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$lock_root,target=/candidate,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$runtime_cache,target=/tmp/pub-cache,bind-recursive=disabled" \
-        --mount "type=bind,source=$cache/hosted,target=/tmp/pub-cache/hosted,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$cache/hosted-hashes,target=/tmp/pub-cache/hosted-hashes,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$cache/git,target=/tmp/pub-cache/git,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$GRADLE_SOURCE_AUTHORITY/flutter,target=/project-source,readonly,bind-recursive=disabled" \
-        --env "RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_TOOLS_LOCK" \
-        --env "RUSTDESK_PROJECT_LOCK_SHA256=$expected_lock_sha256" \
-        --workdir /tmp \
-        "$(online_fetch_builder_runtime_ref "$builder")" \
-        /usr/bin/timeout --signal=TERM --kill-after=10s 300s \
-        /bin/bash --noprofile --norc -euo pipefail -c '
-        umask 077
-        mkdir /tmp/toolchain /tmp/home /tmp/project
-        printf "FLUTTER_PRESENTATION_PUB_REPLAY phase=extract\n" >&2
-        tar -C /tmp/toolchain -xf /inputs/flutter.tar.xz
-        cp -a /project-source/. /tmp/project/
-        chmod -R u+rwX /tmp/project
-        cp /candidate/pubspec.lock /tmp/project/pubspec.lock
-        printf "FLUTTER_PRESENTATION_PUB_REPLAY phase=pub-cache-mounted\n" >&2
-        export HOME=/tmp/home PUB_CACHE=/tmp/pub-cache CI=true
-        export PUB_HOSTED_URL=https://pub.dev
-        export FLUTTER_SUPPRESS_ANALYTICS=true
-        export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_OPTIONAL_LOCKS=0
-        export PATH=/tmp/toolchain/flutter/bin:/tmp/toolchain/flutter/bin/cache/dart-sdk/bin:/usr/bin:/bin
-        [ "$(sha256sum /candidate/pubspec.lock | awk "{print \$1}")" = \
-          "$RUSTDESK_PROJECT_LOCK_SHA256" ]
-        [ "$(sha256sum /tmp/toolchain/flutter/packages/flutter_tools/pubspec.lock \
-              | awk "{print \$1}")" = "$RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256" ]
-        (cd /tmp/project && dart pub get --offline --enforce-lockfile >/dev/null)
-        printf "FLUTTER_PRESENTATION_PUB_REPLAY phase=dart-complete\n" >&2
-        [ "$(sha256sum /tmp/project/pubspec.lock | awk "{print \$1}")" = \
-          "$RUSTDESK_PROJECT_LOCK_SHA256" ]
-        [ "$(sha256sum /candidate/pubspec.lock | awk "{print \$1}")" = \
-          "$RUSTDESK_PROJECT_LOCK_SHA256" ]
-    '
-}
-
-publish_flutter_presentation_lock_discovery() {
-    local lockfile="$1" expected_sha256="$2"
-    local destination="$FLUTTER_PRESENTATION_CANDIDATE_ROOT/pubspec.lock.discovery"
-    local replace=0 temporary
-    if [ -e "$destination" ] || [ -L "$destination" ]; then
-        [ -f "$destination" ] && [ ! -L "$destination" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$destination")" = \
-                 "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:400:1" ] \
-            || die "existing Flutter presentation discovery lock is ambiguous"
-        if [ "$(/usr/bin/sha256sum "$destination" | /usr/bin/awk '{print $1}')" = \
-             "$expected_sha256" ]; then
-            return 0
-        fi
-        replace=1
-    fi
-    temporary="$(
-        umask 077
-        /usr/bin/mktemp "$FLUTTER_PRESENTATION_CANDIDATE_ROOT/.rustdesk-flutter-presentation-lock.XXXXXXXXXX"
-    )" || die "cannot allocate Flutter presentation discovery-lock staging"
-    /usr/bin/cp -- "$lockfile" "$temporary" \
-        || die "cannot copy the Flutter presentation discovery lock into private staging"
-    /usr/bin/chmod 0400 -- "$temporary"
-    [ -f "$temporary" ] && [ ! -L "$temporary" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$temporary")" = \
-             "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:400:1" ] \
-        && [ "$(/usr/bin/sha256sum "$temporary" | /usr/bin/awk '{print $1}')" = \
-             "$expected_sha256" ] \
-        || die "Flutter presentation discovery-lock staging differs"
-    /usr/bin/sync -- "$temporary"
-    if [ "$replace" -eq 1 ]; then
-        /usr/bin/mv -T -- "$temporary" "$destination" \
-            || die "Flutter presentation discovery lock atomic replacement failed"
-    else
-        /usr/bin/ln -- "$temporary" "$destination" \
-            || die "Flutter presentation discovery lock no-clobber publication failed"
-        /usr/bin/rm -- "$temporary"
-    fi
-    /usr/bin/sync -- "$destination"
-    /usr/bin/sync -f "$FLUTTER_PRESENTATION_CANDIDATE_ROOT"
-    [ -f "$destination" ] && [ ! -L "$destination" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$destination")" = \
-             "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:400:1" ] \
-        && [ "$(/usr/bin/sha256sum "$destination" | /usr/bin/awk '{print $1}')" = \
-             "$expected_sha256" ] \
-        || die "published Flutter presentation discovery lock differs"
-}
-
-flutter_presentation_pub_provenance_args() {
-    printf '%s\0' \
-        --source-commit "$GRADLE_SOURCE_COMMIT" \
-        --source-tree "$GRADLE_SOURCE_TREE" \
-        --source-archive-sha256 "$GRADLE_SOURCE_ARCHIVE_SHA256" \
-        --flutter-version "$FLUTTER_PRESENTATION_CANDIDATE_VERSION" \
-        --flutter-archive-sha256 "$SHA256_FLUTTER_PRESENTATION_CANDIDATE"
-}
-
-retire_flutter_presentation_pub_staging() {
-    local staging="$1" staging_id="$2" disposition
-    local publication_root="${3:-$FLUTTER_PRESENTATION_CANDIDATE_ROOT}"
-    disposition="$(
-        pub_cache_output_tool recover \
-            --online "$publication_root" --staging "$staging" \
-            --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID"
-    )" || die "cannot reconcile Flutter presentation Pub-cache staging"
-    case "$disposition" in
-        unpublished|published|unselected-while-occupied) ;;
-        *) die "Flutter presentation Pub-cache staging has an inadmissible disposition: $disposition" ;;
-    esac
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/restore-private-directory-modes.py" \
-        --root "$staging" --expected-identity "$staging_id" \
-        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-        || die "cannot restore Flutter presentation Pub-cache staging traversal"
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/verify-private-tree-closure.py" \
-        --remove-private-root "$staging" --expected-identity "$staging_id" \
-        || die "cannot retire Flutter presentation Pub-cache staging"
-    [ ! -e "$staging" ] && [ ! -L "$staging" ] \
-        || die "Flutter presentation Pub-cache staging survived retirement"
-}
-
-recover_flutter_presentation_pub_staging() {
-    local stale=() staging staging_id
-    mapfile -d '' stale < <(
-        /usr/bin/find "$FLUTTER_PRESENTATION_CANDIDATE_ROOT" -mindepth 1 -maxdepth 1 \
-            -name '.rustdesk-pub-cache.*' -print0
-    )
-    for staging in "${stale[@]}"; do
-        [ -d "$staging" ] && [ ! -L "$staging" ] \
-            || die "reserved Flutter presentation Pub-cache staging is not one real directory: $staging"
-        staging_id="$(/usr/bin/stat -c '%d:%i' -- "$staging")"
-        retire_flutter_presentation_pub_staging "$staging" "$staging_id"
-    done
-}
-
-prepare_flutter_presentation_pub_staging() {
-    local -a provenance=("$@")
-    FLUTTER_PRESENTATION_PUB_STAGING="$(
-        umask 077
-        /usr/bin/mktemp -d \
-            "$FLUTTER_PRESENTATION_CANDIDATE_ROOT/.rustdesk-pub-cache.XXXXXXXXXX"
-    )" || die "cannot create Flutter presentation Pub-cache staging"
-    FLUTTER_PRESENTATION_PUB_STAGING_ID="$(
-        /usr/bin/stat -c '%d:%i' -- "$FLUTTER_PRESENTATION_PUB_STAGING"
-    )"
-    if ! pub_cache_output_tool prepare \
-        --online "$FLUTTER_PRESENTATION_CANDIDATE_ROOT" \
-        --staging "$FLUTTER_PRESENTATION_PUB_STAGING" \
-        --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-        "${provenance[@]}"
-    then
-        /usr/bin/python3 -I -S \
-            "$GRADLE_SOURCE_AUTHORITY/scripts/restore-private-directory-modes.py" \
-            --root "$FLUTTER_PRESENTATION_PUB_STAGING" \
-            --expected-identity "$FLUTTER_PRESENTATION_PUB_STAGING_ID" \
-            --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-            || die "failed Flutter presentation Pub-cache preparation is not restorable"
-        /usr/bin/python3 -I -S \
-            "$GRADLE_SOURCE_AUTHORITY/scripts/verify-private-tree-closure.py" \
-            --remove-private-root "$FLUTTER_PRESENTATION_PUB_STAGING" \
-            --expected-identity "$FLUTTER_PRESENTATION_PUB_STAGING_ID" \
-            || die "failed Flutter presentation Pub-cache preparation is not retirable"
-        die "cannot prepare Flutter presentation Pub-cache staging"
-    fi
-    FLUTTER_PRESENTATION_PUB_OUTPUT_ID="$(
-        /usr/bin/stat -c '%d:%i' -- "$FLUTTER_PRESENTATION_PUB_STAGING/output"
-    )"
-    readonly FLUTTER_PRESENTATION_PUB_STAGING \
-        FLUTTER_PRESENTATION_PUB_STAGING_ID FLUTTER_PRESENTATION_PUB_OUTPUT_ID
-}
-
-restore_flutter_presentation_pub_output_traversal() {
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/restore-private-directory-modes.py" \
-        --root "$FLUTTER_PRESENTATION_PUB_STAGING/output" \
-        --expected-identity "$FLUTTER_PRESENTATION_PUB_OUTPUT_ID" \
-        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-        || die "cannot restore Flutter presentation Pub-cache output traversal"
-}
-
-maintenance_discover_flutter_presentation_pub() {
-    local builder="$DEB_BUILDER_CONFIG_ID" lock_fd current=0 publication="existing"
-    local first_lock="$ONLINE_FETCH_TMP/flutter-presentation-lock-a"
-    local second_lock="$ONLINE_FETCH_TMP/flutter-presentation-lock-b"
-    local first_cache="$ONLINE_FETCH_TMP/flutter-presentation-cache-a"
-    local second_cache="$ONLINE_FETCH_TMP/flutter-presentation-cache-b"
-    local first_replay="$ONLINE_FETCH_TMP/flutter-presentation-replay-a"
-    local second_replay="$ONLINE_FETCH_TMP/flutter-presentation-replay-b"
-    local first_receipt second_receipt current_receipt=""
-    local first_digest="" second_digest="" current_digest="" lock_sha256=""
-    local first_status=0 second_status=0 source_status=0 input_status=0
-    local first_output_status=0 second_output_status=0 comparison_status=0 pin_status=0
-    local first_semantic=0 second_semantic=0 publication_status=0
-    local -a candidate_provenance=()
-    stage_flutter_presentation_candidate
-    verify_or_load_deb_builder_image
-    require_online_fetch_builder_image deb-builder "$builder"
-    assert_online_fetch_source_tools
-    exec {lock_fd}<"$FLUTTER_PRESENTATION_CANDIDATE_ROOT" \
-        || die "cannot open the Flutter presentation candidate root for discovery locking"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another Flutter presentation candidate transaction owns the root"
-    [ -z "$(/usr/bin/find "$FLUTTER_PRESENTATION_CANDIDATE_ROOT" -mindepth 1 -maxdepth 1 \
-        -name '.rustdesk-flutter-presentation-lock.*' -print -quit)" ] \
-        || die "an interrupted Flutter presentation discovery-lock staging file remains"
-    prepare_gradle_source
-    verify_sha256 \
-        "$FLUTTER_PRESENTATION_CANDIDATE_ROOT/flutter-${FLUTTER_PRESENTATION_CANDIDATE_VERSION}.tar.xz" \
-        "$SHA256_FLUTTER_PRESENTATION_CANDIDATE"
-    [ "$(/usr/bin/sha256sum "$GRADLE_SOURCE_AUTHORITY/scripts/flutter-presentation-candidate-pubspec.lock" \
-          | /usr/bin/awk '{print $1}')" = \
-      "$SHA256_FLUTTER_PRESENTATION_SEED_PROJECT_LOCK" ] \
-        || die "committed Flutter presentation candidate lock differs from its pin"
-    recover_flutter_presentation_pub_staging
-    mapfile -d '' candidate_provenance < <(flutter_presentation_pub_provenance_args)
-    if [ -e "$FLUTTER_PRESENTATION_CANDIDATE_ROOT/pub-cache" ] \
-       || [ -L "$FLUTTER_PRESENTATION_CANDIDATE_ROOT/pub-cache" ]; then
-        current_receipt="$(
-            pub_cache_output_tool check-complete \
-                --online "$FLUTTER_PRESENTATION_CANDIDATE_ROOT" \
-                --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID"
-        )" || die "existing Flutter presentation Pub cache is not one completed publication"
-        [[ "$current_receipt" =~ ^sha256=([0-9a-f]{64})$ ]] \
-            || die "existing Flutter presentation Pub-cache receipt is malformed"
-        current_digest="${BASH_REMATCH[1]}"
-        [ "$current_digest" = "$SHA256_FLUTTER_PRESENTATION_SEED_PUB_CACHE" ] \
-            || die "existing Flutter presentation Pub cache differs from its pin"
-        current=1
-    else
-        prepare_flutter_presentation_pub_staging "${candidate_provenance[@]}"
-        first_cache="$FLUTTER_PRESENTATION_PUB_STAGING/output"
-        publication="new"
-    fi
-    /usr/bin/install -d -m 0700 -- "$first_lock" "$second_lock" "$second_cache"
-    if [ "$current" -eq 1 ]; then
-        /usr/bin/install -d -m 0700 -- "$first_cache"
-    fi
-    log "resolving the Flutter presentation project twice from empty candidate Pub caches"
-    produce_flutter_presentation_pub_discovery "$first_lock" "$first_cache" \
-        || first_status=$?
-    if [ "$first_status" -eq 0 ]; then
-        produce_flutter_presentation_pub_discovery "$second_lock" "$second_cache" \
-            || second_status=$?
-    fi
-    verify_gradle_source_unchanged || source_status=$?
-    retire_gradle_source_build
-    verify_sha256 \
-        "$FLUTTER_PRESENTATION_CANDIDATE_ROOT/flutter-${FLUTTER_PRESENTATION_CANDIDATE_VERSION}.tar.xz" \
-        "$SHA256_FLUTTER_PRESENTATION_CANDIDATE" || input_status=$?
-    if [ "$first_status" -eq 0 ] && [ "$second_status" -eq 0 ]; then
-        if ! /usr/bin/cmp -s "$first_lock/pubspec.lock" "$second_lock/pubspec.lock" \
-           || ! /usr/bin/cmp -s "$first_lock/pubspec.lock" \
-                "$GRADLE_SOURCE_AUTHORITY/scripts/flutter-presentation-candidate-pubspec.lock";
-        then
-            pin_status=1
-        else
-            lock_sha256="$(
-                /usr/bin/sha256sum "$first_lock/pubspec.lock" | /usr/bin/awk '{print $1}'
-            )"
-            if [ "$lock_sha256" != "$SHA256_FLUTTER_PRESENTATION_SEED_PROJECT_LOCK" ]; then
-                pin_status=1
-            fi
-        fi
-    fi
-    if [ "$first_status" -eq 0 ] && [ "$second_status" -eq 0 ] \
-       && [ "$source_status" -eq 0 ] && [ "$input_status" -eq 0 ] \
-       && [ "$pin_status" -eq 0 ]; then
-        if [ "$current" -eq 0 ]; then
-            restore_flutter_presentation_pub_output_traversal
-            first_receipt="$(
-                pub_cache_output_tool verify \
-                    --online "$FLUTTER_PRESENTATION_CANDIDATE_ROOT" \
-                    --staging "$FLUTTER_PRESENTATION_PUB_STAGING" \
-                    --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-                    "${candidate_provenance[@]}"
-            )" || first_output_status=$?
-        else
-            first_receipt="$(
-                pub_cache_output_tool verify-reproduction \
-                    --cache "$first_cache" \
-                    --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID"
-            )" || first_output_status=$?
-        fi
-        second_receipt="$(
-            pub_cache_output_tool verify-reproduction \
-                --cache "$second_cache" \
-                --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID"
-        )" || second_output_status=$?
-        if [[ "$first_receipt" =~ ^sha256=([0-9a-f]{64})$ ]]; then
-            first_digest="${BASH_REMATCH[1]}"
-        else
-            first_output_status=1
-        fi
-        if [[ "$second_receipt" =~ ^sha256=([0-9a-f]{64})$ ]]; then
-            second_digest="${BASH_REMATCH[1]}"
-        else
-            second_output_status=1
-        fi
-        if [ "$first_digest" != "$SHA256_FLUTTER_PRESENTATION_SEED_PUB_CACHE" ] \
-           || [ "$second_digest" != "$SHA256_FLUTTER_PRESENTATION_SEED_PUB_CACHE" ]; then
-            pin_status=1
-        fi
-    fi
-    if [ -n "$first_digest" ] && [ -n "$second_digest" ]; then
-        pub_cache_output_tool compare-reproductions \
-            --first-cache "$first_cache" --second-cache "$second_cache" \
-            --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-            || comparison_status=$?
-        if [ "$first_digest" != "$second_digest" ]; then
-            comparison_status=1
-        fi
-    else
-        comparison_status=1
-    fi
-    if [ "$current" -eq 1 ] && [ -n "$first_digest" ] \
-       && [ "$current_digest" != "$first_digest" ]; then
-        comparison_status=1
-    fi
-    if [ "$first_output_status" -eq 0 ] && [ "$second_output_status" -eq 0 ] \
-       && [ "$comparison_status" -eq 0 ] && [ -n "$first_digest" ]; then
-        verify_flutter_presentation_pub_discovery \
-            "$first_lock/pubspec.lock" "$first_cache" "$first_replay" "$lock_sha256" \
-            || first_semantic=$?
-        verify_flutter_presentation_pub_discovery \
-            "$second_lock/pubspec.lock" "$second_cache" "$second_replay" "$lock_sha256" \
-            || second_semantic=$?
-    fi
-    if [ "$first_semantic" -eq 0 ] && [ "$second_semantic" -eq 0 ] \
-       && [ -n "$first_digest" ] && [ "$comparison_status" -eq 0 ]; then
-        publish_flutter_presentation_lock_discovery \
-            "$first_lock/pubspec.lock" "$lock_sha256"
-        if [ "$current" -eq 0 ]; then
-            pub_cache_output_tool publish \
-                --online "$FLUTTER_PRESENTATION_CANDIDATE_ROOT" \
-                --staging "$FLUTTER_PRESENTATION_PUB_STAGING" \
-                --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-                "${candidate_provenance[@]}" \
-                --expected-digest "$first_digest" \
-                || publication_status=$?
-        fi
-    fi
-    if [ "$current" -eq 0 ]; then
-        retire_flutter_presentation_pub_staging \
-            "$FLUTTER_PRESENTATION_PUB_STAGING" "$FLUTTER_PRESENTATION_PUB_STAGING_ID"
-    fi
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the Flutter presentation candidate discovery lock"
-    exec {lock_fd}<&-
-    [ "$source_status" -eq 0 ] \
-        || die "Flutter presentation Pub discovery source postcondition failed"
-    [ "$input_status" -eq 0 ] \
-        || die "Flutter presentation Pub discovery SDK postcondition failed"
-    [ "$first_status" -eq 0 ] \
-        || die "first Flutter presentation Pub discovery failed"
-    [ "$second_status" -eq 0 ] \
-        || die "second Flutter presentation Pub discovery failed"
-    [ "$pin_status" -eq 0 ] \
-        || die "Flutter presentation Pub resolutions differ from the committed lock or cache pin"
-    [ "$first_output_status" -eq 0 ] && [ "$second_output_status" -eq 0 ] \
-        || die "Flutter presentation Pub cache is structurally invalid"
-    [ "$comparison_status" -eq 0 ] \
-        || die "Flutter presentation Pub-cache closures differ"
-    [ "$first_semantic" -eq 0 ] && [ "$second_semantic" -eq 0 ] \
-        || die "Flutter presentation Pub discovery failed networkless semantic replay"
-    [ "$publication_status" -eq 0 ] \
-        || die "Flutter presentation Pub-cache publication failed"
-    printf 'FLUTTER_PRESENTATION_PUB_DISCOVERY=pass flutter=%s lock_sha256=%s cache_sha256=%s reproductions=2 offline_replays=2 publication=%s\n' \
-        "$FLUTTER_PRESENTATION_CANDIDATE_VERSION" "$lock_sha256" "$first_digest" "$publication"
 }
 
 stage_flutter_peer_archives() {
@@ -2667,274 +2120,37 @@ maintenance_discover_rust_android_x86_input() {
             --discover
 }
 
-maintenance_discover_flutter_android_maven() {
-    local builder="$ANDROID_BUILDER_CONFIG_ID"
-    verify_or_load_online_fetch_builder_image android-builder "$builder"
-    require_online_fetch_builder_image android-builder "$builder"
-    [ -f "$FLUTTER_ANDROID_MAVEN_DISCOVERY_HELPER" ] \
-        && [ ! -L "$FLUTTER_ANDROID_MAVEN_DISCOVERY_HELPER" ] \
-        || die "Flutter Android Maven discovery helper is absent or ambiguous"
-    online_docker_run_offline \
-        --mount "type=bind,source=$FLUTTER_ANDROID_MAVEN_DISCOVERY_HELPER,target=/authority/discover-flutter-android-maven.py,readonly,bind-recursive=disabled" \
-        "$(online_fetch_builder_runtime_ref "$builder")" \
-        /usr/bin/python3 -I -S /authority/discover-flutter-android-maven.py \
-            --self-test \
-            --engine-revision "$FLUTTER_PRESENTATION_CANDIDATE_ENGINE_REVISION" \
-            --flutter-version "$FLUTTER_PRESENTATION_CANDIDATE_VERSION"
-    online_docker_run_archive_acquisition \
-        --mount "type=bind,source=$FLUTTER_ANDROID_MAVEN_DISCOVERY_HELPER,target=/authority/discover-flutter-android-maven.py,readonly,bind-recursive=disabled" \
-        "$(online_fetch_builder_runtime_ref "$builder")" \
-        /usr/bin/python3 -I -S /authority/discover-flutter-android-maven.py \
-            --discover \
-            --engine-revision "$FLUTTER_PRESENTATION_CANDIDATE_ENGINE_REVISION" \
-            --flutter-version "$FLUTTER_PRESENTATION_CANDIDATE_VERSION"
-}
-
-maintenance_discover_android_gradle() {
-    local builder="$ANDROID_BUILDER_CONFIG_ID"
-    local helper="$SCRIPT_DIR/discover-android-gradle.py"
-    verify_or_load_online_fetch_builder_image android-builder "$builder"
-    require_online_fetch_builder_image android-builder "$builder"
-    [ -f "$helper" ] && [ ! -L "$helper" ] \
-        || die "Android Gradle discovery helper is absent or ambiguous"
-    online_docker_run_offline \
-        --mount "type=bind,source=$helper,target=/authority/discover-android-gradle.py,readonly,bind-recursive=disabled" \
-        "$(online_fetch_builder_runtime_ref "$builder")" \
-        /usr/bin/python3 -I -S /authority/discover-android-gradle.py \
-            --version "$ANDROID_CANDIDATE_GRADLE_VERSION" \
-            --sha256 "$SHA256_ANDROID_CANDIDATE_GRADLE_BIN" --self-test
-    online_docker_run_archive_acquisition \
-        --mount "type=bind,source=$helper,target=/authority/discover-android-gradle.py,readonly,bind-recursive=disabled" \
-        "$(online_fetch_builder_runtime_ref "$builder")" \
-        /usr/bin/python3 -I -S /authority/discover-android-gradle.py \
-            --version "$ANDROID_CANDIDATE_GRADLE_VERSION" \
-            --sha256 "$SHA256_ANDROID_CANDIDATE_GRADLE_BIN"
-}
-
-maintenance_discover_flutter_plugin_archives() {
-    local builder="$ANDROID_BUILDER_CONFIG_ID"
-    local helper="$SCRIPT_DIR/discover-flutter-plugin-archives.py"
-    verify_or_load_online_fetch_builder_image android-builder "$builder"
-    require_online_fetch_builder_image android-builder "$builder"
-    [ -f "$helper" ] && [ ! -L "$helper" ] \
-        || die "Flutter plugin archive discovery helper is absent or ambiguous"
-    online_docker_run_offline \
-        --mount "type=bind,source=$helper,target=/authority/discover.py,readonly,bind-recursive=disabled" \
-        "$(online_fetch_builder_runtime_ref "$builder")" \
-        /usr/bin/python3 -I -S /authority/discover.py --self-test
-    online_docker_run_archive_acquisition \
-        --mount "type=bind,source=$helper,target=/authority/discover.py,readonly,bind-recursive=disabled" \
-        "$(online_fetch_builder_runtime_ref "$builder")" \
-        /usr/bin/python3 -I -S /authority/discover.py
-}
-
-maintenance_stage_flutter_plugin_cache() {
-    local builder="$DEB_BUILDER_CONFIG_ID" work work_identity phase network
-    local seed_receipt cache_receipt lock_fd publication_fd staging staging_id
-    local publication=new initial_phase=derive cache
-    local publication_root="$ONLINE_CANDIDATE_ROOT/flutter-plugin-migration"
-    local sdk="$FLUTTER_PRESENTATION_CANDIDATE_ROOT/flutter-$FLUTTER_PRESENTATION_CANDIDATE_VERSION.tar.xz"
-    local -a mounts phase_mounts provenance
-    verify_or_load_deb_builder_image
-    require_online_fetch_builder_image deb-builder "$builder"
-    assert_online_fetch_source_tools
-    prepare_gradle_source
-    verify_sha256 "$sdk" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE"
-    verify_sha256 "$GRADLE_SOURCE_AUTHORITY/flutter/pubspec.lock" \
-        "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PROJECT_LOCK"
-    exec {lock_fd}<"$FLUTTER_PRESENTATION_CANDIDATE_ROOT"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die 'another transaction owns the Flutter presentation cache'
-    seed_receipt="$(pub_cache_output_tool check-complete \
-        --online "$FLUTTER_PRESENTATION_CANDIDATE_ROOT" \
-        --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID")"
-    [ "$seed_receipt" = "sha256=$SHA256_FLUTTER_PRESENTATION_SEED_PUB_CACHE" ] \
-        || die 'plugin cache seed differs from its authenticated pin'
-    if [ ! -e "$publication_root" ] && [ ! -L "$publication_root" ]; then
-        /usr/bin/install -d -m 0700 "$publication_root"
-    fi
-    [ -d "$publication_root" ] && [ ! -L "$publication_root" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' "$publication_root")" = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        && [ "$(/usr/bin/stat -c '%d' "$publication_root")" = "$(/usr/bin/stat -c '%d' "$ONLINE_DIR")" ] \
-        || die 'plugin cache publication root is not one private directory on the input filesystem'
-    exec {publication_fd}<"$publication_root"
-    "$FLOCK_BIN" --exclusive --nonblock "$publication_fd" \
-        || die 'another transaction owns the plugin cache publication root'
-    for staging in "$publication_root"/.rustdesk-pub-cache.*; do
-        if [ -e "$staging" ] || [ -L "$staging" ]; then
-            staging_id="$(/usr/bin/stat -c '%d:%i' "$staging")"
-            retire_flutter_presentation_pub_staging "$staging" "$staging_id" "$publication_root"
-        fi
-    done
-    if [ -e "$publication_root/pub-cache" ] || [ -L "$publication_root/pub-cache" ]; then
-        cache_receipt="$(pub_cache_output_tool check-complete --online "$publication_root" \
-            --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID")"
-        [ "$cache_receipt" = "sha256=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" ] \
-            || die 'existing plugin cache differs from its pin'
-        publication=existing
-        initial_phase=prepare
-    fi
-    work="$(umask 077; /usr/bin/mktemp -d "$ONLINE_FETCH_TMP/flutter-plugin-cache.XXXXXXXXXX")"
-    work_identity="$(/usr/bin/stat -c '%d:%i' "$work")"
-    cache="$work/pub-cache"
-    if [ "$publication" = existing ]; then
-        cache="$publication_root/pub-cache"
-    fi
-    mounts=(
-        --mount "type=bind,source=$sdk,target=/inputs/flutter.tar.xz,readonly,bind-recursive=disabled"
-        --mount "type=bind,source=$FLUTTER_PRESENTATION_CANDIDATE_ROOT/pub-cache,target=/seed,readonly,bind-recursive=disabled"
-        --mount "type=bind,source=$GRADLE_SOURCE_AUTHORITY/flutter,target=/project-source,readonly,bind-recursive=disabled"
-        --mount "type=bind,source=$GRADLE_SOURCE_AUTHORITY/scripts/derive-flutter-plugin-cache.sh,target=/authority/derive.sh,readonly,bind-recursive=disabled"
-        --mount "type=bind,source=$GRADLE_SOURCE_AUTHORITY/scripts/pins.env,target=/authority/pins.env,readonly,bind-recursive=disabled"
-        --mount "type=bind,source=$GRADLE_SOURCE_AUTHORITY/flutter/pubspec.lock,target=/authority/pubspec.lock,readonly,bind-recursive=disabled"
-    )
-    for phase in "$initial_phase" replay; do
-        network=none
-        phase_mounts=(--mount "type=bind,source=$work,target=/work,bind-recursive=disabled")
-        if [ "$phase" = derive ]; then
-            network=bridge
-        elif [ "$phase" = replay ]; then
-            if [ "$publication" = new ]; then
-                cache_receipt="$(pub_cache_output_tool verify-reproduction \
-                    --cache "$cache" --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID")"
-            fi
-            [ "$cache_receipt" = "sha256=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" ] \
-                || die "reproduced plugin cache differs from its reviewed pin: $cache_receipt"
-            /usr/bin/install -d -m 0700 "$work/replay-cache" \
-                "$work/replay-cache/hosted" "$work/replay-cache/hosted-hashes" "$work/replay-cache/git"
-            phase_mounts=(
-                --mount "type=bind,source=$work,target=/work,readonly,bind-recursive=disabled"
-                --mount "type=bind,source=$work/replay-cache,target=/tmp/pub-cache,bind-recursive=disabled"
-                --mount "type=bind,source=$cache/hosted,target=/tmp/pub-cache/hosted,readonly,bind-recursive=disabled"
-                --mount "type=bind,source=$cache/hosted-hashes,target=/tmp/pub-cache/hosted-hashes,readonly,bind-recursive=disabled"
-                --mount "type=bind,source=$cache/git,target=/tmp/pub-cache/git,readonly,bind-recursive=disabled"
-            )
-        fi
-        online_docker run --rm --pull=never --network="$network" --read-only \
-            --user "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID" \
-            --cap-drop=ALL --security-opt=no-new-privileges \
-            --pids-limit=512 --memory=2g --memory-swap=2g --cpus=4 \
-            --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=1g \
-            "${mounts[@]}" "${phase_mounts[@]}" "$(online_fetch_builder_runtime_ref "$builder")" \
-            /bin/bash --noprofile --norc /authority/derive.sh "$phase"
-    done
-    if [ "$publication" = new ]; then
-        [ "$(pub_cache_output_tool verify-reproduction --cache "$cache" \
-              --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID")" = "$cache_receipt" ] \
-            || die 'derived plugin cache changed during read-only replay'
-    fi
-    [ "$(pub_cache_output_tool check-complete --online "$FLUTTER_PRESENTATION_CANDIDATE_ROOT" \
-          --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID")" = "$seed_receipt" ] \
-        || die 'authenticated plugin cache seed changed'
-    /usr/bin/python3 -I -S - "$GRADLE_SOURCE_AUTHORITY/scripts" \
-        "$FLUTTER_PRESENTATION_CANDIDATE_ROOT/pub-cache" "$cache" <<'PY'
-import ast,importlib.util,json,pathlib,sys
-scripts,seed,cache=map(pathlib.Path,sys.argv[1:])
-spec=importlib.util.spec_from_file_location('pub_output',scripts/'online-pub-cache-output.py')
-module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-before,before_links=module.reproduction_entries(seed)
-after,after_links=module.reproduction_entries(cache)
-for path,value in before.items():
-    if path!='.' and after.get(path)!=value:
-        raise ValueError('authenticated seed entry changed: '+path)
-if before_links!=after_links:
-    raise ValueError('authenticated seed hardlink topology changed')
-source=ast.parse((scripts/'discover-flutter-plugin-archives.py').read_text())
-packages=next(ast.literal_eval(node.value) for node in source.body
-              if isinstance(node,ast.Assign) and any(isinstance(target,ast.Name)
-                 and target.id=='PACKAGES' for target in node.targets))
-old_names={path.name for path in (seed/'hosted/pub.dev').iterdir()}
-new_names={path.name for path in (cache/'hosted/pub.dev').iterdir()}
-expected={name+'-'+version for name,version,digest in packages}
-if new_names-old_names!=expected or old_names-new_names:
-    raise ValueError('derived hosted package inventory differs from the authenticated inputs')
-for name,version,digest in packages:
-    if (cache/'hosted-hashes/pub.dev'/(name+'-'+version+'.sha256')).read_text()!=digest:
-        raise ValueError('derived package hash differs from first-pin provenance: '+name)
-print('FLUTTER_PLUGIN_CACHE_INVENTORY='+json.dumps({
-    'seed_hosted_packages':len(old_names),'derived_hosted_packages':len(new_names),
-    'added_packages':sorted(expected),'preserved_seed_entries':len(before)-1,
-    'derived_entries':len(after),'seed_content_preserved':True,
-    'hardlink_topology_preserved':True},sort_keys=True,separators=(',',':')))
-PY
-    verify_gradle_source_unchanged
-    retire_gradle_source_build
-    verify_sha256 "$sdk" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE"
-    if [ "$publication" = new ]; then
-        mapfile -d '' provenance < <(flutter_presentation_pub_provenance_args)
-        staging="$(umask 077; /usr/bin/mktemp -d "$publication_root/.rustdesk-pub-cache.XXXXXXXXXX")"
-        staging_id="$(/usr/bin/stat -c '%d:%i' "$staging")"
-        pub_cache_output_tool prepare --online "$publication_root" --staging "$staging" \
-            --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" "${provenance[@]}"
-        /usr/bin/cp -a -- "$cache/." "$staging/output/"
-        [ "$(pub_cache_output_tool verify --online "$publication_root" --staging "$staging" \
-              --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" "${provenance[@]}")" = "$cache_receipt" ] \
-            || die 'plugin cache publication copy differs'
-        pub_cache_output_tool publish --online "$publication_root" --staging "$staging" \
-            --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" "${provenance[@]}" \
-            --expected-digest "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE"
-        retire_flutter_presentation_pub_staging "$staging" "$staging_id" "$publication_root"
-    fi
-    [ "$(pub_cache_output_tool check-complete --online "$publication_root" \
-          --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID")" = "$cache_receipt" ] \
-        || die 'published plugin cache differs'
-    [ -d "$work" ] && [ ! -L "$work" ] \
-        && [ "$(/usr/bin/stat -c '%d:%i' "$work")" = "$work_identity" ] \
-        || die 'plugin cache workspace identity changed'
-    /usr/bin/python3 -I -S "$GRADLE_SOURCE_AUTHORITY/scripts/restore-private-directory-modes.py" \
-        --root "$work" --expected-identity "$work_identity" \
-        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID"
-    /usr/bin/rm -rf --one-file-system -- "$work"
-    "$FLOCK_BIN" --unlock "$publication_fd"
-    exec {publication_fd}<&-
-    "$FLOCK_BIN" --unlock "$lock_fd"
-    exec {lock_fd}<&-
-    printf 'FLUTTER_PLUGIN_CACHE_STAGE=pass %s lock_sha256=%s seed_sha256=%s publication=%s\n' \
-        "$cache_receipt" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PROJECT_LOCK" \
-        "$SHA256_FLUTTER_PRESENTATION_SEED_PUB_CACHE" "$publication"
-}
-
-# The SDKs that replace FLUTTER_VERSION, beside the old ones until every builder has moved.
-# The builders demand exactly one Flutter archive in ./online/inputs, so these stay outside it.
-maintenance_stage_next_flutter() {
-    require_candidate_directory "$NEXT_FLUTTER_ROOT"
-    stage_archive_bundle next-flutter "$NEXT_FLUTTER_ROOT" .rustdesk-next-flutter-archives \
-        "pinned Flutter $NEXT_FLUTTER_VERSION SDKs for Linux and Windows"
-}
-
 # Learn which files Gradle needs and publish their authenticated list, never the files.
 maintenance_discover_gradle_dependencies() {
     local builder="$ANDROID_BUILDER_CONFIG_ID" runtime name status=0
-    local sdk="$NEXT_FLUTTER_ROOT/flutter-$NEXT_FLUTTER_VERSION.tar.xz"
-    local cache_root="$ONLINE_CANDIDATE_ROOT/flutter-plugin-migration"
+    local sdk="$ONLINE_DIR/flutter-$FLUTTER_VERSION.tar.xz"
     local work="$ONLINE_FETCH_TMP/gradle-discovery" checks="$ONLINE_FETCH_TMP/gradle-checks"
-    local pub="$ONLINE_FETCH_TMP/gradle-discovery-pub" output="$ONLINE_CANDIDATE_ROOT/gradle-dependencies"
-    local -a sdk_args=()
+    local output="$ONLINE_CANDIDATE_ROOT/gradle-dependencies"
+    local -a sdk_args=() pub_cache_mounts=()
     verify_or_load_android_builder_image
     require_online_fetch_builder_image android-builder "$builder"
     assert_online_fetch_source_tools
     runtime="$(online_fetch_builder_runtime_ref "$builder")"
     prepare_gradle_source
-    verify_sha256 "$sdk" "$SHA256_NEXT_FLUTTER_LINUX"
+    verify_sha256 "$sdk" "$SHA256_FLUTTER_LINUX"
     verify_sha256 "$ONLINE_DIR/rust-$RUST_VERSION.tar.xz" "$SHA256_RUST_1_75"
     verify_sha256 "$ONLINE_DIR/llvm-$LLVM_VERSION.tar.xz" "$SHA256_LLVM_15_0_6"
-    [ "$(pub_cache_output_tool check-complete --online "$cache_root" \
+    [ "$(pub_cache_output_tool check-complete --online "$ONLINE_DIR" \
           --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID")" = \
-      "sha256=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" ] \
-        || die "the Pub cache for Gradle discovery differs from its pin: $cache_root/pub-cache"
+      "sha256=$SHA256_PUB_CACHE_CLOSURE_V1" ] \
+        || die "the Pub cache for Gradle discovery differs from its pin: $ONLINE_DIR/pub-cache"
+    mapfile -d '' pub_cache_mounts < <(pub_cache_mount_args "$ONLINE_DIR/pub-cache" /online/pub-cache \
+        "$ONLINE_FETCH_UID" "$ONLINE_FETCH_GID")
     mapfile -d '' sdk_args < <(android_sdk_output_args "$builder")
     prepare_gradle_jvm_input_projections "${sdk_args[@]}"
-    /usr/bin/install -d -m 0700 "$work" "$checks" "$pub" "$pub/hosted" "$pub/hosted-hashes" "$pub/git"
+    /usr/bin/install -d -m 0700 "$work" "$checks"
     online_docker run --rm --pull=never --network=bridge --read-only \
         --user "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID" \
         --cap-drop=ALL --security-opt=no-new-privileges \
         --pids-limit=2048 --memory=7g --memory-swap=7g --cpus=4 \
         --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=512m \
         --mount "type=bind,source=$ONLINE_DIR,target=/online,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$pub,target=/online/pub-cache,bind-recursive=disabled" \
-        --mount "type=bind,source=$cache_root/pub-cache/hosted,target=/online/pub-cache/hosted,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$cache_root/pub-cache/hosted-hashes,target=/online/pub-cache/hosted-hashes,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$cache_root/pub-cache/git,target=/online/pub-cache/git,readonly,bind-recursive=disabled" \
+        "${pub_cache_mounts[@]}" \
         --mount "type=bind,source=$GRADLE_SDK_PROJECTION,target=/sdk,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$sdk,target=/inputs/flutter.tar.xz,readonly" \
         --mount "type=bind,source=$ONLINE_DIR/rust-$RUST_VERSION.tar.xz,target=/inputs/rust.tar.xz,readonly" \
@@ -2972,30 +2188,6 @@ maintenance_discover_gradle_dependencies() {
         printf 'GRADLE_DEPENDENCIES=pass sha256=%s path=online/candidates/gradle-dependencies/%s\n' \
             "$(/usr/bin/sha256sum "$output/$name" | /usr/bin/awk '{print $1}')" "$name"
     done
-}
-
-maintenance_probe_android_candidate_gradle() {
-    local builder="$ANDROID_BUILDER_CONFIG_ID"
-    local sdk="$FLUTTER_PRESENTATION_CANDIDATE_ROOT/flutter-$FLUTTER_PRESENTATION_CANDIDATE_VERSION.tar.xz"
-    local gradle="$FLUTTER_PRESENTATION_CANDIDATE_ROOT/gradle-$ANDROID_CANDIDATE_GRADLE_VERSION-bin.zip"
-    local helper="$SCRIPT_DIR/probe-android-candidate-gradle.sh"
-    verify_or_load_online_fetch_builder_image android-builder "$builder"
-    require_online_fetch_builder_image android-builder "$builder"
-    verify_sha256 "$sdk" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE"
-    verify_sha256 "$gradle" "$SHA256_ANDROID_CANDIDATE_GRADLE_BIN"
-    online_docker run --rm --pull=never --network=bridge --read-only \
-        --user "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID" \
-        --cap-drop=ALL --security-opt=no-new-privileges \
-        --pids-limit=512 --memory=8g --memory-swap=8g --cpus=4 \
-        --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=4g \
-        --mount "type=bind,source=$sdk,target=/inputs/flutter-sdk.tar.xz,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$gradle,target=/inputs/gradle.zip,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$helper,target=/authority/probe.sh,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$SCRIPT_DIR/pins.env,target=/authority/pins.env,readonly,bind-recursive=disabled" \
-        "$(online_fetch_builder_runtime_ref "$builder")" \
-        /bin/bash --noprofile --norc /authority/probe.sh
-    verify_sha256 "$sdk" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE"
-    verify_sha256 "$gradle" "$SHA256_ANDROID_CANDIDATE_GRADLE_BIN"
 }
 
 stage_vcpkg_fixed_archives() {
@@ -6083,7 +5275,7 @@ pub_cache_provenance_args() {
         --source-tree "$GRADLE_SOURCE_TREE" \
         --source-archive-sha256 "$GRADLE_SOURCE_ARCHIVE_SHA256" \
         --flutter-version "$FLUTTER_VERSION" \
-        --flutter-archive-sha256 "$SHA256_FLUTTER_3_24_5"
+        --flutter-archive-sha256 "$SHA256_FLUTTER_LINUX"
 }
 
 retire_pub_cache_output_staging() {
@@ -6187,11 +5379,14 @@ restore_pub_cache_output_traversal() {
 
 verify_pub_cache_resolution() {
     local cache="$1" builder="$DEB_BUILDER_CONFIG_ID"
+    local -a pub_cache_mounts
     [ -d "$cache" ] && [ ! -L "$cache" ] \
         || die "Pub-cache semantic candidate is not one real directory"
+    mapfile -d '' pub_cache_mounts < <(pub_cache_mount_args "$cache" /online/pub-cache \
+        "$ONLINE_FETCH_UID" "$ONLINE_FETCH_GID")
     online_docker_run_pub_semantic \
         --mount "type=bind,source=$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz,target=/inputs/flutter.tar.xz,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$cache,target=/online/pub-cache,readonly,bind-recursive=disabled" \
+        "${pub_cache_mounts[@]}" \
         --mount "type=bind,source=$GRADLE_SOURCE_AUTHORITY,target=/authority,readonly,bind-recursive=disabled" \
         --env "RUSTDESK_FLUTTER_VERSION=$FLUTTER_VERSION" \
         --env "RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256=$SHA256_FLUTTER_TOOLS_LOCK" \
@@ -6199,7 +5394,7 @@ verify_pub_cache_resolution() {
         "$(online_fetch_builder_runtime_ref "$builder")" /bin/bash --noprofile --norc -euo pipefail -c '
         umask 077
         mkdir /tmp/toolchain /tmp/home /tmp/project
-        tar -C /tmp/toolchain -xf /inputs/flutter.tar.xz
+        tar -C /tmp/toolchain --exclude=flutter/.pub-preload-cache -xf /inputs/flutter.tar.xz
         cp -a /authority/flutter/. /tmp/project/
         chmod -R u+rwX /tmp/project
         export HOME=/tmp/home PUB_CACHE=/online/pub-cache CI=true
@@ -6280,7 +5475,7 @@ produce_pub_cache_candidate() {
         "$(online_fetch_builder_runtime_ref "$builder")" /bin/bash --noprofile --norc -euo pipefail -c '
         umask 077
         mkdir /tmp/toolchain /tmp/home /tmp/project
-        tar -C /tmp/toolchain -xf /inputs/flutter.tar.xz
+        tar -C /tmp/toolchain --exclude=flutter/.pub-preload-cache -xf /inputs/flutter.tar.xz
         cp -a /project-source/. /tmp/project/
         chmod -R u+rwX /tmp/project
         export HOME=/tmp/home PUB_CACHE=/online/pub-cache CI=true
@@ -6335,7 +5530,7 @@ stage_pub_cache() {
     "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
         || die "another Pub-cache output transaction already owns the online root"
     prepare_gradle_source
-    verify_sha256 "$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz" "$SHA256_FLUTTER_3_24_5"
+    verify_sha256 "$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz" "$SHA256_FLUTTER_LINUX"
     recover_pub_cache_output_staging
     mapfile -d '' PUB_CACHE_PROVENANCE_ARGS < <(pub_cache_provenance_args)
     readonly PUB_CACHE_PROVENANCE_ARGS
@@ -6390,7 +5585,7 @@ stage_pub_cache() {
     fi
     (verify_gradle_source_unchanged) || source_status=$?
     retire_gradle_source_build
-    verify_sha256 "$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz" "$SHA256_FLUTTER_3_24_5" \
+    verify_sha256 "$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz" "$SHA256_FLUTTER_LINUX" \
         || input_status=$?
     if [ "$current" -eq 0 ]; then
         restore_pub_cache_output_traversal
@@ -6834,12 +6029,11 @@ android_sdk_output_args() {
         --builder "$builder" \
         --package-pin "cmdline-tools=$SHA256_ANDROID_CMDLINE_TOOLS" \
         --package-pin "platform-tools=$SHA256_ANDROID_PLATFORM_TOOLS_37_0_1" \
-        --package-pin "build-tools-30.0.3=$SHA256_ANDROID_BUILD_TOOLS_30_0_3" \
-        --package-pin "build-tools-34.0.0=$SHA256_ANDROID_BUILD_TOOLS_34_0_0" \
+        --package-pin "build-tools-35.0.0=$SHA256_ANDROID_BUILD_TOOLS_35_0_0" \
         --package-pin "platform-31=$SHA256_ANDROID_PLATFORM_31" \
-        --package-pin "platform-32=$SHA256_ANDROID_PLATFORM_32" \
         --package-pin "platform-33=$SHA256_ANDROID_PLATFORM_33" \
-        --package-pin "platform-34=$SHA256_ANDROID_PLATFORM_34"
+        --package-pin "platform-34=$SHA256_ANDROID_PLATFORM_34" \
+        --package-pin "platform-36=$SHA256_ANDROID_PLATFORM_36"
 }
 
 retire_android_sdk_output_staging() {
@@ -6895,12 +6089,11 @@ stage_android_sdk() {
     container_pins=(
         --package-pin "cmdline-tools=$SHA256_ANDROID_CMDLINE_TOOLS"
         --package-pin "platform-tools=$SHA256_ANDROID_PLATFORM_TOOLS_37_0_1"
-        --package-pin "build-tools-30.0.3=$SHA256_ANDROID_BUILD_TOOLS_30_0_3"
-        --package-pin "build-tools-34.0.0=$SHA256_ANDROID_BUILD_TOOLS_34_0_0"
+        --package-pin "build-tools-35.0.0=$SHA256_ANDROID_BUILD_TOOLS_35_0_0"
         --package-pin "platform-31=$SHA256_ANDROID_PLATFORM_31"
-        --package-pin "platform-32=$SHA256_ANDROID_PLATFORM_32"
         --package-pin "platform-33=$SHA256_ANDROID_PLATFORM_33"
         --package-pin "platform-34=$SHA256_ANDROID_PLATFORM_34"
+        --package-pin "platform-36=$SHA256_ANDROID_PLATFORM_36"
     )
     exec {lock_fd}<"$ONLINE_DIR" \
         || die "cannot open the online root for Android SDK serialization"
@@ -7177,7 +6370,7 @@ gradle_output_tool() {
 gradle_output_semantic_args() {
     printf '%s\0' \
         --gradle-version "$ANDROID_GRADLE_WRAPPER" \
-        --gradle-sha256 "$SHA256_ANDROID_GRADLE_WRAPPER_ALL" \
+        --gradle-sha256 "$SHA256_ANDROID_GRADLE_WRAPPER_BIN" \
         --build-tools "$ANDROID_BUILD_TOOLS" \
         --compile-sdk "$ANDROID_COMPILE_SDK"
 }
@@ -7400,7 +6593,7 @@ retire_gradle_producer_output() {
 stage_gradle() {
     local builder="$ANDROID_BUILDER_CONFIG_ID"
     local status=0 source_status=0 jvm_input_status=0 producer_status=0 import_status=0 output_status=0 publication_status=0
-    local lock_fd semantic_args=() sdk_args=()
+    local lock_fd semantic_args=() sdk_args=() pub_cache_mounts=()
     local producer_receipt="" producer_receipt_after="" receipt="" digest="" current=0 replace_existing=0
     local producer_device="" producer_inode=""
     require_online_fetch_builder_image android-builder "$builder"
@@ -7444,6 +6637,8 @@ stage_gradle() {
     IFS=: read -r producer_device producer_inode <<<"$GRADLE_PRODUCER_OUTPUT_ID"
     [[ "$producer_device" =~ ^[0-9]+$ ]] && [[ "$producer_inode" =~ ^[1-9][0-9]*$ ]] \
         || die "guest-local Gradle producer-output identity is malformed"
+    mapfile -d '' pub_cache_mounts < <(pub_cache_mount_args "$ONLINE_DIR/pub-cache" /online/pub-cache \
+        "$ONLINE_FETCH_UID" "$ONLINE_FETCH_GID")
     log "warming Gradle into guest-local private output; the durable candidate, exact SDK, and ./online/inputs remain outside producer write authority"
     online_docker_run \
         --env APK_MODE=warm \
@@ -7454,6 +6649,7 @@ stage_gradle() {
         --mount "type=bind,source=$GRADLE_SOURCE_AUTHORITY/scripts/android-apk-build.sh,target=/authority/android-apk-build.sh,readonly" \
         --mount "type=bind,source=$ONLINE_DIR,target=/online,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$GRADLE_SDK_PROJECTION,target=/online/android-sdk,readonly,bind-recursive=disabled" \
+        "${pub_cache_mounts[@]}" \
         --mount "type=bind,source=$GRADLE_PRODUCER_OUTPUT,target=/outputs/gradle-home" \
         --workdir /src \
         "$(online_fetch_builder_runtime_ref "$builder")" /bin/bash --noprofile --norc /authority/android-apk-build.sh \
@@ -7562,7 +6758,7 @@ windows_engine_output_args() {
         --gid "$ONLINE_FETCH_GID" \
         --flutter-version "$FLUTTER_VERSION" \
         --builder "$ANDROID_BUILDER_CONFIG_ID" \
-        --source-sha256 "$SHA256_FLUTTER_3_24_5" \
+        --source-sha256 "$SHA256_FLUTTER_LINUX" \
         --sha256 "$SHA256_FLUTTER_WIN_ENGINE" \
         --size "$SIZE_FLUTTER_WIN_ENGINE"
 }
@@ -7572,9 +6768,9 @@ verify_windows_engine_source() {
     local source="$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz"
     [ -f "$source" ] && [ ! -L "$source" ] \
         || die "$phase: Flutter source archive is not one real file"
-    [ "$(/usr/bin/stat -c '%s' -- "$source")" = "$SIZE_FLUTTER_3_24_5" ] \
+    [ "$(/usr/bin/stat -c '%s' -- "$source")" = "$SIZE_FLUTTER_LINUX" ] \
         || die "$phase: Flutter source archive length changed"
-    verify_sha256 "$source" "$SHA256_FLUTTER_3_24_5"
+    verify_sha256 "$source" "$SHA256_FLUTTER_LINUX"
 }
 
 retire_windows_engine_staging() {
@@ -7614,9 +6810,9 @@ recover_windows_engine_staging() {
     done
 }
 
-# ── The Windows Flutter engine (`precache --windows`): 817,399,293 bytes ────────
+# ── The Windows Flutter engine (`precache --windows`) ────────
 # The §12.2 golden provision's in-VM download stalls over guest slirp NAT, so the
-# exact Flutter 3.24.5 Linux SDK acquires the host-independent Windows engine here.
+# pinned Linux SDK acquires the host-independent Windows engine here.
 # The networked tool sees the source archive read-only and one private output inode
 # writable. It never sees the online root or the durable output name. An independent
 # networkless process verifies the exact digest and closed 73-file tar contract
@@ -7700,7 +6896,7 @@ stage_windows_engine() {
                     -type f -print
                 /usr/bin/printf "%s\n" \
                     bin/cache/libimobiledevice.stamp \
-                    bin/cache/usbmuxd.stamp \
+                    bin/cache/libusbmuxd.stamp \
                     bin/cache/windows-sdk.stamp
             } | /usr/bin/sort -u > /tmp/stage.txt
             [ "$(/usr/bin/wc -l < /tmp/stage.txt)" -eq 73 ] || {
@@ -7717,7 +6913,7 @@ stage_windows_engine() {
                 bin/cache/artifacts/engine/windows-x64-profile/gen_snapshot.exe \
                 bin/cache/artifacts/engine/windows-x64-release/gen_snapshot.exe \
                 bin/cache/libimobiledevice.stamp \
-                bin/cache/usbmuxd.stamp \
+                bin/cache/libusbmuxd.stamp \
                 bin/cache/windows-sdk.stamp
             /usr/bin/tar --sort=name --mtime=@1700000000 \
                 --owner=0 --group=0 --numeric-owner \
@@ -7808,7 +7004,7 @@ flutter_pub_cache_output_args() {
         --flutter-version "$FLUTTER_VERSION" \
         --builder "$ANDROID_BUILDER_CONFIG_ID" \
         --source-digest "$source_digest" \
-        --flutter-source-sha256 "$SHA256_FLUTTER_3_24_5" \
+        --flutter-source-sha256 "$SHA256_FLUTTER_LINUX" \
         --flutter-tools-lock-sha256 "$SHA256_FLUTTER_TOOLS_LOCK" \
         --sha256 "$SHA256_FLUTTER_PUB_CACHE" \
         --size "$SIZE_FLUTTER_PUB_CACHE"
@@ -7832,9 +7028,9 @@ verify_flutter_pub_cache_flutter_source() {
     local phase="$1" source="$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz"
     [ -f "$source" ] && [ ! -L "$source" ] \
         || die "$phase: Flutter source archive is not one real file"
-    [ "$(/usr/bin/stat -c '%s' -- "$source")" = "$SIZE_FLUTTER_3_24_5" ] \
+    [ "$(/usr/bin/stat -c '%s' -- "$source")" = "$SIZE_FLUTTER_LINUX" ] \
         || die "$phase: Flutter source archive length changed"
-    verify_sha256 "$source" "$SHA256_FLUTTER_3_24_5"
+    verify_sha256 "$source" "$SHA256_FLUTTER_LINUX"
 }
 
 retire_flutter_pub_cache_staging() {
@@ -8331,44 +7527,9 @@ main() {
             maintenance_discover_rust_android_x86_input
             return 0
             ;;
-        --maintenance-discover-flutter-android-maven)
-            [ "$#" -eq 1 ] \
-                || die "--maintenance-discover-flutter-android-maven takes no arguments"
-            maintenance_discover_flutter_android_maven
-            return 0
-            ;;
-        --maintenance-discover-android-gradle)
-            [ "$#" -eq 1 ] \
-                || die "--maintenance-discover-android-gradle takes no arguments"
-            maintenance_discover_android_gradle
-            return 0
-            ;;
-        --maintenance-discover-flutter-plugin-archives)
-            [ "$#" -eq 1 ] \
-                || die "--maintenance-discover-flutter-plugin-archives takes no arguments"
-            maintenance_discover_flutter_plugin_archives
-            return 0
-            ;;
-        --maintenance-stage-flutter-plugin-cache)
-            [ "$#" -eq 1 ] \
-                || die "--maintenance-stage-flutter-plugin-cache takes no arguments"
-            maintenance_stage_flutter_plugin_cache
-            return 0
-            ;;
-        --maintenance-stage-next-flutter)
-            [ "$#" -eq 1 ] || die "--maintenance-stage-next-flutter takes no arguments"
-            maintenance_stage_next_flutter
-            return 0
-            ;;
         --maintenance-discover-gradle-dependencies)
             [ "$#" -eq 1 ] || die "--maintenance-discover-gradle-dependencies takes no arguments"
             maintenance_discover_gradle_dependencies
-            return 0
-            ;;
-        --maintenance-probe-android-candidate-gradle)
-            [ "$#" -eq 1 ] \
-                || die "--maintenance-probe-android-candidate-gradle takes no arguments"
-            maintenance_probe_android_candidate_gradle
             return 0
             ;;
         --maintenance-stage-android-emulator-inputs)
@@ -8381,18 +7542,6 @@ main() {
             [ "$#" -eq 1 ] \
                 || die "--maintenance-stage-rust-android-x86-input takes no arguments"
             stage_rust_android_x86_input_candidate
-            return 0
-            ;;
-        --maintenance-stage-flutter-presentation-candidate)
-            [ "$#" -eq 1 ] \
-                || die "--maintenance-stage-flutter-presentation-candidate takes no arguments"
-            stage_flutter_presentation_candidate
-            return 0
-            ;;
-        --maintenance-discover-flutter-presentation-pub)
-            [ "$#" -eq 1 ] \
-                || die "--maintenance-discover-flutter-presentation-pub takes no arguments"
-            maintenance_discover_flutter_presentation_pub
             return 0
             ;;
         --maintenance-build-devcheck-image-candidate)
@@ -8413,6 +7562,11 @@ main() {
         --rust-test-inputs)
             [ "$#" -eq 1 ] || die "--rust-test-inputs takes no arguments"
             stage_rust_test_inputs
+            return 0
+            ;;
+        --flutter-inputs)
+            [ "$#" -eq 1 ] || die "--flutter-inputs takes no arguments"
+            stage_flutter_inputs
             return 0
             ;;
         --flutter-test-inputs)
@@ -8489,7 +7643,7 @@ main() {
             return 0
             ;;
         '') ;;
-        *) die "usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--rust-test-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--windows-evaluation-media|--dart-audit-inputs|--maintenance-discover-osv-pub-database|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-discover-flutter-android-maven|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|--maintenance-stage-flutter-presentation-candidate|--maintenance-discover-flutter-presentation-pub|--maintenance-build-deb-builder-bootstrap-candidate|--maintenance-build-android-builder-bootstrap-candidate|--maintenance-build-win-helper-bootstrap-candidate|--maintenance-promote-deb-builder-bootstrap-candidate|--maintenance-promote-android-builder-bootstrap-candidate|--maintenance-promote-win-helper-bootstrap-candidate|--maintenance-build-deb-builder-certified-candidate|--maintenance-promote-deb-builder-certified-candidate|--maintenance-build-android-builder-certified-candidate|--maintenance-promote-android-builder-certified-candidate|--maintenance-build-win-helper-certified-candidate|--maintenance-promote-win-helper-certified-candidate|--maintenance-discover-devcheck-image|--maintenance-build-devcheck-image-candidate|--maintenance-promote-devcheck-image-candidate|--maintenance-build-apple-check-image-candidate|--maintenance-promote-apple-check-image-candidate|--maintenance-build-dart-audit-image-candidate|--maintenance-promote-dart-audit-image-candidate|--maintenance-build-rust-audit-image-candidate|--maintenance-promote-rust-audit-image-candidate|--devcheck-image|--apple-check-image|--dart-audit-image|--rust-audit-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]" ;;
+        *) die "usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--windows-evaluation-media|--dart-audit-inputs|--maintenance-discover-osv-pub-database|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|--maintenance-build-deb-builder-bootstrap-candidate|--maintenance-build-android-builder-bootstrap-candidate|--maintenance-build-win-helper-bootstrap-candidate|--maintenance-promote-deb-builder-bootstrap-candidate|--maintenance-promote-android-builder-bootstrap-candidate|--maintenance-promote-win-helper-bootstrap-candidate|--maintenance-build-deb-builder-certified-candidate|--maintenance-promote-deb-builder-certified-candidate|--maintenance-build-android-builder-certified-candidate|--maintenance-promote-android-builder-certified-candidate|--maintenance-build-win-helper-certified-candidate|--maintenance-promote-win-helper-certified-candidate|--maintenance-discover-devcheck-image|--maintenance-build-devcheck-image-candidate|--maintenance-promote-devcheck-image-candidate|--maintenance-build-apple-check-image-candidate|--maintenance-promote-apple-check-image-candidate|--maintenance-build-dart-audit-image-candidate|--maintenance-promote-dart-audit-image-candidate|--maintenance-build-rust-audit-image-candidate|--maintenance-promote-rust-audit-image-candidate|--devcheck-image|--apple-check-image|--dart-audit-image|--rust-audit-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]" ;;
     esac
     log "online-fetch: materializing the SHA-256-verified ./online/inputs cache (R-B10)"
     load_builder_images

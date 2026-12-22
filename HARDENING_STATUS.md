@@ -450,10 +450,9 @@ fixture. Historical release/script transitions, other migration/error paths,
 cross-base version upgrades and the complete release matrix remain **OPEN**.
 These scenarios do not establish remote rendered
 pixels/input, physical-seat switching or a complete desktop session workload.
-Canonical input promotion also remains open: the Debian recipe selects stock
-Flutter 3.24.5 while the accepted app uses the 3.47.5 candidate and patched engine.
-The candidate lock requires Dart >=3.11.0-0, so this needs coherent Android/Windows
-input migration as well. Candidate Android first-pin provenance now passes at
+The Debian recipe still uses the stock engine of the pinned SDK, while the accepted app uses the
+patched one: **OPEN**, because only an engine build of the pinned version can give the digest that
+a release input needs. Candidate Android first-pin provenance now passes at
 `8ebb6205`, TUF `YlFxrmrMzM`: all six embedding/ARM64/x86_64 JAR/POM objects match
 the exact Google object generations, publisher metadata size/MD5, and SHA-256 of
 CFUG's server. (2026-12-22: that server passes on Google's own objects, so it was not a
@@ -587,9 +586,8 @@ remain OPEN.
 Cold-cache seed construction still needs alignment with the product manifest;
 this build reuses the authenticated published cache. Compose and authenticate
 the actual Android SDK/Gradle closure, then build and exercise the APK.
-Apple projects/Pod locks also remain incompatible: the selected SDK migrates to
-macOS 12/iOS 15 while the projects declare 10.14/13; the selector podspecs require
-12/15 and sqflite has moved to sqflite_darwin. Coherent supported-platform alignment,
+The Apple projects now declare macOS 12/iOS 15 like the SDK and the selector podspecs,
+but the Pod locks remain incompatible: sqflite has moved to sqflite_darwin. Pod lock renewal,
 native builds/dialogs, SDK/lock/engine promotion and release acceptance stay **OPEN**.
 
 **Peer-window dimensions — component correction verified (2026-11-03).**
@@ -12650,18 +12648,15 @@ sandbox implementation and checker-repair history remain in Git.
   Since `d8d31d75`, `flutter/pubspec.lock` needs Flutter 3.47 and sqflite 2.4.6, but
   `generate_focused_rust_flutter_bridge` still resolved it with Flutter 3.24.5 and
   `online/inputs/pub-cache`. `--option-ack-tests` at `cba90831` therefore stopped before it compiled
-  anything. The function now uses the SDK and the migrated cache of `--flutter-model-tests`, with a private
+  anything. The function now uses the one pinned SDK and `online/inputs/pub-cache`, with a private
   writable Pub root over the read-only package trees. It serves twelve profiles: `--option-ack-tests`,
   `--linux-file-receive-caller-tests`, `--remote-restart-tests`, `--viewer-credential-tests`,
   `--viewer-resume-tests`, `--local-file-listing-tests`, `--android-client-drain-tests`,
   `--cm-read-tick-tests`, `--cm-file-log-tests`, `--cm-duration-tests`, `--idle-timeout-tests` and
-  `--android-rust-lifecycle-tests` without a shard. All of them need the staged cache
-  `online/candidates/flutter-plugin-migration`.
+  `--android-rust-lifecycle-tests` without a shard.
   - *What has run.* `--option-ack-tests` passes all 14 tests at `03bf63c0`. That proves the generator, the option-ack Dart
     client and that profile's tests. The unsharded profile, the file-listing Dart client and the tests of the
     other ten profiles have not compiled since `d8d31d75`.
-  - *Builders that still select Flutter 3.24.5.* `build-debian.sh`, `build-android.sh`, `--android-rust-target-check` and
-    `--android-emulator-app` select 3.24.5 and the older cache, which cannot resolve the current lock.
 
 - **Focused tests that rebuild extracted source — OPEN.** `--control-egress-tests`, `--audio-mailbox-tests`,
   `--android-key-modifier-tests` and `--apple-conform --cursor-compile` cut fragments out of the source by
@@ -12680,69 +12675,66 @@ sandbox implementation and checker-repair history remain in Git.
   macOS compiles stays outside until it is moved into platform-neutral functions. Move them group by
   group, and delete the extracted copy each time.
 
-- **Android dependencies — every download is checked; not yet executed by Gradle, OPEN.**
-  `flutter/android/gradle/verification-metadata.xml` makes Gradle refuse every plugin, library and metadata
-  file that it does not list, also for Flutter's included build and the plugins' own build classpaths.
-  `scripts/authenticate-gradle-dependencies.py` wrote its 1,785 entries from the staged `online/inputs/gradle-home`,
-  which until now had been trusted on first use. For 1,218 files a signature by a listed key verifies; for 565 the
-  publisher's digest matches and a mirror of another operator serves the same bytes; two were vendored crate files
-  that `Cargo.lock` authenticated; they left the list with the rustls verifier. No staged file differed. Fifteen
-  altered files were all refused. On 2026-12-22 a mirror also served the same bytes for each of the 1,218 signed
-  files, so the first list of keys rests on both.
-  - `flutter/android/gradle/signing-keys.tsv` lists the 80 keys and the groups that each may sign. The tool refuses
-    any other key, and a new one counts only with a mirror. The list was learned from these files, so it does
-    not prove who owns a key.
-  - *Weak records.* 434 of the signatures were made by keys that have expired since, and 209 sign a SHA-1. Of the
-    files that a mirror confirms, 49 have only a SHA-1 from the publisher. Bintray signed 9 with one key for all its users, so
-    those files rely on a mirror instead. The owner of key `5FA41C40…`, which signs `org.json`, could not be confirmed.
-    `XXPermissions` is built by JitPack, not by its author.
-  - `flutter/android/settings.gradle` refuses to build when verification is off, lenient or replaced by one of
-    Gradle's writing options, when the file trusts
-    anything without a SHA-256, or when `FLUTTER_STORAGE_BASE_URL` redirects the engine. The Flutter tool setup
-    and the Windows builder refuse that variable too.
-  - `flutter/android/build.gradle` uses Maven Central instead of `jcenter()`. JitPack may serve only
-    `com.github.getActivity:XXPermissions`, and Flutter's own repository only the group `io.flutter`. No locked plugin
-    declares either `jcenter()` or JitPack. The unused `androidsvg-aar` and three unreferenced Flutter patches are gone.
-  - *Open.* No mode reaches Gradle today, so none of these Gradle files has run. The entries belong to
-    Gradle 8.7, AGP 8.5.2 and Kotlin 2.0.21. The change to the current Flutter SDK brings other versions, must
-    regenerate the file, and must add Flutter's own engine artifacts, which it leaves out. The staged Gradle home
-    was filled without verification and holds 2.2 GB of derived files that Gradle does not check. It must be
-    warmed again from empty with this file in place before a release build uses it.
-
-- **One Flutter version for every platform — 3.47.9; acquisition prepared, switch OPEN.** Debian, Android,
-  Windows, `dart-verify.sh`, `frb-codegen.sh` and the Android Rust check still select 3.24.5, which cannot resolve
-  `flutter/pubspec.lock`; model tests, bridge profiles and the Linux app use 3.47.5. 3.47.9 adds the Windows
-  timer-thread hang fix and newer BoringSSL. Its tools lock equals that of 3.47.5, no `pubspec` changed, and
-  nothing that `res/flutter/linux-accessibility-retirement.patch` touches changed.
-  - *Acquisition, not run yet* (`NEXT_FLUTTER_*` pins). All three run from the main checkout, which must not move
-    meanwhile: `--maintenance-stage-next-flutter` (both SDKs, 3.5 GB; 9 GiB of host memory; under
-    `online/candidates/flutter-sdk`, because the builders accept only one Flutter archive in `online/inputs`),
-    `--maintenance-discover-gradle-dependencies` (needs the first and `online/candidates/flutter-plugin-migration`;
-    13 GiB) and `--maintenance-stage-next-engine-sources` (needs the first; 8 GB, 11 GiB).
-  - The first and the third keep files on the root disk and refuse to start unless 30 GiB stay free there. The
-    second keeps only two lists. Its build container has 5 GiB, which is an estimate. If that is too little, the kernel stops the build, the run fails and
-    publishes nothing; the next size is an 8 GiB guest with a 7 GiB container, which needs 15 GiB of host memory.
-  - *Engine files for Gradle.* Google Storage gives only an MD5, and CFUG's server passes on the same objects. The second
-    source is the pinned SDK archive: its `flutter.jar` files hold every class and library, and its generator writes the
-    same POM files. This held for the six files of 3.47.9 on 2026-12-22, and an added class and a changed POM were
-    refused. The SDK archive itself still has only Google as its source.
-  - The engine run compares each CIPD package whose version is unchanged with the package of the present engine.
-  - Firewall rules in the acquisition guest deny the host's loopback, the addresses that the host has at the
-    start, and private networks. `scripts/online-fetch.sh --self-test-vm-authority` lets a container try the host and
-    requires that a rule counts it. It has not run yet and comes before any other acquisition.
-  - *Engine.* `--linux-flutter-engine-build` runs from any landed commit. The 3.47.5 build took 724 seconds on
-    another machine with a 16 GiB guest and four jobs, which needs 23 GiB of free host memory and up to 16 GiB of
-    scratch on the SSD. A build with less memory has not been tried.
-  - *Android.* Gradle 8.14.7, AGP 8.11.1, Kotlin 2.2.21, Build Tools 35.0.0. The application keeps compile SDK 34:
-    no library of the new embedding needs more. Each
-    plugin keeps the level it declares; `sqflite_android` and `file_selector_android` need platform 36. Target
-    SDK 33 stays, which AGP 8.11.1's lint accepts, so no runtime behaviour changes with it. The pinned NDK must
-    appear inside the SDK directory, or Flutter configures a CMake build to download one.
-  - *Same landing as the switch.* Delete the 3.24.5 and 3.47.5 pins and modes and the stock-Flutter peer mode;
-    regenerate `verification-metadata.xml`; give every builder the private writable Pub root; turn off Flutter's
-    own deep linking, which is on by default since 3.27, in the Android manifest and the iOS `Info.plist`.
-  - *`XXPermissions`.* The app makes three calls to it for four permissions. From API 30 the platform offers all of
-    them directly, so replacing it removes JitPack instead of trusting it.
+- **Android dependencies — every download is checked; no strict build has run yet, OPEN.**
+  `flutter/android/gradle/verification-metadata.xml` makes Gradle refuse every plugin, library and metadata file that it
+  does not list, also for Flutter's included build and the plugins' own build classpaths.
+  `scripts/authenticate-gradle-dependencies.py` wrote its 1,914 entries on 2026-12-22 from a complete build of both
+  Android applications with Flutter 3.47.9. For 1,523 files a signature by a listed key verifies; for 385 the
+  publisher's digest matches and a mirror of another operator serves the same bytes; six belong to Flutter's
+  engine and equal the pinned SDK.
+  - `flutter/android/gradle/signing-keys.tsv` lists the keys and the groups that each may sign; any other key is refused.
+    Seven entries were new. Google publishes its own key, AndroidX and Gradle trust five others for the same
+    groups, and ReLinker's key has a confirmed address of its maker. The older entries were learned from the files, so
+    they do not prove who owns a key.
+  - *Weak records.* For 34 files there is only a SHA-1 from the publisher and the same bytes at a mirror.
+  - `flutter/android/settings.gradle` refuses to build when verification is off, lenient or replaced by one of Gradle's
+    writing options, when the file trusts anything without a SHA-256, or when `FLUTTER_STORAGE_BASE_URL` redirects the
+    engine.
+  - *Open.* The staged Gradle home was filled without verification and belongs to the former versions. A release
+    build must not use it.
+- **One Flutter version for every platform — 3.47.9; the Linux package builds, the rest is OPEN.** Every builder,
+  test mode, code generator and acquisition uses one block of pins, one SDK, one lock and `online/inputs/pub-cache`.
+  Dart 3.13 writes into the root of the Pub cache, so each container gets a private root over read-only packages.
+  - *What has run with it:* `scripts/build deb --once` makes the Linux package, which nobody has installed yet; the
+    acquisition of the Gradle list built both Android applications, without our native library; `scripts/fast` passes the
+    bridge generator and the checks for Linux, Flutter, Windows, Android and Dart, and all Dart tests but a few that
+    also fail with 3.47.5.
+  - *Inputs.* Both SDK archives and the engine's sources are acquired, in `online/candidates`, and the Gradle list is in
+    the project. Pending, and refused until then: the digest of all of `online/inputs`. The digests of the Pub cache, the Android
+    SDK tree and the two Windows archives were computed from verified files with steps that also reproduce the former
+    pins; an acquisition must reproduce them. The Pub cache digest assumes that Pub of 3.47.9 writes `.git/config`
+    like that of 3.47.5, which has the same Pub revision.
+  - *Next steps after landing.* `online/inputs` must no longer hold the archives of 3.24.5 and the former
+    `android-sdk`; the two new archives can be renamed into it. Then `scripts/online-fetch.sh --flutter-inputs` (8 GiB
+    guest), the patched Linux engine (16 GiB guest), the native Android libraries, and a Gradle home warmed from
+    empty. From then on, older commits cannot run their Flutter modes.
+  - *First pins (R-B12).* Independently verified: the 13 new pub.dev archives equal their Git sources. Accepted
+    residuals, because only the publishers can build them: both SDK archives (Internet Archive 2026-11-04, Scoop
+    `ca07a4b9`), Build Tools 35.0.0 and platform 36 (F-Droid's transparency log) are witnessed; Gradle 8.14.7 and the
+    engine's `DEPS` come through a second channel of the publisher; the Windows engine equals the Windows SDK's 73
+    files by SHA-256. Many older pins have no class yet: **OPEN**.
+  - *Android.* Gradle 8.14.7, AGP 8.11.1, Kotlin 2.2.21. Compile SDK 34 and target SDK 33 stay; two plugins need
+    platform 36. The pinned NDK is linked into the SDK directory, or Flutter would download one.
+  - *Renderer (R-F5).* Windows, Android and macOS select Skia, as before; the engine's new default is Impeller. Linux
+    did already and now ends at the start if the engine offers no selection. iOS has always used Impeller. Supported
+    by the engine's source; no pixel test yet. Compare before any change: when a converted software frame is ready,
+    the scaling filter of the remote picture, and the hollow cut in `floating_mouse.dart`.
+  - *One thread, OPEN (R-F5).* Dart now runs on the platform's own thread. All windows of a process share it, and
+    every synchronous call into Rust stops them. Slow by the source, not measured: `session_enter_or_leave` on Linux
+    (`rdev` sleeps 50 ms, twice when another session held the keyboard; it moves to a worker thread before any Linux
+    release), `session_set_connect_password` (waits for the former connection to end), `session_take_latest_rgba`
+    (clones 8 MB per 1080p software frame; Android and iOS draw all frames this way), `session_add_sync` and
+    `main_set_peer_flutter_option_sync` (`fsync`), the monitor queries, and `main_init_input_source` (100 ms, once).
+    If two sessions under load do not stay smooth, Linux and Windows can still give Dart its own thread.
+  - *To run on each platform:* two sessions under load; every image conversion ends, also in the background; every
+    reported frame is drawn; the foreground brings a frame; the keyboard (`RawKeyboard` is deprecated); and closing
+    the macOS application.
+  - *Closed textures on Linux.* Our engine now holds a reference to a texture until the raster thread has released the
+    image that uses it; not built yet. The stock engine does not, so the texture plugin keeps closed textures for
+    ten seconds. That goes when the Debian build takes our engine, and not before.
+  - *Windows.* No golden image was built with this SDK, and Pub has not checked the probe's new lock.
+  - *Apple.* The engine needs iOS 15 and macOS 12, so the projects do too. Only `pod install` on a Mac can renew both
+    `Podfile.lock` files; Swift Package Manager and `UIScene` are new defaults to check there.
 
 - **Android entry from other apps (R-X6) — OPEN; corrected in source; not compiled, no device evidence yet.**
   `MainActivity` was exported and handed the caller's Intent to Flutter. An unknown `cached_engine_id`, a
@@ -12911,7 +12903,8 @@ sandbox implementation and checker-repair history remain in Git.
 
 - **Linux viewer: who gets the keyboard (R-F5, R-S11es) — corrected; open points below.**
   A window only records that the pointer entered or left its picture. One thread (`src/keyboard/grab.rs`) holds the X11
-  grab, reads the keys and sends each to the session that has the keyboard at that moment, or to nobody. Before, the
+  grab, reads the keys and sends each to the session that has the keyboard at that moment, or to nobody. That is the
+  session under the pointer, and only while its window has the X11 focus. Before, the
   Dart thread slept 50 to 150 ms for each change, what was typed locally after a short visit went to the remote
   computer, and a refused grab left the keyboard dead.
   - *Touch.* Flutter reports no enter for a finger, so a touched picture had no keyboard. Each pointer event in the picture
@@ -12926,8 +12919,9 @@ sandbox implementation and checker-repair history remain in Git.
 
   **OPEN on Windows and macOS:** if the new window reports first, the keys that are down on the old session are released on
   the new one; and choosing input source 1 enters the session even if the pointer is not in its picture.
-  Also there, with input source 1 a view-only session takes the keyboard and sends the keys. The peer drops them, but
-  what is typed over such a picture leaves this computer. Linux and input source 2 do not send them.
+  *Focus.* Windows ties the keyboard to the focus of the page, and the hook now also asks for each key whether a window of
+  this process is in the foreground. macOS decided by the pointer alone; its page now gives the keyboard back when its
+  window stops being the main one. Both are type-checked or read only, not tried on such a computer: **OPEN**.
   **OPEN, Linux:** upstream reports a loop of pointer leave and enter on MATE that the grab itself causes
   (rustdesk/rustdesk#14836). No path for it was found, and a brake limits it to ten rounds per second; it has not been tried on MATE.
 

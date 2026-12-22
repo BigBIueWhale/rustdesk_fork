@@ -45,11 +45,11 @@ RENAME_NOREPLACE = 1
 FORBIDDEN_MODE_BITS = stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX
 DOWNLOAD_BASE = "https://dl.google.com/android/repository/"
 EXPECTED_TREE_DIGEST = (
-    "f7fa90b41ea168fc385f46e9c5f48f3cee28bddddd44abd5036d97d17a72fd2b"
+    "b30d7ef1d1f3eb8adb6f29957413f56a5e87007e7aafc901b29bd0a8c02ecc75"
 )
-EXPECTED_TREE_FILES = 43480
-EXPECTED_TREE_DIRECTORIES = 11295
-EXPECTED_TREE_BYTES = 898205722
+EXPECTED_TREE_FILES = 43997
+EXPECTED_TREE_DIRECTORIES = 11386
+EXPECTED_TREE_BYTES = 750807668
 
 
 class SdkOutputError(RuntimeError):
@@ -110,22 +110,12 @@ SPECS = (
         frozenset({0, 8}),
     ),
     PackageSpec(
-        "build-tools-30.0.3",
-        "build-tools_r30.0.3-linux.zip",
-        53134793,
-        "android-11",
-        "build-tools/30.0.3",
-        203,
-        frozenset({0o660, 0o664, 0o770, 0o775}),
-        frozenset({0, 2}),
-    ),
-    PackageSpec(
-        "build-tools-34.0.0",
-        "build-tools_r34-linux.zip",
-        61224257,
-        "android-14",
-        "build-tools/34.0.0",
-        169,
+        "build-tools-35.0.0",
+        "build-tools_r35_linux.zip",
+        61958799,
+        "android-15",
+        "build-tools/35.0.0",
+        168,
         frozenset({0o644, 0o755}),
         frozenset({0, 8}),
     ),
@@ -136,16 +126,6 @@ SPECS = (
         "android-12",
         "platforms/android-31",
         13222,
-        frozenset({0o660, 0o664, 0o770}),
-        frozenset({0, 2}),
-    ),
-    PackageSpec(
-        "platform-32",
-        "platform-32_r01.zip",
-        66108299,
-        "android-12",
-        "platforms/android-32",
-        13386,
         frozenset({0o660, 0o664, 0o770}),
         frozenset({0, 2}),
     ),
@@ -168,6 +148,16 @@ SPECS = (
         13790,
         frozenset({0o660, 0o664, 0o770}),
         frozenset({0, 2}),
+    ),
+    PackageSpec(
+        "platform-36",
+        "platform-36_r02.zip",
+        65878410,
+        "android-36",
+        "platforms/android-36",
+        11342,
+        frozenset({0o644}),
+        frozenset({0, 8}),
     ),
 )
 SPEC_BY_KEY = {spec.key: spec for spec in SPECS}
@@ -1254,12 +1244,12 @@ def validate_semantics(root: Path) -> None:
         executable=True,
         nonempty=True,
     )
-    for version in ("30.0.3", "34.0.0"):
+    for version in ("35.0.0",):
         tools = root / "build-tools" / version
         require_property(tools / "source.properties", "Pkg.Revision", version)
         for name in ("aapt2", "apksigner", "zipalign"):
             require_file(tools / name, executable=True, nonempty=True)
-    for api in ("31", "32", "33", "34"):
+    for api in ("31", "33", "34", "36"):
         platform = root / "platforms" / f"android-{api}"
         require_property(
             platform / "source.properties",
@@ -2187,7 +2177,7 @@ def fake_package_definitions() -> list[
             },
         )
     )
-    for version in ("30.0.3", "34.0.0"):
+    for version in ("35.0.0",):
         packages.append(
             (
                 f"build-tools-{version}",
@@ -2206,7 +2196,7 @@ def fake_package_definitions() -> list[
                 },
             )
         )
-    for api in ("31", "32", "33", "34"):
+    for api in ("31", "33", "34", "36"):
         packages.append(
             (
                 f"platform-{api}",

@@ -106,7 +106,7 @@ CPP_WRAPPER_FILES = frozenset(
 STAMP_FILES = frozenset(
     {
         "bin/cache/libimobiledevice.stamp",
-        "bin/cache/usbmuxd.stamp",
+        "bin/cache/libusbmuxd.stamp",
         "bin/cache/windows-sdk.stamp",
     }
 )
@@ -137,7 +137,7 @@ def production_names() -> frozenset[str]:
 
 PRODUCTION_CONTRACT = ArchiveContract(
     names=production_names(),
-    total_bytes=817_399_293,
+    total_bytes=893_681_885,
 )
 
 
@@ -1114,7 +1114,7 @@ def run_self_test() -> None:
     gid = os.getgid()
     if uid == 0 or gid == 0:
         fail("self-test refuses UID or primary GID zero")
-    version = "3.24.5"
+    version = "3.47.9"
     builder = "sha256:" + "1" * 64
     source_sha256 = "2" * 64
     entries = {

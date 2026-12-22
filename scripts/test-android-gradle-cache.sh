@@ -350,7 +350,7 @@ require_verifier_vm_android_builder
 
 gradle_home="$(readlink -f -- "$ONLINE_DIR/gradle-home")" \
     || die "cannot resolve the online Gradle cache"
-gradle_dist_root="$gradle_home/wrapper/dists/gradle-${ANDROID_GRADLE_WRAPPER}-all"
+gradle_dist_root="$gradle_home/wrapper/dists/gradle-${ANDROID_GRADLE_WRAPPER}-bin"
 mapfile -t gradle_roots < <(
     find "$gradle_dist_root" -mindepth 2 -maxdepth 2 -type d \
         -name "gradle-${ANDROID_GRADLE_WRAPPER}" -print 2>/dev/null

@@ -1088,6 +1088,8 @@ const IMAGE_COPIES: usize = 8;
 /// The same for a native texture: the picture that is being copied, the one that waits, the one that is shown, and the
 /// texture itself.
 const TEXTURE_COPIES: usize = 4;
+/// Dart cleans up some time after it has let go of a picture.
+const IMAGES_LEAVE_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Default)]
 struct RgbaData {
@@ -2120,7 +2122,14 @@ impl FlutterHandler {
         self.display_rgbas
             .write()
             .unwrap()
-            .retain(|(owner, display), _| owner != session_id || Some(*display) == kept);
+            .retain(|(owner, display), images| {
+                let stays = owner != session_id || Some(*display) == kept;
+                // Images that follow make Dart clean up. Beside textures nothing does.
+                if !stays && kept.is_none() {
+                    images.held.leave_after(IMAGES_LEAVE_AFTER);
+                }
+                stays
+            });
     }
 }
 

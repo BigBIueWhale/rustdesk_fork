@@ -79,4 +79,10 @@ fn decoders_stay_inside_of_one_budget_and_give_it_back() {
     let mut other = Held::default();
     other.resize(5).unwrap();
     assert_eq!([4, 5, 6].map(next_try_below), [2, 1, 0]);
+    // What Dart had is not free at once.
+    other.leave_after(std::time::Duration::from_millis(300));
+    drop(other);
+    assert_eq!(taken(), 5);
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    assert_eq!(taken(), 0);
 }

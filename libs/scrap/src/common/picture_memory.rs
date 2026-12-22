@@ -22,22 +22,38 @@ struct Budget {
     /// How much may be taken in all, as of the last look at the free memory.
     limit: usize,
     last_given: Option<Instant>,
+    /// Until when so much still counts as taken, see `Held::leave_after`.
+    leaving: Vec<(Instant, usize)>,
 }
 
-static BUDGET: Mutex<Budget> = Mutex::new(Budget { taken: 0, limit: 0, last_given: None });
+static BUDGET: Mutex<Budget> =
+    Mutex::new(Budget { taken: 0, limit: 0, last_given: None, leaving: Vec::new() });
 
-/// Two fifths of the memory of this computer, and no more than is free.
-fn limit(total: usize, free: usize, taken: usize) -> usize {
+/// Two fifths of the memory of this computer, and no more than is free. `least` may always be taken.
+fn limit(total: usize, free: usize, taken: usize, least: usize) -> usize {
     let most = total / 5 * 2;
     if free == 0 {
         // This system does not say it.
         return most;
     }
     let free = free.saturating_sub(RESERVE.min(total / 10));
-    most.min(taken.saturating_add(free).max(ONE_DISPLAY))
+    most.min(taken.saturating_add(free).max(least))
 }
 
 impl Budget {
+    /// Gives back what has left by now.
+    fn settle(&mut self) {
+        let (now, mut left) = (Instant::now(), 0);
+        self.leaving.retain(|(until, bytes)| {
+            let stays = now < *until;
+            if !stays {
+                left += bytes;
+            }
+            stays
+        });
+        self.taken -= left;
+    }
+
     fn look(&mut self) {
         if self.last_given.map_or(false, |at| at.elapsed() < IN_USE_AFTER) {
             return;
@@ -49,13 +65,17 @@ impl Budget {
             _ => 4 << 30,
         };
         let free = usize::try_from(system.available_memory()).unwrap_or(0);
-        self.limit = limit(total, free, self.taken);
+        // While others leave, their memory is not free yet, so nobody may take what is not there.
+        let least = if self.leaving.is_empty() { ONE_DISPLAY } else { 0 };
+        self.limit = limit(total, free, self.taken, least);
     }
 }
 
 /// How many bytes all pictures hold.
 pub fn taken() -> usize {
-    BUDGET.lock().unwrap().taken
+    let mut budget = BUDGET.lock().unwrap();
+    budget.settle();
+    budget.taken
 }
 
 /// When a picture that lacked `missing` bytes is worth another try: as soon as `taken` is below this. The memory that is free
@@ -68,6 +88,7 @@ pub fn next_try_below(missing: usize) -> usize {
 /// How many bytes are left at the moment.
 pub fn room() -> usize {
     let mut budget = BUDGET.lock().unwrap();
+    budget.settle();
     budget.look();
     budget.limit.saturating_sub(budget.taken)
 }
@@ -83,6 +104,7 @@ impl Held {
             return Ok(());
         }
         let mut budget = BUDGET.lock().unwrap();
+        budget.settle();
         let all = (budget.taken - self.0).saturating_add(bytes);
         if bytes > self.0 {
             budget.look();
@@ -95,6 +117,17 @@ impl Held {
         budget.taken = all;
         self.0 = bytes;
         Ok(())
+    }
+
+    /// Gives everything back, but only after this time. Pictures that Dart had stay in memory until it cleans up.
+    pub fn leave_after(&mut self, time: Duration) {
+        let bytes = std::mem::take(&mut self.0);
+        if bytes > 0 {
+            let mut budget = BUDGET.lock().unwrap();
+            budget.leaving.push((Instant::now() + time, bytes));
+            // What was seen as free before says nothing about the time when they leave.
+            budget.last_given = None;
+        }
     }
 }
 
@@ -115,11 +148,13 @@ mod tests {
     #[test]
     fn pictures_take_no_more_than_is_free_but_one_display_may_always_try() {
         // A small computer: the desktop and the first display leave 80 MiB. The system ended the viewer when all four came.
-        assert_eq!(limit(959 * MIB, 80 * MIB, 330 * MIB), 330 * MIB);
-        assert_eq!(limit(959 * MIB, 270 * MIB, 0), 330 * MIB);
+        assert_eq!(limit(959 * MIB, 80 * MIB, 330 * MIB, ONE_DISPLAY), 330 * MIB);
+        assert_eq!(limit(959 * MIB, 270 * MIB, 0, ONE_DISPLAY), 330 * MIB);
+        // The image of the first display leaves, and textures shall take its place. It is still there.
+        assert_eq!(limit(959 * MIB, 70 * MIB, 253 * MIB, 0), 253 * MIB);
         // With enough memory it is two fifths, and less if others need the rest.
-        assert_eq!(limit(15_000 * MIB, 9_000 * MIB, 0), 6_000 * MIB);
-        assert_eq!(limit(15_000 * MIB, 1_256 * MIB, 700 * MIB), 1_700 * MIB);
-        assert_eq!(limit(15_000 * MIB, 0, 700 * MIB), 6_000 * MIB);
+        assert_eq!(limit(15_000 * MIB, 9_000 * MIB, 0, ONE_DISPLAY), 6_000 * MIB);
+        assert_eq!(limit(15_000 * MIB, 1_256 * MIB, 700 * MIB, ONE_DISPLAY), 1_700 * MIB);
+        assert_eq!(limit(15_000 * MIB, 0, 700 * MIB, ONE_DISPLAY), 6_000 * MIB);
     }
 }

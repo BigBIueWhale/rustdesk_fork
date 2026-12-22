@@ -245,6 +245,7 @@ mod worker_tests {
             Arc::new(RwLock::new(None)),
             Arc::new(RwLock::new(None)),
             Default::default(),
+            false,
             move |display, rgb, _, _| {
                 assert_eq!(display, 0);
                 published.send((rgb.w, rgb.h, rgb.raw.len())).expect("RGB callback");
@@ -371,6 +372,7 @@ mod worker_tests {
             Arc::new(RwLock::new(None)),
             Arc::new(RwLock::new(None)),
             next_try.clone(),
+            false,
             move |_, rgb, _, _| match refused.try_recv() {
                 Ok(error) => Err(error),
                 Err(_) => {
@@ -419,5 +421,64 @@ mod worker_tests {
         assert_eq!(refreshes.try_recv(), None);
         sender.close();
         worker.join().unwrap();
+    }
+    /// A slow computer draws fewer pictures than it could decode. What nobody sees costs the time for drawing.
+    #[test]
+    fn the_decoder_waits_until_the_window_has_taken_the_last_picture() {
+        let session = Session::<ViewerPipelineUi>::default();
+        session.lc.write().unwrap().peer_info =
+            Some(PeerInfo { displays: vec![DisplayInfo::default()], ..Default::default() });
+        let (refresh_sender, _refreshes) = viewer_video_refresh_channel();
+        *session.video_refresh_sender.write().unwrap() = Some(refresh_sender);
+        let (sender, receiver) = video_mailbox();
+        let (published, publication) = mpsc::channel();
+        let picture_waits = session.ui_handler.picture_waits.clone();
+        let waits = picture_waits.clone();
+        let worker = start_video_thread(
+            session,
+            0,
+            receiver,
+            Arc::new(RwLock::new(None)),
+            Arc::new(RwLock::new(None)),
+            Default::default(),
+            true,
+            move |_, _, _, _| {
+                waits.store(true, Ordering::Relaxed);
+                published.send(()).unwrap();
+                Ok(())
+            },
+        );
+        let (visible, _) = visible_and_hidden_frames();
+        let mut generation = 0;
+        let mut send = || {
+            generation += 1;
+            let mut frame = visible.clone();
+            frame.generation = generation;
+            assert_eq!(sender.admit_received_frame(frame, true, Instant::now()), VideoFrameAdmission::Queued);
+        };
+        let shown_within = |millis| publication.recv_timeout(Duration::from_millis(millis)).is_ok();
+        for _ in 0..3 {
+            send();
+            assert!(shown_within(2000));
+            send();
+            assert!(!shown_within(150) && sender.pending_frames() == Some(1), "the window has not taken the picture");
+            picture_waits.store(false, Ordering::Relaxed);
+            assert!(shown_within(2000));
+            // Now it is hidden and takes nothing. The decoder goes on after a while, and does not wait for it any more.
+            send();
+            assert!(!shown_within(150) && shown_within(2000));
+            for _ in 0..3 {
+                send();
+                assert!(shown_within(150), "each picture waits for a hidden window");
+            }
+            // It is there again.
+            picture_waits.store(false, Ordering::Relaxed);
+        }
+        send();
+        assert!(shown_within(2000));
+        let ends = Instant::now();
+        sender.close();
+        worker.join().unwrap();
+        assert!(ends.elapsed() < Duration::from_millis(200), "the end of a session does not wait for the window");
     }
 }

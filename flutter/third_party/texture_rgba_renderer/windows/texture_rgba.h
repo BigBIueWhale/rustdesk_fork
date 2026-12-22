@@ -22,6 +22,7 @@ class TextureRgba {
                                size_t width, size_t height,
                                size_t stride_align);
   bool NotifyPendingFrame();
+  bool IsFramePending();
   void Retire();
 
   int64_t texture_id() const { return texture_id_; }

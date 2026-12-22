@@ -3193,6 +3193,25 @@ impl VideoMailboxReceiver {
         }
     }
 
+    /// Waits until the window has taken the picture, as `is_taken` tells. A window that is hidden never does, so this returns
+    /// false after a while. Whoever ends the session, or wants something else from the decoder, does not wait for that.
+    fn wait_for_window(&self, is_taken: impl Fn() -> bool) -> bool {
+        const LONGEST: Duration = Duration::from_millis(500);
+        const LOOK_EVERY: Duration = Duration::from_millis(4);
+        let begun = std::time::Instant::now();
+        while !is_taken() {
+            if begun.elapsed() > LONGEST {
+                return false;
+            }
+            let state = self.shared.state.lock().unwrap();
+            if state.closed || state.work.iter().any(|work| matches!(work, VideoWork::Control(_))) {
+                return true;
+            }
+            drop(self.shared.ready.wait_timeout(state, LOOK_EVERY));
+        }
+        true
+    }
+
     fn generation_is_current(&self, generation: u64) -> bool {
         let state = self.shared.state.lock().unwrap();
         !state.closed && !state.awaiting_keyframe && state.generation == generation
@@ -3579,6 +3598,8 @@ impl<T: InvokeUiSession> NoPicture<'_, T> {
 ///
 /// # Arguments
 ///
+/// * `waits_for_window` - Whether the decoder waits until a window has taken the last picture. For a host that knows how far the
+///   decoder is.
 /// * `video_callback` - The callback for video frame. Being called when a video frame is ready. It fails if there is no
 ///   memory to show it.
 pub(crate) fn start_video_thread<F, T>(
@@ -3588,6 +3609,7 @@ pub(crate) fn start_video_thread<F, T>(
     fps: Arc<RwLock<Option<usize>>>,
     chroma: Arc<RwLock<Option<Chroma>>>,
     next_try: Arc<AtomicUsize>,
+    waits_for_window: bool,
     video_callback: F,
 ) -> std::thread::JoinHandle<()>
 where
@@ -3604,6 +3626,7 @@ where
         let mut decoder_generation = None;
         let mut independent_stage_reported = false;
         let mut no_picture = NoPicture { session: &session, display, text: None, next_try };
+        let mut window_takes_pictures = true;
         loop {
             if let Some(data) = video_receiver.recv() {
                 match data {
@@ -3703,6 +3726,8 @@ where
                                                 "RUSTDESK_PRESENTATION_STAGE stage=viewer-independent-decoded display={display} wire_generation={wire_generation} mailbox_generation={generation} wall_ms={wall_ms} receive_to_admit_us={receive_to_admit_us} admit_to_dequeue_us={admit_to_dequeue_us} decode_us={decode_us}"
                                             );
                                         }
+                                        let window_draws = || !session.ui_handler.picture_waits(display);
+                                        window_takes_pictures |= window_draws();
                                         if let Err(error) = video_callback(
                                             display,
                                             &mut handler.rgb,
@@ -3731,6 +3756,12 @@ where
                                             decode_rate.add(decoded_in, std::time::Instant::now())
                                         {
                                             *fps.write().unwrap() = Some(rate);
+                                        }
+
+                                        // Decoding what no window would show only takes the time that a slow computer
+                                        // needs for drawing.
+                                        if waits_for_window && window_takes_pictures {
+                                            window_takes_pictures = video_receiver.wait_for_window(window_draws);
                                         }
                                     }
                                 }

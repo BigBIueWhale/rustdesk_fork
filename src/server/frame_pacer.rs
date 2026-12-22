@@ -14,8 +14,9 @@
 //!
 //! A receipt says that a frame has arrived, and not that it is shown. The decoder of an old phone or a small computer can be
 //! slower than the line, and then the frames would wait there. So the viewer also tells which ones its decoder has taken, and
-//! only as many as it takes in a round trip are on their way or wait. A viewer up to 1.4.7-hardened.6 does not tell this. It
-//! asks for fewer frames when its decoder falls behind.
+//! only as many as it takes in a round trip are on their way or wait. The decoder takes the next one when the window has taken
+//! the last picture, so a window that draws slowly counts as well. A viewer up to 1.4.7-hardened.6 does not tell this. It asks for
+//! fewer frames when its decoder falls behind.
 
 use hbb_common::tokio::time::{Duration, Instant};
 use std::collections::{BTreeMap, VecDeque};
@@ -53,6 +54,15 @@ pub(super) enum Opening {
     Later,
 }
 
+/// A decoder that was never seen busy for so long may be twice as fast. The longer, the more: after three times this, 28 times.
+const MAYBE_FASTER_AFTER: Duration = Duration::from_millis(1_500);
+/// One slow frame may be a pause of that computer, so no decoder counts as more than four times as slow for it, or as this.
+const NOT_SLOW: Duration = Duration::from_millis(10);
+/// Nobody watches a display whose frames were taken longer ago, or it does not change. Then it does not matter how slow it is.
+const IN_USE: Duration = Duration::from_secs(1);
+/// Windows draw with their screen, so a frame can take so long on a fast computer as well.
+const A_SCREEN: Duration = Duration::from_millis(20);
+
 /// The decoder of a display, as far as the viewer tells.
 #[derive(Default)]
 struct Decoder {
@@ -61,8 +71,22 @@ struct Decoder {
     /// How many it has taken so far.
     taken: usize,
     last_taken: Option<Instant>,
-    /// How long it is busy with a frame.
+    /// How long it was busy with a frame when a frame had to wait for it the last time.
     busy: Duration,
+    was_busy: Option<Instant>,
+}
+
+impl Decoder {
+    /// How long it is busy with a frame. If no frame has to wait, it needs less than was seen, but nobody can see how much.
+    /// So this becomes shorter until the frames come too fast for it again.
+    fn busy(&self, now: Instant) -> Duration {
+        let idle = self.was_busy.map_or(Duration::ZERO, |then| now.saturating_duration_since(then));
+        self.busy.div_f64(1.0 + (idle.as_secs_f64() / MAYBE_FASTER_AFTER.as_secs_f64()).powi(3))
+    }
+
+    fn is_in_use(&self, now: Instant) -> bool {
+        !self.waiting.is_empty() || self.last_taken.map_or(false, |last| now < last + IN_USE)
+    }
 }
 
 struct UnderWay {
@@ -173,7 +197,7 @@ impl FramePacer {
 
     /// When the next frame of this display may go. `interval` is the time between two of its frames.
     pub(super) fn opening(&self, display: usize, interval: Duration, now: Instant) -> Opening {
-        if self.waits_for_decoder(display, interval) {
+        if self.waits_for_decoder(display, interval, now) {
             return Opening::Later;
         }
         if self.under_way.is_empty() {
@@ -261,32 +285,36 @@ impl FramePacer {
         if taken == 0 {
             return;
         }
+        // Before the first frame a decoder is made, and that takes its time as well.
+        let is_measured = decoder.taken > 1 && !at_once;
+        let is_new = decoder.taken < 10;
         decoder.taken += taken;
-        if let Some(last) = decoder.last_taken.replace(now) {
-            // If the frame had to wait, the decoder was busy with the last one all the time.
+        if let Some(last) = decoder.last_taken.replace(now).filter(|_| is_measured) {
+            // The frame had to wait, so the decoder was busy with the last one all the time.
             let took = now.saturating_duration_since(last) / taken as u32;
-            decoder.busy = match at_once {
-                false if decoder.busy.is_zero() => took,
-                false => (decoder.busy * 3 + took) / 4,
-                // It needs less than that. How much less shows only when frames come faster again.
-                true => (decoder.busy * 97 / 100).min(took),
+            let before = decoder.busy(now);
+            decoder.busy = match decoder.was_busy {
+                None if is_new => took,
+                _ => (before + took.min(before.max(NOT_SLOW) * 4)) / 2,
             };
+            decoder.was_busy = Some(now);
         }
     }
 
     /// How many frames per second the slowest decoder can follow, if that is known. All viewers get the same frames, so more
     /// of them would only be lost for this one, and each loss costs all a key frame.
-    pub(super) fn decoder_rate(&self) -> Option<f32> {
-        let busy = self.decoders.values().map(|decoder| decoder.busy).max()?;
-        (self.tells_taken && !busy.is_zero()).then(|| 0.9 / busy.as_secs_f32())
+    pub(super) fn decoder_rate(&self, now: Instant) -> Option<f32> {
+        let in_use = self.decoders.values().filter(|decoder| decoder.is_in_use(now));
+        let busy = in_use.map(|decoder| decoder.busy(now)).max().filter(|busy| *busy > A_SCREEN)?;
+        self.tells_taken.then(|| 0.9 / busy.as_secs_f32())
     }
 
     /// Whether as many frames as the decoder takes in a round trip are on their way to it or wait there. At the beginning nobody
     /// knows how fast it is, so each frame that it takes lets one more follow.
-    fn waits_for_decoder(&self, display: usize, interval: Duration) -> bool {
+    fn waits_for_decoder(&self, display: usize, interval: Duration, now: Instant) -> bool {
         let decoder = self.decoders.get(&display).filter(|_| self.tells_taken);
         decoder.map_or(false, |decoder| {
-            let most = self.held_by_the_way(interval.max(decoder.busy)).min(decoder.taken + 1);
+            let most = self.held_by_the_way(interval.max(decoder.busy(now))).min(decoder.taken + 1);
             decoder.waiting.len() >= most
         })
     }

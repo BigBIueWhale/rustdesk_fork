@@ -2267,6 +2267,8 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn adapt_size(&self);
     /// Fails if a window has no memory to show it.
     fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb) -> scrap::Result<()>;
+    /// Whether no window has taken the last picture of this display yet.
+    fn picture_waits(&self, _display: usize) -> bool { false }
     fn msgbox(&self, msgtype: &str, title: &str, text: &str, link: &str, retry: bool);
     fn connect_password_prompt(&self, text: &str, prompt_round: u64) {
         let _ = prompt_round;

@@ -295,12 +295,15 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
 - After an outage the picture is fresh within 2.5 seconds because the session goes on with a new connection. TCP alone would take
   longer to notice that the network is back.
 - The viewer decodes only the displays that its windows show.
-- A viewer whose decoder is slower than the line gets no queue: it tells the host which pictures its decoder has taken, and the host
-  lets no more wait there than it takes in a round trip. (simulated and tested, not yet used) A viewer up to hardened.6 does not tell
-  this. It asks for fewer pictures when its decoder falls behind, and until then up to eight can wait there, as between two old programs.
-- A second viewer that becomes slow no longer restarts the video of the others. The host knows the pace of its decoder and limits the
+- A viewer whose decoder or window is slower than the line gets no queue: it tells the host which pictures its decoder has taken, and
+  the host lets no more wait there than it takes in a round trip. The decoder waits until the window has taken the last picture, so a
+  slow computer decodes nothing that nobody would see. A hidden window is not waited for. (simulated and tested) A viewer up to
+  hardened.6 does not tell this. It asks for fewer pictures when its decoder falls behind, and until then up to eight can wait there,
+  as between two old programs.
+- A second viewer that becomes slow no longer restarts the video of the others. The host sees how fast its decoder is and limits the
   rate at once, and the capture gives a slower viewer half an interval more. If one misses a picture all the same, the running encoder
-  makes a key frame, at most one in a second for all. (simulated with the real rate control, tested, not yet used)
+  makes a key frame, at most one in a second for all. When what held it up is over, everybody has the whole rate after one to two
+  seconds. (simulated with the real rate control: a pause, a change of display, a viewer that joins or leaves; tested)
 - A decoder that hangs for ten seconds is replaced, three times at most; then a message says so. (tested)
 - The pictures of all sessions and windows together take at most two fifths of the memory of the computer. A 4K display needs
   about 200 MiB, on a phone 330. A display that finds no room, or whose resolution is too high, says so instead of its picture,

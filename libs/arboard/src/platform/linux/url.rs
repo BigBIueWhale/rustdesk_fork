@@ -1,5 +1,5 @@
 use super::into_unknown;
-use crate::Error;
+use crate::{item, Error};
 
 // on x11, path will be encode as
 // "/home/rustdesk/pictures/🖼️.png" -> "file:///home/rustdesk/pictures/%F0%9F%96%BC%EF%B8%8F.png"
@@ -23,24 +23,30 @@ pub(super) fn parse_uri_to_path(encoded_uri: &str) -> Result<String, Error> {
 // convert 'text/uri-list' data to a list of valid Paths
 // # Note
 // - none utf8 data will lead to error
-pub(super) fn parse_plain_uri_list(v: Vec<u8>) -> Result<Vec<String>, Error> {
+pub(super) fn parse_plain_uri_list(v: Vec<u8>, limit: usize) -> Result<Vec<String>, Error> {
 	let text = String::from_utf8(v)
 		.map_err(|e| into_unknown("failed to convert file urls to utf-8", e))?;
-	parse_uri_list(&text)
+	parse_uri_list(&text, limit)
 }
 
 // helper parse function
 // convert 'text/uri-list' data to a list of valid Paths
 // # Note
 // - none utf8 data will lead to error
-pub(super) fn parse_uri_list(text: &str) -> Result<Vec<String>, Error> {
+// - the list may hold at most `limit` bytes, which many short paths exceed long before the text does
+pub(super) fn parse_uri_list(text: &str, limit: usize) -> Result<Vec<String>, Error> {
 	let mut list = Vec::new();
+	let mut kept = 0;
 
 	for line in text.lines() {
 		if !line.starts_with("file://") {
 			continue;
 		}
 		let decoded = parse_uri_to_path(line)?;
+		kept += item::kept_in_list(&decoded);
+		if kept > limit {
+			return Err(item::too_large(kept));
+		}
 		list.push(decoded)
 	}
 	Ok(list)
@@ -62,8 +68,12 @@ mod uri_test {
 		let uri_list = r#"file:///home/rustdesk/pictures/%F0%9F%96%BC%EF%B8%8F.png
 file:///home/rustdesk/pictures/%F0%9F%96%BC%EF%B8%8F.png
 "#;
-		let list = super::parse_uri_list(uri_list.into()).unwrap();
+		let list = super::parse_uri_list(uri_list, 1024).unwrap();
 		assert!(list.len() == 2);
 		assert_eq!(list[0], list[1]);
+		// Each path is kept as a `String` of its own.
+		let many = "file://\n".repeat(100);
+		assert_eq!(super::parse_uri_list(&many, 2400).unwrap().len(), 100);
+		assert!(super::parse_uri_list(&many, 2399).is_err());
 	}
 }

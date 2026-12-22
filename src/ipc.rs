@@ -9517,7 +9517,7 @@ pub async fn get_windows_cpu_usage(ms_timeout: u64) -> ResultType<Option<f64>> {
     )
     .await
     .map_err(|_| {
-        anyhow::anyhow!(
+        hbb_common::anyhow::anyhow!(
             "Windows CPU-usage main IPC transaction exceeded its {ms_timeout} ms deadline"
         )
     })??;

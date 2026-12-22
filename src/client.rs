@@ -181,17 +181,26 @@ impl ViewerKeyingError {
 
 impl std::fmt::Display for ViewerKeyingError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The owner reads these texts in the connection window.
         let message = match self {
-            Self::MissingCredential => "No remembered password for this peer — cannot run the CPace handshake (R-S9, fail-closed). Enter the box's password and reconnect.",
-            Self::CredentialDerivation => "The password could not be converted into a CPace credential. The connection was refused before the handshake.",
-            Self::UnsupportedTransport => {
-                "CPace handshake requires a direct TCP stream; the connection was refused fail-closed."
+            Self::MissingCredential => "Enter the password of the remote computer.",
+            Self::CredentialDerivation => "This password could not be processed. Please try again.",
+            Self::UnsupportedTransport => "Only direct connections are possible.",
+            Self::Handshake(hbb_common::cpace::HandshakeError::Confirmation) => {
+                "Wrong password. If it was changed on the remote computer, enter the new one."
             }
-            Self::Handshake(hbb_common::cpace::HandshakeError::Confirmation) => "CPace key confirmation failed — the box's password is wrong or the box was re-provisioned with a new password. Re-enter the box's current password and reconnect. Fail-closed.",
-            Self::Handshake(hbb_common::cpace::HandshakeError::PeerConfirmationUnavailable) => "The peer did not provide CPace key confirmation after this viewer sent its confirmation. The peer may have rejected a stale or wrong password, or the connection may have ended. Re-enter the box's password if it changed; otherwise retry the connection. No session was authorized.",
-            Self::Handshake(hbb_common::cpace::HandshakeError::Protocol) => "CPace handshake aborted because the peer sent an invalid or out-of-order handshake message. The connection was refused before login.",
-            Self::Handshake(hbb_common::cpace::HandshakeError::Pake) => "CPace cryptographic processing failed. The connection was refused before login.",
-            Self::Handshake(hbb_common::cpace::HandshakeError::Io) => "CPace handshake transport ended, timed out, or violated the handshake frame bound. The connection was refused before login.",
+            Self::Handshake(hbb_common::cpace::HandshakeError::PeerConfirmationUnavailable) => {
+                "The remote computer ended the connection. The password may be wrong or may have been changed."
+            }
+            Self::Handshake(hbb_common::cpace::HandshakeError::Protocol) => {
+                "The remote computer gave an unexpected answer. It may run a different version of RustDesk."
+            }
+            Self::Handshake(hbb_common::cpace::HandshakeError::Pake) => {
+                "The secure connection could not be established. Please try again."
+            }
+            Self::Handshake(hbb_common::cpace::HandshakeError::Io) => {
+                "The connection was lost while it was being established. Please try again."
+            }
         };
         formatter.write_str(message)
     }
@@ -3682,12 +3691,10 @@ pub fn handle_login_error(err: &str, interface: &impl Interface) -> bool {
             false
         }
     } else if err.starts_with("No permission of") {
-        // R-G6: the peer has DISABLED this capability (its `enable-*` is off). On the direct-only
-        // fork our OWN controlled side grants every capability (R-S16/R-X8), so this only arises
-        // against a stock or differently-built peer — surface a SPECIFIC "disabled on the peer"
-        // message (the clarifying title) rather than the confusing generic "Login Error", keeping
-        // the raw refusal (which capability) as the translatable body.
-        interface.msgbox("error", "Capability disabled on the remote peer", err, "");
+        // R-G6: the login was right, but the peer does not offer this kind of session, for example
+        // because a stock peer has it switched off. The title says so instead of "Login Error", and
+        // the body is the reason that the peer gave.
+        interface.msgbox("error", "Not available on the remote device", err, "");
         false
     } else {
         if err.contains(SCRAP_X11_REQUIRED) {
@@ -3828,7 +3835,7 @@ pub trait Interface: Send + Clone + 'static + Sized {
         // is removed as dead and misdirecting: an unreachable peer means the address is
         // wrong or :21118 is not port-forwarded, never "retry via relay".
         let errno = errno::errno().0;
-        log::error!("Connection closed: {error}({errno})");
+        log::error!("Connection closed: {error:?} ({errno})");
         // R-G6: a direct connect that fails is TERMINAL (no relay fallback). If the host was simply
         // unreachable, replace the raw "Failed to connect …" with the actionable guidance the spec
         // mandates — check the address and that the port is open/forwarded — instead of a bare error.

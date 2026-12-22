@@ -10,7 +10,8 @@ and conditions of the chosen license apply to this file.
 
 use crate::{
 	common::{into_unknown, Error, ImageData, ImageRgba},
-	ClipboardData, ClipboardFormat,
+	item::{self, Mark, Room},
+	pixels, ClipboardData, ClipboardFormat,
 };
 use objc2::{
 	class, msg_send, msg_send_id,
@@ -19,8 +20,9 @@ use objc2::{
 	ClassType,
 };
 use objc2_app_kit::{
-	NSPasteboard, NSPasteboardType, NSPasteboardTypeFileURL, NSPasteboardTypeHTML,
-	NSPasteboardTypePNG, NSPasteboardTypeRTF, NSPasteboardTypeString, NSPasteboardWriting,
+	NSPasteboard, NSPasteboardItem, NSPasteboardType, NSPasteboardTypeFileURL,
+	NSPasteboardTypeHTML, NSPasteboardTypePNG, NSPasteboardTypeRTF, NSPasteboardTypeString,
+	NSPasteboardWriting,
 };
 use objc2_foundation::{NSArray, NSData, NSString, NSURL};
 use std::{
@@ -39,6 +41,23 @@ mod url_encode {
 		let encoded = percent_encoding::percent_encode(path.as_bytes(), &ENCODE_SET).to_string();
 		format!("file://{}", encoded)
 	}
+}
+
+// macOS hands an item over whole, in memory of this process, before its size can be seen. The limits
+// below hold for our copies, and each item is released before the next one is requested.
+
+fn copy_string(string: &NSString, room: Room) -> Result<String, Error> {
+	let len = string.len();
+	if len > room.bytes {
+		return Err(item::too_large(len));
+	}
+	Ok(string.to_string())
+}
+
+fn copy_data(data: &NSData, room: Room) -> Result<Vec<u8>, Error> {
+	let mut copy = Vec::new();
+	item::append(&mut copy, data.bytes(), room.bytes)?;
+	Ok(copy)
 }
 
 /// Returns an NSImage object on success.
@@ -228,7 +247,7 @@ impl<'clipboard> Get<'clipboard> {
 
 			for item in contents {
 				if let Some(string) = unsafe { item.stringForType(r#type) } {
-					return Ok(string.to_string());
+					return copy_string(&string, Room::new());
 				}
 			}
 
@@ -237,53 +256,51 @@ impl<'clipboard> Get<'clipboard> {
 	}
 
 	pub(crate) fn image(self) -> Result<ImageData<'static>, Error> {
-		match self.image_svg() {
-			Err(Error::ContentNotAvailable) => match self.image_png() {
+		match self.image_svg(Room::new()) {
+			Err(Error::ContentNotAvailable) => match self.image_png(Room::new()) {
 				Ok(image) => Ok(image),
-				Err(Error::ContentNotAvailable) => self.image_tiff(),
+				Err(Error::ContentNotAvailable) => self.image_tiff(Room::new()),
 				Err(e) => Err(e),
 			},
 			result => result,
 		}
 	}
 
-	fn image_tiff(&self) -> Result<ImageData<'static>, Error> {
+	fn image_tiff(&self, room: Room) -> Result<ImageData<'static>, Error> {
+		use image::{codecs::tiff::TiffDecoder, ImageDecoder};
 		use objc2_app_kit::NSPasteboardTypeTIFF;
 		use std::io::Cursor;
 
 		// XXX: There does not appear to be an alternative for obtaining images without the need for
 		// autorelease behavior.
-		let image = autoreleasepool(|_| {
+		autoreleasepool(|_| {
 			let image_data = unsafe { self.clipboard.pasteboard.dataForType(NSPasteboardTypeTIFF) }
 				.ok_or(Error::ContentNotAvailable)?;
 
-			let data = Cursor::new(image_data.bytes());
-
-			let reader = image::io::Reader::with_format(data, image::ImageFormat::Tiff);
-			reader.decode().map_err(|e| into_unknown("failed to decode tiff", e))
-		})?;
-
-		let rgba = image.into_rgba8();
-		let (width, height) = rgba.dimensions();
-
-		Ok(ImageData::rgba(width as _, height as _, rgba.into_raw().into()))
-	}
-
-	fn image_png(&self) -> Result<ImageData<'static>, Error> {
-		autoreleasepool(|_| {
-			let image_data = unsafe { self.clipboard.pasteboard.dataForType(NSPasteboardTypePNG) }
-				.ok_or(Error::ContentNotAvailable)?;
-			Ok(ImageData::png(image_data.bytes().to_owned().into()))
+			let mut decoder = TiffDecoder::new(Cursor::new(image_data.bytes()))
+				.map_err(|e| into_unknown("failed to decode tiff", e))?;
+			let mut limits = image::io::Limits::default();
+			limits.max_alloc = Some(room.raw_bytes() as u64);
+			decoder.set_limits(limits).map_err(|e| into_unknown("failed to decode tiff", e))?;
+			pixels::rgba(decoder, room).map(ImageData::Rgba)
 		})
 	}
 
-	fn image_svg(&self) -> Result<ImageData<'static>, Error> {
+	fn image_png(&self, room: Room) -> Result<ImageData<'static>, Error> {
+		autoreleasepool(|_| {
+			let image_data = unsafe { self.clipboard.pasteboard.dataForType(NSPasteboardTypePNG) }
+				.ok_or(Error::ContentNotAvailable)?;
+			Ok(ImageData::png(copy_data(&image_data, room)?.into()))
+		})
+	}
+
+	fn image_svg(&self, room: Room) -> Result<ImageData<'static>, Error> {
 		autoreleasepool(|_| {
 			let image_data = unsafe {
 				self.clipboard.pasteboard.stringForType(&NSString::from_str(NS_PASTEBOARD_TYPE_SVG))
 			}
 			.ok_or(Error::ContentNotAvailable)?;
-			Ok(ImageData::Svg(image_data.to_string()))
+			copy_string(&image_data, room).map(ImageData::Svg)
 		})
 	}
 
@@ -298,7 +315,7 @@ impl<'clipboard> Get<'clipboard> {
 
 			for item in contents {
 				if let Some(data) = unsafe { item.dataForType(&NSString::from_str(format_name)) } {
-					return Ok(data.bytes().to_vec());
+					return copy_data(&data, Room::new());
 				}
 			}
 
@@ -306,7 +323,11 @@ impl<'clipboard> Get<'clipboard> {
 		})
 	}
 
-	pub(crate) fn formats(self, formats: &[ClipboardFormat]) -> Result<Vec<ClipboardData>, Error> {
+	pub(crate) fn formats(
+		self,
+		mark: Option<Mark>,
+		formats: &[ClipboardFormat],
+	) -> Result<Option<Vec<ClipboardData>>, Error> {
 		autoreleasepool(|_| {
 			let contents =
 				unsafe { self.clipboard.pasteboard.pasteboardItems() }.ok_or_else(|| {
@@ -315,102 +336,80 @@ impl<'clipboard> Get<'clipboard> {
 					}
 				})?;
 
-			let mut results = Vec::new();
-			for format in formats {
-				let pre_size = results.len();
-				let mut file_urls = Vec::new();
-				for item in contents.iter() {
-					match format {
-						ClipboardFormat::Text => {
-							if let Some(string) =
-								unsafe { item.stringForType(NSPasteboardTypeString) }
-							{
-								results.push(ClipboardData::Text(string.to_string()));
-								break;
-							}
-						}
-						ClipboardFormat::Rtf => {
-							if let Some(string) = unsafe { item.stringForType(NSPasteboardTypeRTF) }
-							{
-								results.push(ClipboardData::Rtf(string.to_string()));
-								break;
-							}
-						}
-						ClipboardFormat::Html => {
-							if let Some(string) =
-								unsafe { item.stringForType(NSPasteboardTypeHTML) }
-							{
-								results.push(ClipboardData::Html(string.to_string()));
-								break;
-							}
-						}
-						ClipboardFormat::ImageRgba => match self.image_tiff() {
-							Ok(image) => {
-								results.push(ClipboardData::Image(image));
-								break;
-							}
-							Err(Error::ContentNotAvailable) => {}
-							Err(e) => {
-								log::debug!("Error reading image: {:?}", e);
-								break;
-							}
-						},
-						ClipboardFormat::ImagePng => match self.image_png() {
-							Ok(image) => {
-								results.push(ClipboardData::Image(image));
-								break;
-							}
-							Err(Error::ContentNotAvailable) => {}
-							Err(e) => {
-								log::debug!("Error reading image: {:?}", e);
-								break;
-							}
-						},
-						ClipboardFormat::ImageSvg => match self.image_svg() {
-							Ok(image) => {
-								results.push(ClipboardData::Image(image));
-								break;
-							}
-							Err(Error::ContentNotAvailable) => {}
-							Err(e) => {
-								log::debug!("Error reading image: {:?}", e);
-								break;
-							}
-						},
-						ClipboardFormat::FileUrl => unsafe {
-							if let Some(urls) = item.stringForType(NSPasteboardTypeFileURL) {
-								let Some(urls) = NSURL::URLWithString(&urls) else {
-									log::debug!("Error converting to NSURL");
-									break;
-								};
-								if let Some(path) = urls.path() {
-									file_urls.push(path.to_string());
-								}
-							}
-						},
-						ClipboardFormat::Special(format_name) => {
-							if let Some(data) =
-								unsafe { item.dataForType(&NSString::from_str(format_name)) }
-							{
-								results.push(ClipboardData::Special((
-									format_name.to_string(),
-									data.bytes().to_vec(),
-								)));
-								break;
-							}
-						}
+			let count = unsafe { self.clipboard.pasteboard.changeCount() };
+			let items = item::read_formats(Room::new(), mark, formats, |format, room| {
+				autoreleasepool(|_| self.format(&contents, format, room))
+			})?;
+			if mark.is_some() && unsafe { self.clipboard.pasteboard.changeCount() } != count {
+				return Err(item::changed());
+			}
+			Ok(items)
+		})
+	}
+
+	fn format(
+		&self,
+		contents: &NSArray<NSPasteboardItem>,
+		format: &ClipboardFormat,
+		room: Room,
+	) -> Result<ClipboardData, Error> {
+		let mut file_urls = Vec::new();
+		let mut kept = 0;
+		for entry in contents.iter() {
+			match format {
+				ClipboardFormat::Text => {
+					if let Some(string) = unsafe { entry.stringForType(NSPasteboardTypeString) } {
+						return copy_string(&string, room).map(ClipboardData::Text);
 					}
 				}
-				if !file_urls.is_empty() {
-					results.push(ClipboardData::FileUrl(file_urls));
+				ClipboardFormat::Rtf => {
+					if let Some(string) = unsafe { entry.stringForType(NSPasteboardTypeRTF) } {
+						return copy_string(&string, room).map(ClipboardData::Rtf);
+					}
 				}
-
-				if results.len() == pre_size {
-					results.push(ClipboardData::None);
+				ClipboardFormat::Html => {
+					if let Some(string) = unsafe { entry.stringForType(NSPasteboardTypeHTML) } {
+						return copy_string(&string, room).map(ClipboardData::Html);
+					}
+				}
+				ClipboardFormat::ImageRgba => {
+					return self.image_tiff(room).map(ClipboardData::Image);
+				}
+				ClipboardFormat::ImagePng => {
+					return self.image_png(room).map(ClipboardData::Image);
+				}
+				ClipboardFormat::ImageSvg => {
+					return self.image_svg(room).map(ClipboardData::Image);
+				}
+				ClipboardFormat::FileUrl => unsafe {
+					if let Some(urls) = entry.stringForType(NSPasteboardTypeFileURL) {
+						let Some(urls) = NSURL::URLWithString(&urls) else {
+							log::debug!("Error converting to NSURL");
+							break;
+						};
+						if let Some(path) = urls.path() {
+							let path = copy_string(&path, room)?;
+							kept += item::kept_in_list(&path);
+							if kept > room.bytes {
+								return Err(item::too_large(kept));
+							}
+							file_urls.push(path);
+						}
+					}
+				},
+				ClipboardFormat::Special(name) => {
+					if let Some(data) = unsafe { entry.dataForType(&NSString::from_str(name)) } {
+						let data = copy_data(&data, room)?;
+						return Ok(ClipboardData::Special((name.to_string(), data)));
+					}
 				}
 			}
-			Ok(results)
-		})
+		}
+		if file_urls.is_empty() {
+			Err(Error::ContentNotAvailable)
+		} else {
+			Ok(ClipboardData::FileUrl(file_urls))
+		}
 	}
 }
 

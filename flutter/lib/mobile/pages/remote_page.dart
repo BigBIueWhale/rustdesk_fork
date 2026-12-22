@@ -873,12 +873,17 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               onTouchModeChange: (t) async {
                 final ffi = gFFI;
                 final sessionId = ffi.sessionId;
-                if (!mounted || !ffi.isCurrentSession(sessionId) ||
+                if (!mounted ||
+                    !ffi.isCurrentSession(sessionId) ||
                     ffi.ffiModel.isPeerAndroid) return false;
-                if (!await mainSetLocalOption(kOptionTouchMode, t ? 'Y' : 'N') ||
-                    !mounted || !ffi.isCurrentSession(sessionId)) return false;
-                final effective = bind.mainGetLocalOption(key: kOptionTouchMode) == 'Y';
-                if (ffi.ffiModel.touchMode != effective) ffi.ffiModel.toggleTouchMode();
+                if (!await mainSetLocalOption(
+                        kOptionTouchMode, t ? 'Y' : 'N') ||
+                    !mounted ||
+                    !ffi.isCurrentSession(sessionId)) return false;
+                final effective =
+                    bind.mainGetLocalOption(key: kOptionTouchMode) == 'Y';
+                if (ffi.ffiModel.touchMode != effective)
+                  ffi.ffiModel.toggleTouchMode();
                 return effective == t;
               },
               virtualMouseMode: gFFI.ffiModel.virtualMouseMode,
@@ -1372,15 +1377,21 @@ void showOptions(
       ...cursorTogglesList,
       if (cursorToggles.isNotEmpty) const Divider(color: MyTheme.border),
       ...displayTogglesList,
-      if (gFFI.connType == ConnType.defaultConn && versionCmp(gFFI.ffiModel.pi.version, '1.2.0') >= 0)
+      if (gFFI.connType == ConnType.defaultConn &&
+          versionCmp(gFFI.ffiModel.pi.version, '1.2.0') >= 0)
         ViewModeControl(
-            key: ValueKey((gFFI, gFFI.sessionId, gFFI.clientOwnerId)), ffi: gFFI),
-      if (gFFI.connType == ConnType.defaultConn && gFFI.ffiModel.permissions['audio'] != false)
+            key: ValueKey((gFFI, gFFI.sessionId, gFFI.clientOwnerId)),
+            ffi: gFFI),
+      if (gFFI.connType == ConnType.defaultConn &&
+          gFFI.ffiModel.permissions['audio'] != false)
         AudioMuteControl(
-            key: ValueKey((gFFI, gFFI.sessionId, gFFI.clientOwnerId)), ffi: gFFI),
-      if (gFFI.ffiModel.keyboard) ReverseMouseWheelControl(
-          key: ValueKey((gFFI, gFFI.sessionId, gFFI.clientOwnerId)),
-          ffi: gFFI, enabled: !gFFI.ffiModel.viewOnly),
+            key: ValueKey((gFFI, gFFI.sessionId, gFFI.clientOwnerId)),
+            ffi: gFFI),
+      if (gFFI.ffiModel.keyboard)
+        ReverseMouseWheelControl(
+            key: ValueKey((gFFI, gFFI.sessionId, gFFI.clientOwnerId)),
+            ffi: gFFI,
+            enabled: !gFFI.ffiModel.viewOnly),
     ];
 
     Widget privacyModeWidget = Offstage();

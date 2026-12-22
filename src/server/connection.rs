@@ -11508,21 +11508,14 @@ impl Connection {
         {
             return false;
         }
-        if let Some(call) = self.voice_call_input.as_mut() {
-            call.stop_listening();
-        }
+        drop(self.voice_call_input.take());
         self.voice_call_request_timestamp = None;
         let call_id = std::mem::replace(&mut self.voice_call_id, 0);
-        // The lease ends only once the connection manager will learn that the call is over, because on
-        // Android that is what switches the recorder back. If it cannot be told, this connection ends,
-        // and `on_close` releases the lease.
-        if self.send_to_cm(Data::VoiceCallEvent(
+        self.send_to_cm(Data::VoiceCallEvent(
             ipc::CmVoiceCallEvent::Closed { call_id, reason: String::new() },
-        )).await {
-            drop(self.voice_call_input.take());
-            self.update_audio_subscriptions();
-        }
+        )).await;
         self.stop_controlled_audio().await;
+        self.update_audio_subscriptions();
         true
     }
 
@@ -12045,15 +12038,13 @@ impl Connection {
         if self.closed {
             return;
         }
+        drop(self.voice_call_input.take());
         if let Err(error) = self.file_confirmations.close_and_wait().await {
             log::error!("Controlled file confirmation retirement failed: {error}");
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if let Err(error) = self.clipboard_writes.close_and_wait().await {
             log::error!("Controlled clipboard write retirement failed: {error}");
-        }
-        if let Some(call) = self.voice_call_input.as_mut() {
-            call.stop_listening();
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if let Some(work) = self.resolution_work.as_mut() {
@@ -12081,8 +12072,6 @@ impl Connection {
         #[cfg(any(target_os = "android", target_os = "ios"))]
         let terminal = crate::ui_cm_interface::CmConnectionTerminal::Close;
         self.publish_cm_terminal(terminal);
-        // As in `close_voice_call`, the connection manager learns of the end first.
-        drop(self.voice_call_input.take());
         // Set this only after the synchronous terminal publication. If this future
         // is cancelled while waiting for a worker above, Drop still publishes Close.
         self.closed = true;

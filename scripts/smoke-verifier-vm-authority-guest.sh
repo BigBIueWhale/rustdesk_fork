@@ -4788,6 +4788,7 @@ run_focused_rust_tests() {
             server::service::pa_dispatch_tests::r_s11iu_pa_audio_dispatch_excludes_later_subscribers
             ipc::pulse_audio::tests::record_fragments_preserve_frame_shape_and_bound_stale_audio
             ipc::pulse_audio::tests::accepted_owner_close_interrupts_silent_capture_wait
+            ipc::pulse_audio::tests::captures_are_served_side_by_side_up_to_the_limit
             ipc::pulse_audio::tests::real_capture_delivers_continuous_audio_without_another_latency_request
             ipc::pulse_audio::tests::real_monitor_capture_revokes_after_audio_stops
             ipc::pulse_audio::tests::real_kernel_pa_admission_refuses_same_uid_child_with_token
@@ -4795,6 +4796,7 @@ run_focused_rust_tests() {
             ipc::pulse_audio::tests::real_source_selection_tracks_default_output
             ipc::pulse_audio::tests::real_source_selection_rejects_unavailable_or_ambiguous_requests
             ipc::pulse_audio::tests::real_source_selection_retires_on_device_removal_and_refuses_move
+            ipc::pulse_audio::tests::real_system_sound_and_microphone_are_recorded_at_once_and_end_apart
         )
         if [ "$LINUX_PA_PLAYBACK" -eq 1 ]; then
             required_tests=(

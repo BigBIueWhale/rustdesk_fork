@@ -1,5 +1,5 @@
 use super::{
-    restarts::{Restarts, Silence},
+    restarts::{ChosenSession, Restarts, Silence},
     CursorData, ResultType,
 };
 use crate::{
@@ -2594,8 +2594,7 @@ struct WindowsServerChild {
     door: Door,
     reserved: ReservedPorts,
     tree: Option<WindowsServiceProcessTree>,
-    /// The Windows session that a viewer has chosen.
-    chosen_session: Option<DWORD>,
+    chosen_session: ChosenSession,
     restarts: Restarts,
     next_question: Instant,
     next_heartbeat: Instant,
@@ -2607,26 +2606,23 @@ impl WindowsServerChild {
             door: Door::default(),
             reserved: ReservedPorts::default(),
             tree: None,
-            chosen_session: None,
+            chosen_session: ChosenSession::default(),
             restarts: Restarts::default(),
             next_question: Instant::now(),
             next_heartbeat: Instant::now(),
         }
     }
 
-    /// The session to serve: the one that a viewer has chosen, for as long as it could be chosen
-    /// again, or else the one of the desktop.
+    /// The session to serve: the one that a viewer has chosen, or else the one of the desktop.
     fn wanted_session(&mut self) -> Option<DWORD> {
+        let now = Instant::now();
         if let Some(chosen) = self.tree.as_ref().and_then(|tree| tree.page.take_session()) {
-            self.chosen_session = Some(chosen);
+            self.chosen_session.choose(chosen, now);
         }
-        let usual = current_service_session_id();
-        self.chosen_session = self.chosen_session.filter(|chosen| {
-            usual != Some(*chosen)
-                && is_share_rdp()
-                && get_available_sessions(false).iter().any(|session| session.sid == *chosen)
-        });
-        self.chosen_session.or(usual)
+        let served = self.tree.as_ref().map(|tree| tree.session_id);
+        self.chosen_session.or(current_service_session_id(), served, now, |id| {
+            is_share_rdp() && get_available_sessions(false).iter().any(|session| session.sid == id)
+        })
     }
 
     fn session_changed(&mut self) {
@@ -2741,6 +2737,7 @@ impl WindowsServerChild {
             }
             // Leaving a session is no failure.
             if !moved {
+                self.chosen_session.give_up();
                 let pause = self.restarts.failed(Instant::now());
                 log::info!("The next server child starts in {pause:?}");
             }
@@ -2762,6 +2759,7 @@ impl WindowsServerChild {
                 self.next_heartbeat = now + WINDOWS_SERVICE_HEARTBEAT_INTERVAL;
             }
             Err(err) => {
+                self.chosen_session.give_up();
                 let pause = self.restarts.failed(now);
                 log::error!(
                     "Could not start the server in session {session_id}, trying again in {pause:?}: {err}"

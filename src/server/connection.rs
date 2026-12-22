@@ -7130,8 +7130,9 @@ impl Connection {
                 },
                 _ = second_timer.tick() => {
                     // The peer can be gone without a notice. Its files are saved, and its next session finds
-                    // the unfinished one free.
-                    if !conn.cm_write_jobs.is_empty() {
+                    // the unfinished one free. The tick leaves the queue to them, because the next one comes soon.
+                    let is_queue_empty = conn.tx_to_cm.capacity() == conn.tx_to_cm.max_capacity();
+                    if !conn.cm_write_jobs.is_empty() && is_queue_empty {
                         if let Err(error) = conn.send_fs(ipc::FS::WriteTick).await {
                             log::warn!("#{id}: the files in progress are not looked after: {error}");
                         }
@@ -10559,16 +10560,16 @@ impl Connection {
                             let sessions = crate::platform::get_available_sessions(false);
                             if crate::platform::is_installed()
                                 && crate::platform::is_share_rdp()
-                                && raii::AuthedConnID::non_port_forward_conn_count() == 1
-                                && sessions.len() > 1
                                 && current_process_sid != sid
                                 && sessions.iter().any(|e| e.sid == sid)
-                                && self.is_authed_remote_conn()
                             {
-                                // The service ends this process to serve the other session, and the viewer
-                                // comes back by itself. Until then, and if that is not possible, it sees
-                                // this one.
-                                crate::platform::windows::ask_for_session(sid);
+                                if self.is_authed_remote_conn() && raii::AuthedConnID::conn_count() == 1 {
+                                    // The service ends this process to serve the other session, and the
+                                    // viewer comes back by itself. Until then it sees this one.
+                                    crate::platform::windows::ask_for_session(sid);
+                                } else {
+                                    self.explain_session_stays().await;
+                                }
                             }
                             if self.file_transfer.is_some() {
                                 if let Some((dir, show_hidden)) = self.delayed_read_dir.take() {
@@ -11224,6 +11225,20 @@ impl Connection {
             );
         }
         true
+    }
+
+    #[cfg(windows)]
+    async fn explain_session_stays(&mut self) {
+        let mut msg_out = Message::new();
+        msg_out.set_message_box(MessageBox {
+            msgtype: "custom-nook-nocancel-hasclose".to_owned(),
+            title: "Windows session".to_owned(),
+            text: "The Windows session stays the same. Only remote control can change it, and only while nothing \
+                else is connected to this computer, such as files or a tunnel."
+                .to_owned(),
+            ..Default::default()
+        });
+        self.send(msg_out).await;
     }
 
     #[cfg(windows)]
@@ -15391,6 +15406,11 @@ mod raii {
         }
 
         #[cfg(windows)]
+        #[cfg(windows)]
+        pub fn conn_count() -> usize {
+            AUTHED_CONNS.lock().unwrap().iter().filter(|c| c.is_live()).count()
+        }
+
         pub fn non_port_forward_conn_count() -> usize {
             AUTHED_CONNS
                 .lock()

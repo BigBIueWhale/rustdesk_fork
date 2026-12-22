@@ -1,4 +1,4 @@
-use crate::ipc::Data;
+use crate::ipc::{Data, FS};
 use hbb_common::tokio::{
     sync::mpsc::Receiver,
     time::{sleep_until, timeout_at, Duration, Instant},
@@ -55,6 +55,11 @@ impl CmBacklog {
     }
 
     fn keep(&mut self, data: Data) {
+        // The clock of the files that the manager writes. It writes none yet.
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if matches!(data, Data::AuthorizedFS { fs: FS::WriteTick, .. }) {
+            return;
+        }
         self.waiting.retain(|earlier| !is_outdated_by(earlier, &data));
         self.waiting.push_back(data);
     }
@@ -106,6 +111,11 @@ mod tests {
             for number in 0..CHATS {
                 sender.send(chat(number)).await.unwrap();
                 sender.send(Data::ClipboardFileEnabled(number % 2 == 0)).await.unwrap();
+                let tick = Data::AuthorizedFS {
+                    cm_auth_token: String::new(),
+                    fs: FS::WriteTick,
+                };
+                sender.send(tick).await.unwrap();
             }
         });
         let start = Instant::now();
@@ -132,7 +142,7 @@ mod tests {
         const BLOCKS: i32 = 200;
         let block = |file_num| Data::AuthorizedFS {
             cm_auth_token: String::new(),
-            fs: crate::ipc::FS::WriteBlock {
+            fs: FS::WriteBlock {
                 id: 1,
                 file_num,
                 conn_id: 1,
@@ -159,7 +169,7 @@ mod tests {
         for number in 0..BLOCKS {
             match backlog.recv().await {
                 Some(Data::AuthorizedFS {
-                    fs: crate::ipc::FS::WriteBlock { file_num, .. },
+                    fs: FS::WriteBlock { file_num, .. },
                     ..
                 }) => assert_eq!(file_num, number),
                 other => panic!("{other:?}"),

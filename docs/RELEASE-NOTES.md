@@ -36,8 +36,10 @@ SSH or somebody who is there. How to compare a checksum, and with what, is in [R
 - *On Ubuntu, a double click* on the package does not update RustDesk, although the App Center then shows the new number. Use `apt`.
 - *In a container* without systemd, set the password again after the change; the command no longer takes it as an argument.
   [How it runs there](DEPLOYMENT.md#in-a-container).
-- *A power cut* during the update leaves the old or the new version running. `sudo dpkg --configure -a`, and then the same `apt` command, finishes it.
-  Only in the first few tenths of a second of the unpacking can it leave the computer without RustDesk.
+- *If nobody could log in to the new version,* the old one comes back by itself after five minutes. Each terminal of the viewer then still says that the
+  computer has an older version, and `sudo journalctl -u rustdesk` says why the update did not work.
+- *A power cut* during the update leaves the old or the new version running. This finishes the update, with the full path of the file:
+  `sudo sh -c 'dpkg --configure -a; apt install /home/me/rustdesk-1.4.7-hardened.7.deb'`.
 
 ## Windows
 

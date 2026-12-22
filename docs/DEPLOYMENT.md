@@ -93,7 +93,13 @@ Logs are in `~/.local/share/logs/RustDesk/` of the account that runs a part, for
 
 Install the new package in the same way, also in the RustDesk terminal over a connection. The old version works until the installation has
 finished; a few seconds later the new one starts and the viewer connects again. If the connection breaks on the way, repeat the command.
-After a power cut, `apt` may ask for `sudo dpkg --configure -a` first.
+
+**After a power cut** during the update the old or the new version runs, but `apt` may refuse every other work. This finishes the update, with the full
+path of the file:
+
+```sh
+sudo sh -c 'dpkg --configure -a; apt install /home/me/rustdesk-1.4.7-hardened.7.deb'
+```
 
 On Ubuntu, a double click on the package only installs RustDesk where it is not there yet. It does not update: the App Center shows the number of
 the new version and "Installed", and the old one stays. Use `apt`.
@@ -118,13 +124,18 @@ It opens the whole computer, with the login screen and also when no desktop runs
 settings, and only a new password makes that useless.
 
 **If the new version does not serve,** the former one comes back by itself, on systems with systemd. Before the new one serves anybody, it logs
-in to itself with the stored password. If that does not work for five minutes, it gives its place back, with the settings of before.
-After three crashes spread over ten minutes or more, it does so too. A window of the program, `rustdesk --fork-version` and a message in the
-viewer then name the version that failed, and `sudo journalctl -u rustdesk` says why. Whatever the new version was to repair is then open
-again, so install a better one soon. It is not tried again by itself. After ten good minutes the former version is deleted.
+in to itself with the stored password. If that has not worked after five minutes, it gives its place back, with the settings of before. Once it has
+worked, nothing leads back any more, so nobody can bring an older version with its holes back by crashing the new one.
 
-`hardened.1` to `.6` cannot show this message. If each terminal of the viewer still begins with the line that the computer has an older version, look into that log. Do not
-run `apt autoremove` before the next update: `apt` counts the libraries of the old version as no longer needed.
+- *What you see.* For these five minutes nobody can connect. Then the start page of the program, `rustdesk --fork-version` and a message in the viewer name
+  the version that failed, and `sudo journalctl -u rustdesk` says why. `hardened.1` to `.6` cannot show a message; there each terminal of the viewer
+  still begins with the line that the computer has an older version.
+- *What to do.* Install a better version soon, because whatever the new one was to repair is open again. You can also try the same package once more.
+  Do not run `apt autoremove` before that: `apt` counts the libraries of the old version as no longer needed.
+
+**If the service crashes later,** three times in a row, it goes on without the desktop: the terminal and the files work, the picture does not. It serves the
+account whose session is on the screen, with the same password as before. After an update from `hardened.6` or older, that is the password of
+this account until you set a new one. `sudo systemctl restart rustdesk` tries the desktop again.
 
 There are no automatic updates. An older version does not install over a newer one; [VERSIONING.md](VERSIONING.md#going-back) says how to
 go back.

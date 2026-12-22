@@ -308,6 +308,21 @@ lazy_static::lazy_static! {
     pub static ref CLIENT_SERVER: ServerPtr = new_client_server();
 }
 
+#[cfg(windows)]
+lazy_static::lazy_static! {
+    /// Every Remote connection subscribes to this service, so the end of privacy mode reaches its
+    /// owner through that connection's own control channel.
+    static ref PRIVACY_NOTICES: GenericService = {
+        let notices = GenericService::new("privacy_notices".to_owned(), false);
+        let (known, sender) = (notices.clone(), notices.clone());
+        crate::privacy_mode::set_connection_notices(
+            move |conn_id| known.is_subed(conn_id),
+            move |message, conn_id| sender.send_to(message, conn_id),
+        );
+        notices
+    };
+}
+
 fn allocate_connection_id_from(last_id: &AtomicI32) -> Option<i32> {
     last_id
         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
@@ -720,6 +735,8 @@ pub fn new(#[cfg(target_os = "android")] android_generation: std::num::NonZeroU6
             clipboard_service::FILE_NAME.to_owned(),
         )));
     }
+    #[cfg(windows)]
+    server.add_service(Box::new(PRIVACY_NOTICES.clone()));
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         if !display_service::capture_cursor_embedded() {

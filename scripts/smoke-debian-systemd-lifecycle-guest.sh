@@ -443,8 +443,8 @@ systemctl stop "$UNIT"
 assert_process_gone "$restart_main" "$restart_main_start" 'stopped supervisor'
 assert_process_gone "$restart_child" "$restart_child_start" 'stopped service child'
 systemctl is-active --quiet "$UNIT" && fail 'deliberately stopped unit restarted unexpectedly'
-[ ! -e /run/rustdesk ] && [ ! -L /run/rustdesk ] \
-    || fail 'RuntimeDirectory survived a deliberate clean stop'
+[ "$(ls -A /run/rustdesk)" = service-supervisor.lock ] \
+    || fail 'a deliberate clean stop did not leave exactly the supervisor lock'
 assert_portable_alive
 
 systemctl start "$UNIT"
@@ -495,14 +495,16 @@ assert_process_gone "$removal_child" "$removal_child_start" 'package-removed ser
 [ -L /etc/systemd/system/rustdesk.service ] \
     && [ "$(readlink /etc/systemd/system/rustdesk.service)" = /usr/lib/systemd/system/rustdesk.service ] \
     || fail 'package removal deleted the administrator-owned systemd unit link'
-[ ! -e /run/rustdesk ] && [ ! -L /run/rustdesk ] \
-    || fail 'RuntimeDirectory survived package removal'
+[ "$(ls -A /run/rustdesk)" = service-supervisor.lock ] \
+    || fail 'package removal did not leave exactly the supervisor lock'
 assert_portable_alive
 
 dpkg --purge "$PACKAGE" >"$FIXTURE/purge.log" 2>&1 \
     || { sed -n '1,160p' "$FIXTURE/purge.log" >&2; fail 'package purge failed'; }
 [ ! -e /etc/init.d/rustdesk ] && [ ! -L /etc/init.d/rustdesk ] \
     || fail 'SysV conffile survived package purge'
+[ ! -e /run/rustdesk ] && [ ! -L /run/rustdesk ] \
+    || fail 'runtime directory survived package purge'
 [ -L /etc/systemd/system/rustdesk.service ] \
     && [ "$(readlink /etc/systemd/system/rustdesk.service)" = /usr/lib/systemd/system/rustdesk.service ] \
     || fail 'package purge deleted the administrator-owned systemd unit link'

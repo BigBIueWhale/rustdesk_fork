@@ -75,11 +75,26 @@ class _DropDownAction extends StatelessWidget {
   }
 }
 
-class _ServerPageState extends State<ServerPage> {
+class _ServerPageState extends State<ServerPage> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     gFFI.serverModel.checkAndroidPermission();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // The person can grant or withdraw a permission in the system settings at any time.
+    if (state == AppLifecycleState.resumed) {
+      gFFI.serverModel.checkAndroidPermission();
+    }
   }
 
   @override
@@ -110,18 +125,8 @@ class _ServerPageState extends State<ServerPage> {
   }
 }
 
-void checkService() async {
+void checkService() {
   gFFI.invokeMethod("check_service");
-  // for Android 10/11, request MANAGE_EXTERNAL_STORAGE permission from system setting page
-  final permissionRequestId =
-      AndroidPermissionManager.pendingId(kManageExternalStorage);
-  if (permissionRequestId != null && !gFFI.serverModel.fileOk) {
-    AndroidPermissionManager.complete(
-        kManageExternalStorage,
-        permissionRequestId,
-        await AndroidPermissionManager.check(kManageExternalStorage));
-    debugPrint("file permission finished");
-  }
 }
 
 class ServiceNotRunningNotification extends StatelessWidget {
@@ -264,7 +269,6 @@ class _PermissionCheckerState extends State<PermissionChecker> {
   @override
   Widget build(BuildContext context) {
     final serverModel = Provider.of<ServerModel>(context);
-    final hasAudioPermission = androidVersion >= 30;
     final hideStopService = isAndroid &&
         bind.mainGetBuildinOption(key: kOptionHideStopService) == 'Y';
     // M1 / R-G1 / R-G7 (§19): the controlled-side "Permissions" surface is split into its TWO honest,
@@ -304,16 +308,21 @@ class _PermissionCheckerState extends State<PermissionChecker> {
               .marginOnly(bottom: 4),
           // Screen Capture = the MediaProjection consent + FGS-owned capture (R-S14 / R-D7a). KEEP
           // AS-IS: per-session capture consent + service lifecycle, NOT an enable-* write.
-          serverModel.mediaOk && !hideStopService
+          // The service also runs without capture: after a boot, or after Android ended it. An open
+          // port without a running service is a failed cleanup, which Stop repeats or reports.
+          (serverModel.isStart ||
+                      serverModel.mediaOk ||
+                      serverModel.directListenerBound) &&
+                  !hideStopService
               ? ElevatedButton.icon(
                       style: ButtonStyle(
                           backgroundColor:
                               MaterialStateProperty.all(Colors.red)),
                       icon: const Icon(Icons.stop),
-                      onPressed: serverModel.toggleService,
-                      // BR-15 (§19): relabel the CAPTURE toggle honestly — this stops screen
-                      // sharing, not the password-gated listener (which the FGS owns, R-D7a).
-                      label: Text(translate("Stop screen sharing")))
+                      onPressed: serverModel.confirmStopService,
+                      label: Text(translate(serverModel.mediaOk
+                          ? "Stop screen sharing"
+                          : "Stop service")))
                   .marginOnly(bottom: 8)
               : SizedBox.shrink(),
           if (!hideStopService || !serverModel.mediaOk)
@@ -337,22 +346,10 @@ class _PermissionCheckerState extends State<PermissionChecker> {
           _deviceGrantRow(context, translate("Transfer file"),
               translate("Storage access"), serverModel.fileOk,
               serverModel.requestFilePermission),
-          // Audio Capture = RECORD_AUDIO (Android 10+; below that, capture is unsupported).
-          hasAudioPermission
-              ? _deviceGrantRow(
-                  context,
-                  translate("Audio Capture"),
-                  translate("Microphone access"),
-                  serverModel.audioOk,
-                  serverModel.requestAudioPermission)
-              : Row(children: [
-                  Icon(Icons.info_outline).marginOnly(right: 15),
-                  Expanded(
-                      child: Text(
-                    translate("android_version_audio_tip"),
-                    style: const TextStyle(color: MyTheme.darkGray),
-                  ))
-                ]),
+          // Audio Capture = RECORD_AUDIO.
+          _deviceGrantRow(context, translate("Audio Capture"),
+              translate("Microphone access"), serverModel.audioOk,
+              serverModel.requestAudioPermission),
         ]));
   }
 }
@@ -669,11 +666,6 @@ void androidChannelInit() {
             AndroidPermissionManager.complete(type, id, result);
             break;
           }
-        case "on_media_projection_canceled":
-          {
-            gFFI.serverModel.stopService();
-            break;
-          }
         case "msgbox":
           {
             var type = arguments["type"] as String;
@@ -681,15 +673,6 @@ void androidChannelInit() {
             var text = arguments["text"] as String;
             var link = (arguments["link"] ?? '') as String;
             msgBox(gFFI.sessionId, type, title, text, link, gFFI.dialogManager);
-            break;
-          }
-        case "stop_service":
-          {
-            print(
-                "stop_service by kotlin, isStart:${gFFI.serverModel.isStart}");
-            if (gFFI.serverModel.isStart) {
-              gFFI.serverModel.stopService();
-            }
             break;
           }
       }

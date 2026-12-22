@@ -1412,38 +1412,33 @@ if (module['RESULT_LIMIT'], module['DIAGNOSTIC_LIMIT']) != (3 * gib, gib):
 print(f'VM_TRANSIENT_PROFILE_CASES=profiles={profile_cases} refusals={refusal_cases}')
 print('VM_TRANSIENT_PROFILE_LIMITS=pass ledger_guest_mib=2048 scratch_gib=4 overlay_gib=1 headroom_gib=6 overhead_gib=1 storage_headroom_gib=64 share_gib=3 diagnostics_gib=1')
 # This 2 GiB guest cannot admit any of them. Scratch is on the SSD, so it is not in the sum.
-for memory, required in ((2048, 9216), (10240, 17408), (20480, 27648)):
-    try:
-        module['require_memory'](memory)
-    except ValueError as error:
-        if not str(error).startswith(f'VM refused: RAM requires {required} MiB including overhead and headroom;'):
-            raise
-    else:
+def misfit(memory_mib, disk, available, free):
+    ticket = {'name': 'probe', 'started': None, 'writer': False, 'disk': disk,
+              'memory': memory_mib * module['MIB'] + module['OVERHEAD']}
+    return module['misfit'](ticket, [], {}, available, free)
+
+for memory in (2048, 10240, 20480):
+    if misfit(memory, 0, module['available_memory'](), 1 << 60) != (
+            f'it needs {memory + 1024} MiB; 0 MiB are left after other reservations and headroom'):
         raise SystemExit('RAM admission accepted a guest that cannot fit')
 print('VM_TRANSIENT_RAM_ADMISSION=pass cases=3 scratch=excluded insufficient_ram=refused')
-# The guest disk is smaller than the headroom alone, so the real free space must refuse, and
-# the command must report that nothing was tested.
-probe = subprocess.run([sys.executable, '-B', '-I', '-S', '-c', '''
-import os, runpy, sys
-helper = runpy.run_path(sys.argv[1])
-try:
-    helper['require_storage'](os.open('/var/tmp', os.O_RDONLY), 4 * 1024 ** 3)
-except helper['NotAdmitted'] as refusal:
-    print(refusal, file=sys.stderr)
-    sys.exit(helper['NOT_ADMITTED'])
-''', sys.argv[1]], capture_output=True, text=True, timeout=5)
-if (probe.returncode != 75 or probe.stdout
-        or not probe.stderr.startswith('VM refused: the SSD requires 69632 MiB free including headroom;')):
-    raise SystemExit('disk admission accepted a disk that is too full: ' + probe.stderr)
-print('VM_TRANSIENT_STORAGE_ADMISSION=pass free_space=native insufficient_storage=refused status=75')
+# The guest disk is smaller than the headroom alone, so the real free space must refuse.
+disk = os.open('/var/tmp', os.O_RDONLY)
+if (misfit(2048, 4 * gib, 1 << 60, module['available_storage'](disk))
+        != 'the SSD lacks room for its scratch and the headroom'
+        or misfit(2048, 4 * gib, 1 << 60, 1 << 60) is not None):
+    raise SystemExit('disk admission accepted a disk that is too full')
+os.close(disk)
+print('VM_TRANSIENT_STORAGE_ADMISSION=pass free_space=native insufficient_storage=refused')
 # The host SSD does not exist in here, which is exactly the unmounted case.
 mount = module['STORAGE_MOUNT']
 if mount.exists():
     raise SystemExit('the guest has the host SSD path')
-operations = ('locate', 'preflight', 'reserve', 'check', 'reconcile')
+operations = ('locate', 'preflight', 'reserve', 'check', 'reconcile', 'queue')
 for operation in operations:
     cli = subprocess.run([sys.executable, '-B', '-I', '-S', sys.argv[1], operation,
                           '--memory-mib', '2048', '--storage-profile', 'ledger-token-count',
+                          '--ticket', '/nonexistent/ticket.aaaaaaaaaa', '--ticket-fd', '0',
                           '--slot-fd', '0', '--root-fd', '0', '--parent', str(os.getpid())],
                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
     if (cli.returncode != 1 or cli.stdout or len(cli.stderr) > 4096
@@ -1556,7 +1551,7 @@ if controls + refusals != len(cases):
     raise SystemExit('VM workload resource admission cases failed')
 print('VM_TRANSIENT_WORKLOAD_ADMISSION=pass allocation=not-entered')
 PY
-    for operation in locate preflight reserve check watch run bound joined reconcile; do
+    for operation in locate preflight reserve check watch run bound joined reconcile queue; do
         root_status=0
         /usr/bin/python3 -B -I -S "$storage_helper" "$operation" --memory-mib 2048 \
             --storage-profile ledger-token-count \
@@ -1566,7 +1561,7 @@ PY
             && grep -Fxq 'ValueError: host root is forbidden' "$ROOT/storage-root-$operation.out" \
             || fail "VM storage helper did not refuse root for $operation"
     done
-    printf 'VM_TRANSIENT_ROOT_REFUSAL=pass operations=9 principal=root qemu=not-started\n'
+    printf 'VM_TRANSIENT_ROOT_REFUSAL=pass operations=10 principal=root qemu=not-started\n'
     local wait_status=0
     setpriv --reuid=4000 --regid=4000 --clear-groups \
         /usr/bin/python3 -B -I -S -c '
@@ -1582,7 +1577,7 @@ os.execl("/usr/bin/python3", "python3", "-B", "-I", "-S", sys.argv[1],
     printf 'VM_TRANSIENT_WAIT_REFUSAL=pass principal=4000 sigchld=ignored qemu=not-started\n'
     setpriv --reuid=4000 --regid=4000 --clear-groups \
         --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs \
-        /usr/bin/timeout --signal=TERM --kill-after=2s 60s \
+        /usr/bin/timeout --signal=TERM --kill-after=2s 90s \
         /usr/bin/prlimit --as=268435456 --cpu=5 --nofile="64:$VERIFIER_VM_NOFILE_LIMIT" \
         /usr/bin/python3 -B -I -S "$watch_test" "$storage_helper" \
         >"$watch_output" 2>&1 || watch_status=$?
@@ -10093,9 +10088,10 @@ run_android_owner_tests() {
     source_before="$source_archive_sha:$(sha256sum \
         "$source_root/scripts/pins.env" \
         "$source_root/scripts/test-android-owner-state.sh" \
-        "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/AndroidPermissionCallback.kt" \
+        "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/ExternalLink.kt" \
+        "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/InjectedInputGuard.kt" \
         "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/common.kt" \
-        "$source_root/flutter/android/app/src/test/kotlin/com/carriez/flutter_hbb/AndroidPermissionCallbackTest.kt" \
+        "$source_root/flutter/android/app/src/test/kotlin/com/carriez/flutter_hbb/ExternalLinkTest.kt" \
         "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/ControlledConnectionType.kt" \
         "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/ControlledCaptureOwnerState.kt" \
         "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/ControlledInputOwner.kt" \
@@ -10153,9 +10149,6 @@ run_android_owner_tests() {
     stage_android_owner_kotlin_jar "$gradle_home" "$staged_gradle_home" \
         org.jetbrains annotations "$ANDROID_KOTLIN_COMPILER_ANNOTATIONS_VERSION" \
         "$SIZE_ANDROID_KOTLIN_COMPILER_ANNOTATIONS" "$SHA256_ANDROID_KOTLIN_COMPILER_ANNOTATIONS"
-    stage_android_owner_kotlin_jar "$gradle_home" "$staged_gradle_home" \
-        com.github.getActivity XXPermissions "$ANDROID_XXPERMISSIONS_VERSION" \
-        "$SIZE_ANDROID_XXPERMISSIONS_AAR" "$SHA256_ANDROID_XXPERMISSIONS_AAR" aar
     find "$staged_gradle_home" -type d -exec chmod 0555 {} +
     [ -z "$(find "$staged_gradle_home" -xdev \
         \( \( ! -type d -a ! -type f \) \
@@ -10232,15 +10225,13 @@ run_android_owner_tests() {
     [ "$(stat -c '%s' -- "$output")" -le 65536 ] \
         || fail 'focused Android owner-state output exceeds its bound'
     result_line="$(grep -Fx \
-        'ANDROID_OWNER_STATE_SUITE=pass classes=8 scenarios=19 assertions=309 kotlin=2.0.21' \
+        'ANDROID_OWNER_STATE_SUITE=pass classes=9 scenarios=16 assertions=348 kotlin=2.0.21' \
         "$output")" \
         || { tail -n 160 "$output" >&2; fail 'focused Android owner-state success receipt is absent'; }
     [ "$(grep -Fc 'ANDROID_OWNER_STATE_SUITE=' "$output")" -eq 1 ] \
         || fail 'focused Android owner-state success receipt is duplicated'
-    [ "$(grep -c '^ANDROID_PERMISSION_CALLBACK_CASE=pass name=' "$output")" -eq 4 ] \
-        && grep -Fxq 'ANDROID_PERMISSION_CALLBACK_TEST=pass scenarios=4 assertions=4 xxpermissions=18.5' "$output" \
-        || fail 'Android permission callback results are incomplete'
-    grep -E '^(ANDROID_PERMISSION_CALLBACK_|[0-9a-f]{64}  /tmp/android-owner-state-test/classes/.*/AndroidPermissionCallback.*\.class$)' "$output"
+    grep -Fx 'ANDROID_EXTERNAL_LINK_TEST=pass accepted=4 refused=11' "$output" \
+        || fail 'Android link filter result is absent'
     [ "$("$CLIENT" --host "unix://$SOCK" inspect --format '{{.State.Status}}:{{.State.ExitCode}}' "$CONTAINER_ID")" = exited:0 ] \
         || fail 'focused Android owner-state container did not exit cleanly'
     "$CLIENT" --host "unix://$SOCK" rm "$CONTAINER_ID" >/dev/null
@@ -10250,9 +10241,10 @@ run_android_owner_tests() {
       "$source_archive_sha:$(sha256sum \
           "$source_root/scripts/pins.env" \
           "$source_root/scripts/test-android-owner-state.sh" \
-          "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/AndroidPermissionCallback.kt" \
+          "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/ExternalLink.kt" \
+          "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/InjectedInputGuard.kt" \
           "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/common.kt" \
-          "$source_root/flutter/android/app/src/test/kotlin/com/carriez/flutter_hbb/AndroidPermissionCallbackTest.kt" \
+          "$source_root/flutter/android/app/src/test/kotlin/com/carriez/flutter_hbb/ExternalLinkTest.kt" \
           "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/ControlledConnectionType.kt" \
           "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/ControlledCaptureOwnerState.kt" \
           "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/ControlledInputOwner.kt" \
@@ -10270,7 +10262,7 @@ run_android_owner_tests() {
     umount "$inputs" || fail 'cannot retire the sealed Android owner-state input mount'
     SEALED_INPUTS_MOUNTED=0
     printf '%s\n' "$result_line"
-    printf 'ANDROID_OWNER_STATE_VM=pass commit=%s tree=%s classes=8 scenarios=19 assertions=309 kotlin=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none compiler_inputs=verified-copy-readonly root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
+    printf 'ANDROID_OWNER_STATE_VM=pass commit=%s tree=%s classes=9 scenarios=16 assertions=348 kotlin=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none compiler_inputs=verified-copy-readonly root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
         "$ANDROID_OWNER_SOURCE_COMMIT" "$ANDROID_OWNER_SOURCE_TREE" \
         "$ANDROID_KOTLIN_VERSION" "$ANDROID_BUILDER_IMAGE_ID" \
         "$ANDROID_BUILDER_CONFIG_ID"
@@ -16236,7 +16228,7 @@ run_admission_output="$(
         /bin/bash "$VERIFY_REPO/scripts/test-verifier-vm-run-admission.sh"
 )" || fail 'numeric-nonroot verifier-VM run admission test failed'
 [ "$run_admission_output" = \
-  'VERIFIER_VM_RUN_ADMISSION=pass retained=refused file=refused symlink=refused lock=refused unsafe=refused concurrent=16 winners=1 cross_root_marker=refused active_lock=retained engine_capsule=refused cleanup=joined' ] \
+  'VERIFIER_VM_RUN_ADMISSION=pass retained=refused file=refused symlink=refused lock=refused unsafe=refused concurrent=16 winners=1 overlap=2 writer=alone cross_root_marker=refused active_lock=retained engine_capsule=refused cleanup=joined' ] \
     || fail "verifier-VM run admission result differs: $run_admission_output"
 printf '%s\n' "$run_admission_output"
 

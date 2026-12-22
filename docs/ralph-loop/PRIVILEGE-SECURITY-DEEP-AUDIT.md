@@ -154596,6 +154596,521 @@ runner patch are in `evidence/connection-authority/` on the SSD. Not compiled: W
 the Flutter feature. The Windows branch around the GDI decision and the Windows clipboard sink are therefore
 unproved beyond reasoning. No test logs in through the connection manager or uses a real capturer.
 
+## 2026-12-21 — Windows privacy mode without injection: one owned cover process on every desktop
+
+**Defect.** Both default Windows backends needed `WindowInjection.dll`. Nothing built or staged it, activation
+returned `Ok(false)`, and the host still advertised privacy mode.
+
+**What the DLL was.** `rustdesk-org/RustDeskTempTopMostWindow`, MIT, derived from ADeltaX's MobileShell. The deleted
+workflow built commit `53b548a5` with MSBuild. The server, as LocalSystem, copied `RuntimeBroker.exe` into the
+install directory, started the copy suspended on the logged-on user's token, and queued an APC that made it load the
+DLL. The reason was one private function: `CreateWindowInBand` with `ZBID_ABOVELOCK_UX` works only in a process
+whose image Microsoft has signed for it. The DLL then showed one click-through window that was left out of captures.
+At the pinned commit the window covered only the monitor nearest to the origin; other monitors stayed visible. It ran
+as the user, so any program of that user could end or change it. It covered nothing on the secure desktop.
+
+**Which windows an ordinary topmost window does not cover.** Windows 8 and later sort windows into bands that never
+mix. From low to high: desktop (every ordinary window, topmost included), Start menu and search, picture-in-picture,
+notifications and volume, Task Manager "always on top" and Alt+Tab, lock, above-lock, touch keyboard, "Activate
+Windows", UIAccess. An ordinary topmost window would therefore leave everything from the Start menu upward visible at
+the machine. The old band, above-lock, still left the touch keyboard visible. The UIAccess band covers all of them
+(sources: ADeltaX, "Window z-order in Windows 10"; `killtimer0/uiaccess`; Microsoft's UI Automation security overview,
+which says that such a process can be topmost "at any time"). It needs no private function: a topmost window of a
+process whose token has `TokenUIAccess` is placed there.
+
+**Why the token is the server's own.** Setting that flag needs `SeTcbPrivilege`, which the service-owned server has. A
+UIAccess token of the logged-on user would be an escalation: a program of the same user can duplicate it and automate
+elevated windows (J. Forshaw, "Accessing Access Tokens for UIAccess", 2019). Standard users cannot open a LocalSystem
+process, and UIPI keeps their window messages out. Microsoft reserves UIAccess for assistive programs; this is guidance
+for signed manifests, not a check on the token, and it is a compatibility risk.
+
+**The authority that remains.** The cover's token keeps no privilege but `SeChangeNotifyPrivilege`, holds
+Administrators only to deny, and its job admits no second process. Extension points are off from creation, which keeps
+out AppInit DLLs, global window hooks and old input methods, and `ImmDisableIME(-1)` precedes the first window. None of
+this makes the cover harmless. **Code that runs in it controls the machine:** it is LocalSystem with a UIAccess token,
+can write what is granted to SYSTEM, and can drive any window. What protects it is its small surface: no arguments,
+files, pipes or requests, only window messages that UIPI admits from equal integrity.
+
+A lesser account is conceivable but not done. The process must attach to `winsta0` and `Default`, which admit SYSTEM,
+Administrators and the logon of the present user. `LogonUserExExW` lets a holder of `SeTcbPrivilege` add that logon's
+group to the token of, say, a service account, and a duplicated handle could then bring a thread to `Winlogon`. The
+function is not declared in a public header, the step to the secure desktop is undocumented, and the UIAccess flag would
+still let such a process drive elevated windows. It is a candidate for a later reduction, after native tests exist. The
+logged-on user's own token stays excluded.
+
+**Design.** `libs/privacy_cover` links only the locked `winapi`. `src/privacy_mode/win_topmost_window.rs` owns it: fixed
+install path and reparse check, null command line, environment of its own token, no inherited handles, and creation
+inside an unnamed kill-on-close job. It is ready when the first thread of that exact process owns the ready window and
+the process is still running. Privacy on is the running process; privacy off is `TerminateJobObject` and a wait for its
+end. There is no hidden window or idle helper to adopt, replay or forget.
+
+**The secure desktop.** A window belongs to one desktop. UAC prompts, the lock screen and Ctrl+Alt+Del use `Winlogon`,
+so the old cover left them visible. That also exposed the session: the UAC prompt shows a dimmed picture of the user's
+desktop, and a window left out of captures should be missing from that picture. The cover therefore has a thread and
+windows on both desktops and reports ready only when both are covered. Any other desktop that comes to the screens (a
+password manager's, a locked screen saver, "Disconnect") is covered within about 100 ms. An error while asking which
+desktop is on the screens counts as a failed check, whatever its reason.
+
+**Cases.**
+
+| Case | Result |
+| --- | --- |
+| Installed service, build 19041 and later | Covered; `WDA_EXCLUDEFROMCAPTURE` keeps the cover out of DXGI and GDI captures. |
+| Installed service, Windows 10 and Server before 19041 | Same cover. That setting would capture as black there, so the magnifier capturer leaves out the window it proves to be ours, named by position and size. If this fails, for example on the secure desktop, the remote user gets no picture; the machine stays covered. |
+| Portable run, elevated or not | Not offered. No `SeTcbPrivilege` and no secure desktop; taking a system token is what R-X9 removed. |
+| A window that keeps returning above the cover (UIAccess band: on-screen keyboard, Magnifier lens, others) | Each check judges the state before it repairs it. Failures weigh four times as much as successes, so the cover ends after two seconds of constant loss, or later once more than a fifth of the checks fail. It also ends at the tenth separate loss within a minute, because each one shows something. |
+| New, removed or resized screen | The new cover goes up before the old one comes down, at the display-change message or the next check. A new screen is bare until then, up to 100 ms. |
+| Cover cloaked, moved or hidden | Counts as not in place while its desktop is on the screens. |
+| Capture exclusion refused | On the visible desktop: refusal, or an end with a report. |
+| Remote user blocks local input | Windows drops physical keys before it matches hotkeys and lifts the block only for Ctrl+Alt+Del (`BlockInput` documentation). Hooks and raw input are excluded by R-S19a, and nothing documents that they would help. The cover shows Ctrl+Alt+Del, Esc, Ctrl+P on every desktop. A hostile peer must release its block before it can block again, and after a release the server refuses a new block for 15 seconds, whether or not privacy mode is on. |
+| Keyboard Filter (Enterprise, Education and IoT editions) suppresses Ctrl+Alt+Del | An administrator chose this. With blocked input no key sequence is left; the way out is the power button or the end of the remote session. |
+| The desktop of another program refuses the cover | The cover ends and reports. This does not count against the machine. |
+
+**Offer.** At its start the server runs the same executable hidden, which makes it create fully transparent covers on
+both desktops, pass every check, including the exclusion from captures on the secure desktop while it is not shown, and
+end with its own exit code. A failed trial is repeated after 2, 4, 8 and 16 seconds. After the fifth failure it is
+repeated only when the login of a Remote session or a request asks, because every trial puts invisible topmost windows
+over the screens for up to 2.5 seconds. "Not yet known" is not a no: such a login wakes a due trial and waits up to 2
+seconds, and a request up to 3, inside its deadline of 7.5. Tunnels, file transfers and terminals do neither. If the
+answer is still open then, the request is reported as too early, with the state "off, no reason given", and the viewer
+keeps its saved choice. That login offered nothing, so the viewer shows no control; the text says to reconnect, and the
+next connection asks again. After the fifth failure the answer is a refusal.
+
+A trial cannot see everything: the secure desktop is not on the screens while it runs. So when a real cover fails because
+of the band, the capture exclusion or the entry to a desktop, the same trial would only succeed again, and the offer stays
+withdrawn until the server restarts. A window above the cover is blamed on Windows only if `GetWindowBand` puts it in
+another band. A window in the same band is a competitor: otherwise a person at the machine could withdraw the offer by
+opening and closing the On-Screen Keyboard over a covered lock screen. The cover still ends and reports.
+
+**Failure and races.** The server's crash closes the only job handle and ends the cover; so does the end of the
+service's own job. A cover that ends by itself wakes a watcher thread. It turns the mode off and tells the owner
+through the connection's own bounded control channel, which exists at the sign-in screen and does not pass through the
+connection manager. A connection that cannot be told cannot turn the mode on. The report carries the cover's
+generation and is checked under the privacy lock, so it cannot end a later cover of the same connection. The threads of
+the cover watch each other by counting checks, so a suspended computer is not mistaken for a hang. A failed stop keeps
+ownership for the next attempt.
+
+**What a compromised connection manager could do.** Until now `AuthorizedPrivacyModeState` let the holder of a
+connection's token, a process of the logged-on user, tell the viewer that privacy mode was off or had ended. The
+message, its handler and its response are deleted from `ipc.rs`, `ui_cm_interface.rs` and `connection.rs`.
+
+**The viewer.** It took an unrequested notice for no answer and changed nothing, so its switch still said "on" and a
+reconnect asked again. R-S15 forbids saving such a notice, not showing it. A flag of the session now stops the automatic
+request. The saved choice is unchanged, and the next successful request clears the flag. The answer "too early" does not
+set it. A second flag, reset with each connection, holds what the host has confirmed, and only this one moves the switch:
+before, the switch showed the saved choice from the login until the answer. Older viewers of this fork do not know the
+answer "too early"; they show "Turned off" and leave the switch on.
+The switch also failed in the other direction. A viewer on Linux, Android or iOS never stored the backend's name, because
+it compared the name with what its own machine could offer, and then showed "off" while privacy mode was on. It now uses
+one compile-time set. The toolbar shows the switch whenever privacy mode is on, whatever the host offered at login.
+
+**Virtual display backend.** Deleted. It detached the physical screens with `CDS_UPDATEREGISTRY`, so a crash left them
+off. Its driver is not shipped and R-S16 pins that surface off. R-S11j now forbids topology changes by privacy mode.
+
+**Only a native run can settle, most decisive first.**
+
+1. A LocalSystem process with the flag gets the UIAccess band. Microsoft's UI Automation security overview says that on
+   the UAC desktop, for a SYSTEM process, "setting UIAccess has no effect". That sentence is about access to other
+   windows, but it may also hold for the band there. The proof rests on `GetWindowBand`, so its answers must be checked
+   on the oldest and the newest supported Windows build.
+2. A window on `Winlogon` lies above `consent.exe` and `LogonUI.exe`, also when the desktop appears.
+3. `Winlogon` accepts the capture exclusion while it is not on the screens. If not, every trial fails and privacy mode
+   is never offered on that machine.
+4. The reduced token reaches `Winlogon` and can be given SYSTEM as its default owner.
+5. Which desktop shows the lock screen: `LockApp.exe` belongs to the user's session, the sign-in fields to `LogonUI.exe`.
+6. Transparent covers pass and fail the same checks as opaque ones.
+7. The On-Screen Keyboard and Magnifier share the band. Whether the Magnifier lens, which draws the screen without
+   excluded windows, stays visible between two checks, and whether typing on the keyboard counts as separate losses.
+8. Exclusive full-screen programs, which may bypass composition or lose the screen to the cover.
+9. The magnifier capturer leaves out a window of that band before 19041.
+10. DWM reports a cover on the visible desktop as not cloaked, also after a change of virtual desktop.
+11. `OpenInputDesktop` succeeds in a disconnected session, as documented; if not, privacy mode ends there and says so.
+12. Ctrl+Alt+Del, Esc, Ctrl+P works under `BlockInput`.
+13. Whether MSCTF, the text framework, still loads into the cover despite `ImmDisableIME` and disabled extension points.
+14. How long trials take during a slow start of Windows, compared with the waits of 2 and 3 seconds.
+
+On each machine the trial covers 3 and 4. It covers 1 only through `GetWindowBand`, an exported function without
+documentation; if the function is missing or fails, the trial fails and privacy mode is not offered, because a cover that
+cannot read bands could not tell what is above it. It cannot cover 6: transparent covers do not show how opaque ones behave. Also needed: several screens with mixed densities, a killed and a hung
+server, sign-out, RDP, and refusal for a standard user who starts the cover.
+
+**Not covered by design.** The mouse pointer is visible. Narrator and other screen readers still speak what the remote
+user opens. A program that already runs as the logged-on user can record the session, because the cover is left out of
+every capture. A remote Ctrl+P is expected to end the mode, because `RegisterHotKey` is not known to ignore injected
+input; R-S19a fixes this chord.
+
+**Corrections after four independent reviews.** The first version reset its count whenever a repair worked, so a window that
+kept returning was never reported. It sent the report through the connection manager with one attempt of one second,
+exempted "Disconnect", ignored most errors about the visible desktop, and called hotkeys sufficient under input blocking.
+It advertised privacy mode without a trial, kept Administrators enabled, and named covers by position alone. The second
+version offered privacy mode again a minute after the secure desktop had refused it, because its trial could not see that
+failure; it answered "no" while a trial was still running, and it called a lesser account impossible. The third could leave
+the viewer without a switch while privacy mode was on, let a person at the machine withdraw the offer, and repeated its
+trials for ever. The fourth made tunnels, file transfers and terminals wait for a trial, told the user to try again where
+no control was shown, and showed the saved choice as the state. This entry describes the corrected design.
+
+**Support.** Source reasoning, the cited sources and the `winapi` 0.3.9 signatures. `rustfmt --check` parses the new and
+rewritten Rust files. A Linux compile of this slice covers only the shared files; the cover and `win_topmost_window.rs`
+need the Windows build. The 17 tests that match `privacy_mode` and `desktop_block_input` pass on Linux at `e5f761d6`;
+those of `privacy_cover` have not run. There is no Windows evidence.
+
+## 2026-12-22 — Android entry from other apps: engine, instances and tasks (R-X6)
+
+Lines without a marker belong to `93cde5cc`. Kotlin files are in
+`flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/`. "Flutter" is the Android embedding 3.24.5;
+3.47.9, the version of the pending migration, reads the same extras. "AOSP" is `android-14.0.0_r1` and was
+compared with 11 and 16 where the result depends on it.
+
+**1. The caller's Intent reached the engine (HIGH, confirmed).** Principal: any installed app, and probably a
+web link through an `intent:` URI. `MainActivity` was exported (`AndroidManifest.xml:77`) and called
+`super.onCreate` with the received Intent (`MainActivity.kt:136`). Flutter reads it in
+`FlutterActivity.java:1035` (engine flags), `:1046` and `:1057` (cached engine and engine group), `:1072-1079`,
+`:1102`, `:1125` (entry point and its arguments), `:1179` (route), `:1211` (bundle path, debuggable builds),
+`:1262` (`BackgroundMode.valueOf`) and `:1446`, and hands it to every plugin in `onNewIntent` (`:920`). An
+unknown engine ID throws `IllegalStateException` in `setUpFlutterEngine`, and an unknown background mode
+throws `IllegalArgumentException`. The service shares the process. The saved instance state comes only from
+our own process, nothing here or in Flutter reads the referrer, and clip data and categories were passed on
+only as part of the Intent.
+
+**2. Any number of instances (HIGH, new).** `singleTop` with `FLAG_ACTIVITY_MULTIPLE_TASK` gave each start a
+new `MainActivity` with its own Flutter engine, which can exhaust the memory of the process. The audit
+proposed `singleTask`, which is not enough. `getReusableTask` ignores existing tasks when the start expects a
+result (`putIntoExistingTask &= ... resultTo == null`), and `computeTargetTask` then returns the caller's own
+task (`ActivityStarter.java`, the same in 11, 14 and 16). `startActivityForResult` from another app therefore
+still created a second instance, whose `onCreate` ends all viewer sessions. `FLAG_ACTIVITY_CLEAR_TASK` would
+also have destroyed the running one (`complyActivityFlags`).
+
+**Design.** Both follow from exporting the component that owns the engine, so that is what changed.
+`LaunchActivity` is exported, has no window (`Theme.NoDisplay`) and holds nothing. It passes
+`externalLink(action, data)` to `mainActivityIntent` and finishes in `onCreate`. `checkComponentPermission`
+admits only root, the system and our own uid to a component that is not exported.
+
+**3. The caller's extras do not end at our code (HIGH, found in review of `cb85257e`).** The first version ran
+`LaunchActivity` in the main process and claimed that they do. Android itself reads them there:
+
+- `Activity.startActivity` and `finish` call `hasExtra` on the received Intent (AOSP 11 `Activity.java:5644`,
+  `:6388`; 14 `AutofillClientController.java:214`, `:244`). That unparcels the bundle, and a malformed one throws
+  `BadParcelableException`. On 11 and 12 an unknown Parcelable class suffices.
+- From Android 12 `performLaunchActivity` calls `prepareToEnterProcess` before `onCreate`. It descends into the
+  selector and the clip data, and for an action `android.bluetooth.*` it reads an extra (14 `Intent.java:12213`,
+  `ClipData.java:1070`). No code in the Activity can prevent that.
+- `startActivity` copies autofill extras of the received Intent into the next one, and
+  `transferSpringboardActivityOptions` copies the caller's scene transition while the window is inactive.
+
+`LaunchActivity` therefore runs in the process `:launch`. It also replaces its Intent before `startActivity` and
+passes options of its own, which ends the first and the last point. The second can still end `:launch`, and only that:
+Android counts crashes, marks a process as bad and kills it by process name (`AppErrors.java:693-702`,
+`handleAppCrashLSPB`), and a start by a person clears the mark.
+
+**What a second process changes.**
+
+- `MainApplication.onCreate` runs in every process. In `:launch` it returns before the storage key and `FFI`, so
+  neither AndroidKeyStore nor the Rust library nor the configuration root has a second user.
+- Content providers are installed only in their own process, so `androidx.startup` does not run in `:launch`.
+  Nothing there uses a WebView, a database or preferences, so no data-directory lock is shared.
+- Static state is not shared. `LaunchActivity` uses none: `mainActivityIntent` is a top-level function, so the
+  classes of the Flutter embedding are not initialized there.
+- The app installs no crash handler. Android may show its own crash dialog, which names RustDesk.
+- Background starts are judged by uid and by the calling process, which has the visible task of
+  `LaunchActivity`. The rule is the same as for one process.
+- A cold start forks two processes. The first shows no window, but it also skips the Keystore and library work
+  that would otherwise precede it. The time is unmeasured.
+- `handleAppCrashLSPB` puts the *package* into the restricted standby bucket after two crashes within a minute.
+  An app with the battery exemption stays exempt (`AppStandbyController.setAppStandbyBucket`). The service uses
+  neither jobs nor alarms, and the boot start needs the exemption anyway.
+
+**One instance.** Our own starts of `MainActivity` are `LaunchActivity` and the service notification. Both use
+`mainActivityIntent`, expect no result and set `FLAG_ACTIVITY_NEW_TASK`. `MainActivity` alone has a task affinity,
+the package name, which was the default before. The affinity of every other component is empty and becomes null
+(`buildTaskAffinityName`), so none of them joins its task, and it is always the root there. The first version
+gave it no affinity either. Android then kept an older card with a different base Intent
+(`RecentTasks.findRemoveIndexForAddTask`), and tapping that card started a second instance.
+
+| Before | Event | Result |
+| --- | --- | --- |
+| Task exists, Activity alive | Icon, link or notification | `findTask` finds the task by component, clears what is above and calls `onNewIntent` |
+| Task exists, Activity destroyed by the system or with its process | The same, or the card | The Activity is recreated in that task |
+| Activity finished, card left | Icon, link or notification | New task; the old card has the same affinity and is removed without a callback to the service |
+| Activity finished, card left | The card | New Activity in the old task, which is the only one |
+| Activity finishing | Any start | A new instance follows; the session-owner generations order the two, as before |
+| Any | Card swiped away | `onTaskRemoved` for the only task, so exactly its sessions end |
+| Started for a result, `CLEAR_TASK`, `MULTIPLE_TASK` | By another app | Reaches `LaunchActivity` only |
+| Card from before the update | Icon | Removed, because the affinity is unchanged |
+
+The affinity is scoped to our uid from Android 11, the minimum version. A card that a third-party launcher or a
+link had made before the update starts with that app's uid, which may not open `MainActivity` any more.
+
+**A second instance is harmless.** Android 11 and 12 skip the removal of the old card for a few seconds after a
+quick switch between apps (`mFreezeTaskListReordering`), and that card can then start a second instance.
+
+- `MainActivity` keeps the running instance. A new one counts as second only if that one is neither finishing nor
+  destroyed and its task still exists. Otherwise a start right after Back or a swipe would close itself.
+- `super.onCreate` cannot be skipped, and it starts Dart: `setUpFlutterEngine` calls `createAndRunEngine`, which
+  calls `executeDartEntrypoint` (3.24.5 and 3.47.9). Dart would register its event stream with the Rust library
+  and so take it from the running instance. `provideFlutterEngine` therefore returns an engine that nothing runs.
+  The other start, `doInitialFlutterViewRun`, belongs to `onStart`. `handleStartActivity` skips that call once
+  `finish` has succeeded in `onCreate` (AOSP 11, 14 and 16). `finishActivity` refuses only the last task of a
+  pinned screen, where no card can be tapped, and on behalf of a test's activity controller.
+- `configureFlutterEngine` returns before it registers plugins or replaces the channel, no session owner is
+  created, and `shouldDestroyEngineWithHost` retires the unused engine.
+- The second one brings the task of the first to the front instead of starting `MainActivity` again, which could
+  loop. It then removes its own task. Android reports that removal to the service with the same component as a
+  swiped card, so `onTaskRemoved` now asks whether the task of the running instance still exists. Recents drops a
+  removed task before it sends the report (`cleanUpRemovedTask`, `trimInactiveRecentTasks`).
+
+**The service is started, never bound.** The binding had two uses: a cancelled notification, which needs no
+service object, and an unused permission query. `onBind` returns null, so the service exists exactly between a
+start and Stop, and `stopService` destroys it. The orders that involved a binding no longer exist: a second or
+recreated Activity, a cancelled prompt and task removal neither create nor retain it. A Stop while no service
+runs reports "Failed". The page also offers Stop when only the port is open, which means a failed cleanup.
+
+**Links.** Android gives a recreated Activity its first Intent again, and `uni_links` read the link from it
+again. `MainActivity` now drops it when there is a saved state or `FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`. A link
+that arrives while the Activity is destroyed is not lost: it is delivered to the new instance by `onNewIntent`.
+
+**Consequences of the separate tasks.**
+
+- `singleTask` closes a pending capture prompt whenever the app is opened again. Dart answered a cancelled
+  prompt with `stopService` (`server_page.dart:672`), so any app could have stopped the service by opening
+  ours. The report and the Stop are deleted. That cancel was also the only way to stop a service without capture,
+  so the Share page now has a Stop button whenever the service runs.
+- The prompt that the service opens now has its own task, which is excluded from Recents. Android trims such a
+  task once it is behind the home screen (`RecentTasks.isTrimmable`), and a trimmed task that still exists is
+  reported to the service (`onRecentTaskRemoved`, `cleanUpServices`). `onTaskRemoved` would have ended the
+  viewer sessions of a merely stopped `MainActivity`; it checks whose task is gone.
+
+**Restart after a crash: `START_NOT_STICKY` stays, and the gap stays open.** Without consent a restarted service
+could safely offer exactly what it offers after a boot, the password-gated listener. R-D7a forbids it, for two
+reasons that hold: capture, the reason to leave a phone unattended, cannot come back without a person, and a
+process that a hostile input ended would offer the same input again. A third holds only without the battery
+exemption: the restarted service may then not call `startForeground` on Android 12 and later and would crash again
+(`ActiveServices.java:2282-2297`). The cost is that after any crash only a person or a reboot restores
+access. The entry on the notice below says how a person learns of it.
+
+**Limits.** Any app can still bring RustDesk to the front or show the confirmation for a link; it cannot answer
+it. Nothing here was compiled or run on a device. `HARDENING_STATUS.md` lists the emulator checks.
+
+## 2026-12-22 — Android permission requests without XXPermissions
+
+The app used the JitPack library `com.github.getActivity:XXPermissions` for one question and one request
+(`common.kt`, `BootReceiver.kt`, `MainActivity.kt` at `cb85257e`). `isPermissionGranted` and
+`MainActivity.requestPermission` replace it. Runtime permissions use `requestPermissions`; all-files access and
+the battery exemption use their system screens through `startActivityForResult`.
+
+**Ownership.** One request is open per Activity instance, and it holds the UUID that Dart gave it. The answer
+goes to the channel of that instance, not to the process-wide `flutterMethodChannel` as before, and `onDestroy`
+drops the request. Dart accepts an answer only for its current UUID. `performResumeActivity` delivers pending
+results before `onResume` (AOSP 11 and 14), so a request cannot be open while the person uses the app.
+
+**Result.** The answer is always the state of the permission at that moment. What the screen returned is not
+used, and neither result callback passes it to Flutter, whose plugins would otherwise receive it (R-X6).
+
+| Case | Outcome |
+| --- | --- |
+| Already granted | Answered at once, no screen |
+| Granted now, or refused | The state after the screen closed |
+| Refused for good | Android closes its dialog unseen. For the microphone, which is asked for only on "Grant", the settings page of the app opens instead. Notifications are asked for at every start of sharing, so there a refusal stands |
+| Dialog left with Back | Refused; the first time no settings page opens |
+| Dialog closed by opening the app again | Refused; the result is empty |
+| Granted or withdrawn later in the settings | `ServerPage` reads the states again whenever the app resumes |
+| Left open, then granted after 120 seconds | Dart has given up; the late answer has an old UUID, and the resume refreshes the state |
+| Activity recreated | The result reaches an instance without a request and is dropped |
+| Activity finished | Android delivers nothing; the request is gone with its instance |
+| No such system screen | Refused, with a log entry |
+
+Android reports a dialog left with Back like a permanent refusal: denied, and no rationale wanted. A person who
+only left the dialog should not land in the settings at once. The app remembers every refusal until the permission
+is granted, and opens the settings when another one comes without a rationale before or after it. "Grant" thus
+leads somewhere at the second try at the latest, also for a refusal from before this version or a restored
+installation. The cost is that Back opens the settings from the second time on, and after a reset of the
+permission to "ask" every time, until it is granted. A permission withdrawn in the settings of Android 14 is not
+refused for good (`AppPermissionViewModel.kt:800`), so the dialog appears again.
+
+**Limits.** Reasoning over the code and AOSP only. Nothing was compiled or run on a device.
+
+## 2026-12-22 — Android consent and injected input (R-S14, R-S11ei)
+
+**Defect (confirmed).** `startCapture` opens the capture prompt when a Remote session starts without a projection.
+A service with a bound accessibility service may do that from the background, and `rustPointerInput` asked only for
+a Remote session. The peer could therefore tap "Start now", blind but at a predictable place. The dialog sets
+`setFilterTouchesWhenObscured` and hides foreign overlays (`MediaProjectionPermissionActivity`, AOSP 11 to 16).
+Neither concerns injected touches. `View.onFilterTouchEventForSecurity` drops those only from Android 16 on and only
+for views marked as sensitive, which this dialog's code does not do.
+
+**Rule.** Let P be a held projection, S a permission screen that the app opened, and K the lock screen.
+
+| State | Input of a peer |
+| --- | --- |
+| no P | dropped |
+| P, S, no K; a press, touch start, wheel turn or key | dropped, and the screen is closed |
+| P, S, no K; movement, or the rest of an earlier touch | dropped |
+| P, S, K | delivered; the lock screen covers S |
+| P, no S | delivered |
+
+The first version closed the screen on every event. A desktop viewer reports each movement of its pointer, so a
+person could not grant anything while one was connected. Movement presses nothing on Android, and dropping it is
+enough. A peer that keeps clicking or typing can still close every such screen. That denies a grant through the app
+but gives the peer nothing; the person can use Android's own settings or press Stop.
+
+**Why it holds.**
+
+- Every capture prompt opens without P. `start_screen_sharing` refuses with P, `requestMediaProjection` follows only
+  a missing or released projection, and `PermissionRequestTransparentActivity` closes itself if P exists. A
+  second prompt from before P is closed when the projection is installed.
+- P is the field `mediaProjection`, read and written under the monitor of the service, as is the input call. A
+  configuration change restarts the capture pipeline but not P, so it does not interrupt a peer.
+- S is set before the system screen starts and ends when its result arrives or `MainActivity` resumes with no
+  request open. If the Activity was destroyed below the screen, S stays set until it resumes again.
+- Input that was admitted earlier is ended before P falls and before S opens: queued keys and wheel gestures,
+  delayed long presses and a continuing touch (`retireServiceGeneration`). A gesture that Android already runs
+  belongs to the window that received its start.
+- `closePermissionScreen` opens `MainActivity`, which is `singleTask`, so Android closes everything above it. The
+  bound accessibility service exempts that start from the background rule, and without it there is no input.
+- A dropped event returns success, because a refusal ends the connection. The rest of a touch whose start was
+  dropped is dropped as well; `InputService` would refuse it.
+
+Considered and rejected: blocking all input until a permission screen returns, which would lock a peer out for as
+long as somebody left that screen open, and refusing to open one during a session, which needs a second rule for
+screens that are already open.
+
+**Not covered.** A peer with P has the full control that R-S16 grants and can open Android's settings itself. A
+dialog of the app, such as the confirmation of a link, can be answered by it as well; that gives it nothing that it
+could not enter by hand.
+
+**Stop and a waiting start.** The start waits for permissions, dialogs and a password, and it owned the only command
+latch. A Stop in that time was dropped silently. Stop now cancels the start, which checks this after every wait,
+and closes its dialog and an open capture prompt. An answer that Android still delivers to a closed prompt is
+ignored, because it would start the service again. A prompt that the service or the page requested just before Stop
+can appear after it, when `dismissAll` has already run. It says whether it was requested for a running service, and
+closes itself if none runs any more. Comparing the exact generation would be wrong here: a start on an unhealthy
+service replaces the generation first, and the prompt that the person asked for would close itself.
+
+**Limits.** `InjectedInputGuard` has a JVM test for the table and for interrupted touches; it is queued. The rest is
+reasoning over the code and AOSP. Nothing was compiled for or run on a device.
+
+## 2026-12-22 — Android: a notice after an unexpected end of the service (R-D7a)
+
+The service is not restarted, so somebody has to learn that it is gone. `ServiceEndNotice` stores the process ID
+and the boot count when a start succeeds and clears them in `MainService.onDestroy`, which every orderly end
+passes. `MainApplication.onCreate` checks them when the main process starts, but not in `:launch`.
+
+| Mark | How the process ended | Notice |
+| --- | --- | --- |
+| absent | Stop | no |
+| this boot, app updated since | the update, whatever the record says | yes |
+| this boot | crash, ANR, low memory or any other cause | yes |
+| this boot | Force Stop, or Stop in Android's list of active apps | no |
+| earlier boot, battery exemption granted | restart of the phone | no; `BootReceiver` starts the service |
+| earlier boot, no exemption | restart of the phone | yes; nothing else would say so |
+
+**Hostile records.** Android keeps 16 exit records for all processes of a package together
+(`config_app_exit_info_history_list_size`), and any app can add records by crashing `:launch`. The query names the
+process ID, and the record must also carry the name of the main process. A record of `:launch` can therefore not
+silence the notice, and if ours was pushed out, the mark alone decides for the notice.
+
+**Updates.** Android records an update as such only since version 14; before, it can look as if a person had ended the
+process. The mark therefore also holds the package's `lastUpdateTime`, and a change counts as unexpected.
+
+**Failure.** The check runs while the process starts and catches every runtime exception. The mark is removed
+before the notice is posted, so one end causes one notice. A crash within the few milliseconds before the mark
+reaches the disk is missed.
+
+**Limits.** Reasoning over the code and AOSP 11 and 14. Nothing was compiled or run on a device.
+
+## Installer integrity, package versions and removal (2026-12-21)
+
+Scope: the Windows setup, the versions of the MSI, Debian and Android packages, and the Debian maintainer
+scripts, at `4fd83dfa`. Method: reasoning over the source and vendor documentation, plus tests of the version
+arithmetic. Nothing was built or installed.
+
+**1. Windows setup loaded `msi.dll` from its own folder (HIGH, confirmed in source).** Principal: anyone who can
+put a file beside the downloaded setup, for example a web page that triggers a download, or a process of the same
+user. `windows` 0.61.1 declares `MsiInstallProductW` with `windows_link::link!("msi.dll" ...)`, a `raw-dylib`
+import, so `msi.dll` is in the import table. It is not a KnownDLL, and Windows searches the folder of the
+application before System32. `ShellExecuteExW` with `runas` starts the same file in the same folder
+(`libs/portable/src/main.rs`, `relaunch_self_for_protected_install`), so the planted DLL runs as administrator
+before `main`. It also ran in the first, unelevated process. `6b7dcc50` introduced the import when it replaced a
+System32 `msiexec` child.
+
+The imports the source can produce, before link-time elimination:
+
+| DLL | From | KnownDLL |
+| --- | --- | --- |
+| kernel32, advapi32, shell32, ole32, oleaut32, user32, ws2_32 | setup, `windows` crates, Rust std | yes |
+| ntdll | Rust std | always mapped |
+| api-ms-win-core-winrt-* | `windows-core`, `windows-result` | API set, resolved before any folder |
+| msi | setup | no |
+| bcrypt, userenv | Rust std 1.75 | no |
+
+Correction, the same as rustup's installer uses: `/DEPENDENTLOADFLAG:0x800`, `/DELAYLOAD` for the last three, and
+`SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` as the first statement of `main`. Microsoft documents
+that the linker flag is ignored before Windows 10 1607; the delay load covers those versions. The C runtime is
+static and the Rust runtime loads none of the three before `main`. The embedded manifest makes Windows ignore a
+`.local` redirection file. The installed application was checked as well and needs no change; the ledger item
+R-S11bu lists what protects it.
+
+**2. Package versions did not change between releases (HIGH for updates, confirmed).** The MSI ProductCode was a
+UUID of `RustDesk-1.4.7.28333333`, where the fourth field is the pinned build epoch in minutes. It was the same for
+all six releases, as were `Version: 1.4.7` and versionCode 2065 (65 from `pubspec.yaml` plus Flutter's 2000 for
+arm64; an earlier entry here records 2065 from a built APK). The effect is error 1638 on Windows, a package that
+`apt` may treat as already installed on Debian, and no protection from an older signed APK on Android. The new
+scheme and its limits are in `docs/VERSIONING.md`. Three traps shaped it. Windows Installer ignores a fourth
+version field, so the release counter must be in the third. Flutter adds `ABI * 1000` to the versionCode, so that
+digit stays free. The Windows runner takes its file version from `pubspec.yaml`, and lowering the build number
+there would make Windows Installer keep the old key file, so it stays at 65.
+
+**3. Debian removal left another manager's supervisor running (MEDIUM, confirmed).** `prerm` ran
+`invoke-rc.d rustdesk stop`, and `do_stop` returns success without a pidfile. An administrator who runs the shipped
+runit or manual template then removed the package while root's supervisor kept serving remote access from the
+deleted binary. The scripts now try the lease that every supervisor holds, and refuse while it is held. Two
+neighbouring defects: a failed upgrade left the service stopped, because `postinst` ignored the `abort-*` calls, and
+an upgrade under runit left the old binary running after `dpkg` reported success.
+
+**4. Smaller points.** Setup turned 3010 into 0 and suppressed the restart prompt, so nobody learned that a restart
+was needed. It now returns 3010 and tells an interactive user. The Print button in the WiX license dialog runs
+`uica.dll` through an immediate action in the installer's client, which is elevated here; the button is gone, and with
+it the only DLL action of the user interface. Uninstalling on Windows keeps the password, like `apt remove`. This is
+now documented with the command that deletes it. A `RemoveFile` row on uninstall would also run when an upgrade
+removes the old product, and would delete the password then.
+
+### Follow-up after the independent review of the installer slice (2026-12-22)
+
+**The new MSI version could break an installation of the original RustDesk (HIGH, confirmed by reasoning).** The
+fork had the UpgradeCode and 15 component codes of the original (`uuid5(OID, "RustDesk.exe")`; `App.exe` is
+`620F0F69-...` in both, compared with the original's 1.4.7 to 1.4.9 sources). Encoded as `1.4.7007`, the fork is newer
+than the original's `1.4.8`. Windows Installer costs components before `RemoveExistingProducts`, and it does not
+install a component whose key file is already present in a higher version. So it would skip our `RustDesk.exe`
+(1.4.7.65), then remove the original's (1.4.8.66), and report success without an application or service.
+
+Microsoft says that an UpgradeCode represents a related set of products, that a component must be a new one if it is
+incompatible, and that two components may share a target only if they are never installed together. Three designs:
+
+| Design | Problem |
+| --- | --- |
+| Launch condition on the installed file version | Decides by a symptom. The original at 1.4.7 or older is still replaced silently, with shared component codes. |
+| Own UpgradeCode and own component codes | The products cannot see each other. The original's MSI of any version, and `hardened.1` to `.6`, install into our folder and service unnoticed, and we lose the refusal of those downgrades. |
+| Shared UpgradeCode, own component codes, replace only our own releases (chosen) | The original's MSI from 1.5.0 on still replaces fork releases based on 1.4.x, but as a clean removal and installation. |
+
+A fork release is recognized by its ProductCode: each one records it in the registry, and `WIX_UPGRADE_DETECTED` must
+equal that value. A stale value cannot match another product. `hardened.1` to `.6` recorded nothing, but all six
+have the same code, because the version, the pinned epoch and the formula did not change between their commits.
+The version numbers alone cannot decide this: `1.5.0-hardened.1` becomes `1.5.1`, which the original also used.
+
+**Silent installation over a self-installed release (MEDIUM, confirmed).** Only a dialog checked for it, and a
+silent installation shows none. The old `RustDesk.exe` has the same file version, so it stayed, without the DLL
+restrictions of the current one. Both checks are launch conditions now. Their properties are marked secure, because
+an interactive installation searches the registry only in the user interface sequence.
+
+**systemd could delete the lease first (MEDIUM, confirmed).** `RuntimeDirectory=rustdesk` belongs to the unit, but
+the lease in it can belong to a supervisor of another manager. If the unit keeps failing on that lease, stopping it
+deletes the folder, and the check then found no file. Opening the lease before the stop was not enough: the refused
+removal started the unit again with a new lease, and the second `apt remove` tested only that one. The unit now has
+`RuntimeDirectoryPreserve=yes`.
+
+**Side-by-side redirection (LOW, not reproduced).** The review reports that `<exe>.local` can redirect the
+Common-Controls assembly although setup has a manifest. Setup no longer names that assembly and refuses to run beside
+such a folder. Windows Installer's dialogs use the older controls as a result.
+
 ### Viewer files and clipboard against a hostile controlled machine
 
 Principal: the machine being controlled, keyed with the correct password and otherwise free to send

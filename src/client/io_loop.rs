@@ -744,6 +744,19 @@ enum PrivacyModeResponseAdmission {
     Ignore,
 }
 
+impl PrivacyModeResponseAdmission {
+    /// Whether the host says that privacy mode is off and this may not be saved. Either the host ended
+    /// it by itself (`Ignore`), or it could not answer a request yet (`CompleteWithoutPersist`).
+    fn shows_off_without_saving(&self, state: back_notification::PrivacyModeState) -> bool {
+        matches!(self, Self::Ignore | Self::CompleteWithoutPersist)
+            && matches!(
+                state,
+                back_notification::PrivacyModeState::PrvOffByPeer
+                    | back_notification::PrivacyModeState::PrvOffUnknown
+            )
+    }
+}
+
 #[derive(Clone, Debug)]
 struct PendingPrivacyModeRequest {
     on: bool,
@@ -853,9 +866,12 @@ impl PendingPrivacyModeRequest {
                 | back_notification::PrivacyModeState::PrvOnFailedPlugin
                 | back_notification::PrivacyModeState::PrvOnFailed,
             ) => PrivacyModeResponseAdmission::Persist(false),
-            (true, back_notification::PrivacyModeState::PrvOnByOther) => {
-                PrivacyModeResponseAdmission::CompleteWithoutPersist
-            }
+            // `PrvOffUnknown`: the request came before the host knew whether it can do this.
+            (
+                true,
+                back_notification::PrivacyModeState::PrvOnByOther
+                | back_notification::PrivacyModeState::PrvOffUnknown,
+            ) => PrivacyModeResponseAdmission::CompleteWithoutPersist,
             (
                 false,
                 back_notification::PrivacyModeState::PrvOffSucceeded
@@ -1331,6 +1347,12 @@ impl<T: InvokeUiSession> Remote<T> {
         // authenticated connection and must never be inherited by a reconnect.
         self.video_frame_receipts_negotiated = false;
         self.video_frame_receipt_tracker.reset();
+        // Privacy mode ended with the connection that had it.
+        let was_privacy_mode_on =
+            std::mem::take(&mut self.handler.lc.write().unwrap().is_privacy_mode_on);
+        if was_privacy_mode_on {
+            self.handler.update_privacy_mode();
+        }
         #[cfg(not(target_os = "ios"))]
         let mut clipboard_session = self
             .handler
@@ -2817,7 +2839,7 @@ impl<T: InvokeUiSession> Remote<T> {
         let impl_key = {
             let lc = self.handler.lc.read().unwrap();
             if lc.version < hbb_common::get_version_number("1.2.4")
-                || !lc.get_toggle_option("privacy-mode")
+                || !lc.asks_for_privacy_mode()
             {
                 return;
             }
@@ -4251,8 +4273,24 @@ impl<T: InvokeUiSession> Remote<T> {
         }
     }
 
+    /// Privacy mode is off and the switch must say so, but the saved choice stays. If the host ended it
+    /// by itself, a reconnect must not ask for it again.
+    fn show_privacy_mode_off(&self, is_ended_by_host: bool) {
+        {
+            let mut lc = self.handler.lc.write().unwrap();
+            lc.is_privacy_mode_on = false;
+            lc.privacy_mode_ended_by_host |= is_ended_by_host;
+        }
+        self.handler.update_privacy_mode();
+    }
+
     #[inline(always)]
     fn update_privacy_mode(&mut self, impl_key: String, on: bool) {
+        {
+            let mut lc = self.handler.lc.write().unwrap();
+            lc.is_privacy_mode_on = on;
+            lc.privacy_mode_ended_by_host = false;
+        }
         let mut config = self.handler.load_config();
         config.privacy_mode.v = on;
         if on {
@@ -4264,14 +4302,10 @@ impl<T: InvokeUiSession> Remote<T> {
                 hbb_common::config::bound_peer_config_string(&impl_key)
             };
             // R-S15 / Appendix C #19: REJECT a peer-supplied impl_key that is not in the compile-time
-            // get_supported_privacy_mode_impl() set — a keyed-but-hostile host must not persist an
-            // arbitrary privacy-mode-impl-key to our PeerConfig (the bound above is belt-and-suspenders).
-            // On the Linux fork that set is empty (privacy mode is Windows/macOS-only), so no impl_key
-            // is persisted here; on Windows/macOS only a recognized compile-time constant passes.
-            if crate::privacy_mode::get_supported_privacy_mode_impl()
-                .iter()
-                .any(|(k, _)| *k == impl_key.as_str())
-            {
+            // set of names — a keyed-but-hostile host must not persist an arbitrary
+            // privacy-mode-impl-key to our PeerConfig (the bound above is belt-and-suspenders). The set
+            // is the same on every viewer: without the name, the switch would show "off".
+            if crate::privacy_mode::is_impl_of_any_host(&impl_key) {
                 config
                     .options
                     .insert("privacy-mode-impl-key".to_string(), impl_key);
@@ -4300,6 +4334,9 @@ impl<T: InvokeUiSession> Remote<T> {
         impl_key: String,
     ) -> bool {
         let admission = self.privacy_mode_response_admission(state, &impl_key);
+        if admission.shows_off_without_saving(state) {
+            self.show_privacy_mode_off(admission == PrivacyModeResponseAdmission::Ignore);
+        }
         match state {
             back_notification::PrivacyModeState::PrvOnByOther => {
                 self.peer_notification_msgbox(
@@ -4375,7 +4412,16 @@ impl<T: InvokeUiSession> Remote<T> {
                 );
             }
             back_notification::PrivacyModeState::PrvOffUnknown => {
-                self.peer_notification_msgbox("custom-error", "Privacy mode", "Turned off", "");
+                self.peer_notification_msgbox(
+                    "custom-error",
+                    "Privacy mode",
+                    if details.is_empty() {
+                        "Turned off"
+                    } else {
+                        &details
+                    },
+                    "",
+                );
                 // log::error!("Privacy mode is turned off with unknown reason");
                 self.persist_privacy_mode_response_if_admitted(admission, impl_key, false);
             }
@@ -5742,6 +5788,44 @@ mod tests {
             ),
             PrivacyModeResponseAdmission::Ignore
         );
+    }
+
+    #[test]
+    fn privacy_mode_ended_by_the_host_is_shown_but_not_taken_for_an_answer() {
+        use back_notification::PrivacyModeState::*;
+        let ignored = PrivacyModeResponseAdmission::Ignore;
+        assert!(ignored.shows_off_without_saving(PrvOffByPeer));
+        assert!(ignored.shows_off_without_saving(PrvOffUnknown));
+        for state in [PrvOnSucceeded, PrvOffSucceeded, PrvOffFailed, PrvOnFailed] {
+            assert!(!ignored.shows_off_without_saving(state), "{state:?}");
+        }
+
+        // The person at the host ended it: this is no answer to a request to turn it on.
+        let now = Instant::now();
+        let request = PendingPrivacyModeRequest::new_at(true, "impl-a".to_owned(), now);
+        assert_eq!(
+            request.classify_response(PrvOffByPeer, "impl-a", now),
+            ignored
+        );
+        // The answer to a request to turn it off is saved as before.
+        let request = PendingPrivacyModeRequest::new_at(false, "impl-a".to_owned(), now);
+        assert!(!request
+            .classify_response(PrvOffByPeer, "impl-a", now)
+            .shows_off_without_saving(PrvOffByPeer));
+    }
+
+    #[test]
+    fn privacy_mode_request_that_came_too_early_is_answered_without_a_refusal() {
+        use back_notification::PrivacyModeState::PrvOffUnknown;
+        let now = Instant::now();
+        let request = PendingPrivacyModeRequest::new_at(true, "impl-a".to_owned(), now);
+        let admission = request.classify_response(PrvOffUnknown, "impl-a", now);
+        // Not `Persist`: the saved choice stays. Not `Ignore`: the next connection asks again.
+        assert_eq!(
+            admission,
+            PrivacyModeResponseAdmission::CompleteWithoutPersist
+        );
+        assert!(admission.shows_off_without_saving(PrvOffUnknown));
     }
 
     #[test]

@@ -7516,12 +7516,11 @@ fixture and pinned dependencies, unchanged-product `ee93ff6a` fails the capacity
 and truncated EOF refusal. All 34 component tests pass in 0.33 seconds (97 seconds including
 VM setup/build), covering exact contents of eight real loopback TCP frames through pinned
 Tokio `FramedRead`, fragmented writes, coalesced frames, clean EOF and a joined sender.
-The focused inventory now includes four previously omitted existing EOF controls and that
-new TCP test. Its named `clipboard-response` profile uses a 2 GiB guest, 6 GiB RAM scratch
-and 4 GiB overlay ceiling instead of standard scratch sizing; admission, 6 GiB host headroom,
-monitoring, hard limits and joined retirement remain enforced. Both A/B RAM workspaces are
-retired. Source/artifact/raw bindings and the profile checks are retained in
-`.harness-state/verifier-vm/frame-header-capacity-9ace55c5.json`.
+The receipts are in `.harness-state/verifier-vm/frame-header-capacity-9ace55c5.json`. The program that
+ran them, `--cm-clipboard-response-tests`, is deleted: it rebuilt modules whose 43 tests are ordinary crate
+tests. All 43 passed there at `8aaa863b` with `--named-tests rustdesk lib linux-pkg-config clipboard_non_file::
++ hbb_common lib - compress::tests bytes_codec::tests`, 28 and 15. `verify.sh` also runs the 28,
+`--compression-tests` the 2 of `compress` and `--writer-retirement-tests` the 13 of `bytes_codec`.
 Capacity observations establish no total-allocation or whole-service memory bound, installed
 IPC/Windows clipboard acceptance, new LPE closure or R-F5 presentation/latency result.
 
@@ -8413,9 +8412,11 @@ in a real run. A run that an outsider starves of memory between its admission an
 absent files that it has verified.
 A file that a guest unlinks but keeps open escapes the share limit and is bounded only by the disk
 headroom. The acquisition launcher still writes `online/` on the root disk without a byte limit: **OPEN**.
-The default authority workload stops before its admission cases because
-`verify-flutter-peer-presentation.py` requires `--connect 127.0.0.1`, which the committed stage script
-does not contain; that failure predates this change and is **OPEN**.
+The default authority workload stopped before its admission cases, because a string check of the Flutter
+peer scripts wanted text that a later commit had changed. That check is deleted because it only read source.
+The launcher and the harness enforce the isolation it looked for while they run. Its renderer-order part has
+no such counterpart: only `my_application.cc` and `flutter_window.cc` themselves choose the renderer before
+the engine starts, and nothing tests that order. The default workload has not run since: **OPEN**.
 
 The per-profile figures below that count RAM scratch are historical measurements of the earlier
 `/dev/shm` workspace; their scratch and overlay limits still apply, now on the SSD. The standard profile
@@ -12459,7 +12460,7 @@ sandbox implementation and checker-repair history remain in Git.
 
 ## Open residuals (tracked, not regressions)
 
-- **Rust test profiles that generate the Flutter bridge — corrected in source, no VM evidence yet, OPEN.**
+- **Rust test profiles that generate the Flutter bridge — repaired; one of twelve has run, OPEN.**
   Since `d8d31d75`, `flutter/pubspec.lock` needs Flutter 3.47 and sqflite 2.4.6, but
   `generate_focused_rust_flutter_bridge` still resolved it with Flutter 3.24.5 and
   `online/inputs/pub-cache`. `--option-ack-tests` at `cba90831` therefore stopped before it compiled
@@ -12469,14 +12470,31 @@ sandbox implementation and checker-repair history remain in Git.
   `--viewer-resume-tests`, `--local-file-listing-tests`, `--android-client-drain-tests`,
   `--cm-read-tick-tests`, `--cm-file-log-tests`, `--cm-duration-tests`, `--idle-timeout-tests` and
   `--android-rust-lifecycle-tests` without a shard. All of them need the staged cache
-  `online/candidates/flutter-plugin-migration`, which was absent from this machine on 2026-12-21.
-  - *What one passing `--option-ack-tests` run leaves open.* It proves the generator, the option-ack Dart
+  `online/candidates/flutter-plugin-migration`.
+  - *What has run.* `--option-ack-tests` passes all 14 tests at `03bf63c0`. That proves the generator, the option-ack Dart
     client and that profile's tests. The unsharded profile, the file-listing Dart client and the tests of the
     other ten profiles have not compiled since `d8d31d75`.
   - *Builders that still select Flutter 3.24.5.* `build-debian.sh` and `build-android.sh` do not get as far
     as resolving packages: they refuse first at the staged native libraries, which do not come from the pinned
     recipe (`require_current_vcpkg_natives`). `--android-rust-target-check` and `--android-emulator-app` also
     select 3.24.5 and the older cache, which cannot resolve the current lock.
+
+- **Focused tests that rebuild extracted source — OPEN.** `--control-egress-tests`, `--audio-mailbox-tests`,
+  `--android-key-modifier-tests` and `--apple-conform --cursor-compile` cut fragments out of the source by
+  text markers and compile them against stand-in types. They test real behavior that nothing else covers,
+  but a change near a fragment breaks them. After `087f5e99` replaced crates.io protobuf with
+  `libs/protobuf` on 2026-11-14, none of the four could reach its first test, and `51d63ac1` and `f4f544cf`
+  had broken the first one already. `e2a76d27` and `4e358c70` then rewrote the Android frame sources and
+  tests of the audio program, so its present 57 tests have never been compiled. All four are repaired in
+  source. `--control-egress-tests` passes its 94 tests at `8aaa863b`; the other three have not run since.
+  `run-fuse-response-tests.py` has the same protobuf fault, so
+  `--fusermount-process-tests` fails after its first 18 tests; the fix is in lane native-rebuild, where all
+  43 tests pass (`f7ad0626`), and lands with it. Most of these tests can be ordinary crate
+  tests: the manager registry, queues, tunnels, saved mappings and cursor state are reachable there, and
+  `src/server/connection/session_type_tests.rs` builds a real `Connection`. The allocation tests need the
+  test allocator of `src/ipc/clipboard_non_file.rs` in a shared module. Code that only Windows, Android or
+  macOS compiles stays outside until it is moved into platform-neutral functions. Move them group by
+  group, and delete the extracted copy each time.
 
 - **Android dependencies — every download is checked; not yet executed by Gradle, OPEN.**
   `flutter/android/gradle/verification-metadata.xml` makes Gradle refuse every plugin, library and metadata
@@ -14672,8 +14690,8 @@ sandbox implementation and checker-repair history remain in Git.
   parameter. A null decision output, missing bundled core, or missing symbol still returns
   `EXIT_FAILURE`; a successful false decision returns `EXIT_SUCCESS`; and only a true decision
   enters `g_application_run`. Rust's existing nonzero exits for validation, authorization, and
-  command failures are unchanged. The fast full-peer harness source-contract check binds both
-  branches in the actual Linux runner. The
+  command failures are unchanged. The R-S11c-10s check in `verify.sh` binds both branches in the
+  actual Linux runner. The
   sixth exact committed release-bundle transaction made the shipped authenticated
   `--password-stdin` command print `Done!` and exit zero, after which the same process reached typed
   `user-server` state. The run then stopped at the separate literal-loopback harness contradiction
@@ -14745,18 +14763,7 @@ sandbox implementation and checker-repair history remain in Git.
   change the host RustDesk service, binary, configuration, listener, display, firewall, route, or
   network state. A green transaction does not establish the broader R-B10 online closure.
 
-  The focused source checker follows the maintained retained-app replay entry and receipts, fixed
-  guest Docker channel with pre/post generation replay, digest-bound read-only source, bounded-RAM
-  no-NIC admission, renderer ordering and real viewer/controller result path. Obsolete candidate CLI,
-  SDK/build-log and pin-wording catalogues are removed (352 to 233 lines). The shared gate remains;
-  the checker also runs as numeric UID/GID 4000 in the ordinary authority VM. The unchanged old checker
-  fails there on its retired `assert_clean_worktree` requirement; `d6f1088d` passes the checker and the
-  existing VM authority transaction in 96 seconds, including real guest-Docker allowed/refused entry
-  controls and joined cleanup. `peer-source-contract-413d11d4.json` retains both runs and scope.
-  This checks source and entry authority only; it supplies no new app build, pixel, recovery,
-  installed or current-product evidence. The former self-mutation catalogue, documentation wording
-  checks and verifier-of-verifier copies remain deleted. The real full-peer harness remains the
-  authoritative executable presentation test.
+  The real full-peer harness is the only presentation test. The check that searched its source is deleted.
 
   The obsolete five-file synthetic Flutter texture/X11 smoke was also deleted. It acquired direct
   host-Docker authority and could not establish an authenticated capture-to-present product path,
@@ -17458,8 +17465,11 @@ do not explain the older Android/Windows/Debian symptoms.  consolidation changes
 
 **Named Linux components accepted; current whole-application, installed/native,
 other-platform and release acceptance OPEN.** R-S11gw–R-S11gz below share the
-focused command `bash scripts/smoke-verifier-vm-authority.sh --control-egress-tests`.
-The latest retained run is `91e4a699`: all 92 named component tests, 37 source inputs
+focused command `bash scripts/smoke-verifier-vm-authority.sh --control-egress-tests`. Its latest run passed
+all 94 tests at `8aaa863b`. The ten it no longer extracts, `control_egress_tests::` and `r_s11gy_cm_egress`,
+passed in the crate at the same commit with `--named-tests rustdesk lib linux-pkg-config`; `verify.sh` runs
+them only with the `flutter` feature, which is another build.
+The latest run with a retained capsule is `91e4a699`: all 92 named component tests, 37 source inputs
 and 62 extracted production parts are bound in `session-tunnel-mode-6e51cedc.json`.
 It predates the later receive-parent correction and is not current whole-app proof.
 The older 69-case `b292e2bf` result, including checked voice-request allocation,

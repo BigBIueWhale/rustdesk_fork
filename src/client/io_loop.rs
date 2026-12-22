@@ -5482,6 +5482,9 @@ impl<T: InvokeUiSession> Remote<T> {
             .iter()
             .filter_map(|display| usize::try_from(*display).ok())
             .collect();
+        if let Some(recording) = &self.recording {
+            recording.show(self.wanted_displays.iter().copied());
+        }
         for (display, thread) in &self.video_threads {
             if !self.wanted_displays.contains(display) {
                 // False means that the decoder has ended, so there is nothing to free.
@@ -5602,6 +5605,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 display_idx: 0,
                 camera: self.handler.is_view_camera(),
             }, self.recording_changed.clone());
+            attempt.show(self.wanted_displays.iter().copied());
             for (&display, video) in &self.video_threads {
                 if let Some(writer) = attempt.writer(display) {
                     if video.media_thread.admit_control(VideoControl::RecordScreen(Some(writer)))

@@ -77,7 +77,12 @@ A Windows 11 and a Debian 12 computer, each controlling the other:
 - a restart, the login screen, logging in over the connection, the lock screen, another user, Ctrl+Alt+Del, and the question for
   administrator rights, answered from the other computer
 - a server process that was killed while new connections came every 50 ms: none was refused
-- the sound and the camera of the Windows computer, seen and heard from Linux
+- the sound and the camera of the Windows computer, seen and heard from Linux; a voice call in both directions
+- the file manager from Windows to Linux over a line of 10 Mbit/s: 200 MB, 5,000 small files, two downloads of which one was cancelled, and the
+  cable out for ten seconds; a tunnel with 300 MB
+- a second monitor that was plugged in, chosen, given another resolution and unplugged while it was on view
+- a viewer that comes back by itself after 77 seconds without a network
+- a connection manager that was killed or hung: files copied before can still be pasted, and newer text stays
 - setting the password: in the window that asks for administrator rights, with these rights refused, with a weak password, and as a standard
   user who enters the name of an administrator
 - a standard user who tries to read the settings, to replace files of the program, to stop or change the service, to end its processes, to set
@@ -408,7 +413,7 @@ sessions take no keys.
   destination for up to 14 days. Only cancelling the transfer, or an error of the file itself, removes it. (tested, not yet
   used)
 - A transfer does its next step as soon as the line has taken the last one. A Windows host reads a file only as fast as the line
-  takes it. (tested on Linux, where the same code runs; not yet run on Windows)
+  takes it. (used)
 - Small files are written to the drive in groups. After a power failure, a file that has its name has its content.
 - A file that appears under the same name during a transfer stays, and the new one becomes `name (1)`. A transfer that goes on
   by itself does not replace what was changed at the destination since it began, also after "overwrite all": such a file
@@ -458,6 +463,8 @@ sessions take no keys.
 - Tunnels to any address that the host reaches, encrypted, several mappings per computer. Remote Desktop through a tunnel.
 - A connection that the system cannot hand over, as on Windows when a program resets it early, or without free descriptors, does not end
   the tunnel and its other connections. A tunnel that can accept nothing for good ends after some seconds and says so. (tested on Linux)
+- A recording is one file, also when the encoder of the host starts anew or the viewer goes over to another monitor. Only another picture size
+  or codec begins a new one, because a file has one of each. The host records each monitor by itself, while somebody watches it. (tested)
 - Camera, recording on both sides, chat, voice calls, screenshots, whiteboard, blocking of local input, changing the
   resolution on X11. All of them ran in component tests or older builds on Linux; none has been used in the current program.
 - Whatever a program prints, the window of the terminal stays usable, and everyday programs look right. The program on the host
@@ -652,8 +659,8 @@ about the network that were corrected and have not run again. The rest of this l
 **Open.** In this order:
 
 1. **First:** the update from `hardened.1` and `.5`, which are the published releases, with the password kept.
-2. Not tried yet: sound to the Windows computer and calls, the file manager, tunnels, recording, several monitors and unplugging the last one, two Windows
-   computers with each other, Windows 10, and a real graphics card.
+2. Not tried yet: sound to the Windows computer, recording on it, unplugging the last monitor, two Windows computers with each other, Windows 10,
+   and a real graphics card.
 3. Two builds from the same source, to compare them.
 4. A folder in `ProgramData` that somebody has planted before the installation, with links or open handles, and a planted `msi.dll` beside the
    setup.

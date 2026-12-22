@@ -247,9 +247,9 @@ trackers.
 - `linux-pkg-config` builds use Debian's packages instead (`scripts/Dockerfile.devcheck`), and that image sets
   `SODIUM_USE_PKG_CONFIG` to say so for libsodium. No result from one says anything about these ports.
 
-**Left to replace.** The Flutter peer build, `--windows-rust-check` and the host side of the Android emulator lane still authenticate
-the trees that vcpkg once built in `online/`. Those hold libvpx 1.15.2 and no libsodium, so the peer build cannot link with
-them. Nothing builds such trees any more; they go when these three use the script too.
+**Left to replace.** The Flutter peer build and the host side of the Android emulator lane still authenticate the trees that vcpkg once
+built in `online/`. Those hold libvpx 1.15.2 and no libsodium, so the peer build cannot link with them. `scripts/fast` and
+`--windows-rust-check` read only headers there, for type checks. Nothing builds such trees any more; they go when these use the script too.
 
 ## Release Rule
 

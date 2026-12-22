@@ -12392,7 +12392,7 @@ it every time; Windows builds the same ports. [The codec watch](docs/NATIVE-CODE
   Debian's libvpx 1.12 fails the limit test, as it must: 64 bytes made it allocate 319 MiB.
 - *OPEN:* capture the three new archives with `online-fetch.sh --vcpkg-distfiles`. Link a finished application; each builder then searches it for the
   two texts of the frame limit. Build on Windows. Check picture quality and latency natively, because the new encoder
-  changes bytes and rate control. Let the Flutter peer build, `--windows-rust-check` and the emulator lane use the script too.
+  changes bytes and rate control. Let the Flutter peer build and the emulator lane use the script too, then delete the old trees.
 - *Worth doing:* on Android, libvpx is built as plain C, as before. Its NEON code should make video on phones much faster.
 
 **Release builds need more than the native libraries — OPEN.** `build-debian.sh`, `build-android.sh`, the Windows builders, `verify.sh` and

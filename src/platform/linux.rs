@@ -1111,6 +1111,10 @@ pub fn start_os_service() -> ResultType<()> {
     // Before any program is started, which would inherit it.
     let stored_port = systemd::take_stored_port().unwrap_or_else(|err| {
         log::warn!("The public port that systemd has kept is of no use: {err}");
+        // Kept any longer, it would only stand in the way of the next one.
+        if let Err(err) = notification.drop_port() {
+            log::warn!("systemd was not told to give it up: {err}");
+        }
         None
     });
 
@@ -1157,8 +1161,7 @@ pub fn start_os_service() -> ResultType<()> {
     let mut next_sign_of_life = Instant::now();
     let mut result = (|| -> ResultType<()> {
         if running.load(Ordering::SeqCst) {
-            // The programs of other accounts start only after this, and cannot take the port.
-            public_port.look_after(None, &mut notification);
+            public_port.open_first(&mut notification);
             notification.ready()
                 .map_err(|err| anyhow!("Failed to notify systemd of service readiness: {err}"))?;
         }
@@ -3313,21 +3316,6 @@ mod desktop {
             assert!(is_non_login_shell(Path::new("/sbin/nologin")));
             assert!(!is_non_login_shell(Path::new("/bin/bash")));
         }
-    }
-}
-
-pub struct WakeLock(Option<keepawake::AwakeHandle>);
-
-impl WakeLock {
-    pub fn new(display: bool, idle: bool, sleep: bool) -> Self {
-        WakeLock(
-            keepawake::Builder::new()
-                .display(display)
-                .idle(idle)
-                .sleep(sleep)
-                .create()
-                .ok(),
-        )
     }
 }
 

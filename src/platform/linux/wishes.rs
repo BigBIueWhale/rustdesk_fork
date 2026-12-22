@@ -7,7 +7,7 @@
 //! back. Root never reads it, but only looks whether it is there (`poll`), for which the kernel takes
 //! no lock.
 
-use hbb_common::{bail, libc, log, ResultType};
+use hbb_common::{libc, log};
 use std::{
     fs::File,
     io::{self, Read as _, Write as _},
@@ -152,18 +152,13 @@ pub(super) fn take_own_ends() -> io::Result<Option<OwnedFd>> {
     Ok(Some(watched))
 }
 
-/// In the server process: the owner has pressed "Restart". Programs with unsaved documents do not stop
-/// that: nobody sits there to answer their questions.
-pub fn ask_restart() -> ResultType<()> {
+/// In the server process: the owner has pressed "Restart". `false`: there is no service, and this
+/// process has to do it with the rights of its user.
+pub fn ask_restart() -> io::Result<bool> {
     match locked(&RESTART).as_mut() {
-        Some(restart) => set(restart, true)?,
-        // Without the service, this process has only the rights of its user.
-        None => match system_shutdown::reboot() {
-            Ok(()) => {}
-            Err(err) => bail!("{err}"),
-        },
+        Some(restart) => set(restart, true).map(|()| true),
+        None => Ok(false),
     }
-    Ok(())
 }
 
 /// In the server process, when the computer is still there: it can be asked again.
@@ -175,11 +170,13 @@ pub fn forget_restart() {
     }
 }
 
-/// In the service. The first way that works.
+/// In the service. The first way that works. Programs with unsaved documents do not stop it: nobody
+/// sits there to answer their questions.
 pub(super) fn restart() {
     log::info!("Restart by the peer");
-    // The first one gives programs a moment to save, but asks none for permission. The second one does
-    // the same without logind. The last one is for computers without systemd.
+    // The first one gives programs a moment to save. From systemd 257 on, logind refuses it even to root
+    // while a program holds the shutdown up. The second one does not ask logind. The last one is for
+    // computers without systemd.
     const WAYS: [(&[&str], &[&str]); 3] = [
         (&super::SYSTEMCTL_PATHS, &["reboot", "--ignore-inhibitors", "--no-wall"]),
         (&super::SYSTEMCTL_PATHS, &["start", "reboot.target", "--job-mode=replace-irreversibly", "--no-block"]),

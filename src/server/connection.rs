@@ -107,8 +107,6 @@ use std::{
         Condvar, Mutex as StdMutex, OnceLock,
     },
 };
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-use system_shutdown;
 // R-F1/R-D6/R-S5/R-A9: port-forward/RDP relay tuning. The R-T3 writer-task refactor removed the old
 // SEND_TIMEOUT_*/H1 consts, so the sealed tunnel loop carries its own. SEND bounds a write to the
 // LOCAL target socket (a stuck local service must not stall the relay); IDLE tears down a silent
@@ -10296,19 +10294,7 @@ impl Connection {
                     Some(misc::Union::RestartRemoteDevice(_)) => {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         if self.restart {
-                            #[cfg(target_os = "linux")]
                             self.restart_computer();
-                            // It does not work on macOS 14.
-                            #[cfg(target_os = "windows")]
-                            match system_shutdown::force_reboot() {
-                                Ok(_) => log::info!("Restart by the peer"),
-                                Err(e) => log::error!("Failed to restart: {}", e),
-                            }
-                            #[cfg(target_os = "macos")]
-                            match system_shutdown::reboot() {
-                                Ok(_) => log::info!("Restart by the peer"),
-                                Err(e) => log::error!("Failed to restart: {}", e),
-                            }
                         }
                     }
                     Some(misc::Union::AudioFormat(format)) => {
@@ -11739,20 +11725,16 @@ impl Connection {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn restart_computer(&self) {
         const LIMIT: Duration = Duration::from_secs(90);
-        let result = crate::platform::linux::ask_restart();
-        if let Err(err) = &result {
-            log::error!("Failed to restart: {err}");
-        }
+        crate::platform::restart_computer();
         let mut inner = self.inner.clone();
         tokio::spawn(async move {
-            if result.is_ok() {
-                // After a restart, nobody is here any more.
-                time::sleep(LIMIT).await;
-                crate::platform::linux::forget_restart();
-            }
+            // After a restart, nobody is here any more.
+            time::sleep(LIMIT).await;
+            #[cfg(target_os = "linux")]
+            crate::platform::linux::forget_restart();
             let mut msg_out = Message::new();
             msg_out.set_message_box(MessageBox {
                 msgtype: "nook-nocancel-hasclose".to_owned(),
@@ -15133,7 +15115,8 @@ mod raii {
             use std::sync::Once;
             static _ONCE: Once = Once::new();
             _ONCE.call_once(|| {
-                shutdown_hooks::add_shutdown_hook(connection_shutdown_hook);
+                // It cannot fail for the first few functions.
+                let _ = unsafe { hbb_common::libc::atexit(connection_shutdown_hook) };
             });
         }
 

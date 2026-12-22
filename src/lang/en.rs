@@ -147,7 +147,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Connection failed due to inactivity", "Automatically disconnected due to inactivity"),
         ("display_is_plugged_out_msg", "The display was disconnected. You now see the first one."),
         ("selinux_tip", "SELinux is enabled on your device, which may prevent RustDesk from running properly as controlled side."),
-        ("id_input_tip", "Enter the host's direct address: an IP address (port optional, default 21118) or a domain name with a port. Examples: 192.168.1.50, 192.168.1.50:21118, host.example.com:21118.\nConnections are direct only. There is no ID, no relay, and no public server."),
+        ("id_input_tip", "Enter the host's direct address: an IPv4 or IPv6 address or a host name. The port is 21118 unless you add another one. Examples: 192.168.1.50, 192.168.1.50:21118, host.example.com, 2001:db8::1, [2001:db8::1]:21118, fe80::1%eth0.\nConnections are direct only. There is no ID, no relay, and no public server."),
         ("privacy_mode_impl_mag_tip", "Mode 1"),
         ("privacy_mode_impl_virtual_display_tip", "Mode 2"),
         ("idd_not_support_under_win10_2004_tip", "Indirect display driver is not supported. Windows 10, version 2004 or newer is required."),

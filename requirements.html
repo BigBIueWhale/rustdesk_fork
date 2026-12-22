@@ -248,7 +248,7 @@ th,td{border:1px solid var(--line);padding:.4em .6em;text-align:left;vertical-al
 </section>
 <section class="req" id="R-T1">
 <p class="t"><a class="id" href="#R-T1">R-T1</a> Strangers cannot use up the room</p>
-<p>Until the password is proved, nothing tells the owner from a stranger. So nobody is refused for lack of room: when the room is used up, the oldest connection of the source that takes the most gives way. A source that has only one connection keeps it. IPv6 addresses of one /64 network are one source.</p>
+<p>Until the password is proved, nothing tells the owner from a stranger. So nobody is refused for lack of room: when the room is used up, the oldest connection of the source that takes the most gives way. A source that has only one connection keeps it. IPv6 addresses of one /48 network are one source, because anybody can get that many.</p>
 <ul>
 <li>Connections that have said nothing, that wait for an answer, and that have to prove the password have room of their own.</li>
 <li>The costly answers are limited in number per second, and those who had one the longest ago come first. Viewers with a ticket come before all others.</li>

@@ -1581,10 +1581,9 @@ stage_flutter_inputs() {
     superseded="$(/usr/bin/find "$ONLINE_DIR" -mindepth 1 -maxdepth 1 \
         \( -name 'flutter-[0-9]*.tar.xz' ! -name "flutter-$FLUTTER_VERSION.tar.xz" \
            -o -name 'flutter-windows-[0-9]*.zip' ! -name "flutter-windows-$FLUTTER_VERSION.zip" \) -printf '%f ')"
-    [ -z "$superseded" ] || die "move the superseded SDKs out of ./online/inputs first: $superseded"
-    load_image deb-builder
-    load_image android-builder
-    load_image win-helper
+    [ ! -e "$ONLINE_DIR/pub-cache" ] || [ "$(pub_cache_digest "$ONLINE_DIR/pub-cache")" = "$SHA256_PUB_CACHE_CLOSURE_V1" ] \
+        || superseded+=pub-cache
+    [ -z "$superseded" ] || die "move what belongs to another Flutter version out of ./online/inputs first: $superseded"
     stage_fixed_archives
     stage_pub_cache
     stage_windows_engine
@@ -1794,10 +1793,16 @@ image() {
     esac
 }
 
+require_image() {
+    [ -f "$ONLINE_DIR/$(image "$1" | /usr/bin/head -n 1).docker.tar.gz" ] \
+        || die "the image $1 is missing. It is not published; scripts/README.md says how to make one: --build-$1-image"
+}
+
 load_image() {
     local pins
     mapfile -t pins < <(image "$1")
     [ "${#pins[@]}" -eq 3 ] || die "there is no image $1"
+    require_image "$1"
     online_docker image inspect "${pins[2]}" >/dev/null 2>&1 \
         || env -i PATH=/usr/bin:/bin HOME="$ONLINE_FETCH_TMP" DOCKER_HOST="$ONLINE_FETCH_DOCKER_HOST" \
             DOCKER_CONFIG="$ONLINE_FETCH_DOCKER_CONFIG" /usr/bin/python3 -B -I -S "$SCRIPT_DIR/load-image.py" \
@@ -1825,7 +1830,7 @@ build_image() {
                 --build-arg "SOURCE_DATE_EPOCH=$DEV_CHECK_SOURCE_DATE_EPOCH") ;;
         apple-check)
             # It stands on the other image, whose archive has the layout that BuildKit reads.
-            load_image devcheck
+            verify_sha256 "$ONLINE_DIR/verifier-images/devcheck.docker.tar.gz" "$SHA256_DEV_CHECK_IMAGE_ARCHIVE"
             /usr/bin/mkdir "$ONLINE_FETCH_TMP/devcheck"
             /usr/bin/tar -xzf "$ONLINE_DIR/verifier-images/devcheck.docker.tar.gz" -C "$ONLINE_FETCH_TMP/devcheck"
             arguments=(--build-context
@@ -2703,31 +2708,17 @@ main() {
             fetch_debian_systemd_smoke_image
             return 0
             ;;
-        '') ;;
+        '')
+            # What scripts/fast and scripts/build deb read. For scripts/build apk there is also scripts/fetch-android-inputs.
+            require_image devcheck
+            require_image deb-builder
+            require_image android-builder
+            stage_android_build_inputs
+            stage_windows_check_inputs
+            log "everything for scripts/fast and scripts/build deb is there"
+            ;;
         *) die "usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--next-rust|--windows-evaluation-media|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|--build-ROLE-image|--devcheck-image|--apple-check-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]" ;;
     esac
-    log "online-fetch: materializing the SHA-256-verified ./online/inputs cache (R-B10)"
-    load_image deb-builder
-    load_image android-builder
-    load_image win-helper
-    load_image devcheck
-    load_image apple-check
-    stage_fixed_archives
-    vendor_cargo
-    verify_online_glob_cardinality
-    stage_frb_tool
-    stage_pub_cache
-    stage_vcpkg_distfiles
-    stage_android_ndk
-    stage_cargo_ndk
-    stage_windows_check_inputs
-    stage_windows_golden_inputs
-    stage_windows_engine
-    stage_flutter_pub_cache
-    stage_windows_wix_nuget
-    verify_online_pinned_archives
-    require_online_complete
-    log "online-fetch complete — ./online/inputs equals its pinned closure. Builds run --network=none."
 }
 
 main "$@"

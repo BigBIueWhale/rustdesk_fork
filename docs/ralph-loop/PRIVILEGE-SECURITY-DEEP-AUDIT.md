@@ -155444,7 +155444,7 @@ reasoning only, and so is privacy mode itself, which Linux does not have.
 ## 2026-12-22 — dead sessions, stopped captures, vanished displays and terminals of a former password
 
 Source audit and correction, from base `d2de8c55`. Line numbers refer to the base commit. The support is
-reasoning over the source; the tests listed at the end have not run yet.
+reasoning over the source and the Linux unit tests listed at the end.
 
 **1. A dead session kept its viewer out (MEDIUM for availability, confirmed).** A keyed connection holds one of
 16 places until it ends (`raii::ConnectionID::reserve`), and a session whose network is gone ends only after 30
@@ -155515,3 +155515,8 @@ logs in at the cap; the promotion of a waiting login and the bound on them; the 
 viewers; an encoder whose capture stops; each display request with an announced, an unannounced and a negative
 index; the ten minutes of a terminal; and, on Windows only, the clipboard route of each session type. None of them
 loses a real network, unplugs a display, runs on Android or logs in through the connection manager.
+
+In the verifier VM, `--named-tests` compiled the library at `8194ea8e` with Rust 1.75 and the features
+`linux-pkg-config` and `unix-file-copy-paste`. All 153 tests that the filters matched passed, among them the new
+ones except the one for Windows. Not compiled: Windows, macOS, Android and the Flutter feature. The Android
+capture state and the Windows clipboard route are therefore supported by reasoning only.

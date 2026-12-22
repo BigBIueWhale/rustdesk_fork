@@ -3314,7 +3314,7 @@ the macOS login window. **Open defects of this area:**
   Terminal login. A program that has detached itself from its terminal survives the terminal.
 
 **Dead sessions, stopped captures, vanished displays and the Windows clipboard route — source corrected;
-Linux unit tests and all native acceptance OPEN (R-F5, R-T1(a), R-S19).**
+Linux unit tests pass; other compiles and native acceptance OPEN (R-F5, R-T1(a), R-S19).**
 
 - *Dead session.* A session whose peer has sent nothing for five periods of the latency probe is silent
   (`LatencyProbe::peer_is_silent`). The periods are counted, so a session that was busy itself does not blame
@@ -3333,10 +3333,16 @@ Linux unit tests and all native acceptance OPEN (R-F5, R-T1(a), R-S19).**
   displays cannot be listed. A display that was never announced still ends the session.
 - *Windows clipboard.* Only `Remote` sessions get a file-clipboard route in the connection manager.
 
-**Still required:** the test run of these changes; Windows, macOS, Android and Flutter compiles; a viewer that
-loses its network at the session cap, in privacy mode and in a persistent terminal; ending the screen sharing on
-a phone while a viewer watches; and unplugging a display while a viewer switches to it. **Open defects of this
-area:**
+At `8194ea8e` the library compiled for Linux with the file clipboard and without Flutter, and 153 tests of this
+area and its neighbours passed in the verifier VM. They cover the silence of a peer, the takeover with two
+session loops over loopback sockets, the rate next to a silent viewer, an encoder whose capture stops, requests
+for vanished displays, and the ten minutes of a terminal. No test loses a real network, unplugs a display or logs
+in through the connection manager. The Android capture state and the Windows route, with its test, have not been
+compiled.
+
+**Still required:** Windows, macOS, Android and Flutter compiles; a viewer that loses its network at the session
+cap, in privacy mode and in a persistent terminal; ending the screen sharing on a phone while a viewer watches;
+and unplugging a display while a viewer switches to it. **Open defects of this area:**
 
 - A dead tunnel cannot be found silent, because it carries only the bytes of its target. It keeps its place
   until TCP keepalive fails after about 60 seconds or, with data in flight, until retransmission gives up, which

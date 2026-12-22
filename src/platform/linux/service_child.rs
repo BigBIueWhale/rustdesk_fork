@@ -349,9 +349,24 @@ mod tests {
     }
 
     #[test]
+    fn a_child_that_cannot_start_is_an_error_and_leaves_nothing() {
+        let _one = locked(&ONE_AT_A_TIME);
+        let mut missing = Command::new("/no-such-server-child");
+        let state = || Ok(state(PRS, true));
+        assert!(ServiceChild::launch(&mut missing, &[7; SECRET_BYTES], state).is_err());
+        assert!(ServiceChild::launch(
+            &mut Command::new("/bin/true"),
+            &[7; SECRET_BYTES],
+            || bail!("damaged")
+        )
+        .is_err());
+    }
+
+    #[test]
     fn a_signal_after_the_exit_reaches_nobody() {
         let _one = locked(&ONE_AT_A_TIME);
-        let child = launch("exit 0");
+        // It ends only after root has written the secret and the first state.
+        let child = launch("head -c 78 > /dev/null");
         assert!(exits(&child));
         child.signal(libc::SIGKILL).unwrap();
         update_service_child(|| Ok(state("", false))).unwrap();

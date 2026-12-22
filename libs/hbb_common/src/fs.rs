@@ -410,6 +410,12 @@ pub struct TransferJob {
     path: PathBuf,
     pub show_hidden: bool,
     pub is_remote: bool,
+    /// When the first attempt began, in milliseconds since 1970 on this computer's clock.
+    #[serde(skip_serializing)]
+    began: u64,
+    /// The job goes on by itself, see `Target::since`.
+    #[serde(skip_serializing)]
+    goes_on: bool,
     pub is_last_job: bool,
     pub is_resume: bool,
     pub file_num: i32,
@@ -439,7 +445,8 @@ pub struct TransferJob {
     // Directories without files, for the next message with a list.
     #[serde(skip_serializing)]
     empty_dirs: Vec<String>,
-    pub conn_id: i32, // server only
+    /// The connection of a receive job. In the viewer, it is a number that no server has.
+    pub conn_id: i32,
 
     #[serde(skip_serializing)]
     role: TransferRole,
@@ -450,6 +457,9 @@ pub struct TransferJob {
     // Complete files that wait for their names.
     #[serde(skip_serializing)]
     unsaved: Group,
+    // An announced file whose part another job has, and since when.
+    #[serde(skip_serializing)]
+    waiting: Option<(std::time::Instant, FileTransferDigest)>,
     // The drive with the folder for the received files.
     #[serde(skip_serializing)]
     drive: Option<u64>,
@@ -523,11 +533,17 @@ pub struct TransferJobMeta {
     /// to do.
     #[serde(default)]
     pub start_at: String,
+    /// The same file as this computer calls it, for a receiver that takes only a number.
+    #[serde(default)]
+    pub start_here: String,
     #[serde(default)]
     pub failures: SavedReport,
     /// The answer that the user has given for all files.
     #[serde(default)]
     pub overwrite: Option<bool>,
+    /// See `TransferJob`. It is 0 for a job that has not begun.
+    #[serde(default)]
+    pub began: u64,
 }
 
 /// How a job begins whose receiver takes the list in pieces.
@@ -1381,6 +1397,10 @@ fn seconds_since_epoch(metadata: &std::fs::Metadata) -> u64 {
         .map_or(0, |time| time.as_secs())
 }
 
+fn milliseconds_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64)
+}
+
 fn is_name_too_long(error: &std::io::Error) -> bool {
     #[cfg(unix)]
     let code = crate::libc::ENAMETOOLONG;
@@ -1493,9 +1513,9 @@ mod nt_nofollow {
     use std::ptr::{copy_nonoverlapping, null_mut};
 
     use ntapi::ntioapi::{
-        FileAttributeTagInformation, FileDirectoryInformation, FileDispositionInformation,
+        FileAttributeTagInformation, FileBasicInformation, FileDirectoryInformation, FileDispositionInformation,
         FileDispositionInformationEx, FileRenameInformation, NtCreateFile, NtFsControlFile, NtQueryDirectoryFile,
-        NtQueryInformationFile, NtSetInformationFile, FILE_ATTRIBUTE_TAG_INFORMATION,
+        NtQueryInformationFile, NtSetInformationFile, FILE_ATTRIBUTE_TAG_INFORMATION, FILE_BASIC_INFORMATION,
         FILE_DIRECTORY_FILE, FILE_DIRECTORY_INFORMATION, FILE_DISPOSITION_INFORMATION,
         FILE_CREATE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_IF,
         FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT,
@@ -1565,6 +1585,19 @@ mod nt_nofollow {
 
     pub(super) unsafe fn nt_attributes(handle: HANDLE) -> io::Result<u32> {
         nt_attribute_tag(handle).map(|tag| tag.FileAttributes)
+    }
+
+    /// When the file or its name was changed. FAT does not have it.
+    unsafe fn nt_change_time(handle: HANDLE) -> io::Result<Option<std::time::SystemTime>> {
+        const UNIX_BEGINS: i64 = 116_444_736_000_000_000;
+        let mut found: FILE_BASIC_INFORMATION = zeroed();
+        let mut iosb: IO_STATUS_BLOCK = zeroed();
+        let status = NtQueryInformationFile(handle, &mut iosb, (&mut found as *mut FILE_BASIC_INFORMATION).cast(),
+            size_of::<FILE_BASIC_INFORMATION>() as u32, FileBasicInformation);
+        if !NT_SUCCESS(status) { return Err(nt_err(status)); }
+        let ticks = (*found.ChangeTime.QuadPart()).saturating_sub(UNIX_BEGINS);
+        if ticks <= 0 { return Ok(None); }
+        Ok(std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_micros(ticks as u64 / 10)))
     }
 
     unsafe fn nt_attribute_tag(handle: HANDLE) -> io::Result<FILE_ATTRIBUTE_TAG_INFORMATION> {
@@ -2338,7 +2371,9 @@ mod nt_nofollow {
         };
         let metadata = found.metadata()?;
         if metadata.is_dir() { return Err(super::folder::name_is_a_directory()); }
-        let touched = super::folder::touched(&metadata);
+        // A file that somebody has moved here keeps its other times.
+        let changed = unsafe { nt_change_time(found.as_raw_handle() as HANDLE) }.unwrap_or(None);
+        let touched = metadata.modified().ok().into_iter().chain(metadata.created().ok()).chain(changed).max();
         Ok(Some(super::receive::Existing {
             size: metadata.len(), modified: super::seconds_since_epoch(&metadata), touched, mode: None }))
     }
@@ -2500,6 +2535,7 @@ impl TransferJob {
             files: Vec::new(),
             total_size: 0,
             enable_overwrite_detection,
+            began: milliseconds_now(),
             role: TransferRole::Receive,
             ..Default::default()
         }
@@ -2568,6 +2604,7 @@ impl TransferJob {
             is_remote,
             files_admitted: true,
             enable_overwrite_detection,
+            began: milliseconds_now(),
             role: TransferRole::Send,
             in_pieces,
             list_goes_on: true,
@@ -2778,10 +2815,10 @@ impl TransferJob {
 
     /// What the receiver does while nothing arrives: the connection may be dead without a notice.
     pub async fn tick(&mut self) -> ResultType<()> {
-        if self.incoming.as_ref().map_or(false, Incoming::is_taken_over) {
+        if self.incoming.as_ref().map_or(false, Incoming::gives_way) {
             self.data_stream = None;
             self.incoming = None;
-            self.receive_failed = true;
+            self.give_up_received_file(anyhow!("another transfer of the same file goes on with it"))?;
         }
         if self.unsaved.is_due() { self.save_files().await?; }
         Ok(())
@@ -2791,15 +2828,45 @@ impl TransferJob {
     pub fn restore(&mut self, meta: &TransferJobMeta) {
         self.known_failures.restore(&meta.failures);
         if self.role == TransferRole::Receive { self.not_transferred.restore(&meta.failures); }
-        self.default_overwrite_strategy = meta.overwrite;
+        // The answer was about the files that were there then.
+        if meta.began > 0 {
+            self.began = meta.began;
+            self.goes_on = true;
+            self.default_overwrite_strategy = meta.overwrite;
+        }
         self.start_at = meta.start_at.clone();
+        if !self.in_pieces && self.enable_overwrite_detection && !meta.start_here.is_empty() {
+            // The folder may have changed, and then the number belongs to another file.
+            self.file_num = self.files.iter().position(|file| file.name == meta.start_here).unwrap_or(0) as i32;
+        }
         self.start_num = self.file_num;
     }
+
+    /// For the receiver of a job that goes on by itself: how long ago the job began, in milliseconds. The
+    /// clocks of the two computers can differ.
+    pub fn age(&self) -> u64 {
+        if self.goes_on { milliseconds_now().saturating_sub(self.began).max(1) } else { 0 }
+    }
+
+    pub fn set_age(&mut self, age: u64) {
+        self.goes_on = age > 0;
+        self.began = milliseconds_now().saturating_sub(age);
+    }
+
+    /// The announced file has to be looked at again, because its part was in use.
+    pub fn waiting_digest(&self) -> Option<FileTransferDigest> { self.waiting.as_ref().map(|(_, digest)| digest.clone()) }
 
     /// Whether an existing file is replaced or the new one skipped without a question: it goes on where an
     /// earlier attempt was, or it had arrived completely. A file that is here beside the part may be another
     /// one, unless the user has agreed to this job before. An older receiver does not tell that.
-    pub fn continues(&self, digest: &FileTransferDigest, receiver_tells: bool) -> Option<bool> {
+    pub fn continues(&mut self, digest: &FileTransferDigest, receiver_tells: bool) -> Option<bool> {
+        // The receiver has found this out itself, unless it is an older one. Then the time of the file has to do.
+        let is_sender = self.role == TransferRole::Send;
+        if is_sender && self.goes_on && !digest.is_identical && digest.last_modified >= self.began / 1000 {
+            let name = self.file(digest.file_num).map(|file| file.name.clone()).unwrap_or_default();
+            self.known_failures.add(digest.file_num, &name, words::CHANGED);
+            return Some(false);
+        }
         let has_part = digest.transferred_size > 0;
         let is_known = self.is_resume || has_part && receiver_tells && !digest.exists;
         (digest.is_identical && is_known).then_some(has_part)
@@ -2844,6 +2911,7 @@ impl TransferJob {
             self.file_num = digest.file_num;
             self.set_file_confirmed(false);
             self.set_file_is_waiting(false);
+            self.waiting = None;
         }
         let request = FileTransferDigest {
             id: digest.id,
@@ -2855,12 +2923,15 @@ impl TransferJob {
         // The file may have changed since it was listed.
         self.update_file(size, modified)?;
         self.digest = FileDigest { size, modified };
+        let waits_since = self.waiting.take().map_or_else(std::time::Instant::now, |(since, _)| since);
+        let may_wait = is_resume && waits_since.elapsed() < receive::PATIENCE;
         let inspected = match self.target() {
             Ok(target) => tokio::task::spawn_blocking(move || {
-                inspect_write_destination(is_resume, &target, &request)
+                inspect_write_destination(is_resume, may_wait, &target, &request)
             }).await?.map_err(Into::into),
             Err(error) => Err(error),
         };
+        if matches!(inspected, Ok(DigestCheckResult::InUse)) { self.waiting = Some((waits_since, digest.clone())); }
         match inspected {
             Ok(inspected) => {
                 // The answer of the user can take a while, and a file that is skipped does not wait for the others.
@@ -2905,7 +2976,10 @@ impl TransferJob {
     fn target(&self) -> ResultType<Target> {
         let entry = self.file(self.file_num).ok_or_else(|| anyhow!("invalid file number {}", self.file_num))?;
         validate_file_name_no_traversal(&entry.name)?;
-        Ok(Target { base: self.path.clone(), name: entry.name.clone(), drive: self.drive })
+        // The time is cut off to whole milliseconds.
+        let began = Duration::from_millis(self.began.saturating_add(1));
+        let since = if self.goes_on { UNIX_EPOCH.checked_add(began) } else { None };
+        Ok(Target { base: self.path.clone(), name: entry.name.clone(), drive: self.drive, connection: self.conn_id, since })
     }
 
     /// Whether the next file goes to another directory than the last one.
@@ -2970,6 +3044,7 @@ impl TransferJob {
     /// The current file is done with, and nothing of it is open.
     fn leave_received_file(&mut self) {
         self.receive_failed = false;
+        self.waiting = None;
         self.receive_file_offset = 0;
         self.set_file_confirmed(false);
         self.set_file_is_waiting(false);
@@ -3224,10 +3299,7 @@ impl TransferJob {
     }
 
     async fn write_received(&mut self, bytes: &[u8]) -> ResultType<()> {
-        if let Some(incoming) = &self.incoming {
-            if incoming.is_taken_over() { bail!("another transfer goes on with this file"); }
-            incoming.touch();
-        }
+        if let Some(incoming) = &self.incoming { incoming.touch(); }
         if self.data_stream.is_none() {
             if self.incoming.is_some() {
                 bail!("a received file is open without its data stream");
@@ -3237,7 +3309,7 @@ impl TransferJob {
             // be new here, but replaces nothing.
             let target = self.target()?;
             let (_, existing) = tokio::task::spawn_blocking(move || {
-                receive::inspect(&target, &FileDigest::default())
+                receive::inspect(&target, &FileDigest::default(), false)
             }).await??;
             if existing.is_some() {
                 bail!("a file with this name is here already, and the other computer sent its own without \
@@ -3253,6 +3325,8 @@ impl TransferJob {
         file.write_all(bytes).await?;
         // Native writes must finish within the owning receive operation.
         file.flush().await?;
+        // A slow drive is no dead connection.
+        if let Some(incoming) = &self.incoming { incoming.touch(); }
         Ok(())
     }
 
@@ -3770,6 +3844,7 @@ impl TransferJob {
             self.resume_cancelled.as_deref(),
         ).await?;
         self.data_stream = Some(file);
+        if let Some(incoming) = &self.incoming { incoming.touch(); }
         self.send_resume_content = content;
         self.resume_preparing = false;
         self.transferred = transferred;
@@ -3937,6 +4012,7 @@ impl TransferJob {
     pub fn gen_meta(&self) -> TransferJobMeta {
         let (file_num, start_at) = self.resume_point();
         let report = if self.role == TransferRole::Receive { &self.not_transferred } else { &self.known_failures };
+        let here = self.file(file_num).filter(|_| self.role == TransferRole::Send && !self.in_pieces);
         TransferJobMeta {
             id: self.id,
             remote: self.remote.to_string(),
@@ -3945,8 +4021,10 @@ impl TransferJob {
             show_hidden: self.show_hidden,
             is_remote: self.is_remote,
             start_at,
+            start_here: here.map(|file| file.name.clone()).unwrap_or_default(),
             failures: report.before(file_num),
             overwrite: self.default_overwrite_strategy,
+            began: self.began,
         }
     }
 }
@@ -4005,7 +4083,7 @@ pub fn new_send_confirm(r: FileTransferSendConfirmRequest) -> Message {
 }
 
 #[inline]
-pub fn new_receive(id: i32, path: String, file_num: i32, list: FileDirectory, total_size: u64) -> Message {
+pub fn new_receive(id: i32, path: String, file_num: i32, list: FileDirectory, total_size: u64, age: u64) -> Message {
     let mut action = FileAction::new();
     action.set_receive(FileTransferReceiveRequest {
         id,
@@ -4014,6 +4092,7 @@ pub fn new_receive(id: i32, path: String, file_num: i32, list: FileDirectory, to
         file_num,
         total_size,
         piece: list.piece,
+        age,
         ..Default::default()
     });
     let mut msg_out = Message::new();
@@ -4269,17 +4348,23 @@ pub enum DigestCheckResult {
     NoSuchFile,
     /// This file cannot be saved here. The sender has to skip it.
     Refused,
+    /// Another job has its part. Ask again after the next tick, see `TransferJob::waiting_digest`.
+    InUse,
 }
 
 /// Compares the file that the sender announces with what is here. The receiving user decides whether an
 /// existing file is replaced.
 fn inspect_write_destination(
     is_resume: bool,
+    may_wait: bool,
     target: &Target,
     digest: &FileTransferDigest,
 ) -> std::io::Result<DigestCheckResult> {
     let stated = FileDigest { size: digest.file_size, modified: digest.last_modified };
-    let (saved, existing) = receive::inspect(target, &stated)?;
+    let (saved, existing) = match receive::inspect(target, &stated, may_wait) {
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(DigestCheckResult::InUse),
+        found => found?,
+    };
     let answer = FileTransferDigest { id: digest.id, file_num: digest.file_num, ..Default::default() };
     Ok(match existing {
         _ if is_resume && saved > 0 => DigestCheckResult::NeedConfirm(FileTransferDigest {
@@ -4287,9 +4372,12 @@ fn inspect_write_destination(
             file_size: digest.file_size,
             is_identical: true,
             transferred_size: saved,
-            exists: existing.is_some(),
+            // One that is protected stays, and the new one gets another name.
+            exists: existing.map_or(false, |existing| !target.protects(&existing)),
             ..answer
         }),
+        Some(existing) if !existing.is_like(&stated) && target.protects(&existing) =>
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, words::CHANGED)),
         Some(existing) => DigestCheckResult::NeedConfirm(FileTransferDigest {
             last_modified: existing.modified,
             file_size: existing.size,
@@ -6721,6 +6809,154 @@ mod tests {
         assert_eq!(std::fs::read_dir(to.join("b")).unwrap().count(), 22);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn receive_goes_on_and_keeps_what_was_changed_meanwhile() {
+        for upload in [true, false] {
+            let tmp = TestTempDir::new("rustdesk_changed_meanwhile");
+            let (from, to) = (tmp.join("from"), tmp.join("to"));
+            for folder in [&from, &to] { std::fs::create_dir_all(folder).unwrap(); }
+            for name in ["1 old", "2 edited", "3 moved", "4 new"] { std::fs::write(from.join(name), b"abcdef").unwrap(); }
+            for name in ["1 old", "2 edited", "moved"] { std::fs::write(to.join(name), b"old").unwrap(); }
+            filetime::set_file_mtime(to.join("moved"), filetime::FileTime::from_unix_time(1_600_000_000, 0)).unwrap();
+            let start = || {
+                let sender = TransferJob::new_read(9, JobType::Generic, String::new(), from.clone(), 0, false, false, true).unwrap();
+                let receiver = TransferJob::new_write(9, JobType::Generic, String::new(), to.clone(), 0, false, false, true)
+                    .with_files(sender.files().clone()).unwrap();
+                (sender, receiver)
+            };
+            // The user has agreed to replace all files, and the connection is lost.
+            let (mut sender, mut receiver) = start();
+            let viewer = if upload { &mut sender } else { &mut receiver };
+            viewer.set_overwrite_strategy(Some(true));
+            let meta = viewer.gen_meta();
+            assert_eq!(viewer.age(), 0);
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            std::fs::write(to.join("2 edited"), b"mine").unwrap();
+            std::fs::rename(to.join("moved"), to.join("3 moved")).unwrap();
+            let (mut sender, mut receiver) = start();
+            let viewer = if upload { &mut sender } else { &mut receiver };
+            viewer.restore(&meta);
+            assert!(viewer.default_overwrite_strategy() == Some(true) && viewer.age() >= 200);
+            assert_eq!(viewer.gen_meta().began, meta.began);
+            // The clock of the receiver does not matter.
+            if upload { receiver.set_age(sender.age()); }
+            let result = transfer(&mut sender, &mut receiver).await.unwrap_err().to_string();
+            for (name, content) in [("1 old", &b"abcdef"[..]), ("2 edited", b"mine"), ("3 moved", b"old"), ("4 new", b"abcdef")] {
+                assert_eq!(std::fs::read(to.join(name)).unwrap(), content, "{name}");
+                assert_eq!(result.contains(&format!("{name}: there is a file with this name that was changed after")),
+                    content.len() < 6, "{result}");
+            }
+        }
+        // An older receiver tells only the time of its file.
+        let tmp = TestTempDir::new("rustdesk_changed_meanwhile");
+        std::fs::create_dir_all(&tmp.path).unwrap();
+        for name in ["1", "2", "3"] { std::fs::write(tmp.join(name), b"abcdef").unwrap(); }
+        let read = || TransferJob::new_read(9, JobType::Generic, String::new(), tmp.path.clone(), 0, false, false, true).unwrap();
+        let mut sender = read();
+        let digest = |last_modified| FileTransferDigest { id: 9, file_num: 1, last_modified, ..Default::default() };
+        assert_eq!(sender.continues(&digest(2_000), false), None);
+        sender.restore(&TransferJobMeta { began: 2_000_000, overwrite: Some(true), ..Default::default() });
+        assert_eq!((sender.continues(&digest(1_999), false), sender.earlier_failures().with(None)), (None, None));
+        assert_eq!(sender.continues(&digest(2_000), false), Some(false));
+        sender.start_num = 3;
+        assert!(sender.earlier_failures().with(None).unwrap().contains("2: there is a file with this name"));
+        // It takes only a number, and another file has got the one of the third file.
+        sender.file_num = 2;
+        sender.enable_overwrite_detection = false;
+        let mut meta = sender.gen_meta();
+        assert_eq!((meta.file_num, meta.start_here.as_str()), (2, "3"));
+        meta.start_here = "2".to_owned();
+        let mut sender = read();
+        sender.restore(&meta);
+        assert_eq!(sender.file_num(), 1);
+        // A saved answer without a time says nothing about the files that are here now.
+        let mut sender = read();
+        sender.restore(&TransferJobMeta { overwrite: Some(true), ..Default::default() });
+        assert_eq!((sender.default_overwrite_strategy(), sender.age()), (None, 0));
+    }
+
+    #[tokio::test]
+    async fn receive_the_same_file_twice_at_once() {
+        let pause = || tokio::time::sleep(receive::PATIENCE);
+        for same_connection in [true, false] {
+            let tmp = TestTempDir::new("rustdesk_same_file");
+            std::fs::create_dir_all(&tmp.path).unwrap();
+            let mut first = receive_job(&tmp.path, &[("file", 6), ("other", 3)]);
+            let mut second = receive_job(&tmp.path, &[("file", 6)]);
+            (first.conn_id, second.conn_id) = (1, if same_connection { 1 } else { 2 });
+            first.inspect_receive_digest(&receive_digest(0, 6), true).await.unwrap();
+            first.confirm_with_offset(0, 0).await.unwrap();
+            first.write(receive_block(0, b"abc")).await.unwrap();
+            pause().await;
+            let asked = std::time::Instant::now();
+            let answer = second.inspect_receive_digest(&receive_digest(0, 6), true).await.unwrap().0;
+            assert_eq!(second.waiting_digest(), (!same_connection).then(|| receive_digest(0, 6)));
+            first.tick().await.unwrap();
+            if same_connection {
+                // It does not wait, and the first one goes on.
+                assert!(matches!(answer, DigestCheckResult::NoSuchFile) && asked.elapsed() < std::time::Duration::from_secs(1));
+                first.write(receive_block(0, b"def")).await.unwrap();
+            } else {
+                assert!(matches!(answer, DigestCheckResult::InUse));
+                let answer = second.inspect_receive_digest(&receive_digest(0, 6), true).await.unwrap().0;
+                assert!(matches!(answer, DigestCheckResult::NeedConfirm(saved) if saved.transferred_size == 3));
+                assert!(second.waiting_digest().is_none());
+                // The rest of the file comes nevertheless.
+                first.write(receive_block(0, b"def")).await.unwrap();
+            }
+            first.inspect_receive_digest(&receive_digest(1, 3), true).await.unwrap();
+            first.confirm_with_offset(1, 0).await.unwrap();
+            first.write(receive_block(1, b"xyz")).await.unwrap();
+            let result = first.finalize_write(2).await.err().map(|error| error.to_string());
+            assert_eq!(result.is_none(), same_connection, "{result:?}");
+            assert!(result.map_or(true, |result| result.contains("file: another transfer")));
+            assert_eq!((tmp.join("file").exists(), std::fs::read(tmp.join("other")).unwrap()), (same_connection, b"xyz".to_vec()));
+        }
+        // A single file fails as a whole. If nobody lets go, the second one does not wait for ever.
+        let tmp = TestTempDir::new("rustdesk_same_file");
+        std::fs::create_dir_all(&tmp.path).unwrap();
+        let mut jobs: Vec<_> = (1..=3).map(|connection| {
+            let mut job = receive_job(&tmp.path, &[("file", 6)]);
+            job.conn_id = connection;
+            job
+        }).collect();
+        jobs[0].inspect_receive_digest(&receive_digest(0, 6), true).await.unwrap();
+        jobs[0].confirm_with_offset(0, 0).await.unwrap();
+        jobs[0].write(receive_block(0, b"abc")).await.unwrap();
+        pause().await;
+        for is_waiting in [true, false] {
+            let answer = jobs[1].inspect_receive_digest(&receive_digest(0, 6), true).await.unwrap().0;
+            assert_eq!(matches!(answer, DigestCheckResult::InUse), is_waiting);
+            pause().await;
+        }
+        jobs[0].tick().await.unwrap();
+        assert!(matches!(jobs[2].inspect_receive_digest(&receive_digest(0, 6), true).await.unwrap().0, DigestCheckResult::InUse));
+        assert!(jobs[0].tick().await.unwrap_err().to_string().contains("another transfer"));
+        assert!(matches!(jobs[2].inspect_receive_digest(&receive_digest(0, 6), true).await.unwrap().0,
+            DigestCheckResult::NeedConfirm(saved) if saved.transferred_size == 3));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn receive_says_that_the_rest_of_a_folder_is_missing() {
+        let tmp = TestTempDir::new("rustdesk_folder_gone");
+        let (from, to) = (tmp.join("from"), tmp.join("to"));
+        for folder in ["a/deep", "b"] { std::fs::create_dir_all(from.join(folder)).unwrap(); }
+        for name in ["a/deep/1", "a/deep/3", "b/4"] { std::fs::write(from.join(name), name).unwrap(); }
+        std::fs::write(from.join("a/file"), b"no folder any more").unwrap();
+        for (start_at, first, missing) in [("a/deep/1", "a/deep/1", None), ("a/deep/2", "a/deep/3", None), ("a/gone/2", "b/4", Some("a/gone")),
+            ("a/file/2", "a/file", Some("a/file")), ("aa/deep/1", "b/4", Some("aa"))] {
+            let meta = TransferJobMeta { start_at: start_at.to_owned(), file_num: 7, ..Default::default() };
+            let (mut sender, _) = start_in_pieces(&from, &to, &meta, 10).await;
+            assert_eq!((sender.file_num(), sender.file(7).unwrap().name.as_str()), (7, first), "{start_at}");
+            let not_sent = sender.take_not_sent().unwrap_or_default();
+            assert_eq!(not_sent, missing.map_or(String::new(), |folder| format!("not transferred: {folder}: this folder is gone")),
+                "{start_at}");
+        }
+        PIECE_FILES.store(10_000, Ordering::SeqCst);
+    }
+
     /// Two computers and the messages between them.
     #[cfg(unix)]
     struct Wire {
@@ -6768,15 +7004,15 @@ mod tests {
             });
         }
 
-        /// The other jobs of the receiving computer go on meanwhile.
+        /// If a dead job has the part, the file is looked at again at each tick.
         async fn inspect(&mut self, digest: &FileTransferDigest) -> DigestCheckResult {
-            let (receiver, dead) = (&mut self.receiver, &mut self.dead);
-            tokio::select! {
-                inspected = receiver.inspect_receive_digest(digest, true) => inspected.unwrap().0,
-                _ = async { loop {
-                    for job in dead.iter_mut() { job.tick().await.unwrap(); }
-                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-                } } => unreachable!(),
+            loop {
+                match self.receiver.inspect_receive_digest(digest, true).await.unwrap().0 {
+                    DigestCheckResult::InUse => assert_eq!(self.receiver.waiting_digest().as_ref(), Some(digest)),
+                    found => return found,
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                for job in &mut self.dead { job.tick().await.unwrap(); }
             }
         }
 
@@ -6792,11 +7028,12 @@ mod tests {
                 }
                 Sent::Digest(digest) => {
                     let answer = match self.inspect(&digest).await {
+                        DigestCheckResult::InUse => unreachable!(),
                         DigestCheckResult::Refused => Some(self.request(digest.file_num, true)),
                         DigestCheckResult::NoSuchFile =>
                             Some(self.receiver.confirm_with_offset(digest.file_num, 0).await.unwrap()),
                         DigestCheckResult::NeedConfirm(found) => {
-                            let viewer = if self.upload { &self.sender } else { &self.receiver };
+                            let viewer = if self.upload { &mut self.sender } else { &mut self.receiver };
                             // Somebody who changes the source meanwhile wants the new file.
                             let overwrite = viewer.continues(&found, true).unwrap_or(true);
                             if !overwrite {
@@ -6900,6 +7137,8 @@ mod tests {
                 let viewer = if upload { &mut sender } else { &mut receiver };
                 viewer.restore(&saved);
                 viewer.is_resume = attempts > 1;
+                if upload { receiver.set_age(sender.age()); }
+                receiver.conn_id = attempts;
                 let mut on_the_way = std::collections::VecDeque::new();
                 on_the_way.push_back(Sent::List(sender.list_for_receiver()));
                 let mut wire = Wire { sender, receiver, on_the_way, upload, waits: false, end: None,

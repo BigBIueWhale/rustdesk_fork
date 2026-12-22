@@ -62,6 +62,8 @@ pub(super) struct Walk {
     /// The names that lead from the directory `start_in` to the first file.
     start: VecDeque<String>,
     start_in: String,
+    /// The folder on this way that is gone, with everything that was still to be sent of it.
+    gone: Option<String>,
     changed_names: Option<ChangedNames>,
 }
 
@@ -91,6 +93,7 @@ impl Walk {
             styles,
             start: start.split('/').filter(|name| !name.is_empty()).map(str::to_owned).collect(),
             start_in: String::new(),
+            gone: None,
             changed_names: None,
         };
         let found = std::fs::metadata(path)?;
@@ -125,16 +128,22 @@ impl Walk {
 
     fn enter(&mut self, directory: Directory, prefix: PathBuf, sent: String) -> ResultType<()> {
         let mut names = self.names(&directory)?;
-        if self.start_in != sent { self.start.clear(); }
         if let Some(first) = self.start.pop_front() {
             let before = names.partition_point(|name| name.sent < first);
             names.drain(..before);
             self.start_in = joined(&sent, &first);
             // If it is gone, the walk goes on after its place.
-            if !names.first().map_or(false, |name| name.sent == first && name.is_directory) { self.start.clear(); }
+            if !names.first().map_or(false, |name| name.sent == first && name.is_directory) { self.lose_start(); }
         }
         self.levels.push(Level { directory, prefix, sent, names: names.into_iter(), is_empty: true });
         Ok(())
+    }
+
+    /// The first file cannot be reached. If only that file is gone, there is nothing to tell.
+    fn lose_start(&mut self) {
+        if self.start.is_empty() { return; }
+        self.start.clear();
+        self.gone = Some(self.start_in.clone());
     }
 
     /// The names that were changed since the last call.
@@ -181,6 +190,9 @@ impl Iterator for Walk {
     fn next(&mut self) -> Option<Found> {
         if let Some(entry) = self.single.take() { return Some(Found::File(FoundFile { entry, here: None })); }
         loop {
+            if let Some(folder) = self.gone.take().filter(|_| self.to_send) {
+                return Some(Found::NotSent(folder, "this folder is gone".to_owned()));
+            }
             let level = self.levels.last_mut()?;
             let Some(name) = level.names.next() else {
                 let level = self.levels.pop()?;
@@ -188,10 +200,12 @@ impl Iterator for Walk {
                 continue;
             };
             let Some((mut entry, problem)) = level.directory.examine(&name.here, name.is_directory, self.include_hidden) else {
+                self.lose_start();
                 continue;
             };
             let here = level.prefix.join(&entry.name);
             if let (Some(problem), true) = (problem, self.to_send) {
+                self.start.clear();
                 return Some(Found::NotSent(here.to_string_lossy().into_owned(), problem));
             }
             level.is_empty = false;
@@ -202,6 +216,7 @@ impl Iterator for Walk {
             };
             match entry.entry_type.enum_value() {
                 Ok(FileType::File) => {
+                    self.lose_start();
                     self.note_change(&name);
                     let is_same = Path::new(&sent) == here;
                     entry.name = sent;
@@ -213,8 +228,11 @@ impl Iterator for Walk {
                     match entered {
                         Ok(()) => self.note_change(&name),
                         Err(error) if error.downcast_ref::<std::io::Error>()
-                            .map_or(false, |error| error.kind() == std::io::ErrorKind::NotFound) => {}
-                        Err(error) => return Some(Found::NotSent(get_string(&here), explain(&error, Task::Read))),
+                            .map_or(false, |error| error.kind() == std::io::ErrorKind::NotFound) => self.lose_start(),
+                        Err(error) => {
+                            self.start.clear();
+                            return Some(Found::NotSent(get_string(&here), explain(&error, Task::Read)));
+                        }
                     }
                 }
                 _ => {}

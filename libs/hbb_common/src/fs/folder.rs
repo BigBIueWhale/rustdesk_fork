@@ -42,18 +42,6 @@ pub(super) struct Folder {
     owner: std::sync::OnceLock<Option<u32>>,
 }
 
-/// When a file was changed or came to its place. Its time of change alone can be copied from another one.
-pub(super) fn touched(found: &std::fs::Metadata) -> Option<std::time::SystemTime> {
-    #[cfg(unix)]
-    let other = {
-        use std::os::unix::fs::MetadataExt;
-        u64::try_from(found.ctime()).ok().map(|seconds| std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
-    };
-    #[cfg(not(unix))]
-    let other = found.created().ok();
-    found.modified().ok().into_iter().chain(other).max()
-}
-
 /// Not every filesystem has permissions.
 pub(super) fn set_mode(file: &File, mode: u32) {
     #[cfg(unix)]
@@ -191,12 +179,14 @@ impl Folder {
         if super::unix_file_type(&found) == libc::S_IFDIR as libc::mode_t { return Err(name_is_a_directory()); }
         let is_own_file = found.st_uid == unsafe { libc::geteuid() }
             && super::unix_file_type(&found) == libc::S_IFREG as libc::mode_t;
+        let time = |seconds: i64, nanoseconds: i64| std::time::UNIX_EPOCH.checked_add(std::time::Duration::new(
+            u64::try_from(seconds).ok()?, u32::try_from(nanoseconds).ok()?));
         Ok(Some(Existing {
             size: found.st_size as u64,
             modified: u64::try_from(found.st_mtime).unwrap_or(0),
             // The second one also notices a file that somebody has moved here or copied with its time.
-            touched: std::iter::once(found.st_mtime).chain(Some(found.st_ctime)).filter_map(|time| u64::try_from(time).ok()).max()
-                .map(|seconds| std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds)),
+            touched: time(found.st_mtime as i64, found.st_mtime_nsec as i64)
+                .max(time(found.st_ctime as i64, found.st_ctime_nsec as i64)),
             mode: is_own_file.then(|| u32::from(found.st_mode) & 0o777),
         }))
     }

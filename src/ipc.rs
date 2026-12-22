@@ -2420,6 +2420,8 @@ pub enum FS {
         piece: Option<CmFileListPiece>,
         overwrite_detection: bool,
         total_size: u64,
+        /// See `TransferJob::age`.
+        age: u64,
         conn_id: i32,
         generation: u64,
     },

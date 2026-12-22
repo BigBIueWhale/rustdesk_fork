@@ -192,11 +192,11 @@ async fn a_lost_connection_is_no_fault_and_only_file_sessions_save_transfers() {
     }
     remote.finish_file_flow();
     assert_eq!(remote.transfer_checkpoint().unwrap().unwrap().read_jobs.len(), 1);
-    assert!(client::check_if_retry("error", "Connection Error", "Timeout", false));
+    assert!(remote.handler.ui_handler.connects_again());
     // The end of a desktop session to the same computer must not replace them.
     remote.transfer_list = None;
     assert!(remote.transfer_checkpoint().unwrap().is_none());
-    remote.audio_thread.close_and_join().await;
+    remote.audio_thread.stop().await;
 }
 
 #[test]
@@ -239,8 +239,44 @@ async fn a_cancelled_transfer_does_not_come_back() {
     // Without a connection, too.
     client::FileManager::cancel_job(&remote.handler, 373).unwrap();
     assert_eq!(saved(), (1, 0));
-    remote.audio_thread.close_and_join().await;
+    // And if a connection takes the message that is about to end. It saves its jobs once more then.
+    *remote.handler.sender.write().unwrap() = Some(remote.sender.clone());
+    client::FileManager::cancel_job(&remote.handler, 372).unwrap();
+    assert_eq!(saved(), (0, 0));
+    assert_eq!(remote.read_jobs.len(), 1);
+    remote.save_transfers();
+    assert_eq!(saved(), (0, 0));
+    remote.audio_thread.stop().await;
     hbb_common::config::PeerConfig::remove(&peer).unwrap();
+}
+
+#[tokio::test]
+async fn the_end_of_one_of_many_transfers_is_saved_soon() {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.0.join("source"), b"partial").unwrap();
+    let host = format!("many-test-{}", fixture.0.file_name().unwrap().to_str().unwrap());
+    let mut remote = remote();
+    remote.handler.lc.write().unwrap().id = host.clone();
+    let saved = || hbb_common::config::PeerConfig::load(&host).unwrap().transfer.read_jobs.len();
+    for id in 371..374 {
+        remote.read_jobs.push(sender(&fixture));
+        remote.read_jobs.last_mut().unwrap().id = id;
+    }
+    remote.save_transfers();
+    // Others go on and the list has just been saved, so the status tick does it.
+    remote.read_jobs.remove(0);
+    remote.handle_job_status(371, 1, None);
+    assert_eq!((saved(), remote.transfers_unsaved), (3, true));
+    time::sleep(SAVE_ENDED_TRANSFERS_INTERVAL).await;
+    remote.read_jobs.remove(0);
+    remote.handle_job_status(372, 1, None);
+    assert_eq!((saved(), remote.transfers_unsaved), (1, false));
+    // After the last one there may be no other tick.
+    remote.read_jobs.remove(0);
+    remote.handle_job_status(373, 1, None);
+    assert_eq!((saved(), remote.transfers_unsaved), (0, false));
+    remote.audio_thread.stop().await;
+    hbb_common::config::PeerConfig::remove(&host).unwrap();
 }
 
 #[tokio::test]
@@ -249,6 +285,8 @@ async fn an_upload_is_saved_until_the_host_has_answered() {
         let fixture = Fixture::new();
         std::fs::write(fixture.0.join("source"), b"partial").unwrap();
         let mut remote = remote();
+        let host = format!("answer-test-{}", fixture.0.file_name().unwrap().to_str().unwrap());
+        remote.handler.lc.write().unwrap().id = host.clone();
         let mut job = sender(&fixture);
         job.keeps_until_answer = true;
         // What an earlier attempt could not transfer.
@@ -266,6 +304,7 @@ async fn an_upload_is_saved_until_the_host_has_answered() {
         }
         // Everything is sent. If the network goes now, the host may miss the last files.
         assert!(remote.read_jobs[0].awaits_answer() && is_saved(&remote) == 1);
+        remote.save_transfers();
         viewer.flush_writer().await.unwrap();
         let answer = if refused { fs::new_error(371, "the drive is full", 1) } else { fs::new_done(371, 1) };
         peer.send(&answer).await.unwrap();
@@ -276,8 +315,47 @@ async fn an_upload_is_saved_until_the_host_has_answered() {
         #[cfg(not(target_os = "ios"))]
         assert!(remote.handle_msg_from_peer(&bytes, std::time::Instant::now(), &mut viewer, None).await);
         assert!(remote.read_jobs.is_empty() && is_saved(&remote) == 0);
-        remote.audio_thread.close_and_join().await;
+        // If this program is killed now, the next one does not start it again.
+        assert!(hbb_common::config::PeerConfig::load(&host).unwrap().transfer.read_jobs.is_empty());
+        hbb_common::config::PeerConfig::remove(&host).unwrap();
+        remote.audio_thread.stop().await;
     }
+}
+
+#[tokio::test]
+async fn a_download_waits_for_a_part_without_stopping_the_others() {
+    let fixture = Fixture::new();
+    let announced = |file_size| FileTransferDigest { id: 371, file_num: 0, file_size, last_modified: 19, ..Default::default() };
+    // The connection of this one was lost without a notice.
+    let mut dead = receiver(&fixture, 6);
+    dead.inspect_receive_digest(&announced(6), true).await.unwrap();
+    dead.confirm_with_offset(0, 0).await.unwrap();
+    dead.write(FileTransferBlock { id: 371, file_num: 0, data: b"abc".to_vec().into(), ..Default::default() }).await.unwrap();
+    let mut remote = remote();
+    let mut job = receiver(&fixture, 6);
+    job.conn_id = remote.file_connection;
+    assert!(job.conn_id < 0);
+    remote.write_jobs.push(job);
+    let (mut viewer, mut peer) = keyed_pair().await;
+    let started = std::time::Instant::now();
+    assert!(digest(&mut remote, &mut viewer, &mut peer, announced(6)).await);
+    assert!(started.elapsed() < Duration::from_secs(1));
+    no_confirmation(&mut viewer, &mut peer).await;
+    time::sleep(Duration::from_millis(2100)).await;
+    // What the status timer does.
+    let waiting = remote.write_jobs[0].waiting_digest().unwrap();
+    assert!(remote.take_download_digest(waiting.clone(), &mut viewer).await);
+    assert!(dead.tick().await.is_err());
+    assert!(remote.take_download_digest(waiting, &mut viewer).await);
+    // It goes on after three bytes.
+    let completion = remote.write_confirmations.next().await;
+    assert!(remote.complete_file_confirmation(completion, true, &mut viewer).await);
+    let actions = actions_before_barrier(&mut viewer, &mut peer).await;
+    let [FileAction { union: Some(file_action::Union::SendConfirm(confirm)), .. }] = actions.as_slice() else {
+        panic!("{actions:?}");
+    };
+    assert_resume_confirmation(confirm, 371, 3);
+    remote.audio_thread.stop().await;
 }
 
 #[test]
@@ -742,7 +820,12 @@ fn ended(id: i32, file_num: i32, error: Option<&str>) -> FileResponse {
 
 fn saved_transfers(remote: &TestRemote, is_download: bool) -> Vec<String> {
     let saved = remote.transfer_checkpoint().unwrap().unwrap();
-    if is_download { saved.write_jobs } else { saved.read_jobs }
+    let jobs = if is_download { saved.write_jobs } else { saved.read_jobs };
+    // One that waits has not begun yet.
+    jobs.iter().map(|job| {
+        let job: fs::TransferJobMeta = serde_json::from_str(job).unwrap();
+        serde_json::to_string(&fs::TransferJobMeta { began: 0, ..job }).unwrap()
+    }).collect()
 }
 
 #[tokio::test]

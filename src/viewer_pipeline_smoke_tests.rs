@@ -51,6 +51,7 @@ fn assert_file_absent(path: &str) {
 
 #[derive(Clone, Debug, Default)]
 struct ViewerPipelineState {
+    connects_again: bool,
     connected: bool,
     peer_info: bool,
     initial_display_owner: Option<usize>,
@@ -138,6 +139,9 @@ impl ViewerPipelineUi {
         let state = self.state.0.lock().unwrap();
         (state.recording_status, state.published_frames, state.stall_released.is_some())
     }
+
+    /// Whether the window tries again after the last message.
+    pub(crate) fn connects_again(&self) -> bool { self.state.0.lock().unwrap().connects_again }
 
     pub(crate) fn take_errors(&self) -> Vec<String> {
         std::mem::take(&mut self.state.0.lock().unwrap().errors)
@@ -424,7 +428,8 @@ impl InvokeUiSession for ViewerPipelineUi {
         }
     }
 
-    fn msgbox(&self, msgtype: &str, title: &str, text: &str, _link: &str, _retry: bool) {
+    fn msgbox(&self, msgtype: &str, title: &str, text: &str, _link: &str, retry: bool) {
+        self.update(|state| state.connects_again = retry);
         if msgtype == "error" || msgtype == "custom-error" || msgtype == "connect-password-prompt" {
             self.update(|state| state.record_error(format!("{msgtype}: {title}: {text}")));
         }

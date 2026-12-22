@@ -231,7 +231,9 @@ sessions take no keys.
   destination for up to 14 days. Only cancelling the transfer, or an error of the file itself, removes it. (tested, not yet
   used)
 - Small files are written to the drive in groups. After a power failure, a file that has its name has its content.
-- A file that appears under the same name during a transfer stays, and the new one becomes `name (1)`. (tested)
+- A file that appears under the same name during a transfer stays, and the new one becomes `name (1)`. A transfer that goes on
+  by itself does not replace what was changed at the destination since it began, also after "overwrite all": such a file
+  stays and is named at the end. (tested)
 - A file replaces another one only after a confirmation. A hostile computer cannot choose where a file lands, and it can read
   only files that the user has offered.
 - A transfer as root is safe beside other local accounts: links and temporary files of others are not used.
@@ -246,6 +248,8 @@ sessions take no keys.
 
 - The window cannot show a single folder with more than about 325,000 entries, but it can copy one.
 - A file that a program rewrites in place while it is sent arrives as a mix of both versions, as in any copy.
+- If the receiving computer has an older version, a file that goes on in its middle can replace one that appeared there
+  meanwhile. That version does not tell that there is one.
 - A transfer that is cancelled while there is no connection leaves its unfinished file for up to 14 days.
 - A Windows host refuses a fifth folder listing at the same time (`src/ui_cm_interface.rs`).
 - File names from the other computer are shown as they are. Characters that turn the direction of writing can disguise the ending of

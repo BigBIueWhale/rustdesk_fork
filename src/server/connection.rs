@@ -9822,6 +9822,7 @@ impl Connection {
                                     piece: r.piece.into_option().map(Into::into),
                                     overwrite_detection: od,
                                     total_size: r.total_size,
+                                    age: r.age,
                                     conn_id: self.inner.id(),
                                     generation,
                                 })

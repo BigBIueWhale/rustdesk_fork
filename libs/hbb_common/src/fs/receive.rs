@@ -48,9 +48,18 @@ pub(super) struct Target {
     /// The drive that had `base` when the job began. If it is gone, a directory of another drive with this
     /// path is not where the user wants his files.
     pub(super) drive: Option<u64>,
+    /// The connection of the job, see `Lease`.
+    pub(super) connection: i32,
+    /// When a job began that goes on without its user. What has changed here since then is not replaced.
+    pub(super) since: Option<SystemTime>,
 }
 
 impl Target {
+    /// Whether the user cannot have meant this file when he agreed to replace what is here.
+    pub(super) fn protects(&self, existing: &Existing) -> bool {
+        self.since.map_or(false, |since| existing.is_newer_than(since))
+    }
+
     /// Links are only followed above and in `base`.
     fn open(&self, create: bool) -> io::Result<(Folder, OsString)> {
         let missing = || io::Error::new(io::ErrorKind::InvalidInput, "the destination has no file name");
@@ -82,6 +91,8 @@ impl Existing {
         self.size == file.size && (self.modified == file.modified
             || self.modified >= FAT_BEGINS && self.modified % 2 == 0 && self.modified + 1 == file.modified)
     }
+
+    fn is_newer_than(&self, time: SystemTime) -> bool { self.touched.map_or(true, |touched| touched > time) }
 }
 
 /// The name for a file that finds its own one taken.
@@ -144,27 +155,46 @@ fn open_saved(folder: &Folder, part: &OsStr) -> Option<File> {
 }
 
 /// A part that a job of this process writes. The connection of that job can be lost without a notice, and the
-/// sender connects again. Then the new job takes the part over.
+/// sender connects again. Then the new job asks for the part, and the old one lets go at its next tick, see
+/// `TransferJob::tick`. A job that writes meanwhile is alive and keeps it.
 #[derive(Debug)]
 struct Lease {
     folder: (u64, u64),
     part: OsString,
-    used: std::sync::Mutex<Instant>,
-    is_taken_over: std::sync::atomic::AtomicBool,
+    /// Jobs of the same connection live and die together, so they never ask each other.
+    connection: i32,
+    state: std::sync::Mutex<LeaseState>,
+}
+
+#[derive(Debug)]
+struct LeaseState {
+    used: Instant,
+    claim: Claim,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Claim {
+    None,
+    /// Another job waits for the part.
+    Asked,
+    /// The job that had the part does not touch it any more.
+    Given,
 }
 
 static LEASES: std::sync::Mutex<Vec<std::sync::Weak<Lease>>> = std::sync::Mutex::new(Vec::new());
 
 /// A job that has written nothing for this long can be a dead one.
 const IDLE: Duration = if cfg!(test) { Duration::from_millis(20) } else { Duration::from_secs(2) };
+/// How long a new job waits for the part of another one. Then it starts from the beginning.
+pub(super) const PATIENCE: Duration = Duration::from_millis(IDLE.as_millis() as u64 * 3);
 
 impl Lease {
-    fn new(folder: &Folder, part: &OsStr) -> std::sync::Arc<Self> {
+    fn new(folder: &Folder, part: &OsStr, connection: i32) -> std::sync::Arc<Self> {
         let lease = std::sync::Arc::new(Self {
             folder: folder.identity().unwrap_or_default(),
             part: part.to_owned(),
-            used: std::sync::Mutex::new(Instant::now()),
-            is_taken_over: Default::default(),
+            connection,
+            state: std::sync::Mutex::new(LeaseState { used: Instant::now(), claim: Claim::None }),
         });
         let mut leases = LEASES.lock().unwrap();
         leases.retain(|lease| lease.strong_count() > 0);
@@ -177,21 +207,19 @@ impl Lease {
         LEASES.lock().unwrap().iter().filter_map(std::sync::Weak::upgrade)
             .find(|lease| lease.folder == folder && lease.part == part)
     }
-}
 
-/// Like `open_saved`, but takes the part over from a job that seems to be dead. That job lets go within a
-/// second, see `TransferJob::tick`.
-fn take_saved(folder: &Folder, part: &OsStr) -> Option<File> {
-    let started = Instant::now();
-    loop {
-        if let Some(file) = open_saved(folder, part) { return Some(file); }
-        let lease = Lease::find(folder, part)?;
-        if lease.used.lock().unwrap().elapsed() >= IDLE {
-            lease.is_taken_over.store(true, std::sync::atomic::Ordering::Release);
+    /// Whether the part can become free for a job of `connection`. If that job does not wait any longer, the
+    /// one that has the part keeps it.
+    fn ask(&self, connection: i32, may_wait: bool) -> bool {
+        if self.connection == connection { return false; }
+        let mut state = self.state.lock().unwrap();
+        match state.claim {
+            Claim::Given => return true,
+            _ if !may_wait => state.claim = Claim::None,
+            _ if state.used.elapsed() >= IDLE => state.claim = Claim::Asked,
+            _ => {}
         }
-        if started.elapsed() > IDLE * 3 { return None; }
-        drop(lease);
-        std::thread::sleep(IDLE / 40);
+        may_wait
     }
 }
 
@@ -222,14 +250,18 @@ fn remove_leftovers(folder: &Folder, name: &OsStr) -> io::Result<()> {
     })
 }
 
-/// How many bytes of this file are here already, and what it would replace.
-pub(super) fn inspect(target: &Target, digest: &FileDigest) -> io::Result<(u64, Option<Existing>)> {
+/// How many bytes of this file are here already, and what it would replace. With `may_wait`, it fails with
+/// `WouldBlock` while a job of another connection has the part: ask again soon.
+pub(super) fn inspect(target: &Target, digest: &FileDigest, may_wait: bool) -> io::Result<(u64, Option<Existing>)> {
     let (folder, name) = match target.open(false) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((0, None)),
         opened => opened?,
     };
-    let saved = match take_saved(&folder, &part_name(&name, &part_key(&name, digest))) {
+    let part = part_name(&name, &part_key(&name, digest));
+    let saved = match open_saved(&folder, &part) {
         Some(part) => part.metadata()?.len(),
+        None if Lease::find(&folder, &part).map_or(false, |lease| lease.ask(target.connection, may_wait)) =>
+            return Err(io::ErrorKind::WouldBlock.into()),
         None => 0,
     };
     // The protocol cannot express a later position.
@@ -268,9 +300,10 @@ impl Incoming {
         for part in [known, random_part_name(&name), random_part_name(OsStr::new(""))] {
             match folder.create_file(&part) {
                 Ok(file) => {
-                    let lease = Lease::new(&folder, &part);
+                    let lease = Lease::new(&folder, &part, target.connection);
+                    let replaces = existing.as_ref().map_or(false, |existing| !target.protects(existing));
                     let incoming = Self { folder, name, part, file, resumable: digest.size > 0,
-                        replaces: existing.is_some(), cleans: first_in_folder, lease, finished: false };
+                        replaces, cleans: first_in_folder, lease, finished: false };
                     super::try_lock(&incoming.file);
                     // Whoever may not read the old file may not read the new one while it arrives.
                     if let Some(mode) = existing.and_then(|existing| existing.mode) {
@@ -304,16 +337,16 @@ impl Incoming {
                 "cannot continue after {offset} bytes: {available} of {} have arrived", digest.size)));
         }
         // The user has agreed to replace the file that was there when the part began. A newer one stays.
-        let written = super::folder::touched(&file.metadata()?).ok_or(io::ErrorKind::Unsupported)?;
-        let replaces = Self::is_older(folder.existing(&name)?.as_ref(), written);
-        let lease = Lease::new(&folder, &part);
+        let began = file.metadata()?.created().ok().or(target.since);
+        let replaces = Self::may_replace(folder.existing(&name)?.as_ref(), began);
+        let lease = Lease::new(&folder, &part, target.connection);
         Ok(Self { folder, name, part, file, resumable: true, replaces, cleans: true, lease, finished: false })
     }
 
-    /// Whether there is a file that was there already when the part was written last. Some filesystems count
-    /// in steps of two seconds.
-    fn is_older(existing: Option<&Existing>, written: SystemTime) -> bool {
-        existing.map_or(false, |existing| existing.touched.map_or(true, |time| time <= written + Duration::from_secs(2)))
+    /// Whether there is a file that was there already when the part began. Not every filesystem knows when that
+    /// was. If the job does not know it either, its user has been asked just now.
+    fn may_replace(existing: Option<&Existing>, began: Option<SystemTime>) -> bool {
+        existing.map_or(false, |existing| began.map_or(true, |began| !existing.is_newer_than(began)))
     }
 
     /// The drive with the folder that the user has selected.
@@ -336,10 +369,21 @@ impl Incoming {
             "the file is too large for this drive: {size} bytes")))
     }
 
-    pub(super) fn touch(&self) { *self.lease.used.lock().unwrap() = Instant::now(); }
+    /// The job of this file is alive.
+    pub(super) fn touch(&self) {
+        let mut state = self.lease.state.lock().unwrap();
+        state.used = Instant::now();
+        if state.claim == Claim::Asked { state.claim = Claim::None; }
+    }
 
-    /// Another job goes on with this file.
-    pub(super) fn is_taken_over(&self) -> bool { self.lease.is_taken_over.load(std::sync::atomic::Ordering::Acquire) }
+    /// Whether another job waits for this file. Then it gets the part, and this job must drop it.
+    pub(super) fn gives_way(&self) -> bool {
+        let mut state = self.lease.state.lock().unwrap();
+        if state.claim == Claim::Asked { state.claim = Claim::Given; }
+        state.claim == Claim::Given
+    }
+
+    fn is_given_away(&self) -> bool { self.lease.state.lock().unwrap().claim == Claim::Given }
 
     /// The whole file has arrived. It is not saved yet.
     pub(super) fn complete(&self, size: u64, modified: Option<filetime::FileTime>) -> io::Result<()> {
@@ -406,7 +450,7 @@ impl Incoming {
 
     /// Removes what has arrived.
     pub(super) fn discard(mut self) -> io::Result<()> {
-        if self.finished || self.is_taken_over() { return Ok(()); }
+        if self.finished || self.is_given_away() { return Ok(()); }
         self.finished = true;
         self.folder.remove(&self.part, &self.file)
     }
@@ -519,7 +563,7 @@ impl Drop for Incoming {
     fn drop(&mut self) {
         // The connection was lost. Another attempt continues what has arrived.
         let arrived = || self.file.metadata().map_or(false, |part| part.len() > 0);
-        if self.finished || self.is_taken_over() || self.resumable && arrived() { return; }
+        if self.finished || self.is_given_away() || self.resumable && arrived() { return; }
         if let Err(error) = self.folder.remove(&self.part, &self.file) {
             log::warn!("cannot remove the part of a received file: {error}");
         }
@@ -553,10 +597,12 @@ mod tests {
 
         /// A single file in this directory.
         fn file(&self, name: &str) -> Target {
-            Target { base: self.0.join(name), name: String::new(), drive: None }
+            Target { base: self.0.join(name), name: String::new(), drive: None, connection: 1, since: None }
         }
 
-        fn below(&self, name: &str) -> Target { Target { base: self.0.clone(), name: name.to_owned(), drive: None } }
+        fn below(&self, name: &str) -> Target {
+            Target { base: self.0.clone(), name: name.to_owned(), drive: None, connection: 1, since: None }
+        }
 
         fn part(&self, name: &str) -> PathBuf {
             let name = OsStr::new(name);
@@ -614,7 +660,7 @@ mod tests {
         assert!(std::fs::symlink_metadata(dir.0.join("file")).unwrap().is_file());
         assert_eq!(std::fs::read(dir.0.join("other")).unwrap(), b"untouched");
         std::fs::create_dir(dir.0.join("folder")).unwrap();
-        assert!(inspect(&dir.file("folder"), &DIGEST).is_err() && receive(&dir.file("folder"), b"abcdef").is_err());
+        assert!(inspect(&dir.file("folder"), &DIGEST, false).is_err() && receive(&dir.file("folder"), b"abcdef").is_err());
         assert_eq!(dir.names(), ["file", "folder", "other"]);
     }
 
@@ -625,7 +671,7 @@ mod tests {
         symlink("real", dir.0.join("relative")).unwrap();
         symlink(dir.0.join("relative/sub"), dir.0.join("absolute")).unwrap();
         for (base, name) in [("relative", "one"), ("absolute", "two"), ("real/../absolute", "three")] {
-            receive(&Target { base: dir.0.join(base), name: name.to_owned(), drive: None }, b"abcdef").unwrap();
+            receive(&Target { base: dir.0.join(base), ..dir.below(name) }, b"abcdef").unwrap();
         }
         receive(&dir.file("absolute/four"), b"abcdef").unwrap();
         assert!(dir.0.join("real/one").is_file());
@@ -642,17 +688,17 @@ mod tests {
     fn an_interrupted_file_continues_only_as_the_same_file() {
         let dir = Dir::new();
         let target = dir.file("file");
-        assert!(matches!(inspect(&target, &DIGEST).unwrap(), (0, None)));
+        assert!(matches!(inspect(&target, &DIGEST, false).unwrap(), (0, None)));
         interrupt(&target);
-        assert_eq!(inspect(&target, &DIGEST).unwrap().0, 3);
+        assert_eq!(inspect(&target, &DIGEST, false).unwrap().0, 3);
         for other in [FileDigest { size: 7, ..DIGEST }, FileDigest { modified: 1, ..DIGEST }] {
-            assert_eq!(inspect(&target, &other).unwrap().0, 0);
+            assert_eq!(inspect(&target, &other, false).unwrap().0, 0);
             assert!(Incoming::resume(&target, &other, 3).is_err());
         }
         assert!(Incoming::resume(&target, &DIGEST, 4).is_err());
         let mut incoming = Incoming::resume(&target, &DIGEST, 3).unwrap();
         // Nobody else can continue it meanwhile.
-        assert_eq!(inspect(&target, &DIGEST).unwrap().0, 0);
+        assert_eq!(inspect(&target, &DIGEST, false).unwrap().0, 0);
         incoming.stream(3).unwrap().write_all(b"def").unwrap();
         incoming.finish(6, time()).unwrap();
         assert_eq!((dir.names(), std::fs::read(dir.0.join("file")).unwrap()), (vec!["file".to_owned()], b"abcdef".to_vec()));
@@ -675,7 +721,7 @@ mod tests {
             incoming.stream(0).unwrap().set_len(5 << 30).unwrap();
             incoming
         });
-        assert_eq!(inspect(&dir.file("file"), &digest).unwrap().0, u64::from(u32::MAX));
+        assert_eq!(inspect(&dir.file("file"), &digest, false).unwrap().0, u64::from(u32::MAX));
         assert!(Incoming::resume(&dir.file("file"), &digest, u32::MAX.into()).is_ok());
     }
 
@@ -698,7 +744,7 @@ mod tests {
             }
             let identity = || std::fs::symlink_metadata(&part).map(|m| (m.ino(), m.mode(), m.nlink())).unwrap();
             let before = identity();
-            assert_eq!(inspect(&dir.file("file"), &DIGEST).unwrap().0, 0, "{kind}");
+            assert_eq!(inspect(&dir.file("file"), &DIGEST, false).unwrap().0, 0, "{kind}");
             assert!(Incoming::resume(&dir.file("file"), &DIGEST, 3).is_err(), "{kind}");
             receive(&dir.file("file"), b"abcdef").unwrap();
             assert_eq!(identity(), before, "{kind}");
@@ -859,23 +905,33 @@ mod tests {
     #[test]
     fn a_file_that_came_during_an_interruption_stays() {
         let dir = Dir::new();
-        let target = dir.file("file");
         for comes in [false, true] {
             std::fs::write(dir.0.join("file"), b"old").unwrap();
+            let target = Target { since: Some(SystemTime::now()), ..dir.file("file") };
             // The user agrees to lose the old file, and the connection is lost.
             interrupt(&target);
+            std::thread::sleep(Duration::from_millis(20));
             if comes {
                 // Its time is that of an old file, but it is here only now.
                 std::fs::write(dir.0.join("other"), b"mine").unwrap();
                 filetime::set_file_mtime(dir.0.join("other"), filetime::FileTime::from_unix_time(1_600_000_000, 0)).unwrap();
                 std::fs::rename(dir.0.join("other"), dir.0.join("file")).unwrap();
-                // The clock of the filesystem has seconds here.
-                filetime::set_file_mtime(dir.part("file"), filetime::FileTime::from_unix_time(1_500_000_000, 0)).unwrap();
             }
-            let mut incoming = Incoming::resume(&target, &DIGEST, 3).unwrap();
-            if comes { incoming.replaces = Incoming::is_older(Some(&incoming.folder.existing(OsStr::new("file")).unwrap().unwrap()), SystemTime::UNIX_EPOCH); }
+            // The first attempt has written for some time after that.
+            std::thread::sleep(Duration::from_millis(20));
+            std::fs::OpenOptions::new().write(true).open(dir.part("file")).unwrap().write_all(b"abc").unwrap();
+            let incoming = Incoming::resume(&target, &DIGEST, 3).unwrap();
+            // Not every filesystem knows when the part began. Then the job does.
+            let existing = incoming.folder.existing(OsStr::new("file")).unwrap();
+            assert_eq!(Incoming::may_replace(existing.as_ref(), target.since), !comes);
+            assert_eq!(target.protects(&existing.unwrap()), comes);
             incoming.stream(3).unwrap().write_all(b"def").unwrap();
+            let mut incoming = incoming;
             assert_eq!(incoming.finish(6, time()).unwrap(), comes.then(|| "file (1)".into()));
+            if comes {
+                // What arrived earlier cannot be continued, and the file starts over.
+                assert_eq!(receive(&target, b"ABCDEF").unwrap(), Some("file (2)".into()));
+            }
         }
         assert_eq!(std::fs::read(dir.0.join("file")).unwrap(), b"mine");
         assert_eq!(std::fs::read(dir.0.join("file (1)")).unwrap(), b"abcdef");
@@ -885,28 +941,31 @@ mod tests {
     fn a_part_moves_from_a_dead_job_to_the_next_one() {
         let dir = Dir::new();
         let target = dir.file("file");
-        let dead = Incoming::create(&target, &DIGEST, true).unwrap();
-        dead.stream(0).unwrap().write_all(b"abc").unwrap();
-        // As long as it writes, nobody takes the part away.
-        let started = Instant::now();
-        let busy = std::thread::scope(|scope| {
-            let inspected = scope.spawn(|| inspect(&target, &DIGEST).unwrap().0);
-            while !inspected.is_finished() { dead.touch(); std::thread::sleep(Duration::from_millis(1)); }
-            inspected.join().unwrap()
-        });
-        assert_eq!((busy, dead.is_taken_over()), (0, false));
-        assert!(started.elapsed() >= IDLE * 3);
-        let saved = std::thread::scope(|scope| {
-            let inspected = scope.spawn(|| inspect(&target, &DIGEST).unwrap().0);
-            while !dead.is_taken_over() { std::thread::sleep(Duration::from_millis(1)); }
-            // What the tick of its job does.
-            dead.discard().unwrap();
-            inspected.join().unwrap()
-        });
-        assert_eq!(saved, 3);
-        let mut next = Incoming::resume(&target, &DIGEST, 3).unwrap();
-        next.stream(3).unwrap().write_all(b"def").unwrap();
-        next.finish(6, time()).unwrap();
+        let next = Target { connection: 2, ..target.clone() };
+        // How much is here, if the answer does not have to wait.
+        let ask = |target: &Target, may_wait| match inspect(target, &DIGEST, may_wait) {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => None,
+            found => Some(found.unwrap().0),
+        };
+        let first = Incoming::create(&target, &DIGEST, true).unwrap();
+        first.stream(0).unwrap().write_all(b"abc").unwrap();
+        std::thread::sleep(IDLE * 2);
+        // A job of the same connection does not ask for it. So this one is alive, too.
+        assert_eq!((ask(&target, true), first.gives_way()), (Some(0), false));
+        // It writes again.
+        assert_eq!(ask(&next, true), None);
+        first.touch();
+        assert!(!first.gives_way());
+        // The other job has waited long enough.
+        std::thread::sleep(IDLE * 2);
+        assert_eq!((ask(&next, true), ask(&next, false), first.gives_way()), (None, Some(0), false));
+        // Nothing happens before its next tick.
+        assert_eq!((ask(&next, true), first.gives_way(), ask(&next, false)), (None, true, None));
+        first.discard().unwrap();
+        assert_eq!(ask(&next, true), Some(3));
+        let mut incoming = Incoming::resume(&next, &DIGEST, 3).unwrap();
+        incoming.stream(3).unwrap().write_all(b"def").unwrap();
+        incoming.finish(6, time()).unwrap();
         assert_eq!((dir.names(), std::fs::read(dir.0.join("file")).unwrap()), (vec!["file".to_owned()], b"abcdef".to_vec()));
     }
 

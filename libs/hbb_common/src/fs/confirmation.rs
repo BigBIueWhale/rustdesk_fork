@@ -345,7 +345,7 @@ mod tests {
             let target = directory.0.join("received.zip");
             std::fs::write(&target, b"original").unwrap();
             // What a lost connection leaves.
-            let incoming = Incoming::create(&Target { base: directory.0.clone(), name: "received.zip".to_owned(), drive: None },
+            let incoming = Incoming::create(&Target { base: directory.0.clone(), name: "received.zip".to_owned(), drive: None, connection: 0, since: None },
                 &FileDigest { size, modified: 31 }, true).unwrap();
             let mut stream = incoming.stream(0).unwrap();
             if large { stream.set_len(offset).unwrap(); }

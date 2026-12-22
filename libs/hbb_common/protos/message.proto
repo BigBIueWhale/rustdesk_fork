@@ -574,6 +574,9 @@ message FileTransferReceiveRequest {
   int32 file_num = 4;
   uint64 total_size = 5;
   FileListPiece piece = 6;
+  // For a job that goes on by itself: how many milliseconds ago it began. What has changed at the receiver
+  // since then is not replaced.
+  uint64 age = 7;
 }
 
 message FileRemoveDir {

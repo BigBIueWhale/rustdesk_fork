@@ -5947,13 +5947,18 @@ impl PeerConfig {
     }
 
     pub fn set_transfer(id: &str, transfer: &TransferSerde) -> crate::ResultType<()> {
+        Self::change_transfer(id, |saved| *saved = transfer.clone()).map(|_| ())
+    }
+
+    /// Another window can save the list at the same time, so this reads and writes it in one step.
+    pub fn change_transfer(id: &str, change: impl FnOnce(&mut TransferSerde)) -> crate::ResultType<TransferSerde> {
         let _order = PEER_STORE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut config = Self::load_for_write(id)?;
-        if config.transfer == *transfer {
-            return Ok(());
-        }
-        config.transfer = transfer.clone();
-        config.store_all(id)
+        let before = config.transfer.clone();
+        change(&mut config.transfer);
+        let after = config.transfer.clone();
+        if after != before { config.store_all(id)?; }
+        Ok(after)
     }
 
     pub fn add_port_forward(

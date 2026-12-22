@@ -3,7 +3,7 @@ use clap::{Arg, ArgAction, Command};
 pub fn command() -> Command {
     Command::new("rustdesk")
         .version(crate::VERSION)
-        .author("Purslane Ltd<info@rustdesk.com>")
+        .author("Purslane Ltd. and contributors")
         .about("RustDesk command line tool")
         .arg(
             Arg::new("port-forward")

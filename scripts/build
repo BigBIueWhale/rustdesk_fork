@@ -172,6 +172,8 @@ mkdir /tmp/apk; cd /tmp/apk; unzip -q /tmp/signed.apk 'classes*.dex'; "$OLDPWD/d
 
 
 def check_file(path, digest, algorithm="sha256"):
+    if not path.exists():
+        sys.exit(f"build: {path} is missing; scripts/README.md says under \"The first time\" where it comes from")
     with open(path, "rb") as stream:
         if hashlib.file_digest(stream, algorithm).hexdigest() != digest:
             sys.exit(f"build: {path} differs from its pin")
@@ -196,10 +198,9 @@ def checked_inputs():
     python = ["/usr/bin/python3", "-I", "-S"]
     subprocess.run([*python, SCRIPTS / "online-input-provenance.py", "verify-subtree", "--tree", INPUTS / "cargo-vendor",
                     "--expected", PINS["SHA256_CARGO_VENDOR_CLOSURE_V1"]], check=True, stdout=subprocess.DEVNULL)
-    receipt = subprocess.run([*python, SCRIPTS / "online-pub-cache-output.py", "check-complete", "--online",
-                              PUB_CACHE.parent, "--uid", str(os.getuid()), "--gid", str(os.getgid())],
-                             check=True, stdout=subprocess.PIPE, text=True).stdout
-    if receipt != f"sha256={PUB_CACHE_SHA256}\n":
+    found = subprocess.run([*python, "-B", SCRIPTS / "pub-cache-digest.py", PUB_CACHE], check=True, stdout=subprocess.PIPE,
+                           text=True).stdout.strip()
+    if found != PUB_CACHE_SHA256:
         sys.exit(f"build: {PUB_CACHE} differs from its pin")
     mounts = ["--tmpfs", "/online"]
     for name in ("cargo-vendor", *files, *archives.values()):
@@ -476,7 +477,7 @@ def main():
     if kind not in allowed or options - allowed[kind]:
         sys.exit(__doc__)
     os.umask(0o022)
-    fast.queue.storage_device()  # Refuses when the SSD is not mounted.
+    fast.queue.check_storage()
     if kind == "android-key":
         return make_final_key()
     key = FINAL_KEY if "--final-key" in options else TEST_KEY

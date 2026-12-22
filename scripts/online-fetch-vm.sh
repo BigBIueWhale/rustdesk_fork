@@ -36,16 +36,15 @@ case "$#:${1:-}" in
     1:--maintenance-acquire-verifier-media-kernel|\
     1:--maintenance-stage-pa-runtime-candidate|\
     1:--maintenance-stage-polkit-runtime-candidate|\
-    1:--build-deb-builder-image|1:--build-android-builder-image|1:--build-win-helper-image|\
+    1:--build-deb-builder-image|1:--build-android-builder-image|\
     1:--build-devcheck-image|1:--build-apple-check-image|\
     1:--devcheck-image|1:--apple-check-image|\
-    1:--maintenance-print-online-closure|1:--maintenance-print-cargo-vendor-candidate|\
-    1:--maintenance-write-online-closure|\
-    1:--verify-offline-inputs|1:--debian-systemd-smoke-image)
+    1:--maintenance-print-cargo-vendor-candidate|\
+    1:--debian-systemd-smoke-image)
         REQUEST=$1
         ;;
     *)
-        printf 'usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--self-test-vm-authority|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--next-rust|--windows-evaluation-media|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--build-ROLE-image|--devcheck-image|--apple-check-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]\n' >&2
+        printf 'usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--self-test-vm-authority|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--next-rust|--windows-evaluation-media|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--build-ROLE-image|--devcheck-image|--apple-check-image|--maintenance-print-cargo-vendor-candidate|--debian-systemd-smoke-image]\n' >&2
         exit 2
         ;;
 esac
@@ -100,6 +99,12 @@ elif [ "$REQUEST" = --flutter-inputs ]; then
     readonly OVERLAY_SIZE=16G
     readonly VM_MEMORY=8192
     ONLINE_GROWTH_GIB=6
+elif [ "$REQUEST" = __full__ ] || [ "$REQUEST" = --android-build-inputs ]; then
+    # The same, and the two images with the compilers are unpacked on the guest's disk.
+    readonly VM_TIMEOUT_SECONDS=14400
+    readonly OVERLAY_SIZE=24G
+    readonly VM_MEMORY=8192
+    ONLINE_GROWTH_GIB=10
 elif [ "$REQUEST" = --rust-test-inputs ]; then
     # Cargo's downloads and the toolchain are on the guest's disk, about 4 GiB.
     readonly VM_TIMEOUT_SECONDS=7200
@@ -145,13 +150,6 @@ else
     readonly VM_TIMEOUT_SECONDS=43200
     readonly OVERLAY_SIZE=64G
     readonly VM_MEMORY=20480
-    if [ "$REQUEST" = __full__ ]; then
-        # All inputs together stay below 26 GiB. Count what is not there yet.
-        online_present_gib="$(/usr/bin/du -s --block-size=1G -- "$PROJECT_STORAGE/online/inputs" | /usr/bin/awk '{ print $1 }')"
-        [[ "$online_present_gib" =~ ^[0-9]+$ ]] \
-            || { echo 'online-fetch VM: cannot measure online/inputs' >&2; exit 1; }
-        ONLINE_GROWTH_GIB=$((online_present_gib < 25 ? 26 - online_present_gib : 1))
-    fi
 fi
 readonly ONLINE_GROWTH_GIB
 
@@ -180,6 +178,22 @@ VM_ELAPSED_SECONDS=
 fail() {
     printf 'online-fetch VM: %s\n' "$*" >&2
     exit 1
+}
+
+# Say what went wrong inside the VM, without control characters. Only if nothing there names a cause, show how the VM ended.
+fail_in_vm() {
+    local cause
+    cause=$({
+        /usr/bin/grep -a 'online-fetch acquisition VM: ' "$SERIAL_LOG" | /usr/bin/tail -n 5
+        [ ! -f "$RESULT_EXPORT/transaction.stderr" ] || [ -L "$RESULT_EXPORT/transaction.stderr" ] \
+            || /usr/bin/tail -c 8192 -- "$RESULT_EXPORT/transaction.stderr" | /usr/bin/tail -n 30
+    } 2>/dev/null | /usr/bin/sed 's/\x1b\[[0-9;]*m//g' | LC_ALL=C /usr/bin/tr -cd '\n\t -~') || :
+    if [ -n "$cause" ]; then
+        printf 'online-fetch VM: what the VM said about it:\n%s\n' "$cause" >&2
+    else
+        /usr/bin/tail -n 240 "$SERIAL_LOG" >&2
+    fi
+    fail "$1"
 }
 
 source "$SCRIPT_DIR/vm-transient-storage.sh"
@@ -218,11 +232,11 @@ reserve_verifier_run() {
         || fail 'another verifier run is active or reserving'
     for entry in "/proc/$$/fd/$parent_descriptor"/run.*; do
         [ -e "$entry" ] || [ -L "$entry" ] || continue
-        fail "earlier verifier run remains: $INPUT_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/README.md describes"
+        fail "earlier verifier run remains: $INPUT_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/VMS.md describes"
     done
     for entry in "/proc/$$/fd/$descriptor"/run.*; do
         [ -e "$entry" ] || [ -L "$entry" ] || continue
-        fail "earlier verifier run remains: $RUN_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/README.md describes"
+        fail "earlier verifier run remains: $RUN_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/VMS.md describes"
     done
     allocated=$(/usr/bin/mktemp -d "/proc/$$/fd/$descriptor/run.XXXXXXXXXX") \
         || fail 'cannot create the private acquisition-VM run'
@@ -468,7 +482,7 @@ cleanup() {
             vm_keep_failed_run || cleanup_failed=1
         fi
         [ "$cleanup_failed" -eq 0 ] \
-            || printf 'online-fetch VM: cleanup is uncertain; %s blocks new runs until it is recovered (scripts/README.md, "Interrupted runs")\n' "$RUN" >&2
+            || printf 'online-fetch VM: cleanup is uncertain; %s blocks new runs until it is recovered (scripts/VMS.md, "Interrupted runs")\n' "$RUN" >&2
     elif [ -n "$RUN" ]; then
         cleanup_failed=1
     fi
@@ -512,16 +526,14 @@ SOURCE_COMMIT=
 SOURCE_TREE=
 admit_source() {
     local earlier=$SOURCE_COMMIT unwatched_sources source
-    [ "$(git_closed -C "$REPO_ROOT" symbolic-ref --quiet HEAD)" = refs/heads/master ] \
-        || fail 'online acquisition requires the one checked-out master authority'
+    ! has_worktrees || [ "$(git_closed -C "$REPO_ROOT" symbolic-ref --quiet HEAD)" = refs/heads/master ] \
+        || fail 'of several worktrees only the one on master downloads, because all of them read the result'
     SOURCE_COMMIT="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{commit}')" \
         || fail 'cannot resolve the acquisition source commit'
     SOURCE_TREE="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{tree}')" \
         || fail 'cannot resolve the acquisition source tree'
-    [ "$SOURCE_COMMIT" = "$(git_closed -C "$REPO_ROOT" rev-parse --verify refs/heads/master)" ] \
-        || fail 'checked-out source differs from master'
     [ -z "$(git_closed -C "$REPO_ROOT" status --porcelain=v1 --untracked-files=all)" ] \
-        || fail 'online acquisition requires a clean source tree'
+        || fail 'commit your changes first, on any branch: the VM gets the files of a commit'
     [ -z "$(git_closed -C "$REPO_ROOT" for-each-ref --format='%(refname)' refs/replace)" ] \
         || fail 'Git replacement refs are forbidden'
     [ "${earlier:-$SOURCE_COMMIT}" = "$SOURCE_COMMIT" ] \
@@ -750,7 +762,7 @@ ONLINE_EXPORT_ID="$(/usr/bin/stat -c '%d:%i' -- "$CACHE_EXPORT/inputs")"
 SYSTEMD_EXPORT_ID="$(/usr/bin/stat -c '%d:%i' -- "$SYSTEMD_EXPORT")"
 RESULT_EXPORT_ID="$(/usr/bin/stat -c '%d:%i' -- "$RESULT_EXPORT")"
 
-vm_source_command git_closed -C "$REPO_ROOT" bundle create "$SOURCE_BUNDLE" refs/heads/master \
+vm_source_command git_closed -C "$REPO_ROOT" bundle create "$SOURCE_BUNDLE" HEAD \
     || fail 'cannot create the exact committed acquisition source bundle'
 git_closed -C "$REPO_ROOT" bundle verify "$SOURCE_BUNDLE" >/dev/null \
     || fail 'acquisition source bundle verification failed'
@@ -949,7 +961,7 @@ CAPTURE_START=
 # The supervisor gave up before it let the guest run.
 [ "$vm_status" -ne 75 ] || vm_refuse 75
 [ "$vm_status" -eq 0 ] \
-    || { /usr/bin/tail -n 240 "$SERIAL_LOG" >&2; fail "acquisition VM exited with status $vm_status"; }
+    || fail_in_vm "acquisition VM exited with status $vm_status"
 [ "$capture_status" -eq 0 ] || fail "bounded serial capture exited with status $capture_status"
 for index in "${!VIRTIOFSD_PIDS[@]}"; do
     virtiofsd_pid=${VIRTIOFSD_PIDS[index]}
@@ -1024,9 +1036,9 @@ if [ "$MODE" = authority-smoke ]; then
 fi
 /usr/bin/grep -Fq \
     "ONLINE_FETCH_VM_GUEST=pass uid=$HOST_UID gid=$HOST_GID source=$SOURCE_COMMIT network=qemu-user-only hostfwd=absent udp=denied docker=guest-unix image_store=containerd buildkit=guest-unix git=pinned-deb cache=virtiofs-atomic nofile=524544 result=16MiB cleanup=joined" \
-    "$SERIAL_LOG" || { /usr/bin/tail -n 240 "$SERIAL_LOG" >&2; fail 'guest completion receipt is absent'; }
+    "$SERIAL_LOG" || fail_in_vm 'guest completion receipt is absent'
 /usr/bin/grep -Fq 'ONLINE_FETCH_VM_CLOUD_INIT=pass' "$SERIAL_LOG" \
-    || { /usr/bin/tail -n 240 "$SERIAL_LOG" >&2; fail 'cloud-init completion receipt is absent'; }
+    || fail_in_vm 'cloud-init completion receipt is absent'
 [ -f "$RESULT_EXPORT/transaction.stdout" ] && [ ! -L "$RESULT_EXPORT/transaction.stdout" ] \
     && [ "$(/usr/bin/stat -c '%u:%g:%h' -- "$RESULT_EXPORT/transaction.stdout")" = "$HOST_UID:$HOST_GID:1" ] \
     && [ "$(/usr/bin/stat -c '%s' -- "$RESULT_EXPORT/transaction.stdout")" -le 16777216 ] \

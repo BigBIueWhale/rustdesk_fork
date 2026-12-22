@@ -27,7 +27,11 @@ APP_NAME_IDENTIFIER_RE = re.compile(r"^[A-Za-z](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])
 # can ever reach the .msi bytes even on an unexpected code path (R-B2).
 g_build_date = ""
 
-# Replace the following links with your own in the custom arp properties.
+MAKER = "RustDesk Hardened Fork"
+SOURCE_URL = "https://github.com/BigBIueWhale/rustdesk_fork"
+ORIGINAL_URL = "https://github.com/rustdesk/rustdesk"
+
+# What Windows shows about an installed program. The original project does not help with this one.
 # https://learn.microsoft.com/en-us/windows/win32/msi/property-reference
 g_arpsystemcomponent = {
     "Comments": {
@@ -37,15 +41,15 @@ g_arpsystemcomponent = {
     },
     "Contact": {
         "msi": "ARPCONTACT",
-        "v": "https://github.com/rustdesk/rustdesk",
+        "v": SOURCE_URL,
     },
     "HelpLink": {
         "msi": "ARPHELPLINK",
-        "v": "https://github.com/rustdesk/rustdesk/issues/",
+        "v": SOURCE_URL,
     },
     "ReadMe": {
         "msi": "ARPREADME",
-        "v": "https://github.com/rustdesk/rustdesk",
+        "v": SOURCE_URL,
     },
 }
 
@@ -97,7 +101,7 @@ def make_parser():
         "-m",
         "--manufacturer",
         type=str,
-        default="PURSLANE",
+        default=MAKER,
         help="The app manufacturer.",
     )
     return parser
@@ -482,17 +486,23 @@ def init_global_vars(dist_dir, app_name):
     return True
 
 
-def update_license_file(app_name):
-    if app_name == "RustDesk":
-        return
-    license_file = Path(sys.argv[0]).parent.joinpath("Package/License.rtf")
-    with open(license_file, "r", encoding="utf-8") as f:
-        license_content = f.read()
-    license_content = license_content.replace("website rustdesk.com and other ", "")
-    license_content = license_content.replace("RustDesk", app_name)
-    license_content = re.sub("Purslane Ltd", app_name, license_content, flags=re.IGNORECASE)
-    with open(license_file, "w", encoding="utf-8") as f:
-        f.write(license_content)
+def write_license_page():
+    """The page that setup shows: what this is, and LICENCE as it lies in the repository."""
+    about = f"""{MAKER}
+
+This is a changed version of RustDesk, {ORIGINAL_URL}, Copyright \u00a9 Purslane Ltd. and contributors. It does not belong to the RustDesk project and is not endorsed by it.
+
+You may use, change and pass on this program under the GNU Affero General Public License, which follows. There is no warranty. The source code is at {SOURCE_URL}.
+
+
+"""
+    text = about + (REPO_ROOT / "LICENCE").read_text(encoding="utf-8")
+    for special in "\\{}":
+        text = text.replace(special, "\\" + special)
+    # RTF is ASCII. It names other characters by their number, with a replacement for old readers.
+    text = "".join(c if ord(c) < 128 else f"\\u{ord(c)}?" for c in text)
+    page = "{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Tahoma;}}\\f0\\fs16\n" + text.replace("\n", "\\par\n") + "}\n"
+    Path(sys.argv[0]).parent.joinpath("Package/License.rtf").write_text(page, encoding="ascii", newline="\n")
 
 
 def replace_component_guids_in_wxs():
@@ -538,7 +548,7 @@ if __name__ == "__main__":
     if not init_global_vars(dist_dir, app_name):
         sys.exit(-1)
 
-    update_license_file(app_name)
+    write_license_page()
 
     if not gen_pre_vars(args, dist_dir):
         sys.exit(-1)

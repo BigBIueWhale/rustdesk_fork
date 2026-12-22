@@ -3,7 +3,9 @@
 This guide covers computers. For a phone that is to be controlled, see [ANDROID-SERVER.md](ANDROID-SERVER.md). Before you install a
 package, [check it](RELEASE-VERIFICATION.md).
 
-The same package is needed on both sides. The computer that you want to reach is called *host* here, the one in front of you *viewer*.
+The program is needed on both sides, best in the same version; `hardened.1` and later ones work together
+[with some limits](RELEASE-NOTES.md#while-not-all-are-updated). The computer that you want to reach is called *host* here, the one in front of
+you *viewer*.
 
 ## Debian and Ubuntu
 
@@ -16,7 +18,8 @@ The first command installs the program and starts its service, now and at every 
 password that opens this computer. **Until a password is set, nothing listens.** From a script, use `sudo rustdesk --password-stdin` and
 send the password to its standard input, never as an argument.
 
-Give each computer its own long password. Whoever knows it has the whole computer. A password that is easy to guess is refused, with the
+Give each computer its own long password. Whoever knows it has the whole computer. If two have the same, somebody on the line can lead you to
+the one when you want the other, and neither of you notices. A password that is easy to guess is refused, with the
 reason and an example of a good one; one that is in use already keeps working.
 
 **The desktop can run on Xorg or on Wayland.** On Wayland, picture and keys go through the kernel, so the login screen and the lock screen
@@ -29,6 +32,7 @@ seconds whether it works with your graphics card. With an NVIDIA card, `nvidia_d
 the window of the program.
 
 - The original RustDesk has to be uninstalled first. The two do not install over each other.
+- `hardened.1` to `.6` are replaced only by the setup program, not by the MSI ([what happens then](RELEASE-NOTES.md#windows)).
 - `rustdesk-setup.exe --silent-install` asks nothing and returns 0 for success, 3010 if Windows has to be restarted to finish, and
   another number for a failure. It never restarts Windows itself.
 
@@ -55,10 +59,12 @@ It is made to stand in the open internet. A firewall that lets in only addresses
    ```
 
    It takes effect at once, and open sessions go on. If another program has the port, nothing changes.
-3. Connect from another computer, now with the port in the address, as in `203.0.113.7:4443`.
+3. Connect from outside of your network, over a mobile phone for example, now with the port in the address, as in `203.0.113.7:4443`.
 
 Until somebody has logged in that way, the former port stays open too. So you can change the port from afar, and a firewall that you forgot
-does not lock you out. After that login, the former port closes. `rustdesk --port` alone shows how it stands.
+does not lock you out. A login from the same network, a VPN or a container does not count, because it does not pass the router. Routers treat IPv4 and
+IPv6 apart, so a host that has both waits for a login over each of them. If one of them never comes, enter the command once more, and the
+former port closes at once. `rustdesk --port` alone shows how it stands and what is still missing.
 
 ## Connect
 
@@ -89,6 +95,9 @@ Install the new package in the same way, also in the RustDesk terminal over a co
 finished; a few seconds later the new one starts and the viewer connects again. If the connection breaks on the way, repeat the command.
 After a power cut, `apt` may ask for `sudo dpkg --configure -a` first.
 
+On Ubuntu, a double click on the package only installs RustDesk where it is not there yet. It does not update: the App Center shows the number of
+the new version and "Installed", and the old one stays. Use `apt`.
+
 **From 1.4.7-hardened.6 or older.** These versions end everything in their own terminal when they are updated. `apt` notices that and starts
 the update once more outside of it; `sudo journalctl -u rustdesk-update` shows what it has said. `dpkg -i`, or `apt` on a system without
 `apt-utils`, would die halfway, and nobody could connect until a restart. After such an attempt, or to avoid it, with the full path of the file:
@@ -98,7 +107,8 @@ sudo systemd-run --collect --unit=rustdesk-update sh -c 'dpkg --configure -a; ap
 ```
 
 The passwords go with the update. In these versions, each account had one of its own, which opened only the desktop of this account. They go
-on like that: at the desktop of an account, connect with its password. Set a new one as soon as you can:
+on like that: at the desktop of an account, connect with its password. After a restart, mostly nobody can connect until somebody has logged in
+at the computer itself. So set a new one before that:
 
 ```sh
 sudo rustdesk --password
@@ -131,3 +141,37 @@ manager runs; stop it yourself before you update or remove the package.
 
 *Without installation*, under your own account: start `rustdesk --server` with `DISPLAY` and `XAUTHORITY` of the X server that it should
 show, for example below a supervisor of your own, and set its password with `rustdesk --password` under the same account.
+
+## In a container
+
+This is for a desktop with an X server of its own in a container, without systemd. There is no service then: the ordinary account that owns the
+desktop runs the server itself. The examples are for Docker, with `desktop` as the name of the container.
+
+- *Image.* `apt-get install -y ./rustdesk-1.4.7-hardened.7.deb` works while the image is built, and starts nothing.
+- *Start.* The server ends together with the X server, and nothing else starts it again. So start it in a loop, as this account, once the
+  desktop is there. If the X server uses a cookie, `XAUTHORITY` has to name its file.
+
+  ```sh
+  export DISPLAY=:0
+  while true; do rustdesk --server; sleep 1; done
+  ```
+
+- *Password.* Set it in the running container, as this account or as root: `docker exec -it desktop rustdesk --password`. In a script,
+  `printf '%s\n' "$PASSWORD" | docker exec -i desktop rustdesk --password-stdin`. The password as an argument, as `hardened.1` and `.5` took
+  it, is refused, and so is one that is easy to guess. Look at the exit status: until a password is set, nothing listens.
+  If other accounts use the container as well, say which one you mean: `runuser -u me -- rustdesk --password`. Root alone means whoever
+  runs a server at that moment, and that is somebody else while yours is down.
+- *Port.* Leave it alone inside, and choose the one outside: `-p 4443:21118`. Viewers then need `:4443` in the address.
+- *Home folder.* Keep it outside of the image. The password and the settings are in `.config/rustdesk`.
+- *Update.* Build the image with the new package and start it with the same home folder. The password goes with it, with one exception: **after
+  the change from `hardened.1` or `.5`, set it again** if the new image has another `/etc/machine-id`, as a newly built one mostly has. The
+  former password cannot be read there, and nobody can connect until then. So do this where you can enter a command in the container.
+- *Copied files.* Pasting files into the container needs `--device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined`. With them, the
+  container protects its host much less. Without them the viewer says that it cannot paste, and the file transfer brings the files as well.
+  Everything else works without them; for sound, PulseAudio has to run in the container.
+- *Addresses.* Look at the address that the window for incoming sessions shows when you connect from outside. If it is your real one, all is well.
+  If it is one of the container network, such as `172.17.0.1`, all strangers share it with you. Docker does that when it runs without root
+  rights, on Windows and macOS, and for IPv6 if the container has none. Then one stranger who keeps trying passwords keeps out every viewer that has not
+  been connected since the last change of the password; the others get in. Let the container see the real addresses, for example with an ordinary
+  Docker on Linux and the port published for IPv4 only, `-p 0.0.0.0:4443:21118`. Or let in only addresses that you know at the firewall of
+  the host, which sees the real ones.

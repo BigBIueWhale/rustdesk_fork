@@ -99,6 +99,54 @@ impl Restarts {
     }
 }
 
+/// The Windows session that a viewer has chosen instead of the usual one.
+///
+/// Nobody could choose another one if the server did not run there. So the choice ends when the server does
+/// not start or ends there, and it lapses when the server cannot leave the present session soon.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+pub(crate) struct ChosenSession {
+    id: Option<u32>,
+    /// Since when the server should leave the present session.
+    asked: Option<Instant>,
+}
+
+#[cfg(any(windows, test))]
+impl ChosenSession {
+    const LAPSES: Duration = Duration::from_secs(10);
+
+    pub(crate) fn choose(&mut self, id: u32, now: Instant) {
+        self.id = Some(id);
+        self.asked = Some(now);
+    }
+
+    /// The server has failed, wherever it was.
+    pub(crate) fn give_up(&mut self) {
+        *self = Self::default();
+    }
+
+    /// The session to serve, if the server is in `served` now.
+    pub(crate) fn or(
+        &mut self,
+        usual: Option<u32>,
+        served: Option<u32>,
+        now: Instant,
+        is_there: impl Fn(u32) -> bool,
+    ) -> Option<u32> {
+        // It has left the other session, which can take longer.
+        if served.is_none() || served == self.id {
+            self.asked = None;
+        }
+        let has_lapsed = self
+            .asked
+            .is_some_and(|asked| now.saturating_duration_since(asked) >= Self::LAPSES);
+        if has_lapsed || self.id == usual || !self.id.is_some_and(is_there) {
+            self.give_up();
+        }
+        self.id.or(usual)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,6 +174,40 @@ mod tests {
         assert_eq!(restarts.failed(now + SETTLED), SECOND);
         restarts.session_changed();
         assert!(restarts.may_start(now));
+    }
+
+    #[test]
+    fn a_choice_never_keeps_the_owner_out() {
+        const USUAL: Option<u32> = Some(1);
+        let start = Instant::now();
+        let there = |id: u32| id != 9;
+        let mut chosen = ChosenSession::default();
+        assert_eq!(chosen.or(USUAL, USUAL, start, there), USUAL);
+
+        // It holds for hours, also while the server is replaced there.
+        chosen.choose(2, start);
+        assert_eq!(chosen.or(USUAL, USUAL, start + SECOND, there), Some(2));
+        assert_eq!(chosen.or(USUAL, None, start + 15 * SECOND, there), Some(2));
+        assert_eq!(chosen.or(USUAL, Some(2), start + 16 * SECOND, there), Some(2));
+        assert_eq!(chosen.or(USUAL, None, start + 9999 * SECOND, there), Some(2));
+        assert_eq!(chosen.or(None, Some(2), start + 9999 * SECOND, there), Some(2));
+
+        // A server that fails there goes back.
+        chosen.give_up();
+        assert_eq!(chosen.or(USUAL, None, start, there), USUAL);
+
+        // One that cannot leave stays, also when it could later.
+        chosen.choose(2, start);
+        assert_eq!(chosen.or(USUAL, USUAL, start + 9 * SECOND, there), Some(2));
+        assert_eq!(chosen.or(USUAL, USUAL, start + 10 * SECOND, there), USUAL);
+        assert_eq!(chosen.or(USUAL, None, start + 11 * SECOND, there), USUAL);
+
+        // A session that has gone, and the usual one, are no choice.
+        for id in [9, 1] {
+            chosen.choose(id, start);
+            assert_eq!(chosen.or(USUAL, USUAL, start, there), USUAL);
+            assert_eq!(chosen.or(Some(3), USUAL, start, there), Some(3));
+        }
     }
 
     #[test]

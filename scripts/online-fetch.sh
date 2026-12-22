@@ -235,7 +235,6 @@ readonly FIXED_ARCHIVE_HELPER="$SCRIPT_DIR/online-fixed-archive-output.py"
 readonly ANDROID_EMULATOR_DISCOVERY_HELPER="$SCRIPT_DIR/discover-android-emulator-inputs.py"
 readonly RUST_ANDROID_X86_DISCOVERY_HELPER="$SCRIPT_DIR/discover-rust-android-x86-input.py"
 readonly CARGO_VENDOR_OUTPUT_HELPER="$SCRIPT_DIR/online-cargo-vendor-output.py"
-readonly FLUTTER_PUB_CACHE_OUTPUT_HELPER="$SCRIPT_DIR/online-flutter-pub-cache-output.py"
 readonly VS_LAYOUT_HELPER="$SCRIPT_DIR/windows-vs-layout.py"
 readonly VS_LAYOUT_MANIFEST="$SCRIPT_DIR/windows-vs-layout.tsv"
 readonly VS_LAYOUT_RECORD="$SCRIPT_DIR/windows-vs-layout-record.tsv"
@@ -259,12 +258,6 @@ readonly ONLINE_FETCH_GID="$(/usr/bin/id -g)"
 [ "$ONLINE_FETCH_GID" -ne 0 ] || die "online-fetch refuses a root primary group"
 
 readonly -a FIXED_ARCHIVE_ARGS=(
-    --entry
-    "android-cmdline-tools.zip"
-    "https://dl.google.com/android/repository/commandlinetools-linux-${ANDROID_CMDLINE_TOOLS_BUILD}_latest.zip"
-    "$SIZE_ANDROID_CMDLINE_TOOLS"
-    "$SHA256_ANDROID_CMDLINE_TOOLS"
-    "dl.google.com"
     --entry
     "android-ndk-${ANDROID_NDK_VERSION}.zip"
     "https://dl.google.com/android/repository/android-ndk-${ANDROID_NDK_VERSION}-linux.zip"
@@ -416,6 +409,18 @@ readonly -a ANDROID_EMULATOR_FIXED_ARCHIVE_ARGS=(
     "$SIZE_ANDROID_16_SYSTEM_IMAGE_X86_64"
     "$SHA256_ANDROID_16_SYSTEM_IMAGE_X86_64"
     "dl.google.com"
+    --entry
+    "x86_64-30_r16.zip"
+    "https://dl.google.com/android/repository/sys-img/google_apis/x86_64-30_r16.zip"
+    "$SIZE_ANDROID_11_SYSTEM_IMAGE_X86_64"
+    "$SHA256_ANDROID_11_SYSTEM_IMAGE_X86_64"
+    "dl.google.com"
+    --entry
+    "x86_64-34_r14.zip"
+    "https://dl.google.com/android/repository/sys-img/google_apis/x86_64-34_r14.zip"
+    "$SIZE_ANDROID_14_GOOGLE_SYSTEM_IMAGE_X86_64"
+    "$SHA256_ANDROID_14_GOOGLE_SYSTEM_IMAGE_X86_64"
+    "dl.google.com"
 )
 readonly -a RUST_ANDROID_X86_FIXED_ARCHIVE_ARGS=(
     --entry
@@ -426,12 +431,6 @@ readonly -a RUST_ANDROID_X86_FIXED_ARCHIVE_ARGS=(
     "static.rust-lang.org"
 )
 readonly -a ANDROID_BUILD_FIXED_ARCHIVE_ARGS=(
-    --entry
-    "android-cmdline-tools.zip"
-    "https://dl.google.com/android/repository/commandlinetools-linux-${ANDROID_CMDLINE_TOOLS_BUILD}_latest.zip"
-    "$SIZE_ANDROID_CMDLINE_TOOLS"
-    "$SHA256_ANDROID_CMDLINE_TOOLS"
-    "dl.google.com"
     --entry
     "android-ndk-${ANDROID_NDK_VERSION}.zip"
     "https://dl.google.com/android/repository/android-ndk-${ANDROID_NDK_VERSION}-linux.zip"
@@ -803,18 +802,6 @@ online_docker_run_cargo_semantic() {
         "$@"
 }
 
-# Pub resolution needs the pinned Flutter SDK and a complete cache in executable
-# scratch. Both the networked cache producer and the archive projection replay use
-# this one networkless, non-root, capability-free semantic authority.
-online_docker_run_pub_semantic() {
-    online_docker run --rm --pull=never --network=none --read-only \
-        --user "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID" \
-        --cap-drop=ALL --security-opt=no-new-privileges \
-        --pids-limit=512 --memory=8g --memory-swap=8g --cpus=4 \
-        --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=5g \
-        "$@"
-}
-
 # Exact archive acquisition needs outbound HTTPS but no compiler-sized scratch,
 # executable temporary storage, or broad cache/source authority.
 online_docker_run_archive_acquisition() {
@@ -862,97 +849,6 @@ prepare_online_root() {
     fi
     [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ONLINE_DIR")" = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
         || die "online cache root is not current-user-private mode 0700"
-}
-
-prepare_retired_online_input_root() {
-    [ -d "$ONLINE_STATE_ROOT" ] && [ ! -L "$ONLINE_STATE_ROOT" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ONLINE_STATE_ROOT")" \
-             = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "online cache state root is not acquisition-identity-owned mode 0700"
-    if [ -e "$RETIRED_ONLINE_INPUT_ROOT" ] || [ -L "$RETIRED_ONLINE_INPUT_ROOT" ]; then
-        [ -d "$RETIRED_ONLINE_INPUT_ROOT" ] && [ ! -L "$RETIRED_ONLINE_INPUT_ROOT" ] \
-            || die "retired online-input root is not one real directory"
-    else
-        /usr/bin/install -d -m 0700 -- "$RETIRED_ONLINE_INPUT_ROOT"
-    fi
-    [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$RETIRED_ONLINE_INPUT_ROOT")" \
-       = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "retired online-input root is not acquisition-identity-owned mode 0700"
-    [ "$(/usr/bin/stat -c '%d' -- "$RETIRED_ONLINE_INPUT_ROOT")" \
-       = "$(/usr/bin/stat -c '%d' -- "$ONLINE_DIR")" ] \
-        || die "retired online-input root is not on the online filesystem"
-}
-
-retire_archived_online_input() {
-    [ "$#" -eq 2 ] || die "retired online-input cleanup requires PATH and LABEL"
-    local archive="$1" label="$2" archive_parent archive_id
-    archive_parent="$(/usr/bin/dirname -- "$archive")" \
-        || die "cannot derive $label archive parent"
-    [ "$archive_parent" = "$RETIRED_ONLINE_INPUT_ROOT" ] \
-        || die "$label archive is outside the retired online-input root"
-    [ -d "$archive" ] && [ ! -L "$archive" ] \
-        || die "$label archive is not one real directory"
-    [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$archive")" \
-       = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "$label archive is not acquisition-identity-owned mode 0700"
-    archive_id="$(/usr/bin/stat -c '%d:%i' -- "$archive")" \
-        || die "cannot record $label archive identity"
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/restore-private-directory-modes.py" \
-        --root "$archive" --expected-identity "$archive_id" \
-        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-        || die "cannot restore $label archive traversal before retirement"
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/verify-private-tree-closure.py" \
-        --remove-private-root "$archive" --expected-identity "$archive_id" \
-        || die "cannot retire the exact $label archive"
-    [ ! -e "$archive" ] && [ ! -L "$archive" ] \
-        || die "$label archive survived exact retirement"
-}
-
-retire_empty_online_input_root() {
-    [ "$#" -eq 0 ] || die "retired online-input root cleanup takes no arguments"
-    [ -d "$RETIRED_ONLINE_INPUT_ROOT" ] && [ ! -L "$RETIRED_ONLINE_INPUT_ROOT" ] \
-        || die "retired online-input root is not one real directory before cleanup"
-    local retired_root_id
-    retired_root_id="$(/usr/bin/stat -c '%d:%i' -- "$RETIRED_ONLINE_INPUT_ROOT")" \
-        || die "cannot record retired online-input root identity"
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/verify-private-tree-closure.py" \
-        --remove-empty-private-root "$RETIRED_ONLINE_INPUT_ROOT" \
-        --expected-identity "$retired_root_id" \
-        || die "cannot retire the empty online-input record root"
-    [ ! -e "$RETIRED_ONLINE_INPUT_ROOT" ] && [ ! -L "$RETIRED_ONLINE_INPUT_ROOT" ] \
-        || die "empty retired online-input root survived cleanup"
-}
-
-retire_empty_online_input_root_if_present() {
-    [ "$#" -eq 0 ] || die "conditional retired online-input root cleanup takes no arguments"
-    if [ ! -e "$RETIRED_ONLINE_INPUT_ROOT" ] && [ ! -L "$RETIRED_ONLINE_INPUT_ROOT" ]; then
-        return 0
-    fi
-    prepare_retired_online_input_root
-    retire_empty_online_input_root
-}
-
-reconcile_retired_online_input_archives() {
-    [ "$#" -eq 0 ] || die "retired online-input reconciliation takes no arguments"
-    if [ ! -e "$RETIRED_ONLINE_INPUT_ROOT" ] && [ ! -L "$RETIRED_ONLINE_INPUT_ROOT" ]; then
-        return 0
-    fi
-    prepare_retired_online_input_root
-    local archives=() archive archive_name
-    mapfile -d '' archives < <(
-        /usr/bin/find "$RETIRED_ONLINE_INPUT_ROOT" -mindepth 1 -maxdepth 1 -print0
-    ) || die "cannot enumerate retired online-input archives"
-    for archive in "${archives[@]}"; do
-        archive_name="${archive##*/}"
-        [[ "$archive_name" =~ ^(pub-cache|gradle-home)-[0-9a-f]+-[0-9a-f]+-[0-9a-f]+-[0-9a-f]+$ ]] \
-            || die "retired online-input root contains an unknown entry: $archive_name"
-        retire_archived_online_input "$archive" "interrupted completed replacement"
-        log "Interrupted completed online-input replacement archive was exactly retired: $archive_name"
-    done
-    retire_empty_online_input_root
 }
 
 # The installed-systemd behavior gate needs a real PID-1/cgroup environment but
@@ -1697,12 +1593,9 @@ stage_flutter_inputs() {
     superseded="$(/usr/bin/find "$ONLINE_DIR" -mindepth 1 -maxdepth 1 \
         \( -name 'flutter-[0-9]*.tar.xz' ! -name "flutter-$FLUTTER_VERSION.tar.xz" \
            -o -name 'flutter-windows-[0-9]*.zip' ! -name "flutter-windows-$FLUTTER_VERSION.zip" \) -printf '%f ')"
-    [ -z "$superseded" ] || die "move the superseded SDKs out of ./online/inputs first: $superseded"
-    load_image deb-builder
-    load_image android-builder
-    load_image win-helper
-    # This one refuses a stale tree, so it comes before the long downloads.
-    stage_android_sdk
+    [ ! -e "$ONLINE_DIR/pub-cache" ] || [ "$(pub_cache_digest "$ONLINE_DIR/pub-cache")" = "$SHA256_PUB_CACHE_CLOSURE_V1" ] \
+        || superseded+=pub-cache
+    [ -z "$superseded" ] || die "move what belongs to another Flutter version out of ./online/inputs first: $superseded"
     stage_fixed_archives
     stage_pub_cache
     stage_windows_engine
@@ -1787,7 +1680,6 @@ stage_android_build_inputs() {
     stage_vcpkg_distfiles
     stage_android_ndk
     stage_cargo_ndk
-    stage_android_sdk
     log "canonical Android producer outputs are acquired and individually checked; no-NIC workload transport remains separate"
 }
 
@@ -1833,21 +1725,18 @@ maintenance_discover_gradle_dependencies() {
     local sdk="$ONLINE_DIR/flutter-$FLUTTER_VERSION.tar.xz"
     local work="$ONLINE_FETCH_TMP/gradle-discovery" checks="$ONLINE_FETCH_TMP/gradle-checks"
     local output="$ONLINE_CANDIDATE_ROOT/gradle-dependencies"
-    local -a sdk_args=() pub_cache_mounts=()
+    local -a pub_cache_mounts=()
+    [ -d "$ONLINE_CANDIDATE_ROOT/android-build" ] || die "the Android SDK is not there; run scripts/fetch-android-inputs first"
     load_image android-builder
     runtime="$(online_fetch_builder_runtime_ref "$builder")"
     prepare_gradle_source
     verify_sha256 "$sdk" "$SHA256_FLUTTER_LINUX"
     verify_sha256 "$ONLINE_DIR/rust-$RUST_VERSION.tar.xz" "$SHA256_RUST_1_75"
     verify_sha256 "$ONLINE_DIR/llvm-$LLVM_VERSION.tar.xz" "$SHA256_LLVM_15_0_6"
-    [ "$(pub_cache_output_tool check-complete --online "$ONLINE_DIR" \
-          --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID")" = \
-      "sha256=$SHA256_PUB_CACHE_CLOSURE_V1" ] \
+    [ "$(pub_cache_digest "$ONLINE_DIR/pub-cache")" = "$SHA256_PUB_CACHE_CLOSURE_V1" ] \
         || die "the Pub cache for Gradle discovery differs from its pin: $ONLINE_DIR/pub-cache"
     mapfile -d '' pub_cache_mounts < <(pub_cache_mount_args "$ONLINE_DIR/pub-cache" /online/pub-cache \
         "$ONLINE_FETCH_UID" "$ONLINE_FETCH_GID")
-    mapfile -d '' sdk_args < <(android_sdk_output_args "$builder")
-    prepare_gradle_jvm_input_projections "${sdk_args[@]}"
     /usr/bin/install -d -m 0700 "$work" "$checks"
     online_docker run --rm --pull=never --network=bridge --read-only \
         --user "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID" \
@@ -1856,7 +1745,7 @@ maintenance_discover_gradle_dependencies() {
         --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=512m \
         --mount "type=bind,source=$ONLINE_DIR,target=/online,readonly,bind-recursive=disabled" \
         "${pub_cache_mounts[@]}" \
-        --mount "type=bind,source=$GRADLE_SDK_PROJECTION,target=/sdk,readonly,bind-recursive=disabled" \
+        --mount "type=bind,source=$ONLINE_CANDIDATE_ROOT/android-build,target=/android,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$sdk,target=/inputs/flutter.tar.xz,readonly" \
         --mount "type=bind,source=$ONLINE_DIR/rust-$RUST_VERSION.tar.xz,target=/inputs/rust.tar.xz,readonly" \
         --mount "type=bind,source=$ONLINE_DIR/llvm-$LLVM_VERSION.tar.xz,target=/inputs/llvm.tar.xz,readonly" \
@@ -1881,9 +1770,6 @@ maintenance_discover_gradle_dependencies() {
         || die "a Gradle dependency could not be authenticated"
     verify_gradle_source_unchanged
     retire_gradle_source_build
-    verify_gradle_jvm_input_projections "${sdk_args[@]}" \
-        || die "Gradle discovery inputs changed"
-    retire_gradle_jvm_input_projections
     /usr/bin/install -d -m 0700 "$output"
     # A person checks both lists, and above all each "NEW KEY" that the tool printed, before a commit.
     for name in signing-keys.tsv verification-metadata.xml; do
@@ -1912,17 +1798,22 @@ image() {
     case "$1" in
         deb-builder) printf '%s\n' build-images/deb-builder "$SHA256_DEB_BUILDER_IMAGE_ARCHIVE" "$DEB_BUILDER_IMAGE_ID" ;;
         android-builder) printf '%s\n' build-images/android-builder "$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE" "$ANDROID_BUILDER_IMAGE_ID" ;;
-        win-helper) printf '%s\n' build-images/win-helper "$SHA256_WIN_HELPER_IMAGE_ARCHIVE" "$WIN_HELPER_IMAGE_ID" ;;
         devcheck) printf '%s\n' verifier-images/devcheck "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" "$DEV_CHECK_IMAGE_ID" ;;
         apple-check) printf '%s\n' verifier-images/apple-check "$SHA256_APPLE_CHECK_IMAGE_ARCHIVE" "$APPLE_CHECK_IMAGE_ID" ;;
         *) die "there is no image $1" ;;
     esac
 }
 
+require_image() {
+    [ -f "$ONLINE_DIR/$(image "$1" | /usr/bin/head -n 1).docker.tar.gz" ] \
+        || die "the image $1 is missing. It is not published; scripts/README.md says how to make one: --build-$1-image"
+}
+
 load_image() {
     local pins
     mapfile -t pins < <(image "$1")
     [ "${#pins[@]}" -eq 3 ] || die "there is no image $1"
+    require_image "$1"
     online_docker image inspect "${pins[2]}" >/dev/null 2>&1 \
         || env -i PATH=/usr/bin:/bin HOME="$ONLINE_FETCH_TMP" DOCKER_HOST="$ONLINE_FETCH_DOCKER_HOST" \
             DOCKER_CONFIG="$ONLINE_FETCH_DOCKER_CONFIG" /usr/bin/python3 -B -I -S "$SCRIPT_DIR/load-image.py" \
@@ -1931,7 +1822,7 @@ load_image() {
 }
 
 # Make an image from its Dockerfile, with the network, and store it as a candidate. It is used when its archive lies where image()
-# says and its values are in pins.env. The first three take the packages that Ubuntu has today, the others those of a fixed day.
+# says and its values are in pins.env. The first two take the packages that Ubuntu has today, the others those of a fixed day.
 build_image() {
     local role="$1" directory="$ONLINE_CANDIDATE_ROOT/images" archive config arguments=()
     archive="$directory/$role.docker.tar.gz"
@@ -1939,7 +1830,7 @@ build_image() {
     case "$role" in
         deb-builder)
             arguments=(--build-arg "BASE_DIGEST=$SHA256_BASEIMAGE_UBUNTU_1804" --build-arg "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH_PIN") ;;
-        android-builder | win-helper)
+        android-builder)
             arguments=(--build-arg "BASE_DIGEST=$SHA256_BASEIMAGE_UBUNTU_2404" --build-arg "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH_PIN") ;;
         devcheck)
             arguments=(--build-arg "BASE_IMAGE_REF=rust:1.75-slim@$DEV_CHECK_BASE_IMAGE_ID"
@@ -1950,7 +1841,7 @@ build_image() {
                 --build-arg "SOURCE_DATE_EPOCH=$DEV_CHECK_SOURCE_DATE_EPOCH") ;;
         apple-check)
             # It stands on the other image, whose archive has the layout that BuildKit reads.
-            load_image devcheck
+            verify_sha256 "$ONLINE_DIR/verifier-images/devcheck.docker.tar.gz" "$SHA256_DEV_CHECK_IMAGE_ARCHIVE"
             /usr/bin/mkdir "$ONLINE_FETCH_TMP/devcheck"
             /usr/bin/tar -xzf "$ONLINE_DIR/verifier-images/devcheck.docker.tar.gz" -C "$ONLINE_FETCH_TMP/devcheck"
             arguments=(--build-context
@@ -1989,9 +1880,6 @@ print("config   " + read(digest)["config"]["digest"], "manifest " + digest, sep=
     printf '%s\n' "$archive" "the values for pins.env:" "archive  $(/usr/bin/sha256sum "$archive" | /usr/bin/cut -d' ' -f1)" \
         "bytes    $(/usr/bin/stat -c %s "$archive")" "image    $(online_docker image inspect --format '{{.Id}}' "rustdesk-$role")" \
         "$config"
-    # The Windows helper boots with the kernel in its own image.
-    [ "$role" != win-helper ] || online_docker run --rm --network=none --read-only --cap-drop=ALL "rustdesk-$role" \
-        /bin/sh -c 'cd /boot; sha256sum vmlinuz-*' | /usr/bin/sed 's/^/kernel   /'
 }
 
 # Put one file into ./online/inputs under its name: acquire_file NAME CHECKSUM MAKE [SIZE [ARGUMENT...]]. MAKE is a function; its last
@@ -2164,7 +2052,6 @@ online_fetch_builder_runtime_ref() {
     case "$1" in
         "$DEB_BUILDER_CONFIG_ID") printf '%s\n' "$DEB_BUILDER_IMAGE_ID" ;;
         "$ANDROID_BUILDER_CONFIG_ID") printf '%s\n' "$ANDROID_BUILDER_IMAGE_ID" ;;
-        "$WIN_HELPER_CONFIG_ID") printf '%s\n' "$WIN_HELPER_IMAGE_ID" ;;
         *) die "online builder config ID is outside the closed certified set" ;;
     esac
 }
@@ -2203,220 +2090,15 @@ stage_cargo_ndk() {
         make_cargo_tool "" "$ANDROID_BUILDER_IMAGE_ID" cargo-ndk "$CARGO_NDK_VERSION" ""
 }
 
-# ── The flutter pub cache (R-B7): hosted + git deps, staged to ./online/inputs/pub-cache ──
-# Pub receives the canonical cache path but only through one nested private output
-# mount. The exact pinned Flutter archive and committed source authority remain
-# read-only. Both the app and pinned flutter_tools lockfiles are enforced.
-pub_cache_output_tool() {
-    [ -n "${GRADLE_SOURCE_AUTHORITY:-}" ] \
-        || die "Pub-cache output authority requires the exact source snapshot"
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/online-pub-cache-output.py" "$@"
-}
-
-pub_cache_provenance_args() {
-    printf '%s\0' \
-        --source-commit "$GRADLE_SOURCE_COMMIT" \
-        --source-tree "$GRADLE_SOURCE_TREE" \
-        --source-archive-sha256 "$GRADLE_SOURCE_ARCHIVE_SHA256" \
-        --flutter-version "$FLUTTER_VERSION" \
-        --flutter-archive-sha256 "$SHA256_FLUTTER_LINUX"
-}
-
-retire_pub_cache_output_staging() {
-    local staging="$1" staging_id="$2" disposition archive
-    disposition="$(
-        pub_cache_output_tool recover \
-            --online "$ONLINE_DIR" --staging "$staging" \
-            --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID"
-    )" || die "cannot reconcile private Pub-cache output staging"
-    log "Pub-cache output staging reconciliation: $disposition"
-    if [ "$disposition" = replaced ] || [ "$disposition" = replaced-staged ]; then
-        prepare_retired_online_input_root
-        archive="$(
-            pub_cache_output_tool archive-replaced \
-                --online "$ONLINE_DIR" --staging "$staging" \
-                --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID"
-        )" || die "cannot archive the completed Pub-cache replacement record"
-        [ -d "$archive" ] && [ ! -L "$archive" ] \
-            || die "Pub-cache replacement-record archive is not one real directory"
-        [ ! -e "$staging" ] && [ ! -L "$staging" ] \
-            || die "private Pub-cache staging survived archival"
-        retire_archived_online_input "$archive" "completed Pub-cache replacement"
-        retire_empty_online_input_root
-        log "Displaced Pub cache and its completed replacement record were exactly retired"
-        return 0
-    fi
-    case "$disposition" in
-        unpublished|published|unselected-while-occupied|replacement-prepared) ;;
-        *) die "private Pub-cache output staging has an unknown disposition" ;;
-    esac
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/restore-private-directory-modes.py" \
-        --root "$staging" --expected-identity "$staging_id" \
-        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-        || die "cannot restore private Pub-cache output staging traversal"
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/verify-private-tree-closure.py" \
-        --remove-private-root "$staging" --expected-identity "$staging_id" \
-        || die "cannot retire private Pub-cache output staging"
-    [ ! -e "$staging" ] && [ ! -L "$staging" ] \
-        || die "private Pub-cache output staging survived retirement"
-    retire_empty_online_input_root_if_present
-}
-
-recover_pub_cache_output_staging() {
-    local stale=() staging staging_id
-    reconcile_retired_online_input_archives
-    mapfile -d '' stale < <(
-        /usr/bin/find "$ONLINE_DIR" -mindepth 1 -maxdepth 1 \
-            -name '.rustdesk-pub-cache.*' -print0
-    )
-    for staging in "${stale[@]}"; do
-        [ -d "$staging" ] && [ ! -L "$staging" ] \
-            || die "reserved Pub-cache output staging entry is not one real directory: $staging"
-        staging_id="$(/usr/bin/stat -c '%d:%i' -- "$staging")"
-        retire_pub_cache_output_staging "$staging" "$staging_id"
-    done
-}
-
-prepare_pub_cache_output_staging() {
-    PUB_CACHE_OUTPUT_STAGING="$(
-        umask 077
-        /usr/bin/mktemp -d "$ONLINE_DIR/.rustdesk-pub-cache.XXXXXXXXXX"
-    )" || die "cannot create same-filesystem private Pub-cache output staging"
-    PUB_CACHE_OUTPUT_STAGING_ID="$(
-        /usr/bin/stat -c '%d:%i' -- "$PUB_CACHE_OUTPUT_STAGING"
-    )"
-    readonly PUB_CACHE_OUTPUT_STAGING PUB_CACHE_OUTPUT_STAGING_ID
-    if ! pub_cache_output_tool prepare \
-        --online "$ONLINE_DIR" --staging "$PUB_CACHE_OUTPUT_STAGING" \
-        --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-        "${PUB_CACHE_PROVENANCE_ARGS[@]}"
-    then
-        /usr/bin/python3 -I -S \
-            "$GRADLE_SOURCE_AUTHORITY/scripts/restore-private-directory-modes.py" \
-            --root "$PUB_CACHE_OUTPUT_STAGING" \
-            --expected-identity "$PUB_CACHE_OUTPUT_STAGING_ID" \
-            --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-            || die "failed Pub-cache output preparation left non-restorable private staging"
-        /usr/bin/python3 -I -S \
-            "$GRADLE_SOURCE_AUTHORITY/scripts/verify-private-tree-closure.py" \
-            --remove-private-root "$PUB_CACHE_OUTPUT_STAGING" \
-            --expected-identity "$PUB_CACHE_OUTPUT_STAGING_ID" \
-            || die "failed Pub-cache output preparation left non-retirable private staging"
-        die "cannot prepare private Pub-cache output staging"
-    fi
-    PUB_CACHE_OUTPUT_ID="$(
-        /usr/bin/stat -c '%d:%i' -- "$PUB_CACHE_OUTPUT_STAGING/output"
-    )"
-    readonly PUB_CACHE_OUTPUT_ID
-}
-
-restore_pub_cache_output_traversal() {
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/restore-private-directory-modes.py" \
-        --root "$PUB_CACHE_OUTPUT_STAGING/output" \
-        --expected-identity "$PUB_CACHE_OUTPUT_ID" \
-        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-        || die "cannot restore private Pub-cache output traversal"
-}
-
-verify_pub_cache_resolution() {
-    local cache="$1" builder="$DEB_BUILDER_CONFIG_ID"
-    local -a pub_cache_mounts
-    [ -d "$cache" ] && [ ! -L "$cache" ] \
-        || die "Pub-cache semantic candidate is not one real directory"
-    mapfile -d '' pub_cache_mounts < <(pub_cache_mount_args "$cache" /online/pub-cache \
-        "$ONLINE_FETCH_UID" "$ONLINE_FETCH_GID")
-    online_docker_run_pub_semantic \
-        --mount "type=bind,source=$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz,target=/inputs/flutter.tar.xz,readonly,bind-recursive=disabled" \
-        "${pub_cache_mounts[@]}" \
-        --mount "type=bind,source=$GRADLE_SOURCE_AUTHORITY,target=/authority,readonly,bind-recursive=disabled" \
-        --env "RUSTDESK_FLUTTER_VERSION=$FLUTTER_VERSION" \
-        --env "RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256=$SHA256_FLUTTER_TOOLS_LOCK" \
-        --workdir /tmp \
-        "$(online_fetch_builder_runtime_ref "$builder")" /bin/bash --noprofile --norc -euo pipefail -c '
-        umask 077
-        mkdir /tmp/toolchain /tmp/home /tmp/project
-        tar -C /tmp/toolchain --exclude=flutter/.pub-preload-cache -xf /inputs/flutter.tar.xz
-        cp -a /authority/flutter/. /tmp/project/
-        chmod -R u+rwX /tmp/project
-        export HOME=/tmp/home PUB_CACHE=/online/pub-cache CI=true
-        export PUB_HOSTED_URL=https://pub.dev
-        export FLUTTER_SUPPRESS_ANALYTICS=true
-        export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_OPTIONAL_LOCKS=0
-        export PATH=/tmp/toolchain/flutter/bin:/tmp/toolchain/flutter/bin/cache/dart-sdk/bin:/usr/bin:/bin
-        authority_lock="$(sha256sum /authority/flutter/pubspec.lock | awk "{print \$1}")"
-        tools_lock="$(sha256sum /tmp/toolchain/flutter/packages/flutter_tools/pubspec.lock | awk "{print \$1}")"
-        (cd /tmp/toolchain/flutter/packages/flutter_tools \
-            && dart pub get --offline --enforce-lockfile >/dev/null)
-        [ "$tools_lock" = "$(sha256sum /tmp/toolchain/flutter/packages/flutter_tools/pubspec.lock | awk "{print \$1}")" ]
-        /authority/scripts/finalize-flutter-tools-offline.sh \
-            /tmp/toolchain/flutter \
-            "$RUSTDESK_FLUTTER_VERSION" \
-            "$RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256"
-        (cd /tmp/project && dart pub get --offline --enforce-lockfile >/dev/null)
-        (cd /tmp/project && flutter pub get --offline --enforce-lockfile >/dev/null)
-        [ "$authority_lock" = "$(sha256sum /tmp/project/pubspec.lock | awk "{print \$1}")" ]
-
-        git_specs=(
-          "dynamic_layouts|24cb88413fa5181d949ddacbb30a65d5c459e7d9|.|https://github.com/rustdesk-org/dynamic_layouts.git"
-          "window_size|eb3964990cf19629c89ff8cb4a37640c7b3d5601|plugins/window_size|https://github.com/google/flutter-desktop-embedding.git"
-        )
-        [ "${#git_specs[@]}" -eq 2 ]
-        for spec in "${git_specs[@]}"; do
-            IFS="|" read -r package resolved package_path url <<<"$spec"
-            checkouts=(/online/pub-cache/git/*-"$resolved")
-            [ "${#checkouts[@]}" -eq 1 ] && [ -d "${checkouts[0]}" ]
-            checkout="${checkouts[0]}"
-            [ "$(cat "$checkout/.git/pub-packages")" = "$package_path" ]
-            [ "$(/usr/bin/git -c safe.directory="$checkout" -C "$checkout" rev-parse --verify "HEAD^{commit}")" = "$resolved" ]
-            [ -z "$(/usr/bin/git -c safe.directory="$checkout" -C "$checkout" status --porcelain=v1 --untracked-files=all)" ]
-            /usr/bin/git -c safe.directory="$checkout" -C "$checkout" diff --no-ext-diff --quiet --
-            /usr/bin/git -c safe.directory="$checkout" -C "$checkout" diff --cached --no-ext-diff --quiet --
-            remote="$(
-                /usr/bin/git -c safe.directory="$checkout" -C "$checkout" \
-                    config --path --get remote.origin.url
-            )"
-            case "$remote" in /online/pub-cache/git/cache/*) ;; *) exit 1 ;; esac
-            [ -d "$remote" ] && [ ! -L "$remote" ]
-            [ "$(
-                /usr/bin/git -c safe.directory="$remote" --git-dir="$remote" \
-                    config --get remote.origin.url
-            )" = "$url" ]
-            /usr/bin/git -c safe.directory="$checkout" -C "$checkout" \
-                fsck --full --no-dangling --no-reflogs >/dev/null
-            /usr/bin/git -c safe.directory="$remote" --git-dir="$remote" \
-                fsck --full --no-dangling --no-reflogs >/dev/null
-            /usr/bin/git -c safe.directory="$remote" --git-dir="$remote" \
-                cat-file -e "${resolved}^{commit}"
-            tree_listing=/tmp/pub-cache-git-tree
-            /usr/bin/git -c safe.directory="$checkout" -C "$checkout" \
-                ls-tree -rz --full-tree -r HEAD >"$tree_listing"
-            bad_mode=""
-            while IFS= read -r -d "" entry; do
-                mode="${entry%% *}"
-                case "$mode" in 100644|100755|120000) ;; *) bad_mode="$mode"; break ;; esac
-            done <"$tree_listing"
-            rm -f -- "$tree_listing"
-            [ -z "$bad_mode" ]
-            [ -f "$checkout/$package_path/pubspec.yaml" ]
-            grep -qE "^name:[[:space:]]*$package\$" "$checkout/$package_path/pubspec.yaml"
-        done
-    '
-}
-
-produce_pub_cache_candidate() {
-    local output="$1" builder="$DEB_BUILDER_CONFIG_ID"
-    [ -d "$output" ] && [ ! -L "$output" ] \
-        || die "Pub-cache producer output is not one real directory"
+# The packages that flutter/pubspec.lock and the lock of Flutter's own tools name, as Pub stores them. What changes with time goes: Pub's
+# notes about answers of its server, and Git's records of when something was fetched.
+make_pub_cache() {
     online_docker_run \
         --mount "type=bind,source=$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz,target=/inputs/flutter.tar.xz,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$output,target=/online/pub-cache" \
-        --mount "type=bind,source=$GRADLE_SOURCE_BUILD/flutter,target=/project-source,readonly,bind-recursive=disabled" \
+        --mount "type=bind,source=$1,target=/online/pub-cache" \
+        --mount "type=bind,source=$REPO_ROOT/flutter,target=/project-source,readonly,bind-recursive=disabled" \
         --workdir /tmp \
-        "$(online_fetch_builder_runtime_ref "$builder")" /bin/bash --noprofile --norc -euo pipefail -c '
+        "$DEB_BUILDER_IMAGE_ID" /bin/bash --noprofile --norc -euo pipefail -c '
         umask 077
         mkdir /tmp/toolchain /tmp/home /tmp/project
         tar -C /tmp/toolchain --exclude=flutter/.pub-preload-cache -xf /inputs/flutter.tar.xz
@@ -2460,178 +2142,34 @@ produce_pub_cache_candidate() {
     '
 }
 
+pub_cache_digest() {
+    /usr/bin/python3 -B -I -S "$SCRIPT_DIR/pub-cache-digest.py" "$1"
+}
+
 stage_pub_cache() {
-    local builder="$DEB_BUILDER_CONFIG_ID"
-    local status=0 reproduction_status=0 source_status=0 input_status=0 output_status=0
-    local reproduction_output_status=0 semantic_status=0 reproduction_semantic_status=0
-    local pin_status=0 publication_status=0
-    local lock_fd receipt="" seal_receipt="" digest="" reproduction_receipt="" reproduction_digest=""
-    local reproduction="" current=0 replace_existing=0
+    local cache="$ONLINE_DIR/pub-cache" new="$ONLINE_DIR/.rustdesk-pub-cache" digest
+    if [ -e "$cache" ]; then
+        [ "$(pub_cache_digest "$cache")" = "$SHA256_PUB_CACHE_CLOSURE_V1" ] \
+            || die "$cache is not the pinned one, for example that of another Flutter version; move it out of ./online/inputs"
+        log "the Pub cache is there and equals its pin"
+        return 0
+    fi
     load_image deb-builder
-    exec {lock_fd}<"$ONLINE_DIR" \
-        || die "cannot open the online root for Pub-cache output serialization"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another Pub-cache output transaction already owns the online root"
-    prepare_gradle_source
     verify_sha256 "$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz" "$SHA256_FLUTTER_LINUX"
-    recover_pub_cache_output_staging
-    mapfile -d '' PUB_CACHE_PROVENANCE_ARGS < <(pub_cache_provenance_args)
-    readonly PUB_CACHE_PROVENANCE_ARGS
-    if [ -e "$ONLINE_DIR/pub-cache" ] || [ -L "$ONLINE_DIR/pub-cache" ]; then
-        if receipt="$(
-            pub_cache_output_tool check-complete \
-                --online "$ONLINE_DIR" \
-                --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID"
-        )" \
-           && [[ "$receipt" =~ ^sha256=([0-9a-f]{64})$ ]] \
-           && [ "${BASH_REMATCH[1]}" = "$SHA256_PUB_CACHE_CLOSURE_V1" ] \
-           && verify_pub_cache_resolution "$ONLINE_DIR/pub-cache"
-        then
-            current=1
-        elif seal_receipt="$(
-            pub_cache_output_tool seal-exact-existing \
-                --online "$ONLINE_DIR" \
-                --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-                --expected-digest "$SHA256_PUB_CACHE_CLOSURE_V1"
-        )" \
-           && [[ "$seal_receipt" =~ ^sha256=([0-9a-f]{64})$ ]] \
-           && [ "${BASH_REMATCH[1]}" = "$SHA256_PUB_CACHE_CLOSURE_V1" ] \
-           && receipt="$(
-               pub_cache_output_tool check-complete \
-                   --online "$ONLINE_DIR" \
-                   --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID"
-           )" \
-           && [[ "$receipt" =~ ^sha256=([0-9a-f]{64})$ ]] \
-           && [ "${BASH_REMATCH[1]}" = "$SHA256_PUB_CACHE_CLOSURE_V1" ] \
-           && verify_pub_cache_resolution "$ONLINE_DIR/pub-cache"
-        then
-            current=1
-            log "Exact pinned Pub cache root finality was recovered without replacing its closure"
-        else
-            replace_existing=1
-            log "existing Pub cache is stale, unpinned, or semantically incomplete; preparing one verified replacement"
-        fi
+    if [ -e "$new" ]; then
+        # From a run that was interrupted.
+        /usr/bin/chmod -R u+rwX -- "$new"
+        /usr/bin/rm -rf -- "$new"
     fi
-    if [ "$current" -eq 0 ]; then
-        prepare_pub_cache_output_staging
-        log "staging both enforced Pub lock closures into one private output; ./online/inputs remains read-only"
-        produce_pub_cache_candidate "$PUB_CACHE_OUTPUT_STAGING/output" || status=$?
-        if [ "$status" -eq 0 ]; then
-            reproduction="$ONLINE_FETCH_TMP/pub-cache-reproduction"
-            [ ! -e "$reproduction" ] && [ ! -L "$reproduction" ] \
-                || die "private Pub-cache reproduction root already exists"
-            /usr/bin/install -d -m 0700 "$reproduction" \
-                || die "cannot create private Pub-cache reproduction root"
-            log "independently reproducing the cold Pub closure before publication"
-            produce_pub_cache_candidate "$reproduction" || reproduction_status=$?
-        fi
-    fi
-    (verify_gradle_source_unchanged) || source_status=$?
-    retire_gradle_source_build
-    verify_sha256 "$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz" "$SHA256_FLUTTER_LINUX" \
-        || input_status=$?
-    if [ "$current" -eq 0 ]; then
-        restore_pub_cache_output_traversal
-        receipt="$(
-            pub_cache_output_tool verify \
-                --online "$ONLINE_DIR" --staging "$PUB_CACHE_OUTPUT_STAGING" \
-                --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-                "${PUB_CACHE_PROVENANCE_ARGS[@]}"
-        )" || output_status=$?
-        if [[ "$receipt" =~ ^sha256=([0-9a-f]{64})$ ]]; then
-            digest="${BASH_REMATCH[1]}"
-        else
-            output_status=1
-        fi
-        if [ "$status" -eq 0 ] && [ "$reproduction_status" -eq 0 ] \
-           && [ "$source_status" -eq 0 ] && [ "$input_status" -eq 0 ] \
-           && [ "$output_status" -eq 0 ]; then
-            reproduction_receipt="$(
-                pub_cache_output_tool verify-reproduction \
-                    --cache "$reproduction" \
-                    --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID"
-            )" || reproduction_output_status=$?
-            if [[ "$reproduction_receipt" =~ ^sha256=([0-9a-f]{64})$ ]]; then
-                reproduction_digest="${BASH_REMATCH[1]}"
-            else
-                reproduction_output_status=1
-            fi
-            if [ "$reproduction_output_status" -eq 0 ] \
-               && [ "$reproduction_digest" != "$digest" ]; then
-                if ! pub_cache_output_tool compare-reproductions \
-                    --first-cache "$PUB_CACHE_OUTPUT_STAGING/output" \
-                    --second-cache "$reproduction" \
-                    --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID"
-                then
-                    : # The bounded diagnostic is emitted by the trusted helper.
-                fi
-                log "independent Pub-cache reproductions differ: first=$digest second=$reproduction_digest"
-                reproduction_output_status=1
-            fi
-        fi
-        if [ "$status" -eq 0 ] && [ "$source_status" -eq 0 ] \
-           && [ "$input_status" -eq 0 ] && [ "$output_status" -eq 0 ]; then
-            verify_pub_cache_resolution "$PUB_CACHE_OUTPUT_STAGING/output" \
-                || semantic_status=$?
-        fi
-        if [ "$status" -eq 0 ] && [ "$reproduction_status" -eq 0 ] \
-           && [ "$source_status" -eq 0 ] && [ "$input_status" -eq 0 ] \
-           && [ "$output_status" -eq 0 ] && [ "$reproduction_output_status" -eq 0 ] \
-           && [ "$semantic_status" -eq 0 ]; then
-            verify_pub_cache_resolution "$reproduction" \
-                || reproduction_semantic_status=$?
-        fi
-        if [ "$status" -eq 0 ] && [ "$reproduction_status" -eq 0 ] \
-           && [ "$source_status" -eq 0 ] && [ "$input_status" -eq 0 ] \
-           && [ "$output_status" -eq 0 ] && [ "$reproduction_output_status" -eq 0 ] \
-           && [ "$semantic_status" -eq 0 ] && [ "$reproduction_semantic_status" -eq 0 ] \
-           && [ "$digest" != "$SHA256_PUB_CACHE_CLOSURE_V1" ]; then
-            log "reproduced Pub-cache closure differs from its committed pin: sha256=$digest"
-            pin_status=1
-        fi
-        if [ "$status" -eq 0 ] && [ "$source_status" -eq 0 ] \
-           && [ "$input_status" -eq 0 ] && [ "$output_status" -eq 0 ] \
-           && [ "$reproduction_status" -eq 0 ] \
-           && [ "$reproduction_output_status" -eq 0 ] \
-           && [ "$semantic_status" -eq 0 ] \
-           && [ "$reproduction_semantic_status" -eq 0 ] \
-           && [ "$pin_status" -eq 0 ]; then
-            if [ "$replace_existing" -eq 1 ]; then
-                prepare_retired_online_input_root
-                pub_cache_output_tool replace \
-                    --online "$ONLINE_DIR" --staging "$PUB_CACHE_OUTPUT_STAGING" \
-                    --retired-root "$RETIRED_ONLINE_INPUT_ROOT" \
-                    --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-                    "${PUB_CACHE_PROVENANCE_ARGS[@]}" \
-                    --expected-digest "$digest" \
-                    || publication_status=$?
-            else
-                pub_cache_output_tool publish \
-                    --online "$ONLINE_DIR" --staging "$PUB_CACHE_OUTPUT_STAGING" \
-                    --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-                    "${PUB_CACHE_PROVENANCE_ARGS[@]}" \
-                    --expected-digest "$digest" \
-                    || publication_status=$?
-            fi
-        fi
-        retire_pub_cache_output_staging \
-            "$PUB_CACHE_OUTPUT_STAGING" "$PUB_CACHE_OUTPUT_STAGING_ID"
-    fi
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the Pub-cache output transaction lock"
-    exec {lock_fd}<&-
-    [ "$source_status" -eq 0 ] || die "networked Pub-cache source postcondition failed"
-    [ "$input_status" -eq 0 ] || die "networked Pub-cache Flutter-input postcondition failed"
-    [ "$output_status" -eq 0 ] || die "networked Pub-cache output postcondition failed"
-    [ "$status" -eq 0 ] || die "networked Pub-cache producer failed"
-    [ "$reproduction_status" -eq 0 ] || die "independent Pub-cache producer failed"
-    [ "$reproduction_output_status" -eq 0 ] || die "independent Pub-cache output differs"
-    [ "$semantic_status" -eq 0 ] || die "networkless Pub-cache semantic replay failed"
-    [ "$reproduction_semantic_status" -eq 0 ] \
-        || die "independent networkless Pub-cache semantic replay failed"
-    [ "$pin_status" -eq 0 ] || die "reproduced Pub-cache closure is not the committed closure"
-    [ "$publication_status" -eq 0 ] || die "networked Pub-cache output publication failed"
-    log "Pub cache is cold-reproduced, structurally closed, pin-bound, and both enforced lockfiles resolve offline"
+    /usr/bin/install -d -m 0700 -- "$new"
+    log "making the Pub cache"
+    make_pub_cache "$new"
+    /usr/bin/chmod -R u=rX,go= -- "$new"
+    digest="$(pub_cache_digest "$new")"
+    [ "$digest" = "$SHA256_PUB_CACHE_CLOSURE_V1" ] || die "the new Pub cache has the digest $digest and not the pinned one: $new"
+    /usr/bin/sync -f "$new"
+    /usr/bin/mv -T -- "$new" "$cache"
+    log "the Pub cache is made and equals its pin"
 }
 
 # ── vcpkg overlay distfiles (R-B12(a)) ─────────────────────────────────────────
@@ -2689,309 +2227,32 @@ stage_vcpkg_distfiles() {
     acquire_file "libyuv-${LIBYUV_COMMIT}.tar.gz" "$SHA512_LIBYUV" make_libyuv_archive
 }
 
-# ── The Android NDK r28c, extracted for the cargo-ndk JNI cross-compile ─────────
-# The archive is one immutable read-only input. Its checked extractor receives one
-# fresh private output root and no online namespace or final-name authority.
-android_ndk_output_tool() {
-    /usr/bin/python3 -I -S "$SCRIPT_DIR/online-android-ndk-output.py" "$@"
-}
-
-android_ndk_output_args() {
-    local builder="$1"
-    printf '%s\0' \
-        --archive "$ONLINE_DIR/android-ndk-${ANDROID_NDK_VERSION}.zip" \
-        --uid "$ONLINE_FETCH_UID" \
-        --gid "$ONLINE_FETCH_GID" \
-        --version "$ANDROID_NDK_VERSION" \
-        --sha256 "$SHA256_ANDROID_NDK_R28C" \
-        --builder "$builder"
-}
-
-retire_android_ndk_output_staging() {
-    local staging="$1" staging_id="$2" builder="$3" disposition
-    local output_args=()
-    mapfile -d '' output_args < <(android_ndk_output_args "$builder")
-    disposition="$(
-        android_ndk_output_tool recover \
-            --online "$ONLINE_DIR" --staging "$staging" \
-            "${output_args[@]}"
-    )" || die "cannot reconcile private Android NDK staging"
-    log "Android NDK staging reconciliation: $disposition"
-    /usr/bin/python3 -I -S \
-        "$LIB_DIR/restore-private-directory-modes.py" \
-        --root "$staging" --expected-identity "$staging_id" \
-        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-        || die "cannot restore private Android NDK staging traversal"
-    /usr/bin/python3 -I -S \
-        "$LIB_DIR/verify-private-tree-closure.py" \
-        --remove-private-root "$staging" --expected-identity "$staging_id" \
-        || die "cannot retire private Android NDK staging"
-    [ ! -e "$staging" ] && [ ! -L "$staging" ] \
-        || die "private Android NDK staging survived retirement"
-}
-
-recover_android_ndk_output_staging() {
-    local builder="$1"
-    local stale=() staging staging_id
-    mapfile -d '' stale < <(
-        /usr/bin/find "$ONLINE_DIR" -mindepth 1 -maxdepth 1 \
-            -name ".rustdesk-android-ndk.*" -print0
-    )
-    for staging in "${stale[@]}"; do
-        [ -d "$staging" ] && [ ! -L "$staging" ] \
-            || die "reserved Android NDK staging entry is not one real directory: $staging"
-        staging_id="$(/usr/bin/stat -c '%d:%i' -- "$staging")"
-        retire_android_ndk_output_staging \
-            "$staging" "$staging_id" "$builder"
-    done
-}
-
+# The NDK, unpacked for scripts/fast check android and for the list of Gradle's files. scripts/build unpacks the archive itself.
 stage_android_ndk() {
-    local builder="$ANDROID_BUILDER_CONFIG_ID"
-    local status=0 output_status=0 publication_status=0
-    local lock_fd staging staging_id
-    local output_args=()
-    local archive="$ONLINE_DIR/android-ndk-${ANDROID_NDK_VERSION}.zip"
-    load_image android-builder
-    verify_sha256 "$archive" "$SHA256_ANDROID_NDK_R28C"
-    mapfile -d '' output_args < <(android_ndk_output_args "$builder")
-    exec {lock_fd}<"$ONLINE_DIR" \
-        || die "cannot open the online root for Android NDK serialization"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another Android NDK output transaction already owns the online root"
-    recover_android_ndk_output_staging "$builder"
-    if [ -e "$ONLINE_DIR/android-ndk" ] || [ -L "$ONLINE_DIR/android-ndk" ]; then
-        android_ndk_output_tool check-complete \
-            --online "$ONLINE_DIR" "${output_args[@]}" \
-            || die "existing Android NDK output is incomplete, stale, or unsafe"
-        "$FLOCK_BIN" --unlock "$lock_fd" \
-            || die "cannot release the Android NDK output transaction lock"
-        exec {lock_fd}<&-
-        log "Android NDK already staged and exactly archive-verified"
-        return 0
+    local folder="$ONLINE_DIR/android-ndk" new="$ONLINE_DIR/.rustdesk-android-ndk"
+    if [ ! -e "$folder" ]; then
+        load_image android-builder
+        verify_sha256 "$ONLINE_DIR/android-ndk-${ANDROID_NDK_VERSION}.zip" "$SHA256_ANDROID_NDK_R28C"
+        if [ -e "$new" ]; then
+            # From a run that was interrupted.
+            /usr/bin/chmod -R u+rwX -- "$new"
+            /usr/bin/rm -rf -- "$new"
+        fi
+        /usr/bin/install -d -m 0700 -- "$new"
+        online_docker_run_offline \
+            --mount "type=bind,source=$ONLINE_DIR/android-ndk-${ANDROID_NDK_VERSION}.zip,target=/ndk.zip,readonly" \
+            --mount "type=bind,source=$new,target=/output" \
+            "$ANDROID_BUILDER_IMAGE_ID" /usr/bin/unzip -q /ndk.zip -d /output
+        /usr/bin/chmod -R a-w -- "$new/android-ndk-${ANDROID_NDK_VERSION}"
+        /usr/bin/chmod u+w -- "$new/android-ndk-${ANDROID_NDK_VERSION}"
+        /usr/bin/sync -f "$new"
+        /usr/bin/mv -T -- "$new/android-ndk-${ANDROID_NDK_VERSION}" "$folder"
+        /usr/bin/rmdir -- "$new"
+        /usr/bin/chmod a-w -- "$folder"
     fi
-    staging="$(
-        umask 077
-        /usr/bin/mktemp -d "$ONLINE_DIR/.rustdesk-android-ndk.XXXXXXXXXX"
-    )" || die "cannot create same-filesystem private Android NDK staging"
-    staging_id="$(/usr/bin/stat -c '%d:%i' -- "$staging")"
-    if ! android_ndk_output_tool prepare \
-        --online "$ONLINE_DIR" --staging "$staging" \
-        "${output_args[@]}"
-    then
-        /usr/bin/python3 -I -S \
-            "$LIB_DIR/restore-private-directory-modes.py" \
-            --root "$staging" --expected-identity "$staging_id" \
-            --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-            || die "failed Android NDK preparation left non-restorable private staging"
-        /usr/bin/python3 -I -S \
-            "$LIB_DIR/verify-private-tree-closure.py" \
-            --remove-private-root "$staging" --expected-identity "$staging_id" \
-            || die "failed Android NDK preparation left non-retirable private staging"
-        die "cannot prepare private Android NDK staging"
-    fi
-    log "extracting exact Android NDK ${ANDROID_NDK_VERSION} into private checked output"
-    online_docker_run_offline \
-        --mount "type=bind,source=$archive,target=/inputs/android-ndk.zip,readonly" \
-        --mount "type=bind,source=$SCRIPT_DIR/online-android-ndk-output.py,target=/authority/online-android-ndk-output.py,readonly" \
-        --mount "type=bind,source=$staging/output,target=/outputs/android-ndk" \
-        "$(online_fetch_builder_runtime_ref "$builder")" \
-        /usr/bin/python3 -I -S \
-        /authority/online-android-ndk-output.py extract \
-        --archive /inputs/android-ndk.zip \
-        --output /outputs/android-ndk \
-        --version "$ANDROID_NDK_VERSION" \
-        --sha256 "$SHA256_ANDROID_NDK_R28C" \
-        || status=$?
-    if [ ! -f "$archive" ] || [ -L "$archive" ] || \
-       [ "$(/usr/bin/sha256sum -- "$archive" | /usr/bin/awk '{print $1}')" != \
-         "$SHA256_ANDROID_NDK_R28C" ]
-    then
-        echo "[FATAL] Android NDK archive changed during extraction" >&2
-        output_status=1
-    fi
-    android_ndk_output_tool verify \
-        --online "$ONLINE_DIR" --staging "$staging" \
-        "${output_args[@]}" \
-        || output_status=$?
-    if [ "$status" -eq 0 ] && [ "$output_status" -eq 0 ]; then
-        android_ndk_output_tool publish \
-            --online "$ONLINE_DIR" --staging "$staging" \
-            "${output_args[@]}" \
-            || publication_status=$?
-    fi
-    retire_android_ndk_output_staging \
-        "$staging" "$staging_id" "$builder"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the Android NDK output transaction lock"
-    exec {lock_fd}<&-
-    [ "$output_status" -eq 0 ] || die "Android NDK output postcondition failed"
-    [ "$status" -eq 0 ] || die "Android NDK extractor failed"
-    [ "$publication_status" -eq 0 ] || die "Android NDK publication failed"
-    log "Android NDK checked and published without broad online write authority"
-}
-
-# ── The exact Android SDK archive closure ──────────────────────────────────────
-# SDK package aliases are repository-resolution inputs, not content pins. Fetch seven
-# exact Google archive names under independently recorded hashes, combine them with
-# the already pinned command-line-tools archive, validate every ZIP member and output
-# byte, then publish one sealed tree. The producer receives only two read-only files
-# and two fresh private writable directories; it never sees online, the repository,
-# Docker, a final name, or any host namespace/device/port.
-android_sdk_output_tool() {
-    /usr/bin/python3 -I -S "$SCRIPT_DIR/online-android-sdk-output.py" "$@"
-}
-
-android_sdk_output_args() {
-    local builder="$1"
-    printf '%s\0' \
-        --cmdline-archive "$ONLINE_DIR/android-cmdline-tools.zip" \
-        --uid "$ONLINE_FETCH_UID" \
-        --gid "$ONLINE_FETCH_GID" \
-        --builder "$builder" \
-        --package-pin "cmdline-tools=$SHA256_ANDROID_CMDLINE_TOOLS" \
-        --package-pin "platform-tools=$SHA256_ANDROID_PLATFORM_TOOLS_37_0_1" \
-        --package-pin "build-tools-35.0.0=$SHA256_ANDROID_BUILD_TOOLS_35_0_0" \
-        --package-pin "platform-31=$SHA256_ANDROID_PLATFORM_31" \
-        --package-pin "platform-33=$SHA256_ANDROID_PLATFORM_33" \
-        --package-pin "platform-34=$SHA256_ANDROID_PLATFORM_34" \
-        --package-pin "platform-36=$SHA256_ANDROID_PLATFORM_36"
-}
-
-retire_android_sdk_output_staging() {
-    local staging="$1" staging_id="$2" builder="$3" disposition
-    local output_args=()
-    mapfile -d '' output_args < <(android_sdk_output_args "$builder")
-    disposition="$(
-        android_sdk_output_tool recover \
-            --online "$ONLINE_DIR" --staging "$staging" \
-            "${output_args[@]}"
-    )" || die "cannot reconcile private Android SDK staging"
-    log "Android SDK staging reconciliation: $disposition"
-    /usr/bin/python3 -I -S \
-        "$LIB_DIR/restore-private-directory-modes.py" \
-        --root "$staging" --expected-identity "$staging_id" \
-        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-        || die "cannot restore private Android SDK staging traversal"
-    /usr/bin/python3 -I -S \
-        "$LIB_DIR/verify-private-tree-closure.py" \
-        --remove-private-root "$staging" --expected-identity "$staging_id" \
-        || die "cannot retire private Android SDK staging"
-    [ ! -e "$staging" ] && [ ! -L "$staging" ] \
-        || die "private Android SDK staging survived retirement"
-}
-
-recover_android_sdk_output_staging() {
-    local builder="$1"
-    local stale=() staging staging_id
-    mapfile -d '' stale < <(
-        /usr/bin/find "$ONLINE_DIR" -mindepth 1 -maxdepth 1 \
-            -name ".rustdesk-android-sdk.*" -print0
-    )
-    for staging in "${stale[@]}"; do
-        [ -d "$staging" ] && [ ! -L "$staging" ] \
-            || die "reserved Android SDK staging entry is not one real directory: $staging"
-        staging_id="$(/usr/bin/stat -c '%d:%i' -- "$staging")"
-        retire_android_sdk_output_staging \
-            "$staging" "$staging_id" "$builder"
-    done
-}
-
-stage_android_sdk() {
-    local builder="$ANDROID_BUILDER_CONFIG_ID"
-    local status=0 output_status=0 publication_status=0
-    local lock_fd staging staging_id
-    local output_args=() container_pins=()
-    local cmdline_archive="$ONLINE_DIR/android-cmdline-tools.zip"
-    load_image android-builder
-    [ -f "$cmdline_archive" ] && [ ! -L "$cmdline_archive" ] \
-        || die "Android command-line-tools archive is absent or unsafe"
-    verify_sha256 "$cmdline_archive" "$SHA256_ANDROID_CMDLINE_TOOLS"
-    mapfile -d '' output_args < <(android_sdk_output_args "$builder")
-    container_pins=(
-        --package-pin "cmdline-tools=$SHA256_ANDROID_CMDLINE_TOOLS"
-        --package-pin "platform-tools=$SHA256_ANDROID_PLATFORM_TOOLS_37_0_1"
-        --package-pin "build-tools-35.0.0=$SHA256_ANDROID_BUILD_TOOLS_35_0_0"
-        --package-pin "platform-31=$SHA256_ANDROID_PLATFORM_31"
-        --package-pin "platform-33=$SHA256_ANDROID_PLATFORM_33"
-        --package-pin "platform-34=$SHA256_ANDROID_PLATFORM_34"
-        --package-pin "platform-36=$SHA256_ANDROID_PLATFORM_36"
-    )
-    exec {lock_fd}<"$ONLINE_DIR" \
-        || die "cannot open the online root for Android SDK serialization"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another Android SDK transaction already owns the online root"
-    recover_android_sdk_output_staging "$builder"
-    if [ -e "$ONLINE_DIR/android-sdk" ] || [ -L "$ONLINE_DIR/android-sdk" ]; then
-        android_sdk_output_tool check-complete \
-            --online "$ONLINE_DIR" "${output_args[@]}" \
-            || die "existing Android SDK is incomplete, stale, or structurally unsafe; retire it explicitly before reacquisition"
-        "$FLOCK_BIN" --unlock "$lock_fd" \
-            || die "cannot release the Android SDK transaction lock"
-        exec {lock_fd}<&-
-        log "Android SDK already staged and exact-closure verified"
-        return 0
-    fi
-    staging="$(
-        umask 077
-        /usr/bin/mktemp -d "$ONLINE_DIR/.rustdesk-android-sdk.XXXXXXXXXX"
-    )" || die "cannot create same-filesystem private Android SDK staging"
-    staging_id="$(/usr/bin/stat -c '%d:%i' -- "$staging")"
-    if ! android_sdk_output_tool prepare \
-        --online "$ONLINE_DIR" --staging "$staging" \
-        "${output_args[@]}"
-    then
-        /usr/bin/python3 -I -S \
-            "$LIB_DIR/restore-private-directory-modes.py" \
-            --root "$staging" --expected-identity "$staging_id" \
-            --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-            || die "failed Android SDK preparation left non-restorable staging"
-        /usr/bin/python3 -I -S \
-            "$LIB_DIR/verify-private-tree-closure.py" \
-            --remove-private-root "$staging" --expected-identity "$staging_id" \
-            || die "failed Android SDK preparation left non-retirable staging"
-        die "cannot prepare private Android SDK staging"
-    fi
-    log "acquiring and composing the exact Android SDK archive closure"
-    online_docker_run_archive_acquisition \
-        --mount "type=bind,source=$cmdline_archive,target=/inputs/android-cmdline-tools.zip,readonly" \
-        --mount "type=bind,source=$SCRIPT_DIR/online-android-sdk-output.py,target=/authority/online-android-sdk-output.py,readonly" \
-        --mount "type=bind,source=$staging/downloads,target=/outputs/downloads" \
-        --mount "type=bind,source=$staging/output,target=/outputs/sdk" \
-        "$(online_fetch_builder_runtime_ref "$builder")" \
-        /usr/bin/python3 -I -S \
-        /authority/online-android-sdk-output.py acquire \
-        --cmdline-archive /inputs/android-cmdline-tools.zip \
-        --downloads /outputs/downloads \
-        --output /outputs/sdk \
-        "${container_pins[@]}" \
-        || status=$?
-    if [ ! -f "$cmdline_archive" ] || [ -L "$cmdline_archive" ] || \
-       [ "$(/usr/bin/sha256sum -- "$cmdline_archive" | /usr/bin/awk '{print $1}')" != \
-         "$SHA256_ANDROID_CMDLINE_TOOLS" ]
-    then
-        echo "[FATAL] Android command-line-tools archive changed during acquisition" >&2
-        output_status=1
-    fi
-    android_sdk_output_tool verify \
-        --online "$ONLINE_DIR" --staging "$staging" \
-        "${output_args[@]}" \
-        || output_status=$?
-    if [ "$status" -eq 0 ] && [ "$output_status" -eq 0 ]; then
-        android_sdk_output_tool publish \
-            --online "$ONLINE_DIR" --staging "$staging" \
-            "${output_args[@]}" \
-            || publication_status=$?
-    fi
-    retire_android_sdk_output_staging \
-        "$staging" "$staging_id" "$builder"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the Android SDK transaction lock"
-    exec {lock_fd}<&-
-    [ "$output_status" -eq 0 ] || die "Android SDK output postcondition failed"
-    [ "$status" -eq 0 ] || die "Android SDK acquisition failed"
-    [ "$publication_status" -eq 0 ] || die "Android SDK publication failed"
-    log "Android SDK checked, sealed, and published without broad online authority"
+    /usr/bin/grep -Fxq "Pkg.Revision = $ANDROID_NDK_REVISION" "$folder/source.properties" \
+        || die "$folder is another version of the NDK; move it out of ./online/inputs"
+    log "the Android NDK is unpacked"
 }
 
 # ── The exact source for a run of Gradle ──
@@ -3175,91 +2436,6 @@ retire_gradle_source_build() {
     GRADLE_SOURCE_BUILD=""
 }
 
-rewrite_android_sdk_cmdline_archive_arg() {
-    local output_name="$1" replacement="$2"
-    shift 2
-    local -n output_arguments="$output_name"
-    local index found=0
-    output_arguments=("$@")
-    for ((index = 0; index < ${#output_arguments[@]}; index++)); do
-        if [ "${output_arguments[$index]}" = --cmdline-archive ]; then
-            [ "$found" -eq 0 ] \
-                || die "Android SDK arguments contain duplicate command-line archive options"
-            [ "$((index + 1))" -lt "${#output_arguments[@]}" ] \
-                || die "Android SDK command-line archive option has no value"
-            output_arguments[$((index + 1))]="$replacement"
-            found=1
-            index=$((index + 1))
-        fi
-    done
-    [ "$found" -eq 1 ] \
-        || die "Android SDK arguments omit the command-line archive option"
-}
-
-prepare_gradle_jvm_input_projections() {
-    local sdk_args=("$@")
-    local projected_sdk_args=()
-    local online_device
-    online_device="$(/usr/bin/stat -c '%d' -- "$ONLINE_DIR")" \
-        || die "cannot identify the canonical online-input filesystem"
-    GRADLE_SDK_PROJECTION_ROOT="$(
-        umask 077
-        /usr/bin/mktemp -d "$ONLINE_FETCH_TMP/gradle-sdk-projection.XXXXXXXXXX"
-    )" || die "cannot create guest-local Android SDK projection root"
-    GRADLE_SDK_PROJECTION="$GRADLE_SDK_PROJECTION_ROOT/android-sdk"
-    GRADLE_SDK_PROJECTED_CMDLINE_ARCHIVE="$GRADLE_SDK_PROJECTION_ROOT/android-cmdline-tools.zip"
-    /usr/bin/cp --recursive --no-dereference --preserve=mode,timestamps \
-        --no-preserve=ownership,xattr \
-        -- "$ONLINE_DIR/android-sdk" "$GRADLE_SDK_PROJECTION" \
-        || die "cannot project the exact Android SDK onto guest-local storage"
-    /usr/bin/cp --no-dereference --preserve=mode,timestamps \
-        --no-preserve=ownership,xattr \
-        -- "$ONLINE_DIR/android-cmdline-tools.zip" "$GRADLE_SDK_PROJECTED_CMDLINE_ARCHIVE" \
-        || die "cannot project the Android command-line-tools archive onto guest-local storage"
-    GRADLE_SDK_PROJECTION_ROOT_ID="$(/usr/bin/stat -c '%d:%i' -- "$GRADLE_SDK_PROJECTION_ROOT")"
-    GRADLE_SDK_PROJECTION_ID="$(/usr/bin/stat -c '%d:%i' -- "$GRADLE_SDK_PROJECTION")"
-    [ "${GRADLE_SDK_PROJECTION_ID%%:*}" != "$online_device" ] \
-        || die "Gradle JVM input projection is not guest-local storage"
-    readonly GRADLE_SDK_PROJECTION_ROOT GRADLE_SDK_PROJECTION \
-        GRADLE_SDK_PROJECTED_CMDLINE_ARCHIVE \
-        GRADLE_SDK_PROJECTION_ROOT_ID GRADLE_SDK_PROJECTION_ID
-    rewrite_android_sdk_cmdline_archive_arg \
-        projected_sdk_args "$GRADLE_SDK_PROJECTED_CMDLINE_ARCHIVE" "${sdk_args[@]}"
-    android_sdk_output_tool check-complete \
-        --online "$GRADLE_SDK_PROJECTION_ROOT" "${projected_sdk_args[@]}" \
-        || die "guest-local Android SDK projection differs from its canonical closure"
-}
-
-verify_gradle_jvm_input_projections() {
-    local sdk_args=("$@")
-    local projected_sdk_args=()
-    rewrite_android_sdk_cmdline_archive_arg \
-        projected_sdk_args "$GRADLE_SDK_PROJECTED_CMDLINE_ARCHIVE" "${sdk_args[@]}"
-    android_sdk_output_tool check-complete \
-        --online "$ONLINE_DIR" "${sdk_args[@]}" \
-        || return 1
-    android_sdk_output_tool check-complete \
-        --online "$GRADLE_SDK_PROJECTION_ROOT" "${projected_sdk_args[@]}"
-}
-
-retire_gradle_jvm_input_projections() {
-    [ -d "$GRADLE_SDK_PROJECTION_ROOT" ] && [ ! -L "$GRADLE_SDK_PROJECTION_ROOT" ] \
-        && [ "$(/usr/bin/stat -c '%d:%i' -- "$GRADLE_SDK_PROJECTION_ROOT")" = "$GRADLE_SDK_PROJECTION_ROOT_ID" ] \
-        || die "Android SDK projection root identity changed before retirement"
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/restore-private-directory-modes.py" \
-        --root "$GRADLE_SDK_PROJECTION_ROOT" --expected-identity "$GRADLE_SDK_PROJECTION_ROOT_ID" \
-        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-        || die "cannot restore Android SDK projection traversal"
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/verify-private-tree-closure.py" \
-        --remove-private-root "$GRADLE_SDK_PROJECTION_ROOT" \
-        --expected-identity "$GRADLE_SDK_PROJECTION_ROOT_ID" \
-        || die "cannot retire guest-local Android SDK projection"
-    [ ! -e "$GRADLE_SDK_PROJECTION_ROOT" ] && [ ! -L "$GRADLE_SDK_PROJECTION_ROOT" ] \
-        || die "guest-local Android SDK projection survived retirement"
-}
-
 # The Windows part of the Flutter engine, which the pinned Linux SDK downloads: 73 files. The Windows VM has no network for it.
 make_windows_engine() {
     online_docker_run \
@@ -3346,317 +2522,28 @@ stage_windows_engine() {
     acquire_file flutter-windows-engine.tar.gz "$SHA256_FLUTTER_WIN_ENGINE" make_windows_engine "$SIZE_FLUTTER_WIN_ENGINE"
 }
 
-# ── The Windows flutter_tools Pub cache (§12.2): exact hosted closure ───────────
-flutter_pub_cache_output_tool() {
-    [ -n "${GRADLE_SOURCE_AUTHORITY:-}" ] \
-        || die "Flutter Pub-cache output authority requires the exact source snapshot"
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/online-flutter-pub-cache-output.py" "$@"
+# The packages of Flutter's own tools for the Windows VM, which has no network: those that their lock names, out of the Pub cache.
+make_flutter_tools_archive() {
+    local list="$ONLINE_FETCH_TMP/flutter-tools-packages"
+    /usr/bin/python3 -I -c '
+import re, sys, tarfile
+archive = tarfile.open(sys.argv[1], "r|xz")
+lock = next(archive.extractfile(file).read().decode() for file in archive
+            if file.name == "flutter/packages/flutter_tools/pubspec.lock")
+for name, fields in re.findall(r"^  (\S+):\n((?:    .*\n)+)", lock, re.MULTILINE):
+    if "    source: hosted\n" in fields:
+        version = re.search(r"^    version: \"(.+)\"$", fields, re.MULTILINE)[1]
+        print(f"hosted/pub.dev/{name}-{version}", f"hosted-hashes/pub.dev/{name}-{version}.sha256", sep="\n")
+' "$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz" | LC_ALL=C /usr/bin/sort >"$list"
+    /usr/bin/tar --directory="$ONLINE_DIR/pub-cache" --create --format=gnu --sort=name --hard-dereference \
+        --mtime=@1700000000 --owner=0 --group=0 --numeric-owner --mode=u+rwX,go+rX,go-w --files-from="$list" \
+        | /usr/bin/gzip -n -9 >"$1"
 }
 
-flutter_pub_cache_output_args() {
-    local source_digest="$1"
-    printf '%s\0' \
-        --uid "$ONLINE_FETCH_UID" \
-        --gid "$ONLINE_FETCH_GID" \
-        --flutter-version "$FLUTTER_VERSION" \
-        --builder "$ANDROID_BUILDER_CONFIG_ID" \
-        --source-digest "$source_digest" \
-        --flutter-source-sha256 "$SHA256_FLUTTER_LINUX" \
-        --flutter-tools-lock-sha256 "$SHA256_FLUTTER_TOOLS_LOCK" \
-        --sha256 "$SHA256_FLUTTER_PUB_CACHE" \
-        --size "$SIZE_FLUTTER_PUB_CACHE"
-}
-
-verify_flutter_pub_cache_source() {
-    local phase="$1" receipt
-    receipt="$(
-        pub_cache_output_tool check-complete \
-            --online "$ONLINE_DIR" \
-            --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID"
-    )" || die "$phase: Pub-cache source projection is incomplete or unsafe"
-    if [[ "$receipt" =~ ^sha256=([0-9a-f]{64})$ ]]; then
-        printf '%s\n' "${BASH_REMATCH[1]}"
-    else
-        die "$phase: Pub-cache source validator returned a malformed receipt"
-    fi
-}
-
-verify_flutter_pub_cache_flutter_source() {
-    local phase="$1" source="$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz"
-    [ -f "$source" ] && [ ! -L "$source" ] \
-        || die "$phase: Flutter source archive is not one real file"
-    [ "$(/usr/bin/stat -c '%s' -- "$source")" = "$SIZE_FLUTTER_LINUX" ] \
-        || die "$phase: Flutter source archive length changed"
-    verify_sha256 "$source" "$SHA256_FLUTTER_LINUX"
-}
-
-retire_flutter_pub_cache_staging() {
-    local staging="$1" staging_id="$2" source_digest="$3" disposition
-    local output_args=()
-    mapfile -d '' output_args < <(flutter_pub_cache_output_args "$source_digest")
-    disposition="$(
-        flutter_pub_cache_output_tool recover \
-            --online "$ONLINE_DIR" --staging "$staging" \
-            "${output_args[@]}"
-    )" || die "cannot reconcile private Flutter Pub-cache staging"
-    log "Flutter Pub-cache staging reconciliation: $disposition"
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/restore-private-directory-modes.py" \
-        --root "$staging" --expected-identity "$staging_id" \
-        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-        || die "cannot restore private Flutter Pub-cache staging traversal"
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/verify-private-tree-closure.py" \
-        --remove-private-root "$staging" --expected-identity "$staging_id" \
-        || die "cannot retire private Flutter Pub-cache staging"
-    [ ! -e "$staging" ] && [ ! -L "$staging" ] \
-        || die "private Flutter Pub-cache staging survived retirement"
-}
-
-recover_flutter_pub_cache_staging() {
-    local source_digest="$1"
-    local stale=() staging staging_id
-    mapfile -d '' stale < <(
-        /usr/bin/find "$ONLINE_DIR" -mindepth 1 -maxdepth 1 \
-            -name ".rustdesk-flutter-pub-cache.*" -print0
-    )
-    for staging in "${stale[@]}"; do
-        [ -d "$staging" ] && [ ! -L "$staging" ] \
-            || die "reserved Flutter Pub-cache staging entry is not one real directory: $staging"
-        staging_id="$(/usr/bin/stat -c '%d:%i' -- "$staging")"
-        retire_flutter_pub_cache_staging \
-            "$staging" "$staging_id" "$source_digest"
-    done
-}
-
-verify_flutter_pub_cache_archive_resolution() {
-    local archive="$1" builder="$ANDROID_BUILDER_CONFIG_ID"
-    local source="$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz"
-    [ -f "$archive" ] && [ ! -L "$archive" ] \
-        || die "Flutter Pub-cache semantic input is not one real file"
-    online_docker_run_pub_semantic \
-        --mount "type=bind,source=$source,target=/inputs/flutter.tar.xz,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$archive,target=/inputs/pub-cache.tar.gz,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$GRADLE_SOURCE_AUTHORITY/scripts/online-flutter-pub-cache-output.py,target=/authority/online-flutter-pub-cache-output.py,readonly,bind-recursive=disabled" \
-        --env "RUSTDESK_FLUTTER_VERSION=$FLUTTER_VERSION" \
-        --env "RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256=$SHA256_FLUTTER_TOOLS_LOCK" \
-        --env "RUSTDESK_FLUTTER_PUB_CACHE_SHA256=$SHA256_FLUTTER_PUB_CACHE" \
-        --env "RUSTDESK_FLUTTER_PUB_CACHE_SIZE=$SIZE_FLUTTER_PUB_CACHE" \
-        "$(online_fetch_builder_runtime_ref "$builder")" /bin/bash --noprofile --norc -euo pipefail -c '
-        umask 077
-        /usr/bin/mkdir /tmp/toolchain /tmp/pub-cache /tmp/home
-        /usr/bin/cp /inputs/pub-cache.tar.gz /tmp/pub-cache.tar.gz
-        /usr/bin/chmod 0400 /tmp/pub-cache.tar.gz
-        /usr/bin/python3 -I -S \
-            /authority/online-flutter-pub-cache-output.py verify-archive \
-            --archive /tmp/pub-cache.tar.gz \
-            --uid "'"$ONLINE_FETCH_UID"'" --gid "'"$ONLINE_FETCH_GID"'" \
-            --sha256 "$RUSTDESK_FLUTTER_PUB_CACHE_SHA256" \
-            --size "$RUSTDESK_FLUTTER_PUB_CACHE_SIZE"
-        /usr/bin/tar -C /tmp/toolchain --extract --file=/inputs/flutter.tar.xz \
-            --no-same-owner --no-same-permissions
-        /usr/bin/tar -C /tmp/pub-cache --extract --file=/tmp/pub-cache.tar.gz \
-            --no-same-owner --no-same-permissions
-        export HOME=/tmp/home
-        export PUB_CACHE=/tmp/pub-cache
-        export PUB_HOSTED_URL=https://pub.dev
-        export CI=true
-        export FLUTTER_SUPPRESS_ANALYTICS=true
-        export GIT_CONFIG_NOSYSTEM=1
-        export GIT_CONFIG_GLOBAL=/dev/null
-        export GIT_ATTR_NOSYSTEM=1
-        export GIT_NO_REPLACE_OBJECTS=1
-        export GIT_OPTIONAL_LOCKS=0
-        export PATH=/tmp/toolchain/flutter/bin:/tmp/toolchain/flutter/bin/cache/dart-sdk/bin:/usr/bin:/bin
-        tools=/tmp/toolchain/flutter/packages/flutter_tools
-        before="$(
-            /usr/bin/sha256sum "$tools/pubspec.lock" \
-                | /usr/bin/cut -d" " -f1
-        )"
-        [ "$before" = "$RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256" ]
-        (
-            cd "$tools"
-            dart pub get --offline --enforce-lockfile >/dev/null
-        )
-        after="$(
-            /usr/bin/sha256sum "$tools/pubspec.lock" \
-                | /usr/bin/cut -d" " -f1
-        )"
-        [ "$after" = "$before" ]
-    '
-}
-
-# Flutter's Windows SDK bundles only flutter_tools runtime dependencies. The
-# exact hosted + hosted-hashes projection supplies its locked development closure
-# to the networkless Windows provision. Packaging is itself offline: the complete
-# source cache is read-only, one pre-created private inode is the only writable
-# host mount, and an independent process validates the complete logical archive
-# and resolves the pinned flutter_tools lock before no-clobber publication.
 stage_flutter_pub_cache() {
-    local builder="$ANDROID_BUILDER_CONFIG_ID"
-    local status=0 source_status=0 input_status=0 output_status=0
-    local semantic_status=0 publication_status=0 lock_fd staging staging_id
-    local source_digest after_digest
-    local destination="$ONLINE_DIR/flutter-pub-cache.tar.gz"
-    local source="$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz"
-    local output_args=()
-    load_image android-builder
-    prepare_gradle_source
-    retire_gradle_source_build
-    [ -f "$FLUTTER_PUB_CACHE_OUTPUT_HELPER" ] \
-        && [ ! -L "$FLUTTER_PUB_CACHE_OUTPUT_HELPER" ] \
-        || die "Flutter Pub-cache output helper is not one real source file"
-    [ -f "$GRADLE_SOURCE_AUTHORITY/scripts/online-flutter-pub-cache-output.py" ] \
-        && [ ! -L "$GRADLE_SOURCE_AUTHORITY/scripts/online-flutter-pub-cache-output.py" ] \
-        || die "exact source authority lacks the Flutter Pub-cache output helper"
-    verify_flutter_pub_cache_flutter_source \
-        "before Flutter Pub-cache transaction"
-    exec {lock_fd}<"$ONLINE_DIR" \
-        || die "cannot open the online root for Flutter Pub-cache serialization"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another online-output transaction already owns the online root"
-    source_digest="$(
-        verify_flutter_pub_cache_source \
-            "before Flutter Pub-cache transaction"
-    )"
-    mapfile -d '' output_args < <(flutter_pub_cache_output_args "$source_digest")
-    recover_flutter_pub_cache_staging "$source_digest"
-    if [ -e "$destination" ] || [ -L "$destination" ]; then
-        flutter_pub_cache_output_tool check-complete \
-            --online "$ONLINE_DIR" "${output_args[@]}" \
-            || die "existing Flutter Pub-cache archive is incomplete or unsafe"
-        verify_flutter_pub_cache_archive_resolution "$destination" \
-            || die "existing Flutter Pub-cache archive fails offline flutter_tools resolution"
-        after_digest="$(
-            verify_flutter_pub_cache_source \
-                "after occupied Flutter Pub-cache validation"
-        )"
-        [ "$after_digest" = "$source_digest" ] \
-            || die "Pub-cache source changed during occupied-output validation"
-        verify_flutter_pub_cache_flutter_source \
-            "after occupied Flutter Pub-cache validation"
-        "$FLOCK_BIN" --unlock "$lock_fd" \
-            || die "cannot release the Flutter Pub-cache transaction lock"
-        exec {lock_fd}<&-
-        log "Windows flutter_tools Pub cache already staged and exactly validated"
-        return 0
-    fi
-    staging="$(
-        umask 077
-        /usr/bin/mktemp -d \
-            "$ONLINE_DIR/.rustdesk-flutter-pub-cache.XXXXXXXXXX"
-    )" || die "cannot create same-filesystem private Flutter Pub-cache staging"
-    staging_id="$(/usr/bin/stat -c '%d:%i' -- "$staging")"
-    if ! flutter_pub_cache_output_tool prepare \
-        --online "$ONLINE_DIR" --staging "$staging" \
-        "${output_args[@]}"
-    then
-        /usr/bin/python3 -I -S \
-            "$GRADLE_SOURCE_AUTHORITY/scripts/restore-private-directory-modes.py" \
-            --root "$staging" --expected-identity "$staging_id" \
-            --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-            || die "failed Flutter Pub-cache preparation left non-restorable staging"
-        /usr/bin/python3 -I -S \
-            "$GRADLE_SOURCE_AUTHORITY/scripts/verify-private-tree-closure.py" \
-            --remove-private-root "$staging" --expected-identity "$staging_id" \
-            || die "failed Flutter Pub-cache preparation left non-retirable staging"
-        die "cannot prepare private Flutter Pub-cache staging"
-    fi
-    log "packaging the exact flutter_tools Pub cache into one private output"
-    online_docker_run_offline \
-        --mount "type=bind,source=$ONLINE_DIR/pub-cache,target=/inputs/pub-cache,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$source,target=/inputs/flutter.tar.xz,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$GRADLE_SOURCE_AUTHORITY/scripts/online-flutter-pub-cache-output.py,target=/authority/online-flutter-pub-cache-output.py,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$staging/output,target=/outputs/pub-cache.tar.gz" \
-        --env "RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256=$SHA256_FLUTTER_TOOLS_LOCK" \
-        --env "RUSTDESK_FLUTTER_PUB_CACHE_SHA256=$SHA256_FLUTTER_PUB_CACHE" \
-        --env "RUSTDESK_FLUTTER_PUB_CACHE_SIZE=$SIZE_FLUTTER_PUB_CACHE" \
-        "$(online_fetch_builder_runtime_ref "$builder")" /bin/bash --noprofile --norc -euo pipefail -c '
-        export LC_ALL=C
-        lock=/tmp/flutter-tools.pubspec.lock
-        /usr/bin/tar -xOf /inputs/flutter.tar.xz \
-            flutter/packages/flutter_tools/pubspec.lock >"$lock"
-        [ "$(/usr/bin/sha256sum "$lock" | /usr/bin/cut -d" " -f1)" \
-            = "$RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256" ]
-        cd /inputs/pub-cache
-        /usr/bin/python3 -I -S \
-            /authority/online-flutter-pub-cache-output.py \
-            write-projection-manifest \
-            --cache /inputs/pub-cache --lockfile "$lock" \
-            --lock-sha256 "$RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256" \
-            | /usr/bin/tar --null --verbatim-files-from --no-recursion \
-            --hard-dereference --sort=name --mtime=@1700000000 \
-            --owner=0 --group=0 --numeric-owner \
-            --mode="u+rwX,go+rX,go-w" \
-            --files-from=- -cf - \
-            | /usr/bin/python3 -I -S \
-                /authority/online-flutter-pub-cache-output.py normalize-tar \
-            | /usr/bin/gzip -n -9 \
-            | /usr/bin/python3 -I -S \
-                /authority/online-flutter-pub-cache-output.py write-bounded \
-                --output /outputs/pub-cache.tar.gz \
-                --uid "'"$ONLINE_FETCH_UID"'" --gid "'"$ONLINE_FETCH_GID"'" \
-                --sha256 "$RUSTDESK_FLUTTER_PUB_CACHE_SHA256" \
-                --size "$RUSTDESK_FLUTTER_PUB_CACHE_SIZE"
-    ' || status=$?
-    if after_digest="$(
-        verify_flutter_pub_cache_source \
-            "after Flutter Pub-cache producer"
-    )"; then
-        [ "$after_digest" = "$source_digest" ] || source_status=1
-    else
-        source_status=1
-    fi
-    verify_flutter_pub_cache_flutter_source \
-        "after Flutter Pub-cache producer" \
-        || input_status=$?
-    flutter_pub_cache_output_tool verify \
-        --online "$ONLINE_DIR" --staging "$staging" \
-        "${output_args[@]}" \
-        || output_status=$?
-    if [ "$status" -eq 0 ] \
-       && [ "$source_status" -eq 0 ] \
-       && [ "$input_status" -eq 0 ] \
-       && [ "$output_status" -eq 0 ]; then
-        verify_flutter_pub_cache_archive_resolution "$staging/output" \
-            || semantic_status=$?
-    else
-        semantic_status=1
-    fi
-    if after_digest="$(
-        verify_flutter_pub_cache_source \
-            "after Flutter Pub-cache semantic validation"
-    )"; then
-        [ "$after_digest" = "$source_digest" ] || source_status=1
-    else
-        source_status=1
-    fi
-    verify_flutter_pub_cache_flutter_source \
-        "after Flutter Pub-cache semantic validation" \
-        || input_status=$?
-    if [ "$status" -eq 0 ] \
-       && [ "$source_status" -eq 0 ] \
-       && [ "$input_status" -eq 0 ] \
-       && [ "$output_status" -eq 0 ] \
-       && [ "$semantic_status" -eq 0 ]; then
-        flutter_pub_cache_output_tool publish \
-            --online "$ONLINE_DIR" --staging "$staging" \
-            "${output_args[@]}" \
-            || publication_status=$?
-    fi
-    retire_flutter_pub_cache_staging \
-        "$staging" "$staging_id" "$source_digest"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the Flutter Pub-cache transaction lock"
-    exec {lock_fd}<&-
-    [ "$source_status" -eq 0 ] || die "Flutter Pub-cache source postcondition failed"
-    [ "$input_status" -eq 0 ] || die "Flutter source postcondition failed"
-    [ "$output_status" -eq 0 ] || die "Flutter Pub-cache output postcondition failed"
-    [ "$status" -eq 0 ] || die "Flutter Pub-cache packager failed"
-    [ "$semantic_status" -eq 0 ] || die "Flutter Pub-cache semantic replay failed"
-    [ "$publication_status" -eq 0 ] || die "Flutter Pub-cache publication failed"
-    log "Windows flutter_tools Pub cache exactly validated and checked-published"
+    verify_sha256 "$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz" "$SHA256_FLUTTER_LINUX"
+    stage_pub_cache
+    acquire_file flutter-pub-cache.tar.gz "$SHA256_FLUTTER_PUB_CACHE" make_flutter_tools_archive "$SIZE_FLUTTER_PUB_CACHE"
 }
 
 # ── The exact signed WiX v4.0.5 NuGet source (§12.2 milestone-2, the .msi) ──────
@@ -3796,31 +2683,10 @@ main() {
             load_image apple-check
             return 0
             ;;
-        --maintenance-print-online-closure)
-            [ "$#" -eq 1 ] || die "--maintenance-print-online-closure takes no arguments"
-            python3 "$LIB_DIR/online-input-provenance.py" maintenance-print-root --tree "$ONLINE_DIR"
-            return 0
-            ;;
         --maintenance-print-cargo-vendor-candidate)
             [ "$#" -eq 1 ] \
                 || die "--maintenance-print-cargo-vendor-candidate takes no arguments"
             maintenance_print_cargo_vendor_candidate
-            return 0
-            ;;
-        --maintenance-write-online-closure)
-            [ "$#" -eq 1 ] || die "--maintenance-write-online-closure takes no arguments"
-            python3 "$LIB_DIR/online-input-provenance.py" maintenance-write-record --tree "$ONLINE_DIR"
-            return 0
-            ;;
-        --verify-offline-inputs)
-            [ "$#" -eq 1 ] || die "--verify-offline-inputs takes no arguments"
-            verify_online_pinned_archives
-            load_image deb-builder
-            load_image android-builder
-            load_image win-helper
-            load_image devcheck
-            load_image apple-check
-            require_online_complete
             return 0
             ;;
         --debian-systemd-smoke-image)
@@ -3828,32 +2694,19 @@ main() {
             fetch_debian_systemd_smoke_image
             return 0
             ;;
-        '') ;;
-        *) die "usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--next-rust|--windows-evaluation-media|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|--build-ROLE-image|--devcheck-image|--apple-check-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]" ;;
+        '')
+            # What scripts/fast and scripts/build read. The app also needs what scripts/fetch-android-inputs stores.
+            require_image devcheck
+            require_image deb-builder
+            require_image android-builder
+            stage_android_build_inputs
+            stage_windows_check_inputs
+            # The tools of the app's build are the same for a phone and for the emulator.
+            stage_rust_android_x86_input_candidate
+            log "everything for scripts/fast and scripts/build is there, but for what scripts/fetch-android-inputs stores"
+            ;;
+        *) die "usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--next-rust|--windows-evaluation-media|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|--build-ROLE-image|--devcheck-image|--apple-check-image|--maintenance-print-cargo-vendor-candidate|--debian-systemd-smoke-image]" ;;
     esac
-    log "online-fetch: materializing the SHA-256-verified ./online/inputs cache (R-B10)"
-    load_image deb-builder
-    load_image android-builder
-    load_image win-helper
-    load_image devcheck
-    load_image apple-check
-    stage_fixed_archives
-    vendor_cargo
-    verify_online_glob_cardinality
-    stage_frb_tool
-    stage_pub_cache
-    stage_vcpkg_distfiles
-    stage_android_ndk
-    stage_cargo_ndk
-    stage_android_sdk
-    stage_windows_check_inputs
-    stage_windows_golden_inputs
-    stage_windows_engine
-    stage_flutter_pub_cache
-    stage_windows_wix_nuget
-    verify_online_pinned_archives
-    require_online_complete
-    log "online-fetch complete — ./online/inputs equals its pinned closure. Builds run --network=none."
 }
 
 main "$@"

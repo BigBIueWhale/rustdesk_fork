@@ -7,7 +7,7 @@
 use super::{set_inheritable, ServiceOwnedWindowsHandle};
 use crate::direct_service::door::{Door, DoorState};
 use crate::ipc;
-use hbb_common::{anyhow::anyhow, config::Config, log, tokio, ResultType};
+use hbb_common::{anyhow::anyhow, config::Config, log, public_port::Family, tokio, ResultType};
 use std::{
     cell::UnsafeCell,
     io,
@@ -45,8 +45,13 @@ struct Content {
     taken: AtomicU32,
     /// What it got last. It can use each socket once.
     sockets: UnsafeCell<Sockets>,
-    /// The last port on which somebody has proved the password, or 0 if the service knows it.
-    login: AtomicU32,
+    /// The last port on which somebody from the internet has proved the password, with IPv4 and with
+    /// IPv6, or 0 if the service knows it.
+    logins: [AtomicU32; 2],
+    /// The Windows session that a viewer has chosen, plus one, or 0 if the service knows it.
+    session: AtomicU32,
+    /// Changes when the service has stored a setting.
+    settings: AtomicU32,
 }
 
 #[repr(C)]
@@ -157,10 +162,22 @@ impl ServerPage {
         Ok(())
     }
 
-    /// The port on which somebody has proved the password since the last call.
-    pub(super) fn take_login(&self) -> Option<u16> {
-        let port = self.content().login.swap(0, Ordering::Relaxed);
-        u16::try_from(port).ok().filter(|port| *port != 0)
+    /// The ports on which somebody has proved the password since the last call, and with what he came.
+    pub(super) fn take_logins(&self) -> impl Iterator<Item = (u16, Family)> + '_ {
+        let logins = self.content().logins.iter().zip(Family::BOTH);
+        logins.filter_map(|(login, family)| {
+            let port = u16::try_from(login.swap(0, Ordering::Relaxed)).ok()?;
+            (port != 0).then_some((port, family))
+        })
+    }
+
+    /// The Windows session that a viewer has chosen since the last call.
+    pub(super) fn take_session(&self) -> Option<u32> {
+        self.content().session.swap(0, Ordering::Relaxed).checked_sub(1)
+    }
+
+    pub(super) fn tell_settings(&self, stored: u32) {
+        self.content().settings.store(stored, Ordering::Release);
     }
 
     /// Tells a child without the port why it has none.
@@ -227,13 +244,31 @@ pub(crate) fn note_network_turn(serves: bool) {
         if serves || matches!(door, DOOR_NO_PASSWORD | DOOR_UNAVAILABLE) {
             page.turns.fetch_add(1, Ordering::Relaxed);
         }
+        follow_settings(page);
+    }
+}
+
+/// An administrator tells the service what he changes, so the service says when to read it again.
+fn follow_settings(page: &Content) {
+    static READ: AtomicU32 = AtomicU32::new(0);
+    let stored = page.settings.load(Ordering::Acquire);
+    if READ.swap(stored, Ordering::AcqRel) != stored {
+        // Reading a file can take its time, and the network must not wait for it.
+        std::thread::spawn(ipc::windows_settings::read_again);
     }
 }
 
 /// Tells the service that somebody has proved the password on `port`.
-pub(crate) fn note_login(port: u16) {
+pub(crate) fn note_login(port: u16, family: Family) {
     if let Some(page) = page_from_service() {
-        page.login.store(port.into(), Ordering::Relaxed);
+        page.logins[family as usize].store(port.into(), Ordering::Relaxed);
+    }
+}
+
+/// Asks the service to serve another Windows session. It ends this process for that.
+pub(crate) fn ask_for_session(session_id: u32) {
+    if let Some(page) = page_from_service() {
+        page.session.store(session_id.wrapping_add(1), Ordering::Relaxed);
     }
 }
 

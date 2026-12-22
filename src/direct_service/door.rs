@@ -14,7 +14,7 @@
 //!
 //! When an administrator chooses another port, the new one is opened first and stored then, so a port
 //! that does not open changes nothing. The former one stays open too, by the same rules, until
-//! somebody has proved the password on the new one from another computer: a firewall or a router may
+//! somebody has proved the password on the new one from the internet: a firewall or a router may
 //! block that, and the owner can be far away (`Config::public_ports`).
 //!
 //! A server without a service holds its port in the same way.
@@ -276,6 +276,17 @@ impl Door {
         }
     }
 
+    /// When to try again to open what is closed, if nothing changes meanwhile.
+    pub(crate) fn next_attempt(&self, now: Instant) -> Option<Instant> {
+        let closed = self.places.iter().filter(|place| self.has_password && place.listener.is_none());
+        closed
+            .map(|place| match place.next_attempt {
+                Some(attempt) if !place.is_reopening(now) => attempt,
+                _ => now + FIRST_RETRY,
+            })
+            .min()
+    }
+
     /// Why the chosen port did not open at the last attempt.
     pub(crate) fn refused(&self) -> Option<&io::Error> {
         self.places.first()?.refused.as_ref()
@@ -304,7 +315,12 @@ pub(crate) fn open_here() -> Option<Vec<u16>> {
 /// The port that an administrator has chosen, for whoever holds the door.
 static ASKED: Mutex<Option<(u16, oneshot::Sender<PublicPortChange>)>> = Mutex::new(None);
 
-/// Changes the port and returns what became of it. The door is looked after several times in a second.
+/// Wakes the accept loop of this process, because something about the public port has changed. If it is
+/// not asleep, its next sleep ends at once. The services hold their doors in a loop of their own, which
+/// looks after them several times in a second.
+pub(crate) static NEWS: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Changes the port and returns what became of it.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) async fn ask_for(port: u16) -> PublicPortChange {
     const LIMIT: Duration = Duration::from_secs(20);
@@ -312,6 +328,7 @@ pub(crate) async fn ask_for(port: u16) -> PublicPortChange {
     let _turn = ONE_AT_A_TIME.lock().await;
     let (answer, mut answered) = oneshot::channel();
     *ASKED.lock().unwrap() = Some((port, answer));
+    NEWS.notify_one();
     if let Ok(outcome) = tokio::time::timeout(LIMIT, &mut answered).await {
         return outcome.unwrap_or(PublicPortChange::Failed);
     }
@@ -370,6 +387,7 @@ mod tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpStream,
     };
+    use std::sync::atomic::{AtomicU16, Ordering};
 
     fn open(port: u16) -> io::Result<TcpListener> {
         let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
@@ -383,9 +401,16 @@ mod tests {
         tokio::net::TcpListener::from_std(socket).unwrap()
     }
 
-    /// A port that was free a moment ago.
+    /// A port that nobody else gets by chance. The system hands out only higher ones, here to `open(0)` and
+    /// in the flood tests to thousands of strangers, each on an address of its own.
     fn free_port() -> u16 {
-        open(0).unwrap().local_addr().unwrap().port()
+        static NEXT: AtomicU16 = AtomicU16::new(24_000);
+        loop {
+            let port = NEXT.fetch_add(1, Ordering::Relaxed);
+            if hbb_common::public_port::open(port).is_ok() {
+                return port;
+            }
+        }
     }
 
     fn answers(port: u16) -> bool {

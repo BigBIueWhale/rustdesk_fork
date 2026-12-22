@@ -7,3 +7,6 @@ x64
 packages
 
 Package/Resources
+
+# preprocess.py makes it from LICENCE.
+Package/License.rtf

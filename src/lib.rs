@@ -13,6 +13,9 @@ mod server;
 pub use self::server::*;
 mod client;
 mod peer_text;
+// On Linux the sound server moves a stream to another device.
+#[cfg(any(not(target_os = "linux"), test))]
+mod sound_device;
 
 /// Tests that press keys, play sounds or change the clipboard must never meet the desktop of a developer.
 /// `scripts/native-tests.py` gives them an X server and a sound server of their own, in a VM.
@@ -93,6 +96,8 @@ mod terminal_flow;
 mod ui_session_interface;
 #[cfg(test)]
 mod receive_test;
+#[cfg(all(test, target_os = "linux"))]
+mod wake_ups;
 #[cfg(all(test, target_os = "linux"))]
 mod viewer_pipeline_smoke_tests;
 

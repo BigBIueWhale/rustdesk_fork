@@ -64,7 +64,9 @@ class _DropDownAction extends StatelessWidget {
         },
         onSelected: (value) async {
           if (value == "setPermanentPassword") {
-            setPasswordDialog();
+            await setPasswordDialog();
+            // The page gives the missing password as a reason, and asks for it only when it is built.
+            gFFI.serverModel.permanentPasswordMayHaveChanged();
           }
         })
   ];
@@ -380,7 +382,7 @@ class _PermissionCheckerState extends State<PermissionChecker> {
               .marginOnly(top: 4),
           Text(
                   translate(
-                      "Use a password for this device that you use nowhere else: so that you can reach it after a restart, before anybody has unlocked it, a value made from the password is stored where the screen lock does not protect it."),
+                      "Take the password that RustDesk suggests, and use it nowhere else. A thief who has this device can try a thousand passwords every second, and only a random one withstands that. So that you can reach the device after a restart, before anybody has unlocked it, a value made from the password is stored where the screen lock does not protect it."),
                   style: const TextStyle(fontSize: 12, color: MyTheme.darkGray))
               .marginOnly(top: 8),
         ]));

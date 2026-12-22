@@ -165,6 +165,15 @@ impl Config {
         Ok(())
     }
 
+    /// Whether the files say that there is no password. Settings that are missing, damaged or cannot be
+    /// read do not say so.
+    pub fn stores_no_password() -> bool {
+        let settings = Self::file();
+        settings.exists()
+            && !file().exists()
+            && read_config_view::<Config>(&settings).map_or(false, |stored| stored.password_prs.is_empty())
+    }
+
     /// Reads the files again if this process has no password that can be read. They may not have
     /// been readable for a moment when it started, for example because another program had them
     /// open. A process that found damaged ones goes on, so that a new password can be set.
@@ -185,6 +194,46 @@ impl Config {
         drop(generation);
         log::info!("The password can be read now");
         Self::repair_stored_password();
+    }
+
+    /// Takes over the password and the options from the settings of a release up to hardened.5, which kept them in
+    /// another place. They replace what is known here, and so does the port, which nobody could choose at that time.
+    /// Returns whether there was a password.
+    #[cfg(any(windows, test))]
+    pub fn take_former_settings(folder: &std::path::Path) -> Result<bool> {
+        let read = |file: PathBuf| match std::fs::read_to_string(folder.join(file.file_name().unwrap_or_default())) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            text => text.map(Some),
+        };
+        // Nobody is locked out without them, so they do not stop the password.
+        let take_options = || -> Result<()> {
+            let Some(text) = read(Config2::file())? else {
+                return Ok(());
+            };
+            let former = toml::from_str::<Config2>(&text)?;
+            Config2::update(|config| config.options = former.options.clone())
+        };
+        if let Err(err) = take_options() {
+            log::error!("The options of the former release cannot be taken over: {err}");
+        }
+        let Some(text) = read(Self::file())? else {
+            return Ok(false);
+        };
+        let Some(prs) = toml::from_str::<Config>(&text)?.readable_password() else {
+            return Ok(false);
+        };
+        let mut generation = PERMANENT_PASSWORD_CREDENTIAL_GENERATION.write().unwrap();
+        let mut config = CONFIG.write().unwrap();
+        let mut next = config.clone();
+        let needed = Needed { prs, public_ports: Vec::new() };
+        next.hold(needed).ok_or_else(|| anyhow!("the former password cannot be sealed"))?;
+        // As with every change, the copy goes first.
+        next.store_result_without(Some(&file()))?;
+        *config = next;
+        drop(config);
+        advance_permanent_password_credential_generation(&mut generation);
+        Self::publish_permanent_password_state(&generation);
+        Ok(true)
     }
 
     /// Makes the settings and the copy say the same again after damage or a crash. Only the process
@@ -222,6 +271,11 @@ fn keep_copy_of(needed: Option<Needed>) {
         log::error!("There is no copy of the password until the next start: {err}");
     }
 }
+
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../../portable/src/viewer.rs"]
+mod setup;
 
 #[cfg(test)]
 pub(super) mod tests {
@@ -296,6 +350,22 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn setup_reads_the_settings_like_the_program() {
+        with_empty_settings(|settings| {
+            let read = || setup::answering_port(&fs::read_to_string(settings).unwrap_or_default());
+            assert_eq!(read(), None);
+            set("password");
+            assert_eq!(read(), Some(DIRECT_PORT as u16));
+            for (chosen, port) in [(&[4443, 21118][..], 4443), (&[443], 443), (&[21118], 21118)] {
+                Config::set_public_ports(chosen).unwrap();
+                assert_eq!(read(), Some(port));
+            }
+            set("");
+            assert_eq!(read(), None);
+        });
+    }
+
+    #[test]
     fn a_port_of_ones_own_survives_with_the_password() {
         with_empty_settings(|settings| {
             const USUAL: u16 = DIRECT_PORT as u16;
@@ -323,10 +393,28 @@ pub(super) mod tests {
             }
             // Another password changes nothing about the port, and the other way round.
             let generation = Config::read_permanent_password_credential_snapshot().generation();
-            Config::confirm_public_port(443).unwrap();
-            assert_eq!(Config::public_ports(), [4443, 443], "only the chosen one counts");
-            Config::confirm_public_port(4443).unwrap();
+            let both = &Family::BOTH[..];
+            Config::confirm_public_port(443, Family::Ipv4, both).unwrap();
+            assert_eq!(Config::public_port_waits_for(both), both, "only the chosen one counts");
+            // The router may let the new port in for IPv6 only.
+            Config::confirm_public_port(4443, Family::Ipv6, both).unwrap();
+            assert_eq!(after_restart(), prs("password"));
+            assert_eq!(Config::public_ports(), [4443, 443]);
+            assert_eq!(Config::public_port_waits_for(both), [Family::Ipv4]);
+            Config::confirm_public_port(4443, Family::Ipv4, both).unwrap();
             assert_eq!(Config::public_ports(), [4443]);
+            assert!(Config::public_port_waits_for(both).is_empty());
+            // A computer that has only one of them waits for no other.
+            Config::set_public_ports(&[80, 4443]).unwrap();
+            assert_eq!(Config::public_port_waits_for(&both[..1]), both[..1]);
+            Config::confirm_public_port(80, Family::Ipv4, &both[..1]).unwrap();
+            assert_eq!(Config::public_ports(), [80]);
+            // What was known about another port says nothing about the next one.
+            Config::set_public_ports(&[443, 80]).unwrap();
+            Config::confirm_public_port(443, Family::Ipv6, both).unwrap();
+            Config::set_public_ports(&[4443, 80]).unwrap();
+            assert_eq!(Config::public_port_waits_for(both), both);
+            Config::set_public_ports(&[4443]).unwrap();
             let now = Config::read_permanent_password_credential_snapshot().generation();
             assert_eq!(now, generation, "sessions go on");
             set("another password");
@@ -361,6 +449,57 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn the_settings_of_a_former_release_move_here() {
+        with_empty_settings(|settings| {
+            let folder = settings.with_file_name("former");
+            fs::create_dir_all(&folder).unwrap();
+            let former = folder.join(settings.file_name().unwrap());
+            let former_options = folder.join(Config2::file().file_name().unwrap());
+            let _options = ConfigFileRestoreGuard::new(Config2::file());
+            let before = CONFIG2.read().unwrap().clone();
+            assert!(!Config::take_former_settings(&folder).unwrap());
+            assert_eq!(*CONFIG2.read().unwrap(), before);
+
+            set("former password");
+            fs::copy(settings, &former).unwrap();
+            for file in [settings, &file()] {
+                fs::remove_file(file).unwrap();
+            }
+            *CONFIG.write().unwrap() = Config::default();
+            // As hardened.1 wrote them.
+            let text = "rendezvous_server = ''\nnat_type = 0\nserial = 0\nunlock_pin = ''\ntrusted_devices = ''\n\n\
+                [options]\nenable-clipboard = 'N'\nallow-auto-disconnect = 'Y'\n";
+            fs::write(&former_options, text).unwrap();
+            assert!(Config::take_former_settings(&folder).unwrap());
+            assert_eq!(after_restart(), prs("former password"));
+            assert_eq!(Config::get_option("allow-auto-disconnect"), "Y");
+            let stored = toml::from_str::<Config2>(&fs::read_to_string(Config2::file()).unwrap()).unwrap();
+            assert_eq!(stored.options["enable-clipboard"], "N");
+
+            // They were in force until now, unlike those that a later release has left here.
+            set("password of a release that was removed");
+            Config::set_public_ports(&[4443]).unwrap();
+            fs::write(&former_options, "damaged").unwrap();
+            let news = Config::watch_permanent_password_state();
+            assert!(Config::take_former_settings(&folder).unwrap());
+            assert!(news.has_changed().unwrap());
+            assert_eq!(after_restart(), prs("former password"));
+            assert_eq!(Config::public_ports(), [DIRECT_PORT as u16]);
+            assert_eq!(Config::get_option("allow-auto-disconnect"), "Y");
+            Config::repair_stored_password();
+            assert_eq!(copied_password(), prs("former password"));
+
+            fs::write(&former, "id = 'x'").unwrap();
+            assert!(!Config::take_former_settings(&folder).unwrap());
+            fs::write(&former, "not a file of ours").unwrap();
+            assert!(Config::take_former_settings(&folder).is_err());
+            assert_eq!(after_restart(), prs("former password"));
+            fs::remove_dir_all(&folder).unwrap();
+            *CONFIG2.write().unwrap() = before;
+        });
+    }
+
+    #[test]
     fn a_password_that_could_not_be_read_at_the_start_is_found_later() {
         with_empty_settings(|settings| {
             set("password");
@@ -380,6 +519,23 @@ pub(super) mod tests {
             assert!(Config::has_permanent_password());
             let found = Config::read_permanent_password_credential_snapshot().generation();
             assert_ne!(found, generation);
+        });
+    }
+
+    #[test]
+    fn no_password_is_not_the_same_as_one_that_cannot_be_read() {
+        with_empty_settings(|settings| {
+            assert!(!Config::stores_no_password(), "nothing says anything yet");
+            set("password");
+            assert!(!Config::stores_no_password());
+            let whole = fs::read_to_string(settings).unwrap();
+            for damaged in ["damaged", ""] {
+                store_path_bytes(settings, damaged);
+                assert!(!Config::stores_no_password(), "settings: '{damaged}'");
+            }
+            store_path_bytes(settings, &whole);
+            set("");
+            assert!(Config::stores_no_password());
         });
     }
 

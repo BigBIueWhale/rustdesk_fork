@@ -749,15 +749,114 @@ async fn sync_main_status(receiver: tokio::sync::mpsc::Receiver<recording_settin
     tokio::join!(sync_main_status_loop(), recording_setting::desktop::run(receiver));
 }
 
+/// Tells a connection manager when its server is lost. Every session ends with the manager, so it has to
+/// stay as long as the server only answers late, for example while the computer swaps or its disk is slow.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[derive(Default)]
+struct CmServer {
+    has_answered: bool,
+    /// Since the last answer.
+    failures: u32,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl CmServer {
+    const MAX_FAILURES: u32 = 10;
+
+    fn answered(&mut self) {
+        *self = Self { has_answered: true, failures: 0 };
+    }
+
+    /// Returns whether the server is lost.
+    fn failed(&mut self) -> bool {
+        self.failures = self.failures.saturating_add(1);
+        self.has_answered && self.failures >= Self::MAX_FAILURES
+    }
+}
+
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+#[test]
+fn a_connection_manager_stays_while_its_server_only_answers_late() {
+    let mut server = CmServer::default();
+    for _ in 0..100 {
+        assert!(!server.failed(), "it may still be starting");
+    }
+    for _ in 0..3 {
+        server.answered();
+        for _ in 0..9 {
+            assert!(!server.failed());
+        }
+    }
+    assert!(server.failed(), "it is stuck");
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[tokio::test]
+async fn a_connection_manager_asks_its_server_only_during_sessions() {
+    use std::cell::Cell;
+    let (asked, has_session) = (Cell::new(0), Cell::new(false));
+    let ask = || {
+        asked.set(asked.get() + 1);
+        let recording = crate::incoming_recording_status::IncomingRecordingStatus::default();
+        let answer = serde_json::json!({
+            "options": [], "file_transfer_enabled": null, "incoming_recording": recording,
+        });
+        async { Ok(serde_json::from_value(answer)?) }
+    };
+    let sessions = async {
+        sleep(2.5).await;
+        assert_eq!(asked.get(), 1, "until the first answer");
+        has_session.set(true);
+        crate::ui_cm_interface::SESSION_BEGINS.notify_one();
+        sleep(0.2).await;
+        assert_eq!(asked.get(), 2, "at once");
+        sleep(1.2).await;
+        assert_eq!(asked.get(), 3);
+        has_session.set(false);
+        sleep(2.5).await;
+        assert_eq!(asked.get(), 3);
+    };
+    tokio::select! {
+        () = sync_status(true, || has_session.get(), ask) => unreachable!(),
+        () = sessions => {}
+    }
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 async fn sync_main_status_loop() {
-    let is_cm = crate::common::is_cm();
-    let mut was_connected = false;
+    let has_session = crate::ui_cm_interface::has_active_clients;
+    sync_status(crate::common::is_cm(), has_session, || ipc::get_main_status_snapshot(1000)).await
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+async fn sync_status<A>(is_cm: bool, has_session: impl Fn() -> bool, ask: impl Fn() -> A)
+where
+    A: std::future::Future<Output = hbb_common::ResultType<ipc::MainStatusSnapshot>>,
+{
+    /// On Linux the kernel ends the manager together with its server. Elsewhere the manager looks for its end.
+    const SERVER_LOOK: f32 = if cfg!(target_os = "linux") { 60. } else { 1. };
+    let mut server = CmServer::default();
 
     loop {
-        match ipc::get_main_status_snapshot(1000).await {
+        // The next server would answer as well, but it has a manager of its own.
+        if is_cm && ipc::cm_launch_parent_has_ended() {
+            log::info!("The server of this connection manager has ended");
+            crate::ui_cm_interface::quit_cm();
+            return;
+        }
+        // The manager stays between two sessions. Nobody uses the answers then, and nobody waits for a server
+        // that hangs.
+        if is_cm && server.has_answered && !has_session() {
+            server.answered();
+            tokio::select! {
+                _ = crate::ui_cm_interface::SESSION_BEGINS.notified() => {}
+                _ = sleep(SERVER_LOOK) => {}
+            }
+            continue;
+        }
+        match ask().await {
             Ok(snapshot) => {
-                was_connected = true;
+                server.answered();
                 let options = match snapshot.options.into_map() {
                     Ok(options) => options,
                     Err(err) => {
@@ -782,7 +881,8 @@ async fn sync_main_status_loop() {
             Err(err) => {
                 log::trace!("Main IPC status transaction failed: {err}");
                 *INCOMING_RECORDING_STATUS.lock().unwrap() = None;
-                if was_connected && is_cm {
+                if is_cm && server.failed() {
+                    log::warn!("The server has not answered {} times: {err}", server.failures);
                     crate::ui_cm_interface::quit_cm();
                     return;
                 }

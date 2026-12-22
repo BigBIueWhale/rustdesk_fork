@@ -18,6 +18,7 @@ class TerminalModel with ChangeNotifier {
   final FFI parent;
   final int terminalId;
   final Future<void> Function(String data) _sendInput;
+  final String Function(String text) _translate;
   late final Terminal terminal;
   late final TerminalController terminalController;
 
@@ -44,6 +45,7 @@ class TerminalModel with ChangeNotifier {
   // remote computer sends.
   static const _kOutputSlice = Duration(milliseconds: 8);
   static const int _kOutputPieceChars = 1024;
+  final Stopwatch Function() _stopwatch;
   // Programs can ask the terminal questions. No more output is read while this many answers wait.
   static const int _kMaxWaitingInput = 1024;
   // View ready state: true when terminal has valid dimensions, safe to write
@@ -78,8 +80,12 @@ class TerminalModel with ChangeNotifier {
   }
 
   TerminalModel(this.parent, this.terminalId,
-      {Future<void> Function(String data)? sendInput})
+      {Future<void> Function(String data)? sendInput,
+      String Function(String text)? translateText,
+      Stopwatch Function() stopwatch = Stopwatch.new})
       : id = parent.id,
+        _translate = translateText ?? translate,
+        _stopwatch = stopwatch,
         _sendInput = sendInput ??
             ((data) => bind.sessionSendTerminalInput(
                   sessionId: parent.sessionId,
@@ -94,6 +100,8 @@ class TerminalModel with ChangeNotifier {
       if (_suppressTerminalOutput) return;
       _handleInput(data);
     };
+
+    terminal.confirmLines = _confirmLines;
 
     terminal.onResize = (w, h, pw, ph) async {
       if (!_isCurrent) return;
@@ -129,6 +137,48 @@ class TerminalModel with ChangeNotifier {
             '[TerminalModel] Invalid terminal dimensions: ${w}x$h (pixel: ${pw}x$ph)');
       }
     };
+  }
+
+  static const int _kMaxShownPaste = 2000;
+  // Enter often follows a paste at once, and then it was meant for the program.
+  static const _kIgnoredEnter = Duration(seconds: 1);
+
+  /// Any connected computer can replace the clipboard, so the user sees what would run here.
+  Future<bool> _confirmLines(String text) async {
+    if (!_isCurrent) return false;
+    final start = text.characters.take(_kMaxShownPaste).string;
+    final lines = const LineSplitter().convert(text).length;
+    var takesEnter = false;
+    final wait = Timer(_kIgnoredEnter, () => takesEnter = true);
+    final confirmed = await parent.dialogManager.show<bool>(
+        (setState, close, context) => CustomAlertDialog(
+              title: Text(_translate('Paste')),
+              content: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(_translate('Each line runs as soon as it is pasted.')),
+                  Text(_translate('Lines: {$lines}')),
+                  const SizedBox(height: 10),
+                  Text(start.length < text.length ? '$start\u2026' : start,
+                      style: const TextStyle(fontFamily: 'monospace')),
+                ],
+              ),
+              actions: [
+                dialogButton('Cancel',
+                    onPressed: () => close(false),
+                    isOutline: true,
+                    translateText: _translate),
+                dialogButton('Paste',
+                    onPressed: () => close(true), translateText: _translate),
+              ],
+              onSubmit: () {
+                if (takesEnter) close(true);
+              },
+              onCancel: () => close(false),
+            ),
+        tag: 'paste-$terminalId').whenComplete(wait.cancel);
+    return confirmed == true && _isCurrent;
   }
 
   void onReady() {
@@ -479,7 +529,7 @@ class TerminalModel with ChangeNotifier {
   /// loop.
   void _writeWaitingOutput() {
     _outputTimer = null;
-    final clock = Stopwatch()..start();
+    final clock = _stopwatch()..start();
     var done = 0;
     while (_output.isNotEmpty) {
       final answersWait = _inputBuffer.length >= _kMaxWaitingInput;

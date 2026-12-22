@@ -1,4 +1,4 @@
-// Stands in for the part of Android that MobileAtRestStorageKey uses, so that StorageKeyTest needs no phone.
+// Stands in for the part of Android that uses the key store, so that its tests need no phone.
 package android.content
 
 class Context {
@@ -24,13 +24,15 @@ class SharedPreferences {
     fun edit() = Editor()
 
     inner class Editor {
-        private val changes = mutableMapOf<String, String>()
+        private val changes = mutableMapOf<String, String?>()
 
         fun putString(key: String, value: String) = apply { changes[key] = value }
 
+        fun remove(key: String) = apply { changes[key] = null }
+
         /** Like Android, this changes what the running program reads even when the file cannot be written. */
         fun commit(): Boolean {
-            stored = stored + changes
+            stored = (stored + changes).mapNotNull { (key, value) -> value?.let { key to it } }.toMap()
             return !full
         }
     }

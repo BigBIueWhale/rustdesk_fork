@@ -1,6 +1,8 @@
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::clipboard::clipboard_listener;
 use crate::clipboard::wire;
+#[cfg(not(target_os = "linux"))]
+use crate::sound_device::{Advice, DeviceWatch};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::ui_session_interface::{RdpLaunchCommand, SavedPortForwardRequest};
 use async_trait::async_trait;
@@ -109,8 +111,6 @@ pub(crate) use audio_mailbox::{
     NativeOpusFormatAdmission, MAX_NATIVE_OPUS_PACKET_BYTES,
 };
 use audio_mailbox::{audio_mailbox, AudioMailboxItem, AudioMailboxSender};
-#[cfg(not(target_os = "linux"))]
-use audio_mailbox::{AudioOutputFactory, AudioOutputOwner};
 
 pub const MILLI1: Duration = Duration::from_millis(1);
 pub const SEC30: Duration = Duration::from_secs(30);
@@ -545,6 +545,8 @@ impl Client {
         }
 
         let ticket = LocalConfig::get_ticket(&id);
+        let is_proved = lch.read().unwrap().proved_prs == derived_prs;
+        let provers = network_return::Provers::of(peer, &derived_prs);
         let prs = &derived_prs;
         let session = &lch;
         let key = |mut stream| async move {
@@ -554,17 +556,25 @@ impl Client {
         let keyed = match again {
             Some(last) => network_return::find(peer, prs, last, key).await,
             None => {
-                let stream = connect_tcp_local(peer, None, CONNECT_TIMEOUT)
-                    .await
-                    .context(Unreachable)?;
-                let (stream, keyed) = key(stream).await;
-                keyed.map(|ticket| (stream, ticket))
+                let connect = || async { connect_tcp_local(peer, None, CONNECT_TIMEOUT).await.context(Unreachable) };
+                if is_proved {
+                    provers.connect(connect, key).await?
+                } else {
+                    let (stream, keyed) = key(connect().await?).await;
+                    keyed.map(|ticket| (stream, ticket))
+                }
             }
         };
         if matches!(keyed, Err(WRONG)) {
             lch.write().unwrap().refused_prs = derived_prs.clone();
         }
         let (stream, ticket) = keyed?;
+        provers.was_right();
+        {
+            let mut lch = lch.write().unwrap();
+            lch.proved_prs = derived_prs.clone();
+            lch.provers = Some(provers);
+        }
         if let Some(next) = ticket {
             if let Err(error) = LocalConfig::set_ticket(&id, Some(next)) {
                 log::warn!("The next connection will be one of a stranger until it is keyed: {error}");
@@ -649,16 +659,15 @@ impl Client {
         if prs.is_empty() {
             return Err(ViewerKeyingError::MissingCredential);
         }
-        let now = std::time::Instant::now;
         let Some(fs) = conn.as_framed_tcp_mut() else {
             return Err(ViewerKeyingError::UnsupportedTransport);
         };
-        let mut may_prove = || session.write().unwrap().lost_proofs.may_go(now());
-        let (keys, next_ticket) =
-            hbb_common::cpace::run_viewer(fs, prs, ticket, &mut may_prove)
-                .await
-                .map_err(ViewerKeyingError::Handshake)?;
-        session.write().unwrap().lost_proofs.one_was_right(now());
+        let may_prove = LostProofs::turn(|now| session.write().unwrap().lost_proofs.may_go(now));
+        let (keys, next_ticket) = hbb_common::cpace::run_viewer(fs, prs, ticket, may_prove)
+            .await
+            .map_err(ViewerKeyingError::Handshake)?;
+        let now = std::time::Instant::now();
+        session.write().unwrap().lost_proofs.one_was_right(now);
         conn.set_session_keys(keys);
         Ok(next_ticket)
     }
@@ -1083,13 +1092,19 @@ pub(crate) fn native_video_format_locally_unsupported(
 pub struct AudioHandler {
     audio_decoder: Option<(AudioDecoder, Vec<f32>)>,
     audio_format: Option<(u32, u32)>,
+    /// The packets of the peer cannot be decoded, so there is no sound any more.
     audio_failed: bool,
     #[cfg(target_os = "linux")]
     simple: Option<psimple::Simple>,
+    #[cfg(target_os = "linux")]
+    output_closed: Option<std::time::Instant>,
     #[cfg(not(target_os = "linux"))]
-    output_factory: Option<AudioOutputFactory>,
+    device: DeviceWatch,
+    /// Whether the device has begun to ask for samples.
     #[cfg(not(target_os = "linux"))]
-    output_owner: Option<AudioOutputOwner>,
+    output_ready: Arc<AtomicBool>,
+    /// What the log said last about an output that does not open.
+    output_error: String,
     #[cfg(not(target_os = "linux"))]
     audio_buffer: Option<AudioBuffer>,
     sample_rate: (u32, u32),
@@ -1100,20 +1115,69 @@ pub struct AudioHandler {
     device_channel: u16,
 }
 
-
 impl AudioHandler {
+    /// How long a sound server that went away has to come back.
+    #[cfg(target_os = "linux")]
+    const OUTPUT_PAUSE: Duration = Duration::from_secs(2);
+
     fn fail_audio(&mut self) {
         self.audio_failed = true;
         self.audio_decoder = None;
+        self.close_output();
+    }
+
+    fn close_output(&mut self) {
         #[cfg(target_os = "linux")]
         {
             self.simple = None;
+            self.output_closed = Some(std::time::Instant::now());
         }
         #[cfg(not(target_os = "linux"))]
         {
-            self.output_owner = None;
             self.audio_stream = None;
             self.audio_buffer = None;
+            self.device.uses_none();
+        }
+    }
+
+    fn open_output(&mut self) {
+        let Some((sample_rate, channels)) = self.audio_format else {
+            return;
+        };
+        self.close_output();
+        match self.start_audio(AudioFormat {
+            sample_rate,
+            channels,
+            ..Default::default()
+        }) {
+            Ok(()) => self.output_error.clear(),
+            Err(err) => {
+                self.close_output();
+                let err = err.to_string();
+                if self.output_error != err {
+                    log::error!("Failed to start audio playback: {err}");
+                    self.output_error = err;
+                }
+            }
+        }
+    }
+
+    /// The device of the computer can go away and come back, or another one can take its place.
+    fn look_after_output(&mut self) {
+        #[cfg(target_os = "linux")]
+        if self.output_closed.map_or(false, |closed| closed.elapsed() >= Self::OUTPUT_PAUSE) {
+            self.open_output();
+        }
+        #[cfg(not(target_os = "linux"))]
+        if self.device.is_due(std::time::Instant::now()) {
+            let present = AUDIO_HOST
+                .default_output_device()
+                .and_then(|device| device.name().ok());
+            match self.device.advice(present.as_deref()) {
+                Advice::Keep => {}
+                Advice::Close => self.close_output(),
+                Advice::Open => self.open_output(),
+            }
         }
     }
 
@@ -1142,6 +1206,7 @@ impl AudioHandler {
             None,                   // Use default channel map
             None,                   // Use default buffering attributes
         )?);
+        self.output_closed = None;
         self.sample_rate = (format0.sample_rate, format0.sample_rate);
         Ok(())
     }
@@ -1245,10 +1310,7 @@ impl AudioHandler {
             Ok(d) => {
                 self.audio_decoder = Some((d, buffer));
                 self.channels = f.channels as _;
-                if let Err(err) = self.start_audio(f) {
-                    log::error!("Failed to start audio playback: {err}");
-                    self.fail_audio();
-                }
+                self.open_output();
             }
             Err(err) => {
                 self.fail_audio();
@@ -1271,10 +1333,9 @@ impl AudioHandler {
             );
             return;
         }
+        self.look_after_output();
         #[cfg(not(target_os = "linux"))]
-        if self.audio_stream.is_none()
-            || !self.output_owner.as_ref().map_or(false, AudioOutputOwner::is_ready)
-        {
+        if self.audio_stream.is_none() || !self.output_ready.load(Ordering::Acquire) {
             return;
         }
         #[cfg(target_os = "linux")]
@@ -1311,9 +1372,6 @@ impl AudioHandler {
                         }
                         if let Some(audio_buffer) = self.audio_buffer.as_mut() {
                             audio_buffer.append_pcm(&buffer);
-                        } else {
-                            log::warn!("Audio output has no PCM buffer; closing playback");
-                            self.fail_audio();
                         }
                     }
                     #[cfg(target_os = "linux")]
@@ -1323,8 +1381,8 @@ impl AudioHandler {
                         };
                         if let Some(simple) = self.simple.as_mut() {
                             if let Err(err) = simple.write(data_u8) {
-                                log::warn!("PulseAudio playback failed; closing audio: {err}");
-                                self.fail_audio();
+                                log::warn!("PulseAudio playback failed: {err}");
+                                self.close_output();
                             }
                         }
                     }
@@ -1346,43 +1404,28 @@ impl AudioHandler {
         config: &StreamConfig,
         device: &Device,
     ) -> ResultType<()> {
-        let mut output_owner = self
-            .output_factory
-            .as_mut()
-            .ok_or_else(|| anyhow!("Audio output has no playback owner"))?
-            .begin()?;
-        let failure = output_owner.callback();
+        let ended = self.device.uses(device.name().unwrap_or_default());
         let err_fn = move |err| {
-            failure.fail();
-            log::warn!("Audio output failed; closing playback: {err}");
+            ended.store(true, Ordering::Release);
+            log::warn!("Audio output ended: {err}");
         };
         let buffer = AudioBuffer::new(config.sample_rate.0 as _, config.channels as _)?;
         let audio_buffer = Arc::clone(&buffer.samples);
-        let ready = output_owner.callback();
+        self.output_ready = Default::default();
+        let ready = Arc::clone(&self.output_ready);
         let timeout = None;
         let stream = device.build_output_stream(
             config,
             move |data: &mut [T], _info: &cpal::OutputCallbackInfo| {
-                if ready.mark_ready() {
-                    audio_buffer::fill_output(&audio_buffer, data, T::from_sample);
-                } else {
-                    data.fill(T::from_sample(0.0));
-                }
+                ready.store(true, Ordering::Release);
+                audio_buffer::fill_output(&audio_buffer, data, T::from_sample);
             },
             err_fn,
             timeout,
         )?;
-        if let Err(err) = stream.play() {
-            drop(output_owner);
-            return Err(err.into());
-        }
-        if let Err(err) = output_owner.activate() {
-            drop(output_owner);
-            return Err(err.into());
-        }
+        stream.play()?;
         self.device_channel = config.channels;
         self.audio_buffer = Some(buffer);
-        self.output_owner = Some(output_owner);
         self.audio_stream = Some(Box::new(stream));
         Ok(())
     }
@@ -1537,27 +1580,29 @@ pub(crate) enum ViewModeChange {
 /// asks to come back later, would be asked again by a forgotten window all day. So a window has a store of
 /// proofs that fills up again. The false computer gets some 2,900 in a day, as many guesses as a host
 /// allows to one address (R-S10).
+///
+/// Somebody on the line can let the right computer answer now and then, and be the false one in between.
+/// So a right proof gives back only itself, and fills the store once in a while. He gets some 5,800 then.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct LostProofs {
     /// When the store is full again.
     full: Option<std::time::Instant>,
-    right: Option<std::time::Instant>,
+    /// When a right proof has filled it.
+    filled: Option<std::time::Instant>,
 }
 
 impl LostProofs {
     /// On a train the network goes away in the middle of the exchange, again and again.
     const STORE: u32 = 20;
     const ONE_MORE_AFTER: Duration = Duration::from_secs(30);
-    /// The other side has just shown that it knows the password. So the connections of a tunnel, which all
-    /// return together, do not wait for each other.
-    const TRUSTED: Duration = Duration::from_secs(5);
+    const FILLED_AGAIN_AFTER: Duration = Duration::from_secs(600);
+    /// The connections of a tunnel, a hundred perhaps, open together or return together. While their proofs
+    /// are under way, the others wait for so long. A host waits longer.
+    const PATIENCE: Duration = Duration::from_secs(3);
 
     /// Whether a proof may go out now. It counts as lost from then on, so those that are under way at the
     /// same time and those that nobody waits for any more count too.
     fn may_go(&mut self, now: std::time::Instant) -> bool {
-        if self.right.map_or(false, |right| now.duration_since(right) < Self::TRUSTED) {
-            return true;
-        }
         let full = self.full.map_or(now, |full| full.max(now)) + Self::ONE_MORE_AFTER;
         let may_go = full - now <= Self::ONE_MORE_AFTER * Self::STORE;
         if may_go {
@@ -1566,8 +1611,32 @@ impl LostProofs {
         may_go
     }
 
+    /// Waits until a proof may go out, or returns false if that takes too long.
+    async fn turn(mut may_go: impl FnMut(std::time::Instant) -> bool) -> bool {
+        let began = std::time::Instant::now();
+        loop {
+            let now = std::time::Instant::now();
+            if may_go(now) {
+                return true;
+            }
+            if now - began >= Self::PATIENCE {
+                return false;
+            }
+            // Those under way come back after a round trip.
+            hbb_common::tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     fn one_was_right(&mut self, now: std::time::Instant) {
-        *self = Self { right: Some(now), full: None };
+        let is_due = |filled| now.duration_since(filled) >= Self::FILLED_AGAIN_AFTER;
+        if self.filled.map_or(true, is_due) {
+            *self = Self {
+                full: None,
+                filled: Some(now),
+            };
+        } else {
+            self.full = self.full.and_then(|full| full.checked_sub(Self::ONE_MORE_AFTER));
+        }
     }
 }
 
@@ -1597,6 +1666,10 @@ pub struct LoginConfigHandler {
     /// of its address. The saved one stays on the disk, because anybody on the way can forge such an
     /// answer, and a good password may be stored nowhere else.
     pub(crate) refused_prs: String,
+    /// The one with which this session has reached the computer.
+    proved_prs: String,
+    /// What the computer has answered to it.
+    provers: Option<Arc<network_return::Provers>>,
     pub(crate) lost_proofs: LostProofs,
     pub remember: bool,
     config: PeerConfig,
@@ -3381,9 +3454,9 @@ struct NoPicture<'a, T: InvokeUiSession> {
     session: &'a Session<T>,
     display: usize,
     text: Option<String>,
-    /// How much of `scrap::picture_memory` has to be free before the display is worth another try, or zero.
+    /// The display is worth another try when `scrap::picture_memory::taken` is below this. Zero: it needs none.
     /// The viewer's loop then asks for a new frame.
-    wanted_memory: Arc<AtomicUsize>,
+    next_try: Arc<AtomicUsize>,
 }
 
 impl<T: InvokeUiSession> NoPicture<'_, T> {
@@ -3411,14 +3484,14 @@ impl<T: InvokeUiSession> NoPicture<'_, T> {
             self.session.msgbox(Self::TYPE, Self::TITLE, &text, "");
             self.text = Some(text);
         }
-        let wanted = missing.map_or(0, |missing| scrap::picture_memory::room().saturating_add(missing));
-        self.wanted_memory.store(wanted, Ordering::Relaxed);
+        let wanted = missing.map_or(0, scrap::picture_memory::next_try_below);
+        self.next_try.store(wanted, Ordering::Relaxed);
         true
     }
 
     /// There is a picture again, or the display starts anew.
     fn end(&mut self) {
-        self.wanted_memory.store(0, Ordering::Relaxed);
+        self.next_try.store(0, Ordering::Relaxed);
         if let Some(text) = self.text.take() {
             self.session.ui_handler.cancel_msgbox(&format!("{}-{}-{text}-", Self::TYPE, Self::TITLE));
         }
@@ -3437,7 +3510,7 @@ pub(crate) fn start_video_thread<F, T>(
     video_receiver: VideoMailboxReceiver,
     fps: Arc<RwLock<Option<usize>>>,
     chroma: Arc<RwLock<Option<Chroma>>>,
-    wanted_memory: Arc<AtomicUsize>,
+    next_try: Arc<AtomicUsize>,
     video_callback: F,
 ) -> std::thread::JoinHandle<()>
 where
@@ -3453,7 +3526,7 @@ where
         let mut decode_rate = DecodeRate::default();
         let mut decoder_generation = None;
         let mut independent_stage_reported = false;
-        let mut no_picture = NoPicture { session: &session, display, text: None, wanted_memory };
+        let mut no_picture = NoPicture { session: &session, display, text: None, next_try };
         loop {
             if let Some(data) = video_receiver.recv() {
                 match data {
@@ -3645,10 +3718,6 @@ pub fn start_audio_thread() -> OwnedMediaThread {
     let (audio_sender, audio_receiver) = audio_mailbox();
     OwnedMediaThread::start(audio_sender, move || {
         let mut audio_handler = AudioHandler::default();
-        #[cfg(not(target_os = "linux"))]
-        {
-            audio_handler.output_factory = Some(audio_receiver.output_factory());
-        }
         while let Some(data) = audio_receiver.recv() {
             match data {
                 AudioMailboxItem::Frame(frame) => {
@@ -4199,12 +4268,15 @@ pub trait Interface: Send + Sync + Clone + 'static + Sized {
     /// Establishment paths without a connection-round owner must revoke reconnect authority
     /// before the shared presentation code publishes a credential prompt. Round-owned viewer
     /// paths perform the same transition atomically with their exact-round admission instead.
-    fn on_unowned_establish_connection_error(&self, error: &hbb_common::anyhow::Error) {
+    ///
+    /// Returns whether the window asks for the password now. Another message would close that question.
+    fn on_unowned_establish_connection_error(&self, error: &hbb_common::anyhow::Error) -> bool {
         let credential_prompt_round =
             (classify_connection_error(error) == ConnectionErrorPresentation::CredentialPrompt)
                 .then(|| self.require_credential_replacement())
                 .flatten();
         self.on_establish_connection_error(error, credential_prompt_round);
+        cfg!(feature = "flutter") && credential_prompt_round.is_some()
     }
 }
 
@@ -4253,6 +4325,12 @@ impl DisplaySelectionCommand {
         refresh: DisplaySelectionRefresh,
     ) -> ResultType<Self> {
         Self::validated(switch_display, capture_set, Some(refresh))
+    }
+
+    /// One display instead of all others, in the resolution that it has.
+    fn only(display: i32) -> ResultType<Self> {
+        let refresh = DisplaySelectionRefresh::Displays([usize::try_from(display)?].into());
+        Self::selection(Some(DisplaySelectionSwitch::new(display, 0, 0)), vec![display], refresh)
     }
 
     pub(crate) fn capture_set(capture_set: Vec<i32>) -> ResultType<Self> {
@@ -6026,11 +6104,71 @@ mod tests {
         let proofs = day.filter(|now| lost.may_go(*now)).count();
         assert!((2890..=2910).contains(&proofs), "{proofs}");
 
-        let end = start + second * 24 * 3600;
-        lost.one_was_right(end);
-        assert!((0..100).all(|_| lost.may_go(end)));
-        let later = end + LostProofs::TRUSTED;
-        assert_eq!((0..100).filter(|_| lost.may_go(later)).count(), LostProofs::STORE as usize);
+    }
+
+    #[test]
+    fn a_false_computer_that_lets_the_right_one_answer_now_and_then_gains_little() {
+        let start = std::time::Instant::now();
+        let mut lost = LostProofs::default();
+        let mut proofs = 0;
+        // Every 15 seconds one exchange goes through. Then the false one takes what it can get, but leaves
+        // one proof for the next exchange, because an empty store would end this.
+        for cycle in 0..24 * 3600 / 15 {
+            let begin = start + Duration::from_secs(15) * cycle;
+            if lost.may_go(begin) {
+                lost.one_was_right(begin);
+            }
+            for moment in 1..100 {
+                let now = begin + Duration::from_millis(150) * moment;
+                let mut then = lost;
+                if then.may_go(now) && then.may_go(now) {
+                    proofs += usize::from(lost.may_go(now));
+                }
+            }
+        }
+        assert!((2_800..=5_900).contains(&proofs), "{proofs}");
+    }
+
+    #[test]
+    fn a_right_proof_costs_nothing_however_often_the_line_goes_away() {
+        let start = std::time::Instant::now();
+        let mut lost = LostProofs::default();
+        // A train for ten hours: in each minute the line goes away once, and one exchange gets lost.
+        for minute in 0..600 {
+            let now = start + Duration::from_secs(60) * minute;
+            assert!(lost.may_go(now), "the lost one, minute {minute}");
+            assert!(lost.may_go(now), "the right one, minute {minute}");
+            lost.one_was_right(now);
+        }
+    }
+
+    /// As when a browser loads a page through a tunnel, or when the network is back.
+    #[tokio::test]
+    async fn the_connections_of_a_tunnel_wait_for_each_other_and_none_fails() {
+        let lost = Mutex::new(LostProofs::default());
+        let most = std::sync::atomic::AtomicUsize::new(0);
+        let under_way = std::sync::atomic::AtomicUsize::new(0);
+        // Not only the first time: the store was filled a moment ago.
+        for _ in 0..3 {
+            let began = std::time::Instant::now();
+            let connections = (0..128).map(|_| async {
+                use std::sync::atomic::Ordering::Relaxed;
+                assert!(LostProofs::turn(|now| lost.lock().unwrap().may_go(now)).await);
+                most.fetch_max(under_way.fetch_add(1, Relaxed) + 1, Relaxed);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                under_way.fetch_sub(1, Relaxed);
+                lost.lock().unwrap().one_was_right(std::time::Instant::now());
+            });
+            hbb_common::futures::future::join_all(connections).await;
+            let took = began.elapsed();
+            assert!(took < Duration::from_millis(1500), "{took:?}");
+        }
+        assert!(most.into_inner() <= 2 * LostProofs::STORE as usize);
+        // When the others are lost, it does not wait for ever.
+        while lost.lock().unwrap().may_go(std::time::Instant::now()) {}
+        let began = std::time::Instant::now();
+        assert!(!LostProofs::turn(|now| lost.lock().unwrap().may_go(now)).await);
+        assert!(began.elapsed() < LostProofs::PATIENCE * 2);
     }
 
     #[test]

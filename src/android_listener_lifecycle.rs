@@ -12,7 +12,6 @@ enum AndroidListenerPhase {
 #[derive(Default)]
 pub(crate) struct AndroidListenerLifecycle {
     generation: u64,
-    rebuild_epoch: u64,
     phase: AndroidListenerPhase,
 }
 
@@ -20,7 +19,6 @@ impl AndroidListenerLifecycle {
     pub(crate) const fn new() -> Self {
         Self {
             generation: 0,
-            rebuild_epoch: 0,
             phase: AndroidListenerPhase::Inactive,
         }
     }
@@ -38,7 +36,6 @@ impl AndroidListenerLifecycle {
             return None;
         }
         self.generation = next;
-        self.rebuild_epoch = 0;
         self.phase = AndroidListenerPhase::Reserved;
         Some(next)
     }
@@ -124,26 +121,10 @@ impl AndroidListenerLifecycle {
         }
     }
 
-    pub(crate) fn request_rebuild(&mut self, expected_generation: u64) -> Option<u64> {
-        if self.phase != AndroidListenerPhase::Active
-            || expected_generation == 0
-            || self.generation != expected_generation
-        {
-            return None;
-        }
-        let Some(next) = self.rebuild_epoch.checked_add(1) else {
-            self.phase = AndroidListenerPhase::StopRequested;
-            return None;
-        };
-        self.rebuild_epoch = next;
-        Some(next)
-    }
-
-    pub(crate) fn snapshot(&self, expected_generation: u64) -> Option<u64> {
-        (self.phase == AndroidListenerPhase::Active
+    pub(crate) fn is_active(&self, expected_generation: u64) -> bool {
+        self.phase == AndroidListenerPhase::Active
             && expected_generation != 0
-            && self.generation == expected_generation)
-            .then_some(self.rebuild_epoch)
+            && self.generation == expected_generation
     }
 
     /// Whether a new generation may begin. A worker of the last one has then passed its terminal guard.
@@ -180,22 +161,20 @@ mod tests {
     use super::{AndroidListenerLifecycle, AndroidListenerPhase};
 
     #[test]
-    fn stale_network_callback_cannot_advance_replacement_generation_epoch() {
+    fn an_obsolete_service_cannot_touch_its_replacement() {
         let mut lifecycle = AndroidListenerLifecycle::new();
 
         let first = lifecycle.begin_generation().unwrap();
         assert_eq!(lifecycle.generation(), first);
-        assert_eq!(lifecycle.snapshot(first), None);
+        assert!(!lifecycle.is_active(first));
         assert!(lifecycle.activate_generation(first));
-        assert_eq!(lifecycle.snapshot(first), None);
+        assert!(!lifecycle.is_active(first));
         assert!(lifecycle.register_worker(first));
-        assert_eq!(lifecycle.snapshot(first), Some(0));
-        assert_eq!(lifecycle.request_rebuild(first), Some(1));
-        assert_eq!(lifecycle.snapshot(first), Some(1));
+        assert!(lifecycle.is_active(first));
         assert_eq!(lifecycle.begin_generation(), None);
 
         assert!(!lifecycle.stop_generation(first + 1));
-        assert_eq!(lifecycle.snapshot(first), Some(1));
+        assert!(lifecycle.is_active(first));
         assert!(lifecycle.stop_generation(first));
         assert_eq!(lifecycle.phase, AndroidListenerPhase::StopRequested);
         assert_eq!(lifecycle.begin_generation(), None);
@@ -211,12 +190,11 @@ mod tests {
         assert!(replacement > first);
         assert!(lifecycle.activate_generation(replacement));
         assert!(lifecycle.register_worker(replacement));
-        assert_eq!(lifecycle.request_rebuild(replacement), Some(1));
 
-        assert_eq!(lifecycle.request_rebuild(first), None);
-        assert_eq!(lifecycle.snapshot(replacement), Some(1));
+        assert!(!lifecycle.is_active(first));
+        assert!(lifecycle.is_active(replacement));
         assert!(!lifecycle.stop_generation(first));
-        assert_eq!(lifecycle.snapshot(replacement), Some(1));
+        assert!(lifecycle.is_active(replacement));
     }
 
     #[test]
@@ -227,7 +205,7 @@ mod tests {
 
         assert!(lifecycle.activate_generation(generation));
         assert_eq!(lifecycle.phase, AndroidListenerPhase::Starting);
-        assert_eq!(lifecycle.snapshot(generation), None);
+        assert!(!lifecycle.is_active(generation));
         assert_eq!(lifecycle.begin_generation(), None);
 
         assert!(lifecycle.register_worker(generation));
@@ -258,7 +236,7 @@ mod tests {
     #[test]
     fn invalid_exhausted_and_thread_creation_failure_edges_fail_closed() {
         let mut lifecycle = AndroidListenerLifecycle::default();
-        assert_eq!(lifecycle.request_rebuild(0), None);
+        assert!(!lifecycle.is_active(0));
         assert!(!lifecycle.stop_generation(0));
 
         let reserved = lifecycle.begin_generation().unwrap();
@@ -271,10 +249,9 @@ mod tests {
         assert_eq!(lifecycle.begin_generation(), None);
 
         lifecycle.generation = 7;
-        lifecycle.rebuild_epoch = u64::MAX;
         lifecycle.phase = AndroidListenerPhase::Active;
-        assert_eq!(lifecycle.request_rebuild(7), None);
-        assert_eq!(lifecycle.phase, AndroidListenerPhase::StopRequested);
+        assert!(lifecycle.stop_generation(7));
+        assert!(!lifecycle.is_active(7));
         assert!(!lifecycle.is_exact_inactive(7));
         assert!(lifecycle.note_worker_exit(7));
         assert!(lifecycle.confirm_worker_converged(7));

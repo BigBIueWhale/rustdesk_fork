@@ -125,7 +125,7 @@ class _HeldChat extends ChatModel {
   final shown = <MessageKey>[];
 
   @override
-  Future<void> showChatPage(MessageKey key) {
+  Future<void> showChatPage(MessageKey key, {bool takeFocus = true}) {
     shown.add(key);
     return page?.future ?? Future<void>.value();
   }
@@ -1090,7 +1090,7 @@ void main() {
     });
   }
 
-  test('chat delivery refuses retired outgoing owner after window wait',
+  test('chat delivery counts nothing for a retired outgoing owner',
       () async {
     final delivery = _ChatDelivery();
     final tabs = DesktopTabController(tabType: DesktopTabType.remoteScreen);
@@ -1106,19 +1106,11 @@ void main() {
       Get.delete<DesktopTabController>();
       tabs.state.value.pageController.dispose();
     });
-    final started = Completer<void>();
-    final minimized = Completer<bool>();
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(miltiWindowChannel, (call) async {
-      expect(call.method, 'isMinimized');
-      started.complete();
-      return minimized.future;
-    });
-
+    delivery.model.page = Completer<void>();
     final task = delivery.model.receive(ChatModel.clientModeID, 'Retired');
-    await started.future;
+    expect(delivery.model.shown, hasLength(1));
     delivery.owner.closed = true;
-    minimized.complete(false);
+    delivery.model.page!.complete();
     await task;
 
     delivery.expectRetired();

@@ -11,7 +11,7 @@ use crate::{
     paste_names::{adapt_descriptor_names, ToldNames},
     send_data, send_data_exclude, ClipboardFile, CliprdrError, CliprdrServiceContext, LeftOut,
     ResultType, ERR_CODE_INVALID_PARAMETER, ERR_CODE_SEND_MSG,
-    ERR_CODE_SERVER_FUNCTION_NONE,
+    ERR_CODE_SERVER_FUNCTION_NONE, RESPONSE_FAIL,
 };
 use hbb_common::{allow_err, log};
 use std::{
@@ -763,26 +763,6 @@ pub fn empty_clipboard(context: &mut CliprdrClientContext, conn_id: i32) -> bool
     unsafe { TRUE == empty_cliprdr(context, conn_id as u32) }
 }
 
-/// `CB_RESPONSE_FAIL`, which ends the wait of a peer whose request is refused.
-const RESPONSE_FAIL: i32 = 2;
-
-fn refusal(msg: &ClipboardFile) -> Option<ClipboardFile> {
-    match msg {
-        ClipboardFile::FormatDataRequest { .. } => Some(ClipboardFile::FormatDataResponse {
-            msg_flags: RESPONSE_FAIL,
-            format_data: Vec::new(),
-        }),
-        ClipboardFile::FileContentsRequest { stream_id, .. } => {
-            Some(ClipboardFile::FileContentsResponse {
-                msg_flags: RESPONSE_FAIL,
-                stream_id: *stream_id,
-                requested_data: Vec::new(),
-            })
-        }
-        _ => None,
-    }
-}
-
 pub fn server_clip_file(
     context: &mut CliprdrClientContext,
     conn_id: i32,
@@ -790,7 +770,7 @@ pub fn server_clip_file(
 ) -> u32 {
     if let Err(error) = admit_peer_message(conn_id, &msg) {
         log::debug!("refused a clipboard file message from conn {conn_id}: {error}");
-        if let Some(refusal) = refusal(&msg) {
+        if let Some(refusal) = msg.refusal() {
             allow_err!(send_data(conn_id, refusal));
         }
         // Handled: the message had no effect, and late answers are ordinary on a slow connection.

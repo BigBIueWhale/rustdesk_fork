@@ -103,6 +103,23 @@ CmClientStateReconciliation reconcileCmClientState(
   );
 }
 
+/// Asks once about every call that waits for an answer, and withdraws the question when it no longer
+/// waits. A call can be older than this list: the app may have been opened by its notification.
+void askAboutVoiceCalls(List<Client> clients,
+    {required void Function(Client) ask,
+    required void Function(Client) withdraw}) {
+  for (final client in clients.toList()) {
+    if (client.incomingVoiceCall && !client.disconnected) {
+      if (client.askedVoiceCallId == client.voiceCallId) continue;
+      client.askedVoiceCallId = client.voiceCallId;
+      ask(client);
+    } else if (client.askedVoiceCallId != null) {
+      client.askedVoiceCallId = null;
+      withdraw(client);
+    }
+  }
+}
+
 void retireDisconnectedCmPeerClients(
     List<Client> clients, String peerId, void Function(int) removeTab) {
   for (var index = clients.length - 1; index >= 0; index -= 1) {
@@ -156,6 +173,7 @@ class ServerModel with ChangeNotifier {
   final List<Client> _clients = [];
   int _clientStateRevision = 0;
   bool _hasSessions = false;
+  bool _hadSessions = false;
 
   late final ServerStatusRefreshLoop _statusRefreshLoop;
 
@@ -167,6 +185,8 @@ class ServerModel with ChangeNotifier {
   bool get portOpen => _androidServiceUiState.portOpen;
 
   bool get serviceNeedsAttention => _androidServiceUiState.needsAttention;
+
+  void permanentPasswordMayHaveChanged() => notifyListeners();
 
   String portStatus({required bool passwordSet}) {
     final status = translate(
@@ -199,12 +219,15 @@ class ServerModel with ChangeNotifier {
     _statusRefreshLoop = ServerStatusRefreshLoop(
       interval: const Duration(milliseconds: 500),
       refresh: _refreshStatus,
+      isNeeded: () => _needsStatus,
       onError: (error, stackTrace) => debugPrintStack(
         label: 'Server status refresh failed: $error',
         stackTrace: stackTrace,
       ),
     );
     if (!isTest) {
+      incomingRecordingSetting.onShown = _statusRefreshLoop.wake;
+      if (isMobile) wakeWhenVisible(_statusRefreshLoop);
       _statusRefreshLoop.start(initialReady: () => bind.optionSynced());
     }
 
@@ -215,14 +238,18 @@ class ServerModel with ChangeNotifier {
     // not by this option, so nothing depends on the write.
   }
 
+  /// The settings show the recording, and the connection manager and the phone the sessions. The first one
+  /// starts the connection manager, and its window stays after the last one.
+  bool get _needsStatus {
+    if (isMobile) return canBeSeen;
+    if (desktopType == DesktopType.cm) return !_hadSessions || _hasSessions;
+    return incomingRecordingSetting.isShown;
+  }
+
   Future<void> _refreshStatus() async {
-    _refreshIncomingRecordingStatus();
-    try {
-      incomingRecordingSetting.update(IncomingRecordingSetting.decode(
-          bind.mainGetIncomingRecordingSetting()));
-    } catch (error) {
-      incomingRecordingSetting.update(const IncomingRecordingSetting(null, false));
-      debugPrint('Incoming recording setting unavailable: $error');
+    if (isMobile || incomingRecordingSetting.isShown) {
+      _refreshIncomingRecordingStatus();
+      _refreshIncomingRecordingSetting();
     }
     if (isAndroid &&
         _androidServiceUiState.observeListener(
@@ -235,6 +262,16 @@ class ServerModel with ChangeNotifier {
       final clientStateRevision = _clientStateRevision;
       final snapshot = await bind.cmGetClientsState();
       await updateClientState(snapshot, clientStateRevision);
+    }
+  }
+
+  void _refreshIncomingRecordingSetting() {
+    try {
+      incomingRecordingSetting.update(IncomingRecordingSetting.decode(
+          bind.mainGetIncomingRecordingSetting()));
+    } catch (error) {
+      incomingRecordingSetting.update(const IncomingRecordingSetting(null, false));
+      debugPrint('Incoming recording setting unavailable: $error');
     }
   }
 
@@ -603,6 +640,7 @@ class ServerModel with ChangeNotifier {
       notifyListeners();
       if (isAndroid) androidUpdatekeepScreenOn();
     }
+    _askAboutVoiceCalls();
   }
 
   void addConnection(Map<String, dynamic> evt) {
@@ -681,6 +719,15 @@ class ServerModel with ChangeNotifier {
       debugPrint('CM voice response request failed: ${error.runtimeType}');
       showToast(translate('Failed'));
     }
+  }
+
+  void _askAboutVoiceCalls() {
+    final dialogs = parent.target?.dialogManager;
+    if (!isAndroid || dialogs == null || !dialogs.canShow) return;
+    askAboutVoiceCalls(_clients,
+        ask: showVoiceCallDialog,
+        withdraw: (client) =>
+            dialogs.dismissByTag(getLoginDialogTag(client.id)));
   }
 
   showVoiceCallDialog(Client client) {
@@ -795,6 +842,10 @@ class ServerModel with ChangeNotifier {
     parent.target?.cmFileModel.reconcileClients(_clients);
     final hadSessions = _hasSessions;
     _hasSessions = _clients.any((client) => !client.disconnected);
+    if (_hasSessions && !hadSessions) {
+      _hadSessions = true;
+      _statusRefreshLoop.wake();
+    }
     if (desktopType == DesktopType.cm && _hasSessions && !hadSessions) {
       unawaited(minimizeCmWindow());
     }
@@ -824,16 +875,14 @@ class ServerModel with ChangeNotifier {
         current.inVoiceCall = client.inVoiceCall;
         current.incomingVoiceCall = client.incomingVoiceCall;
         _commitClientStateMutation();
-        if (current.incomingVoiceCall &&
+        if (isAndroid) {
+          _askAboutVoiceCalls();
+        } else if (current.incomingVoiceCall &&
             (!wasIncoming || previousCallId != current.voiceCallId)) {
-          if (isAndroid) {
-            showVoiceCallDialog(current);
-          } else {
-            // Has incoming phone call, let's set the window on top.
-            Future.delayed(Duration.zero, () {
-              windowOnTop(null);
-            });
-          }
+          // Has incoming phone call, let's set the window on top.
+          Future.delayed(Duration.zero, () {
+            windowOnTop(null);
+          });
         }
         notifyListeners();
       }
@@ -903,6 +952,9 @@ class Client {
   bool inVoiceCall = false;
   bool incomingVoiceCall = false;
   int voiceCallId = 0;
+
+  /// The call about which this app has already asked, on Android.
+  int? askedVoiceCallId;
 
   RxInt unreadChatMessageCount = 0.obs;
   final RxnInt elapsedSeconds = RxnInt(0);

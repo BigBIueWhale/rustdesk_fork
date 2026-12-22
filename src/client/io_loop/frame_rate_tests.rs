@@ -45,7 +45,7 @@ impl Viewer {
             decode_fps: Arc::new(RwLock::new(speed)),
             frame_count: Default::default(),
             fps_control: Default::default(),
-            wanted_memory: Default::default(),
+            next_try: Default::default(),
         });
     }
 

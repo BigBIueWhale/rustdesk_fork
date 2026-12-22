@@ -750,17 +750,18 @@ class FfiModel with ChangeNotifier {
     } else if (name == 'sync_platform_additions') {
       await handlePlatformAdditions(evt, sessionId, peerId);
     } else if (name == 'connection_ready') {
-      if (parent.target?.connType == ConnType.defaultConn) {
-        await parent.target?.inputModel.resumeKeyboardInput();
-        if (!_isCurrentSession(sessionId)) return;
-      }
       // R-G3: the peer's secure/direct wire flags are ignored — the channel is always
       // PAKE-keyed + direct, so only the stream type (badge suffix) is consumed.
       // Native emits this only after the exact connection round completed keying. It is therefore
       // the authority for ending credential recovery; dialog submission alone is not success.
+      // It comes before the first wait: an error that arrives meanwhile plans the next attempt.
       _timer?.cancel();
       _timer = null;
       _reconnectScheduleAuthority.acceptConnected();
+      if (parent.target?.connType == ConnType.defaultConn) {
+        await parent.target?.inputModel.resumeKeyboardInput();
+        if (!_isCurrentSession(sessionId)) return;
+      }
       // The peer can still refuse the login, so the delay before the next attempt stays as it is.
       setConnectionType(peerId, evt['stream_type'] ?? '');
     } else if (name == 'switch_display') {
@@ -1237,6 +1238,9 @@ class FfiModel with ChangeNotifier {
       enterConnectPasswordDialog(
           sessionId, promptRound, dialogManager,
           reason: text,
+          // A tunnel connects when a program uses it.
+          connectsAtOnce: ![ConnType.portForward, ConnType.rdp]
+              .contains(parent.target!.connType),
           onCancel: parent.target!.viewCloseCallback(sessionId));
     } else if (type == 'restarting') {
       showMsgBox(sessionId, type, title, text, link, true, dialogManager,
@@ -1474,11 +1478,12 @@ class FfiModel with ChangeNotifier {
         !isCurrentDisplayTopology(sessionId, expectedTopologyRevision)) {
       return _DisplaySelection.overtaken;
     }
-    final leavesTextures = _pi.forceTextureRender && displays.length == 1;
+    final hadTextures = _pi.forceTextureRender;
     _pi.selectedDisplays = List.unmodifiable(displays);
     _displaySelectionOwed = false;
-    if (leavesTextures) {
-      // The image is older than the textures that have just been left.
+    if (_pi.forceTextureRender != hadTextures) {
+      // The image is older than the textures that have just been left. Beside
+      // new ones it would only take memory, 33 MB for a 4K display.
       ffi.imageModel.clearImage();
     }
     return _DisplaySelection.admitted;

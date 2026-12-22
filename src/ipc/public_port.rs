@@ -9,7 +9,7 @@ use super::{
     SERVICE_IPC_REQUEST_TIMEOUT_MS,
 };
 use crate::{direct_service::door, public_port_change::PublicPortChange};
-use hbb_common::{bail, config::Config, log, tokio, ResultType};
+use hbb_common::{bail, config::Config, log, public_port::Family, tokio, ResultType};
 use serde_derive::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -23,12 +23,15 @@ pub struct Report {
     pub ports: Vec<u16>,
     /// Those that are open, if this process holds them.
     pub open: Option<Vec<u16>>,
+    /// While there is a former port: with what nobody has reached the chosen one from the internet yet.
+    pub missing: Vec<Family>,
 }
 
 fn report() -> Report {
     Report {
         ports: Config::public_ports(),
         open: door::open_here(),
+        missing: Config::public_port_waits_for(&Family::of_this_computer()),
     }
 }
 
@@ -50,11 +53,19 @@ pub(crate) async fn answer(
             };
             Some(ServiceIpcResponse::PublicPortSet { outcome })
         }
-        // The server says this. Any other program of its user could, too, and all it would get is that
-        // the former port closes. It can just as well end the server again and again.
+        // Only the server knows this. Another program of its user could close the former port for good, and
+        // whoever is on the way with that one would stand before a closed door.
         #[cfg(not(target_os = "windows"))]
-        ServiceIpcRequest::LoginOnPublicPort { port } => {
-            match tokio::task::spawn_blocking(move || Config::confirm_public_port(port)).await {
+        ServiceIpcRequest::LoginOnPublicPort { port, family } => {
+            let sender = stream.peer_pid();
+            let confirm = move || {
+                if !is_own_server(sender) {
+                    bail!("a login on port {port} was reported by another program: {sender:?}");
+                }
+                crate::direct_service::confirm_public_port(port, family);
+                Ok(())
+            };
+            match tokio::task::spawn_blocking(confirm).await {
                 Ok(Ok(())) => {}
                 failed => log::error!("The former public port stays open: {failed:?}"),
             }
@@ -62,6 +73,17 @@ pub(crate) async fn answer(
         }
         _ => None,
     }
+}
+
+#[cfg(target_os = "linux")]
+fn is_own_server(pid: Option<u32>) -> bool {
+    pid.is_some_and(crate::platform::linux::is_current_child)
+}
+
+/// launchd has started it, and not the service, which only knows its account and its program.
+#[cfg(target_os = "macos")]
+fn is_own_server(_pid: Option<u32>) -> bool {
+    true
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -142,9 +164,17 @@ fn own_server() -> ResultType<Report> {
     }
 }
 
+fn belongs_to_own_server() -> bool {
+    #[cfg(target_os = "linux")]
+    if super::own_server::stands_in_now() {
+        return true;
+    }
+    !crate::platform::is_installed()
+}
+
 /// Asks the service about the port, or this user's own server.
 pub fn current() -> ResultType<Report> {
-    if !crate::platform::is_installed() {
+    if belongs_to_own_server() {
         return own_server();
     }
     match ask_service(ServiceIpcRequest::PublicPort {}, SERVICE_IPC_REQUEST_TIMEOUT_MS)? {
@@ -155,7 +185,7 @@ pub fn current() -> ResultType<Report> {
 
 /// Changes the port and returns once the change has taken effect.
 pub fn change(port: u16) -> ResultType<PublicPortChange> {
-    if !crate::platform::is_installed() {
+    if belongs_to_own_server() {
         own_server()?;
         return change_own_server(port);
     }
@@ -174,11 +204,11 @@ async fn change_own_server(port: u16) -> ResultType<PublicPortChange> {
     }
 }
 
-/// In the server of a service: somebody has proved the password on `port`.
+/// In the server of a service: somebody from the internet has proved the password on `port`.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) fn note_login(port: u16) -> ResultType<()> {
+pub(crate) fn note_login(port: u16, family: Family) -> ResultType<()> {
     let tell = || {
-        let request = ServiceIpcRequest::LoginOnPublicPort { port };
+        let request = ServiceIpcRequest::LoginOnPublicPort { port, family };
         ask_service(request, SERVICE_IPC_REQUEST_TIMEOUT_MS).map(drop)
     };
     // The service turns some away when many ask at once.
@@ -193,6 +223,10 @@ pub(crate) fn note_login(port: u16) -> ResultType<()> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn ask_service(request: ServiceIpcRequest, limit_ms: u64) -> ResultType<ServiceIpcResponse> {
+    ask(request, limit_ms).await
+}
+
+pub(super) async fn ask(request: ServiceIpcRequest, limit_ms: u64) -> ResultType<ServiceIpcResponse> {
     let mut stream = super::connect_service(SERVICE_IPC_REQUEST_TIMEOUT_MS).await?;
     stream
         .send_service_request_timeout(&request, SERVICE_IPC_REQUEST_TIMEOUT_MS)
@@ -222,8 +256,11 @@ mod tests {
             ),
             #[cfg(not(target_os = "windows"))]
             (
-                ServiceIpcRequest::LoginOnPublicPort { port: 443 },
-                r#"{"t":"LoginOnPublicPort","port":443}"#,
+                ServiceIpcRequest::LoginOnPublicPort {
+                    port: 443,
+                    family: Family::Ipv6,
+                },
+                r#"{"t":"LoginOnPublicPort","port":443,"family":"IPv6"}"#,
             ),
         ] {
             assert_eq!(serde_json::to_string(&request).unwrap(), frame);

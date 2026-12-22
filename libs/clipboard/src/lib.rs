@@ -636,7 +636,31 @@ fn release_native_files(conn_id: i32) {
     }
 }
 
+/// The flag of an answer to a request that was not served.
+pub const RESPONSE_FAIL: i32 = 2;
+/// How much of a file one request can ask for.
+pub const MAX_FILE_CONTENTS_BYTES: usize = 8 * 1024 * 1024;
+
 impl ClipboardFile {
+    /// The answer that ends the wait of a peer if this is a request that is not served. Without one its paste
+    /// stands still for half a minute.
+    pub fn refusal(&self) -> Option<ClipboardFile> {
+        match self {
+            ClipboardFile::FormatDataRequest { .. } => Some(ClipboardFile::FormatDataResponse {
+                msg_flags: RESPONSE_FAIL,
+                format_data: Vec::new(),
+            }),
+            ClipboardFile::FileContentsRequest { stream_id, .. } => {
+                Some(ClipboardFile::FileContentsResponse {
+                    msg_flags: RESPONSE_FAIL,
+                    stream_id: *stream_id,
+                    requested_data: Vec::new(),
+                })
+            }
+            _ => None,
+        }
+    }
+
     pub fn is_stopping_allowed(&self) -> bool {
         matches!(
             self,

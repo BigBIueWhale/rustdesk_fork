@@ -286,12 +286,11 @@ case "$REQUEST" in
     --maintenance-acquire-verifier-media-kernel|\
     --maintenance-stage-pa-runtime-candidate|\
     --maintenance-stage-polkit-runtime-candidate|\
-    --build-deb-builder-image|--build-android-builder-image|--build-win-helper-image|\
+    --build-deb-builder-image|--build-android-builder-image|\
     --build-devcheck-image|--build-apple-check-image|\
     --devcheck-image|--apple-check-image|\
-    --maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|\
-    --maintenance-write-online-closure|\
-    --verify-offline-inputs|--debian-systemd-smoke-image|__authority_smoke__) ;;
+    --maintenance-print-cargo-vendor-candidate|\
+    --debian-systemd-smoke-image|__authority_smoke__) ;;
     *) fail 'guest acquisition request is not one supported closed operation' ;;
 esac
 

@@ -65,7 +65,7 @@ use windows::{
     Win32::{
         Foundation::{
             CloseHandle, DuplicateHandle, LocalFree, SetHandleInformation, DUPLICATE_SAME_ACCESS,
-            FILETIME, HANDLE, HANDLE_FLAGS, HANDLE_FLAG_INHERIT, HLOCAL, UNICODE_STRING,
+            ERROR_INVALID_PARAMETER, FILETIME, HANDLE, HANDLE_FLAGS, HANDLE_FLAG_INHERIT, HLOCAL, UNICODE_STRING,
             WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
         },
         Security::{
@@ -108,7 +108,7 @@ pub(crate) fn windows_ipc_postfix_uses_restricted_dacl(postfix: &str) -> bool {
         || postfix == super::WINDOWS_SERVICE_MAIN_CONTROL_IPC_POSTFIX
         || postfix == super::WINDOWS_SERVICE_SAS_IPC_POSTFIX
         || postfix == WINDOWS_URL_IPC_POSTFIX
-        || postfix == "_cm"
+        || super::is_windows_cm_endpoint(postfix)
         || windows_whiteboard_ipc_postfix_is_valid(postfix)
 }
 
@@ -4593,7 +4593,44 @@ pub(crate) fn authenticate_windows_cm_endpoint(
     Ok(())
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+/// Whether the server that started this connection manager has certainly ended. One that only does not
+/// answer has not.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn cm_launch_parent_has_ended() -> bool {
+    let Ok(expected) = cm_launch_parent_pid_from_env() else {
+        return false;
+    };
+    #[cfg(not(target_os = "windows"))]
+    {
+        // Another process takes over the children of one that has ended.
+        u32::try_from(unsafe { libc::getppid() }).is_ok_and(|parent| parent != expected)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let Ok(server) = windows_cm_launch_parent_identity_from_env() else {
+            return false;
+        };
+        let handle = match windows_cm_launch_parent_handle_from_env() {
+            Ok(Some(handle)) => duplicate_windows_handle(handle, "connection-manager launch-parent process").ok(),
+            _ => {
+                let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+                match unsafe { OpenProcess(access, false, expected) } {
+                    Ok(handle) => Some(WindowsHandle(handle)),
+                    // No process has this number any more.
+                    Err(err) if err.code() == ERROR_INVALID_PARAMETER.to_hresult() => return true,
+                    Err(_) => None,
+                }
+            }
+        };
+        handle.is_some_and(|handle| {
+            // Another process may have got the number.
+            windows_process_creation_time(handle.0).is_ok_and(|time| time != server.creation_time)
+                || unsafe { WaitForSingleObject(handle.0, 0) } == WAIT_OBJECT_0
+        })
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn cm_launch_parent_pid_from_env() -> ResultType<u32> {
     let pid = std::env::var(crate::common::CM_LAUNCH_PARENT_ENV)
         .map_err(|err| anyhow::anyhow!("missing connection-manager launch parent: {err}"))?
@@ -4955,11 +4992,11 @@ impl ConnectionTmpl<parity_tokio_ipc::Connection> {
         let peer_is_system = authority.map(|value| value.is_local_system);
         let authorized = peer_pid.is_some()
             && authority.is_some()
-            && is_allowed_windows_session_scoped_peer(
+            && (is_allowed_windows_session_scoped_peer(
                 peer_is_system.unwrap_or(false),
                 peer_session_id,
                 expected_active_session_id,
-            );
+            ) || authority.is_some_and(|value| value.is_administrator));
         if !authorized {
             if let Err(err) = authority_result {
                 log::debug!(
@@ -5406,7 +5443,12 @@ mod tests {
             super::super::WINDOWS_SERVICE_SAS_IPC_POSTFIX
         ));
         assert!(super::windows_ipc_postfix_uses_restricted_dacl("_url"));
-        assert!(super::windows_ipc_postfix_uses_restricted_dacl("_cm"));
+        let manager = crate::ipc::new_windows_cm_endpoint();
+        assert!(super::windows_ipc_postfix_uses_restricted_dacl(&manager));
+        assert_ne!(manager, crate::ipc::new_windows_cm_endpoint());
+        for fixed in ["_cm", "_cm_", &manager[..manager.len() - 1]] {
+            assert!(!super::windows_ipc_postfix_uses_restricted_dacl(fixed), "{fixed}");
+        }
         assert!(super::windows_ipc_postfix_uses_restricted_dacl(
             "_whiteboard_0123456789abcdef0123456789abcdef"
         ));

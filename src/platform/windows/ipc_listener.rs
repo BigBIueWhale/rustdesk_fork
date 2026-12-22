@@ -263,3 +263,123 @@ fn require_privileged_owner(pipe: &NamedPipeServer) -> ResultType<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hbb_common::tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use std::{
+        fs::OpenOptions,
+        io::Write,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc, Arc, Mutex,
+        },
+        thread,
+        time::Instant,
+    };
+    use windows::Win32::System::Threading::{
+        GetCurrentThreadId, OpenThread, ResumeThread, SuspendThread, THREAD_SUSPEND_RESUME,
+    };
+
+    /// Takes the processor away from the threads that read and write, one after the other, as a busy computer does. The
+    /// fault needs a client that leaves, and a thread that hears of it, between two calls of Windows. Without this it was
+    /// never seen, not in 270,000 visits.
+    fn interrupt(threads: Vec<u32>, end: Instant) {
+        let threads: Vec<_> = threads
+            .into_iter()
+            .map(|id| unsafe { OpenThread(THREAD_SUSPEND_RESUME, false, id) }.unwrap())
+            .collect();
+        for thread in threads.iter().cycle() {
+            if Instant::now() >= end {
+                return;
+            }
+            // Nothing in between may wait for a lock, because the thread may hold it.
+            unsafe { SuspendThread(*thread) };
+            let enough = Instant::now() + Duration::from_micros(50);
+            while Instant::now() < enough {
+                std::hint::spin_loop();
+            }
+            unsafe { ResumeThread(*thread) };
+        }
+    }
+
+    /// A client that is gone in the moment in which the server reads from it or writes to it.
+    async fn visit(server_reads: bool) {
+        let path = format!(r"\\.\pipe\rustdesk-test-{}", hbb_common::uuid::Uuid::new_v4());
+        let mut server = ServerOptions::new()
+            .first_pipe_instance(true)
+            .create(&path)
+            .unwrap();
+        let now = Arc::new(AtomicBool::new(server_reads));
+        let leaves = now.clone();
+        let client = thread::spawn(move || {
+            let mut client = OpenOptions::new().read(true).write(true).open(path).unwrap();
+            if server_reads {
+                let _ = client.write_all(&[1]);
+            }
+            while !leaves.load(Ordering::Acquire) {
+                std::hint::spin_loop();
+            }
+        });
+        // It may have left already.
+        let _ = server.connect().await;
+        now.store(true, Ordering::Release);
+        if server_reads {
+            while matches!(server.read(&mut [0; 16]).await, Ok(1..)) {}
+        } else {
+            // More than the pipe holds, so that Windows accepts the write and ends it later.
+            while server.write_all(&[0; 100_000]).await.is_ok() {}
+        }
+        drop(server);
+        client.join().unwrap();
+    }
+
+    /// Any program that may open one of our pipes could once end the service this way (libs/mio/UPSTREAM.md).
+    #[test]
+    fn windows_service_pipe_survives_clients_that_leave_at_once() {
+        let (done, is_done) = mpsc::channel();
+        // Its own thread, because a runtime whose pipes have stopped never returns.
+        thread::spawn(move || {
+            let threads = Arc::new(Mutex::new(Vec::new()));
+            let started = threads.clone();
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(4)
+                .on_thread_start(move || started.lock().unwrap().push(unsafe { GetCurrentThreadId() }))
+                .enable_all()
+                .build()
+                .unwrap();
+            let visits = runtime.block_on(async {
+                let end = Instant::now() + Duration::from_secs(10);
+                while threads.lock().unwrap().len() < 4 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                let threads = threads.lock().unwrap().clone();
+                thread::spawn(move || interrupt(threads, end));
+                let visitors: Vec<_> = (0..8)
+                    .map(|number| {
+                        tokio::spawn(async move {
+                            let mut visits = 0;
+                            while Instant::now() < end {
+                                visit(number % 2 == 0).await;
+                                visits += 1;
+                            }
+                            visits
+                        })
+                    })
+                    .collect();
+                let mut all = 0;
+                for visitor in visitors {
+                    all += visitor.await.unwrap();
+                }
+                all
+            });
+            done.send(visits).unwrap();
+        });
+        let visits: u32 = is_done
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the pipes have stopped");
+        println!("PIPE_VISITS={visits}");
+        assert!(visits >= 8);
+    }
+}

@@ -284,22 +284,14 @@ pub async fn effective_permanent_password_credential_snapshot(
     Config::read_permanent_password_credential_snapshot()
 }
 
-pub type Childs = Arc<Mutex<Vec<std::process::Child>>>;
 type ConnMap = HashMap<i32, ConnInner>;
 
 lazy_static::lazy_static! {
-    pub static ref CHILD_PROCESS: Childs = Default::default();
     // IDs are process-wide because controlled Server generations and the outgoing-audio
     // CLIENT_SERVER share connection-manager and live-connection bookkeeping.
     static ref LAST_CONNECTION_ID: AtomicI32 =
         AtomicI32::new(hbb_common::rand::random::<i32>() % 1000 + 1000);
-    // A client server used to provide local services(audio, video, clipboard, etc.)
-    // for all initiative connections.
-    //
-    // [Note]
-    // ugly
-    // Now we use this [`CLIENT_SERVER`] to do following operations:
-    // - record local audio, and send to remote
+    /// In a viewer: records the sound of its calls for the remote computers.
     pub static ref CLIENT_SERVER: ServerPtr = new_client_server();
 }
 
@@ -683,49 +675,42 @@ pub struct Server {
 pub type ServerPtr = Arc<RwLock<Server>>;
 pub type ServerPtrWeak = Weak<RwLock<Server>>;
 
-#[cfg(target_os = "android")]
+impl Server {
+    fn without_services(
+        #[cfg(target_os = "android")] android_generation: Option<std::num::NonZeroU64>,
+    ) -> Self {
+        Self {
+            connections: HashMap::new(),
+            services: HashMap::new(),
+            #[cfg(target_os = "linux")]
+            camera_pool: Arc::new(Mutex::new(camera::CameraCatalogPool::default())),
+            #[cfg(target_os = "linux")]
+            camera_connections: HashMap::new(),
+            #[cfg(target_os = "linux")]
+            retiring_camera_services: Vec::new(),
+            #[cfg(target_os = "android")]
+            android_generation,
+        }
+    }
+}
+
+/// Only the sound of the calls that a viewer makes. It has no other service, and on Android no generation of
+/// the MainService that could own one.
 fn new_client_server() -> ServerPtr {
-    let mut server = Server {
-        connections: HashMap::new(),
-        services: HashMap::new(),
-        android_generation: None,
-    };
-    // The Android client-side server owns outgoing voice-call audio only. It has no
-    // controlled MainService generation and therefore must not construct display/video workers.
+    let mut server = Server::without_services(
+        #[cfg(target_os = "android")]
+        None,
+    );
     server.add_service(Box::new(audio_service::new_for_viewer()));
     Arc::new(RwLock::new(server))
 }
 
-#[cfg(not(target_os = "android"))]
-fn new_client_server() -> ServerPtr {
-    new_with_audio(audio_service::new_for_viewer())
-}
-
 pub fn new(#[cfg(target_os = "android")] android_generation: std::num::NonZeroU64) -> ServerPtr {
-    new_with_audio(
-        audio_service::new(),
+    let mut server = Server::without_services(
         #[cfg(target_os = "android")]
-        android_generation,
-    )
-}
-
-fn new_with_audio(
-    audio: GenericService,
-    #[cfg(target_os = "android")] android_generation: std::num::NonZeroU64,
-) -> ServerPtr {
-    let mut server = Server {
-        connections: HashMap::new(),
-        services: HashMap::new(),
-        #[cfg(target_os = "linux")]
-        camera_pool: Arc::new(Mutex::new(camera::CameraCatalogPool::default())),
-        #[cfg(target_os = "linux")]
-        camera_connections: HashMap::new(),
-        #[cfg(target_os = "linux")]
-        retiring_camera_services: Vec::new(),
-        #[cfg(target_os = "android")]
-        android_generation: Some(android_generation),
-    };
-    server.add_service(Box::new(audio));
+        Some(android_generation),
+    );
+    server.add_service(Box::new(audio_service::new()));
     #[cfg(not(target_os = "ios"))]
     {
         server.add_service(Box::new(display_service::new(
@@ -1019,10 +1004,6 @@ impl Server {
         self.ensure_video_service(VideoSource::Camera(0), camera::PRIMARY_CAMERA_IDX);
     }
 
-    pub fn try_add_primay_video_service(&mut self) {
-        self.ensure_video_service(VideoSource::Monitor, *display_service::PRIMARY_DISPLAY_IDX);
-    }
-
     #[cfg(target_os = "linux")]
     fn reap_camera_services(&mut self) {
         self.retiring_camera_services.retain(|service| {
@@ -1086,14 +1067,14 @@ impl Server {
         self.connections.insert(conn.id(), conn);
     }
 
-    pub fn add_connection(&mut self, conn: ConnInner, noperms: &Vec<&'static str>) {
-        let primary_video_service_name = video_service::get_service_name(
-            VideoSource::Monitor,
-            *display_service::PRIMARY_DISPLAY_IDX,
-        );
+    /// Of the displays, the connection begins with this one.
+    pub fn add_connection(&mut self, conn: ConnInner, display: usize, noperms: &Vec<&'static str>) {
+        self.ensure_video_service(VideoSource::Monitor, display);
+        let first_video_service_name =
+            video_service::get_service_name(VideoSource::Monitor, display);
         for s in self.services.values() {
             let name = s.name();
-            if Self::is_video_service_name(&name) && name != primary_video_service_name {
+            if Self::is_video_service_name(&name) && name != first_video_service_name {
                 continue;
             }
             if !noperms.contains(&(&name as _)) {
@@ -1234,23 +1215,6 @@ impl Drop for Server {
             service.join();
         }
     }
-}
-
-pub fn check_zombie() {
-    std::thread::spawn(|| loop {
-        let mut lock = CHILD_PROCESS.lock().unwrap();
-        let mut i = 0;
-        while i != lock.len() {
-            let c = &mut (*lock)[i];
-            if let Ok(Some(_)) = c.try_wait() {
-                lock.remove(i);
-            } else {
-                i += 1;
-            }
-        }
-        drop(lock);
-        std::thread::sleep(Duration::from_millis(100));
-    });
 }
 
 /// Start the host server that allows the remote peer to control the current machine.

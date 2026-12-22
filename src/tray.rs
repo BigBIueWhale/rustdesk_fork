@@ -54,9 +54,6 @@ pub fn start_tray() {
         }
     }
 
-    #[cfg(target_os = "linux")]
-    crate::server::check_zombie();
-
     allow_err!(make_tray());
 }
 
@@ -169,7 +166,7 @@ fn make_tray() -> hbb_common::ResultType<()> {
             // R-X6: the D-Bus IPC (org.rustdesk.rustdesk NewConnection) is excised — open a fresh
             // instance directly rather than forwarding to a running one over the session bus.
             if let Ok(task) = crate::run_me::<&str>(vec![]) {
-                crate::server::CHILD_PROCESS.lock().unwrap().push(task);
+                crate::platform::linux::own_child::OwnChild::new(task);
             }
         }
     };
@@ -192,6 +189,7 @@ fn make_tray() -> hbb_common::ResultType<()> {
                 gtk::main_quit();
             }
         }));
+        wait_for_panel(std::time::Duration::from_secs(5));
         let _tray_icon = TrayIconBuilder::new()
             .with_menu(Box::new(tray_menu))
             .with_tooltip(tooltip(0))
@@ -346,6 +344,27 @@ fn load_icon_from_asset() -> Option<image::DynamicImage> {
         }
     }
     None
+}
+
+/// Until the panel can show icons in the present way. If it cannot yet, the library adds one of the old kind, and that stays
+/// when the panel is there a moment later, so the user sees two. A desktop without such a panel gets the old kind.
+#[cfg(target_os = "linux")]
+fn wait_for_panel(longest: std::time::Duration) {
+    use std::time::Duration;
+    let Some(bus) = crate::platform::session_bus() else {
+        return;
+    };
+    let names = bus.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", Duration::from_secs(1));
+    let begun = std::time::Instant::now();
+    while begun.elapsed() < longest {
+        let arguments = ("org.kde.StatusNotifierWatcher",);
+        let answer: Result<(bool,), dbus::Error> =
+            names.method_call("org.freedesktop.DBus", "NameHasOwner", arguments);
+        if !matches!(answer, Ok((false,))) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 #[cfg(test)]

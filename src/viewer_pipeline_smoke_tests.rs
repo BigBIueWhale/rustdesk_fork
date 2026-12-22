@@ -73,6 +73,11 @@ struct ViewerPipelineState {
     file_done_count: usize,
     file_refusals: usize,
     recording_status: Option<bool>,
+    // The number and the length of each list of files that the window was given, and what went wrong instead.
+    file_lists: Vec<(i32, usize)>,
+    folder_errors: Vec<String>,
+    empty_folder_lists: usize,
+    switched_display: Option<SwitchDisplay>,
     // The tag of the open message box, and how many there were.
     message_box: Option<String>,
     message_boxes: usize,
@@ -158,6 +163,20 @@ impl ViewerPipelineUi {
         std::mem::take(&mut self.state.0.lock().unwrap().toasts)
     }
 
+    pub(crate) fn take_file_lists(&self) -> Vec<(i32, usize)> {
+        std::mem::take(&mut self.state.0.lock().unwrap().file_lists)
+    }
+
+    pub(crate) fn take_folder_errors(&self) -> Vec<String> {
+        std::mem::take(&mut self.state.0.lock().unwrap().folder_errors)
+    }
+
+    pub(crate) fn empty_folder_lists(&self) -> usize { self.state.0.lock().unwrap().empty_folder_lists }
+
+    pub(crate) fn switched_display(&self) -> Option<SwitchDisplay> {
+        self.state.0.lock().unwrap().switched_display.clone()
+    }
+
     pub(crate) fn take_errors(&self) -> Vec<String> {
         std::mem::take(&mut self.state.0.lock().unwrap().errors)
     }
@@ -237,7 +256,9 @@ impl InvokeUiSession for ViewerPipelineUi {
         });
     }
 
-    fn switch_display(&self, _display: &SwitchDisplay) {}
+    fn switch_display(&self, display: &SwitchDisplay) {
+        self.update(|state| state.switched_display = Some(display.clone()));
+    }
 
     fn bind_initial_display_owner(
         &self,
@@ -363,11 +384,19 @@ impl InvokeUiSession for ViewerPipelineUi {
         &self,
         id: i32,
         entries: &Vec<FileEntry>,
-        path: String,
-        is_local: bool,
+        _path: String,
+        _is_local: bool,
         _more: bool,
     ) {
-        let _ = (id, entries, path, is_local);
+        self.update(|state| state.file_lists.push((id, entries.len())));
+    }
+
+    fn folder_error(&self, _folder: &str, error: &str) {
+        self.update(|state| state.folder_errors.push(error.to_owned()));
+    }
+
+    fn update_empty_dirs(&self, _res: ReadEmptyDirsResponse) {
+        self.update(|state| state.empty_folder_lists += 1);
     }
 
     fn update_job_totals(&self, id: i32, files: usize, size: u64, complete: bool) {

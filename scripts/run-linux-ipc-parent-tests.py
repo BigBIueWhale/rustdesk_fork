@@ -84,7 +84,7 @@ def build():
     config = parser.RustSource.parse(str(config_path), config_path.read_text())
     config_impl = config.impl(('impl', 'Config'), 'Config methods')
     config_methods = ''.join('pub ' + function(config, name, parent=config_impl.start - 1)
-                             for name in ('ipc_path', 'ipc_path_for_uid'))
+                             for name in ('ipc_path', 'ipc_path_for_uid', 'ipc_folder_from_service'))
     guard = fs.impl(('impl', 'Drop', 'for', 'FdGuard'), 'FdGuard destructor')
     start = fs.text.index('struct FdGuard(i32);')
     fragment = fs.text[start:fs.tokens[guard.end].offset + 1] + '\n'
@@ -94,10 +94,10 @@ def build():
     generated = ('extern crate self as hbb_common;\npub extern crate libc;\n'
                  'type ResultType<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;\n'
                  'use std::{ffi::CString, io::{Error, ErrorKind}, os::unix::ffi::OsStrExt, path::Path};\n'
-                 'mod config { use std::path::PathBuf; use hbb_common::libc;\n'
+                 'mod config { use std::{fs, path::PathBuf}; use hbb_common::libc;\n'
                  'static APP_NAME: std::sync::RwLock<&str> = std::sync::RwLock::new("RustDesk");\n'
                  'pub ' + function(config, 'is_service_ipc_postfix')
-                 + function(config, 'ipc_parent_dir_for_uid')
+                 + function(config, 'ipc_parent_dir_for_uid') + function(config, 'own_folder')
                  + 'pub struct Config; impl Config {\n' + config_methods + '} }\n' + fragment
                  + (repo / 'scripts/test-linux-ipc-parent.rs').read_text())
     source = target / 'ipc-parent.rs'
@@ -172,6 +172,17 @@ def native(expected_sha):
                     and not result.stderr, 'user route changed')
         require(not os.path.lexists(f'/tmp/RustDesk-{uid}'), 'path lookup created user parent')
     require(not os.path.lexists(service), 'path lookup created service parent')
+    # A server that the service starts has its sockets in a folder that root made for its account there.
+    service.mkdir()
+    service.chmod(0o711)
+    folder = service / '4001'
+    folder.mkdir(mode=0o700)
+    for owner, parent in ((4001, str(folder)), (4002, '/tmp/RustDesk-4001')):
+        os.chown(folder, owner, owner)
+        for uid, postfix in ((0, ''), (4001, '_password')):
+            result = run([str(probe), 'path-of-other' if uid == 0 else 'path', '4001', postfix], uid=uid)
+            require(result.stdout == f'{parent}/ipc{postfix}\n' and not result.stderr, 'server route differs')
+    folder.rmdir(); service.rmdir()
     record('service-routing')
 
     import socket

@@ -253,6 +253,13 @@ impl ServiceChild {
     }
 }
 
+/// Whether this process is the child that serves now. No other process gets its PID before the service has
+/// seen its end.
+pub(crate) fn is_current_child(pid: u32) -> bool {
+    let current = locked(&CURRENT).clone();
+    current.is_some_and(|child| child.id() == pid && matches!(child.try_wait(), Ok(None)))
+}
+
 /// Bring the child that is in use in line with what root has stored.
 pub(crate) fn update_service_child(
     stored_state: impl FnOnce(bool) -> ResultType<ServiceChildState>,
@@ -439,7 +446,11 @@ mod tests {
             assert_eq!(states.try_recv().unwrap(), (PRS.to_owned(), false));
         }
         let runtime = hbb_common::tokio::runtime::Runtime::new().unwrap();
-        assert!(runtime.block_on(connections::Passed::open()).is_ok());
+        assert!(runtime.block_on(async { connections::Passed::open() }).is_ok());
+        let news = async {
+            hbb_common::timeout(1000, crate::direct_service::door::NEWS.notified()).await
+        };
+        runtime.block_on(news).expect("the accept loop hears of the port");
         // Without the other end, the child would end this process.
         std::mem::forget(root);
     }
@@ -546,6 +557,22 @@ mod tests {
         let child = launch("exec sleep 60");
         update_service_child(|_| bail!("damaged")).unwrap();
         assert!(exits(&child));
+    }
+
+    #[test]
+    fn only_the_child_that_serves_now_is_the_own_server() {
+        let _one = locked(&ONE_AT_A_TIME);
+        let former = launch("exec sleep 60");
+        let child = launch("exec sleep 60");
+        assert!(is_current_child(child.id()));
+        for other in [former.id(), std::process::id(), 0] {
+            assert!(!is_current_child(other), "{other}");
+        }
+        for child in [former, child] {
+            child.signal(libc::SIGKILL).unwrap();
+            assert!(exits(&child));
+            assert!(!is_current_child(child.id()));
+        }
     }
 
     #[test]

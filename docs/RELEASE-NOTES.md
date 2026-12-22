@@ -2,35 +2,67 @@
 
 This is for you if you use one of the two published releases. A build of your own that calls itself `hardened.6` behaves like `hardened.5`.
 
-**In short.** Update your computers in any order: old and new ones can control each other, only without what is new. Saved computers, passwords
-and settings stay on Linux and Windows. **On a phone everything is lost once**, see [below](#android). Give yourself another way to an important
-computer before you update it from afar, for example SSH, or somebody who is there.
+## In one minute
 
-[Check each package](RELEASE-VERIFICATION.md) before you install it.
+1. **Begin with the computers that are far away, one after the other. Update the one in front of you last.** Your present RustDesk can control
+   the new version. The other way round, some things do not work until the far ones are updated ([below](#while-not-all-are-updated)).
+2. **Linux:** open the RustDesk terminal of the far computer and type this. Compare the checksum before the last line.
+
+   ```sh
+   wget https://github.com/BigBIueWhale/rustdesk_fork/releases/download/v1.4.7-hardened.7/rustdesk-1.4.7-hardened.7.deb
+   sha256sum rustdesk-1.4.7-hardened.7.deb
+   sudo apt install ./rustdesk-1.4.7-hardened.7.deb
+   ```
+
+   The connection breaks and is back after 5 to 10 seconds.
+3. **Then set a new password at once, before anything restarts that computer:** `sudo rustdesk --password`. That ends your connection. Come in with
+   the new password, and only then go on to the next computer.
+4. **Windows:** only with `rustdesk-1.4.7-hardened.7-setup.exe`, not with the `.msi`. Copy it to the far computer, open it there in the remote window,
+   and confirm twice. The connection breaks. After a minute you come in again with the same password.
+5. **A phone** needs somebody beside it, and everything that is saved in the app is lost. [Write it down before](#android).
+
+Saved computers, their passwords and settings stay on Linux and Windows. For an important computer, have a second way in before you begin, such as
+SSH or somebody who is there. How to compare a checksum, and with what, is in [RELEASE-VERIFICATION.md](RELEASE-VERIFICATION.md).
 
 ## Linux
 
-```sh
-sudo apt install ./rustdesk-1.4.7-hardened.7.deb
-```
-
-**Over a RustDesk connection only with `apt`, never with `dpkg -i`.** The former releases end their own terminal when they are updated. `apt` notices
-that and starts the update once more outside of it. The connection breaks and comes back after a few seconds; `sudo journalctl -u rustdesk-update`
-shows what the update has said. `dpkg` would die halfway, and nobody could connect until a restart. If `apt` says that it delays the package
-configuration because `apt-utils` is not installed, stop it with Ctrl+C and install that first.
-
-**Then set a new password:** `sudo rustdesk --password`, or in the window. Until then, the passwords of the former release open what they have opened
-there: each only the desktop of its own account. The new one opens the whole computer, with the login screen.
+- **Only with `apt`, never with `dpkg -i`,** when you do it over a RustDesk connection. The former releases end their own terminal when they are
+  updated. `apt` notices that and starts the update once more outside of it; `sudo journalctl -u rustdesk-update` shows what it has said. `dpkg` would
+  die halfway, and nobody could connect until a restart. If `apt` says that it delays the package configuration because `apt-utils` is not
+  installed, stop it with Ctrl+C and install that first.
+- **Why a new password.** In the former releases each account had one of its own. After the update each goes on opening only the desktop of its
+  account. After a restart nobody gets in at the login screen with it, unless root had one there. The new one opens the whole computer, with the
+  login screen.
+- *On Ubuntu, a double click* on the package does not update RustDesk, although the App Center then shows the new number. Use `apt`.
+- *In a container* without systemd, set the password again after the change; the command no longer takes it as an argument.
+  [How it runs there](DEPLOYMENT.md#in-a-container).
+- *A power cut* during the update leaves the old or the new version running. `sudo dpkg --configure -a`, and then the same `apt` command, finishes it.
+  Only in the first few tenths of a second of the unpacking can it leave the computer without RustDesk.
 
 ## Windows
 
-**Do not update from hardened.1 or .5 yet.** The new setup cannot replace these releases.
+- **Only with `rustdesk-1.4.7-hardened.7-setup.exe`.** The `.msi` cannot replace hardened.1 or .5. It says so and changes nothing.
+- **What you see.** Windows asks for administrator rights, and setup asks whether it may replace the old release. All windows of RustDesk close, and
+  after some seconds setup says "RustDesk was updated." The password, the options and the saved computers stay.
+- **Nobody can connect** for about ten seconds, and for some minutes on a slow computer. All sessions end, also those from this computer to others.
+- **In the RustDesk terminal** of the far computer, type this in the folder of the file. The question for administrator rights appears on the screen of that
+  computer, so answer it in a remote window. The terminal ends, and the update goes on without it.
+
+  ```powershell
+  .\rustdesk-1.4.7-hardened.7-setup.exe --silent-install
+  ```
+- **If the new release does not answer** within five minutes, setup brings the old one back by itself, and you come in as before. This tells you what
+  happened: `Get-WinEvent -ProviderName "RustDesk Update" -MaxEvents 1 | Format-List Message`. Shortcuts of the old release can be missing then. Run
+  setup again when the reason is gone.
+- **If the power fails** during the update, it goes on by itself as soon as Windows starts again.
+- *With hardened.5,* the service of the Windows firewall has to run, as it usually does. Otherwise Windows cannot remove that release. Setup then
+  names the code 1603, and the old release goes on running.
 
 The files have no signature, because a certificate costs money every year. So Windows warns you:
 
 - *After the download.* The browser may say that the file is not commonly downloaded; choose to keep it. When you start it, a blue window may say
   "Windows protected your PC". Compare the checksum first. Then right-click the file, *Properties*, *Unblock*, or type
-  `Unblock-File .\rustdesk-setup.exe` in PowerShell. That is for this one file, and the protection stays on for all others.
+  `Unblock-File .\rustdesk-1.4.7-hardened.7-setup.exe` in PowerShell. That is for this one file, and the protection stays on for all others.
 - *At the question for administrator rights* it says "Publisher: Unknown". That is expected.
 - *Smart App Control*, which is on in some new installations of Windows 11, blocks every program without a signature and
   [knows no exception](https://support.microsoft.com/en-us/windows/smart-app-control-frequently-asked-questions-285ea03d-fa88-4d56-882e-6698afdb7003).
@@ -38,7 +70,8 @@ The files have no signature, because a certificate costs money every year. So Wi
 
 ## Android
 
-The key that signed the former app is lost, and Android refuses an update with another one. Remove the old app, then install the new one.
+The key that signed the former app is lost, and Android refuses an update with another one: “App not installed as package conflicts with an
+existing package.” Nothing is lost by trying. Remove the old app, then install the new one.
 **That deletes everything in it: saved computers, their passwords, favourites and settings.** The old app cannot export them. Write down before:
 
 - *Addresses.* The list shows them. For a computer that you have given a name, open ⋮ beside it: the first line, *Connect*, has its address.
@@ -51,6 +84,16 @@ a private folder, with *Save all to a folder*.
 
 A phone that is controlled needs somebody beside it for this: the connection ends with the old app, and the new one needs its password and the
 permissions again ([how](ANDROID-SERVER.md)).
+
+## While not all are updated
+
+These limits come from the former releases, and end when that computer is updated.
+
+| You sit at | and control | Works | Does not |
+| --- | --- | --- | --- |
+| `hardened.1` or `.5` | the new version | picture, typing, copy and paste, files, terminal, camera | pasting a text of 2 MB or more |
+| the new version | `hardened.5` | picture, mouse, typing, copy and paste of text, terminal, camera | the file manager stays empty |
+| the new version | `hardened.1` | terminal, camera | remote control breaks off after the first picture |
 
 ## What is different
 
@@ -70,14 +113,16 @@ permissions again ([how](ANDROID-SERVER.md)).
 - **Names that a drive refuses,** such as `12:30.log` on a USB stick, are adapted, and the job list says so.
 - **The window for incoming sessions** on a controlled computer waits in the taskbar and no longer opens over your work.
 - **Android: Stop holds.** A phone that you have stopped stays stopped, also after a restart or an update, until somebody starts it there. Otherwise it
-  comes back by itself, also before its PIN is entered.
+  comes back by itself, also before its PIN is entered. You type the PIN on your keyboard, and a call can be answered from its notification.
+- **The licences** of RustDesk and of all libraries in it are under *About*.
 
 ## What does not work yet
 
-- *Never tried on real devices:* a real phone, a real graphics card with Wayland, Windows 10. On Windows also sound, the file manager, camera, tunnels,
-  several monitors and privacy mode.
+- *Never tried:* a real phone, a real graphics card with Wayland, Windows 10. On Windows also the file manager, tunnels, calls, recording, several
+  monitors and privacy mode.
 - *Windows:* a computer without a monitor shows no picture. The terminal has no administrator rights.
-- *Android:* the window of a banking app and others that are protected stay black, and so does the field for the PIN: you enter it without seeing it.
+- *Android:* the window of a banking app and others that are protected stay black, and so does the field for the PIN. While
+  you type it, the phone shows how many digits there were.
 - *Copy and paste:* what was copied on the other computer before you connected does not come. A file whose path, from the copied folder on, has
   more than 259 characters is left out and named, between all systems, also from Linux to Linux. The file transfer has no such limit.
 - *Slow or far connections:* above a round trip of about half a second, the picture needs up to three seconds after an outage.

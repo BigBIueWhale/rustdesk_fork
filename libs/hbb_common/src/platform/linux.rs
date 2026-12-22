@@ -112,16 +112,145 @@ impl<'a> LoginctlLookup<'a> {
         indices: &[usize],
         current: &str,
     ) -> io::Result<Vec<String>> {
-        let output = self.query(LoginctlQuery::ListSessions)?;
-        let mut sessions = Vec::new();
-        for id in parse_loginctl_session_ids(&output.stdout)? {
-            let values = self.properties(&id, &LOGINCTL_SELECTION_PROPERTIES)?;
-            sessions.push(LoginctlSession::from_properties(id, values)?);
-        }
+        let session = find_controlled_session(
+            &mut |query| self.query(query).map(|output| output.stdout),
+            &SessionRecord::read,
+            current,
+        )?;
         self.check_pending()?;
-        let session = controlled_session_of(&sessions, current);
-        Ok(session_values(indices, session))
+        Ok(session_values(indices, session.as_ref()))
     }
+}
+
+type AskLogind<'a> = &'a mut dyn FnMut(LoginctlQuery) -> io::Result<Vec<u8>>;
+type ReadRecord<'a> = &'a dyn Fn(&str) -> io::Result<Option<SessionRecord>>;
+
+fn find_controlled_session(
+    ask: AskLogind,
+    record: ReadRecord,
+    current: &str,
+) -> io::Result<Option<LoginctlSession>> {
+    // The desktop on the screen comes before everything else. These two questions find it, however many
+    // sessions others open and close meanwhile.
+    if let Some(id) = id_on_screen(ask) {
+        let session = observe_session(ask, record, id, current)?;
+        if session.as_ref().is_some_and(LoginctlSession::is_desktop_on_screen) {
+            return Ok(session);
+        }
+    }
+    let mut sessions = Vec::new();
+    for id in parse_loginctl_session_ids(&ask(LoginctlQuery::ListSessions)?)? {
+        sessions.extend(observe_session(ask, record, id, current)?);
+    }
+    Ok(controlled_session_of(&sessions, current).cloned())
+}
+
+/// The session on the screen. A computer without a screen may have no such seat.
+fn id_on_screen(ask: AskLogind) -> Option<String> {
+    let answer = ask(LoginctlQuery::SessionOnScreen).ok()?;
+    let id = parse_loginctl_session_properties(&answer, &[LoginctlProperty::ActiveSession]).ok()?.pop()?;
+    parse_loginctl_session_ids(id.as_bytes()).ok()?.pop()
+}
+
+/// `None` if the session has ended meanwhile, or if it can be no desktop.
+fn observe_session(
+    ask: AskLogind,
+    record: ReadRecord,
+    id: String,
+    current: &str,
+) -> io::Result<Option<LoginctlSession>> {
+    let record_of_it = record(&id)?;
+    if record_of_it.as_ref().is_some_and(SessionRecord::is_only_text_from_elsewhere) {
+        return Ok(None);
+    }
+    let properties = &LOGINCTL_SELECTION_PROPERTIES;
+    match ask(LoginctlQuery::SessionProperties { session: &id, properties }) {
+        Ok(answer) => {
+            let values = parse_loginctl_session_properties(&answer, properties)?;
+            let session = LoginctlSession::from_properties(id, values)?;
+            // At a seat, `startx` makes a desktop of a text login. Whoever is there sits in front of the
+            // computer. logind deletes a record that it cannot write, for example while /run is full, and
+            // the session goes on. The one that is controlled was looked at when it was chosen.
+            let counts = !session.seat.is_empty()
+                || record_of_it.map_or(session.id == current, |record| record.began_as_desktop);
+            Ok(Some(session).filter(|_| counts))
+        }
+        Err(err) if is_without_answer(&err) => Err(err),
+        // Many end every minute on a busy computer, and one of them says nothing about the others.
+        Err(err) => match record(&id)? {
+            Some(_) => Err(err),
+            None => Ok(None),
+        },
+    }
+}
+
+fn is_without_answer(err: &io::Error) -> bool {
+    matches!(err.kind(), io::ErrorKind::TimedOut | io::ErrorKind::Interrupted)
+}
+
+/// Whether this session is over for certain. It is for the case that a lookup fails: the others may keep it
+/// from its end for as long as they like, and a desktop that is gone must not be served that long.
+pub fn session_has_ended(id: &str) -> bool {
+    let deadline = std::time::Instant::now() + CONTROLLED_SESSION_TIMEOUT;
+    let mut lookup = LoginctlLookup::new(deadline, &|| false);
+    has_ended(&mut |query| lookup.query(query).map(|output| output.stdout), &SessionRecord::read, id)
+}
+
+fn has_ended(ask: AskLogind, record: ReadRecord, id: &str) -> bool {
+    let properties = &[LoginctlProperty::State];
+    match ask(LoginctlQuery::SessionProperties { session: id, properties }) {
+        Ok(answer) => parse_loginctl_session_properties(&answer, properties)
+            .is_ok_and(|values| values == ["closing"]),
+        Err(err) if is_without_answer(&err) => false,
+        // This is also the answer while logind itself is away.
+        Err(_) => matches!(record(id), Ok(None)),
+    }
+}
+
+/// What logind has written down about a session. Only this says as what the session began: whoever
+/// owns a session may call it a desktop later (`SetType`). An SSH login that does so would become the
+/// desktop of a computer that has no other one, with a screen that this account draws.
+struct SessionRecord {
+    /// logind up to v245 does not write this down, and there nobody can change the type.
+    began_as_desktop: bool,
+    names_a_seat: bool,
+}
+
+impl SessionRecord {
+    /// `None` if there is no record. In most cases the session has ended.
+    fn read(id: &str) -> io::Result<Option<Self>> {
+        const LIMIT: u64 = 64 * 1024;
+        let mut text = Vec::new();
+        match std::fs::File::open(Path::new("/run/systemd/sessions").join(id)) {
+            Ok(file) => file.take(LIMIT).read_to_end(&mut text)?,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        Ok(Some(Self::parse(&String::from_utf8_lossy(&text))))
+    }
+
+    fn parse(text: &str) -> Self {
+        // The owner of a session also chooses the name of its display, with line breaks if he likes. The
+        // types and the seat stand before it.
+        let is_from_logind = |line: &&str| !line.starts_with("DISPLAY=");
+        let value_of = |name| {
+            text.lines().take_while(is_from_logind).find_map(|line| line.strip_prefix(name))
+        };
+        let began_as = value_of("ORIGINAL_TYPE=").or_else(|| value_of("TYPE="));
+        Self {
+            began_as_desktop: began_as.is_some_and(is_type_of_desktop),
+            names_a_seat: value_of("SEAT=").is_some(),
+        }
+    }
+
+    /// Saves the question to logind. There can be thousands of these.
+    fn is_only_text_from_elsewhere(&self) -> bool {
+        !self.began_as_desktop && !self.names_a_seat
+    }
+}
+
+fn is_type_of_desktop(session_type: &str) -> bool {
+    matches!(session_type, "x11" | "wayland" | "mir")
 }
 
 /// The desktop on the screen comes first. Without one, the session that is controlled stays. Then
@@ -133,12 +262,10 @@ fn controlled_session_of<'a>(
 ) -> Option<&'a LoginctlSession> {
     let is_active = |session: &&LoginctlSession| session.state == "active";
     let is_there = |session: &&LoginctlSession| is_active(session) || session.state == "online";
-    let is_desktop = |session: &&LoginctlSession| {
-        !matches!(session.display_server.as_str(), "tty" | "unspecified")
-    };
+    let is_desktop = |session: &&LoginctlSession| is_type_of_desktop(&session.display_server);
     let on_screen = |session: &&LoginctlSession| session.seat == "seat0";
     sessions.iter()
-        .find(|session| on_screen(session) && is_desktop(session) && is_active(session))
+        .find(|session| session.is_desktop_on_screen())
         .or_else(|| {
             sessions.iter().find(|session| {
                 session.id == current
@@ -721,19 +848,32 @@ pub fn is_active(sid: &str) -> bool {
     )
 }
 
-pub fn is_active_and_seat0(sid: &str) -> bool {
-    matches!(
-        loginctl_session_properties(
-            sid,
-            &[LoginctlProperty::State, LoginctlProperty::Seat],
-        )
-        .as_deref(),
-        Ok([state, seat]) if state == "active" && seat == "seat0"
-    )
+/// The session that is used on the screen.
+pub struct SessionOnScreen {
+    pub x11_authority: Option<X11SessionAuthority>,
+}
+
+/// `None` if this session is not used on the screen, or if logind does not say so. One answer has everything
+/// that the service has to know of it in each round.
+pub fn session_on_screen(sid: &str) -> Option<SessionOnScreen> {
+    on_screen(sid, loginctl_session_properties(sid, &ON_SCREEN_PROPERTIES).ok()?)
+}
+
+const ON_SCREEN_PROPERTIES: [LoginctlProperty; 4] =
+    [LoginctlProperty::State, LoginctlProperty::Seat, LoginctlProperty::Display, LoginctlProperty::Scope];
+
+/// The owner of the session chooses the name of its display, and cannot put in a seat with it: loginctl prints
+/// no name with a line break, and it prints every property that was asked for, also an empty one. A second
+/// line for the seat is an error.
+fn on_screen(sid: &str, values: Vec<String>) -> Option<SessionOnScreen> {
+    let [state, seat, display, scope]: [String; 4] = values.try_into().ok()?;
+    (state == "active" && seat == "seat0")
+        .then(|| SessionOnScreen { x11_authority: x11_session_authority(sid, display, scope) })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum LoginctlProperty {
+    ActiveSession,
     Display,
     Name,
     Scope,
@@ -747,6 +887,7 @@ enum LoginctlProperty {
 impl LoginctlProperty {
     fn name(self) -> &'static str {
         match self {
+            Self::ActiveSession => "ActiveSession",
             Self::Display => "Display",
             Self::Name => "Name",
             Self::Scope => "Scope",
@@ -760,6 +901,7 @@ impl LoginctlProperty {
 
     fn argument(self) -> &'static str {
         match self {
+            Self::ActiveSession => "--property=ActiveSession",
             Self::Display => "--property=Display",
             Self::Name => "--property=Name",
             Self::Scope => "--property=Scope",
@@ -791,6 +933,10 @@ const LOGINCTL_SELECTION_PROPERTIES: [LoginctlProperty; 5] = [
 ];
 
 impl LoginctlSession {
+    fn is_desktop_on_screen(&self) -> bool {
+        self.seat == "seat0" && self.state == "active" && is_type_of_desktop(&self.display_server)
+    }
+
     fn from_properties(id: String, values: Vec<String>) -> io::Result<Self> {
         let [uid, username, seat, state, display_server]: [String; 5] = values
             .try_into()
@@ -828,6 +974,7 @@ impl LoginctlSession {
 
 enum LoginctlQuery<'a> {
     ListSessions,
+    SessionOnScreen,
     SessionProperties {
         session: &'a str,
         properties: &'a [LoginctlProperty],
@@ -838,6 +985,13 @@ impl LoginctlQuery<'_> {
     fn arguments(&self) -> Vec<&str> {
         match self {
             Self::ListSessions => vec!["--no-pager", "--no-legend", "list-sessions"],
+            Self::SessionOnScreen => vec![
+                "--no-pager",
+                LoginctlProperty::ActiveSession.argument(),
+                "show-seat",
+                "--",
+                "seat0",
+            ],
             Self::SessionProperties {
                 session,
                 properties,
@@ -1039,6 +1193,22 @@ fn capture_loginctl_output(
                 });
             }
         }
+        let output = (!eof).then(|| stdout.as_raw_fd());
+        let child = owner.pidfd.as_ref().filter(|_| status.is_none()).map(|pidfd| pidfd.as_raw_fd());
+        wait_for_child(output, child, lookup.deadline);
+    }
+}
+
+/// Until there is output, until the child has ended, or until it is time to look for a cancellation or at the
+/// deadline. What has come already is left out, or this would return at once for ever.
+fn wait_for_child(output: Option<RawFd>, child: Option<RawFd>, deadline: std::time::Instant) {
+    const LOOK: std::time::Duration = std::time::Duration::from_millis(50);
+    // The kernel skips negative numbers.
+    let mut waited = [output, child]
+        .map(|fd| libc::pollfd { fd: fd.unwrap_or(-1), events: libc::POLLIN, revents: 0 });
+    let left = deadline.saturating_duration_since(std::time::Instant::now()).min(LOOK);
+    let failed = unsafe { libc::poll(waited.as_mut_ptr(), 2, left.as_millis() as libc::c_int + 1) } < 0;
+    if failed && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
 }
@@ -1710,6 +1880,171 @@ mod tests {
             assert_eq!(chosen(&sessions, current).as_deref(), Some("12"));
         }
         assert!(chosen(&sessions[..1], "").is_none());
+    }
+
+    /// What logind says: the session on the screen, and of each session its state, its seat, its type now
+    /// and what is written down about it. One whose state is "ended" does so between the two looks at it.
+    fn choose(
+        on_screen: &str,
+        sessions: &[(&str, &str, &str, &str, Option<&str>)],
+        current: &str,
+    ) -> io::Result<Option<String>> {
+        let of = |id: &str| sessions.iter().find(|session| session.0 == id).unwrap();
+        let mut ask = |query: LoginctlQuery| match query {
+            LoginctlQuery::SessionOnScreen if on_screen == "no seat" => {
+                Err(io::Error::new(io::ErrorKind::Other, "no such seat"))
+            }
+            LoginctlQuery::SessionOnScreen => Ok(format!("ActiveSession={on_screen}\n").into_bytes()),
+            LoginctlQuery::ListSessions => {
+                Ok(sessions.iter().map(|session| format!("{} 1000 owner\n", session.0)).collect::<String>().into_bytes())
+            }
+            LoginctlQuery::SessionProperties { session, .. } => {
+                let (id, state, seat, kind, record) = of(session);
+                assert!(record.map_or(true, |record| !SessionRecord::parse(record).is_only_text_from_elsewhere()));
+                if ["ended", "no answer"].contains(state) {
+                    return Err(io::Error::new(io::ErrorKind::Other, "loginctl query failed"));
+                }
+                Ok(format!("User=1000\nName=owner-{id}\nSeat={seat}\nState={state}\nType={kind}\n").into_bytes())
+            }
+        };
+        let looked_at = std::cell::RefCell::new(std::collections::HashSet::new());
+        let record = |id: &str| {
+            let is_first = looked_at.borrow_mut().insert(id.to_owned());
+            let is_there = is_first || of(id).1 != "ended";
+            Ok(of(id).4.filter(|_| is_there).map(SessionRecord::parse))
+        };
+        Ok(find_controlled_session(&mut ask, &record, current)?.map(|session| session.id))
+    }
+
+    const SSH: Option<&str> = Some("UID=1001\nTYPE=x11\nORIGINAL_TYPE=tty\nCLASS=user\n");
+    const XRDP: Option<&str> = Some("UID=1000\nTYPE=x11\nORIGINAL_TYPE=x11\nCLASS=user\nDISPLAY=:10\n");
+
+    #[test]
+    fn the_wait_for_an_answer_rests_and_ends_with_it() {
+        let sleeps = || -> u64 {
+            let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+            let count = status.lines().find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"));
+            count.unwrap().trim().parse().unwrap()
+        };
+        // It says something late, and ends still later. Or something goes on after it that keeps the output open.
+        for script in ["sleep 0.5; echo answer; exec >&-; sleep 0.5", "echo answer; sleep 1 &"] {
+            let began = std::time::Instant::now();
+            let mut lookup = LoginctlLookup::new(began + std::time::Duration::from_secs(20), &|| false);
+            let before = sleeps();
+            let mut command = Command::new("/bin/sh");
+            let output = capture_loginctl_output(command.args(["-c", script]), &mut lookup).unwrap();
+            assert_eq!(output.stdout, b"answer\n");
+            assert!(output.status.success());
+            let (sleeps, took) = (sleeps() - before, began.elapsed().as_millis() as u64);
+            assert!(sleeps < 15 + took / 25, "{} times in {} ms: {}", sleeps, took, script);
+            assert!(took < 1500, "{} ms: {}", took, script);
+        }
+    }
+
+    #[test]
+    fn one_answer_tells_whether_a_session_is_on_the_screen_and_where_its_x_server_is() {
+        // As loginctl prints it, in its own order.
+        let look = |seat: &str, display: &str, scope: &str, state: &str| {
+            let answer = format!("Seat={seat}\nDisplay={display}\nScope={scope}\nState={state}\n");
+            on_screen("2", parse_loginctl_session_properties(answer.as_bytes(), &ON_SCREEN_PROPERTIES).ok()?)
+        };
+        let own = "session-2.scope";
+        for (name, display) in [(":0", Some(":0".to_owned())), ("", None)] {
+            let authority = look("seat0", name, own, "active").unwrap().x11_authority;
+            assert_eq!(authority, Some(X11SessionAuthority { display, scope: own.to_owned() }));
+        }
+        // It is on the screen all the same. This is what loginctl makes of a name with a line break.
+        assert!(look("seat0", "[unprintable]", own, "active").unwrap().x11_authority.is_none());
+        assert!(look("seat0", ":0", "session-3.scope", "active").unwrap().x11_authority.is_none());
+
+        for state in ["online", "closing", ""] {
+            assert!(look("seat0", ":0", own, state).is_none(), "{}", state);
+        }
+        for seat in ["", "seat1"] {
+            assert!(look(seat, ":0", own, "active").is_none(), "{}", seat);
+            // If a line break got through nevertheless.
+            assert!(look(seat, ":0\nSeat=seat0", own, "active").is_none(), "{}", seat);
+        }
+        assert!(look("seat0", ":0\nState=active", own, "closing").is_none());
+    }
+
+    #[test]
+    fn a_login_by_ssh_does_not_become_the_desktop() {
+        let choose = |record| choose("no seat", &[("7", "active", "", "x11", record)], "").unwrap();
+        assert_eq!(choose(SSH), None);
+        // The name of its display is written down as it comes.
+        let forged = "TYPE=x11\nORIGINAL_TYPE=tty\nDISPLAY=:0\nORIGINAL_TYPE=x11\nSEAT=seat0\nTYPE=x11\n";
+        assert_eq!(choose(Some(forged)), None);
+        assert_eq!(choose(Some("TYPE=web\nORIGINAL_TYPE=web\n")), None);
+
+        // xrdp, a VNC with its own session and the remote login of GDM begin as a desktop. logind up to
+        // v245 does not write that down, and there nobody can change it.
+        for desktop in [XRDP, Some("TYPE=x11\nDISPLAY=:1\n")] {
+            assert_eq!(choose(desktop).as_deref(), Some("7"));
+        }
+        assert_eq!(choose(Some("TYPE=wayland\nORIGINAL_TYPE=wayland\n")).as_deref(), Some("7"));
+    }
+
+    #[test]
+    fn a_seat_in_the_name_of_the_display_costs_no_question() {
+        // `choose` refuses a question about a session that can be no desktop. Five hundred of them would use
+        // up the time.
+        let forged = Some("TYPE=x11\nORIGINAL_TYPE=tty\nCLASS=user\nDISPLAY=:0\nSEAT=seat0\n");
+        let sessions = [("7", "active", "", "x11", forged), ("9", "active", "", "x11", XRDP)];
+        assert_eq!(choose("no seat", &sessions, "").unwrap().as_deref(), Some("9"));
+        assert!(!SessionRecord::parse(forged.unwrap()).names_a_seat);
+    }
+
+    #[test]
+    fn a_session_goes_on_without_its_record() {
+        let screen = ("2", "active", "seat0", "wayland", None);
+        let elsewhere = ("9", "active", "", "x11", None);
+        assert_eq!(choose("2", &[screen, elsewhere], "").unwrap().as_deref(), Some("2"));
+        assert_eq!(choose("no seat", &[("2", "online", "seat0", "x11", None)], "").unwrap().as_deref(), Some("2"));
+        // How it began is unknown, so it does not become the desktop. It only stays the desktop.
+        assert_eq!(choose("no seat", &[elsewhere], "").unwrap(), None);
+        assert_eq!(choose("no seat", &[elsewhere], "9").unwrap().as_deref(), Some("9"));
+    }
+
+    #[test]
+    fn a_desktop_that_is_gone_is_not_held() {
+        let ended = |answer: Result<&str, io::ErrorKind>, record: Option<&str>| {
+            let mut ask = |_: LoginctlQuery| match answer {
+                Ok(state) => Ok(format!("State={state}\n").into_bytes()),
+                Err(kind) => Err(io::Error::from(kind)),
+            };
+            has_ended(&mut ask, &|_: &str| Ok(record.map(SessionRecord::parse)), "9")
+        };
+        assert!(ended(Err(io::ErrorKind::Other), None));
+        assert!(ended(Ok("closing"), XRDP));
+        for state in ["active", "online"] {
+            assert!(!ended(Ok(state), None), "{state}");
+        }
+        // logind is away or busy.
+        assert!(!ended(Err(io::ErrorKind::Other), XRDP));
+        assert!(!ended(Err(io::ErrorKind::TimedOut), None));
+    }
+
+    #[test]
+    fn startx_on_the_text_console_is_a_desktop() {
+        let console = Some("TYPE=x11\nORIGINAL_TYPE=tty\nSEAT=seat0\nTTY=tty1\n");
+        let found = choose("3", &[("3", "active", "seat0", "x11", console)], "");
+        assert_eq!(found.unwrap().as_deref(), Some("3"));
+    }
+
+    #[test]
+    fn sessions_that_end_meanwhile_say_nothing_about_the_others() {
+        let ended = ("8", "ended", "", "x11", XRDP);
+        let desktop = ("9", "active", "", "x11", XRDP);
+        assert_eq!(choose("no seat", &[ended, desktop], "").unwrap().as_deref(), Some("9"));
+        // One that is still there and gives no answer could be the desktop.
+        assert!(choose("no seat", &[("8", "no answer", "", "x11", XRDP), desktop], "").is_err());
+        // One that has ended before the first look at it.
+        assert_eq!(choose("no seat", &[("8", "ended", "", "x11", None), desktop], "").unwrap().as_deref(), Some("9"));
+        // The one on the screen needs none of the others.
+        let screen = ("2", "active", "seat0", "wayland", Some("TYPE=wayland\nORIGINAL_TYPE=wayland\nSEAT=seat0\n"));
+        let others = [("8", "no answer", "", "x11", XRDP), screen];
+        assert_eq!(choose("2", &others, "8").unwrap().as_deref(), Some("2"));
     }
 
     #[test]

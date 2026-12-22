@@ -1440,6 +1440,9 @@ vendor_cargo() {
     "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
         || die "another Cargo vendor transaction already owns the online root"
     recover_cargo_vendor_output_staging
+    if [ ! -e "$ONLINE_DIR/cargo-vendor" ] && [ -e "$ONLINE_DIR/previous-cargo-vendor" ]; then
+        die "previous-cargo-vendor in $ONLINE_DIR is the only copy; rename it to cargo-vendor, and previous-cargo-vendor-config.toml to cargo-vendor-config.toml if that is missing"
+    fi
     if [ -e "$ONLINE_DIR/cargo-vendor" ] || [ -L "$ONLINE_DIR/cargo-vendor" ] \
        || [ -e "$ONLINE_DIR/cargo-vendor-config.toml" ] \
        || [ -L "$ONLINE_DIR/cargo-vendor-config.toml" ]
@@ -1457,7 +1460,7 @@ vendor_cargo() {
         fi
         [ ! -e "$ONLINE_DIR/previous-cargo-vendor" ] \
             && [ ! -e "$ONLINE_DIR/previous-cargo-vendor-config.toml" ] \
-            || die "delete the previous-cargo-vendor* in $ONLINE_DIR first"
+            || die "delete the previous-cargo-vendor* in $ONLINE_DIR first; cargo-vendor is in place"
         log "the present Cargo vendor closure has other pins; it is set aside when the new one is complete"
     fi
     staging="$(

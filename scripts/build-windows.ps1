@@ -1232,8 +1232,8 @@ if /I "%~1"=="build" (
     Write-Host "[harness] testing exact-generation CM and privacy activation ownership -- Windows x64, cargo $RUST_VERSION, offline/locked, features flutter"
     cargo test --offline --locked --lib --features flutter --color never r_s11iu_ -- --test-threads=1
     if ($LASTEXITCODE -ne 0) { Die "Exact-generation CM/privacy ownership suite failed (exit $LASTEXITCODE) -- stale owners, timed-out activation, and exact teardown must pass before build.py --flutter" }
-    cargo test --offline --locked --lib --features flutter --color never windows_privacy_escape_hotkey_ -- --test-threads=1
-    if ($LASTEXITCODE -ne 0) { Die "Native privacy escape hotkey lifecycle failed (exit $LASTEXITCODE) -- Ctrl+P registration, joined teardown, and exact reuse must pass before build.py --flutter" }
+    cargo test --offline --locked --manifest-path libs\privacy_cover\Cargo.toml --target-dir target --color never
+    if ($LASTEXITCODE -ne 0) { Die "Privacy cover suite failed (exit $LASTEXITCODE) -- desktop, screen layout, and exit reason decisions must pass before build.py --flutter" }
 
     cargo test --offline --locked --lib --features flutter --color never windows_credential_
     if ($LASTEXITCODE -ne 0) { Die "Windows credential state-machine suite failed (exit $LASTEXITCODE) -- Windows runtime tests must pass before build.py --flutter" }
@@ -1386,6 +1386,7 @@ if /I "%~1"=="build" (
     if ($wixLockItem.Length -le 0) { Die '.msi: committed NuGet lock file is empty' }
     $wixLockBefore = (Get-FileHash -LiteralPath $wixLock -Algorithm SHA256).Hash
     if (-not (Test-Path (Join-Path $msiDist 'rustdesk.exe') -PathType Leaf)) { Die ".msi: flutter dist (rustdesk.exe) not at $msiDist -- build.py --flutter should produce it" }
+    if (-not (Test-Path (Join-Path $msiDist 'rustdesk-privacy-cover.exe') -PathType Leaf)) { Die ".msi: the privacy cover is not at $msiDist -- without it the installed service cannot offer privacy mode" }
     # msbuild lives in the same already-validated VS install dir, NOT on PATH by default (the golden
     # has no CI "Add MSBuild to PATH" step). Prepend only its exact directory.
     $msbuildDir = Join-Path $vsPath 'MSBuild\Current\Bin'

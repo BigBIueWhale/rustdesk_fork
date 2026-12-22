@@ -1,5 +1,5 @@
 use super::{CursorData, ResultType};
-use crate::{ipc, privacy_mode::win_topmost_window};
+use crate::ipc;
 use hbb_common::{
     allow_err,
     anyhow::anyhow,
@@ -8,7 +8,6 @@ use hbb_common::{
     libc::{c_int, wchar_t},
     log,
     message_proto::{DisplayInfo, Resolution, WindowsSession},
-    sha2::{Digest, Sha256},
     tokio::{
         self,
         sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore},
@@ -18,22 +17,20 @@ use hbb_common::{
 use std::{
     collections::HashMap,
     ffi::{CString, OsStr, OsString},
-    fs,
-    io::{self, prelude::*},
+    io,
     mem,
     os::{
         raw::c_ulong,
         windows::{
             ffi::OsStrExt,
             ffi::OsStringExt,
-            fs::{MetadataExt, OpenOptionsExt},
             process::CommandExt,
         },
     },
     path::*,
     ptr::null_mut,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc as std_mpsc, Arc, Mutex, OnceLock,
     },
     time::{Duration, Instant},
@@ -67,7 +64,7 @@ use winapi::{
         winnt::{
             JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation, TokenElevation,
             ES_AWAYMODE_REQUIRED, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
-            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_TEMPORARY, FILE_READ_ATTRIBUTES,
+            FILE_ATTRIBUTE_DIRECTORY, FILE_READ_ATTRIBUTES,
             FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, HANDLE,
             JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZE,
@@ -100,10 +97,10 @@ use windows::{
         },
         Storage::FileSystem::{
             CreateFileW as WinCreateFileW, ReadFile as WinReadFile,
-            ReplaceFileW as WinReplaceFileW, WriteFile as WinWriteFile,
+            WriteFile as WinWriteFile,
             FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_SHARE_MODE,
             FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, OPEN_EXISTING as WIN_OPEN_EXISTING,
-            PIPE_ACCESS_DUPLEX, REPLACEFILE_WRITE_THROUGH as WIN_REPLACEFILE_WRITE_THROUGH,
+            PIPE_ACCESS_DUPLEX,
             SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
         },
         System::Com::{
@@ -152,8 +149,6 @@ pub const FLUTTER_RUNNER_WIN32_WINDOW_CLASS: &'static str = "FLUTTER_RUNNER_WIN3
 pub const SET_FOREGROUND_WINDOW: &'static str = "SET_FOREGROUND_WINDOW";
 
 const FILE_ATTRIBUTE_REPARSE_POINT_FLAG: u32 = 0x400;
-static BROKER_UPDATE_NONCE: AtomicU64 = AtomicU64::new(0);
-static BROKER_UPDATE_MUTEX: Mutex<()> = Mutex::new(());
 
 pub fn get_focused_display(displays: Vec<DisplayInfo>) -> Option<usize> {
     unsafe {
@@ -4768,87 +4763,6 @@ pub(crate) fn trusted_system_tool_path(tool: &str) -> ResultType<PathBuf> {
     Ok(path)
 }
 
-pub fn check_update_broker_process() -> ResultType<PathBuf> {
-    let _update_guard = BROKER_UPDATE_MUTEX.lock().unwrap();
-    let installed_exe = require_current_exe_is_fixed_service_runtime()?;
-    let install_dir = installed_exe
-        .parent()
-        .ok_or_else(|| anyhow!("fixed Windows service executable has no parent directory"))?;
-    let source = trusted_system_tool_path("RuntimeBroker.exe")?;
-    let destination = install_dir.join(win_topmost_window::INJECTED_PROCESS_EXE);
-
-    if destination.exists() {
-        require_existing_file_no_reparse(&destination, "installed privacy broker")?;
-        if sha256_file(&source)? == sha256_file(&destination)? {
-            return Ok(destination);
-        }
-    }
-
-    let pending = install_dir.join(format!(
-        ".{}.{}.pending",
-        win_topmost_window::INJECTED_PROCESS_EXE,
-        BROKER_UPDATE_NONCE.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut input = fs::File::open(&source)?;
-    let mut output = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .attributes(FILE_ATTRIBUTE_TEMPORARY)
-        .open(&pending)?;
-    let copy_result = io::copy(&mut input, &mut output).and_then(|_| output.sync_all());
-    drop(output);
-    if let Err(err) = copy_result {
-        let _ = fs::remove_file(&pending);
-        return Err(err.into());
-    }
-    if sha256_file(&source)? != sha256_file(&pending)? {
-        let _ = fs::remove_file(&pending);
-        bail!("pending privacy broker does not match the trusted Windows image");
-    }
-
-    if destination.exists() {
-        require_existing_file_no_reparse(&destination, "installed privacy broker")?;
-        let destination_wide = null_terminated_wide(destination.as_os_str(), "broker destination")?;
-        let pending_wide = null_terminated_wide(pending.as_os_str(), "pending broker")?;
-        let replace_result = unsafe {
-            WinReplaceFileW(
-                PCWSTR(destination_wide.as_ptr()),
-                PCWSTR(pending_wide.as_ptr()),
-                PCWSTR::null(),
-                WIN_REPLACEFILE_WRITE_THROUGH,
-                None,
-                None,
-            )
-        };
-        if let Err(err) = replace_result {
-            let _ = fs::remove_file(&pending);
-            return Err(err.into());
-        }
-    } else if let Err(err) = fs::rename(&pending, &destination) {
-        let _ = fs::remove_file(&pending);
-        return Err(err.into());
-    }
-    require_existing_file_no_reparse(&destination, "installed privacy broker")?;
-    if sha256_file(&source)? != sha256_file(&destination)? {
-        bail!("installed privacy broker does not match the trusted Windows image");
-    }
-    Ok(destination)
-}
-
-fn sha256_file(path: &Path) -> ResultType<[u8; 32]> {
-    let mut file = fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(hasher.finalize().into())
-}
-
 pub fn toggle_blank_screen(v: bool) {
     let v = if v { TRUE } else { FALSE };
     unsafe {
@@ -5896,37 +5810,14 @@ pub fn try_set_window_foreground(window: HWND) {
 }
 
 pub(crate) mod reg_display_settings {
-    use hbb_common::{bail, log, ResultType};
+    use hbb_common::ResultType;
     use std::collections::HashMap;
     use std::io::ErrorKind;
     use winreg::{enums::*, RegValue};
     const REG_GRAPHICS_DRIVERS_PATH: &str = "SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers";
     const REG_CONNECTIVITY_PATH: &str = "Connectivity";
     const REG_RECENT_VALUE: &str = "Recent";
-    const MAX_REGISTRY_SUBKEY_NAME_UTF16: usize = 255;
     type ConnectivitySnapshot = HashMap<String, RegValue>;
-
-    #[derive(Debug)]
-    pub(crate) struct RegRecovery {
-        subkey: String,
-        old_recent: RegValue,
-    }
-
-    fn connectivity_subkey_path(subkey: &str) -> ResultType<String> {
-        if subkey.is_empty()
-            || subkey.contains('\\')
-            || subkey.chars().any(|value| value.is_control())
-        {
-            bail!("invalid display connectivity registry subkey");
-        }
-        if subkey.encode_utf16().count() > MAX_REGISTRY_SUBKEY_NAME_UTF16 {
-            bail!("display connectivity registry subkey is too long");
-        }
-        Ok(format!(
-            "{}\\{}\\{}",
-            REG_GRAPHICS_DRIVERS_PATH, REG_CONNECTIVITY_PATH, subkey
-        ))
-    }
 
     pub(crate) fn read_reg_connectivity() -> ResultType<ConnectivitySnapshot> {
         let hklm = winreg::RegKey::predef(HKEY_LOCAL_MACHINE);
@@ -5938,7 +5829,6 @@ pub(crate) mod reg_display_settings {
         let mut map_connectivity = HashMap::new();
         for key in reg_connectivity.enum_keys() {
             let key = key?;
-            connectivity_subkey_path(&key)?;
             let reg_item = reg_connectivity.open_subkey_with_flags(&key, KEY_READ)?;
             match reg_item.get_raw_value(REG_RECENT_VALUE) {
                 Ok(value) => {
@@ -5949,113 +5839,6 @@ pub(crate) mod reg_display_settings {
             }
         }
         Ok(map_connectivity)
-    }
-
-    pub(crate) fn diff_recent_connectivity(
-        map1: ConnectivitySnapshot,
-        map2: ConnectivitySnapshot,
-    ) -> ResultType<Vec<RegRecovery>> {
-        let mut recoveries = Vec::new();
-        for (subkey, value2) in map2 {
-            if let Some(value1) = map1.get(&subkey) {
-                connectivity_subkey_path(&subkey)?;
-                if value1 != &value2 {
-                    recoveries.push(RegRecovery {
-                        subkey,
-                        old_recent: RegValue {
-                            bytes: value1.bytes.clone(),
-                            vtype: value1.vtype.clone(),
-                        },
-                    });
-                }
-            }
-        }
-        Ok(recoveries)
-    }
-
-    fn restore_one_reg_connectivity(reg_recovery: &RegRecovery) -> ResultType<()> {
-        let path = connectivity_subkey_path(&reg_recovery.subkey)?;
-        let hklm = winreg::RegKey::predef(HKEY_LOCAL_MACHINE);
-        let reg_item = hklm.open_subkey_with_flags(path, KEY_SET_VALUE)?;
-        reg_item.set_raw_value(REG_RECENT_VALUE, &reg_recovery.old_recent)?;
-        Ok(())
-    }
-
-    pub(crate) fn restore_reg_connectivity(recoveries: &[RegRecovery]) -> ResultType<()> {
-        let mut failed = false;
-        for recovery in recoveries {
-            if let Err(err) = restore_one_reg_connectivity(recovery) {
-                failed = true;
-                log::error!(
-                    "Failed to restore display connectivity subkey '{}': {}",
-                    recovery.subkey,
-                    err
-                );
-            }
-        }
-        if failed {
-            bail!("one or more display connectivity values could not be restored");
-        }
-        Ok(())
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        fn recent_map(subkey: &str, bytes: &[u8]) -> ConnectivitySnapshot {
-            HashMap::from([(
-                subkey.to_owned(),
-                RegValue {
-                    bytes: bytes.to_vec(),
-                    vtype: RegType::REG_BINARY,
-                },
-            )])
-        }
-
-        #[test]
-        fn connectivity_recovery_contains_only_enumerated_subkey_and_snapshot() {
-            let recoveries = diff_recent_connectivity(
-                recent_map("fixed-child", b"before"),
-                recent_map("fixed-child", b"after"),
-            )
-            .unwrap();
-
-            assert_eq!(recoveries.len(), 1);
-            let recovery = &recoveries[0];
-            assert_eq!(recovery.subkey, "fixed-child");
-            assert_eq!(recovery.old_recent.bytes, b"before");
-            assert_eq!(recovery.old_recent.vtype, RegType::REG_BINARY);
-            assert_eq!(
-                connectivity_subkey_path(&recovery.subkey).unwrap(),
-                "SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers\\Connectivity\\fixed-child"
-            );
-        }
-
-        #[test]
-        fn connectivity_recovery_rejects_invalid_subkeys() {
-            for subkey in ["", "nested\\child", "line\nbreak"] {
-                assert!(connectivity_subkey_path(subkey).is_err());
-            }
-            assert!(connectivity_subkey_path(&"x".repeat(256)).is_err());
-        }
-
-        #[test]
-        fn connectivity_recovery_retains_every_changed_subkey() {
-            let mut before = recent_map("first", b"first-before");
-            before.extend(recent_map("second", b"second-before"));
-            let mut after = recent_map("first", b"first-after");
-            after.extend(recent_map("second", b"second-after"));
-
-            let mut recoveries = diff_recent_connectivity(before, after).unwrap();
-            recoveries.sort_by(|left, right| left.subkey.cmp(&right.subkey));
-
-            assert_eq!(recoveries.len(), 2);
-            assert_eq!(recoveries[0].subkey, "first");
-            assert_eq!(recoveries[0].old_recent.bytes, b"first-before");
-            assert_eq!(recoveries[1].subkey, "second");
-            assert_eq!(recoveries[1].old_recent.bytes, b"second-before");
-        }
     }
 }
 

@@ -243,6 +243,11 @@ class WindowManager {
     await _channel.invokeMethod('minimize');
   }
 
+  /// Shows a hidden window in the taskbar only. It covers nothing and does not take the keyboard.
+  Future<void> showMinimized() async {
+    await _channel.invokeMethod('showMinimized');
+  }
+
   /// Restores the window from minimized state to its previous state.
   Future<void> restore() async {
     await _channel.invokeMethod('restore');

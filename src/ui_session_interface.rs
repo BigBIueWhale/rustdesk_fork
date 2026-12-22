@@ -2225,6 +2225,7 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn is_multi_ui_session(&self) -> bool;
     fn update_record_status(&self, status: crate::client::recording::RecordingStatus);
     fn update_empty_dirs(&self, _res: ReadEmptyDirsResponse) {}
+    fn folder_error(&self, _folder: &str, _error: &str) {}
     fn handle_screenshot_resp(
         &self,
         sid: String,

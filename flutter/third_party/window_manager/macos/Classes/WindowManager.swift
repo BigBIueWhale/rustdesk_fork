@@ -169,6 +169,11 @@ public class WindowManager: NSObject, NSWindowDelegate {
         mainWindow.miniaturize(nil)
     }
     
+    public func showMinimized() {
+        // Minimizing a window that is not on the screen puts it into the Dock.
+        mainWindow.miniaturize(nil)
+    }
+
     public func restore() {
         mainWindow.deminiaturize(nil)
     }

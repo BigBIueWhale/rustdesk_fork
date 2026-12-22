@@ -12410,6 +12410,8 @@ sandbox implementation and checker-repair history remain in Git.
     `Info.plist`. Links reach Dart through `uni_links` only.
   - *Windows.* Pinned but unproven: no golden image was built with this SDK, and Pub has not checked the
     probe's new lock.
+  - *Apple.* This Flutter supports iOS 15 and macOS 12 or later. The projects still say 13.0 and 10.14, so they
+    must be raised before an Apple build, which drops the older systems.
   - *Engine.* The 3.47.5 build took 724 seconds on another machine with a 16 GiB guest and four jobs, which needs
     23 GiB of free host memory and up to 16 GiB of scratch on the SSD. A build with less memory has not been tried.
   - *Discovery.* Its build container has 5 GiB, which is an estimate. If that is too little, the kernel stops the

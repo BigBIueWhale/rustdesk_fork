@@ -1157,7 +1157,7 @@ runpy.run_path(script, run_name='__main__')
     $cargoCfg += ((Get-Content (Join-Path $offline 'cargo-vendor-config.toml') -Raw) -replace 'directory = .*', "directory = `"$vendorDir`"")
     Set-Content -Encoding ASCII -Path (Join-Path $env:CARGO_HOME 'config.toml') -Value $cargoCfg
 
-    # --- pub: PUB_CACHE on the attached cache; pre-resolve the project OFFLINE. TWO steps:
+    # --- pub: PUB_CACHE as a copy of the attached cache; pre-resolve the project OFFLINE. TWO steps:
     # (1) `dart pub get --offline` -- the proven Dart-level resolve (writes .dart_tool/package_config.json;
     #     the build-log shows "Got dependencies!" with no advisory/handshake error, so --offline is clean here).
     # (2) `flutter pub get --offline` -- the FLUTTER-level pub get, which ALSO runs flutter's plugin injection
@@ -1167,7 +1167,11 @@ runpy.run_path(script, run_name='__main__')
     # flutter/generated_plugins.cmake" (CMakeLists.txt:71). We keep the bare `dart pub get` as the proven base
     # and add the flutter one only for the injection; both are --offline + CI=true. `flutter` here is the REAL
     # flutter (the --no-pub shim is not on PATH until below). The golden's flutter_tools is pre-resolved.
-    $env:PUB_CACHE = (Join-Path $offline 'pub-cache')
+    # Dart 3.13 records in the root of the cache which projects use it, also with --offline, and the media is
+    # read-only. A fixed path also keeps the drive letter of the media out of every generated file.
+    if (Test-Path 'C:\pub-cache') { Remove-Item -Recurse -Force 'C:\pub-cache' }
+    Copy-Item -Recurse -Force (Join-Path $offline 'pub-cache') 'C:\pub-cache'
+    $env:PUB_CACHE = 'C:\pub-cache'
     $env:CI = 'true'
     $env:FLUTTER_SUPPRESS_ANALYTICS = 'true'
     git config --global --add safe.directory '*'

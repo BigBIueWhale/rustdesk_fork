@@ -525,7 +525,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    #[ignore = "requires the private native PulseAudio source fixture"]
+    #[ignore = "needs a sound server: runs in the VM with --native-tests sound"]
     async fn real_source_names_select_devices_with_duplicate_descriptions() {
         async fn selected_source(peer: &LinuxProcessIdentity, token: &str, name: &str) -> Option<u32> {
             let (helper_socket, client_socket) = tokio::net::UnixStream::pair().unwrap();
@@ -579,7 +579,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    #[ignore = "requires the private native PulseAudio source fixture"]
+    #[ignore = "needs a sound server: runs in the VM with --native-tests sound"]
     async fn real_source_selection_tracks_default_output() {
         assert_native_record_streams(0).await;
         let original_default = native_pactl(&["get-default-sink"]).await;
@@ -622,7 +622,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    #[ignore = "requires the private native PulseAudio source fixture"]
+    #[ignore = "needs a sound server: runs in the VM with --native-tests sound"]
     async fn real_source_selection_rejects_unavailable_or_ambiguous_requests() {
         assert_native_record_streams(0).await;
         let first = native_source("rd_explicit_first", "rd_explicit_description").await;
@@ -654,7 +654,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    #[ignore = "requires the private native PulseAudio source fixture"]
+    #[ignore = "needs a sound server: runs in the VM with --native-tests sound"]
     async fn real_source_selection_retires_on_device_removal_and_refuses_move() {
         assert_native_record_streams(0).await;
         let source = native_source("rd_owned_source", "rd_owned_description").await;
@@ -784,7 +784,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    #[ignore = "requires the private native PulseAudio source fixture"]
+    #[ignore = "needs a sound server: runs in the VM with --native-tests sound"]
     async fn real_system_sound_and_microphone_are_recorded_at_once_and_end_apart() {
         type Client = ConnectionTmpl<ConnClient>;
 
@@ -878,7 +878,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    #[ignore = "requires the private native PulseAudio source fixture"]
+    #[ignore = "needs a sound server: runs in the VM with --native-tests sound"]
     async fn real_capture_delivers_continuous_audio_without_another_latency_request() {
         assert_native_record_streams(0).await;
         let source = native_source("rd_continuous", "rd_continuous").await;
@@ -964,7 +964,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    #[ignore = "requires the private PulseAudio daemon and monitor fixture"]
+    #[ignore = "needs a sound server: runs in the VM with --native-tests sound"]
     async fn real_monitor_capture_revokes_after_audio_stops() {
         assert_eq!(std::env::var("RUSTDESK_PA_NATIVE_TEST").unwrap(), "1");
         assert_native_record_streams(0).await;
@@ -1137,7 +1137,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    #[ignore = "requires a private native Unix _pa endpoint and a separate same-UID client"]
+    #[ignore = "needs a sound server: runs in the VM with --native-tests sound"]
     async fn real_kernel_pa_admission_refuses_same_uid_child_with_token() {
         assert_eq!(std::env::var("RUSTDESK_PA_NATIVE_TEST").unwrap(), "1");
         if std::env::var("RUSTDESK_PA_NATIVE_SILENT_ATTACKER").as_deref() == Ok("1") {

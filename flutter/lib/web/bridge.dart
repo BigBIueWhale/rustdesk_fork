@@ -1463,6 +1463,10 @@ class RustdeskImpl {
     throw UnimplementedError("mainGetDataDirIos");
   }
 
+  String mainPeerIdOf({required String address, dynamic hint}) {
+    throw UnimplementedError("mainPeerIdOf");
+  }
+
   String mainPasswordWeakness({required String password, dynamic hint}) {
     throw UnimplementedError("mainPasswordWeakness");
   }

@@ -181,36 +181,27 @@ impl LocalFile {
     pub fn read_exact_at(&mut self, buf: &mut [u8], offset: u64) -> Result<(), CliprdrError> {
         self.load_handle()?;
 
-        let Some(handle) = self.handle.as_mut() else {
+        // It stays closed after an error and at the end of the file. A copy can have more files than a
+        // process may have open.
+        let Some(mut handle) = self.handle.take() else {
             return Err(CliprdrError::FileError {
                 path: self.path.to_string_lossy().to_string(),
                 err: std::io::Error::new(std::io::ErrorKind::NotFound, "file handle not found"),
             });
         };
-
-        if offset != self.offset.load(Ordering::Relaxed) {
-            handle
-                .seek(std::io::SeekFrom::Start(offset))
-                .map_err(|e| CliprdrError::FileError {
-                    path: self.path.to_string_lossy().to_string(),
-                    err: e,
-                })?;
+        let failed = |err| CliprdrError::FileError {
+            path: self.path.to_string_lossy().to_string(),
+            err,
+        };
+        if offset != self.offset.swap(0, Ordering::Relaxed) {
+            handle.seek(std::io::SeekFrom::Start(offset)).map_err(failed)?;
         }
-        handle
-            .read_exact(buf)
-            .map_err(|e| CliprdrError::FileError {
-                path: self.path.to_string_lossy().to_string(),
-                err: e,
-            })?;
+        handle.read_exact(buf).map_err(failed)?;
         let new_offset = offset + (buf.len() as u64);
-        self.offset.store(new_offset, Ordering::Relaxed);
-
-        // gc file handle
-        if new_offset >= self.size {
-            self.offset.store(0, Ordering::Relaxed);
-            self.handle = None;
+        if new_offset < self.size {
+            self.offset.store(new_offset, Ordering::Relaxed);
+            self.handle = Some(handle);
         }
-
         Ok(())
     }
 }

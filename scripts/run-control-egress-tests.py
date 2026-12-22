@@ -24,7 +24,7 @@ INPUTS = (
     "libs/hbb_common/protos/message.proto", "libs/hbb_common/protos/rendezvous.proto",
     "scripts/test-control-egress.rs", "scripts/run-control-egress-tests.py",
     "libs/hbb_common/src/fs.rs",
-    "libs/hbb_common/src/config.rs", "libs/hbb_common/src/lib.rs", "src/common.rs",
+    "libs/hbb_common/src/config.rs", "libs/hbb_common/src/direct_address.rs", "libs/hbb_common/src/lib.rs", "src/common.rs",
     "libs/clipboard/src/lib.rs", "libs/clipboard/Cargo.toml",
     "libs/clipboard/src/platform/windows.rs",
     "src/ui_session_interface.rs",
@@ -130,8 +130,9 @@ def main():
     snippets["direct-cli.rs"] = (
         "fn assemble_connection_uri(mut args: impl Iterator<Item = String>) -> Option<String> {\n"
         + cli_prefix.split("\n", 1)[1] + "    Some(uni_links)\n}\n"
-        + between(inputs["libs/hbb_common/src/lib.rs"].decode("utf-8"),
-                  "#[inline]\npub fn is_ipv4_str(", "#[cfg(any(test, not(debug_assertions)))]")
+        + "pub mod direct_address {\n"
+        + inputs["libs/hbb_common/src/direct_address.rs"].decode("utf-8").split("#[cfg(test)]\nmod tests {")[0].replace("//! ", "// ")
+        + "}\npub use direct_address::is_direct_address;\n"
         + between(inputs["src/common.rs"].decode("utf-8"),
                   "#[inline]\npub fn get_uri_prefix()", '#[cfg(target_os = "macos")]\npub fn get_full_name()')
         + between(inputs["src/ipc.rs"].decode("utf-8"),
@@ -277,7 +278,7 @@ def main():
             tcp, 'pub(crate) fn new_listener_socket(',
             '#[cfg(windows)]\nfn set_exclusive_addr_use(') + between(
             tcp, 'const DEFAULT_BACKLOG:',
-            '/// R-D5: bind the direct listener')
+            'impl Unpin for DynTcpStream {}')
     snippets["pf-settings-startup.rs"] = (
         "async fn start_saved_mappings(handler: &Session, supervisor: &PortForwardSupervisorOwner) {\n"
         + between(session, "        } else {\n            let pfs = {",

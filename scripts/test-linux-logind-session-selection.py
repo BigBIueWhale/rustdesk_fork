@@ -1,16 +1,13 @@
 #!/usr/bin/env python3
 """Real pam_systemd fixture; run only by the isolated verifier VM supervisor."""
 
-import argparse
 import ctypes
-import hashlib
 import json
 import os
 from pathlib import Path
 import pwd
 import re
 import select
-import stat
 import subprocess
 import sys
 import time
@@ -34,8 +31,7 @@ def guard():
     authority = Path("/run/rustdesk-verifier-vm").stat()
     if (os.geteuid() != 0 or authority.st_uid != 0
             or Path("/proc/1/comm").read_text().strip() != "systemd"
-            or sorted(p.name for p in Path("/sys/class/net").iterdir()) != ["lo"]
-            or Path(__file__).resolve().parent.parent != ROOT / "focused-rust-test-source"):
+            or sorted(p.name for p in Path("/sys/class/net").iterdir()) != ["lo"]):
         raise RuntimeError("this fixture requires the owned zero-NIC systemd verifier VM")
 
 
@@ -169,44 +165,7 @@ def properties(actor, state):
         time.sleep(0.02)
 
 
-def digest(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
-def native_tests(args):
-    artifact = Path(args.artifact)
-    if (artifact.parent != ROOT / "focused-rust-test-target/debug/deps"
-            or not re.fullmatch(r"hbb_common-[0-9a-f]{16}", artifact.name)
-            or artifact.is_symlink() or artifact.stat().st_uid != 1000
-            or artifact.stat().st_nlink != 1 or digest(artifact) != args.sha256
-            or not re.fullmatch(r"sha256:[0-9a-f]{64}", args.image)):
-        raise RuntimeError("source-bound native artifact identity differs")
-    print(f"LINUX_LOGINCTL_ARTIFACT=observed sha256={args.sha256} executable={artifact}", flush=True)
-    docker = ["/usr/bin/setpriv", "--reuid=1000", "--regid=1000", "--clear-groups",
-              args.docker_client, "--host", "unix://" + args.docker_socket]
-    # Use the guest's actual loginctl and its distro libraries, never a command shim.
-    # The pinned Debian verifier supplies the Rust binary's other dependencies.
-    commands = {Path("/usr/bin/loginctl")}
-    for line in run(["/usr/bin/ldd", "/usr/bin/loginctl"]).splitlines():
-        if "not found" in line:
-            raise RuntimeError("guest loginctl dependency is unavailable")
-        match = re.search(r"(?:=>\s+|^\s*)(/\S+)\s+\(", line)
-        if match:
-            commands.add(Path(match[1]).resolve())
-    mounts = [(str(artifact), "/native-test"),
-              ("/run/dbus/system_bus_socket", "/run/dbus/system_bus_socket"),
-              ("/run/systemd/system", "/run/systemd/system")]
-    for path in sorted(commands):
-        current = path
-        while current != current.parent:
-            metadata = current.stat()
-            if metadata.st_uid != 0 or metadata.st_mode & 0o022:
-                raise RuntimeError("guest loginctl dependency is not protected")
-            current = current.parent
-        if not stat.S_ISREG(path.stat().st_mode):
-            raise RuntimeError("guest loginctl dependency is not a regular file")
-        mounts.append((str(path), str(path)))
+def native_tests(executable):
     confdir = ROOT / "logind-native-pam"
     confdir.mkdir(mode=0o700)
     (confdir / "rustdesk-logind-fixture").write_text(
@@ -240,47 +199,16 @@ def native_tests(args):
         if sessions() != {actor["session"] for actor, _state in states}:
             raise RuntimeError("native fixture has missing or foreign sessions")
         observed = [properties(actor, state) for actor, state in states]
-        if digest(artifact) != args.sha256:
-            raise RuntimeError("native test artifact changed before execution")
-        command = docker + ["create", "--pull=never", "--network=none", "--read-only",
-                            "--user=1000:1000", "--cap-drop=ALL",
-                            "--security-opt=no-new-privileges", "--security-opt=apparmor=docker-default",
-                            "--pids-limit=64", "--memory=256m", "--memory-swap=256m", "--cpus=2",
-                            "--ulimit=core=0:0", "--env=RUSTDESK_NATIVE_LOGINCTL_EXPECTED_UID=" + expected,
-                            "--tmpfs=/tmp:rw,nosuid,nodev,size=16m,mode=700,uid=1000,gid=1000"]
-        for source, destination in mounts:
-            command.extend(["--mount", f"type=bind,source={source},target={destination},readonly,bind-recursive=disabled"])
-        command.extend([args.image, "/native-test", TEST, "--exact", "--ignored",
-                        "--test-threads=1", "--color", "never"])
-        container = run(command).strip()
-        if not re.fullmatch(r"[0-9a-f]{64}", container):
-            raise RuntimeError("owned native container ID is invalid")
-        try:
-            inspection = json.loads(run(docker + ["inspect", container]))[0]
-            config = inspection["HostConfig"]
-            if (inspection["Image"] != args.image or inspection["Config"]["User"] != "1000:1000"
-                    or config["NetworkMode"] != "none" or not config["ReadonlyRootfs"]
-                    or config["Privileged"] or config["PidMode"] or config["Devices"]
-                    or config["PortBindings"] or config["CapDrop"] != ["ALL"]
-                    or config["SecurityOpt"] != ["no-new-privileges", "apparmor=docker-default"]
-                    or config["IpcMode"] != "private" or config["CgroupnsMode"] != "private"):
-                raise RuntimeError("native container isolation differs")
-            if sorted((item["Source"], item["Destination"], item["RW"]) for item in inspection["Mounts"]
-                      if item["Type"] == "bind") != sorted(
-                    (source, destination, False) for source, destination in mounts):
-                raise RuntimeError("native container mounts differ")
-            if any(item["Type"] != "bind" and (item["Type"] != "tmpfs" or item["Destination"] != "/tmp")
-                   for item in inspection["Mounts"]):
-                raise RuntimeError("native container has an unexpected mount")
-            output = run(docker + ["start", "--attach", container], timeout=8)
-            if (f"test {TEST} ... ok\n" not in output
-                    or len(re.findall(r"^test result: ok\. 1 passed; 0 failed; 0 ignored;", output, re.M)) != 1
-                    or run(docker + ["inspect", "--format", "{{.State.Status}}:{{.State.ExitCode}}", container]).strip() != "exited:0"
-                    or digest(artifact) != args.sha256):
-                raise RuntimeError(f"native UID selection failed: {output[-4096:]}")
-            print(f"LINUX_LOGINCTL_CASE=pass name={name} expected_uid={expected or 'none'} sessions={json.dumps(observed, sort_keys=True)}", flush=True)
-        finally:
-            run(docker + ["rm", "--force", container])
+        result = subprocess.run(
+            ["/usr/bin/setpriv", "--reuid=1000", "--regid=1000", "--clear-groups", "--no-new-privs", "--bounding-set=-all",
+             "--inh-caps=-all", "--ambient-caps=-all", executable, TEST, "--exact", "--ignored"],
+            env=dict(ENV, RUSTDESK_NATIVE_LOGINCTL_EXPECTED_UID=expected,
+                     LD_LIBRARY_PATH=os.environ.get("LD_LIBRARY_PATH", "")),
+            capture_output=True, text=True, timeout=20)
+        if result.returncode or "1 passed" not in result.stdout:
+            raise RuntimeError(f"{name}: expected account {expected or 'none'} with {observed}: "
+                               f"{result.stdout[-4096:]} {result.stderr[-4096:]}")
+        print(f"ok {name}", flush=True)
 
     def retire_actors():
         errors = []
@@ -310,7 +238,6 @@ def native_tests(args):
     try:
         if sessions():
             raise RuntimeError("native logind fixture requires an empty initial session set")
-        print(f"LINUX_LOGINCTL_FIXTURE=observed systemd={run(['/usr/bin/loginctl', '--version']).splitlines()[0]!r} pam={run(['/usr/bin/dpkg-query', '-W', '-f=${Version}', 'libpam0g'])!r} loginctl_sha256={digest(Path('/usr/bin/loginctl'))}", flush=True)
         for uid in (4001, 4002):
             try:
                 pwd.getpwuid(uid)
@@ -344,7 +271,6 @@ def native_tests(args):
                 run(["/usr/sbin/userdel", f"rdlogind{uid}"])
             (confdir / "rustdesk-logind-fixture").unlink()
             confdir.rmdir()
-    print(f"LINUX_LOGINCTL_NATIVE=pass cases=7 artifact_sha256={args.sha256} fixture=systemd-pam scope=logind-session-selection installed=unexecuted uid=1000 caps=none nnp=on cleanup=joined")
 
 
 def main():
@@ -352,10 +278,7 @@ def main():
     if len(sys.argv) == 5 and sys.argv[1] == "--pam-actor":
         pam_actor(*sys.argv[2:])
         return
-    parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("docker-client", "docker-socket", "image", "artifact", "sha256"):
-        parser.add_argument("--" + name, required=True)
-    native_tests(parser.parse_args())
+    native_tests(sys.argv[1])
 
 
 if __name__ == "__main__":

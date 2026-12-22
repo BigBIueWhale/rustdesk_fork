@@ -98,17 +98,19 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
 
   List<TTextMenu> v = [];
   // paste
-  if (isDefaultConn &&
-      pi.platform != kPeerPlatformAndroid &&
-      perms['keyboard'] != false) {
+  final owner = ffi.clientOwnerId;
+  bool canType() =>
+      perms['keyboard'] != false &&
+      !ffiModel.viewOnly &&
+      ffi.isCurrentSessionOwner(sessionId, owner);
+  if (isDefaultConn && pi.platform != kPeerPlatformAndroid && canType()) {
     v.add(TTextMenu(
         child: Text(translate('Send clipboard keystrokes')),
         onPressed: () async {
-          // R-X12/R-G8 (§19): the fork is X11-pinned, so no peer is Wayland (pi.isWayland is
-          // always false) — the Wayland-keyboard prompt + its upstream-github "learn more" link
-          // are excised. Send clipboard keystrokes directly (keyboardInputAllowed defaults true).
+          if (!canType()) return;
           ClipboardData? data = await Clipboard.getData(Clipboard.kTextPlain);
-          if (data != null && data.text != null) {
+          // The session may have ended or changed while the clipboard was read.
+          if (data != null && data.text != null && canType()) {
             bind.sessionInputString(
                 sessionId: sessionId, value: data.text ?? "");
           }

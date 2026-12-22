@@ -1101,6 +1101,10 @@ def network_state():
             fields = line.split()
             if len(fields) < 10:
                 raise RuntimeError('guest socket inventory is incomplete')
+            # An IPv4 connection to a socket for both families is in the table for IPv6.
+            if '0000000000000000FFFF0000' in fields[1]:
+                fields[1:3] = [address.removeprefix('0000000000000000FFFF0000') for address in fields[1:3]]
+                protocol = 'tcp'
             rows.add((protocol, fields[1], fields[2], fields[3], fields[5].split(':')[0], fields[7], fields[9]))
     return rows
 

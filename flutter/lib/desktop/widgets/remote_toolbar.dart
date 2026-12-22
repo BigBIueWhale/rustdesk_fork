@@ -926,7 +926,7 @@ class _PinMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Obx(
-      () => _IconMenuButton(
+      () => IconMenuButton(
         assetName: state.pin ? "assets/pinned.svg" : "assets/unpinned.svg",
         tooltip: state.pin ? 'Unpin Toolbar' : 'Pin Toolbar',
         onPressed: state.switchPin,
@@ -947,7 +947,7 @@ class _MobileActionMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (!ffi.ffiModel.isPeerAndroid) return Offstage();
-    return Obx(() => _IconMenuButton(
+    return Obx(() => IconMenuButton(
           assetName: 'assets/actions_mobile.svg',
           tooltip: 'Mobile Actions',
           onPressed: () => ffi.dialogManager.setMobileActionsOverlayVisible(
@@ -998,7 +998,7 @@ class _MonitorMenu extends StatelessWidget {
     final width = SimpleWrapper<double>(0);
     final monitorsIcon =
         globalMonitorsWidget(width, Colors.white, Colors.black38);
-    return _IconSubmenuButton(
+    return IconSubmenuButton(
         tooltip: 'Select Monitor',
         icon: monitorsIcon,
         ffi: ffi,
@@ -1066,7 +1066,7 @@ class _MonitorMenu extends StatelessWidget {
             monitorsIcon = globalMonitorsWidget(
                 width, Colors.white, _ToolbarTheme.blueColor);
           }
-          return _IconMenuButton(
+          return IconMenuButton(
             tooltip: isMulti
                 ? ''
                 : isAllMonitors
@@ -1215,7 +1215,7 @@ class _ControlMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return _IconSubmenuButton(
+    return IconSubmenuButton(
         tooltip: 'Control Actions',
         svg: "assets/actions.svg",
         color: _ToolbarTheme.blueColor,
@@ -1497,7 +1497,7 @@ class _DisplayMenuState extends State<_DisplayMenu> {
       return menuChildren;
     }
 
-    return _IconSubmenuButton(
+    return IconSubmenuButton(
       tooltip: 'Display Settings',
       svg: "assets/display.svg",
       ffi: widget.ffi,
@@ -2165,7 +2165,7 @@ class _KeyboardMenu extends StatelessWidget {
       return toggles;
     }
 
-    return _IconSubmenuButton(
+    return IconSubmenuButton(
         tooltip: 'Keyboard Settings',
         svg: "assets/keyboard_mouse.svg",
         ffi: ffi,
@@ -2420,7 +2420,7 @@ class _ChatMenuState extends State<_ChatMenu> {
     if (isWeb) {
       return buildTextChatButton();
     } else {
-      return _IconSubmenuButton(
+      return IconSubmenuButton(
           tooltip: 'Chat',
           key: chatButtonKey,
           svg: 'assets/chat.svg',
@@ -2432,7 +2432,7 @@ class _ChatMenuState extends State<_ChatMenu> {
   }
 
   buildTextChatButton() {
-    return _IconMenuButton(
+    return IconMenuButton(
       assetName: 'assets/message_24dp_5F6368.svg',
       tooltip: 'Text chat',
       key: chatButtonKey,
@@ -2526,7 +2526,7 @@ class _VoiceCallMenu extends StatelessWidget {
           case VoiceCallStatus.waitingForResponse:
             return buildCallWaiting(context);
           case VoiceCallStatus.connected:
-            return _IconSubmenuButton(
+            return IconSubmenuButton(
               tooltip: 'Voice call',
               svg: 'assets/voice_call.svg',
               color: _ToolbarTheme.blueColor,
@@ -2542,7 +2542,7 @@ class _VoiceCallMenu extends StatelessWidget {
   }
 
   Widget buildCallWaiting(BuildContext context) {
-    return _IconMenuButton(
+    return IconMenuButton(
       assetName: "assets/call_wait.svg",
       tooltip: "Waiting",
       onPressed: () => bind.sessionCloseVoiceCall(sessionId: ffi.sessionId),
@@ -2562,7 +2562,7 @@ class _RecordMenu extends StatelessWidget {
     final visible =
         (recordingModel.start || ffi.permissions['recording'] != false);
     if (!visible) return Offstage();
-    return _IconMenuButton(
+    return IconMenuButton(
       assetName: 'assets/rec.svg',
       tooltip: recordingModel.stopping
           ? 'Waiting'
@@ -2588,7 +2588,7 @@ class _CloseMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return _IconMenuButton(
+    return IconMenuButton(
       assetName: 'assets/close.svg',
       tooltip: 'Close',
       onPressed: () async {
@@ -2600,7 +2600,7 @@ class _CloseMenu extends StatelessWidget {
   }
 }
 
-class _IconMenuButton extends StatefulWidget {
+class IconMenuButton extends StatefulWidget {
   final String? assetName;
   final Widget? icon;
   final String tooltip;
@@ -2611,7 +2611,7 @@ class _IconMenuButton extends StatefulWidget {
   final double? vMargin;
   final bool topLevel;
   final double? width;
-  const _IconMenuButton({
+  const IconMenuButton({
     Key? key,
     this.assetName,
     this.icon,
@@ -2626,10 +2626,10 @@ class _IconMenuButton extends StatefulWidget {
   }) : super(key: key);
 
   @override
-  State<_IconMenuButton> createState() => _IconMenuButtonState();
+  State<IconMenuButton> createState() => _IconMenuButtonState();
 }
 
-class _IconMenuButtonState extends State<_IconMenuButton> {
+class _IconMenuButtonState extends State<IconMenuButton> {
   bool hover = false;
 
   @override
@@ -2684,7 +2684,7 @@ class _IconMenuButtonState extends State<_IconMenuButton> {
   }
 }
 
-class _IconSubmenuButton extends StatefulWidget {
+class IconSubmenuButton extends StatefulWidget {
   final String tooltip;
   final String? svg;
   final Widget? icon;
@@ -2695,7 +2695,7 @@ class _IconSubmenuButton extends StatefulWidget {
   final FFI? ffi;
   final double? width;
 
-  _IconSubmenuButton({
+  IconSubmenuButton({
     Key? key,
     this.svg,
     this.icon,
@@ -2709,10 +2709,10 @@ class _IconSubmenuButton extends StatefulWidget {
   }) : super(key: key);
 
   @override
-  State<_IconSubmenuButton> createState() => _IconSubmenuButtonState();
+  State<IconSubmenuButton> createState() => _IconSubmenuButtonState();
 }
 
-class _IconSubmenuButtonState extends State<_IconSubmenuButton> {
+class _IconSubmenuButtonState extends State<IconSubmenuButton> {
   bool hover = false;
 
   @override // discard @protected

@@ -1,7 +1,6 @@
 //! From the buffers on display to one picture.
 
-use hbb_common::libc;
-use rustdesk_screen::{convert::Converter, Picture, Plane};
+use crate::{convert::Converter, Picture, Plane};
 use std::{
     io,
     os::fd::{AsRawFd as _, OwnedFd},

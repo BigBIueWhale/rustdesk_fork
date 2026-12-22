@@ -97,7 +97,7 @@ fn is_on_our_seat(card: usize) -> bool {
 }
 
 /// logind and udev replace their files as a whole, so none is read half written.
-fn value(path: &str, name: &str) -> Option<String> {
+pub fn value(path: &str, name: &str) -> Option<String> {
     let mut text = String::new();
     open(path)
         .ok()?

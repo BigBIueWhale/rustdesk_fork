@@ -2,18 +2,21 @@
 //! and here, with the rights of the user, they become a picture.
 
 mod desktop;
-mod read;
 mod text;
+mod turn;
 
 pub use text::type_text;
 
+use self::turn::Turn;
 use super::{x11::PixelBuffer, Frame, Pixfmt, TraitCapturer};
 use rustdesk_screen::{
     client::{self, Area},
+    connector_name, read,
     DARK, NOT_SHOWN, OK, SAME,
 };
 use std::{
     collections::HashMap,
+    hash::{Hash as _, Hasher as _},
     io,
     sync::Mutex,
     time::{Duration, Instant},
@@ -26,25 +29,20 @@ const MAX_PIXELS: u64 = 1 << 28;
 pub struct Display {
     name: String,
     driver: String,
+    /// Of the upright picture.
     area: Area,
+    turn: Turn,
     primary: bool,
 }
 
 /// What a monitor showed last. A dark one has no mode.
 static SIZES: Mutex<Option<HashMap<u32, (u32, u32)>>> = Mutex::new(None);
+/// The number of a display that only stands for a picture that will come.
+const NO_DISPLAY: u32 = 0;
 static LAST: Mutex<Vec<Display>> = Mutex::new(Vec::new());
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// The names of the kernel, without the letter that some compositors leave out: HDMI-A-1, HDMI-1.
-fn connector_name(kind: u32, number: u32) -> String {
-    const NAMES: [&str; 21] = [
-        "Unknown", "VGA", "DVI-I", "DVI-D", "DVI-A", "Composite", "SVIDEO", "LVDS", "Component", "DIN", "DP",
-        "HDMI", "HDMI-B", "TV", "eDP", "Virtual", "DSI", "DPI", "Writeback", "SPI", "USB",
-    ];
-    format!("{}-{number}", NAMES.get(kind as usize).unwrap_or(&"Unknown"))
 }
 
 impl Display {
@@ -55,15 +53,9 @@ impl Display {
     }
 
     pub fn all() -> io::Result<Vec<Display>> {
-        let found = client::displays().map_err(|err| match err.kind() {
-            io::ErrorKind::NotFound => io::Error::new(
-                err.kind(),
-                "the kernel shows no picture of this desktop. With an NVIDIA card, nvidia_drm.modeset=1 is needed",
-            ),
-            _ => err,
-        })?;
-        let Some(mut found) = found else {
-            return Ok(Self::while_not_shown());
+        // An error comes back when a picture is asked for, and there somebody hears of it.
+        let Ok(Some(mut found)) = client::displays() else {
+            return Ok(Self::without_picture());
         };
         found.sort_by_key(|display| display.id);
         let mut sizes = locked(&SIZES);
@@ -77,23 +69,27 @@ impl Display {
         }
         // One that has been dark since the start. The first movement lights it.
         found.retain(|display| display.width != 0);
+        if found.is_empty() {
+            return Ok(Self::without_picture());
+        }
         let displays = arrange(&found, &desktop::known());
         client::set_layout(displays.iter().map(|display| display.area).collect());
         *locked(&LAST) = displays.clone();
         Ok(displays)
     }
 
-    /// A text console or another session is on the screen. A viewer sees black displays, and with a
-    /// key it can bring this desktop back from a console.
-    fn while_not_shown() -> Vec<Display> {
+    /// A desktop that is just starting has no card yet, one without a monitor waits for an invented one,
+    /// or a text console is on the screen. Nobody is refused for that: a viewer sees black displays until
+    /// there is a picture, and with a key it can bring this desktop back from a console.
+    fn without_picture() -> Vec<Display> {
         let last = locked(&LAST).clone();
         if !last.is_empty() {
             return last;
         }
         let (width, height) = (1280, 720);
         let logical = [0.0, 0.0, width.into(), height.into()];
-        let area = Area { id: 0, origin: (0, 0), width, height, logical };
-        vec![Display { name: "Console".to_owned(), driver: String::new(), area, primary: true }]
+        let area = Area { id: NO_DISPLAY, origin: (0, 0), width, height, logical };
+        vec![Display { name: "Console".to_owned(), driver: String::new(), area, turn: Turn::default(), primary: true }]
     }
 
     pub fn width(&self) -> usize {
@@ -127,17 +123,19 @@ fn arrange(found: &[rustdesk_screen::Display], outputs: &[desktop::Output]) -> V
         .iter()
         .map(|display| {
             let name = connector_name(display.connector, display.connector_number);
-            let (width, height) = (f64::from(display.width), f64::from(display.height));
             let output = outputs.iter().find(|output| output.name.replacen("HDMI-A", "HDMI", 1) == name);
+            let turn = output.map_or(Turn::default(), |output| output.turn);
+            let (width, height) = turn.size((display.width, display.height));
             // Unknown ones are put beside the others.
-            let logical = output.map_or([next, 0.0, width, height], |output| {
+            let logical = output.map_or([next, 0.0, width.into(), height.into()], |output| {
                 [output.x, output.y, output.width, output.height].map(f64::from)
             });
             next = logical[0] + logical[2];
             Display {
                 name,
                 driver: String::from_utf8_lossy(&display.driver).trim_end_matches('\0').to_owned(),
-                area: Area { id: display.id, origin: (0, 0), width: display.width, height: display.height, logical },
+                area: Area { id: display.id, origin: (0, 0), width, height, logical },
+                turn,
                 primary: false,
             }
         })
@@ -157,26 +155,31 @@ fn arrange(found: &[rustdesk_screen::Display], outputs: &[desktop::Output]) -> V
     displays
 }
 
-/// Light the monitors if all are dark, as those of an unattended computer usually are, and wait for
-/// a picture. A real monitor needs some time. Without one, the service invents one now.
-pub fn wake() -> io::Result<()> {
+/// Light the monitors if all are dark, as those of an unattended computer usually are, and wait for a
+/// picture. A real monitor needs some time, a desktop that is just starting needs more, and without a
+/// monitor the service invents one now. Whatever does not work here, the session begins afterwards.
+pub fn wake() {
     const LIMIT: Duration = Duration::from_secs(5);
     const LIMIT_WITHOUT_MONITOR: Duration = Duration::from_secs(12);
     let begin = Instant::now();
     let mut input = None;
     let mut step = 1;
     loop {
-        let Some(displays) = client::displays()? else { return Ok(()) };
-        let limit = if displays.is_empty() { LIMIT_WITHOUT_MONITOR } else { LIMIT };
-        if displays.iter().any(|display| display.width != 0) || begin.elapsed() > limit {
-            return Ok(());
-        }
-        if input.is_none() {
-            input = Some(client::Input::new()?);
+        let (is_ready, limit) = match client::displays() {
+            // Another session is on the screen.
+            Ok(None) => return,
+            Ok(Some(displays)) if displays.is_empty() => (false, LIMIT_WITHOUT_MONITOR),
+            Ok(Some(displays)) => (displays.iter().any(|display| display.width != 0), LIMIT),
+            Err(_) => (false, LIMIT_WITHOUT_MONITOR),
+        };
+        if is_ready || begin.elapsed() > limit {
+            return;
         }
         // Again and again: the compositor may not have noticed the new pointer yet.
-        client::move_by(step, 0)?;
-        step = -step;
+        input = input.or_else(|| client::Input::new().ok());
+        if input.is_some() && client::move_by(step, 0).is_ok() {
+            step = -step;
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -205,16 +208,55 @@ pub fn pointer() -> io::Result<Option<Pointer>> {
     }
     let mut colors = Vec::new();
     read::pointer(plane, &buffers, &mut colors)?;
-    // Real cards do not tell the hotspot.
-    let hotspot = if plane.has_hotspot != 0 { (plane.hotspot[0], plane.hotspot[1]) } else { (0, 0) };
-    let origin = client::origin(picture.display).unwrap_or_default();
-    Ok(Some(Pointer {
-        position: (origin.0 + plane.x + hotspot.0, origin.1 + plane.y + hotspot.1),
-        hotspot,
-        width,
-        height,
-        colors,
-    }))
+    let last = locked(&LAST).iter().find(|display| display.area.id == picture.display).cloned();
+    let (turn, area) = match &last {
+        Some(display) => (display.turn, display.area),
+        // The next list of displays knows it.
+        None => return Ok(None),
+    };
+    // On a turned monitor, the pointer is turned as well.
+    let size = turn.size((width, height));
+    if !turn.is_upright() {
+        let mut upright = vec![0; colors.len()];
+        turn.picture(&colors, &mut upright, size);
+        colors = upright;
+    }
+    let (width, height) = size;
+    let size = (width as i32, height as i32);
+    let corner = turn.on_monitor((0, 0), size);
+    let corner = turn.upright((plane.x + corner.0, plane.y + corner.1), (area.width as i32, area.height as i32));
+    let corner = (area.origin.0 + corner.0, area.origin.1 + corner.1);
+    let hotspot = if plane.has_hotspot != 0 {
+        turn.upright((plane.hotspot[0], plane.hotspot[1]), size)
+    } else {
+        // The desktop needs a moment to move it.
+        let last = client::last_move().filter(|(_, time)| time.elapsed() > Duration::from_millis(100));
+        found_hotspot(last.map(|(point, _)| point), &colors, corner, size)
+    };
+    Ok(Some(Pointer { position: (corner.0 + hotspot.0, corner.1 + hotspot.1), hotspot, width, height, colors }))
+}
+
+/// Real cards do not tell which point of the image is the one that clicks. But a viewer has said where
+/// the pointer has to be, and the image lies around that point.
+fn found_hotspot(last: Option<(i32, i32)>, colors: &[u8], corner: (i32, i32), size: (i32, i32)) -> (i32, i32) {
+    const MAX_IMAGES: usize = 256;
+    static KNOWN: Mutex<Option<HashMap<u64, (i32, i32)>>> = Mutex::new(None);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (size, colors).hash(&mut hasher);
+    let image = hasher.finish();
+    let mut known = locked(&KNOWN);
+    let known = known.get_or_insert_with(HashMap::new);
+    if let Some(point) = last {
+        let found = (point.0 - corner.0, point.1 - corner.1);
+        // Somebody at the desk has moved it if it is elsewhere.
+        if (0..size.0).contains(&found.0) && (0..size.1).contains(&found.1) {
+            if known.len() >= MAX_IMAGES {
+                known.clear();
+            }
+            known.insert(image, found);
+        }
+    }
+    known.get(&image).copied().unwrap_or_default()
 }
 
 pub struct Capturer {
@@ -226,6 +268,8 @@ pub struct Capturer {
     /// The last picture, and room for the next one.
     shown: Vec<u8>,
     next: Vec<u8>,
+    /// What a turned monitor shows.
+    turned: Vec<u8>,
 }
 
 /// A mark can miss a change of the content, when a game changes buffers faster than the monitor.
@@ -238,7 +282,7 @@ impl Capturer {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let reader = read::Reader::new(display.area.id, &display.driver);
-        Ok(Self { display, reader, mark: 0, compared: Instant::now(), shown: Vec::new(), next: Vec::new() })
+        Ok(Self { display, reader, mark: 0, compared: Instant::now(), shown: Vec::new(), next: Vec::new(), turned: Vec::new() })
     }
 
     pub fn width(&self) -> usize {
@@ -254,7 +298,15 @@ impl Capturer {
         let (width, height) = (self.width(), self.height());
         self.next.resize(width * height * 4, 0);
         let mark = if self.compared.elapsed() < COMPARE_AGAIN { self.mark } else { 0 };
-        let (mut picture, mut buffers) = client::picture(self.display.area.id, mark)?;
+        let (mut picture, mut buffers) = client::picture(self.display.area.id, mark).map_err(|err| {
+            if self.display.area.id != NO_DISPLAY {
+                return err;
+            }
+            let text = format!(
+                "gets no picture of this desktop from the kernel ({err}). With an NVIDIA card, nvidia_drm.modeset=1 is needed"
+            );
+            io::Error::new(io::ErrorKind::Unsupported, text)
+        })?;
         for attempt in 1.. {
             if picture.status == SAME {
                 return Ok(attempt > 1);
@@ -266,12 +318,18 @@ impl Capturer {
                 self.compared = Instant::now();
                 return Ok(true);
             }
-            if (picture.width as usize, picture.height as usize) != (width, height) {
+            let turn = self.display.turn;
+            if (picture.width as usize, picture.height as usize) != turn.size((width, height)) {
                 return Err(io::Error::new(io::ErrorKind::Other, "the size of the display has changed"));
             }
-            self.reader
-                .picture(&picture, &buffers, &mut self.next)
-                .map_err(|err| self.explain(&picture, err))?;
+            self.turned.resize(if turn.is_upright() { 0 } else { self.next.len() }, 0);
+            let target = if turn.is_upright() { &mut self.next } else { &mut self.turned };
+            if let Err(err) = self.reader.picture(&picture, &buffers, target) {
+                return Err(self.explain(&picture, err));
+            }
+            if !turn.is_upright() {
+                turn.picture(&self.turned, &mut self.next, (width, height));
+            }
             self.compared = Instant::now();
             if attempt == TRIES {
                 break;
@@ -323,7 +381,7 @@ mod tests {
     #[test]
     fn monitors_with_different_scales_do_not_overlap() {
         // A fine one at 200 %, and an ordinary one to its right.
-        let output = |number, x| desktop::Output { name: format!("DP-{number}"), x, y: 0, width: 1920, height: 1080 };
+        let output = |number, x| desktop::Output { name: format!("DP-{number}"), x, y: 0, width: 1920, height: 1080, turn: Turn::default() };
         let displays = arrange(&[found(1, 3840, 2160), found(2, 1920, 1080)], &[output(2, 1920), output(1, 0)]);
         assert_eq!(origins(&displays), [(0, 0), (3840, 0)]);
         assert!(displays[0].primary && !displays[1].primary);
@@ -333,5 +391,33 @@ mod tests {
     fn without_an_answer_of_the_compositor_they_stand_side_by_side() {
         let displays = arrange(&[found(1, 1280, 800), found(2, 1024, 768)], &[]);
         assert_eq!(origins(&displays), [(0, 0), (1280, 0)]);
+    }
+
+    #[test]
+    fn a_turned_monitor_is_as_high_as_its_picture() {
+        let output = |number, x, width, height, turn| desktop::Output {
+            name: format!("DP-{number}"),
+            x,
+            y: 0,
+            width,
+            height,
+            turn: Turn(turn),
+        };
+        let outputs = [output(1, 0, 1080, 1920, 1), output(2, 1080, 1920, 1080, 0)];
+        let displays = arrange(&[found(1, 1920, 1080), found(2, 1920, 1080)], &outputs);
+        assert_eq!((displays[0].width(), displays[0].height()), (1080, 1920));
+        assert_eq!(origins(&displays), [(0, 0), (1080, 0)]);
+    }
+
+    #[test]
+    fn the_hotspot_is_found_where_the_viewer_has_put_the_pointer() {
+        let (arrow, bar) = ([1; 64], [2; 64]);
+        let found = |last, image: &[u8], corner| found_hotspot(last, image, corner, (4, 4));
+        assert_eq!(found(None, &bar, (10, 10)), (0, 0));
+        assert_eq!(found(Some((12, 13)), &bar, (10, 10)), (2, 3));
+        assert_eq!(found(Some((10, 10)), &arrow, (10, 10)), (0, 0));
+        // Somebody at the desk has moved it since, and it is still the same image.
+        assert_eq!(found(Some((12, 13)), &bar, (500, 500)), (2, 3));
+        assert_eq!(found(None, &bar, (0, 0)), (2, 3));
     }
 }

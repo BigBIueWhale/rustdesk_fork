@@ -288,7 +288,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Restart remote device", "Torra a aviare su dispositivu remotu"),
         ("Are you sure you want to restart", "Ses seguru de bòlere torrare a allùghere?"),
         ("Restarting remote device", "Su dispositivu remotu s'est torrende a allùghere"),
-        ("remote_restarting_tip", "Torra a allùghere su dispositivu remotu"),
         ("Copied", "Copiadu"),
         ("Exit Fullscreen", "Essi dae sa modalidade a ischermu intreu"),
         ("Fullscreen", "A ischermu intreu"),

@@ -12,6 +12,7 @@ import 'package:flutter_hbb/common/widgets/setting_checkbox.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/common/widgets/incoming_recording_status.dart';
 import 'package:flutter_hbb/common/widgets/incoming_recording_setting.dart';
+import 'package:flutter_hbb/desktop/widgets/public_port.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
 import 'package:flutter_hbb/desktop/widgets/share_rdp_switch.dart';
@@ -758,6 +759,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
           children: [
             permissions(context),
             password(context),
+            if (!isWeb && !bind.isOutgoingOnly()) publicPort(),
             // R-X7 / §18: the '2FA' settings card (2FA + Telegram bot + trusted devices)
             // is removed — 2FA is excised (pinned-off-dead); the box authenticates by the
             // CPace permanent password (R-S6). The `tfa()` builder is deleted with it.
@@ -829,6 +831,10 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
           );
         })));
   }
+
+  Widget publicPort() => _Card(title: 'Port', children: [
+        const PublicPortOfThisComputer().marginOnly(left: _kContentHMargin),
+      ]);
 
   Widget more(BuildContext context) {
     // T2: the dead lock is gone (see build). These NON-pinned Security prefs —

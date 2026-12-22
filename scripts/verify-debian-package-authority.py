@@ -23,6 +23,7 @@ from pathlib import Path
 POLKIT_ACTION_IDS = {
     "com.carriez.RustDesk.set-unattended-password",
     "com.carriez.RustDesk.set-incoming-recording",
+    "com.carriez.RustDesk.set-public-port",
 }
 POLKIT_POLICY_SOURCE = Path("res/com.carriez.RustDesk.policy")
 POLKIT_POLICY_MEMBER = "./usr/share/polkit-1/actions/com.carriez.RustDesk.policy"

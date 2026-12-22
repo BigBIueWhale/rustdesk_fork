@@ -18,7 +18,9 @@ void main() {
                   saved.add(port);
                   return save(port);
                 },
-                translate: (text) => text,
+                // Like the real one: what stands between the braces is put in.
+                translate: (text) => text.replaceFirstMapped(
+                    RegExp(r'\{(.*?)\}'), (match) => match[1]!),
                 howToBecomeAdministrator: 'Ask somebody.'))));
     await tester.pump();
     return saved;
@@ -103,9 +105,31 @@ void main() {
     expect(canApply(tester), isTrue);
   });
 
+  testWidgets('a window that outlived an update says so', (tester) async {
+    var isGone = false;
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: PublicPortSetting(
+                load: () async => isGone ? null : const PublicPort(21118),
+                save: (_) async {
+                  isGone = true;
+                  throw Exception('Connection reset by peer');
+                },
+                translate: (text) => text))));
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), '443');
+    await tester.pump();
+    await tester.tap(find.byType(ElevatedButton));
+    await tester.pumpAndSettle();
+    expect(find.text('The port could not be changed.'), findsOneWidget);
+    expect(find.textContaining('close this window and open it again'),
+        findsOneWidget);
+    expect(canApply(tester), isFalse);
+  });
+
   testWidgets('without a service nothing can be changed', (tester) async {
     await show(tester, null, (_) async => PublicPortChange.Open);
-    expect(find.text('The service does not answer.'), findsOneWidget);
+    expect(find.textContaining('The service does not answer.'), findsOneWidget);
     expect(tester.widget<TextField>(find.byType(TextField)).enabled, isFalse);
   });
 }

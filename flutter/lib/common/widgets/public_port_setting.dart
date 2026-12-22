@@ -32,6 +32,11 @@ class PublicPort {
   }
 }
 
+/// Puts `port` into the braces of `text`. The translation takes it from there: it looks for the text with
+/// empty braces, and would leave nothing of braces that are empty already.
+String aboutPort(String Function(String) translate, String text, int? port) =>
+    translate(text.replaceFirst('{}', '{${port ?? ''}}'));
+
 int? parsePort(String text) {
   final port = int.tryParse(text);
   return port != null && port >= 1 && port <= 65535 ? port : null;
@@ -118,7 +123,8 @@ class _PublicPortSettingState extends State<PublicPortSetting> {
         true,
       _ => false,
     };
-    if (isSaved) await _load();
+    // After a failure, the service may be gone.
+    if (isSaved || outcome == PublicPortChange.Failed) await _load();
     if (!mounted) return;
     setState(() {
       _busy = false;
@@ -129,7 +135,7 @@ class _PublicPortSettingState extends State<PublicPortSetting> {
   }
 
   String _about(String text, int port) =>
-      widget.translate(text).replaceAll('{}', port.toString());
+      aboutPort(widget.translate, text, port);
 
   String _messageOf(PublicPortChange outcome) => switch (outcome) {
         PublicPortChange.Open =>
@@ -186,7 +192,8 @@ class _PublicPortSettingState extends State<PublicPortSetting> {
         ]),
         if (_busy) const LinearProgressIndicator(minHeight: 2),
         if (!_busy && _port == null)
-          Text(widget.translate('The service does not answer.')),
+          Text(widget.translate(
+              'The service does not answer. If RustDesk was updated, close this window and open it again.')),
         if (former != null)
           Text(
               '${_about('Port {} stays open too until somebody has logged in on the new one from another computer, because a firewall may block that.', former)} '

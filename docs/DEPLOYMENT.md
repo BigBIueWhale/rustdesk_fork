@@ -140,3 +140,35 @@ manager runs; stop it yourself before you update or remove the package.
 
 *Without installation*, under your own account: start `rustdesk --server` with `DISPLAY` and `XAUTHORITY` of the X server that it should
 show, for example below a supervisor of your own, and set its password with `rustdesk --password` under the same account.
+
+## In a container
+
+This is for a desktop with an X server of its own in a container, without systemd. There is no service then: the ordinary account that owns the
+desktop runs the server itself. The examples are for Docker, with `me` as this account and `desktop` as the container.
+
+- *Image.* `apt-get install -y ./rustdesk-1.4.7-hardened.7.deb` works while the image is built, and starts nothing.
+- *Start.* The server ends together with the X server, and nothing else starts it again. So start it in a loop, as this account, once the desktop
+  is there:
+
+  ```sh
+  export DISPLAY=:0
+  while true; do rustdesk --server; sleep 1; done
+  ```
+
+- *Password.* Set it in the running container, as this account or as root: `docker exec -it desktop rustdesk --password`. In a script,
+  `printf '%s\n' "$PASSWORD" | docker exec -i desktop rustdesk --password-stdin`. The password as an argument, as `hardened.1` and `.5` took it, is refused,
+  and so is one that is easy to guess. Look at the exit status: until a password is set, nothing listens.
+- *Port.* Leave it alone inside, and choose the one outside: `-p 4443:21118`. Viewers then need `:4443` in the address.
+- *Home folder.* Keep it outside of the image. The password and the settings are in `.config/rustdesk`.
+- *Update.* Build the image with the new package and start it with the same home folder. The password goes with it, with one exception: **after
+  the change from `hardened.1` or `.5`, set it again** if the new image has another `/etc/machine-id`, as a newly built one mostly has. The
+  former password cannot be read there, and nobody can connect until then. So do this where you can enter a command in the container.
+- *Copied files.* Pasting files into the container needs `--device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined`. With them, the
+  container protects its host much less. Without them the viewer says that it cannot paste, and the file transfer brings the files as well. Everything else
+  works without them; for sound, PulseAudio has to run in the container.
+- *Addresses.* Look at the address that the window for incoming sessions shows when you connect from outside. If it is your real one, all is well.
+  If it is one of the container network, such as `172.17.0.1`, all strangers share it with you. Docker does that without root rights, on Windows
+  and macOS, and for IPv6 if the container has none. Then one stranger who keeps trying passwords keeps out every viewer that has not
+  been connected since the last change of the password; the others get in. Let the container see the real addresses, for example with an ordinary
+  Docker on Linux and the port published for IPv4 only, `-p 0.0.0.0:4443:21118`. Or let in only addresses that you know at the firewall of
+  the host, which sees the real ones.

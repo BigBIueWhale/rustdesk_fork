@@ -248,6 +248,33 @@ pub fn get_modified_time(path: &std::path::Path) -> SystemTime {
         .unwrap_or(UNIX_EPOCH)
 }
 
+/// What seals the password on a computer without an ID, as the image of a container often is. Nobody
+/// could set one there otherwise. The ID is no secret either, and `last_password` keeps it beside the
+/// password. One that is there but cannot be read is still an error.
+#[cfg(target_os = "linux")]
+const NO_MACHINE_ID: &str = "this computer has no machine-id";
+
+#[cfg(target_os = "linux")]
+fn has_no_machine_id(id: &Result<String, Box<dyn std::error::Error>>) -> bool {
+    match id {
+        Ok(id) => id.is_empty(),
+        Err(err) => err
+            .downcast_ref::<std::io::Error>()
+            .map_or(false, |err| err.kind() == std::io::ErrorKind::NotFound),
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn only_a_missing_machine_id_is_replaced() {
+    use std::io::{Error, ErrorKind};
+    let failed = |kind| has_no_machine_id(&Err(Box::new(Error::from(kind))));
+    assert!(failed(ErrorKind::NotFound));
+    assert!(has_no_machine_id(&Ok(String::new())));
+    assert!(!failed(ErrorKind::PermissionDenied));
+    assert!(!has_no_machine_id(&Ok("0123456789abcdef".to_owned())));
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn machine_uuid() -> ResultType<Vec<u8>> {
     static CACHED_MACHINE_UID: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
@@ -277,7 +304,13 @@ fn machine_uuid() -> ResultType<Vec<u8>> {
         return Ok(uid.clone());
     }
 
-    match machine_uid::get() {
+    #[allow(unused_mut)]
+    let mut id = machine_uid::get();
+    #[cfg(target_os = "linux")]
+    if has_no_machine_id(&id) {
+        id = Ok(NO_MACHINE_ID.to_owned());
+    }
+    match id {
         Ok(id) => {
             let uid: Vec<u8> = id.into();
             if uid.is_empty() {

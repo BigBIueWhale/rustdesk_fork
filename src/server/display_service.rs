@@ -21,9 +21,6 @@ const DUMMY_DISPLAY_SIDE_MAX_SIZE: usize = 1024;
 lazy_static::lazy_static! {
     static ref IS_CAPTURER_MAGNIFIER_SUPPORTED: bool = is_capturer_mag_supported();
     static ref RESOLUTION_RESTORATIONS: ResolutionRestorations = Default::default();
-    // Initial primary display index.
-    // It should not be updated when displays changed.
-    pub static ref PRIMARY_DISPLAY_IDX: usize = get_primary();
     static ref SYNC_DISPLAYS: Arc<Mutex<SyncDisplaysInfo>> = Default::default();
 }
 
@@ -280,8 +277,11 @@ pub(super) fn get_display_info(idx: usize) -> Option<DisplayInfo> {
 // Display to DisplayInfo
 // The DisplayInfo is be sent to the peer.
 pub(super) fn check_update_displays(all: &Vec<Display>) {
-    let displays = all
-        .iter()
+    SYNC_DISPLAYS.lock().unwrap().check_changed(describe(all));
+}
+
+fn describe(all: &[Display]) -> Vec<DisplayInfo> {
+    all.iter()
         .map(|d| {
             let display_name = d.name();
             #[allow(unused_assignments)]
@@ -309,13 +309,14 @@ pub(super) fn check_update_displays(all: &Vec<Display>) {
                 ..Default::default()
             }
         })
-        .collect::<Vec<DisplayInfo>>();
-    SYNC_DISPLAYS.lock().unwrap().check_changed(displays);
+        .collect()
 }
 
+/// The displays for a session that begins now, and which of them is the main one. That can be another
+/// one at each login, because monitors are unplugged and switched off while this process runs.
 pub async fn update_get_sync_displays_on_login(
     #[cfg(target_os = "android")] android_generation: u64,
-) -> ResultType<Vec<DisplayInfo>> {
+) -> ResultType<(Vec<DisplayInfo>, usize)> {
     // The monitors of an unattended computer are usually switched off. A session needs a picture.
     #[cfg(target_os = "linux")]
     if !is_x11() {
@@ -327,18 +328,11 @@ pub async fn update_get_sync_displays_on_login(
     let displays = display_service::try_get_displays();
     #[cfg(windows)]
     let displays = display_service::try_get_displays_add_amyuni_headless();
-    check_update_displays(&displays?);
-    Ok(SYNC_DISPLAYS.lock().unwrap().displays.clone())
-}
-
-#[inline]
-pub fn get_primary() -> usize {
-    try_get_displays().map(|d| get_primary_2(&d)).unwrap_or(0)
-}
-
-#[inline]
-pub fn get_primary_2(all: &Vec<Display>) -> usize {
-    all.iter().position(|d| d.is_primary()).unwrap_or(0)
+    let all = displays?;
+    let main = all.iter().position(|display| display.is_primary()).unwrap_or(0);
+    let displays = describe(&all);
+    SYNC_DISPLAYS.lock().unwrap().check_changed(displays.clone());
+    Ok((displays, main))
 }
 
 #[inline]
@@ -366,9 +360,17 @@ fn no_displays(displays: &Vec<Display>) -> bool {
     }
 }
 
+/// Stand in for those of the computer in a test.
+#[cfg(all(test, target_os = "linux"))]
+pub(super) static TEST_DISPLAYS: Mutex<Option<Vec<scrap::wayland::Display>>> = Mutex::new(None);
+
 #[inline]
 #[cfg(not(windows))]
 pub fn try_get_displays() -> ResultType<Vec<Display>> {
+    #[cfg(all(test, target_os = "linux"))]
+    if let Some(displays) = TEST_DISPLAYS.lock().unwrap().as_ref() {
+        return Ok(displays.iter().cloned().map(Display::WAYLAND).collect());
+    }
     Ok(Display::all()?)
 }
 

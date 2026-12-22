@@ -6346,7 +6346,8 @@ impl Connection {
         let clip_gate = Gate::default();
         let conn = Self {
             inner: ConnInner::with_audio(id, Some(tx), Some(tx_video), Some(tx_audio)),
-            display_idx: *display_service::PRIMARY_DISPLAY_IDX,
+            // Remote control learns it at the login.
+            display_idx: 0,
             stream,
             server,
             read_jobs: Vec::new(),
@@ -8137,7 +8138,7 @@ impl Connection {
                 Err(err) => {
                     res.set_error(format!("{}", err));
                 }
-                Ok(displays) => {
+                Ok((displays, main)) => {
                     // For compatibility with old versions, we need to send the displays to the peer.
                     // But the displays may be updated later, before creating the video capturer.
                     #[cfg(target_os = "macos")]
@@ -8146,7 +8147,8 @@ impl Connection {
                     }
                     self.note_announced_displays(displays.len());
                     pi.displays = displays;
-                    pi.current_display = self.display_idx as _;
+                    self.display_idx = main;
+                    pi.current_display = main as _;
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     {
                         let resolutions = match pi.displays.get(self.display_idx) {
@@ -8335,8 +8337,7 @@ impl Connection {
                 }
                 let mut s = s.write().unwrap();
                 self.auto_disconnect_timer = Self::get_auto_disconenct_timer();
-                s.try_add_primay_video_service();
-                s.add_connection(self.inner.clone(), &noperms);
+                s.add_connection(self.inner.clone(), self.display_idx, &noperms);
             }
         }
     }
@@ -11187,9 +11188,7 @@ impl Connection {
         let old_service_name =
             video_service::get_service_name(self.video_source(), self.display_idx);
         let mut lock = server.write().unwrap();
-        if display_idx != *display_service::PRIMARY_DISPLAY_IDX {
-            lock.ensure_video_service(self.video_source(), display_idx);
-        }
+        lock.ensure_video_service(self.video_source(), display_idx);
         // For versions greater than 1.2.4, a `CaptureDisplays` message will be sent immediately.
         // Unnecessary capturers will be removed then.
         if !crate::common::is_support_multi_ui_session(&self.lr.version) {

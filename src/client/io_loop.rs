@@ -2467,6 +2467,38 @@ impl<T: InvokeUiSession> Remote<T> {
         self.sent_close_reason = true;
     }
 
+    async fn select_displays(&mut self, command: super::DisplaySelectionCommand, peer: &mut Stream) -> bool {
+        let (switch_display, capture_set, refresh) = command.into_parts();
+        self.want_displays(&capture_set);
+        if let Some(switch_display) = switch_display {
+            let message = super::DisplaySelectionCommand::switch_message(switch_display);
+            if let Err(err) = peer.send(&message).await {
+                log::error!("failed to send ordered display switch to peer: {err}");
+                return false;
+            }
+        }
+        let message = super::DisplaySelectionCommand::capture_message(&capture_set);
+        if let Err(err) = peer.send(&message).await {
+            log::error!("failed to send ordered display capture set to peer: {err}");
+            return false;
+        }
+        match refresh {
+            Some(super::DisplaySelectionRefresh::All) => {
+                self.handle_video_refresh(ViewerVideoRefreshRequest::All, peer).await
+            }
+            Some(super::DisplaySelectionRefresh::Displays(displays)) => {
+                for display in displays.iter().copied() {
+                    let request = ViewerVideoRefreshRequest::Display(display);
+                    if !self.handle_video_refresh(request, peer).await {
+                        return false;
+                    }
+                }
+                true
+            }
+            None => true,
+        }
+    }
+
     async fn handle_video_refresh(
         &mut self,
         request: ViewerVideoRefreshRequest,
@@ -2710,46 +2742,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     return false;
                 }
             }
-            Data::DisplaySelection(command) => {
-                let (switch_display, capture_set, refresh) = command.into_parts();
-                self.want_displays(&capture_set);
-                if let Some(switch_display) = switch_display {
-                    let message = super::DisplaySelectionCommand::switch_message(switch_display);
-                    if let Err(err) = peer.send(&message).await {
-                        log::error!("failed to send ordered display switch to peer: {err}");
-                        return false;
-                    }
-                }
-                let message = super::DisplaySelectionCommand::capture_message(&capture_set);
-                if let Err(err) = peer.send(&message).await {
-                    log::error!("failed to send ordered display capture set to peer: {err}");
-                    return false;
-                }
-                match refresh {
-                    Some(super::DisplaySelectionRefresh::All) => {
-                        if !self
-                            .handle_video_refresh(ViewerVideoRefreshRequest::All, peer)
-                            .await
-                        {
-                            return false;
-                        }
-                    }
-                    Some(super::DisplaySelectionRefresh::Displays(displays)) => {
-                        for display in displays.iter().copied() {
-                            if !self
-                                .handle_video_refresh(
-                                    ViewerVideoRefreshRequest::Display(display),
-                                    peer,
-                                )
-                                .await
-                            {
-                                return false;
-                            }
-                        }
-                    }
-                    None => {}
-                }
-            }
+            Data::DisplaySelection(command) => return self.select_displays(command, peer).await,
             Data::FileMessage(msg) => {
                 if !self.send_tracked_file_action(peer, &msg).await {
                     return false;
@@ -4021,8 +4014,9 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                     }
                     Some(login_response::Union::PeerInfo(pi)) => {
-                        let initial_display = pi.current_display;
+                        let named_display = pi.current_display;
                         let pi = bound_peer_info(pi);
+                        let initial_display = pi.current_display;
                         self.clip_peer =
                             wire::Peer::new(pi.clipboard_parts_version, &pi.platform);
                         let shows_pictures =
@@ -4051,9 +4045,13 @@ impl<T: InvokeUiSession> Remote<T> {
                             self.handler.on_error(&message);
                             return false;
                         }
+                        let mut shows_nothing = false;
                         if self.video_receipts.is_none() {
                             // The host begins with this one by itself, once.
                             self.wanted_displays.extend(usize::try_from(initial_display));
+                            // Up to hardened.6, a host goes on naming the display that was the main one when its
+                            // server process began. If that one is gone, the host tries to show it and nothing else.
+                            shows_nothing = shows_pictures && named_display != initial_display;
                         }
                         self.video_receipts = receipts;
                         let peer_version = pi.version.clone();
@@ -4072,6 +4070,17 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         self.handler.handle_peer_info(pi);
+                        if shows_nothing {
+                            log::info!("The host begins with display {named_display}, which is gone");
+                            match super::DisplaySelectionCommand::only(initial_display) {
+                                Ok(command) => {
+                                    if !self.select_displays(command, peer).await {
+                                        return false;
+                                    }
+                                }
+                                Err(error) => log::error!("No other display can be asked for: {error}"),
+                            }
+                        }
                         #[cfg(all(target_os = "windows", not(feature = "flutter")))]
                         self.check_clipboard_file_context();
                         if self.handler.is_default() {

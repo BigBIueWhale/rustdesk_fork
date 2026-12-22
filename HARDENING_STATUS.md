@@ -219,6 +219,9 @@ control only. (tested on Linux; read elsewhere)
 - While nobody is logged in there is no connection manager, and a session goes on without one. It learns the rest when somebody
   has logged in. (tested; on Windows the version before ended every session at the login screen of a viewer that had copied files)
 - A request for a display that has just been unplugged waits for it and does not end the session.
+- When the main monitor is unplugged or switched off, the next session begins with the one that is left. With a host up to `hardened.6`,
+  which goes on naming the former one, the viewer asks for the first. (tested on Linux with displays that do not exist; not with real
+  monitors)
 - A failed clean-up after a session, such as a resolution that cannot be restored, refuses nobody. It is logged and tried
   again.
 - The window that shows the incoming sessions opens in the taskbar. It covers nothing and does not take the keyboard; a message

@@ -504,6 +504,30 @@ async fn only_the_displays_that_the_viewer_wants_get_a_decoder() {
     }
 }
 
+/// A host up to hardened.6 names the display that was the main one when its server process began, and begins to capture
+/// it. When it is gone, the viewer has to ask for another one, or every attempt to control that computer ends the same.
+#[tokio::test(flavor = "current_thread")]
+async fn a_host_that_begins_with_a_display_that_is_gone_is_asked_for_the_first_one() {
+    for (named, is_gone) in [(15, false), (16, true), (-1, true)] {
+        let (mut viewer, mut host) = keyed_pair().await;
+        let mut remote = remote(ConnType::DEFAULT_CONN);
+        let sent = exchange(&mut remote, &mut viewer, &mut host, &login(named)).await;
+        assert!(remote.handler.ui_handler.take_errors().is_empty());
+        assert_eq!(remote.wanted_displays, HashSet::from([if is_gone { 0 } else { 15 }]));
+        let asked: Vec<_> = sent
+            .iter()
+            .filter_map(|message| match message.misc().union.as_ref()? {
+                misc::Union::SwitchDisplay(switch) => Some(("switch", vec![switch.display, switch.width])),
+                misc::Union::CaptureDisplays(capture) => Some(("capture", capture.set.clone())),
+                misc::Union::RefreshVideoDisplay(display) => Some(("refresh", vec![*display])),
+                _ => None,
+            })
+            .collect();
+        let expected = [("switch", vec![0, 0]), ("capture", vec![0]), ("refresh", vec![0])];
+        assert_eq!(asked, if is_gone { &expected[..] } else { &[] });
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_display_without_memory_is_asked_for_again_when_there_is_enough() {
     let (mut viewer, _host) = keyed_pair().await;

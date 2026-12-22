@@ -32,6 +32,7 @@ seconds whether it works with your graphics card. With an NVIDIA card, `nvidia_d
 the window of the program.
 
 - The original RustDesk has to be uninstalled first. The two do not install over each other.
+- `hardened.1` to `.6` are replaced only by the setup program, not by the MSI ([what happens then](RELEASE-NOTES.md#windows)).
 - `rustdesk-setup.exe --silent-install` asks nothing and returns 0 for success, 3010 if Windows has to be restarted to finish, and
   another number for a failure. It never restarts Windows itself.
 

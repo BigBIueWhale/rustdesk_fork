@@ -17,7 +17,8 @@ This is for you if you use one of the two published releases. A build of your ow
    The connection breaks and is back after 5 to 10 seconds.
 3. **Then set a new password at once, before anything restarts that computer:** `sudo rustdesk --password`. That ends your connection. Come in with
    the new password, and only then go on to the next computer.
-4. **Windows: do not update from hardened.1 or .5 yet.** The new setup cannot replace these releases.
+4. **Windows:** only with `rustdesk-1.4.7-hardened.7-setup.exe`, not with the `.msi`. Copy it to the far computer, open it there in the remote window,
+   and confirm twice. The connection breaks. After a minute you come in again with the same password.
 5. **A phone** needs somebody beside it, and everything that is saved in the app is lost. [Write it down before](#android).
 
 Saved computers, their passwords and settings stay on Linux and Windows. For an important computer, have a second way in before you begin, such as
@@ -38,13 +39,26 @@ SSH or somebody who is there. How to compare a checksum, and with what, is in [R
 
 ## Windows
 
-**Do not update from hardened.1 or .5 yet.** The new setup cannot replace these releases. On a computer without them it installs.
+- **Only with `rustdesk-1.4.7-hardened.7-setup.exe`.** The `.msi` cannot replace hardened.1 or .5. It says so and changes nothing.
+- **What you see.** Windows asks for administrator rights, and setup asks whether it may replace the old release. All windows of RustDesk close, and
+  after some seconds setup says "RustDesk was updated." The password, the options and the saved computers stay.
+- **Nobody can connect** for about ten seconds, and for some minutes on a slow computer. All sessions end, also those from this computer to others.
+- **In the RustDesk terminal** of the far computer, type this in the folder of the file. The question for administrator rights appears on the screen of that
+  computer, so answer it in a remote window. The terminal ends, and the update goes on without it.
+
+  ```powershell
+  .\rustdesk-1.4.7-hardened.7-setup.exe --silent-install
+  ```
+- **If the new release does not answer** within five minutes, setup brings the old one back by itself, and you come in as before. This tells you what
+  happened: `Get-WinEvent -ProviderName "RustDesk Update" -MaxEvents 1 | Format-List Message`. Shortcuts of the old release can be missing then. Run
+  setup again when the reason is gone.
+- **If the power fails** during the update, it goes on by itself as soon as Windows starts again.
 
 The files have no signature, because a certificate costs money every year. So Windows warns you:
 
 - *After the download.* The browser may say that the file is not commonly downloaded; choose to keep it. When you start it, a blue window may say
   "Windows protected your PC". Compare the checksum first. Then right-click the file, *Properties*, *Unblock*, or type
-  `Unblock-File .\rustdesk-setup.exe` in PowerShell. That is for this one file, and the protection stays on for all others.
+  `Unblock-File .\rustdesk-1.4.7-hardened.7-setup.exe` in PowerShell. That is for this one file, and the protection stays on for all others.
 - *At the question for administrator rights* it says "Publisher: Unknown". That is expected.
 - *Smart App Control*, which is on in some new installations of Windows 11, blocks every program without a signature and
   [knows no exception](https://support.microsoft.com/en-us/windows/smart-app-control-frequently-asked-questions-285ea03d-fa88-4d56-882e-6698afdb7003).

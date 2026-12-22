@@ -151,6 +151,8 @@ while input still worked is corrected: it needed a slow viewer without texture r
 (tested; not yet seen on a phone)
 
 - The viewer decodes only the displays that its windows show.
+- How many processor cores the video uses depends on the size of the picture and the computer. Being busy at the moment of
+  connecting no longer slows down the whole session. (measured on a PC)
 - The picture goes on when the remote screen gets another resolution or a phone is turned. (tested with the real encoder and
   decoder)
 - A computer that needs more than a second to decode a picture still shows it, and after a slow period the frame rate is

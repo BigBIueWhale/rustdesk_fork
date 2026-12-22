@@ -83,7 +83,7 @@ impl EncoderApi for HwRamEncoder {
                     quality: DEFAULT_HW_QUALITY,
                     rc,
                     q: -1,
-                    thread_count: codec_thread_num(16) as _, // ffmpeg's thread_count is used for cpu
+                    thread_count: codec_thread_num(config.width * config.height) as _, // ffmpeg's thread_count is used for cpu
                 };
                 let format = match Encoder::format_from_name(config.name.clone()) {
                     Ok(format) => format,
@@ -361,7 +361,7 @@ impl HwRamDecoder {
         let ctx = DecodeContext {
             name: info.name.clone(),
             device_type: info.hwdevice.clone(),
-            thread_count: codec_thread_num(16) as _,
+            thread_count: codec_thread_num(usize::MAX) as _,
         };
         match Decoder::new(ctx) {
             Ok(decoder) => Ok(HwRamDecoder { decoder, info }),

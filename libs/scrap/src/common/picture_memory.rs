@@ -10,10 +10,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// A 4K display takes about 200 MiB, and 330 where Dart draws it. One of them may always try.
-const ONE_DISPLAY: usize = 330 << 20;
+/// A 4K display takes about 220 MiB, and 350 where Dart draws it. Up to this, the pictures may take nearly all that is free.
+const ONE_DISPLAY: usize = 350 << 20;
 /// What others on this computer may still need, unless it is small.
 const RESERVE: usize = 256 << 20;
+/// What stays free in any case. With less, the system would end the viewer.
+const LAST_RESERVE: usize = 32 << 20;
 /// Memory that was given a moment ago is not used yet, and the system still calls it free.
 const IN_USE_AFTER: Duration = Duration::from_secs(3);
 
@@ -33,8 +35,10 @@ fn limit(total: usize, free: usize, taken: usize) -> usize {
         // This system does not say it.
         return most;
     }
-    let free = free.saturating_sub(RESERVE.min(total / 10));
-    most.min(taken.saturating_add(free).max(ONE_DISPLAY))
+    let all_but = |reserve: usize| taken.saturating_add(free.saturating_sub(reserve));
+    // Android ends sleeping apps when the one in front needs memory, so what is free there says little.
+    let one_display = if cfg!(target_os = "android") { ONE_DISPLAY } else { ONE_DISPLAY.min(all_but(LAST_RESERVE)) };
+    most.min(all_but(RESERVE.min(total / 10)).max(one_display))
 }
 
 impl Budget {
@@ -48,7 +52,8 @@ impl Budget {
             Ok(total) if total > 0 => total,
             _ => 4 << 30,
         };
-        let free = usize::try_from(system.available_memory()).unwrap_or(0);
+        // With swap or a page file the system moves out what rests, before it ends a program.
+        let free = usize::try_from(system.available_memory().saturating_add(system.free_swap())).unwrap_or(usize::MAX);
         self.limit = limit(total, free, self.taken);
     }
 }
@@ -58,11 +63,10 @@ pub fn taken() -> usize {
     BUDGET.lock().unwrap().taken
 }
 
-/// When a picture that lacked `missing` bytes is worth another try: as soon as `taken` is below this. The memory that is free
-/// at the moment is no sign, because it rises and falls with everything else on this computer. Zero, so never, if all others
-/// together do not hold as much as it lacks: a single picture that is too large would be tried without end.
-pub fn next_try_below(missing: usize) -> usize {
-    taken().checked_sub(missing).map_or(0, |left| left + 1)
+/// How much a display needs that lacked `missing` bytes, once it has given back everything else that it held. It is worth another
+/// try when `room` reaches this, whoever has given the memory back.
+pub fn need_of(missing: usize) -> usize {
+    room().saturating_add(missing)
 }
 
 /// How many bytes are left at the moment.
@@ -113,10 +117,13 @@ mod tests {
     const MIB: usize = 1 << 20;
 
     #[test]
-    fn pictures_take_no_more_than_is_free_but_one_display_may_always_try() {
-        // A small computer: the desktop and the first display leave 80 MiB. The system ended the viewer when all four came.
-        assert_eq!(limit(959 * MIB, 80 * MIB, 330 * MIB), 330 * MIB);
-        assert_eq!(limit(959 * MIB, 270 * MIB, 0), 330 * MIB);
+    fn pictures_take_no_more_than_is_free_and_one_display_nearly_all_of_it() {
+        // A small computer with four 4K displays on the other side. The system ended the viewer when all four came.
+        assert_eq!(limit(959 * MIB, 400 * MIB, 0), 350 * MIB);
+        assert_eq!(limit(959 * MIB, 270 * MIB, 0), 238 * MIB);
+        assert_eq!(limit(959 * MIB, 120 * MIB, 290 * MIB), 350 * MIB);
+        assert_eq!(limit(959 * MIB, 70 * MIB, 220 * MIB), 258 * MIB);
+        assert_eq!(limit(959 * MIB, 10 * MIB, 220 * MIB), 220 * MIB);
         // With enough memory it is two fifths, and less if others need the rest.
         assert_eq!(limit(15_000 * MIB, 9_000 * MIB, 0), 6_000 * MIB);
         assert_eq!(limit(15_000 * MIB, 1_256 * MIB, 700 * MIB), 1_700 * MIB);

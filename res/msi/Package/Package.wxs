@@ -32,13 +32,21 @@
 		<!--
 			This package and the original RustDesk own the same folder, service and registry keys, so only one of
 			them may be installed. Windows Installer finds another product only by its UpgradeCode. This package
-			therefore keeps the UpgradeCode of the original, and its own component codes. It replaces only releases
-			of this fork: the product that recorded its code in the registry, or hardened.1 to .6, which all have the
-			same product code. AllowSameVersionUpgrades makes an original of the same version visible as well.
+			therefore keeps the UpgradeCode of the original, and its own component codes. It replaces only the release
+			of this fork that recorded its code in the registry. AllowSameVersionUpgrades makes an original of the
+			same version visible as well.
+
+			hardened.1 to .6 all have the same product code, and this package must not replace them. When Windows
+			removes hardened.5 for an update, that package starts its service, although its program is gone. Windows
+			then goes back, but the service stays deleted, and nobody reaches the computer any more.
 		-->
 		<MajorUpgrade DowngradeErrorMessage="!(loc.DowngradeError)" Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" IgnoreLanguage="yes" />
-		<Launch Condition="Installed OR NOT WIX_UPGRADE_DETECTED OR WIX_UPGRADE_DETECTED ~= HARDENED_PRODUCT_CODE OR WIX_UPGRADE_DETECTED ~= &quot;{$(var.FirstReleasesProductCode)}&quot;" Message="!(loc.NotThisFork)" />
-		<Launch Condition="Installed OR NOT APP_WINDOWS_INSTALLER = &quot;#0&quot;" Message="!(loc.SelfInstalled)" />
+		<Launch Condition="Installed OR NOT WIX_UPGRADE_DETECTED ~= &quot;{$(var.FirstReleasesProductCode)}&quot;" Message="!(loc.FirstReleases)" />
+		<Launch Condition="Installed OR NOT WIX_UPGRADE_DETECTED OR WIX_UPGRADE_DETECTED ~= HARDENED_PRODUCT_CODE" Message="!(loc.NotThisFork)" />
+		<!-- rustdesk-setup.exe up to hardened.5 installed itself, like the original before 1.5.0. The present one looks
+			whose program it is, and sets this property for ours. See libs/portable/src/replace_former.rs. -->
+		<Property Id="REPLACES_FORMER_RELEASE" Secure="yes" />
+		<Launch Condition="Installed OR NOT APP_WINDOWS_INSTALLER = &quot;#0&quot; OR REPLACES_FORMER_RELEASE" Message="!(loc.SelfInstalled)" />
 
 		<Feature Id="App" Level="1" AllowAdvertise="no" Display="expand" Title="!(loc.F_App)" Description="!(loc.F_App_Desc)" AllowAbsent="no">
 			<ComponentGroupRef Id="Components" />

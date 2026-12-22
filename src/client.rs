@@ -3531,9 +3531,9 @@ struct NoPicture<'a, T: InvokeUiSession> {
     session: &'a Session<T>,
     display: usize,
     text: Option<String>,
-    /// The display is worth another try when `scrap::picture_memory::taken` is below this. Zero: it needs none.
+    /// The display is worth another try when so many bytes are free. Zero: it needs none.
     /// The viewer's loop then asks for a new frame.
-    next_try: Arc<AtomicUsize>,
+    needs: Arc<AtomicUsize>,
 }
 
 impl<T: InvokeUiSession> NoPicture<'_, T> {
@@ -3561,14 +3561,13 @@ impl<T: InvokeUiSession> NoPicture<'_, T> {
             self.session.msgbox(Self::TYPE, Self::TITLE, &text, "");
             self.text = Some(text);
         }
-        let wanted = missing.map_or(0, scrap::picture_memory::next_try_below);
-        self.next_try.store(wanted, Ordering::Relaxed);
+        self.needs.store(missing.map_or(0, scrap::picture_memory::need_of), Ordering::Relaxed);
         true
     }
 
     /// There is a picture again, or the display starts anew.
     fn end(&mut self) {
-        self.next_try.store(0, Ordering::Relaxed);
+        self.needs.store(0, Ordering::Relaxed);
         if let Some(text) = self.text.take() {
             self.session.ui_handler.cancel_msgbox(&format!("{}-{}-{text}-", Self::TYPE, Self::TITLE));
         }
@@ -3587,7 +3586,7 @@ pub(crate) fn start_video_thread<F, T>(
     video_receiver: VideoMailboxReceiver,
     fps: Arc<RwLock<Option<usize>>>,
     chroma: Arc<RwLock<Option<Chroma>>>,
-    next_try: Arc<AtomicUsize>,
+    needs: Arc<AtomicUsize>,
     video_callback: F,
 ) -> std::thread::JoinHandle<()>
 where
@@ -3603,7 +3602,7 @@ where
         let mut decode_rate = DecodeRate::default();
         let mut decoder_generation = None;
         let mut independent_stage_reported = false;
-        let mut no_picture = NoPicture { session: &session, display, text: None, next_try };
+        let mut no_picture = NoPicture { session: &session, display, text: None, needs };
         loop {
             if let Some(data) = video_receiver.recv() {
                 match data {

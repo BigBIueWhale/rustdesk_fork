@@ -363,14 +363,14 @@ mod worker_tests {
         let (sender, receiver) = video_mailbox();
         let (published, publication) = mpsc::channel();
         let (refuse, refused) = mpsc::channel();
-        let next_try = Arc::new(AtomicUsize::new(0));
+        let needs = Arc::new(AtomicUsize::new(0));
         let worker = start_video_thread(
             session.clone(),
             0,
             receiver,
             Arc::new(RwLock::new(None)),
             Arc::new(RwLock::new(None)),
-            next_try.clone(),
+            needs.clone(),
             move |_, rgb, _, _| match refused.try_recv() {
                 Ok(error) => Err(error),
                 Err(_) => {
@@ -387,9 +387,6 @@ mod worker_tests {
             frame.generation = generation;
             sender.admit_received_frame(frame, key, Instant::now())
         };
-        // Other pictures hold as much as this one will lack, so it waits for them.
-        let mut others = scrap::picture_memory::Held::default();
-        others.resize(5).unwrap();
         let sentence = || session.ui_handler.message_box().unwrap_or_default();
         let waits = || sender.shared.state.lock().unwrap().awaiting_keyframe;
 
@@ -405,7 +402,7 @@ mod worker_tests {
                 }).unwrap();
                 assert_eq!(send(true), VideoFrameAdmission::Queued);
                 wait_until(|| sentence().contains(text) && waits());
-                assert_eq!(next_try.load(Ordering::Relaxed) > 0, waits_for_memory);
+                assert_eq!(needs.load(Ordering::Relaxed) > 0, waits_for_memory);
                 // The frames that refer to it are dropped in silence.
                 assert_eq!(send(false), VideoFrameAdmission::AwaitingKeyframe);
             }
@@ -414,7 +411,7 @@ mod worker_tests {
             assert_eq!(send(true), VideoFrameAdmission::Queued);
             assert_eq!(publication.recv_timeout(Duration::from_secs(2)), Ok((WIDTH, HEIGHT)));
             wait_until(|| sentence().is_empty());
-            assert_eq!(next_try.load(Ordering::Relaxed), 0);
+            assert_eq!(needs.load(Ordering::Relaxed), 0);
         }
         assert_eq!(refreshes.try_recv(), None);
         sender.close();

@@ -603,19 +603,28 @@ async fn a_display_without_memory_is_asked_for_again_when_there_is_enough() {
         Some(PeerInfo { displays: vec![DisplayInfo::default()], ..Default::default() });
     // Its decoder gets no picture, so only this test changes what it waits for.
     assert!(remote.new_video_thread(0, &mut viewer).await);
-    // Other pictures hold at least this much.
-    let mut others = scrap::picture_memory::Held::default();
-    others.resize(1).unwrap();
-    for (next_try, asks) in [(0, false), (1, false), (usize::MAX, true)] {
-        remote.video_threads[&0].next_try.store(next_try, Ordering::Relaxed);
-        remote.show_what_fits_again();
+    let begun = std::time::Instant::now();
+    // More than there is, and then others give memory back. The one byte is always there. A try that fails makes the next pause longer.
+    for (seconds, needs, asks) in [
+        (0, 0, false),
+        (1, usize::MAX, false),
+        (2, 1, true),
+        (3, 1, false),
+        (7, 1, true),
+        (12, 1, false),
+        (17, 1, true),
+        (18, 0, false),
+        (19, 1, true),
+    ] {
+        remote.video_threads[&0].needs.store(needs, Ordering::Relaxed);
+        remote.show_what_fits_again(begun + Duration::from_secs(seconds));
         // Without the feature `flutter`, a request is always one for all displays.
         let display = if cfg!(feature = "flutter") {
             ViewerVideoRefreshRequest::Display(0)
         } else {
             ViewerVideoRefreshRequest::All
         };
-        assert_eq!(requested.try_recv(), asks.then_some(display));
+        assert_eq!(requested.try_recv(), asks.then_some(display), "after {seconds} s");
     }
 }
 

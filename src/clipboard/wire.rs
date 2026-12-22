@@ -463,6 +463,9 @@ impl Outbox {
             };
         }
         if let Some(contents) = contents_of(&message) {
+            if contents.requested_data.is_empty() && self.contents.is_empty() {
+                return Queued { now: vec![message], notice: None };
+            }
             self.queue_contents(contents.clone(), peer);
             return Queued::default();
         }

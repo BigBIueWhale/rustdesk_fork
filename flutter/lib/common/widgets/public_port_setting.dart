@@ -4,18 +4,31 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 
-/// The number that an administrator has chosen, and the port that is open. The two differ while
-/// another program has the chosen one.
+/// The public ports of this computer.
 class PublicPort {
-  const PublicPort(this.wanted, this.open);
-  final int wanted;
-  final int? open;
+  const PublicPort(this.chosen, {this.former, this.open});
+
+  /// The number that an administrator has chosen.
+  final int chosen;
+
+  /// The one before it. It stays until somebody has logged in on the chosen one from another computer,
+  /// because a firewall may block that.
+  final int? former;
+
+  /// Null if nobody has said it.
+  final List<int>? open;
+
+  bool get isOpen => open?.contains(chosen) ?? true;
 
   /// Null if nobody has said it.
   static PublicPort? decode(String encoded) {
     if (encoded.isEmpty) return null;
     final value = jsonDecode(encoded);
-    return PublicPort(value['wanted'] as int, value['open'] as int?);
+    final ports = List<int>.from(value['ports']);
+    final open = value['open'];
+    return PublicPort(ports.first,
+        former: ports.length > 1 ? ports[1] : null,
+        open: open == null ? null : List<int>.from(open));
   }
 }
 
@@ -50,6 +63,7 @@ class _PublicPortSettingState extends State<PublicPortSetting> {
   bool _busy = true;
   String _message = '';
   bool _failed = false;
+  bool _isDenied = false;
 
   @override
   void initState() {
@@ -72,7 +86,7 @@ class _PublicPortSettingState extends State<PublicPortSetting> {
       debugPrint('The public port is not known: $error');
     }
     if (!mounted) return;
-    if (port != null) _controller.text = port.wanted.toString();
+    if (port != null) _controller.text = port.chosen.toString();
     setState(() {
       _port = port;
       _busy = false;
@@ -91,42 +105,50 @@ class _PublicPortSettingState extends State<PublicPortSetting> {
       debugPrint('The public port was not changed: $error');
     }
     if (!mounted) return;
-    final isSaved = outcome != PublicPortChange.Denied &&
-        outcome != PublicPortChange.Failed;
+    final isSaved = switch (outcome) {
+      PublicPortChange.Open ||
+      PublicPortChange.Saved ||
+      PublicPortChange.NoPassword =>
+        true,
+      _ => false,
+    };
+    if (isSaved) await _load();
+    if (!mounted) return;
     setState(() {
       _busy = false;
-      if (isSaved) _port = PublicPort(port, null);
-      _failed = !isSaved ||
-          outcome == PublicPortChange.Taken ||
-          outcome == PublicPortChange.Refused;
-      _message = _messageOf(outcome).replaceAll('{}', port.toString());
+      _failed = !isSaved;
+      _isDenied = outcome == PublicPortChange.Denied;
+      _message = _about(_messageOf(outcome), port);
     });
   }
 
-  String _messageOf(PublicPortChange outcome) {
-    final translate = widget.translate;
-    return switch (outcome) {
-      PublicPortChange.Open => translate(
-          'Port {} is open. Viewers have to add it to the address, unless it is 21118.'),
-      PublicPortChange.Taken => translate(
-          'Saved, but another program uses port {}. The former port stays open until that program gives it up.'),
-      PublicPortChange.Refused => translate(
-          'Saved, but the system does not open port {}. The former port stays open.'),
-      PublicPortChange.NoPassword =>
-        translate('Saved. The port opens as soon as a password is set.'),
-      PublicPortChange.Saved =>
-        translate('Saved. The service uses port {} within a few seconds.'),
-      PublicPortChange.Denied =>
-        '${translate('Only an administrator can change the port.')} ${widget.howToBecomeAdministrator}'
-            .trim(),
-      PublicPortChange.Failed => translate('The port could not be changed.'),
-    };
-  }
+  String _about(String text, int port) =>
+      widget.translate(text).replaceAll('{}', port.toString());
+
+  String _messageOf(PublicPortChange outcome) => switch (outcome) {
+        PublicPortChange.Open =>
+          'Port {} is open. Viewers have to add it to the address, unless it is 21118.',
+        PublicPortChange.Saved => 'Port {} opens within a few seconds.',
+        PublicPortChange.NoPassword =>
+          'Saved. Port {} opens as soon as a password is set.',
+        PublicPortChange.Taken =>
+          'Not changed: another program uses port {}.',
+        PublicPortChange.Refused =>
+          'Not changed: the system does not open port {}.',
+        PublicPortChange.Denied => 'Only an administrator can change the port.',
+        PublicPortChange.Failed => 'The port could not be changed.',
+      };
 
   @override
   Widget build(BuildContext context) {
     final port = parsePort(_controller.text);
-    final canSave = !_busy && _port != null && port != null && port != _port!.wanted;
+    final current = _port;
+    final former = current?.former;
+    // The same number once more closes the former port.
+    final canSave = !_busy &&
+        current != null &&
+        port != null &&
+        (port != current.chosen || former != null);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -159,8 +181,16 @@ class _PublicPortSettingState extends State<PublicPortSetting> {
         if (_busy) const LinearProgressIndicator(minHeight: 2),
         if (!_busy && _port == null)
           Text(widget.translate('The service does not answer.')),
+        if (former != null)
+          Text(
+              '${_about('Port {} stays open too until somebody has logged in on the new one from another computer, because a firewall may block that.', former)} '
+              '${_about('To close port {} now, apply the new one once more.', former)}'),
         if (_message.isNotEmpty)
-          Text(_message,
+          Text(
+              [
+                _message,
+                if (_isDenied) widget.howToBecomeAdministrator,
+              ].join(' ').trim(),
               style: _failed
                   ? TextStyle(color: Theme.of(context).colorScheme.error)
                   : null),

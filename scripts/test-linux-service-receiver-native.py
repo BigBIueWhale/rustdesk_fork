@@ -2645,62 +2645,82 @@ def flood_service_sockets(blocking):
 
 
 def owner_changes_the_port(record, probe):
-    """Root chooses another port while the service runs: no restart, no gap, and a wrong choice locks nobody out."""
+    """Root chooses another port while the service runs. The former one stays until the owner has come in by the new
+    one, whatever happens meanwhile, and a port that does not open changes nothing."""
     def choose(port, status=0):
-        result = run([str(PRIMARY), "--port", str(port)], timeout=60, allowed=(0, 1))
+        result = run([str(PRIMARY), "--port", *([str(port)] if port else [])], timeout=60, allowed=(0, 1))
         if result.returncode != status:
             raise RuntimeError(f"--port {port} returned {result.returncode}: {result.stdout} {result.stderr}")
         return result.stdout + result.stderr
 
-    def refused(port):
+    def is_open(port):
         try:
             socket.create_connection(("127.0.0.1", port), timeout=5).close()
         except ConnectionRefusedError:
-            return
-        raise RuntimeError(f"port {port} is still open")
+            return False
+        return True
 
-    if "Port 4443 is open" not in choose(4443):
-        raise RuntimeError("the new port was not reported as open")
-    for address in ("127.0.0.1:4443", "[::1]:4443"):
-        probe("login", address=address)
-    refused(21118)
-    if child_record() != record:
-        raise RuntimeError("the change of the port replaced the server process")
-    # systemd keeps the new port, and not the former one, while the service starts again.
-    run(["/usr/bin/systemctl", "restart", "rustdesk.service"], timeout=60)
-    ready()
-    deadline = time.monotonic() + 20
-    while True:
-        try:
-            probe("login", address="127.0.0.1:4443")
-            break
-        except RuntimeError:
+    def until(what, condition, seconds=20):
+        deadline = time.monotonic() + seconds
+        while not condition():
             if time.monotonic() >= deadline:
-                raise
-            time.sleep(0.5)
-    refused(21118)
-    with socket.create_server(("0.0.0.0", 5555)):
-        if "another program uses port 5555" not in choose(5555, status=1):
-            raise RuntimeError("a port that is taken was not reported")
-        probe("login", address="127.0.0.1:4443")
-    # The other program has ended, so the service moves by itself.
-    deadline = time.monotonic() + 15
-    while choose_shows(5555):
-        if time.monotonic() >= deadline:
-            raise RuntimeError("the service did not move to the port that became free")
-        time.sleep(0.5)
-    probe("login", address="127.0.0.1:5555")
-    choose(21118)
+                raise RuntimeError(f"{what} within {seconds} seconds")
+            time.sleep(0.2)
+
+    def expect(what, condition):
+        if not condition:
+            raise RuntimeError(what)
+
+    def restart(between=lambda: None):
+        run(["/usr/bin/systemctl", "stop", "rustdesk.service"], timeout=60)
+        between()
+        run(["/usr/bin/systemctl", "start", "rustdesk.service"], timeout=60)
+        ready()
+
+    # Whoever connects to 192.0.2.7 comes from 192.0.2.8, as if that were another computer.
+    for command in ("addr add 192.0.2.7/32 dev lo", "addr add 192.0.2.8/32 dev lo",
+                    "route replace table local local 192.0.2.7 dev lo src 192.0.2.8"):
+        run(["/usr/sbin/ip", *command.split()])
+    settings = Path("/root/.config/rustdesk/RustDesk.toml")
+    said = choose(4443)
+    expect(f"the new port was not reported: {said}", "Port 4443 is open" in said and "Port 21118 stays open" in said)
+    # As if a firewall blocked the new port: the owner comes in by the former one, also after a restart.
     probe("login")
-    return ["4443", "restart", "taken", "freed", "21118"]
+    restart()
+    until("the former port did not open again", lambda: is_open(21118))
+    probe("login")
+    expect("a login on the former port closed it", is_open(21118) and is_open(4443))
+    record = child_record()
+    # The owner tries it at the computer itself. That says nothing about the firewall.
+    for address in ("[::1]:4443", "192.0.2.8:4443"):
+        probe("login", address=address)
+    time.sleep(3)
+    expect("a login from this computer closed the former port", is_open(21118))
+    probe("login", address="192.0.2.7:4443")
+    until("the former port did not close after a login on the new one", lambda: not is_open(21118))
+    probe("login", address="127.0.0.1:4443")
+    expect("the change of the port replaced the server process", child_record() == record)
 
+    # The settings are damaged: password and port come from the second file, and both files are whole again.
+    restart(lambda: settings.write_bytes(b"\0" * 100))
+    until("the chosen port did not open after the damage", lambda: is_open(4443))
+    probe("login", address="127.0.0.1:4443")
+    expect("the usual port came back", not is_open(21118))
+    expect("the settings were not repaired", "4443" in settings.read_text())
 
-def choose_shows(port):
-    """Whether the service still waits for the port."""
-    result = run([str(PRIMARY), "--port"], timeout=60)
-    if result.stdout.strip() != str(port):
-        raise RuntimeError(f"the service names another port: {result.stdout}")
-    return "still open" in result.stderr
+    with socket.create_server(("0.0.0.0", 5555)):
+        said = choose(5555, status=1)
+        expect(f"a port that is taken was not refused: {said}", "Not changed" in said)
+    # The other program has ended. The service does not take its port.
+    time.sleep(7)
+    expect("a port that was refused opened later", not is_open(5555))
+    expect("the port changed", choose(None).strip() == "4443")
+    probe("login", address="127.0.0.1:4443")
+
+    choose(21118)
+    probe("login", address="192.0.2.7:21118")
+    until("the port that was given up did not close", lambda: not is_open(4443))
+    return ["blocked", "restart", "login", "damaged", "taken", "21118"]
 
 
 def service_owner_access(commit, binary_sha, probe_sha):
@@ -2798,7 +2818,7 @@ def service_owner_access(commit, binary_sha, probe_sha):
         os.rmdir("/mnt/owner")
         sudoers.unlink()
         dump_setting.write_text(dump_setting_before)
-    print(f"LINUX_SERVICE_OWNER_ACCESS_NATIVE=pass starts=3 logins=15 addresses=ipv4,ipv6,name port=changed,restarted,taken sudo=root mount=visible-on-desktop "
+    print(f"LINUX_SERVICE_OWNER_ACCESS_NATIVE=pass starts=3 logins=15 addresses=ipv4,ipv6,name port=changed,blocked,restarted,damaged,taken sudo=root mount=visible-on-desktop "
           f"netlink=allowed ipv6=allowed flood=6 suid_dumpable=2 display=found source={commit} binary_sha256={binary_sha} "
           f"probe_sha256={probe_sha} fixture=installed-layout unit=shipped cleanup=joined", flush=True)
 

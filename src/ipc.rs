@@ -1981,6 +1981,8 @@ pub(crate) enum ServiceIpcRequest {
     LivenessProbe {},
     PublicPort {},
     SetPublicPort { port: u16 },
+    #[cfg(not(target_os = "windows"))]
+    LoginOnPublicPort { port: u16 },
     #[cfg(target_os = "linux")]
     IncomingRecordingSetting {},
     #[cfg(target_os = "linux")]
@@ -2235,7 +2237,6 @@ pub enum MainStatusOptionKey {
     AutoDisconnectTimeout,
     AllowOnlyConnectionWindowOpen,
     AllowAutoRecordIncoming,
-    PublicPort,
     EnableAbr,
     AllowRemoveWallpaper,
     AllowAlwaysSoftwareRender,
@@ -2275,7 +2276,6 @@ impl MainStatusOptionKey {
             Self::AutoDisconnectTimeout => keys::OPTION_AUTO_DISCONNECT_TIMEOUT,
             Self::AllowOnlyConnectionWindowOpen => keys::OPTION_ALLOW_ONLY_CONN_WINDOW_OPEN,
             Self::AllowAutoRecordIncoming => keys::OPTION_ALLOW_AUTO_RECORD_INCOMING,
-            Self::PublicPort => keys::OPTION_PUBLIC_PORT,
             Self::EnableAbr => keys::OPTION_ENABLE_ABR,
             Self::AllowRemoveWallpaper => keys::OPTION_ALLOW_REMOVE_WALLPAPER,
             Self::AllowAlwaysSoftwareRender => keys::OPTION_ALLOW_ALWAYS_SOFTWARE_RENDER,
@@ -2318,7 +2318,6 @@ impl MainStatusOptionKey {
             keys::OPTION_AUTO_DISCONNECT_TIMEOUT => Self::AutoDisconnectTimeout,
             keys::OPTION_ALLOW_ONLY_CONN_WINDOW_OPEN => Self::AllowOnlyConnectionWindowOpen,
             keys::OPTION_ALLOW_AUTO_RECORD_INCOMING => Self::AllowAutoRecordIncoming,
-            keys::OPTION_PUBLIC_PORT => Self::PublicPort,
             keys::OPTION_ENABLE_ABR => Self::EnableAbr,
             keys::OPTION_ALLOW_REMOVE_WALLPAPER => Self::AllowRemoveWallpaper,
             keys::OPTION_ALLOW_ALWAYS_SOFTWARE_RENDER => Self::AllowAlwaysSoftwareRender,
@@ -2427,12 +2426,6 @@ impl MainStatusOption {
     fn validate(self) -> ResultType<Self> {
         if self.value.len() > MAIN_IPC_MAX_OPTION_VALUE_BYTES {
             bail!("main IPC option value is oversized");
-        }
-        if self.key == MainStatusOptionKey::PublicPort
-            && !self.value.is_empty()
-            && hbb_common::direct_address::parse_port(&self.value).is_none()
-        {
-            bail!("the public port is a number from 1 to 65535");
         }
         Ok(self)
     }
@@ -2666,6 +2659,9 @@ pub enum MainIpcRequest {
         operation_id: String,
     },
     SetOption(MainStatusOption),
+    SetPublicPort {
+        port: u16,
+    },
     ValidateCmConnection {
         id: i32,
         conn_type: CmAuthConnType,
@@ -2696,6 +2692,9 @@ pub enum MainIpcResponse {
     OptionSet {
         result: IpcMutationResult,
         effective: Option<MainStatusOption>,
+    },
+    PublicPortSet {
+        outcome: crate::public_port_change::PublicPortChange,
     },
     RequestFailed(IpcMutationResult),
     CmConnectionValidation(CmConnectionAuthority),
@@ -4058,6 +4057,16 @@ async fn handle_main_ipc_request(request: MainIpcRequest, stream: &Connection) -
             };
             MainIpcResponse::PasswordMutation(password_mutations().status(&operation_id, kind))
         }
+        MainIpcRequest::SetPublicPort { port } => {
+            // The port of a service is for an administrator to choose (`public_port`).
+            let is_own = MainIpcAuthority::for_current_process() == MainIpcAuthority::UserOwned;
+            let outcome = if is_own && port != 0 {
+                crate::direct_service::door::ask_for(port).await
+            } else {
+                crate::public_port_change::PublicPortChange::Denied
+            };
+            MainIpcResponse::PublicPortSet { outcome }
+        }
         MainIpcRequest::SetOption(value) => {
             if !MainIpcAuthority::for_current_process().allows_main_channel_option_write(value.key)
             {
@@ -4701,11 +4710,9 @@ impl MainIpcAuthority {
     /// The server of an installed computer takes settings here too, from the user at its desktop
     /// and from root. Everything that decides who gets in and what a session may do is fixed
     /// (`PINNED_SETTINGS`), so none of them gains anything by the others. Whether incoming sessions
-    /// are recorded, and on which port, is for the administrator of the computer to decide
-    /// (`recording_policy`, `public_port`).
+    /// are recorded is for the administrator of the computer to decide (`recording_policy`).
     fn allows_main_channel_option_write(self, key: MainStatusOptionKey) -> bool {
-        use MainStatusOptionKey::{AllowAutoRecordIncoming, PublicPort};
-        self == Self::UserOwned || !matches!(key, AllowAutoRecordIncoming | PublicPort)
+        self == Self::UserOwned || key != MainStatusOptionKey::AllowAutoRecordIncoming
     }
 }
 
@@ -4790,7 +4797,7 @@ pub(crate) async fn connect_authenticated_windows_cm(
 enum LinuxServiceAction {
     SetUnattendedPassword,
     SetIncomingRecording,
-    SetPublicPort,
+    SetPublicPort { port: u16 },
 }
 
 #[cfg(target_os = "linux")]
@@ -4799,7 +4806,7 @@ impl LinuxServiceAction {
         match self {
             Self::SetUnattendedPassword => "com.carriez.RustDesk.set-unattended-password",
             Self::SetIncomingRecording => "com.carriez.RustDesk.set-incoming-recording",
-            Self::SetPublicPort => "com.carriez.RustDesk.set-public-port",
+            Self::SetPublicPort { .. } => "com.carriez.RustDesk.set-public-port",
         }
     }
 }
@@ -4880,7 +4887,12 @@ fn linux_pkcheck_authorizes_service_action(
         .arg(action.polkit_id())
         .arg("--process")
         .arg(&subject)
-        .arg("--allow-user-interaction")
+        .arg("--allow-user-interaction");
+    if let LinuxServiceAction::SetPublicPort { port } = action {
+        // The question names it.
+        command.args(["--detail", "port", &port.to_string()]);
+    }
+    command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -5968,7 +5980,9 @@ async fn handle_service_request(
         return;
     }
     match request {
-        ServiceIpcRequest::PublicPort {} | ServiceIpcRequest::SetPublicPort { .. } => {}
+        ServiceIpcRequest::PublicPort {}
+        | ServiceIpcRequest::SetPublicPort { .. }
+        | ServiceIpcRequest::LoginOnPublicPort { .. } => {}
         #[cfg(target_os = "linux")]
         ServiceIpcRequest::IncomingRecordingSetting {} => {
             let response = recording_policy::read_service_setting().await;
@@ -9435,13 +9449,9 @@ mod test {
         assert!(user_owned.allows_main_channel_user_owned_password_write());
         assert!(!service_owned.allows_main_channel_user_owned_password_write());
 
-        for key in [
-            MainStatusOptionKey::AllowAutoRecordIncoming,
-            MainStatusOptionKey::PublicPort,
-        ] {
-            assert!(user_owned.allows_main_channel_option_write(key));
-            assert!(!service_owned.allows_main_channel_option_write(key));
-        }
+        let recording = MainStatusOptionKey::AllowAutoRecordIncoming;
+        assert!(user_owned.allows_main_channel_option_write(recording));
+        assert!(!service_owned.allows_main_channel_option_write(recording));
         for key in [
             MainStatusOptionKey::AudioInput,
             MainStatusOptionKey::KeepAwakeDuringIncomingSessions,

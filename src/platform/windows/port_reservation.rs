@@ -81,7 +81,7 @@ fn open_reserved(wanted: u16, token: u64) -> io::Result<TcpListener> {
 
 /// Opens the public port, and reserves it if Windows allows that.
 pub(super) fn open_public_port(
-    reserved: &mut door::ReservedPort,
+    reserved: &mut door::ReservedPorts,
     port: u16,
 ) -> io::Result<TcpListener> {
     let token = match reserve(port) {
@@ -96,5 +96,5 @@ pub(super) fn open_public_port(
         release(port);
         door::open_public_port(port)
     };
-    reserved.open(Instant::now(), || open_reserved(port, token), open_ordinary)
+    reserved.open(port, Instant::now(), || open_reserved(port, token), open_ordinary)
 }

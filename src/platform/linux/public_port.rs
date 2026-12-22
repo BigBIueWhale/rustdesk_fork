@@ -8,11 +8,10 @@ use crate::{
     direct_service::door::{self, Door},
     platform::restarts::Silence,
 };
-use hbb_common::{config::Config, log, public_port::is_right};
+use hbb_common::{config::Config, log};
 use std::{
     io,
     net::TcpListener,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -20,9 +19,19 @@ const LOOK_EVERY: Duration = Duration::from_secs(10);
 /// How often the service looks for a password if it has none that can be read.
 const SEARCH_EVERY: Duration = Duration::from_secs(60);
 
+/// Whether systemd keeps the chosen port, or still another one or none.
+#[derive(PartialEq)]
+enum Kept {
+    Yes,
+    NotYet,
+    /// It took no message, and gets it again in the next round.
+    Refused,
+}
+
 pub(super) struct PublicPort {
     pub(super) door: Door,
     reception: Reception,
+    kept: Kept,
     /// The child that is looked after, and what it was asked last.
     watched: Option<u32>,
     question: Option<Question>,
@@ -38,10 +47,11 @@ impl PublicPort {
         let now = Instant::now();
         let door = Door::with(stored);
         let reception = Reception::new()?;
-        reception.open(door.listener())?;
+        reception.open(door.listeners().cloned().collect())?;
         Ok(Self {
             door,
             reception,
+            kept: Kept::Yes,
             watched: None,
             question: None,
             silence: Silence::default(),
@@ -65,16 +75,16 @@ impl PublicPort {
         if now >= self.next_search {
             self.next_search = now + SEARCH_EVERY;
             Config::find_missing_password();
-            self.replace_wrong_port(now, systemd);
+            self.close_wrong(now, systemd);
         }
         let state = self.door.state();
-        if self
-            .door
-            .follow(door::is_wanted(), Config::public_port(), now, door::open_public_port)
-        {
-            self.port_changed(systemd);
+        let ports = Config::public_ports();
+        if self.door.keep(door::is_wanted(), &ports, now, door::open_public_port) {
+            self.pass_on();
         }
-        crate::ipc::public_port::note(self.door.report());
+        if self.kept != Kept::Yes {
+            self.keep_with(systemd);
+        }
         let Some(child) = child else {
             self.watched = None;
             return false;
@@ -102,22 +112,17 @@ impl PublicPort {
     }
 
     /// Closes a port that serves only one family although the system has both, here and in the store of
-    /// systemd. A port with another number than the wanted one stays open until that is.
-    fn replace_wrong_port(&mut self, now: Instant, systemd: &mut ServiceNotification) {
-        let is_wrong = |listener: &Arc<TcpListener>| {
-            let address = listener.local_addr();
-            address.map_or(true, |address| !is_right(address, address.port()))
-        };
-        if self.door.listener().is_some_and(is_wrong) {
-            log::info!("The public port is opened anew, for IPv4 and IPv6");
-            self.door.reopen(now);
-            self.port_changed(systemd);
+    /// systemd.
+    fn close_wrong(&mut self, now: Instant, systemd: &mut ServiceNotification) {
+        if self.door.close_wrong(now) {
+            self.pass_on();
+            self.keep_with(systemd);
         }
     }
 
     /// Before the programs of other accounts start, which could take the port.
     pub(super) fn open_first(&mut self, systemd: &mut ServiceNotification) {
-        self.replace_wrong_port(Instant::now(), systemd);
+        self.close_wrong(Instant::now(), systemd);
         loop {
             self.look_after(None, systemd);
             if !self.door.is_reopening(Instant::now()) {
@@ -128,23 +133,31 @@ impl PublicPort {
         }
     }
 
-    fn port_changed(&self, systemd: &mut ServiceNotification) {
-        let listener = self.door.listener();
-        if let Err(err) = self.reception.open(listener) {
+    fn pass_on(&mut self) {
+        if let Err(err) = self.reception.open(self.door.listeners().cloned().collect()) {
             log::error!("No connection can be accepted: {err}");
         }
-        // systemd keeps every socket that it gets under this name, also a former one.
-        let told = systemd.drop_port().and_then(|()| match listener {
+        self.kept = Kept::NotYet;
+    }
+
+    /// systemd keeps the chosen port while the service starts again. The former one is opened anew then.
+    fn keep_with(&mut self, systemd: &mut ServiceNotification) {
+        // It keeps every socket that it gets under this name, also one that is closed here.
+        let told = systemd.drop_port().and_then(|()| match self.door.listeners().next() {
             Some(listener) => systemd.keep_port(listener),
             None => Ok(()),
         });
+        let former = std::mem::replace(&mut self.kept, Kept::Yes);
         if let Err(err) = told {
-            log::warn!("systemd was not told about the public port: {err}");
+            if former == Kept::NotYet {
+                log::warn!("systemd was not told about the public port yet: {err}");
+            }
+            self.kept = Kept::Refused;
         }
     }
 
     fn hangs(&mut self, child: &ServiceChild, now: Instant) -> bool {
-        if self.door.listener().is_none() {
+        if self.door.listeners().next().is_none() {
             // Nobody takes connections now, so nobody answers.
             self.question = None;
             self.silence.begin_anew();

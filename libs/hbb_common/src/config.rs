@@ -2054,7 +2054,7 @@ pub const RS_PUB_KEY: &str = "OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=";
 // Upstream's RELAY_PORT (21117) / WS_RENDEZVOUS_PORT (21118) / WS_RELAY_PORT (21119) are REMOVED:
 // the rendezvous, relay, and WebSocket transports are excised.
 /// The port that a host listens on and a viewer connects to unless somebody names another one (R-F4).
-/// See `Config::public_port`. The key exchange always uses this number (`CI`, R-P1), because a viewer
+/// See `Config::public_ports`. The key exchange always uses this number (`CI`, R-P1), because a viewer
 /// cannot know the port behind a router.
 pub const DIRECT_PORT: i32 = 21118;
 
@@ -2154,6 +2154,9 @@ pub struct Config {
     password_prs: String,
     #[serde(default, deserialize_with = "deserialize_string")]
     salt: String,
+    /// See `Config::public_ports`. Empty stands for the usual one.
+    #[serde(default, deserialize_with = "deserialize_ports", skip_serializing_if = "Vec::is_empty")]
+    public_ports: Vec<u16>,
     #[serde(default, deserialize_with = "deserialize_keypair")]
     key_pair: KeyPair, // sk, pk
 }
@@ -4901,6 +4904,7 @@ impl Config {
             && self.password.is_empty()
             && self.password_prs.is_empty()
             && self.salt.is_empty()
+            && self.public_ports.is_empty()
     }
 
     /// Get the user's home directory for configuration purposes.
@@ -5287,16 +5291,46 @@ impl Config {
         option2bool(k, &Self::get_option(k))
     }
 
-    /// The port that this host listens on. An administrator can choose another one.
-    pub fn public_port() -> u16 {
-        let stored = Self::get_option(keys::OPTION_PUBLIC_PORT);
-        crate::direct_address::parse_port(&stored).unwrap_or(DIRECT_PORT as u16)
+    /// The ports that this host listens on: the one that an administrator has chosen, and after it the
+    /// former one for as long as nobody has proved the password on the chosen one from another computer.
+    /// A firewall may block that, and whoever is far away would stand before a closed door.
+    pub fn public_ports() -> Vec<u16> {
+        let ports = CONFIG.read().unwrap().public_ports.clone();
+        if ports.is_empty() {
+            vec![DIRECT_PORT as u16]
+        } else {
+            ports
+        }
     }
 
-    pub fn set_public_port(port: u16) -> crate::ResultType<()> {
-        let is_usual = i32::from(port) == DIRECT_PORT;
-        let value = if is_usual { String::new() } else { port.to_string() };
-        Self::set_option(keys::OPTION_PUBLIC_PORT.to_owned(), value)
+    pub fn set_public_ports(ports: &[u16]) -> crate::ResultType<()> {
+        Self::change_public_ports(|stored| *stored = ports.to_vec())
+    }
+
+    /// Somebody has proved the password on `port`. If it is the chosen one, nobody needs the former one
+    /// any more.
+    pub fn confirm_public_port(port: u16) -> crate::ResultType<()> {
+        Self::change_public_ports(|stored| {
+            if stored.first() == Some(&port) {
+                stored.truncate(1);
+            }
+        })
+    }
+
+    fn change_public_ports(change: impl FnOnce(&mut Vec<u16>)) -> crate::ResultType<()> {
+        // The password lies in the same files, and nobody changes it meanwhile.
+        let _generation = PERMANENT_PASSWORD_CREDENTIAL_GENERATION.write().unwrap();
+        let mut config = CONFIG.write().unwrap();
+        let mut next = config.clone();
+        change(&mut next.public_ports);
+        if next.public_ports == [DIRECT_PORT as u16] {
+            next.public_ports.clear();
+        }
+        if next.public_ports != config.public_ports {
+            next.store_public_ports()?;
+            *config = next;
+        }
+        Ok(())
     }
 
     pub fn read_incoming_recording_enabled() -> crate::ResultType<bool> {
@@ -6897,6 +6931,7 @@ macro_rules! deserialize_default {
 
 deserialize_default!(deserialize_string, String);
 deserialize_default!(deserialize_keypair, KeyPair);
+deserialize_default!(deserialize_ports, Vec<u16>);
 
 #[inline]
 fn get_or(
@@ -7070,7 +7105,6 @@ pub mod keys {
     pub const OPTION_AUTO_DISCONNECT_TIMEOUT: &str = "auto-disconnect-timeout";
     pub const OPTION_ALLOW_ONLY_CONN_WINDOW_OPEN: &str = "allow-only-conn-window-open";
     pub const OPTION_ALLOW_AUTO_RECORD_INCOMING: &str = "allow-auto-record-incoming";
-    pub const OPTION_PUBLIC_PORT: &str = "public-port";
     pub const OPTION_ALLOW_AUTO_RECORD_OUTGOING: &str = "allow-auto-record-outgoing";
     pub const OPTION_VIDEO_SAVE_DIRECTORY: &str = "video-save-directory";
     pub const OPTION_ENABLE_ABR: &str = "enable-abr";
@@ -7237,7 +7271,6 @@ pub mod keys {
         OPTION_AUTO_DISCONNECT_TIMEOUT,
         OPTION_ALLOW_ONLY_CONN_WINDOW_OPEN,
         OPTION_ALLOW_AUTO_RECORD_INCOMING,
-        OPTION_PUBLIC_PORT,
         OPTION_ENABLE_ABR,
         OPTION_ALLOW_REMOVE_WALLPAPER,
         OPTION_ALLOW_ALWAYS_SOFTWARE_RENDER,

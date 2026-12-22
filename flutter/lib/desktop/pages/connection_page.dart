@@ -81,9 +81,11 @@ class _DirectListenerStatusWidgetState
                         : kColorWarn,
               ),
             ).marginSymmetric(horizontal: em),
-            Container(
-              width: isIncomingOnly ? 226 : null,
-              child: _buildReachabilityMessage(),
+            Flexible(
+              child: Container(
+                width: isIncomingOnly ? 226 : null,
+                child: _buildReachabilityMessage(),
+              ),
             ),
           ],
         );
@@ -104,20 +106,21 @@ class _DirectListenerStatusWidgetState
     );
   }
 
-  /// What to say about the port that is open, or about the one that another program has.
+  /// What to say about the ports that are open, or about the one that another program has.
   Future<String> _statusOfPort(bool isReachable) async {
     final port = PublicPort.decode(await bind.mainGetCommon(key: 'public-port'));
     String about(String text, int? number) =>
         translate(text).replaceAll('{}', '${number ?? ''}');
     if (!isReachable) {
       return about(
-          'Not reachable — another program uses port {}', port?.wanted);
+          'Not reachable — another program uses port {}', port?.chosen);
     }
-    final open = port?.open ?? port?.wanted;
-    final reachable = about('Reachable on port {}', open);
-    return open == port?.wanted
-        ? reachable
-        : '$reachable. ${about('Port {} does not open yet.', port?.wanted)}';
+    final chosen = about('Reachable on port {}', port?.chosen);
+    final former = port?.former;
+    if (former == null) return chosen;
+    return port!.isOpen
+        ? '$chosen. ${about('Port {} stays open too until somebody has logged in on the new one from another computer.', former)}'
+        : '${about('Reachable on port {}', former)}. ${about('Port {} does not open.', port.chosen)}';
   }
 
   _refreshStatus() async {

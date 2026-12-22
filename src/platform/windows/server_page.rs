@@ -40,13 +40,26 @@ struct Content {
     turns: AtomicU32,
     /// One of the values below.
     door: AtomicU32,
-    /// How many sockets the child has got. The last one is in `sockets[count % 2]`, and the child can
-    /// use it once. The next one goes to the other place, so it disturbs nobody who still reads.
+    /// How often the child has got the public ports, and how many of these it has taken.
     handed_over: AtomicU32,
-    sockets: [UnsafeCell<WSAPROTOCOL_INFOW>; 2],
+    taken: AtomicU32,
+    /// What it got last. It can use each socket once.
+    sockets: UnsafeCell<Sockets>,
+    /// The last port on which somebody has proved the password, or 0 if the service knows it.
+    login: AtomicU32,
 }
 
-// `handed_over` decides who may touch which of the `sockets`, and the rest is atomic.
+#[repr(C)]
+struct Sockets {
+    count: u32,
+    info: [WSAPROTOCOL_INFOW; MOST_PORTS],
+}
+
+/// The chosen one and the former one.
+const MOST_PORTS: usize = 2;
+
+// `sockets` belongs to the child while it has not `taken` what was `handed_over`, and otherwise to the
+// service. The rest is atomic.
 unsafe impl Sync for Content {}
 
 // The memory is new and zero.
@@ -112,25 +125,42 @@ impl ServerPage {
         std::mem::replace(&mut self.last_turns, turns) != turns
     }
 
-    /// Gives the child the public port, or tells it why there is none.
+    /// Gives the child the public ports, or tells it why there are none.
+    ///
+    /// Windows puts each socket into the child right here. If the child does not take it, nobody can
+    /// close it any more: it would listen for ever and answer nobody. So this fails then, and the child
+    /// has to go.
     pub(super) fn hand_over(&self, door: &Door, child: u32) -> ResultType<()> {
-        let Some(listener) = door.listener() else {
+        let content = self.content();
+        let count = content.handed_over.load(Ordering::Relaxed);
+        if content.taken.load(Ordering::Acquire) != count {
+            return Err(anyhow!("the server child has not taken the former public ports"));
+        }
+        if door.state() != DoorState::Open {
             self.tell(door);
             return Ok(());
-        };
-        let content = self.content();
-        let socket = SOCKET(listener.as_raw_socket() as usize);
-        let count = content.handed_over.load(Ordering::Relaxed).wrapping_add(1);
-        let place = content.sockets[count as usize % 2].get();
-        if unsafe { WSADuplicateSocketW(socket, child, place) } != 0 {
-            return Err(anyhow!(
-                "could not give the server child the public port: {}",
-                io::Error::last_os_error()
-            ));
         }
-        content.handed_over.store(count, Ordering::Release);
+        let sockets = unsafe { &mut *content.sockets.get() };
+        sockets.count = 0;
+        for (listener, info) in door.listeners().zip(&mut sockets.info) {
+            let socket = SOCKET(listener.as_raw_socket() as usize);
+            if unsafe { WSADuplicateSocketW(socket, child, info) } != 0 {
+                return Err(anyhow!(
+                    "could not give the server child the public port: {}",
+                    io::Error::last_os_error()
+                ));
+            }
+            sockets.count += 1;
+        }
+        content.handed_over.store(count.wrapping_add(1), Ordering::Release);
         content.door.store(DOOR_HANDED_OVER, Ordering::Release);
         Ok(())
+    }
+
+    /// The port on which somebody has proved the password since the last call.
+    pub(super) fn take_login(&self) -> Option<u16> {
+        let port = self.content().login.swap(0, Ordering::Relaxed);
+        u16::try_from(port).ok().filter(|port| *port != 0)
     }
 
     /// Tells a child without the port why it has none.
@@ -200,11 +230,18 @@ pub(crate) fn note_network_turn(serves: bool) {
     }
 }
 
-/// The public port that the service holds open. This process never opens it itself.
+/// Tells the service that somebody has proved the password on `port`.
+pub(crate) fn note_login(port: u16) {
+    if let Some(page) = page_from_service() {
+        page.login.store(port.into(), Ordering::Relaxed);
+    }
+}
+
+/// The public ports that the service holds open. This process never opens them itself.
 ///
-/// The socket stays here when the caller drops what it got, because it is given only once. While a
+/// The sockets stay here when the caller drops what it got, because they are given only once. While a
 /// new password is on its way, the caller has none and takes no connections, but they can wait.
-pub(crate) async fn take_public_port() -> io::Result<tokio::net::TcpListener> {
+pub(crate) async fn take_public_ports() -> io::Result<Vec<tokio::net::TcpListener>> {
     let error = |kind, text: &str| Err(io::Error::new(kind, text));
     let Some(page) = page_from_service() else {
         return error(io::ErrorKind::NotFound, "the service shares no page with this server");
@@ -216,38 +253,39 @@ pub(crate) async fn take_public_port() -> io::Result<tokio::net::TcpListener> {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let mut taken = TAKEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut held = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let count = page.handed_over.load(Ordering::Acquire);
-    if taken.as_ref().map(|(number, _)| *number) != Some(count) {
-        match page.door.load(Ordering::Acquire) {
-            DOOR_HANDED_OVER => {
-                let info = unsafe { &*page.sockets[count as usize % 2].get() };
-                *taken = Some((count, open_handed_over(info)?));
-            }
-            DOOR_UNAVAILABLE => {
-                return error(io::ErrorKind::AddrInUse, "the service cannot open the port")
-            }
-            _ => return error(io::ErrorKind::NotFound, "the service has not opened the port"),
-        }
+    if page.taken.load(Ordering::Relaxed) != count {
+        let sockets = unsafe { &*page.sockets.get() };
+        let given = sockets.info.iter().take(sockets.count as usize);
+        *held = given.map(open_handed_over).collect::<io::Result<_>>()?;
+        page.taken.store(count, Ordering::Release);
     }
-    let Some((_, socket)) = taken.as_ref() else {
-        return error(io::ErrorKind::NotFound, "the public port was lost");
-    };
-    let listener = socket.try_clone()?;
-    listener.set_nonblocking(true)?;
-    tokio::net::TcpListener::from_std(listener)
+    if held.is_empty() {
+        return match page.door.load(Ordering::Acquire) {
+            DOOR_UNAVAILABLE => {
+                error(io::ErrorKind::AddrInUse, "the service cannot open the port")
+            }
+            _ => error(io::ErrorKind::NotFound, "the service has not opened the port"),
+        };
+    }
+    held.iter()
+        .map(|socket| {
+            let listener = socket.try_clone()?;
+            listener.set_nonblocking(true)?;
+            tokio::net::TcpListener::from_std(listener)
+        })
+        .collect()
 }
 
-/// The socket that this child has taken last, and which one it was.
-static TAKEN: Mutex<Option<(u32, TcpListener)>> = Mutex::new(None);
+/// The sockets that this child has taken last.
+static HELD: Mutex<Vec<TcpListener>> = Mutex::new(Vec::new());
 
-/// Whether the service has given this child another port since.
-pub(crate) fn has_another_public_port() -> bool {
-    let taken = TAKEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    match (page_from_service(), taken.as_ref()) {
-        (Some(page), Some((number, _))) => page.handed_over.load(Ordering::Acquire) != *number,
-        _ => false,
-    }
+/// Whether the service has given this child other ports since.
+pub(crate) fn has_other_public_ports() -> bool {
+    page_from_service().is_some_and(|page| {
+        page.handed_over.load(Ordering::Acquire) != page.taken.load(Ordering::Relaxed)
+    })
 }
 
 fn open_handed_over(info: &WSAPROTOCOL_INFOW) -> io::Result<TcpListener> {

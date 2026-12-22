@@ -222,7 +222,7 @@ class _NativeSettings implements RustdeskImpl {
           return Future<String>.value('true');
         }
         if (key == 'public-port') {
-          return Future<String>.value('{"wanted":21118,"open":21118}');
+          return Future<String>.value('{"ports":[21118],"open":[21118]}');
         }
         break;
       case #mainGetVersion:

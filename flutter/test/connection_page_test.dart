@@ -53,7 +53,7 @@ class _Binding implements RustdeskImpl {
 
   @override
   Future<String> mainGetCommon({required String key, dynamic hint}) async {
-    if (key == 'public-port') return '{"wanted":21118,"open":21118}';
+    if (key == 'public-port') return '{"ports":[21118],"open":[21118]}';
     expect(key, 'direct-listener-bound');
     return 'true';
   }

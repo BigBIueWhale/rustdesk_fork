@@ -99,10 +99,14 @@ directions.
   one that was set lies in a second file beside the settings and repairs them at the next start. A former password never
   comes back that way, and a change that fails leaves both files as they were. (tested on Linux; not with a full disk or a
   power cut)
-- An administrator chooses another port with `--port` or on the page "Security" of the settings; polkit asks for his password.
-  It takes effect within seconds, without a restart, and sessions go on. The former port stays open until the new one is, so a
-  port that is taken locks nobody out. (tested with the real sockets; no installed service has done it, and on Windows and
-  macOS it is a type check or less)
+- An administrator chooses another port with `--port` or on the page "Security" of the settings; polkit asks for his password
+  and names the port. It is opened first and stored then, so a port that another program has changes nothing. It takes a second,
+  no restart, and sessions go on. The former port stays open too, by the same rules, until somebody has proved the password on
+  the new one from another computer, also over a restart: a firewall that blocks the new port locks nobody out. The window and `--port` say so, and
+  the same number once more closes the former one. There is no time limit, because an owner who comes back after a week would
+  stand before a closed door. The number lies beside the password in both files of the settings, so damage does not bring
+  21118 back. (tested with the real sockets and files; no installed service has done it, and on Windows and macOS it is a
+  type check or less)
 - The viewer takes an IPv4 or IPv6 address or a host name, each with or without a port. A name with addresses of both
   families is tried in turns, ten of them at most, so a network without IPv6 costs a quarter of a second. Looking up a
   name counts against the 18 seconds of a connection and ends with the session. A saved computer is found again however its
@@ -127,8 +131,8 @@ directions.
   Linux a program of the desktop's user can end that process as often as it likes, and so guess from the same computer much
   faster than the limit allows. The service has to keep the counts, for example in memory that it shares with each process.
 - The system's resolver may use UDP to look up a host name.
-- If the settings of the service are damaged, the password survives in a second file, but a port of one's own does not: the
-  service is back on 21118 then.
+- An open session finds its host again by the address that it was opened with. If the port has changed and somebody has logged in
+  on the new one, a session of the old address does not come back after its next outage.
 - On macOS only `sudo rustdesk --port` changes the port, and it cannot say whether the port is open. On Android the port is fixed.
 - If the system has no IPv6 yet when the port is opened, the port serves IPv4 only, and is opened again for both within a
   minute after IPv6 has come. Not so with an installed service on Windows, where the server process would have to end.

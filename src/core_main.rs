@@ -38,6 +38,21 @@ fn port_cli_input(args: &[String]) -> Result<Option<u16>, &'static str> {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn explain_former_port(report: &crate::ipc::public_port::Report) {
+    let chosen = report.ports[0];
+    if report.open.as_ref().is_some_and(|open| !open.contains(&chosen)) {
+        eprintln!("Port {chosen} is not open.");
+    }
+    if let Some(former) = report.ports.get(1) {
+        eprintln!(
+            "Port {former} stays open too until somebody has logged in on port {chosen} from another \
+             computer, because a firewall or a router may block that. To close port {former} now, \
+             enter once more: rustdesk --port {chosen}"
+        );
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 /// Returns the exit code: 0 if the port was shown, or if it was changed and nothing stands in its way.
 fn run_port_cli(args: &[String]) -> i32 {
     use crate::{ipc::public_port, public_port_change::PublicPortChange};
@@ -52,10 +67,8 @@ fn run_port_cli(args: &[String]) -> i32 {
     let Some(port) = port else {
         return match public_port::current() {
             Ok(report) => {
-                println!("{}", report.wanted);
-                if let Some(open) = report.open.filter(|open| *open != report.wanted) {
-                    eprintln!("Port {} does not open. Port {open} is still open.", report.wanted);
-                }
+                println!("{}", report.ports[0]);
+                explain_former_port(&report);
                 0
             }
             Err(err) => {
@@ -69,25 +82,27 @@ fn run_port_cli(args: &[String]) -> i32 {
         return 1;
     }
     match public_port::change(port) {
-        Ok(PublicPortChange::Open) => println!("Done! Port {port} is open."),
+        Ok(PublicPortChange::Open) => {
+            println!("Done! Port {port} is open.");
+            if let Ok(report) = public_port::current() {
+                explain_former_port(&report);
+            }
+        }
         Ok(PublicPortChange::NoPassword) => println!(
             "Saved. Port {port} opens as soon as a password is set. Without one nothing listens."
         ),
         Ok(PublicPortChange::Saved) => {
-            println!("Saved. The service uses port {port} within a few seconds.")
+            println!("Saved. Port {port} opens within a few seconds.");
+            if let Ok(report) = public_port::current() {
+                explain_former_port(&report);
+            }
         }
         Ok(PublicPortChange::Taken) => {
-            eprintln!(
-                "Saved, but another program uses port {port}. The former port stays open until \
-                 that program gives it up."
-            );
+            eprintln!("Not changed: another program uses port {port}.");
             return 1;
         }
         Ok(PublicPortChange::Refused) => {
-            eprintln!(
-                "Saved, but the system does not open port {port}. The former port stays open. The \
-                 log says why."
-            );
+            eprintln!("Not changed: the system does not open port {port}. The log says why.");
             return 1;
         }
         Ok(PublicPortChange::Denied) => {

@@ -2466,7 +2466,7 @@ pub fn main_get_common(key: String) -> String {
                 log::trace!("The public port is not known: {err}");
                 String::new()
             },
-            |report| serde_json::json!({ "wanted": report.wanted, "open": report.open }).to_string(),
+            |report| serde_json::to_string(&report).unwrap_or_default(),
         );
         #[cfg(any(target_os = "android", target_os = "ios"))]
         return String::new();

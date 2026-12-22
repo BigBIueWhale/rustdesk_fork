@@ -85,7 +85,8 @@ impl Channel {
 
 #[derive(Clone, Default)]
 struct Desk {
-    listener: Option<Arc<TcpListener>>,
+    /// One for each public port.
+    listeners: Vec<Arc<TcpListener>>,
     child: Option<Arc<Channel>>,
 }
 
@@ -139,12 +140,12 @@ impl Reception {
         interrupt(&self.thread);
     }
 
-    /// Accept from this port from now on, or from none.
-    pub(super) fn open(&self, listener: Option<&Arc<TcpListener>>) -> io::Result<()> {
-        if let Some(listener) = listener {
+    /// Accept from these ports from now on. There are two at most.
+    pub(super) fn open(&self, listeners: Vec<Arc<TcpListener>>) -> io::Result<()> {
+        for listener in &listeners {
             listener.set_nonblocking(true)?;
         }
-        self.change(|desk| desk.listener = listener.cloned());
+        self.change(|desk| desk.listeners = listeners);
         Ok(())
     }
 
@@ -163,33 +164,33 @@ impl Reception {
 fn receive_visitors(desk: &Mutex<Desk>, woken: &UnixStream) {
     let mut held = None;
     let mut failures = 0;
+    let mut turn = 0;
     loop {
-        let current = locked(desk).clone();
-        let (listener, child) = match (current.listener, current.child) {
-            (Some(listener), Some(child)) => (listener, child),
-            (listener, _) => {
-                if listener.is_none() {
-                    held = None;
-                }
-                drop(listener);
-                wait([(woken.as_fd(), POLLIN)], None);
-                if !goes_on(woken) {
-                    return;
-                }
-                continue;
+        let Desk { listeners, child } = locked(desk).clone();
+        let (Some(first), Some(child)) = (listeners.first(), child) else {
+            if listeners.is_empty() {
+                held = None;
             }
+            drop(listeners);
+            wait([(woken.as_fd(), POLLIN)], None);
+            if !goes_on(woken) {
+                return;
+            }
+            continue;
         };
-        let (socket, events) = match &held {
-            None => match listener.accept() {
-                Ok((connection, _)) => {
+        let second = listeners.last().unwrap_or(first);
+        let sockets = match &held {
+            None => match accept_in_turn([first, second], &mut turn) {
+                Ok(connection) => {
                     failures = 0;
                     held = Some(connection);
                     continue;
                 }
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => (listener.as_fd(), POLLIN),
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    [first, second].map(|listener| (listener.as_fd(), POLLIN))
+                }
                 Err(err) => {
-                    let port = listener.local_addr().map_or(0, |address| address.port());
-                    crate::server::note_accept_error(port, &err);
+                    crate::server::note_accept_error(&err);
                     if let Some(pause) = pause_after_accept_error(&err, &mut failures) {
                         std::thread::sleep(pause);
                     }
@@ -201,7 +202,9 @@ fn receive_visitors(desk: &Mutex<Desk>, woken: &UnixStream) {
                     held = None;
                     continue;
                 }
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => (child.0.as_fd(), POLLOUT),
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    [(child.0.as_fd(), POLLOUT); 2]
+                }
                 Err(err) if has_ended(&err) => {
                     forget(desk, &child);
                     continue;
@@ -213,14 +216,10 @@ fn receive_visitors(desk: &Mutex<Desk>, woken: &UnixStream) {
                 }
             },
         };
-        let [_, _, of_the_child] = wait(
-            [
-                (woken.as_fd(), POLLIN),
-                (socket, events),
-                (child.0.as_fd(), 0),
-            ],
-            None,
-        );
+        let [one, other] = sockets;
+        let of_the_child = (child.0.as_fd(), 0);
+        let [_, _, _, of_the_child] =
+            wait([(woken.as_fd(), POLLIN), one, other, of_the_child], None);
         if of_the_child != 0 {
             forget(desk, &child);
         }
@@ -228,6 +227,16 @@ fn receive_visitors(desk: &Mutex<Desk>, woken: &UnixStream) {
             return;
         }
     }
+}
+
+/// Whoever floods one port does not keep the others waiting at the other one.
+fn accept_in_turn(listeners: [&Arc<TcpListener>; 2], turn: &mut usize) -> io::Result<TcpStream> {
+    *turn ^= 1;
+    match listeners[*turn].accept() {
+        Err(err) if err.kind() == io::ErrorKind::WouldBlock => listeners[*turn ^ 1].accept(),
+        accepted => accepted,
+    }
+    .map(|(connection, _)| connection)
 }
 
 fn goes_on(woken: &UnixStream) -> bool {
@@ -360,7 +369,7 @@ pub(crate) mod tests {
     pub(crate) fn serve(listener: TcpListener) -> (Service, Passed) {
         let reception = Reception::new().unwrap();
         let (channel, passed) = child();
-        reception.open(Some(&Arc::new(listener))).unwrap();
+        reception.open(vec![Arc::new(listener)]).unwrap();
         reception.serve_with(&channel);
         let service = Service {
             _reception: reception,
@@ -385,7 +394,7 @@ pub(crate) mod tests {
     async fn whoever_comes_between_two_children_is_served_by_the_next() {
         let reception = Reception::new().unwrap();
         let (listener, address) = open_port();
-        reception.open(Some(&listener)).unwrap();
+        reception.open(vec![Arc::clone(&listener)]).unwrap();
         let mut visitors = vec![visitor(address, 1).await];
 
         let (channel, first) = child();
@@ -419,14 +428,42 @@ pub(crate) mod tests {
         assert_eq!(next_name(&third).await, Some(6));
 
         // Without a password the port is closed, and then open again.
-        reception.open(None).unwrap();
+        reception.open(vec![]).unwrap();
         drop(listener);
         tokio::time::sleep(MOMENT).await;
         assert!(TcpStream::connect(address).await.is_err());
         let (listener, address) = open_port();
-        reception.open(Some(&listener)).unwrap();
+        reception.open(vec![Arc::clone(&listener)]).unwrap();
         visitors.push(visitor(address, 5).await);
         assert_eq!(next_name(&third).await, Some(5));
+    }
+
+    #[tokio::test]
+    async fn two_ports_are_served_in_turn() {
+        let reception = Reception::new().unwrap();
+        let (new, new_address) = open_port();
+        let (former, former_address) = open_port();
+        // They wait before anybody accepts them, most of them at one port.
+        let mut visitors = Vec::new();
+        for name in 0..20 {
+            visitors.push(visitor(former_address, name).await);
+        }
+        visitors.push(visitor(new_address, 100).await);
+        visitors.push(visitor(new_address, 101).await);
+        reception.open(vec![new, former]).unwrap();
+        let (channel, passed) = child();
+        reception.serve_with(&channel);
+        let mut names = Vec::new();
+        while let Some(name) = next_name(&passed).await {
+            names.push(name);
+        }
+        assert_eq!(names.len(), 22);
+        assert!(names[..4].contains(&100) && names[..4].contains(&101), "{names:?}");
+        // It sleeps now, and both ports wake it.
+        for (address, name) in [(new_address, 200), (former_address, 201)] {
+            visitors.push(visitor(address, name).await);
+            assert_eq!(next_name(&passed).await, Some(name));
+        }
     }
 
     #[test]

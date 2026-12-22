@@ -22,7 +22,7 @@ Color? _indicatorColor(WidgetTester tester) {
 
 class _Binding implements RustdeskImpl {
   final keys = <String>[];
-  String port = '{"wanted":21118,"open":21118}';
+  String port = '{"ports":[21118],"open":[21118]}';
   final replies = <Completer<String>>[];
 
   @override
@@ -96,16 +96,27 @@ void main() {
   });
 
   for (final (listener, port, text, isGreen) in [
-    ('true', '{"wanted":443,"open":443}', 'Reachable on port 443', true),
     (
       'true',
-      '{"wanted":443,"open":21118}',
-      'Reachable on port 21118. Port 443 does not open yet.',
+      '{"ports":[443],"open":[443]}',
+      'Reachable on port 443',
+      true
+    ),
+    (
+      'true',
+      '{"ports":[443,21118],"open":[443,21118]}',
+      'Reachable on port 443. Port 21118 stays open too until somebody has logged in on the new one from another computer.',
+      true
+    ),
+    (
+      'true',
+      '{"ports":[443,21118],"open":[21118]}',
+      'Reachable on port 21118. Port 443 does not open.',
       true
     ),
     (
       'port-in-use',
-      '{"wanted":443,"open":null}',
+      '{"ports":[443],"open":[]}',
       'Not reachable — another program uses port 443',
       false
     ),

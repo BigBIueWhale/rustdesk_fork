@@ -6742,10 +6742,7 @@ impl Connection {
 
             tokio::select! {
                 _ = conn.host_end.wait() => {}
-                message = async {
-                    signals.room().await;
-                    conn.clips_out.next().await
-                }, if !conn.clips_out.is_empty() => {
+                message = conn.clips_out.next(&signals), if !conn.clips_out.is_empty() => {
                     if let Some(message) = message {
                         if let Err(err) = conn.clips_out.send(&message, &mut conn.stream).await {
                             conn.on_close(&err.to_string(), false).await;

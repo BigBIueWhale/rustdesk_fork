@@ -1797,10 +1797,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     let find = || Client::find_again(handler.clone(), last).boxed();
 
                     tokio::select! {
-                        message = async {
-                            signals.room().await;
-                            self.clips_out.next().await
-                        }, if !self.clips_out.is_empty() => {
+                        message = self.clips_out.next(&signals), if !self.clips_out.is_empty() => {
                             if let Some(message) = message {
                                 if let Err(err) = self.clips_out.send(&message, &mut peer).await {
                                     log::error!("Failed to send a clip to the peer: {err}");

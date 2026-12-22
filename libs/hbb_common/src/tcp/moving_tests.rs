@@ -578,3 +578,33 @@ fn processor_time() -> Duration {
     };
     time(usage.ru_utime) + time(usage.ru_stime)
 }
+
+/// A clip goes on when the peer has confirmed what went before, and pictures do not count.
+#[tokio::test]
+async fn what_the_peer_has_not_confirmed_is_known_and_becomes_less() {
+    set_password(7);
+    let (mut viewer, mut host) = session(FILES).await;
+    let signals = host.signals();
+    assert_eq!(signals.unconfirmed(), 0);
+    let block = Bytes::from(vec![1; 64 * 1024]);
+    for blocks in 1..=4 {
+        host.send_bytes(block.clone()).await.unwrap();
+        assert!((blocks * block.len()..blocks * (block.len() + 100)).contains(&signals.unconfirmed()));
+    }
+    let picture = Msg { union: Some(Union::VideoFrame(Default::default())), ..Default::default() };
+    let before = signals.unconfirmed();
+    host.send(&picture).await.unwrap();
+    assert_eq!(signals.unconfirmed(), before);
+    assert!(tokio::time::timeout(Duration::from_millis(20), signals.confirmed_up_to(before - 1)).await.is_err());
+
+    // It confirms so much at once.
+    let reads = async { viewer.next().await.unwrap().unwrap() };
+    tokio::select! {
+        waited = async {
+            let (_, waited) = tokio::join!(reads, tokio::time::timeout(REPORT_DELAY / 2, signals.confirmed_up_to(before - 1)));
+            waited
+        } => waited.unwrap(),
+        _ = host.next() => unreachable!("the viewer sends nothing"),
+    }
+    assert!(signals.unconfirmed() < 3 * (block.len() + 100));
+}

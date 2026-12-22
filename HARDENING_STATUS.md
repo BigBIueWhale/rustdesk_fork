@@ -316,6 +316,10 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   makes a key frame, at most one in a second for all. When what held it up is over, everybody has the whole rate after one to two
   seconds. (simulated with the real rate control: a pause, a change of display, a viewer that joins or leaves; tested)
 - A decoder that hangs for ten seconds is replaced, three times at most; then a message says so. (tested)
+- What is copied, a large clip or the content of pasted files, goes in pieces of 64 KiB, and only as much of it is on the line as
+  waits there for some 40 ms. Pictures and input go between the pieces. (simulated: at 10 Mbit/s a key waits 0.12 s at most, and
+  the copy uses nine tenths of the line; tested) With an older version at the other end the content of a file still goes in one
+  message of up to 8 MiB, when Windows pastes it. A file transfer has a connection of its own.
 - The pictures of all sessions and windows together take at most two fifths of the memory of the computer, and no more than is
   free; swap and a page file count. A 4K display needs about 220 MiB, and up to 350 where Dart draws it. A display that finds no
   room, or whose resolution is too high, says so instead of its picture, and the others go on. It appears by itself when so much is
@@ -343,10 +347,6 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   explained. The corrected path fits the report but is not proved to be its cause. A run on a phone with a second viewer
   that joins during changing content would decide it. The same is open for a Windows viewer that was said to fall ten
   seconds behind after losing the focus.
-- **Next: while files are copied, the picture can be up to 7 seconds old** on a line of 10 Mbit/s, although input works. A piece of a
-  file has up to 8 MiB (`src/clipboard_file.rs`) and uses the same connection, so every picture waits behind it. The pieces have to
-  be small and go through `FramePacer` (`src/server/frame_pacer.rs`) like pictures, each with a question behind it whose answer is
-  its receipt, as for an old viewer (`src/server/connection/old_viewer.rs`).
 - **Next: a slow second viewer slows down the first.** All viewers get the same pictures, so the slowest decides the rate for
   all (`pacing_users` in `src/server/video_qos.rs`): with a decoder that manages 12 pictures a second, both get 10, and with one that
   manages two, both get one. It was so in hardened.5. Pictures in layers would let it skip some without a key frame.

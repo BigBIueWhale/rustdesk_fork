@@ -30,6 +30,8 @@ use hbb_common::futures::{future::BoxFuture, stream::FuturesUnordered, FutureExt
 use super::recording::{RecordingAttempt, RecordingStatus};
 use super::network_return::{kind_of, Keeper, Next};
 use super::silence::{self, Silence};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use crate::clipboard::age::HostClip;
 use hbb_common::ResultType;
 use hbb_common::{
     allow_err,
@@ -780,6 +782,10 @@ pub struct Remote<T: InvokeUiSession> {
     /// The newest copy of another peer that this one was offered.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     offered_copy: u64,
+    /// The clip that was on the host before this session, if it is newer than the one here. The host was asked
+    /// for it, and has time until then.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    asked_clip: Option<(HostClip, Instant)>,
     /// When the user may be told next that a clip is still on its way.
     clip_hint_at: Option<Instant>,
     // Stop sending local audio to remote client.
@@ -1271,6 +1277,13 @@ fn is_network_error(error: &std::io::Error) -> bool {
         || matches!(error.kind(), ConnectionReset | ConnectionAborted | BrokenPipe | TimedOut)
 }
 
+/// A host that is silent for this long after it was asked for its clip gives none.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const ANSWER_WITH_CLIP: Duration = Duration::from_secs(10);
+/// How long it may take after it has said that it reads the clip. A folder can have very many files.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const READ_CLIP: Duration = Duration::from_secs(60);
+
 /// A clip that takes longer than this is worth a hint.
 const SLOW_CLIP: Duration = Duration::from_secs(1);
 
@@ -1300,6 +1313,8 @@ impl<T: InvokeUiSession> Remote<T> {
             },
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             offered_copy: 0,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            asked_clip: None,
             clip_hint_at: None,
             read_jobs: Vec::new(),
             write_jobs: Vec::new(),
@@ -2006,6 +2021,8 @@ impl<T: InvokeUiSession> Remote<T> {
                                 goes_on = goes_on && self.take_download_digest(digest, &mut peer).await;
                             }
                             if !goes_on { break; }
+                            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                            self.look_after_asked_clip();
                             #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
                             self.announce_waiting_files(&mut peer).await;
                             let mut speed = self.data_count.swap(0, Ordering::Relaxed);
@@ -2107,7 +2124,9 @@ impl<T: InvokeUiSession> Remote<T> {
             // Only names on this computer. The host has no use for them.
             clipboard::ClipboardFile::Files { .. } => {}
             clip => {
-                if self.is_connected && self.file_clipboard_open() {
+                // Files that are older than the clip of the host wait until that is here.
+                let waits = self.asked_clip.is_some() && matches!(clip, clipboard::ClipboardFile::FormatList { .. });
+                if self.is_connected && self.file_clipboard_open() && !waits {
                     #[cfg(target_os = "windows")]
                     if let Err(e) = ContextSend::make_sure_enabled() {
                         log::error!("failed to restart clipboard context: {}", e);
@@ -2161,6 +2180,9 @@ impl<T: InvokeUiSession> Remote<T> {
 
         if !self.is_connected || !self.file_clipboard_open() {
             self.file_clipboard_open_since = None;
+            return;
+        }
+        if self.asked_clip.is_some() {
             return;
         }
         let since = self
@@ -2527,15 +2549,68 @@ impl<T: InvokeUiSession> Remote<T> {
         if !self.is_connected || !is_from_another || newest.number == self.offered_copy {
             return;
         }
-        let (version, platform) = {
-            let lc = self.handler.lc.read().unwrap();
-            let Some(peer) = lc.peer_info.as_ref() else {
-                return;
-            };
-            (peer.version.clone(), peer.platform.clone())
-        };
         self.offered_copy = newest.number;
-        self.send_initial_clipboard(version, platform);
+        self.send_initial_clipboard();
+    }
+
+    /// Two computers have a clip when a session begins, and the newest one wins. The host gets the one that is
+    /// here, or is asked for its own.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    async fn exchange_first_clips(&mut self, age: Option<ClipAge>, peer: &mut Stream) -> ResultType<()> {
+        self.offered_copy = crate::clipboard::newest_copy().number;
+        let is_open = self.handler.get_permission_config().waits_for_copy(true);
+        match HostClip::wanted(age.as_ref()).filter(|_| is_open) {
+            Some(clip) => {
+                self.asked_clip = Some((clip, Instant::now() + ANSWER_WITH_CLIP));
+                peer.send(&wire::wanted(crate::clipboard::age::of_own_clip())).await
+            }
+            None => {
+                self.send_initial_clipboard();
+                Ok(())
+            }
+        }
+    }
+
+    /// The host has nothing to give, or does not answer. Then it gets what is here.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn give_up_asked_clip(&mut self) {
+        if self.asked_clip.take().is_some() {
+            self.send_initial_clipboard();
+        }
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn look_after_asked_clip(&mut self) {
+        if self.asked_clip.as_ref().is_some_and(|(_, until)| Instant::now() >= *until) {
+            log::warn!("the host has not answered with its clip");
+            self.give_up_asked_clip();
+        }
+    }
+
+    /// A clip or files come from the host. Returns whether they may replace what is here.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn takes_copy(&mut self) -> bool {
+        // What this session may not put on the clipboard changes nothing here.
+        let is_open = self.handler.get_permission_config().waits_for_copy(true);
+        let Some((clip, _)) = self.asked_clip.take().filter(|_| is_open) else {
+            if is_open { crate::clipboard::age::brings(None); }
+            return true;
+        };
+        if !clip.is_still_wanted() {
+            log::info!("something was copied here while the older clip of the host was on its way");
+            return false;
+        }
+        // Copied before that.
+        #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+        {
+            self.unannounced_files = None;
+        }
+        let age = clip.age();
+        crate::clipboard::age::brings(Some(&age));
+        let ago = crate::clipboard::age::in_words(&age).map_or(String::new(), |age| format!(" {age} ago"));
+        self.handler
+            .toast(&format!("What was copied on the remote computer{ago} can be pasted here now."));
+        true
     }
 
     /// Gives up the rest of what is on its way if it may not be sent any more.
@@ -2560,7 +2635,14 @@ impl<T: InvokeUiSession> Remote<T> {
     /// Sends what was copied before the session began. This has a thread of its own, because the picture
     /// and the input must not wait for the program that owns the clipboard.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    fn send_initial_clipboard(&self, peer_version: String, peer_platform: String) {
+    fn send_initial_clipboard(&self) {
+        let (peer_version, peer_platform) = {
+            let lc = self.handler.lc.read().unwrap();
+            let Some(peer) = lc.peer_info.as_ref() else {
+                return;
+            };
+            (peer.version.clone(), peer.platform.clone())
+        };
         let sender = self.sender.clone();
         let config = self.handler.get_permission_config();
         #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -2578,7 +2660,10 @@ impl<T: InvokeUiSession> Remote<T> {
                 return;
             }
             // The user may paste at once.
-            send(wire::news(clipboard_news::Kind::Copied));
+            send(match crate::clipboard::age::of_clip() {
+                Some(age) => wire::news_of_copy(age),
+                None => wire::news(clipboard_news::Kind::Copied),
+            });
             // A clip that another peer has just sent may still be on its way to the clipboard.
             let (set, is_set) = std::sync::mpsc::channel::<()>();
             crate::clipboard::after_clipboard_updates(move || drop(set));
@@ -3857,9 +3942,23 @@ impl<T: InvokeUiSession> Remote<T> {
                 return false;
             }
         };
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if wire::is_nothing(&msg_in) {
+            self.give_up_asked_clip();
+        } else if let Some((_, until)) = self.asked_clip.as_mut() {
+            if wire::age_of_copy(&msg_in).is_some() {
+                *until = Instant::now() + READ_CLIP;
+            } else if matches!(msg_in.union, Some(message::Union::ClipboardPart(_))) {
+                *until = Instant::now() + ANSWER_WITH_CLIP;
+            }
+        }
         let Some(msg_in) = self.clips_in.receive(msg_in) else {
             return true;
         };
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if wire::brings_copy(&msg_in) && !self.takes_copy() {
+            return true;
+        }
         {
             match msg_in.union {
                 Some(message::Union::VideoFrame(vf)) => {
@@ -4027,6 +4126,8 @@ impl<T: InvokeUiSession> Remote<T> {
                         self.video_receipts = receipts;
                         let peer_version = pi.version.clone();
                         let peer_platform = pi.platform.clone();
+                        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                        let clipboard_age = pi.clipboard_age.clone().into_option();
                         self.set_peer_info(&pi);
                         if self.handler.is_view_camera() {
                             if !self.check_view_camera_support(&peer_version, &peer_platform) {
@@ -4067,9 +4168,9 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
 
                             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                            {
-                                self.offered_copy = crate::clipboard::newest_copy().number;
-                                self.send_initial_clipboard(peer_version, peer_platform);
+                            if let Err(err) = self.exchange_first_clips(clipboard_age, peer).await {
+                                log::error!("failed to ask the host for its clip: {err}");
+                                return false;
                             }
                             // Android sends its clip itself when the app is in front.
 

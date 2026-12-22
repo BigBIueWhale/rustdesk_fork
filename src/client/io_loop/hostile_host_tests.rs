@@ -732,3 +732,176 @@ async fn an_upload_uses_names_that_the_host_can_store() {
     remote.handle_job_status(1, 0, None);
     assert!(remote.changed_names.is_empty(), "the user is told once");
 }
+
+/// A session that has just begun, with a host whose clip is that old. Returns the session and whether it has
+/// asked for that clip. If it has not, it sends its own one.
+async fn begun_with(age: Option<ClipAge>, change: impl FnOnce(&mut TestRemote)) -> (TestRemote, Stream, Stream, bool) {
+    let (mut viewer, mut host) = keyed_pair().await;
+    let mut remote = remote(ConnType::DEFAULT_CONN);
+    change(&mut remote);
+    remote.is_connected = false;
+    let mut message = login(0);
+    message.mut_login_response().mut_peer_info().clipboard_age = age.into();
+    let sent = exchange(&mut remote, &mut viewer, &mut host, &message).await;
+    let is_wanted = |message: &&Message| matches!(&message.union,
+        Some(message::Union::ClipboardNews(news)) if news.kind.enum_value() == Ok(clipboard_news::Kind::Wanted));
+    let asked = sent.iter().filter(is_wanted).count();
+    assert!(asked <= 1 && remote.asked_clip.is_some() == (asked == 1));
+    (remote, viewer, host, asked == 1)
+}
+
+/// What the session was told to send of the clipboard here. There is none where this runs, so nothing follows
+/// the announcement of a copy.
+async fn own_clip(remote: &mut TestRemote) -> Option<Option<ClipAge>> {
+    let mut announced = None;
+    while let Ok(Some(Ok(data))) = timeout(500, remote.receiver.recv()).await {
+        let Data::Message(message) = data else { continue };
+        if wire::is_nothing(&message) { return announced; }
+        announced = announced.or(wire::age_of_copy(&message));
+    }
+    announced
+}
+
+fn age(at_least: u64, at_most: impl Into<Option<u64>>) -> Option<ClipAge> {
+    Some(ClipAge { at_least, at_most: at_most.into(), ..Default::default() })
+}
+
+fn host_clip() -> Message {
+    let mut message = Message::new();
+    message.set_multi_clipboards(MultiClipboards { clipboards: vec![Clipboard { content: b"office".to_vec().into(),
+        ..Default::default() }], ..Default::default() });
+    message
+}
+
+const MINUTE: u64 = 60_000;
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_newest_of_two_clips_wins_when_a_session_begins() {
+    use crate::clipboard::age::testing;
+    let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();
+    type Own = fn();
+    let hours_ago: Own = || testing::copied(120 * MINUTE as i64);
+    let just_now: Own = || testing::copied(1_000);
+    let before_start: Own = || testing::there_for(MINUTE as i64);
+    for (host, own, asks) in [
+        (age(40 * MINUTE, 40 * MINUTE), hours_ago, true),
+        (age(40 * MINUTE, 40 * MINUTE), just_now, false),
+        (age(40 * MINUTE, 40 * MINUTE), before_start, false),
+        (age(1_000, 1_000), before_start, true),
+        // Somebody at the host may have copied it long ago.
+        (age(0, None), hours_ago, false),
+        (age(0, None), testing::nothing, true),
+        // A host without a clip, with an earlier version, or with the clipboard off.
+        (None, hours_ago, false),
+        (None, testing::nothing, false),
+        (age(40 * MINUTE, 40 * MINUTE), testing::unknown, false),
+    ] {
+        own();
+        let (mut remote, _viewer, _host, asked) = begun_with(host.clone(), |_| {}).await;
+        assert_eq!(asked, asks, "{host:?}");
+        // Never both, and never none.
+        assert_eq!(own_clip(&mut remote).await.is_none(), asks, "{host:?}");
+    }
+    // The own clip tells its age, so that it does not get younger over there.
+    testing::copied(5 * MINUTE as i64);
+    let (mut remote, ..) = begun_with(None, |_| {}).await;
+    let told = own_clip(&mut remote).await.unwrap().unwrap();
+    assert!((5 * MINUTE..6 * MINUTE).contains(&told.at_least) && told.at_most == Some(told.at_least));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_session_without_a_clipboard_asks_for_nothing() {
+    use crate::clipboard::age::testing;
+    let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();
+    testing::nothing();
+    let view_only = |remote: &mut TestRemote| remote.handler.lc.write().unwrap().get_config().view_only.v = true;
+    let switched_off = |remote: &mut TestRemote| {
+        let mut lc = remote.handler.lc.write().unwrap();
+        lc.get_config().disable_clipboard.v = true;
+        lc.get_config().enable_file_copy_paste.v = false;
+    };
+    let refused = |remote: &mut TestRemote| {
+        *remote.handler.server_clipboard_enabled.write().unwrap() = false;
+        *remote.handler.server_file_transfer_enabled.write().unwrap() = false;
+    };
+    for closed in [&view_only as &dyn Fn(&mut TestRemote), &switched_off, &refused] {
+        let (mut remote, _viewer, _host, asked) = begun_with(age(1, 1), closed).await;
+        assert!(!asked && own_clip(&mut remote).await.is_none());
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_clip_of_the_host_comes_only_if_it_is_still_the_newest() {
+    use crate::clipboard::age::{self, testing};
+    let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();
+    let nothing = wire::news(clipboard_news::Kind::Nothing);
+    let files = clip(crate::clipboard_file::unix_file_clip::get_format_list());
+    for (answer, copied_meanwhile) in [(host_clip(), false), (host_clip(), true), (files.clone(), false), (files, true),
+        (nothing, false)] {
+        testing::copied(120 * MINUTE as i64);
+        let (mut remote, mut viewer, mut host, asked) = begun_with(age(40 * MINUTE, 40 * MINUTE), |_| {}).await;
+        assert!(asked);
+        if copied_meanwhile { testing::copied(0); }
+        let sent = exchange(&mut remote, &mut viewer, &mut host, &answer).await;
+        assert!(remote.asked_clip.is_none());
+        let here = age::of_clip().unwrap().at_most.unwrap();
+        let toasts = remote.handler.ui_handler.take_toasts();
+        if wire::is_nothing(&answer) {
+            // Then the host gets what is here, although it is older.
+            assert!(own_clip(&mut remote).await.is_some() && toasts.is_empty() && here >= 120 * MINUTE);
+        } else if copied_meanwhile {
+            assert!(sent.is_empty() && toasts.is_empty() && here < MINUTE, "{sent:?}");
+        } else {
+            assert_eq!(toasts, ["What was copied on the remote computer 40 minutes ago can be pasted here now."]);
+            assert!((40 * MINUTE..41 * MINUTE).contains(&here), "it has become younger or older");
+            assert!(own_clip(&mut remote).await.is_none());
+            // The next one is new, and needs no words.
+            let _ = exchange(&mut remote, &mut viewer, &mut host, &host_clip()).await;
+            assert!(age::of_clip().unwrap().at_most.unwrap() < MINUTE && remote.handler.ui_handler.take_toasts().is_empty());
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_host_that_does_not_answer_gets_the_clip_that_is_here() {
+    use crate::clipboard::age::testing;
+    let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();
+    testing::copied(120 * MINUTE as i64);
+    let (mut remote, mut viewer, mut host, asked) = begun_with(age(40 * MINUTE, 40 * MINUTE), |_| {}).await;
+    assert!(asked);
+    // It reads its clip, or a large one is on its way.
+    let mut part = Message::new();
+    part.set_clipboard_part(ClipboardPart { clip: 1, size: 100, data: vec![0; 10].into(), ..Default::default() });
+    for (heard, time) in [(wire::news(clipboard_news::Kind::Copied), READ_CLIP), (part, ANSWER_WITH_CLIP)] {
+        remote.asked_clip.as_mut().unwrap().1 = Instant::now();
+        let _ = exchange(&mut remote, &mut viewer, &mut host, &heard).await;
+        remote.look_after_asked_clip();
+        let left = remote.asked_clip.as_ref().unwrap().1 - Instant::now();
+        assert!(left <= time && left + Duration::from_secs(5) > time, "{left:?}");
+    }
+    remote.asked_clip.as_mut().unwrap().1 = Instant::now();
+    remote.look_after_asked_clip();
+    assert!(remote.asked_clip.is_none() && own_clip(&mut remote).await.is_some());
+}
+
+/// The connection manager of a Windows host makes a Windows viewer announce its files when a session begins.
+#[tokio::test(flavor = "current_thread")]
+async fn older_files_wait_for_the_clip_of_the_host() {
+    use crate::clipboard::age::testing;
+    let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();
+    let files = crate::clipboard_file::unix_file_clip::get_format_list();
+    for host_has_clip in [true, false] {
+        testing::copied(120 * MINUTE as i64);
+        let (mut remote, mut viewer, mut host, asked) = begun_with(age(40 * MINUTE, 40 * MINUTE), |_| {}).await;
+        assert!(asked);
+        remote.handle_local_clipboard_msg(&mut viewer, files.clone()).await;
+        remote.announce_waiting_files(&mut viewer).await;
+        let answer = if host_has_clip { host_clip() } else { wire::news(clipboard_news::Kind::Nothing) };
+        assert!(exchange(&mut remote, &mut viewer, &mut host, &answer).await.is_empty());
+        remote.announce_waiting_files(&mut viewer).await;
+        time::sleep(Duration::from_millis(600)).await;
+        remote.announce_waiting_files(&mut viewer).await;
+        let sent = exchange(&mut remote, &mut viewer, &mut host, &wire::news(clipboard_news::Kind::Nothing)).await;
+        assert_eq!(sent, if host_has_clip { vec![] } else { vec![clip(files.clone())] });
+    }
+}

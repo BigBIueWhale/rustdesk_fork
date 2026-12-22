@@ -295,6 +295,10 @@ sessions take no keys.
 - A controlled phone sends the text that was copied on it when the user of the viewer leaves the picture. Only then the phone
   looks at its clipboard, because Android shows it only to the app that has the focus. A person at the phone reads "RustDesk
   pasted from your clipboard" then. (used from Linux with Android 14 and 16 in an emulator: 0.2 seconds)
+- When a session begins, the newest copy wins, whichever computer it is on. What was copied at the office can be pasted at home:
+  text, pictures, files and folders. The viewer says so, with the age. A clip keeps its age on its way, so nothing old comes
+  back after a reconnect or goes on to another computer, and in doubt the viewer keeps its own. This needs the same version on
+  both sides. (tested up to the clipboard itself; not yet used)
 - Several computers: what was copied on one is there to paste on the next one that the user enters. Files are the exception.
 - A clip can have 256 MiB, on Windows 90 MiB for the list of files, which are about 159,000 files. Large ones travel in parts
   beside input and picture. A clip never ends a session.
@@ -315,8 +319,14 @@ sessions take no keys.
 - Pictures above 32 MiB, large texts and thousands of files between Windows and Linux: never used.
 - A path of more than 259 characters inside of a copied folder cannot be pasted; it is left out and named. The format of the
   list is that of Windows and has no more room. The file transfer has no such limit.
-- What was copied on a controlled computer or phone before the login does not come to the viewer. The host only reports
-  what is copied from then on, and the clip that the viewer brings replaces the older one.
+- A controlled phone can give an older copy only if the viewer has nothing or something still older, and only when its user
+  leaves the picture. When a session begins, the phone gets the text of the viewer without being asked for its own: Android
+  would have to take the focus from the app in front for that.
+- A phone as the viewer does not ask for what was copied on the computer before; it sends its own text. An app that is not in
+  front sees an empty clipboard, so "nothing is here" must first be told apart from "Android does not say".
+- On Windows and macOS a program knows the age of a clip only from its own start. What was copied at the viewer before that
+  wins over the clip of the host, also if it is older.
+- Something that puts a clip back without saying so, such as the tools of a virtual machine, makes it look new.
 - A controlled phone sends its clipboard only while Input Control is on and the screen is unlocked. Pictures stay on it.
   Never used: a phone, Windows or macOS as the viewer of a phone from which something is copied.
 - The iOS viewer gets text only.

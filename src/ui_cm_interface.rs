@@ -1432,7 +1432,8 @@ where
         .map_err(|_| hbb_common::anyhow::anyhow!("connection-manager response send timed out"))?
     }
 
-    /// Tells the viewer about files that were copied before it could paste them.
+    /// Tells the viewer about files that were copied before it came. It has asked for them: they must not
+    /// replace something newer that was copied there.
     #[cfg(target_os = "windows")]
     fn announce_copied_files(&self) {
         let takes_files = self.file_transfer_enabled && self.file_transfer_enabled_peer;
@@ -1625,8 +1626,6 @@ where
                                     self.client_owner = Some(client_owner);
                                     self.file_authority = file_authority;
                                     self.cm_auth_token = cm_auth_token;
-                                    #[cfg(target_os = "windows")]
-                                    self.announce_copied_files();
                                     continue;
                                 }
                                 Data::Close => {
@@ -1819,13 +1818,11 @@ where
                                 Data::ClipboardFileEnabled(_enabled) => {
                                     #[cfg(target_os = "windows")]
                                     {
-                                        let switched_on = _enabled && !self.file_transfer_enabled_peer;
                                         self.file_transfer_enabled_peer = _enabled;
-                                        if switched_on {
-                                            self.announce_copied_files();
-                                        }
                                     }
                                 }
+                                #[cfg(target_os = "windows")]
+                                Data::AnnounceCopiedFiles => self.announce_copied_files(),
                                 Data::VoiceCallEvent(event) => {
                                     let Some(owner) = self.client_owner.as_ref().map(CmClientTaskOwner::owner) else {
                                         log::warn!("Rejected CM voice event before client-registry admission");

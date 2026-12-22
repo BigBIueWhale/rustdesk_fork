@@ -4,7 +4,7 @@
 //! looks when a viewer asks: its user leaves the picture, perhaps to paste somewhere else.
 
 use super::{clock_millis, phone_clip::PhoneClip};
-use hbb_common::{log, message_proto::MultiClipboards};
+use hbb_common::{log, message_proto::{ClipAge, MultiClipboards}};
 use jni::{
     objects::{JByteBuffer, JClass},
     sys::{jboolean, jlong},
@@ -31,8 +31,11 @@ pub(crate) fn viewer_copied() {
     }
 }
 
-/// A viewer asks for what was copied.
-pub(crate) fn look() {
+/// A viewer asks for what was copied. `age` is that of its own clip.
+pub(crate) fn look(age: Option<&ClipAge>) {
+    if let Some((phone, _)) = LISTENER.lock().unwrap().as_mut() {
+        phone.viewer_asks(clock_millis(), age.map(|age| age.at_least));
+    }
     if let Err(error) = scrap::android::call_clipboard_manager_look_for_peers() {
         log::error!("could not look at the clipboard of the phone: {error}");
     }

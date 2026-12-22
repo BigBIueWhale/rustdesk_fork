@@ -1456,6 +1456,12 @@ pub fn is_prelogin() -> bool {
         .unwrap_or(false)
 }
 
+/// Whether nobody can log in with the account of this program, as with the one of a login screen.
+pub(super) fn has_service_account() -> bool {
+    hbb_common::users::get_user_by_uid(hbb_common::users::get_effective_uid())
+        .map_or(false, |user| is_non_login_shell(user.shell()))
+}
+
 fn is_non_login_shell(shell: &Path) -> bool {
     shell == Path::new("/bin/false")
         || shell

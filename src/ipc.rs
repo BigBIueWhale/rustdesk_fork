@@ -2178,6 +2178,9 @@ pub enum Data {
     #[cfg(target_os = "windows")]
     ClipboardFile(ClipboardFile),
     ClipboardFileEnabled(bool),
+    /// The viewer wants the files that were copied before it came.
+    #[cfg(target_os = "windows")]
+    AnnounceCopiedFiles,
     #[cfg(target_os = "windows")]
     AuthorizedClipboardNonFile {
         id: i32,

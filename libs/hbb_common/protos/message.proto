@@ -155,6 +155,15 @@ message PeerInfo {
   uint32 video_frame_receipt_version = 14;
   // As in LoginRequest.
   uint32 clipboard_parts_version = 15;
+  // Of the clip that is on the host, if this session may have it. The viewer asks for it with Wanted if it is
+  // newer than its own. Absent if nothing is there, or if the host has no such clip to give.
+  ClipAge clipboard_age = 16;
+}
+
+// How long ago a clip was copied, in milliseconds. The clocks of two computers differ.
+message ClipAge {
+  uint64 at_least = 1;
+  optional uint64 at_most = 2; // Absent if nobody knows.
 }
 
 message WindowsSession {  
@@ -390,12 +399,15 @@ message ClipboardPart {
 message ClipboardNews {
   enum Kind {
     Copied = 0;       // By the viewer: something was copied and is being read. A paste should wait for it.
-    Nothing = 1;      // By the viewer: what was copied has nothing to send.
+                      // By the host: it reads its clip, because of Wanted.
+    Nothing = 1;      // What was copied, or Wanted, has nothing to send.
     PasteWaits = 2;   // By the host, again and again: a paste waits for the copy.
     PasteDropped = 3; // By the host: the copy did not come, so nothing was pasted.
-    Wanted = 4;       // By the viewer: its user leaves the picture. A phone looks at its clipboard only now.
+    Wanted = 4;       // By the viewer: the host should send its clip. A phone looks at its clipboard only now.
   }
   Kind kind = 1;
+  // With Copied: of what comes. Absent if it was copied just now. With Wanted: of the clip of the viewer.
+  ClipAge age = 2;
 }
 
 enum FileType {

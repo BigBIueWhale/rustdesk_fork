@@ -1,0 +1,419 @@
+//! How long ago the clip on this computer was copied.
+//!
+//! When a session begins, both computers have a clip, and the newest one wins. The viewer decides, and nothing
+//! may make it lose a newer clip to an older one of the host. No system says reliably when something was copied,
+//! so each computer names the least and the most that it can be. The host counts with the most and the viewer
+//! with the least: in doubt, the viewer keeps its clip.
+//!
+//! Clocks of two computers differ, so they tell each other ages. A clip keeps its age when it goes to another
+//! computer. Otherwise it would be younger there, and would come back after each reconnect.
+//!
+//! This notes only when the clipboard changes. It never reads what is there.
+
+use hbb_common::{
+    connection_time::BootTime,
+    message_proto::ClipAge,
+};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+/// How much older a clip has to be. It covers the way between two computers, on which a clip seems to get
+/// younger.
+const MARGIN: i64 = 5_000;
+/// A program that ends takes its clip with it. Something that keeps clips puts it back within this time.
+const TAKEOVER: i64 = 2_000;
+
+/// When something was copied, in milliseconds of `now`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Copied {
+    /// Not before that, or `None` if nobody knows.
+    earliest: Option<i64>,
+    /// Not after that.
+    latest: i64,
+}
+
+impl Copied {
+    fn at(now: i64) -> Self {
+        Self { earliest: Some(now), latest: now }
+    }
+
+    /// What another computer has said. Without an age, it was copied just now.
+    fn told(age: Option<&ClipAge>, now: i64) -> Self {
+        let before = |age: u64| now.saturating_sub(i64::try_from(age).unwrap_or(i64::MAX));
+        match age {
+            Some(age) => {
+                let latest = before(age.at_least);
+                Self { earliest: age.at_most.map(|age| before(age).min(latest)), latest }
+            }
+            None => Self::at(now),
+        }
+    }
+
+    fn age(&self, now: i64) -> ClipAge {
+        let since = |time: i64| u64::try_from(now.saturating_sub(time)).unwrap_or(0);
+        ClipAge {
+            at_least: since(self.latest),
+            at_most: self.earliest.map(since),
+            ..Default::default()
+        }
+    }
+
+    /// Whether this is newer than `other` whatever is not known of the two.
+    fn is_newer_than(&self, other: &Self) -> bool {
+        self.earliest.is_some_and(|earliest| earliest > other.latest.saturating_add(MARGIN))
+    }
+}
+
+/// What has happened to the clipboard.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Change {
+    Copied,
+    /// We have put there what `brings` was about.
+    Brought,
+    /// Something that keeps clips has it now. It may be an earlier one from its history.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    TakenOver,
+    /// Its program has ended, or has cleared the clipboard.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Gone,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Clip {
+    /// Nobody has looked.
+    Unknown,
+    /// Nothing is there. What was there last, and since when it is gone.
+    Nothing(Option<(Copied, i64)>),
+    There(Copied),
+}
+
+struct Watch {
+    clip: Clip,
+    /// What a session has brought last, and whether it is still on its way to the clipboard.
+    brought: Option<(Copied, bool)>,
+}
+
+impl Watch {
+    const fn new() -> Self {
+        Self { clip: Clip::Unknown, brought: None }
+    }
+
+    /// The listener begins. `clip` says what it has found out about the clip that is there.
+    fn begins(&mut self, clip: Clip) {
+        self.clip = clip;
+    }
+
+    fn changed(&mut self, change: Change, now: i64) {
+        let last = match self.clip {
+            Clip::There(copied) => Some(copied),
+            Clip::Nothing(Some((copied, gone))) if now.saturating_sub(gone) <= TAKEOVER => Some(copied),
+            _ => None,
+        };
+        let is_kept = change == Change::TakenOver
+            || change == Change::Copied && matches!(self.clip, Clip::Nothing(_)) && last.is_some();
+        self.clip = match change {
+            Change::Gone => Clip::Nothing(last.map(|copied| (copied, now))),
+            Change::Brought => {
+                let brought = self.brought.as_mut().map(|(copied, is_coming)| {
+                    *is_coming = false;
+                    *copied
+                });
+                Clip::There(brought.unwrap_or(Copied::at(now)))
+            }
+            // Perhaps it is not that one but a new copy, so it can be this young.
+            _ if is_kept => {
+                Clip::There(Copied { earliest: last.and_then(|copied| copied.earliest), latest: now })
+            }
+            _ => Clip::There(Copied::at(now)),
+        };
+    }
+
+    fn brings(&mut self, copied: Copied) {
+        self.brought = Some((copied, true));
+    }
+
+    /// The clip that is there, or will be in a moment.
+    fn clip(&self) -> Clip {
+        match (self.clip, self.brought) {
+            (Clip::There(there), Some((coming, true))) if coming.latest < there.latest => self.clip,
+            (_, Some((coming, true))) => Clip::There(coming),
+            _ => self.clip,
+        }
+    }
+
+    /// Whether this computer should take what the other one has. `None` stands for nothing there.
+    fn wants(&self, other: Option<Copied>) -> bool {
+        match (other, self.clip()) {
+            (None, _) | (_, Clip::Unknown) => false,
+            (Some(_), Clip::Nothing(_)) => true,
+            (Some(other), Clip::There(own)) => other.is_newer_than(&own),
+        }
+    }
+}
+
+static WATCH: Mutex<Watch> = Mutex::new(Watch::new());
+
+fn watch() -> MutexGuard<'static, Watch> {
+    WATCH.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Milliseconds since this program asked first, also those in which the computer has slept.
+fn now() -> i64 {
+    static START: OnceLock<Option<BootTime>> = OnceLock::new();
+    let start = START.get_or_init(|| BootTime::now().ok());
+    let elapsed = start.and_then(|start| start.elapsed().ok());
+    elapsed.map_or(0, |elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// The listener for changes begins. What is there now was copied at some time before.
+pub(crate) fn begins() {
+    let now = now();
+    watch().begins(Clip::There(Copied { earliest: None, latest: now }));
+}
+
+/// Nothing was there when the listener began.
+#[cfg(target_os = "linux")]
+pub(crate) fn begins_empty() {
+    watch().begins(Clip::Nothing(None));
+}
+
+/// The owner of the clip that the listener has found has said when it was copied.
+#[cfg(target_os = "linux")]
+pub(crate) fn begins_with(at_least: u64, at_most: Option<u64>) {
+    let age = ClipAge { at_least, at_most, ..Default::default() };
+    let copied = Copied::told(Some(&age), now());
+    watch().begins(Clip::There(copied));
+}
+
+/// The listener has ended, so changes go unnoticed.
+pub(crate) fn ends() {
+    watch().begins(Clip::Unknown);
+}
+
+pub(crate) fn changed(change: Change) {
+    let now = now();
+    watch().changed(change, now);
+}
+
+/// Whether a session has ever brought something, so that a change can be our own.
+pub(crate) fn has_brought() -> bool {
+    watch().brought.is_some()
+}
+
+/// What we put on the clipboard from now on is this old. Without an age, it was copied just now.
+pub(crate) fn brings(age: Option<&ClipAge>) {
+    let copied = Copied::told(age, now());
+    watch().brings(copied);
+}
+
+/// The age of the clip on this computer, or `None` if nothing is there or nobody knows.
+pub(crate) fn of_clip() -> Option<ClipAge> {
+    let now = now();
+    match watch().clip() {
+        Clip::There(copied) => Some(copied.age(now)),
+        Clip::Nothing(_) | Clip::Unknown => None,
+    }
+}
+
+/// What the viewer says of its own clip when it asks for another one. Anything is newer than nothing.
+pub(crate) fn of_own_clip() -> ClipAge {
+    let now = now();
+    match watch().clip() {
+        Clip::There(copied) => copied.age(now),
+        Clip::Nothing(_) => ClipAge { at_least: u64::MAX, ..Default::default() },
+        Clip::Unknown => ClipAge::default(),
+    }
+}
+
+/// A clip that the host has. The viewer has asked for it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HostClip(Copied);
+
+impl HostClip {
+    /// `age` comes from the host. Returns `None` if this computer should keep its own clip.
+    pub(crate) fn wanted(age: Option<&ClipAge>) -> Option<Self> {
+        let host = Copied::told(Some(age?), now());
+        watch().wants(Some(host)).then_some(Self(host))
+    }
+
+    /// Whether nothing newer was copied here since it was asked for.
+    pub(crate) fn is_still_wanted(&self) -> bool {
+        watch().wants(Some(self.0))
+    }
+
+    pub(crate) fn age(&self) -> ClipAge {
+        self.0.age(now())
+    }
+}
+
+/// "40 minutes", or `None` if nobody knows or it was just now.
+pub(crate) fn in_words(age: &ClipAge) -> Option<String> {
+    let minutes = age.at_most? / 60_000;
+    let (count, unit) = match minutes {
+        0 => return None,
+        1..=119 => (minutes, "minute"),
+        120..=2879 => (minutes / 60, "hour"),
+        _ => (minutes / (60 * 24), "day"),
+    };
+    Some(format!("{count} {unit}{}", if count == 1 { "" } else { "s" }))
+}
+
+/// Sets what the listener knows. The state belongs to the process, so tests that use it take turns.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    fn set(clip: Clip) { *watch() = Watch { clip, brought: None }; }
+
+    pub(crate) fn copied(age: i64) { set(Clip::There(Copied::at(now() - age))); }
+
+    /// The listener has begun that long ago, and something was there.
+    pub(crate) fn there_for(age: i64) { set(Clip::There(Copied { earliest: None, latest: now() - age })); }
+
+    pub(crate) fn nothing() { set(Clip::Nothing(None)); }
+
+    pub(crate) fn unknown() { set(Clip::Unknown); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MINUTE: i64 = 60_000;
+    const HOUR: i64 = 60 * MINUTE;
+
+    fn there(clip: Clip) -> Watch {
+        Watch { clip, brought: None }
+    }
+
+    fn copied(at: i64) -> Watch {
+        there(Clip::There(Copied::at(at)))
+    }
+
+    /// Whether a viewer takes the clip of a host at login. The clocks of the two have nothing in common, and
+    /// the answer needs `delay` to arrive.
+    fn takes(viewer: &Watch, host: &Watch, now: i64, delay: i64) -> bool {
+        const OTHER_CLOCK: i64 = 77 * HOUR;
+        let told = match host.clip() {
+            Clip::There(copied) => Some(copied.age(now)),
+            _ => None,
+        };
+        // As it is on the wire.
+        use hbb_common::protobuf::Message;
+        let told = told.map(|age| ClipAge::parse_from_bytes(&age.write_to_bytes().unwrap()).unwrap());
+        let mut viewer = Watch { clip: viewer.clip, brought: viewer.brought };
+        let shift = |copied: &mut Copied| {
+            copied.latest += OTHER_CLOCK;
+            copied.earliest = copied.earliest.map(|time| time + OTHER_CLOCK);
+        };
+        if let Clip::There(copied) = &mut viewer.clip { shift(copied); }
+        if let Some((copied, _)) = &mut viewer.brought { shift(copied); }
+        viewer.wants(told.map(|age| Copied::told(Some(&age), now + OTHER_CLOCK + delay)))
+    }
+
+    #[test]
+    fn the_newest_copy_wins_when_a_session_begins() {
+        let now = 10 * HOUR;
+        // Copied at the office, and at home before or after that.
+        assert!(takes(&copied(HOUR), &copied(9 * HOUR), now, 200));
+        assert!(!takes(&copied(9 * HOUR), &copied(HOUR), now, 200));
+        // Nothing can be lost at home, however old the other one is.
+        for nothing in [Clip::Nothing(None), Clip::Nothing(Some((Copied::at(HOUR), HOUR)))] {
+            assert!(takes(&there(nothing), &copied(HOUR), now, 200));
+            assert!(takes(&there(nothing), &there(Clip::There(Copied { earliest: None, latest: HOUR })), now, 200));
+            assert!(!takes(&copied(HOUR), &there(nothing), now, 200));
+            assert!(!takes(&there(nothing), &there(nothing), now, 200));
+        }
+    }
+
+    #[test]
+    fn in_doubt_the_viewer_keeps_its_clip() {
+        let now = 10 * HOUR;
+        let since_start = |start| there(Clip::There(Copied { earliest: None, latest: start }));
+        // The host does not know how old its clip is.
+        assert!(!takes(&copied(HOUR), &since_start(9 * HOUR), now, 200));
+        // The viewer has begun after its copy. It knows only that the clip is not younger than that.
+        assert!(!takes(&since_start(9 * HOUR), &copied(8 * HOUR), now, 200));
+        assert!(takes(&since_start(HOUR), &copied(8 * HOUR), now, 200));
+        // Nobody listens on one of them.
+        assert!(!takes(&there(Clip::Unknown), &copied(9 * HOUR), now, 200));
+        assert!(!takes(&copied(HOUR), &there(Clip::Unknown), now, 200));
+        // They are as good as equal.
+        for apart in [-MARGIN, 0, MARGIN] { assert!(!takes(&copied(HOUR), &copied(HOUR + apart), now, 0)); }
+    }
+
+    #[test]
+    fn a_clip_keeps_its_age_on_its_way() {
+        // Copied at home after one hour, taken to the host after two, and the session begins again after three.
+        let home = copied(HOUR);
+        let mut host = copied(HOUR / 2);
+        host.brings(Copied::told(Some(&Copied::at(HOUR).age(2 * HOUR)), 2 * HOUR + 900));
+        // Before it is on the clipboard, and then.
+        assert!(!takes(&home, &host, 3 * HOUR, 900));
+        host.changed(Change::Brought, 2 * HOUR + 5 * MINUTE);
+        assert!(!takes(&home, &host, 3 * HOUR, 900) && !takes(&host, &home, 3 * HOUR, 900));
+        // Meanwhile something else was copied at one of them.
+        let mut newer = copied(0);
+        newer.changed(Change::Copied, 2 * HOUR + 10 * MINUTE);
+        assert!(takes(&home, &newer, 3 * HOUR, 900) && !takes(&newer, &host, 3 * HOUR, 900));
+        // From a first host to the viewer, and not on to a second one that has something newer.
+        let mut viewer = copied(0);
+        viewer.brings(Copied::told(Some(&Copied::at(HOUR).age(3 * HOUR)), 3 * HOUR));
+        viewer.changed(Change::Brought, 3 * HOUR);
+        assert!(takes(&viewer, &newer, 3 * HOUR, 200));
+    }
+
+    #[test]
+    fn who_keeps_a_clip_does_not_make_it_younger() {
+        let now = 10 * HOUR;
+        let age = |watch: &Watch| match watch.clip() {
+            Clip::There(copied) => copied.age(now),
+            clip => panic!("{clip:?}"),
+        };
+        // Its program ends, and the desktop puts it back.
+        let mut kept = copied(HOUR);
+        kept.changed(Change::Gone, 9 * HOUR);
+        assert_eq!(kept.clip, Clip::Nothing(Some((Copied::at(HOUR), 9 * HOUR))));
+        kept.changed(Change::Copied, 9 * HOUR + 300);
+        assert_eq!(age(&kept).at_most, Some(9 * HOUR as u64));
+        // As far as this computer knows, it can also be a new copy.
+        assert_eq!(age(&kept).at_least, HOUR as u64 - 300);
+        // A manager that takes it at once does the same.
+        let mut managed = copied(HOUR);
+        managed.changed(Change::TakenOver, 9 * HOUR);
+        assert_eq!((age(&managed).at_most, age(&managed).at_least), (Some(9 * HOUR as u64), HOUR as u64));
+        // Somebody copies something later.
+        for watch in [&mut kept, &mut managed] {
+            watch.changed(Change::Copied, 9 * HOUR + MINUTE);
+            assert_eq!(age(watch).at_most, Some((HOUR - MINUTE) as u64));
+        }
+        let mut cleared = copied(HOUR);
+        cleared.changed(Change::Gone, 2 * HOUR);
+        cleared.changed(Change::Copied, 2 * HOUR + TAKEOVER + 1);
+        assert_eq!(age(&cleared).at_most, Some((8 * HOUR - TAKEOVER - 1) as u64));
+        // What was there before the listener began stays unknown.
+        let mut unknown = there(Clip::There(Copied { earliest: None, latest: HOUR }));
+        unknown.changed(Change::TakenOver, 2 * HOUR);
+        assert_eq!(age(&unknown).at_most, None);
+    }
+
+    #[test]
+    fn a_hostile_age_does_no_harm() {
+        let now = HOUR;
+        for (at_least, at_most) in [(0, Some(u64::MAX)), (u64::MAX, Some(0)), (u64::MAX, None), (u64::MAX, Some(u64::MAX))] {
+            let copied = Copied::told(Some(&ClipAge { at_least, at_most, ..Default::default() }), now);
+            assert!(copied.earliest.map_or(true, |earliest| earliest <= copied.latest) && copied.latest <= now);
+            copied.age(i64::MAX);
+            copied.is_newer_than(&copied);
+        }
+    }
+
+    #[test]
+    fn an_age_is_told_in_words() {
+        let words = |minutes: u64| in_words(&ClipAge { at_most: Some(minutes * 60_000), ..Default::default() });
+        for (minutes, expected) in [(1, "1 minute"), (40, "40 minutes"), (119, "119 minutes"), (120, "2 hours"),
+            (47 * 60, "47 hours"), (48 * 60, "2 days")] {
+            assert_eq!(words(minutes).as_deref(), Some(expected));
+        }
+        assert_eq!((words(0), in_words(&ClipAge::default())), (None, None));
+    }
+}

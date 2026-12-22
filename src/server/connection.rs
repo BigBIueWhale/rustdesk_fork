@@ -4781,6 +4781,8 @@ pub struct Connection {
     clipboard_writes: ClipboardWriteOwner,
     clips_out: wire::Outbox,
     clips_in: wire::Inbox,
+    /// Of the copy that the viewer has announced. `None` stands for just now.
+    age_of_copy: Option<ClipAge>,
     /// What a paste of the viewer waits for.
     clip_gate: Gate,
     audio: bool,
@@ -6361,6 +6363,7 @@ impl Connection {
             clipboard_writes: ClipboardWriteOwner::controlled(),
             clips_out: Default::default(),
             clips_in: wire::Inbox::new(clip_gate.clone()),
+            age_of_copy: None,
             clip_gate,
             audio: Self::permission(keys::OPTION_ENABLE_AUDIO, &control_permissions),
             // to-do: make sure is the option correct here
@@ -6854,6 +6857,10 @@ impl Connection {
                                     #[cfg(target_os = "android")]
                                     if wire::tells_of_copy(&msg_in) && conn.can_sub_clipboard_service() {
                                         crate::clipboard::android_host::viewer_copied();
+                                    }
+                                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                                    if let Some(age) = wire::age_of_copy(&msg_in) {
+                                        conn.age_of_copy = age;
                                     }
                                     // Parts of a clip or a list of files. Together they are a message
                                     // like every other.
@@ -7916,6 +7923,10 @@ impl Connection {
             clipboard_parts_version: wire::CLIPBOARD_PARTS_VERSION,
             ..Default::default()
         };
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if auth_conn_type == AuthConnType::Remote && self.can_sub_clipboard_service() {
+            pi.clipboard_age = super::clipboard_service::age_of_clip().into();
+        }
 
         #[cfg(not(target_os = "android"))]
         {
@@ -8411,6 +8422,28 @@ impl Connection {
             self.clips_out.send(&message, &mut self.stream).await?;
         }
         Ok(())
+    }
+
+    /// The viewer wants the clip that was here before it came.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    async fn answer_with_clip(&mut self) {
+        if !self.is_authed_remote_conn() || !self.can_sub_clipboard_service() || !self.services_subed {
+            self.send(wire::news(clipboard_news::Kind::Nothing)).await;
+            return;
+        }
+        // It may take a while.
+        self.send(wire::news(clipboard_news::Kind::Copied)).await;
+        #[cfg(target_os = "windows")]
+        if self.file_transfer_enabled() && crate::clipboard::has_local_files() {
+            // The connection manager has the files, and announces them like a new copy.
+            self.send_to_cm(ipc::Data::AnnounceCopiedFiles).await;
+            return;
+        }
+        #[cfg(feature = "unix-file-copy-paste")]
+        let files = self.can_sub_file_clipboard_service() && crate::is_support_file_copy_paste(&self.lr.version);
+        #[cfg(not(feature = "unix-file-copy-paste"))]
+        let files = false;
+        super::clipboard_service::answer_with_clip(self.inner.id(), files);
     }
 
     /// Whether this computer asks for the list of files at once when the viewer has copied some.
@@ -9631,13 +9664,21 @@ impl Connection {
                     if news.kind.enum_value() == Ok(clipboard_news::Kind::Wanted) =>
                 {
                     if self.is_authed_remote_conn() && self.can_sub_clipboard_service() {
-                        crate::clipboard::android_host::look();
+                        crate::clipboard::android_host::look(news.age.as_ref());
                     }
+                }
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                Some(message::Union::ClipboardNews(news))
+                    if news.kind.enum_value() == Ok(clipboard_news::Kind::Wanted) =>
+                {
+                    self.answer_with_clip().await;
                 }
                 Some(message::Union::Clipboard(cb)) => {
                     // R-S19: the host clipboard is Remote-only. Only a Remote session keeps
                     // self.clipboard, and this sink also checks the type itself.
                     if self.clipboard && self.is_authed_remote_conn() {
+                        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                        crate::clipboard::age::brings(self.age_of_copy.take().as_ref());
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         self.clipboard_writes
                             .writer()
@@ -9657,6 +9698,7 @@ impl Connection {
                     // R-S19: host clipboard-TEXT write is Remote-only (see the Clipboard arm above).
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     if self.clipboard && self.is_authed_remote_conn() {
+                        crate::clipboard::age::brings(self.age_of_copy.take().as_ref());
                         self.clipboard_writes
                             .writer()
                             .update_controlled(_mcb.clipboards);
@@ -9681,6 +9723,7 @@ impl Connection {
                             && self.clipboard_enabled()
                             && self.file_transfer_enabled()
                         {
+                            crate::clipboard::age::brings(self.age_of_copy.take().as_ref());
                             crate::clipboard::files_were_copied();
                         }
                         // R-S19: only a Remote session exchanges files with the Windows clipboard; the

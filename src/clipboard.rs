@@ -7,6 +7,8 @@ use hbb_common::{log, message_proto::*};
 use hbb_common::{bail, ResultType};
 #[cfg(not(target_os = "android"))]
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(not(target_os = "android"))]
+pub(crate) mod age;
 #[cfg(any(target_os = "android", test))]
 mod android_clip;
 #[cfg(target_os = "android")]
@@ -336,6 +338,19 @@ pub fn check_clipboard(
     let (msg, _) = read_clipboard_message(ctx, side, force)?;
     found_copy(None);
     Some(msg)
+}
+
+/// The clip that is here, whoever has copied it, for a viewer that asks for it.
+#[cfg(not(any(target_os = "android", target_os = "windows")))]
+pub(crate) fn read_for_viewer(ctx: &mut Option<ClipboardContext>) -> Option<Message> {
+    read_clipboard_message(ctx, ClipboardSide::Host, true).map(|(msg, _)| msg)
+}
+
+/// Whether files of this computer are on the clipboard. This reads nothing.
+#[cfg(target_os = "windows")]
+pub(crate) fn has_local_files() -> bool {
+    use winapi::um::winuser::{IsClipboardFormatAvailable, CF_HDROP};
+    unsafe { IsClipboardFormatAvailable(CF_HDROP) != 0 }
 }
 
 #[cfg(target_os = "linux")]
@@ -847,6 +862,7 @@ fn mark_as_sensitive(data: &mut Vec<ClipboardData>) {
 pub(crate) fn copy_secret(text: String) -> ResultType<()> {
     let mut data = vec![ClipboardData::Text(text)];
     mark_as_sensitive(&mut data);
+    age::brings(None);
     let mut ctx = CLIPBOARD_CTX.lock().unwrap();
     let _lock = ARBOARD_MTX.lock().unwrap();
     if ctx.is_none() {
@@ -997,6 +1013,7 @@ fn handle_clipboard_update_request(copy: u64, request: ClipboardUpdateRequest) {
             owner,
         } => update_clipboard_(multi_clipboards, side, &owner, copy),
         ClipboardUpdateRequest::SetScreenshot { png, completion } => {
+            age::brings(None);
             let result = set_native_clipboard_data(
                 vec![ClipboardData::Image(arboard::ImageData::png(
                     png.to_vec().into(),
@@ -1566,6 +1583,7 @@ pub mod clipboard_listener {
     use clipboard_master::{Master, Shutdown};
     #[cfg(target_os = "linux")]
     use self::linux::{Master, Shutdown};
+    use super::age::{self, Change};
     use hbb_common::{bail, log, ResultType};
     use std::{
         collections::HashMap,
@@ -1583,7 +1601,7 @@ pub mod clipboard_listener {
 
     #[cfg(target_os = "linux")]
     mod linux {
-        use super::{CallbackResult, ClipboardHandler};
+        use super::{age::{self, Change}, change_by_somebody, CallbackResult, ClipboardHandler};
         use hbb_common::{libc, platform::x11_display::unix_display_name};
         use std::{
             cell::Cell,
@@ -1598,9 +1616,10 @@ pub mod clipboard_listener {
             connection::Connection,
             protocol::{
                 xfixes,
-                xproto::{ConnectionExt, CreateWindowAux, WindowClass},
+                xproto::{AtomEnum, ConnectionExt, CreateWindowAux, EventMask, PropMode, WindowClass},
                 Event,
             },
+            errors::ConnectionError,
             reexports::x11rb_protocol::{parse_display::{self, ConnectAddress}, xauth},
             rust_connection::{DefaultStream, PollMode, RustConnection, Stream},
             utils::RawFdContainer,
@@ -1637,6 +1656,7 @@ pub mod clipboard_listener {
 
         pub struct X11Master<H> {
             connection: RustConnection<NativeStream>,
+            root: u32,
             window: u32,
             selection: u32,
             handler: H,
@@ -1888,7 +1908,7 @@ pub mod clipboard_listener {
                 }
                 let window = connection.generate_id().map_err(native_error)?;
                 connection.create_window(0, window, root, 0, 0, 1, 1, 0,
-                    WindowClass::INPUT_ONLY, 0, &CreateWindowAux::new())
+                    WindowClass::INPUT_ONLY, 0, &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE))
                     .map_err(native_error)?.check().map_err(native_error)?;
                 let selection = connection.intern_atom(false, b"CLIPBOARD")
                     .map_err(native_error)?.reply().map_err(native_error)?.atom;
@@ -1900,7 +1920,7 @@ pub mod clipboard_listener {
                 connection.stream().check_live()?;
                 connection.stream().startup_deadline.set(None);
                 let (sender, receiver) = mpsc::sync_channel(0);
-                Ok(Self::X11(X11Master { connection, window, selection, handler, sender, receiver }))
+                Ok(Self::X11(X11Master { connection, root, window, selection, handler, sender, receiver }))
             }
 
             pub fn shutdown_channel(&self) -> Shutdown {
@@ -1918,8 +1938,129 @@ pub mod clipboard_listener {
             }
         }
 
+        /// How long this computer has slept since it was started. The clock of the X server stood still then.
+        fn slept() -> Option<u64> {
+            let millis = |clock| {
+                let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+                let is_read = unsafe { libc::clock_gettime(clock, &mut time) } == 0;
+                is_read.then(|| time.tv_sec as u64 * 1000 + time.tv_nsec as u64 / 1_000_000)
+            };
+            let awake = millis(libc::CLOCK_MONOTONIC)?;
+            Some(millis(libc::CLOCK_BOOTTIME)?.saturating_sub(awake))
+        }
+
+        /// What the owner of the clipboard has said.
+        enum Since {
+            Ago(u32),
+            Silence,
+            /// It is not the owner any more.
+            Changed(xfixes::SelectionNotifyEvent),
+        }
+
         impl<H: ClipboardHandler> X11Master<H> {
+            fn atom(&self, name: &str) -> io::Result<u32> {
+                let atom = self.connection.intern_atom(false, name.as_bytes()).map_err(native_error)?;
+                Ok(atom.reply().map_err(native_error)?.atom)
+            }
+
+            /// Whether the program that has `window` keeps the clips of others: a clipboard manager, or the desktop.
+            fn keeps_clips(&self, window: u32) -> io::Result<bool> {
+                let manager = self.connection.get_selection_owner(self.atom("CLIPBOARD_MANAGER")?).map_err(native_error)?
+                    .reply().map_err(native_error)?.owner;
+                let desktop = self.connection.get_property(false, self.root, self.atom("_NET_SUPPORTING_WM_CHECK")?,
+                    AtomEnum::WINDOW, 0, 1).map_err(native_error)?.reply().map_err(native_error)?;
+                let desktop = desktop.value32().and_then(|mut windows| windows.next()).unwrap_or(0);
+                // The upper bits of the name of a window belong to its program.
+                let program = |window: u32| window & !self.connection.setup().resource_id_mask;
+                Ok([manager, desktop].into_iter().any(|keeper| keeper != 0 && program(keeper) == program(window)))
+            }
+
+            /// Finds out since when the clipboard has what is there now. Only its owner knows that, and not every
+            /// program says it. Returns a change that has happened meanwhile.
+            fn look_back(&mut self) -> io::Result<Option<xfixes::SelectionNotifyEvent>> {
+                let owner = self.connection.get_selection_owner(self.selection).map_err(native_error)?
+                    .reply().map_err(native_error)?.owner;
+                if owner == 0 {
+                    age::begins_empty();
+                    return Ok(None);
+                }
+                // The user may copy something meanwhile, so this must not take long.
+                self.connection.stream().startup_deadline.set(Some(Instant::now() + Duration::from_millis(500)));
+                let since = self.ask_owner();
+                self.connection.stream().startup_deadline.set(None);
+                match since {
+                    Ok(Since::Ago(millis)) => {
+                        let at_least = u64::from(millis);
+                        // It may have taken the clip from a program that has ended.
+                        let at_most = if self.keeps_clips(owner)? { None } else { slept().map(|slept| at_least + slept) };
+                        age::begins_with(at_least, at_most);
+                    }
+                    Ok(Since::Changed(event)) => return Ok(Some(event)),
+                    Ok(Since::Silence) => {}
+                    Err(ConnectionError::IoError(error)) if error.kind() == io::ErrorKind::TimedOut => {}
+                    Err(error) => return Err(native_error(error)),
+                }
+                Ok(None)
+            }
+
+            fn ask_owner(&self) -> Result<Since, ConnectionError> {
+                let connection = &self.connection;
+                let atom = |name: &str| -> Result<Option<u32>, ConnectionError> {
+                    match connection.intern_atom(false, name.as_bytes())?.reply() {
+                        Ok(reply) => Ok(Some(reply.atom)),
+                        Err(x11rb_listener::errors::ReplyError::ConnectionError(error)) => Err(error),
+                        Err(_) => Ok(None),
+                    }
+                };
+                let (Some(timestamp), Some(answer), Some(clock)) =
+                    (atom("TIMESTAMP")?, atom("RUSTDESK_SINCE")?, atom("RUSTDESK_CLOCK")?) else { return Ok(Since::Silence) };
+                connection.convert_selection(self.window, self.selection, timestamp, answer, 0u32)?;
+                let mut since = None;
+                loop {
+                    match connection.wait_for_event()? {
+                        Event::XfixesSelectionNotify(event)
+                            if event.window == self.window && event.selection == self.selection =>
+                        {
+                            return Ok(Since::Changed(event));
+                        }
+                        Event::SelectionNotify(event) if event.requestor == self.window => {
+                            if event.property != answer { return Ok(Since::Silence); }
+                            let value = match connection.get_property(true, self.window, answer, AtomEnum::ANY, 0, 1)?.reply() {
+                                Ok(reply) => reply.value32().and_then(|mut values| values.next()),
+                                Err(x11rb_listener::errors::ReplyError::ConnectionError(error)) => return Err(error),
+                                Err(_) => None,
+                            };
+                            // Zero is no time, but means "now".
+                            let Some(value) = value.filter(|value| *value != 0) else { return Ok(Since::Silence) };
+                            since = Some(value);
+                            // Such a change says what the clock of the server shows.
+                            connection.change_property(PropMode::APPEND, self.window, clock, AtomEnum::STRING, 8, 0, &[])?;
+                        }
+                        Event::PropertyNotify(event) if event.window == self.window && event.atom == clock => {
+                            let Some(since) = since else { continue };
+                            let ago = event.time.wrapping_sub(since);
+                            // The clock begins again after 49 days.
+                            return Ok(if ago <= i32::MAX as u32 { Since::Ago(ago) } else { Since::Silence });
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            fn note(&self, event: &xfixes::SelectionNotifyEvent) -> io::Result<()> {
+                let change = if event.owner == 0 || event.subtype != xfixes::SelectionEvent::SET_SELECTION_OWNER {
+                    Change::Gone
+                } else if self.keeps_clips(event.owner)? {
+                    Change::TakenOver
+                } else {
+                    change_by_somebody()
+                };
+                age::changed(change);
+                Ok(())
+            }
+
             fn run(&mut self) -> io::Result<()> {
+                let mut found = self.look_back()?;
                 loop {
                     // Continuous native traffic must not starve exact shutdown.
                     match self.receiver.try_recv() {
@@ -1928,12 +2069,16 @@ pub mod clipboard_listener {
                     }
                     // Waits in the stream, which looks for the shutdown while it does. The user may paste
                     // right after the copy, so a change must not go unnoticed for half a second.
-                    let event = self.connection.wait_for_event();
+                    let event = match found.take() {
+                        Some(event) => Ok(Event::XfixesSelectionNotify(event)),
+                        None => self.connection.wait_for_event(),
+                    };
                     if self.connection.stream().stopped.load(Ordering::Acquire) { return Ok(()); }
                     match event.map_err(native_error)? {
                         Event::XfixesSelectionNotify(event)
                             if event.window == self.window && event.selection == self.selection =>
                         {
+                            self.note(&event)?;
                             match self.handler.on_clipboard_change() {
                                 CallbackResult::Next => {},
                                 CallbackResult::Stop => return Ok(()),
@@ -2087,6 +2232,47 @@ pub mod clipboard_listener {
         subscribers: Subscribers,
     }
 
+    /// Whether a clip that has just come to the clipboard is one that we have put there.
+    fn change_by_somebody() -> Change {
+        static CTX: Mutex<Option<crate::clipboard::ClipboardContext>> = Mutex::new(None);
+        // The question needs a connection of its own on Linux, so it is asked only if we can have been that.
+        let is_ours = age::has_brought()
+            && crate::clipboard::is_set_by_us(&mut CTX.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        if is_ours { Change::Brought } else { Change::Copied }
+    }
+
+    /// The listener for X11 finds out more about a change itself.
+    fn is_x11() -> bool {
+        cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_none()
+    }
+
+    /// Keeps a listener running, so that this program knows how old a clip is when a session begins. It only
+    /// notes when something changes.
+    pub(crate) fn watch() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        const LONGEST_PAUSE: Duration = Duration::from_secs(300);
+        let work = || {
+            let mut pause = Duration::from_secs(1);
+            loop {
+                match subscribe("clip-age".to_owned()) {
+                    Ok((_subscription, receiver)) => {
+                        pause = Duration::from_secs(1);
+                        while matches!(receiver.recv_timeout(LONGEST_PAUSE), None | Some(CallbackResult::Next)) {}
+                    }
+                    // There may be no display yet.
+                    Err(error) => log::debug!("nobody watches the clipboard: {error}"),
+                }
+                std::thread::sleep(pause);
+                pause = LONGEST_PAUSE.min(pause * 2);
+            }
+        };
+        ONCE.call_once(|| {
+            if let Err(error) = std::thread::Builder::new().name("rustdesk-clip-age".to_owned()).spawn(work) {
+                log::error!("nobody watches the clipboard: {error}");
+            }
+        });
+    }
+
     static CHANGES: AtomicU64 = AtomicU64::new(0);
 
     /// How often the clipboard has changed. Every change also wakes the subscribers.
@@ -2096,6 +2282,9 @@ pub mod clipboard_listener {
 
     impl ClipboardHandler for Handler {
         fn on_clipboard_change(&mut self) -> CallbackResult {
+            if !is_x11() {
+                age::changed(change_by_somebody());
+            }
             CHANGES.fetch_add(1, Ordering::Relaxed);
             let mut registry = self.subscribers.lock().unwrap();
             if registry.terminal.is_some() {
@@ -2323,7 +2512,10 @@ pub mod clipboard_listener {
                         return;
                     }
                     log::debug!("Clipboard listener started");
-                    if let Err(err) = master.run() {
+                    age::begins();
+                    let result = master.run();
+                    age::ends();
+                    if let Err(err) = result {
                         log::error!("Failed to run clipboard listener: {}", err);
                         notify_subscribers_terminal(
                             &subscribers,

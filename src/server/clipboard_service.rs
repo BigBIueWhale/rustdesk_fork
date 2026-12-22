@@ -1,5 +1,5 @@
 use super::*;
-use crate::clipboard::clipboard_listener;
+use crate::clipboard::{clipboard_listener, wire};
 pub use crate::clipboard::{ClipboardContext, ClipboardSide};
 pub use crate::clipboard::{CLIPBOARD_INTERVAL as INTERVAL, CLIPBOARD_NAME as NAME};
 #[cfg(windows)]
@@ -12,9 +12,26 @@ pub use crate::{
 #[cfg(all(feature = "unix-file-copy-paste", target_os = "linux"))]
 use clipboard::platform::unix::fuse::{init_fuse_context, uninit_fuse_context};
 use clipboard_master::CallbackResult;
-use std::{io, time::Duration};
+use std::{io, sync::Mutex, time::Duration};
 #[cfg(windows)]
 use tokio::runtime::Runtime;
+
+/// The viewers that have asked for the clip that is on this computer, and whether they may have files.
+static WANTED: Mutex<Vec<(i32, bool)>> = Mutex::new(Vec::new());
+
+/// A viewer asks for the clip that was here when it came, because it has an older one or none. The thread of
+/// the clipboard answers with the clip or with "nothing": a program can take a while to give its clip.
+pub(super) fn answer_with_clip(conn_id: i32, files: bool) {
+    let mut wanted = WANTED.lock().unwrap();
+    // One answer is enough for somebody who asks again and again.
+    wanted.retain(|(id, _)| *id != conn_id);
+    wanted.push((conn_id, files));
+}
+
+/// How old the clip is that a viewer can ask for. What was copied at the login screen belongs to nobody.
+pub(super) fn age_of_clip() -> Option<ClipAge> {
+    crate::clipboard::age::of_clip().filter(|_| !crate::platform::is_login_screen())
+}
 
 struct Handler {
     ctx: Option<ClipboardContext>,
@@ -31,6 +48,17 @@ pub fn new(name: String) -> GenericService {
 }
 
 fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
+    let result = follow_clipboard(&sp);
+    // Without a clipboard there is no clip, and a viewer that waits for it can send its own.
+    if sp.name() == NAME {
+        for (conn_id, _) in std::mem::take(&mut *WANTED.lock().unwrap()) {
+            sp.send_to(wire::news(clipboard_news::Kind::Nothing), conn_id);
+        }
+    }
+    result
+}
+
+fn follow_clipboard(sp: &EmptyExtraFieldService) -> ResultType<()> {
     #[cfg(all(feature = "unix-file-copy-paste", target_os = "linux"))]
     let _fuse_call_on_ret = {
         if sp.name() == FILE_NAME {
@@ -63,7 +91,7 @@ fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
                     handler.check_clipboard_file();
                     continue;
                 }
-                if let Some(msg) = handler.get_clipboard_msg(&sp) {
+                if let Some(msg) = handler.get_clipboard_msg(sp) {
                     sp.send(msg);
                 }
             }
@@ -75,6 +103,11 @@ fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
                 bail!("Clipboard listener stopped with error: {}", err);
             }
             None => {}
+        }
+        if sp.name() == NAME {
+            for (conn_id, files) in std::mem::take(&mut *WANTED.lock().unwrap()) {
+                handler.answer(sp, conn_id, files);
+            }
         }
     }
 
@@ -90,6 +123,39 @@ fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
 // removed — nothing self-injects clipboard text any more, so there is no echo to suppress.
 
 impl Handler {
+    fn answer(&mut self, sp: &GenericService, conn_id: i32, _files: bool) {
+        #[cfg(feature = "unix-file-copy-paste")]
+        if _files && self.announce_files_to(conn_id) {
+            return;
+        }
+        #[cfg(not(target_os = "windows"))]
+        // Also what another viewer has brought here.
+        let clip = crate::clipboard::read_for_viewer(&mut self.ctx);
+        #[cfg(target_os = "windows")]
+        let clip = self.read_clip_for(sp, |id| id == conn_id);
+        sp.send_to(clip.unwrap_or_else(|| wire::news(clipboard_news::Kind::Nothing)), conn_id);
+    }
+
+    #[cfg(feature = "unix-file-copy-paste")]
+    fn announce_files_to(&mut self, conn_id: i32) -> bool {
+        let urls = check_clipboard_files(&mut self.ctx, ClipboardSide::Host, false).unwrap_or_default();
+        #[cfg(target_os = "macos")]
+        if crate::clipboard::is_file_url_set_by_rustdesk(&urls) {
+            return false;
+        }
+        if urls.is_empty() {
+            return false;
+        }
+        match clipboard::platform::unix::serv_files::list_local_files(&urls) {
+            Ok(files) => clipboard::announce_files(conn_id, files, unix_file_clip::get_format_list()),
+            Err(error) => {
+                log::error!("the files that a viewer wants cannot be listed: {error}");
+                return false;
+            }
+        }
+        true
+    }
+
     #[cfg(feature = "unix-file-copy-paste")]
     fn check_clipboard_file(&mut self) {
         let changes = clipboard_listener::changes();
@@ -123,8 +189,30 @@ impl Handler {
         let _ = sp;
 
         #[cfg(target_os = "windows")]
+        return self.read_clip_for(sp, |_| true);
+
+        #[cfg(target_os = "linux")]
+        {
+            // R-X13 (§8): the should_skip_wayland_clipboard_sync echo-suppression filter (which
+            // skipped syncing clipboard text the server had just INJECTED via the Wayland uinput
+            // clipboard-paste input) is removed — the uinput injection is excised, so nothing
+            // self-injects to echo-suppress, and on the pinned-X11 fork the filter already returned
+            // false (the is_x11 early-return). Peek + sync the host clipboard unconditionally.
+            crate::clipboard::peek_clipboard(&mut self.ctx, ClipboardSide::Host, false)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            crate::clipboard::check_clipboard(&mut self.ctx, ClipboardSide::Host, false)
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+        None
+    }
+
+    /// Reads the clip with the rights of one of the connections for which `is_reader` holds.
+    #[cfg(target_os = "windows")]
+    fn read_clip_for(&mut self, sp: &GenericService, is_reader: impl Fn(i32) -> bool) -> Option<Message> {
         if crate::common::is_server() && crate::platform::is_root() {
-            let Some(authority) = sp.cm_clipboard_authorities().into_iter().next() else {
+            let Some(authority) = sp.cm_clipboard_authorities().into_iter().find(|authority| is_reader(authority.id)) else {
                 log::warn!("No subscribed CM clipboard authority available");
                 return None;
             };
@@ -149,20 +237,7 @@ impl Handler {
             }
             return None;
         }
-
-        #[cfg(target_os = "linux")]
-        {
-            // R-X13 (§8): the should_skip_wayland_clipboard_sync echo-suppression filter (which
-            // skipped syncing clipboard text the server had just INJECTED via the Wayland uinput
-            // clipboard-paste input) is removed — the uinput injection is excised, so nothing
-            // self-injects to echo-suppress, and on the pinned-X11 fork the filter already returned
-            // false (the is_x11 early-return). Peek + sync the host clipboard unconditionally.
-            crate::clipboard::peek_clipboard(&mut self.ctx, ClipboardSide::Host, false)
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            crate::clipboard::check_clipboard(&mut self.ctx, ClipboardSide::Host, false)
-        }
+        crate::clipboard::check_clipboard(&mut self.ctx, ClipboardSide::Host, false)
     }
 
     #[cfg(windows)]
@@ -230,5 +305,43 @@ fn authorized_clipboard_non_file_request(authority: &ipc::CmClipboardAuthority) 
         id: authority.id,
         conn_type: authority.conn_type,
         cm_auth_token: authority.cm_auth_token.clone(),
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::{clipboard::age, server::connection::ControlEgressItem};
+    use hbb_common::futures::FutureExt;
+
+    /// There is no clipboard where this runs.
+    #[test]
+    fn a_viewer_that_asks_gets_an_answer_and_nobody_else() {
+        let service = EmptyExtraFieldService::new(NAME.to_owned(), false);
+        let mut receivers = Vec::new();
+        for id in [31, 32] {
+            let (sender, receiver) = crate::server::connection::control_egress_channel();
+            service.on_subscribe(ConnInner::new(id, Some(sender), None));
+            receivers.push(receiver);
+        }
+        for _ in 0..3 { answer_with_clip(32, true); }
+        std::env::set_var("DISPLAY", ":nowhere");
+        assert!(run(service.clone()).is_err());
+        let mut sent = |index: usize| receivers[index].recv().now_or_never().flatten();
+        assert!(sent(0).is_none());
+        assert!(matches!(sent(1), Some(ControlEgressItem::Message(answer)) if wire::is_nothing(&answer)));
+        assert!(sent(1).is_none());
+        assert!(WANTED.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_host_names_the_age_of_its_clip() {
+        age::testing::nothing();
+        assert!(age_of_clip().is_none());
+        age::testing::copied(3_600_000);
+        let age = age_of_clip().unwrap();
+        assert!((3_600_000..3_605_000).contains(&age.at_least) && age.at_most == Some(age.at_least));
+        age::testing::unknown();
+        assert!(age_of_clip().is_none());
     }
 }

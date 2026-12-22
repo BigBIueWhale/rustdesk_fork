@@ -954,6 +954,9 @@ impl<T: InvokeUiSession> Session<T> {
     pub fn ask_for_phone_clip(&self) {
         let is_phone = self.peer_platform() == whoami::Platform::Android.to_string();
         if is_phone && self.lc.read().unwrap().text_clipboard_allowed() {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            let wanted = crate::clipboard::wire::wanted(crate::clipboard::age::of_own_clip());
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             let wanted = crate::clipboard::wire::news(clipboard_news::Kind::Wanted);
             self.send(Data::Message(wanted));
         }

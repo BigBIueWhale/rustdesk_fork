@@ -789,7 +789,7 @@ measured.
   That is done by hand.
 - The patched Flutter engine for Linux is not built with the present Flutter version, so the package uses the stock one. Its faults
   are listed under "Windows of the program".
-- Nobody but us has built the programs yet. The images with the compilers are not published; others can make images of their own, but
+- As far as we know, nobody but us has built the programs yet. The images with the compilers are not published; others can make images of their own, but
   nobody has compared what comes out ([how](scripts/README.md#the-images-with-the-compilers)).
 - The older downloads have no record of where their pin comes from.
 - The Android app has an old target SDK (33).

@@ -12971,42 +12971,36 @@ sandbox implementation and checker-repair history remain in Git.
 - **Desktop GPU texture-upload display** — #2b-adjacent native viewer surface
   (`texture_rgba_renderer`), restored 2026-06-28 (f0b9966 revert); accepted
   alongside #2b — already-validated pixels, no parser, viewer/desktop-only.
-- **Clip ownership in viewers, Java calls and controlled input on Android (R-S11ec, R-S11ei, R-S19) — Android
+- **The clipboard of the Android viewer, Java calls and controlled input on Android (R-S11ec, R-S11ei, R-S19) — Android
   corrected in source, desktop viewers OPEN; Rust unit tests and a Linux type-check of the JNI code pass; not
   compiled for Android, no Kotlin compiled, no device evidence.** Findings 1, 3, 5, 7 and 12 of the Android audit of
   2026-12-22; the audit journal has the derivation.
-  - *Whose a clip is.* A host received text that was copied before its login, such as the password that was needed for
-    another host. `src/clipboard/viewer_clip.rs` now owns the decision. A session is one connection round that is
-    logged in and whose permissions allow text; `text_clipboard_allowed`, which the desktop uses too, refuses view-only
-    mode. It gets only
-    clips copied after it opened, through the command channel of that round, and a waiting clip is dropped when the
-    round or the permission ends. A clip that was read or refused for one session is old for all. Kotlin keeps no
-    clip and reads the content only when Rust asks for it. Clips marked sensitive, and clips that a peer put on the
-    phone, are never sent unasked; "Send clipboard keystrokes" still sends any clip, because there the user names
-    the session and the moment. What the user copies while a session is open belongs to that session, also an
-    unmarked password for another host.
+  - *Which session gets a clip.* The clip on the phone goes to every session that is logged in and has its clipboard
+    on, whenever it was copied: when the session opens and when the user returns to the app.
+    `src/clipboard/viewer_clip.rs` decides this. The first version (`adfa45d5`) refused a clip that was copied before
+    the login and one that its app marks as sensitive. That took away ordinary uses. All it
+    prevented was that a compromised remote computer sees the last clip. ACCEPTED: it sees that clip, as in every
+    release, and everything that the user types or pastes there. A clip that a peer put on the phone does not go back
+    through the connection that it came from. After a reconnect, a clip goes out again by itself if it was handed over
+    within 45 seconds before the old connection ended; the viewer notices a dead connection after 30.
+  - *Sensitive clips.* `Clipboard.sensitive` in `message.proto` carries the mark in both directions. Each system has
+    its own form of it (`SENSITIVE_MARK` in `src/clipboard.rs`, `EXTRA_IS_SENSITIVE` on Android). Older peers ignore
+    the field, and paste works with them as before.
   - *Java calls.* `call_java` in `libs/scrap/src/android/ffi.rs` makes every call into Java. It frees
     the local references of each call and turns an exception into an error. Before, an exception ended the process or
     made every later call on that thread fail, including the removal of a connection, which left capture running.
-    A peer's clip above 512 KiB is refused: text and HTML together as Android writes them, and 4 KiB for everything
-    else. The user is told, at most every 30 seconds.
+    A peer's text above 1 MiB can never fit into Android's Binder buffer and is refused. A smaller one is tried, and if
+    text and HTML do not fit together, the text alone. The user is told about a failure, at most every 30 seconds.
   - *Input.* Characters are validated in `validate_key_input` for every mode. Pointer coordinates are clamped to
     the screen before JNI and once more where touch movements add up. Viewers send no position with a button, so
     each connection keeps the newest one that its peer sent, injected or not, and every event carries it. An event
     that fails is dropped inside the queue. The search through another app's accessibility nodes is bounded in
     requests, depth and time. No Kotlin code logs typed text or node contents any more.
-  - *Residual.* A clip that the user copies while the connection is dying is lost: the round that it belonged to
-    has ended, and it is older than the next one. DECIDED: a reconnect of the same UI session to the same host keeps
-    its `after` time. The desktop clip owner's slice implements that for every viewer.
-    An app or a synchronized clipboard that puts older content back gives it a new time. A password that was copied
-    elsewhere before the login can therefore still be sent, unless it is marked sensitive.
-    The copy time decides, so the system clock matters. If the clock is set back during a session, clips
-    are refused until it has passed the login time again or the session reconnects. If the user leaves the app while
-    it connects, the login completes meanwhile and the clock is set back in just these moments, a clip copied before
-    the login can pass for a newer one. A clip that was visible when the user started the connection, or on a return
-    before the login, is recognized without the clock.
+  - *Accepted.* A new session replaces what the peer had on its clipboard with the clip of the phone. Upstream sends
+    at the login only a clip that it saw on an earlier return to the open session page, so there "copy, connect,
+    paste" needs one more switch between apps.
   - *Open here.* `--android-rust-target-check` once the native libraries are rebuilt; a Kotlin compile after the
-    Flutter migration; and on an emulator or device: the clip rules across failed login, reconnect, app switch,
+    Flutter migration; and on an emulator or device: the clip rules across login, reconnect, app switch,
     view-only mode, permission change and process restart on Android 11 to 16, and with a second screen that has its
     own clipboard (Android 14); a refused and a failing `setPrimaryClip` followed by a removed connection with
     capture stopped; key, wheel and touch extremes; and typing into an app with hostile nodes on Android 11 and 12.
@@ -13018,10 +13012,10 @@ sandbox implementation and checker-repair history remain in Git.
     started at boot cannot take a peer's clip until the app was opened. (2) A controlled phone never sends its
     clipboard: `syncClipboard(false)` has had no caller since the floating window was removed. Restore an action
     or delete the path, with `clipboard_service.rs`.
-  - *Desktop viewers, OPEN.* They do not follow the rule yet. `send_clipboard_msg` (`src/flutter.rs`) sends a clip to
-    every session whose permission flags allow it. That includes a session that is still connecting, because its flags
-    start as allowed, and `src/client/io_loop.rs` sends the clip as soon as the connection is keyed, before the login
-    is answered. The marks that password managers set on Windows, macOS and KDE are ignored.
+  - *Desktop viewers, OPEN.* `send_clipboard_msg` (`src/flutter.rs`) also sends a clip to a session that is still
+    connecting, because its permission flags start as allowed, and `src/client/io_loop.rs` sends it as soon as the
+    connection is keyed, before the login is answered. The clip should wait for the login and then go out, not be
+    dropped. At the login a desktop sends its clip only if `sync-init-clipboard` is on.
 
 - **R-S11bh/R-S11e-74 — mobile at-rest key authority — ANDROID API34 COMPONENT AND HEALTHY FULL-APP
   RELOAD VERIFIED; MIGRATION/DEVICE ACCEPTANCE OPEN.** `5354a130` validates the stored Android envelope before key

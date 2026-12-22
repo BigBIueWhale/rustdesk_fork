@@ -1424,7 +1424,7 @@ vendor_cargo() {
     local builder="$DEB_BUILDER_CONFIG_ID"
     local producer_status=0 source_status=0 input_status=0
     local output_status=0 semantic_status=0 publication_status=0
-    local lock_fd staging staging_id candidate
+    local lock_fd staging staging_id candidate work
     local output_args=()
     require_online_fetch_builder_image deb-builder "$builder"
     assert_online_fetch_source_tools
@@ -1477,6 +1477,9 @@ vendor_cargo() {
         die "cannot prepare private Cargo vendor staging"
     fi
     candidate="${staging}.tree"
+    # On the guest's disk: Cargo's downloads, unpacked, would fill the memory of a small VM.
+    work="$ONLINE_FETCH_TMP/cargo-vendor"
+    /usr/bin/install -d -m 0700 "$work"
     log "vendoring the exact committed lockfile into one private checked output"
     online_docker_run \
         --env "RUSTDESK_RUST_VERSION=$RUST_VERSION" \
@@ -1484,25 +1487,26 @@ vendor_cargo() {
         --mount "type=bind,source=$ONLINE_DIR/rust-${RUST_VERSION}.tar.xz,target=/inputs/rust.tar.xz,readonly" \
         --mount "type=bind,source=$candidate,target=/outputs/vendor" \
         --mount "type=bind,source=$staging/raw-config.toml,target=/outputs/raw-config.toml" \
+        --mount "type=bind,source=$work,target=/work,bind-recursive=disabled" \
         --workdir /source \
         "$(online_fetch_builder_runtime_ref "$builder")" /bin/bash --noprofile --norc -euo pipefail -c '
             umask 077
-            mkdir /tmp/toolchain /tmp/rust /tmp/home /tmp/cargo-home /tmp/cargo-target
-            tar -C /tmp/toolchain -xf /inputs/rust.tar.xz
-            installer="/tmp/toolchain/rust-${RUSTDESK_RUST_VERSION}.0-x86_64-unknown-linux-gnu/install.sh"
-            "$installer" --prefix=/tmp/rust --disable-ldconfig \
-                --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu >/dev/null
-            export HOME=/tmp/home
-            export CARGO_HOME=/tmp/cargo-home
-            export CARGO_TARGET_DIR=/tmp/cargo-target
+            mkdir /work/rust /work/home /work/cargo-home /work/cargo-target
+            toolchain="rust-${RUSTDESK_RUST_VERSION}.0-x86_64-unknown-linux-gnu"
+            tar -C /work/rust -xf /inputs/rust.tar.xz --no-same-owner --strip-components=2 --exclude=manifest.in \
+                "$toolchain"/{rustc,cargo,rust-std-x86_64-unknown-linux-gnu}
+            export HOME=/work/home
+            export CARGO_HOME=/work/cargo-home
+            export CARGO_TARGET_DIR=/work/cargo-target
             export CARGO_NET_GIT_FETCH_WITH_CLI=false
             export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
             export GIT_ATTR_NOSYSTEM=1 GIT_OPTIONAL_LOCKS=0
-            export PATH=/tmp/rust/bin:/usr/bin:/bin
+            export PATH=/work/rust/bin:/usr/bin:/bin
             cargo vendor --locked --versioned-dirs \
                 --manifest-path /source/Cargo.toml \
                 --sync /source/scripts/camera-native-probe/Cargo.toml /outputs/vendor \
                 > /outputs/raw-config.toml
+            rm -rf /work/rust /work/home /work/cargo-home /work/cargo-target
         ' || producer_status=$?
     verify_sha256 \
         "$ONLINE_DIR/rust-${RUST_VERSION}.tar.xz" "$SHA256_RUST_1_75" \
@@ -1525,11 +1529,10 @@ vendor_cargo() {
             --workdir /source \
             "$(online_fetch_builder_runtime_ref "$builder")" /bin/bash --noprofile --norc -euo pipefail -c '
                 umask 077
-                mkdir /tmp/toolchain /tmp/rust /tmp/home /tmp/cargo-home /tmp/cargo-target
-                tar -C /tmp/toolchain -xf /inputs/rust.tar.xz
-                installer="/tmp/toolchain/rust-${RUSTDESK_RUST_VERSION}.0-x86_64-unknown-linux-gnu/install.sh"
-                "$installer" --prefix=/tmp/rust --disable-ldconfig \
-                    --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu >/dev/null
+                mkdir /tmp/rust /tmp/home /tmp/cargo-home /tmp/cargo-target
+                toolchain="rust-${RUSTDESK_RUST_VERSION}.0-x86_64-unknown-linux-gnu"
+                tar -C /tmp/rust -xf /inputs/rust.tar.xz --no-same-owner --strip-components=2 --exclude=manifest.in \
+                    "$toolchain"/{rustc,cargo,rust-std-x86_64-unknown-linux-gnu}
                 /usr/bin/python3 -I -S -c "import sys; from pathlib import Path; source = Path(\"/inputs/config.toml\").read_bytes(); lines = source.splitlines(keepends=True); matches = [index for index, line in enumerate(lines) if line.startswith(b\"directory = \")]; len(matches) == 1 or sys.exit(\"Cargo vendor directory authority is ambiguous\"); lines[matches[0]] = b\"directory = \\\"/vendor\\\"\\n\"; Path(\"/tmp/cargo-home/config.toml\").write_bytes(b\"\".join(lines))"
                 chmod 0400 /tmp/cargo-home/config.toml
                 export HOME=/tmp/home

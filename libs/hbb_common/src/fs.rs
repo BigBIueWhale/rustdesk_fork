@@ -8287,9 +8287,11 @@ mod tests {
                     // The receiving computer is killed, with all jobs on it.
                     1 => {
                         if upload { meta = wire.viewer().gen_meta(); }
-                        // A later attempt may have got these files already, under other names of their parts.
-                        for job in &dead {
-                            abandoned.extend(job.unsaved.parts().into_iter().chain(job.incoming.as_ref().map(Incoming::part_name)));
+                        // Two jobs had the same files, because one of them was dead. After such a kill, the parts of only one
+                        // of them are found again.
+                        for (job, is_dead) in dead.iter().map(|job| (job, true)).chain([(&wire.receiver, false)]) {
+                            let parts = job.unsaved.parts().into_iter().chain(job.incoming.as_ref().map(Incoming::part_name));
+                            abandoned.extend(parts.filter(|(_, is_found)| is_dead || !is_found).map(|(name, _)| name));
                         }
                         for mut job in std::mem::take(&mut dead).into_iter().chain([wire.receiver]) {
                             std::mem::take(&mut job.unsaved).crash();
@@ -8330,6 +8332,9 @@ mod tests {
                 match here.as_slice() {
                     [] => assert!(told.replace(':', "?").contains(&name.replace(':', "?")) || told.ends_with(" more"), "{}", context()),
                     [1] => {}
+                    // Its number went, because the file that had the same name in Windows is gone. It has come with and without.
+                    [2] if paths.iter().any(|other| other != path && !stable.contains(other)
+                        && other.replace(['?', ':'], "_").eq_ignore_ascii_case(&path.replace(['?', ':'], "_"))) => {}
                     // A job whose connection was dead has saved an earlier version, and could tell nobody.
                     _ => assert!(std::iter::once(&told).chain(&unheard).any(|told| told.contains("another name")), "{}", context()),
                 }

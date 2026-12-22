@@ -389,8 +389,9 @@ impl Incoming {
         existing.map_or(false, |existing| began.map_or(true, |began| !existing.is_newer_than(began)))
     }
 
+    /// And whether a later attempt looks for this name.
     #[cfg(test)]
-    pub(super) fn part_name(&self) -> String { self.part.to_string_lossy().into_owned() }
+    pub(super) fn part_name(&self) -> (String, bool) { (self.part.to_string_lossy().into_owned(), self.resumable) }
 
     /// The drive with the folder that the user has selected.
     pub(super) fn drive(&self) -> u64 { self.folder.drive() }
@@ -544,7 +545,7 @@ impl Group {
     pub(super) fn len(&self) -> usize { self.files.len() }
 
     #[cfg(test)]
-    pub(super) fn parts(&self) -> Vec<String> { self.files.iter().map(|(_, _, incoming)| incoming.part_name()).collect() }
+    pub(super) fn parts(&self) -> Vec<(String, bool)> { self.files.iter().map(|(_, _, incoming)| incoming.part_name()).collect() }
 
     /// The number and the name of the first one.
     pub(super) fn first(&self) -> Option<(i32, String)> {

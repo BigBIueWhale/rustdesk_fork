@@ -291,8 +291,9 @@ while input still worked is corrected: it needed a slow viewer without texture r
 
 - The viewer decodes only the displays that its windows show.
 - The pictures of all sessions and windows together take at most two fifths of the memory of the computer. A 4K display needs
-  about 200 MiB, on a phone 330. A display that finds no room, or whose resolution is too high, says so instead of its picture
-  and appears by itself as soon as it can; the others go on. (tested with the real decoders, not yet used)
+  about 200 MiB, on a phone 330. A display that finds no room, or whose resolution is too high, says so instead of its picture,
+  and the others go on. It appears by itself when other pictures have given back what it lacks, or when its resolution changes, but
+  not when another program ends. (tested with the real decoders; used with four 4K displays and 2 GB)
 - How many processor cores the video uses depends on the size of the picture and the computer. Being busy at the moment of
   connecting no longer slows down the whole session. (measured on a PC)
 - The picture goes on when the remote screen gets another resolution or a phone is turned. (tested with the real encoder and
@@ -406,6 +407,8 @@ sessions take no keys.
   there all the time arrives whole and once, or is named. What has arrived of an unfinished file stays beside its
   destination for up to 14 days. Only cancelling the transfer, or an error of the file itself, removes it. (tested, not yet
   used)
+- A transfer does its next step as soon as the line has taken the last one. A Windows host reads a file only as fast as the line
+  takes it. (tested on Linux, where the same code runs; not yet run on Windows)
 - Small files are written to the drive in groups. After a power failure, a file that has its name has its content.
 - A file that appears under the same name during a transfer stays, and the new one becomes `name (1)`. A transfer that goes on
   by itself does not replace what was changed at the destination since it began, also after "overwrite all": such a file
@@ -431,6 +434,8 @@ sessions take no keys.
 **Open.**
 
 - The window cannot show a single folder with more than about 325,000 entries, but it can copy one.
+- Each file of a folder is sent only when the other computer has answered for it, so many small files take one way there and
+  back each. The same holds for a pasted folder.
 - A file that a program rewrites in place while it is sent arrives as a mix of both versions, as in any copy.
 - If the receiving computer has an older version, a file that goes on in its middle can replace one that appeared there
   meanwhile. That version does not tell that there is one.

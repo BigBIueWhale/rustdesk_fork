@@ -55,6 +55,8 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(4);
 /// Between two attempts to look up a name. The system asks for several seconds itself, and one thread at a
 /// time waits for it.
 const BETWEEN_LOOKUPS: Duration = Duration::from_secs(2);
+/// Between two attempts of a search that others have woken.
+const BETWEEN_WOKEN: Duration = Duration::from_millis(100);
 
 /// Between two attempts of `others` and this one, when the computer has been away for so long. It may be
 /// switched off until tomorrow.
@@ -75,7 +77,7 @@ pub(super) struct Provers {
     /// How many search. Together they do not make many more attempts than one session, and as soon as one succeeds the others
     /// try at once.
     searching: AtomicUsize,
-    /// One has reached the computer, or a refusal is believed.
+    /// One has a connection or has proved the password, or a refusal is believed.
     news: Notify,
     answers: Mutex<Answers>,
     /// Whoever has it proves the password, and the others wait for the answer.
@@ -246,7 +248,10 @@ impl Provers {
         }
         let proved = proved.ok()?;
         match &proved.1 {
-            Ok(_) => self.was_right(),
+            Ok(_) => {
+                self.was_right();
+                self.news.notify_waiters();
+            }
             Err(ViewerKeyingError::Handshake(HandshakeError::Paused(seconds))) => {
                 self.answers.lock().unwrap().wait(*seconds, Instant::now());
             }
@@ -363,6 +368,8 @@ where
     };
     let next = sleep(Duration::ZERO);
     tokio::pin!(next);
+    // When others have woken this search since its own last turn.
+    let mut woken: Option<Instant> = None;
     loop {
         let news = provers.news.notified();
         let believed = provers.answers.lock().unwrap().believed_since(started);
@@ -385,9 +392,22 @@ where
                 lookup.set(look_up(BETWEEN_LOOKUPS.max(searching.pause(started))));
                 attempts.is_empty()
             }
-            _ = &mut next => true,
-            // The news may be from an attempt of this search.
-            _ = news => connected.load(Ordering::Relaxed) == 0,
+            _ = &mut next => {
+                woken = None;
+                true
+            }
+            _ = news => {
+                let (answers, now) = (provers.answers.lock().unwrap(), Instant::now());
+                // Each connection wakes the others. If it ends at once, because nobody may prove the password now or
+                // because a router accepts for a computer that is away, they would wake each other without end.
+                let is_due = woken.map_or(true, |at| answers.is_trusted(now) && now.duration_since(at) >= BETWEEN_WOKEN);
+                // The news may be from an attempt of this search.
+                let begins = is_due && !answers.must_wait(now) && connected.load(Ordering::Relaxed) == 0;
+                if begins {
+                    woken = Some(now);
+                }
+                begins
+            }
         };
         if begins {
             // One that waits for an answer to the password does not keep others from connecting.

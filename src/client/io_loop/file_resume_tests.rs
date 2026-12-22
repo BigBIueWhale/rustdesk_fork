@@ -10,7 +10,7 @@ use std::{
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
 };
 
-type TestRemote = Remote<crate::flutter::FlutterHandler>;
+type TestRemote = Remote<crate::viewer_pipeline_smoke_tests::ViewerPipelineUi>;
 
 struct Fixture(PathBuf);
 
@@ -42,7 +42,7 @@ impl Drop for Fixture {
 }
 
 fn remote() -> TestRemote {
-    let handler = Session::<crate::flutter::FlutterHandler>::default();
+    let handler = Session::<crate::viewer_pipeline_smoke_tests::ViewerPipelineUi>::default();
     {
         let mut config = handler.lc.write().unwrap();
         config.conn_type = ConnType::FILE_TRANSFER;
@@ -604,22 +604,6 @@ async fn actions_before_barrier(viewer: &mut Stream, peer: &mut Stream) -> Vec<F
     }
 }
 
-type ObservedRemote = Remote<crate::viewer_pipeline_smoke_tests::ViewerPipelineUi>;
-
-fn observed_remote() -> ObservedRemote {
-    let handler = Session::<crate::viewer_pipeline_smoke_tests::ViewerPipelineUi>::default();
-    {
-        let mut config = handler.lc.write().unwrap();
-        config.conn_type = ConnType::FILE_TRANSFER;
-        config.version = hbb_common::get_version_number("1.4.7");
-    }
-    let (sender, receiver) = client::viewer_command_channel();
-    let (_, refresh) = viewer_video_refresh_channel();
-    let mut remote = Remote::new(handler, receiver, sender, refresh);
-    remote.is_connected = true;
-    remote
-}
-
 fn action_id(action: &FileAction) -> i32 {
     match &action.union {
         Some(file_action::Union::Receive(value)) => value.id,
@@ -631,7 +615,7 @@ fn action_id(action: &FileAction) -> i32 {
 
 /// Runs the user's pending commands and starts every transfer that may start. Returns the ids the
 /// host is told, negative ones for cancellations.
-async fn run_commands(remote: &mut ObservedRemote, viewer: &mut Stream, peer: &mut Stream) -> Vec<i32> {
+async fn run_commands(remote: &mut TestRemote, viewer: &mut Stream, peer: &mut Stream) -> Vec<i32> {
     while let Some(command) = remote.receiver.recv().now_or_never() {
         assert!(remote.handle_msg_from_ui(command.unwrap().unwrap(), viewer).await);
         // A task that never yields is told that its channels are empty.
@@ -643,7 +627,7 @@ async fn run_commands(remote: &mut ObservedRemote, viewer: &mut Stream, peer: &m
     actions_before_barrier(viewer, peer).await.iter().map(action_id).collect()
 }
 
-async fn from_host(remote: &mut ObservedRemote, viewer: &mut Stream, peer: &mut Stream,
+async fn from_host(remote: &mut TestRemote, viewer: &mut Stream, peer: &mut Stream,
                    response: FileResponse) {
     let mut message = Message::new();
     message.set_file_response(response);
@@ -663,7 +647,7 @@ fn ended(id: i32, file_num: i32, error: Option<&str>) -> FileResponse {
     response
 }
 
-fn saved_transfers(remote: &ObservedRemote, is_download: bool) -> Vec<String> {
+fn saved_transfers(remote: &TestRemote, is_download: bool) -> Vec<String> {
     let saved = remote.transfer_checkpoint().unwrap().unwrap();
     if is_download { saved.write_jobs } else { saved.read_jobs }
 }
@@ -673,7 +657,7 @@ async fn viewer_job_limit_precedes_scan_dispatch_and_recovers() {
     for is_download in [false, true] {
         let fixture = Fixture::new();
         std::fs::write(fixture.0.join("source"), b"uploaded").unwrap();
-        let mut remote = observed_remote();
+        let mut remote = remote();
         let (mut viewer, mut peer) = keyed_pair().await;
         let source = fixture.0.join("source").to_str().unwrap().to_owned();
         let transfer = |id: i32| if is_download {
@@ -757,7 +741,7 @@ async fn cancelled_confirmations_keep_their_room() {
     for is_download in [false, true] {
         let fixture = Fixture::new();
         std::fs::write(fixture.0.join("source"), b"uploaded").unwrap();
-        let mut remote = observed_remote();
+        let mut remote = remote();
         let (mut viewer, mut peer) = keyed_pair().await;
         let mut job = if is_download { receiver(&fixture, 16) } else { sender(&fixture) };
         if is_download {
@@ -787,35 +771,4 @@ async fn cancelled_confirmations_keep_their_room() {
         assert!(remote.file_flow_failure.is_none());
         remote.audio_thread.close_and_join().await;
     }
-}
-
-#[tokio::test]
-async fn an_upload_uses_names_that_the_host_can_store() {
-    let fixture = Fixture::new();
-    let folder = fixture.0.join("folder");
-    std::fs::create_dir(&folder).unwrap();
-    for name in ["12:30.log", "aux.c", "plain.txt"] {
-        std::fs::write(folder.join(name), name).unwrap();
-    }
-    let mut remote = observed_remote();
-    remote.handler.lc.write().unwrap().get_config().info.platform = "Windows".to_owned();
-    let (mut viewer, mut peer) = keyed_pair().await;
-    remote.sender.send(Data::SendFiles((1, fs::JobType::Generic,
-        folder.to_str().unwrap().to_owned(), "D:\in\folder".to_owned(), 0, false, false))).unwrap();
-    let command = remote.receiver.recv().await.unwrap().unwrap();
-    assert!(remote.handle_msg_from_ui(command, &mut viewer).await);
-    assert!(remote.start_next_transfer(&mut viewer).await);
-    let actions = actions_before_barrier(&mut viewer, &mut peer).await;
-    let Some(file_action::Union::Receive(request)) = &actions[0].union else {
-        panic!("not an upload");
-    };
-    let names = |files: &[FileEntry]| {
-        let mut names: Vec<_> = files.iter().map(|file| file.name.clone()).collect();
-        names.sort();
-        names
-    };
-    assert_eq!(names(&request.files), ["12_30.log", "aux_.c", "plain.txt"]);
-    // The files are still read here under their own names.
-    assert_eq!(names(remote.read_jobs[0].files()), ["12:30.log", "aux.c", "plain.txt"]);
-    remote.audio_thread.close_and_join().await;
 }

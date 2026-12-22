@@ -7,7 +7,7 @@ use hbb_common::{
     tokio::net::{TcpListener, TcpStream},
 };
 
-type TestRemote = Remote<crate::flutter::FlutterHandler>;
+type TestRemote = Remote<crate::viewer_pipeline_smoke_tests::ViewerPipelineUi>;
 
 struct Fixture(PathBuf);
 
@@ -30,7 +30,7 @@ impl Drop for Fixture {
 }
 
 fn remote(conn_type: ConnType) -> TestRemote {
-    let handler = Session::<crate::flutter::FlutterHandler>::default();
+    let handler = Session::<crate::viewer_pipeline_smoke_tests::ViewerPipelineUi>::default();
     {
         let mut lc = handler.lc.write().unwrap();
         lc.conn_type = conn_type;
@@ -516,4 +516,58 @@ fn clipboard_text_is_shared_only_by_an_open_remote_session() {
             "{conn_type:?} view_only={view_only} disabled={disabled}"
         );
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_upload_uses_names_that_the_host_can_store() {
+    let fixture = Fixture::new();
+    let folder = fixture.0.join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    for name in ["12:30.log", "aux.c", "plain.txt"] {
+        std::fs::write(folder.join(name), name).unwrap();
+    }
+    let (mut viewer, mut host) = keyed_pair().await;
+    let mut remote = remote(ConnType::FILE_TRANSFER);
+    remote
+        .handler
+        .lc
+        .write()
+        .unwrap()
+        .get_config()
+        .info
+        .platform = "Windows".to_owned();
+    remote.transfers.push(QueuedTransfer::New(NewTransfer {
+        id: 1,
+        r#type: fs::JobType::Generic,
+        path: folder.to_str().unwrap().to_owned(),
+        to: "D:\\in\\folder".to_owned(),
+        file_num: 0,
+        include_hidden: false,
+        is_download: false,
+    }));
+    assert!(remote.start_next_transfer(&mut viewer).await);
+    let unrelated = clip(clipboard::ClipboardFile::FormatListResponse { msg_flags: 1 });
+    let sent = exchange(&mut remote, &mut viewer, &mut host, &unrelated).await;
+    let [Message {
+        union:
+            Some(message::Union::FileAction(FileAction {
+                union: Some(file_action::Union::Receive(request)),
+                ..
+            })),
+        ..
+    }] = sent.as_slice()
+    else {
+        panic!("not an upload: {sent:?}");
+    };
+    let names = |files: &[FileEntry]| {
+        let mut names: Vec<_> = files.iter().map(|file| file.name.clone()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(&request.files), ["12_30.log", "aux_.c", "plain.txt"]);
+    // Here the files are still read under their own names.
+    assert_eq!(
+        names(remote.read_jobs[0].files()),
+        ["12:30.log", "aux.c", "plain.txt"]
+    );
 }

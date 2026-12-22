@@ -79,18 +79,13 @@ const VIEWER_FILE_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
 const CLIPBOARD_RESPONSE_FAIL: i32 = 0x2;
 
-#[cfg(all(test, target_os = "linux", feature = "flutter"))]
+#[cfg(all(test, target_os = "linux"))]
 mod file_resume_tests;
 
 #[cfg(all(test, target_os = "linux"))]
 mod recording_status_tests;
 
-#[cfg(all(
-    test,
-    target_os = "linux",
-    feature = "flutter",
-    feature = "unix-file-copy-paste"
-))]
+#[cfg(all(test, target_os = "linux", feature = "unix-file-copy-paste"))]
 mod hostile_host_tests;
 
 mod transfer_queue;

@@ -16877,9 +16877,9 @@ sandbox implementation and checker-repair history remain in Git.
   update above that total (`src/clipboard/limits.rs`). A format that does not fit is left out, the others are sent,
   and the session goes on. Before, a large image sent as RGBA and PNG could lose the whole update. 64 KiB stay free
   for items of up to 4 KiB, so that the mark by which RustDesk recognises its own clipboard is always read.
-  Converted text and images are counted before memory for them is requested, and that request may fail. The
-  unconverted data of the one item being read comes on top, at most twice what the item may keep plus 1 MiB, so
-  arboard holds at most about 193 MiB.
+  Converted text and images are counted before memory for them is requested, and that request may fail. For the one
+  item being read, its unconverted data comes on top, and for a 16-bit image its pixels: each at most twice what
+  the item may keep plus 1 MiB. So arboard holds at most about 260 MiB.
 
   On Linux a read ends after 10 seconds, or when the owner pauses for 1 second (X11) or 4 (Wayland). Without a
   limit were: an owner that never closed its Wayland pipe, or that sent an X11 transfer in small parts. X11 parts
@@ -16890,6 +16890,12 @@ sandbox implementation and checker-repair history remain in Git.
   waits for the owner, an X server that does not answer, and the copies that `src/clipboard.rs` makes of the at
   most 64 MiB afterwards. The viewer reads the clipboard inside its network loop when it connects
   (`io_loop.rs:3293`), so a stalled owner can delay that session by 10 seconds.
+
+  At `c77e4364` thirty tests of `libs/arboard` pass in the verifier VM, with the Wayland module compiled in. They
+  cover the budget, the conversions, hostile X11 owners in simulated time, Unix sockets in place of the Wayland
+  pipe, and one read through the real X11 client library from a small server written for the test, where only the
+  items that the owner spoils are lost. The main crate compiles, and 53 clipboard and `common` tests pass. Next:
+  `--windows-rust-check` and `--apple-conform` on this code, then a copy between two programs on a real desktop.
 - **Peer-avatar remote-image egress — ✅ CLOSED 2026-07-01.** The 2026-07-01
   completion review found the sole open gap: a CPace-authenticated peer's
   `LoginRequest.avatar` (`connection.rs:1447` → CM `Client`) was rendered by

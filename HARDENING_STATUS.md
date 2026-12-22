@@ -224,8 +224,12 @@ control only. (tested on Linux; read elsewhere)
 - The window that shows the incoming sessions opens in the taskbar. It covers nothing and does not take the keyboard; a message
   or a call brings it to the front.
 - While the network is away, the viewer tries to connect twice in a second, and more and more seldom after a minute, down to
-  every 15 seconds after half an hour. (read) All connections of a tunnel together make one mistake if the password was
-  changed, or two or three if a round trip takes longer than half a second. (one: tested)
+  every 15 seconds after half an hour. (read) All connections of a tunnel together make three mistakes if the password was
+  changed, or some more if a round trip takes longer than half a second. (three: tested)
+- A refusal cannot be proved, so a session whose password was right believes only the third one, some 4 seconds after the first. One
+  or two that somebody forges on the way, or a forged pause, end nothing. (tested) If he stays longer, the window asks for the password.
+- A program at either end of a tunnel gets a reset if its connection was cut, and the regular end only when the other end has said that
+  this was all. (tested) With hardened.6 or older on the other side it cannot tell.
 - Everything that a logged-in owner can do is switched on and cannot be switched off by a program on the computer.
 
 **Open.**

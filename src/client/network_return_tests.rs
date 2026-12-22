@@ -522,16 +522,111 @@ async fn search_together(password: &str, answer: fn() -> Keyed) -> (usize, usize
     };
     let searches = (0..30).map(|_| find(&target, password, None, &key));
     let searches = hbb_common::futures::future::join_all(searches);
-    let found = timeout(Duration::from_secs(3), searches).await.unwrap();
+    let found = timeout(Duration::from_secs(8), searches).await.unwrap();
     (proofs.load(Ordering::Relaxed), found.iter().filter(|found| found.is_ok()).count())
 }
 
 #[tokio::test]
-async fn many_connections_make_one_mistake_and_wait_only_for_the_first_proof() {
+async fn many_connections_make_three_mistakes_and_wait_only_for_the_first_proof() {
     // Another window knows the new password.
     let (former, new) = tokio::join!(search_together("a", wrong), search_together("b", || Ok(None)));
-    assert_eq!(former, (1, 0));
+    assert_eq!(former, (REFUSALS as usize, 0));
     assert_eq!(new.1, 30);
+}
+
+/// How a search ends if the first `times` proofs are answered with `error`, after how many of them, and after how
+/// long. `None` if it goes on.
+async fn refused(error: HandshakeError, times: usize) -> (Option<Result<(), ViewerKeyingError>>, usize, Duration) {
+    let host = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = host.local_addr().unwrap().to_string();
+    let proofs = AtomicUsize::new(0);
+    let key = |stream| {
+        let proofs = &proofs;
+        // An attempt that is given up before its proof does not come here.
+        async move {
+            let is_refused = proofs.fetch_add(1, Ordering::Relaxed) < times;
+            (stream, if is_refused { Err(ViewerKeyingError::Handshake(error)) } else { Ok(None) })
+        }
+    };
+    let begun = Instant::now();
+    let found = timeout(Duration::from_secs(9), find(&target, "a", None, key)).await;
+    (found.ok().map(|found| found.map(|_| ())), proofs.load(Ordering::Relaxed), begun.elapsed())
+}
+
+/// Somebody stands at the address for a moment. Nobody can tell his refusals from right ones, but the computer
+/// itself refuses again. After five mistakes it would let this address wait.
+#[tokio::test]
+async fn a_session_believes_only_the_third_refusal_and_its_owner_learns_it_within_seconds() {
+    use HandshakeError::{Confirmation, Pake, Paused, PeerConfirmationUnavailable, Protocol};
+    let believed = REFUSALS as usize;
+    let refusals = [Confirmation, PeerConfirmationUnavailable, Protocol, Pake].map(|error| async move {
+        let (once, twice, always) = tokio::join!(
+            refused(error, 1),
+            refused(error, believed - 1),
+            refused(error, usize::MAX)
+        );
+        assert_eq!((once.0, once.1), (Some(Ok(())), 2), "{error:?}");
+        assert_eq!((twice.0, twice.1), (Some(Ok(())), believed), "{error:?}");
+        let refusal = ViewerKeyingError::Handshake(error);
+        assert_eq!((always.0, always.1), (Some(Err(refusal)), believed), "{error:?}");
+        assert!(always.2 >= BETWEEN_REFUSALS * 2 && always.2 < Duration::from_secs(7), "{:?}", always.2);
+    });
+    let pauses = async {
+        let (once, always) = tokio::join!(refused(Paused(3600), 1), refused(Paused(3600), usize::MAX));
+        assert_eq!((once.0, once.1), (Some(Ok(())), 2));
+        assert_eq!(always.0, None, "it tries again later");
+        assert!(always.1 <= 2, "{} times in 9 seconds", always.1);
+    };
+    tokio::join!(hbb_common::futures::future::join_all(refusals), pauses);
+}
+
+/// A host with this password, which says so if it was another.
+async fn answer(host: &TcpListener, password: &str) -> bool {
+    use hbb_common::cpace::{run_responder, send_refusal};
+    let mut stream = host.accept().await.unwrap().0;
+    let is_right = run_responder(&mut stream, password).await.is_ok();
+    if !is_right {
+        send_refusal(&mut stream, None).await.unwrap();
+    }
+    is_right
+}
+
+/// Every program that uses a tunnel makes a new connection. One forged refusal would close the tunnel until
+/// somebody types the password again.
+#[tokio::test]
+async fn a_new_connection_with_a_password_that_was_right_believes_only_the_third_refusal() {
+    let host = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = host.local_addr().unwrap();
+    let viewer = Viewer::of(address);
+    let other = base64::encode([0x5c; 32], base64::Variant::Original);
+    let answers = [true, false, false, true, false, false, false];
+    let answers = async {
+        for is_right in answers {
+            let expected = if is_right { password() } else { other.clone() };
+            assert_eq!(answer(&host, &expected).await, is_right);
+        }
+    };
+    let connect = async {
+        let id = address.to_string();
+        let connect = || Client::_start(&id, viewer.clone(), None);
+        connect().await.unwrap();
+        let begun = Instant::now();
+        connect().await.unwrap();
+        assert!(begun.elapsed() >= BETWEEN_REFUSALS * 2);
+        assert!(viewer.0.read().unwrap().refused_prs.is_empty());
+        let error = connect().await.err().unwrap();
+        assert_eq!(error.downcast_ref::<ViewerKeyingError>(), Some(&WRONG));
+        // Now it is known, and no program causes another mistake.
+        let begun = Instant::now();
+        assert!(connect().await.is_err() && begun.elapsed() < Duration::from_millis(500));
+    };
+    timeout(Duration::from_secs(20), async { tokio::join!(answers, connect) }).await.unwrap();
+
+    // A password that has not been right yet is wrong at once.
+    let (viewer, id) = (Viewer::of(address), address.to_string());
+    let begun = Instant::now();
+    let (is_right, error) = tokio::join!(answer(&host, &other), Client::_start(&id, viewer.clone(), None));
+    assert!(!is_right && error.is_err() && begun.elapsed() < BETWEEN_REFUSALS);
 }
 
 /// On a train a connection succeeds, and then nothing more arrives on it. The handshake alone would wait for

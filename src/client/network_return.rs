@@ -71,11 +71,59 @@ fn pause(away: Duration, others: u32) -> Duration {
 /// try at once.
 struct Searchers {
     count: AtomicUsize,
-    /// One has reached the computer, or has learned that the password is wrong.
+    /// One has reached the computer, or a refusal is believed.
     news: Notify,
-    is_wrong: AtomicBool,
+    refusals: Mutex<Refusals>,
     /// Whoever proves the password first. It is closed when the password is right.
     first_proof: Semaphore,
+}
+
+/// Nobody can prove a refusal, because whoever refuses does not know this password. It may be a false computer
+/// that stands at the address for a moment. So a session that has proved the password already believes only the
+/// last of so many, each on a connection of its own, and some time after the one before.
+const REFUSALS: u32 = 3;
+pub(super) const BETWEEN_REFUSALS: Duration = Duration::from_secs(2);
+/// The same is true if the computer says that it takes no password for a while.
+const LONGEST_PAUSE: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+pub(super) struct Refusals {
+    count: u32,
+    /// Nobody proves the password before.
+    not_before: Option<Instant>,
+    believed: Option<ViewerKeyingError>,
+}
+
+impl Refusals {
+    /// Whether `error` is believed now.
+    pub(super) fn add(&mut self, error: ViewerKeyingError) -> bool {
+        if !self.must_wait() {
+            self.count += 1;
+            self.not_before = Some(Instant::now() + BETWEEN_REFUSALS);
+        }
+        if self.count >= REFUSALS {
+            self.believed.get_or_insert(error);
+        }
+        self.believed.is_some()
+    }
+
+    fn wait(&mut self, seconds: u32) {
+        let pause = Duration::from_secs(seconds.into()).min(LONGEST_PAUSE);
+        self.not_before = self.not_before.max(Some(Instant::now() + pause));
+    }
+
+    fn must_wait(&self) -> bool {
+        self.not_before.map_or(false, |at| Instant::now() < at)
+    }
+}
+
+/// Whether the other side has refused the password, or answers like nobody who knows it.
+pub(super) fn is_refusal(error: ViewerKeyingError) -> bool {
+    use HandshakeError::{Confirmation, Pake, PeerConfirmationUnavailable, Protocol};
+    matches!(
+        error,
+        ViewerKeyingError::Handshake(Confirmation | PeerConfirmationUnavailable | Protocol | Pake)
+    )
 }
 
 type Target = (String, sha256::Digest);
@@ -94,7 +142,7 @@ impl Searching {
             let new = Arc::new(Searchers {
                 count: AtomicUsize::new(0),
                 news: Notify::new(),
-                is_wrong: AtomicBool::new(false),
+                refusals: Default::default(),
                 first_proof: Semaphore::new(1),
             });
             all.insert(target, Arc::downgrade(&new));
@@ -123,20 +171,33 @@ impl Searchers {
         F: std::future::Future<Output = (Stream, Keyed)>,
     {
         let mut turn = Some(timeout(FIRST_PROOF, self.first_proof.acquire()).await);
-        if self.is_wrong.load(Ordering::Acquire) {
-            return None;
-        }
+        let is_doubtful = {
+            let refusals = self.refusals.lock().unwrap();
+            // Each wrong proof is a mistake for the host, and after five of them it lets this address wait.
+            if refusals.must_wait() || refusals.count > 0 && matches!(turn, Some(Err(_))) {
+                return None;
+            }
+            refusals.count > 0
+        };
         tokio::pin!(proof);
         let mut proved = timeout(FIRST_PROOF, &mut proof).await;
         if proved.is_err() {
-            turn = None;
+            if !is_doubtful {
+                turn = None;
+            }
             proved = timeout(limit - FIRST_PROOF, proof).await;
         }
         let proved = proved.ok()?;
         match &proved.1 {
             Ok(_) => self.first_proof.close(),
-            Err(WRONG) => {
-                self.is_wrong.store(true, Ordering::Release);
+            Err(ViewerKeyingError::Handshake(HandshakeError::Paused(seconds))) => {
+                self.refusals.lock().unwrap().wait(*seconds);
+                return None;
+            }
+            Err(error) if is_refusal(*error) => {
+                if !self.refusals.lock().unwrap().add(*error) {
+                    return None;
+                }
                 self.news.notify_waiters();
             }
             Err(_) => {}
@@ -171,16 +232,13 @@ where
     };
     let lookup = look_up(Duration::ZERO);
     tokio::pin!(lookup);
-    // An old version closes the connection without a word if the password is wrong, and so does a
-    // network that goes away again.
-    let without_a_word = AtomicUsize::new(0);
     // The attempts that have a connection.
     let connected = AtomicUsize::new(0);
     let has_patient_one = AtomicBool::new(false);
     let mut attempts = FuturesUnordered::new();
     let mut turn = 0;
     let attempt = |address| {
-        let (key, without_a_word) = (&key, &without_a_word);
+        let key = &key;
         let (connected, has_patient_one) = (&connected, &has_patient_one);
         async move {
             let limit = CONNECT_LIMIT.as_millis() as u64;
@@ -195,22 +253,16 @@ where
             }
             connected.fetch_sub(1, Ordering::Relaxed);
             let (stream, keyed): (Stream, Keyed) = proved?;
-            match keyed {
-                Err(ViewerKeyingError::Handshake(HandshakeError::Io)) => None,
-                Err(ViewerKeyingError::Handshake(HandshakeError::PeerConfirmationUnavailable)) => {
-                    let before = without_a_word.fetch_add(1, Ordering::Relaxed);
-                    (before > 0).then_some((stream, keyed))
-                }
-                keyed => Some((stream, keyed)),
-            }
+            (keyed != Err(ViewerKeyingError::Handshake(HandshakeError::Io))).then_some((stream, keyed))
         }
     };
     let next = sleep(Duration::ZERO);
     tokio::pin!(next);
     loop {
         let news = searchers.news.notified();
-        if searchers.is_wrong.load(Ordering::Acquire) {
-            return Err(WRONG);
+        let believed = searchers.refusals.lock().unwrap().believed;
+        if let Some(refusal) = believed {
+            return Err(refusal);
         }
         let begins = tokio::select! {
             found = attempts.next(), if !attempts.is_empty() => match found {

@@ -214,3 +214,26 @@ async fn what_a_program_has_sent_arrives_although_it_has_closed() {
         assert_ne!(tunnel.end().await, "it goes on");
     }
 }
+
+/// It could take a cut transfer for a whole one.
+#[tokio::test]
+async fn a_program_gets_a_reset_unless_the_other_end_has_said_that_this_was_all() {
+    let _turn = CREDENTIAL_TEST.lock().unwrap_or_else(|error| error.into_inner());
+    put_in_force(0x73);
+    renew_lease();
+    for at_viewer in [false, true] {
+        for is_whole in [false, true] {
+            let mut tunnel = Tunnel::moving(at_viewer).await;
+            tunnel.peer.send_bytes(b"part"[..].into()).await.unwrap();
+            tunnel.program_gets(b"part").await;
+            if is_whole {
+                tunnel.peer.flush_writer().await.unwrap();
+            } else {
+                tunnel.cancellation.cancel();
+            }
+            let end = time::timeout(SOON, tunnel.program.read(&mut [0; 8])).await.expect("an end");
+            let is_reset = matches!(&end, Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset);
+            assert!(is_reset != is_whole && (is_reset || matches!(end, Ok(0))), "{at_viewer} {is_whole}: {end:?}");
+        }
+    }
+}

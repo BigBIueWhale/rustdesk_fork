@@ -4,13 +4,11 @@ import android.Manifest
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Process
 import android.provider.Settings
 import android.util.Log
-import androidx.core.app.NotificationCompat
 
 /**
  * Tells a person at the phone that the service ended without Stop. Nothing starts it again (R-D7a),
@@ -85,25 +83,12 @@ internal object ServiceEndNotice {
             record.reason == ApplicationExitInfo.REASON_USER_STOPPED
     }
 
-    fun show(context: Context) {
-        val text = translate("The service ended unexpectedly. Open RustDesk to start it again.")
-        val openApp = PendingIntent.getActivity(
-            context,
-            0,
-            mainActivityIntent(context),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        // The service created the channel before it could end.
-        val notification = NotificationCompat.Builder(context, NOTIFY_CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_stat_logo)
-            .setContentTitle(DEFAULT_NOTIFY_TITLE)
-            .setContentText(text)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setAutoCancel(true)
-            .setContentIntent(openApp)
-            .build()
-        context.getSystemService(NotificationManager::class.java).notify(NOTIFY_ID, notification)
-    }
+    // The service created the notification channel before it could end.
+    fun show(context: Context) = showNotice(
+        context,
+        NOTIFY_ID,
+        translate("The service ended unexpectedly. Open RustDesk to start it again."),
+    )
 
     private fun preferences(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)

@@ -1,0 +1,77 @@
+vp8: fail damaged frames and recover from a failed decoder restart
+
+Three upstream fixes made after v1.17.0, without their unit tests:
+
+5e680f30801d03c21078f8c4b772464752516211 vp8: propagate worker thread errors in vp8mt_decode_mb_rows
+  A worker that hit a damaged partition was ignored, so a frame with stale or uninitialized
+  macroblocks was returned as decoded.
+ed2a5b572f0f62a72d2e483dd3031841f08fb343 vp8: clear cached resolution on thread restart failure
+  After a failed restart, the next key frame of the same new size skipped the frame-buffer
+  reallocation and overflowed the heap. The first fix makes restarts more frequent.
+d2413e2ca11039724ca33bb4d661ca2c94cb501e vp8: clamp 16x16 chroma MV instead of returning early
+  Full-pixel streams could leave a macroblock's chroma unwritten.
+
+The second is upstream's change with one context line of 836a540f0 left out. That commit
+concerns input fragments, which scrap does not enable.
+
+diff --git a/vp8/common/reconinter.c b/vp8/common/reconinter.c
+index 2cb070931..143d6852a 100644
+--- a/vp8/common/reconinter.c
++++ b/vp8/common/reconinter.c
+@@ -333,12 +333,10 @@ void vp8_build_inter16x16_predictors_mb(MACROBLOCKD *x, unsigned char *dst_y,
+   _16x16mv.as_mv.row &= x->fullpixel_mask;
+   _16x16mv.as_mv.col &= x->fullpixel_mask;
+ 
+-  if (2 * _16x16mv.as_mv.col < (x->mb_to_left_edge - (19 << 3)) ||
+-      2 * _16x16mv.as_mv.col > x->mb_to_right_edge + (18 << 3) ||
+-      2 * _16x16mv.as_mv.row < (x->mb_to_top_edge - (19 << 3)) ||
+-      2 * _16x16mv.as_mv.row > x->mb_to_bottom_edge + (18 << 3)) {
+-    return;
+-  }
++  /* Rounding to full-pel can move the chroma MV outside the border tap
++   * window even though the luma MV was already clamped, so clamp again to
++   * keep the reference read in bounds and ensure dst_u/dst_v are written. */
++  clamp_uvmv_to_umv_border(&_16x16mv.as_mv, x);
+ 
+   pre_stride >>= 1;
+   offset = (_16x16mv.as_mv.row >> 3) * pre_stride + (_16x16mv.as_mv.col >> 3);
+diff --git a/vp8/decoder/threading.c b/vp8/decoder/threading.c
+index d9182dd94..9c9efeda2 100644
+--- a/vp8/decoder/threading.c
++++ b/vp8/decoder/threading.c
+@@ -55,6 +55,7 @@ static void setup_decoding_thread_data(VP8D_COMP *pbi, MACROBLOCKD *xd,
+     if (pc->frame_type == KEY_FRAME || pbi->ec_active) {
+       mbd->corrupted = 0;
+     }
++    mbd->error_info.error_code = 0;
+ 
+     mbd->subpixel_predict = xd->subpixel_predict;
+     mbd->subpixel_predict8x4 = xd->subpixel_predict8x4;
+@@ -915,5 +916,12 @@ int vp8mt_decode_mb_rows(VP8D_COMP *pbi, MACROBLOCKD *xd) {
+   for (i = 0; i < pbi->decoding_thread_count + 1; ++i)
+     vp8_sem_wait(&pbi->h_event_end_decoding); /* add back for each frame */
+ 
++  for (i = 0; i < pbi->decoding_thread_count; ++i) {
++    if (pbi->mb_row_di[i].mbd.error_info.error_code) {
++      xd->error_info = pbi->mb_row_di[i].mbd.error_info;
++      return -1;
++    }
++  }
++
+   return 0;
+ }
+diff --git a/vp8/vp8_dx_iface.c b/vp8/vp8_dx_iface.c
+index e6f9a3629..293e72400 100644
+--- a/vp8/vp8_dx_iface.c
++++ b/vp8/vp8_dx_iface.c
+@@ -332,6 +332,10 @@ static vpx_codec_err_t vp8_decode(vpx_codec_alg_priv_t *ctx,
+     VP8_COMMON *const pc = &pbi->common;
+     if (setjmp(pbi->common.error.jmp)) {
+       pbi->common.error.setjmp = 0;
++      /* on failure clear the cached resolution to ensure a full
++       * reallocation is attempted on resync. */
++      ctx->si.w = 0;
++      ctx->si.h = 0;
+       vp8_decoder_remove_threads(pbi);
+       vpx_clear_system_state();
+       return VPX_CODEC_ERROR;

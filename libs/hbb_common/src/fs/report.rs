@@ -126,16 +126,20 @@ impl SavedReport {
 pub(super) struct Recent(VecDeque<(i32, String)>);
 
 impl Recent {
-    const FILES: usize = super::receive::Group::FILES + 1;
+    pub(super) const FILES: usize = super::receive::Group::FILES + 1;
+    /// A sender that asks ahead learns later what has arrived.
+    const KEPT: usize = Self::FILES + super::ahead::MAX_FILES + 1;
 
     pub(super) fn push(&mut self, file_num: i32, name: String) {
-        if self.0.len() == Self::FILES { self.0.pop_front(); }
+        if self.0.len() == Self::KEPT { self.0.pop_front(); }
         self.0.push_back((file_num, name));
     }
 
     /// The first file that may be missing, if there were that many.
-    pub(super) fn first(&self) -> Option<&(i32, String)> {
-        if self.0.len() < Self::FILES { return None; }
-        self.0.front()
+    pub(super) fn first(&self) -> Option<&(i32, String)> { self.0.get(self.0.len().checked_sub(Self::FILES)?) }
+
+    /// The file with this number, or the last one before it.
+    pub(super) fn up_to(&self, file_num: i32) -> Option<&(i32, String)> {
+        self.0.iter().rev().find(|(known, _)| *known <= file_num)
     }
 }

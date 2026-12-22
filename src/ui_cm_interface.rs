@@ -170,10 +170,7 @@ fn is_cm_egress_data(data: &Data) -> bool {
 
 fn cm_egress_encoded_bytes(data: &Data, limit: usize) -> Result<usize, CmEgressFailure> {
     let raw_bytes = match data {
-        Data::CmFileResponse(envelope) => match envelope.response.as_ref() {
-            ipc::CmFileResponseKind::ReadBlock { data, .. } => data.len(),
-            _ => 0,
-        },
+        Data::CmFileResponse(envelope) => envelope.response.content().map_or(0, |data| data.len()),
         _ => 0,
     };
     if raw_bytes > ipc::CM_FILE_BLOCK_MAX_FRAME_BYTES {
@@ -349,7 +346,7 @@ impl CmEgressSender {
                 return self.fail_with_state(state, CmEgressFailure::StorageUnavailable);
             }
             if let Data::CmFileResponse(envelope) = &mut data {
-                if let ipc::CmFileResponseKind::ReadBlock { data, .. } = envelope.response.as_mut() {
+                if let Some(data) = envelope.response.content_mut() {
                     // A raw view can otherwise keep an unrelated, much larger IPC buffer alive.
                     let mut owned = Vec::new();
                     if owned.try_reserve_exact(data.len()).is_err() {
@@ -1662,7 +1659,7 @@ where
                                         );
                                         break;
                                     }
-                                    if let ipc::FS::WriteBlock { id, file_num, conn_id, data: _, compressed, generation } = fs {
+                                    if let Some(content) = fs.content_mut() {
                                         self.stream.set_max_packet_length(
                                             ipc::CM_FILE_BLOCK_MAX_FRAME_BYTES,
                                         );
@@ -1684,7 +1681,7 @@ where
                                         };
                                         self.stream
                                             .set_max_packet_length(ipc::CM_IPC_MAX_FRAME_BYTES);
-                                        fs = ipc::FS::WriteBlock{id, file_num, conn_id, data:bytes.into(), compressed, generation};
+                                        *content = bytes.into();
                                     }
                                     let Some(mut owner) = self.client_owner.take() else {
                                         log::warn!("Rejected desktop CM file operation without its registry owner");
@@ -1936,12 +1933,7 @@ where
                         }
                     };
                     let raw_block = match &mut data {
-                        Data::CmFileResponse(envelope) => match envelope.response.as_mut() {
-                            ipc::CmFileResponseKind::ReadBlock { data, .. } => {
-                                Some(std::mem::take(data))
-                            }
-                            _ => None,
-                        },
+                        Data::CmFileResponse(envelope) => envelope.response.content_mut().map(std::mem::take),
                         _ => None,
                     };
                     if let Err(e) = self.send_response(data, raw_block).await {
@@ -2981,6 +2973,46 @@ async fn handle_fs(
                 fail_write_job(write_jobs, id, conn_id, file_num, generation, error, responder).await?;
             }
         }
+        ipc::FS::WriteAhead { id, conn_id, generation, files, overwrite, resumes } => {
+            let asked = FileTransferAhead { id, files: ipc::files_ahead(files), ..Default::default() };
+            let (file_num, answers) = match get_transfer_job_for_connection(write_jobs, id, conn_id, generation) {
+                Some(job) => (job.job.file_num(), job.job.look_ahead(&asked, overwrite, resumes).await
+                    .map_err(|error| fs::explain(&error, fs::Task::Write))),
+                None => (0, Err(format!("unknown write job id {id} generation {generation}"))),
+            };
+            match answers {
+                Ok(answers) => responder.send(ipc::CmFileResponseKind::WriteAheadAnswers {
+                    id,
+                    generation,
+                    files: answers.files,
+                    answers: answers.answers.iter().map(|answer| answer.value()).collect(),
+                })?,
+                Err(error) =>
+                    fail_write_job(write_jobs, id, conn_id, file_num, generation, error, responder).await?,
+            }
+        }
+        ipc::FS::WriteBundle { id, conn_id, generation, files, sizes, data, compressed } => {
+            let file_num = files.first().copied().unwrap_or(0);
+            let bundle = FileTransferBundle { id, files, sizes, data, compressed, ..Default::default() };
+            let written = match get_transfer_job_for_connection(write_jobs, id, conn_id, generation) {
+                Some(job) => job.job.write_bundle(bundle).await.map_err(|error| fs::explain(&error, fs::Task::Write)),
+                None => Err(format!("unknown write job id {id} generation {generation}")),
+            };
+            if let Err(error) = written {
+                fail_write_job(write_jobs, id, conn_id, file_num, generation, error, responder).await?;
+            }
+        }
+        ipc::FS::ReadAheadAnswers { id, conn_id, generation, files, answers } => {
+            let answers = ipc::answers_ahead(id, files, answers);
+            let taken = match get_transfer_job_for_connection(read_jobs, id, conn_id, generation) {
+                Some(job) => job.job.take_answers_ahead(&answers).map_err(|error| (job.job.file_num(), error.to_string())),
+                None => Ok(()),
+            };
+            if let Err((file_num, error)) = taken {
+                remove_transfer_job_for_connection(read_jobs, id, conn_id, generation);
+                responder.send(ipc::CmFileResponseKind::ReadError { id, generation, file_num, error, continues: false })?;
+            }
+        }
         ipc::FS::CheckDigest {
             id,
             file_num,
@@ -3238,8 +3270,10 @@ async fn start_read_job(
         if let Some(pieces) = pieces {
             let styles = (hbb_common::path_style::PathStyle::LOCAL,
                 hbb_common::path_style::PathStyle::new(pieces.for_windows));
-            fs::TransferJob::new_read_in_pieces(id, generic, String::new(), source_path, file_num, include_hidden,
-                true, overwrite_detection, fs::Pieces { styles, start_at: pieces.start_at })
+            let mut job = fs::TransferJob::new_read_in_pieces(id, generic, String::new(), source_path, file_num,
+                include_hidden, true, overwrite_detection, fs::Pieces { styles, start_at: pieces.start_at })?;
+            if pieces.ahead { job.announce_ahead(); }
+            Ok(job)
         } else {
             fs::TransferJob::new_read(id, generic, String::new(), source_path, file_num, include_hidden, true,
                 overwrite_detection)
@@ -3311,7 +3345,19 @@ async fn handle_read_jobs_tick(
             responder.send(ipc::CmFileResponseKind::ReadList { id, generation, result })?;
             return Ok(None);
         }
-        Ok(None) => init_read_job_for_cm(job, generation).await,
+        Ok(None) => match job.next_ahead().await {
+            Ok(fs::Next::Message(message)) => match cm_message_ahead(message, generation) {
+                Some(response) => Ok(Some(response)),
+                None => Err(hbb_common::anyhow::anyhow!("unexpected message of a read job")),
+            },
+            Ok(fs::Next::Answer) => {
+                // Only this step makes no message.
+                transfer.on_the_way -= 1;
+                return Ok(None);
+            }
+            Ok(fs::Next::File) => init_read_job_for_cm(job, generation).await,
+            Err(error) => Err(error),
+        },
         Err(error) => Err(error),
     };
     match started {
@@ -3406,6 +3452,26 @@ async fn handle_read_jobs_tick(
         drop(jobs.remove(index));
     }
     Ok(job_log)
+}
+
+#[cfg(not(any(target_os = "ios")))]
+fn cm_message_ahead(message: file_response::Union, generation: u64) -> Option<ipc::CmFileResponseKind> {
+    match message {
+        file_response::Union::Ahead(ahead) => Some(ipc::CmFileResponseKind::ReadAhead {
+            id: ahead.id,
+            generation,
+            files: ipc::cm_files_ahead(&ahead.files),
+        }),
+        file_response::Union::Bundle(bundle) => Some(ipc::CmFileResponseKind::ReadBundle {
+            id: bundle.id,
+            generation,
+            files: bundle.files,
+            sizes: bundle.sizes,
+            data: bundle.data,
+            compressed: bundle.compressed,
+        }),
+        _ => None,
+    }
 }
 
 /// Initialize a read job's data stream and return any digest produced for overwrite detection.
@@ -6999,8 +7065,15 @@ mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test(flavor = "current_thread")]
     async fn cm_transfers_a_large_folder_in_pieces() {
+        for ahead in [false, true] { transfer_a_large_folder(ahead).await; }
+    }
+
+    /// With `ahead` the files are announced before their turn, and come several at once.
+    #[cfg(not(target_os = "ios"))]
+    async fn transfer_a_large_folder(ahead: bool) {
         const FILES: usize = 10_050;
         let temp = CmFileTestDir::new("pieces");
+        let mut bundles = 0;
         let (from, to) = (temp.join("from"), temp.join("to"));
         fs::create_dir_all(from.join("empty")).unwrap();
         for index in 0..FILES { fs::write(from.join(format!("{index:05}")), index.to_string()).unwrap(); }
@@ -7009,7 +7082,7 @@ mod tests {
         let (mut write_jobs, mut read_jobs) = (Vec::new(), Vec::new());
         // One connection manager sends to another. Between them is what the server and the viewer do.
         handle_fs(ipc::FS::ReadFile { path: get_string(&from), id: 80, file_num: 0, include_hidden: true, conn_id: 56,
-            overwrite_detection: false, pieces: Some(ipc::CmPieces { for_windows: false, start_at: String::new() }), generation: 16 }, &mut write_jobs, &mut read_jobs, responder, false)
+            overwrite_detection: ahead, pieces: Some(ipc::CmPieces { for_windows: false, start_at: String::new(), ahead }), generation: 16 }, &mut write_jobs, &mut read_jobs, responder, false)
             .await.unwrap();
         let mut lists = Vec::new();
         loop {
@@ -7031,13 +7104,21 @@ mod tests {
                     let total_size = piece.size_before + files.iter().map(|file| file.size).sum::<u64>();
                     if is_first {
                         ipc::FS::NewWrite { path: get_string(&to), id: 81, file_num: 0, files, piece: Some(piece),
-                            overwrite_detection: false, total_size, age: 0, conn_id: 56, generation: 17 }
+                            overwrite_detection: ahead, total_size, age: 0, conn_id: 56, generation: 17 }
                     } else {
                         ipc::FS::WriteList { id: 81, files, piece: Some(piece), conn_id: 56, generation: 17 }
                     }
                 }
                 ipc::CmFileResponseKind::ReadBlock { file_num, data, compressed, .. } =>
                     ipc::FS::WriteBlock { id: 81, file_num, conn_id: 56, data, compressed, generation: 17 },
+                ipc::CmFileResponseKind::ReadAhead { files, .. } =>
+                    ipc::FS::WriteAhead { id: 81, conn_id: 56, generation: 17, files, overwrite: None, resumes: false },
+                ipc::CmFileResponseKind::WriteAheadAnswers { files, answers, .. } =>
+                    ipc::FS::ReadAheadAnswers { id: 80, conn_id: 56, generation: 16, files, answers },
+                ipc::CmFileResponseKind::ReadBundle { files, sizes, data, compressed, .. } => {
+                    bundles += 1;
+                    ipc::FS::WriteBundle { id: 81, conn_id: 56, generation: 17, files, sizes, data, compressed }
+                }
                 ipc::CmFileResponseKind::ReadDone { file_num, .. } =>
                     ipc::FS::WriteDone { id: 81, file_num, conn_id: 56, generation: 17 },
                 ipc::CmFileResponseKind::WriteFinalized { result, .. } => { result.unwrap(); break; }
@@ -7045,6 +7126,8 @@ mod tests {
             };
             handle_fs(command, &mut write_jobs, &mut read_jobs, responder, false).await.unwrap();
         }
+        // No file had to wait for a question of its own.
+        assert_eq!(bundles > 0, ahead);
         // A slow machine lists less in the time that a piece may take.
         assert!(lists.len() > 1 && lists.iter().all(|(_, files, _, _)| *files <= 10_000));
         assert_eq!(lists.iter().map(|(_, files, _, _)| files).sum::<usize>(), FILES);

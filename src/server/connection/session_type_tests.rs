@@ -290,6 +290,7 @@ fn let_manager_read(conn: &mut Connection) -> mpsc::Receiver<ipc::Data> {
         first_file_num: 0,
         file_count: Some(1),
         list_goes_on: false,
+        ahead: false,
     });
     conn.start_cm_ipc_para.take().unwrap().rx_to_cm
 }
@@ -310,52 +311,46 @@ async fn next_file_response(peer: &mut FramedStream) -> Option<file_response::Un
 
 #[tokio::test]
 async fn a_folder_is_sent_without_waiting_for_a_clock() {
-    const FILES: usize = 40;
-    let id = 5_000_060;
-    let folder = std::env::temp_dir().join(format!("rustdesk-no-clock-{}", hbb_common::uuid::Uuid::new_v4()));
-    std::fs::create_dir(&folder).unwrap();
-    for index in 0..FILES {
-        std::fs::write(folder.join(format!("{index:02}.zip")), vec![7; index * 10_000]).unwrap();
-    }
-    let (mut conn, mailboxes, mut peer) = file_session(id).await;
-    // The connection manager takes what the window there shows.
-    let mut commands = conn.start_cm_ipc_para.take().unwrap().rx_to_cm;
-    let logs = tokio::spawn(async move {
-        let mut logs = 0;
-        while let Some(command) = commands.recv().await {
-            logs += usize::from(matches!(command, ipc::Data::FileTransferLog(_)));
-        }
-        logs
-    });
-    let started = Instant::now();
-    let session = serve_files(conn, mailboxes);
-    peer.send(&fs::new_send(17, JobType::Generic, folder.to_string_lossy().into_owned(), 0, true, String::new()))
-        .await.unwrap();
-    // In a test the clock of the files stands still, so nothing here comes from it.
-    let (mut bytes, mut files) = (0, 0);
-    let done = loop {
-        match next_file_response(&mut peer).await {
-            Some(file_response::Union::Dir(list)) => files = list.entries.len(),
-            Some(file_response::Union::Digest(digest)) => {
-                peer.send(&fs::new_send_confirm(FileTransferSendConfirmRequest {
-                    id: 17,
-                    file_num: digest.file_num,
-                    union: Some(file_transfer_send_confirm_request::Union::OffsetBlk(0)),
-                    ..Default::default()
-                })).await.unwrap();
+    use crate::receive_test::{assert_folder, folder_of_all_sizes, Receiver};
+    const FILES: usize = 50;
+    let (folder, contents) = folder_of_all_sizes(FILES);
+    // An older viewer does not answer for files that are announced before their turn.
+    for (ahead, id) in [(true, 5_000_060), (false, 5_000_059)] {
+        let to = folder.with_extension(if ahead { "ahead" } else { "to" });
+        let (mut conn, mailboxes, mut peer) = file_session(id).await;
+        // The connection manager takes what the window there shows.
+        let mut commands = conn.start_cm_ipc_para.take().unwrap().rx_to_cm;
+        let logs = tokio::spawn(async move {
+            let mut logs = 0;
+            while let Some(command) = commands.recv().await {
+                logs += usize::from(matches!(command, ipc::Data::FileTransferLog(_)));
             }
-            Some(file_response::Union::Block(block)) => bytes += block.data.len(),
-            other => break other,
+            logs
+        });
+        let started = Instant::now();
+        let session = serve_files(conn, mailboxes);
+        let path = folder.to_string_lossy().into_owned();
+        let mut request = fs::new_send(17, JobType::Generic, path, 0, true, String::new());
+        request.mut_file_action().mut_send().ahead = ahead;
+        peer.send(&request).await.unwrap();
+        // In a test the clock of the files stands still, so nothing here comes from it.
+        let mut receiver = Receiver::new(17, &to);
+        while receiver.end.is_none() {
+            let response = next_file_response(&mut peer).await.expect("the host stands still");
+            if let Some(answer) = receiver.take(FileResponse { union: Some(response), ..Default::default() }).await {
+                peer.send(&answer).await.unwrap();
+            }
         }
-    };
-    let ended = session.is_finished();
-    session.abort();
+        session.abort();
+        assert_eq!(receiver.end, Some(Ok(())));
+        assert_eq!((receiver.digests, receiver.bundles > 0), if ahead { (0, true) } else { (FILES, false) });
+        assert_folder(&to, &contents);
+        // Each log goes through another process, so there is not one for every step.
+        let logs = logs.await.unwrap();
+        assert!(logs < 10 + started.elapsed().as_millis() as usize / 200, "{logs} logs");
+        std::fs::remove_dir_all(&to).unwrap();
+    }
     std::fs::remove_dir_all(&folder).unwrap();
-    assert!(matches!(done, Some(file_response::Union::Done(_))), "{done:?} after {bytes} bytes, ended: {ended}");
-    assert_eq!((files, bytes), (FILES, (0..FILES).map(|index| index * 10_000).sum()));
-    // Each log goes through another process, so there is not one for every step.
-    let logs = logs.await.unwrap();
-    assert!(logs < 10 + started.elapsed().as_millis() as usize / 200, "{logs} logs");
 }
 
 /// Whether the connection manager hears soon that the line has taken a message of job 17.

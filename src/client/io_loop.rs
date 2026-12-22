@@ -1484,6 +1484,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 value.file_num,
                 "confirm file transfer",
             ),
+            Some(file_action::Union::AheadAnswers(value)) => {
+                ViewerFileWriteContext::control(Some(value.id), -1, "answer for announced files")
+            }
             Some(file_action::Union::Rename(value)) => {
                 ViewerFileWriteContext::control(Some(value.id), -1, "rename remote file")
             }
@@ -3217,6 +3220,36 @@ impl<T: InvokeUiSession> Remote<T> {
         sent
     }
 
+    /// The host asks about files of a download before their turn.
+    async fn take_files_ahead(&mut self, ahead: FileTransferAhead, peer: &mut Stream) -> bool {
+        let Some(job) = fs::get_job(ahead.id, &mut self.write_jobs) else { return true };
+        // What the user has decided is known here, whatever the host says.
+        let (overwrite, resumes) = (job.default_overwrite_strategy(), job.is_resume);
+        match job.look_ahead(&ahead, overwrite, resumes).await {
+            Ok(answers) => {
+                let mut action = FileAction::new();
+                action.set_ahead_answers(answers);
+                let mut message = Message::new();
+                message.set_file_action(action);
+                self.send_tracked_file_action(peer, &message).await
+            }
+            Err(error) => {
+                let file_num = job.file_num();
+                self.fail_download(ahead.id, file_num, fs::explain(&error, fs::Task::Write), peer).await
+            }
+        }
+    }
+
+    async fn take_bundle(&mut self, bundle: FileTransferBundle, peer: &mut Stream) -> bool {
+        let Some(job) = fs::get_job(bundle.id, &mut self.write_jobs) else { return true };
+        let (id, file_num) = (bundle.id, bundle.files.first().copied().unwrap_or(0));
+        if let Err(error) = job.write_bundle(bundle).await {
+            return self.fail_download(id, file_num, fs::explain(&error, fs::Task::Write), peer).await;
+        }
+        self.update_jobs_status();
+        true
+    }
+
     /// The host announces the next file of a download.
     async fn take_download_digest(&mut self, digest: FileTransferDigest, peer: &mut Stream) -> bool {
         let peer_ver = self.handler.lc.read().unwrap().version;
@@ -3495,6 +3528,7 @@ impl<T: InvokeUiSession> Remote<T> {
             job
         };
         if let Some(saved) = saved { job.restore(&saved); }
+        if self.handler.lc.read().unwrap().takes_files_ahead() { job.announce_ahead(); }
         Ok(job)
     }
 
@@ -4429,6 +4463,22 @@ impl<T: InvokeUiSession> Remote<T> {
                                 return self.take_download_digest(digest, peer).await;
                             }
                         }
+                        Some(file_response::Union::Ahead(FileTransferAhead { id, .. }))
+                            | Some(file_response::Union::Bundle(FileTransferBundle { id, .. }))
+                            if self.write_confirmations.contains(id) =>
+                        {
+                            self.write_confirmations.cancel(id);
+                            return self.record_file_flow_failure(
+                                ViewerFileWriteContext::control(Some(id), -1, "receive files ahead"),
+                                "files arrived before confirmation completed",
+                            );
+                        }
+                        Some(file_response::Union::Ahead(ahead)) => {
+                            return self.take_files_ahead(ahead, peer).await;
+                        }
+                        Some(file_response::Union::Bundle(bundle)) => {
+                            return self.take_bundle(bundle, peer).await;
+                        }
                         Some(file_response::Union::Block(block)) => {
                             if self.write_confirmations.contains(block.id) {
                                 self.write_confirmations.cancel(block.id);
@@ -4824,6 +4874,23 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                 }
                 Some(message::Union::FileAction(action)) => match action.union {
+                    Some(file_action::Union::AheadAnswers(answers)) => {
+                        let id = answers.id;
+                        if self.file_confirmation_pending(id) {
+                            self.read_confirmations.cancel(id);
+                            self.write_confirmations.cancel(id);
+                            return self.record_file_flow_failure(
+                                ViewerFileWriteContext::control(Some(id), -1, "take answers for announced files"),
+                                "file confirmation is already pending",
+                            );
+                        }
+                        let Some(job) = fs::get_job(id, &mut self.read_jobs) else { return true };
+                        if let Err(error) = job.take_answers_ahead(&answers) {
+                            let file_num = job.file_num();
+                            if !self.cancel_transfer_job(id, peer).await { return false; }
+                            self.handle_job_status(id, file_num, Some(error.to_string()));
+                        }
+                    }
                     Some(file_action::Union::SendConfirm(c)) => {
                         if self.file_confirmation_pending(c.id) {
                             self.read_confirmations.cancel(c.id);

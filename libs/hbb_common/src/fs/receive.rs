@@ -27,7 +27,7 @@ use crate::{log, sha2::{Digest, Sha256}};
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
-    io::{self, Seek, SeekFrom},
+    io::{self, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
 };
@@ -303,10 +303,11 @@ pub(super) struct Incoming {
 }
 
 impl Incoming {
-    /// Starts from the beginning. `digest` is empty if the sender did not state it.
-    pub(super) fn create(target: &Target, digest: &FileDigest, first_in_folder: bool) -> io::Result<Self> {
+    /// Starts from the beginning. `digest` is empty if the sender did not state it. If the file `is_new` here, one that has
+    /// appeared since then stays.
+    pub(super) fn create(target: &Target, digest: &FileDigest, first_in_folder: bool, is_new: bool) -> io::Result<Self> {
         let (folder, name) = target.open(true)?;
-        let existing = folder.existing(&name)?;
+        let existing = folder.existing(&name)?.filter(|_| !is_new);
         // So that the file is not sent in vain.
         if existing.is_some() { folder.can_replace(&name)?; }
         let known = part_name(&name, &part_key(&name, digest));
@@ -400,6 +401,21 @@ impl Incoming {
     }
 
     fn is_given_away(&self) -> bool { self.lease.state.lock().unwrap().claim == Claim::Given }
+
+    /// Receives a whole small file.
+    pub(super) fn receive(target: &Target, digest: &FileDigest, first_in_folder: bool, is_new: bool, content: &[u8])
+        -> io::Result<Self> {
+        let incoming = Self::create(target, digest, first_in_folder, is_new)?;
+        let written = (&incoming.file).write_all(content)
+            .and_then(|()| incoming.complete(digest.size, super::file_time(digest.modified)));
+        match written {
+            Ok(()) => Ok(incoming),
+            Err(error) => {
+                if let Err(error) = incoming.discard() { log::warn!("cannot remove the part of a received file: {error}"); }
+                Err(error)
+            }
+        }
+    }
 
     /// The whole file has arrived. It is not saved yet.
     pub(super) fn complete(&self, size: u64, modified: Option<filetime::FileTime>) -> io::Result<()> {
@@ -635,14 +651,14 @@ mod tests {
     fn time() -> Option<filetime::FileTime> { super::super::file_time(DIGEST.modified) }
 
     fn receive(target: &Target, content: &[u8]) -> io::Result<Option<OsString>> {
-        let mut incoming = Incoming::create(target, &DIGEST, true)?;
+        let mut incoming = Incoming::create(target, &DIGEST, true, false)?;
         incoming.stream(0)?.write_all(content)?;
         incoming.finish(content.len() as u64, time())
     }
 
     /// What is left when the connection is lost after three bytes.
     fn interrupt(target: &Target) {
-        let incoming = Incoming::create(target, &DIGEST, true).unwrap();
+        let incoming = Incoming::create(target, &DIGEST, true, false).unwrap();
         incoming.stream(0).unwrap().write_all(b"abc").unwrap();
     }
 
@@ -650,7 +666,7 @@ mod tests {
     fn a_file_is_complete_when_it_has_its_name() {
         let dir = Dir::new();
         for content in [b"abcdef", b"ABCDEF"] {
-            let mut incoming = Incoming::create(&dir.below("a/b/file"), &DIGEST, true).unwrap();
+            let mut incoming = Incoming::create(&dir.below("a/b/file"), &DIGEST, true, false).unwrap();
             incoming.stream(0).unwrap().write_all(&content[..3]).unwrap();
             let before = std::fs::read(dir.0.join("a/b/file")).ok();
             assert!(before.as_deref().map_or(true, |before| before == b"abcdef"));
@@ -724,7 +740,7 @@ mod tests {
         receive(&target, b"ABCDEF").unwrap();
         interrupt(&target);
         Incoming::resume(&target, &DIGEST, 3).unwrap().discard().unwrap();
-        drop(Incoming::create(&target, &FileDigest::default(), true).unwrap());
+        drop(Incoming::create(&target, &FileDigest::default(), true, false).unwrap());
         assert_eq!((dir.names(), std::fs::read(dir.0.join("file")).unwrap()), (vec!["file".to_owned()], b"ABCDEF".to_vec()));
     }
 
@@ -733,7 +749,7 @@ mod tests {
         let dir = Dir::new();
         let digest = FileDigest { size: 6 << 30, modified: 1 };
         drop({
-            let incoming = Incoming::create(&dir.file("file"), &digest, true).unwrap();
+            let incoming = Incoming::create(&dir.file("file"), &digest, true, false).unwrap();
             incoming.stream(0).unwrap().set_len(5 << 30).unwrap();
             incoming
         });
@@ -756,7 +772,7 @@ mod tests {
                     let name = std::ffi::CString::new(part.to_str().unwrap()).unwrap();
                     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
                 }
-                _ => first = Some(Incoming::create(&dir.file("file"), &DIGEST, true).unwrap()),
+                _ => first = Some(Incoming::create(&dir.file("file"), &DIGEST, true, false).unwrap()),
             }
             let identity = || std::fs::symlink_metadata(&part).map(|m| (m.ino(), m.mode(), m.nlink())).unwrap();
             let before = identity();
@@ -779,7 +795,7 @@ mod tests {
     #[test]
     fn an_exchanged_part_is_reported_and_an_opened_directory_is_kept() {
         let dir = Dir::new();
-        let mut incoming = Incoming::create(&dir.file("file"), &DIGEST, true).unwrap();
+        let mut incoming = Incoming::create(&dir.file("file"), &DIGEST, true, false).unwrap();
         incoming.stream(0).unwrap().write_all(b"abcdef").unwrap();
         std::fs::rename(dir.part("file"), dir.0.join("moved")).unwrap();
         std::fs::write(dir.part("file"), b"planted").unwrap();
@@ -790,7 +806,7 @@ mod tests {
 
         let outside = dir.0.join("outside");
         for name in ["folder", "outside"] { std::fs::create_dir(dir.0.join(name)).unwrap(); }
-        let mut incoming = Incoming::create(&dir.file("folder/file"), &DIGEST, true).unwrap();
+        let mut incoming = Incoming::create(&dir.file("folder/file"), &DIGEST, true, false).unwrap();
         incoming.stream(0).unwrap().write_all(b"abcdef").unwrap();
         std::fs::rename(dir.0.join("folder"), dir.0.join("renamed")).unwrap();
         symlink(&outside, dir.0.join("folder")).unwrap();
@@ -832,7 +848,7 @@ mod tests {
     fn files_get_their_names_together_and_with_their_content() {
         let dir = Dir::new();
         let arrive = |name: &str| {
-            let incoming = Incoming::create(&dir.below(name), &DIGEST, false).unwrap();
+            let incoming = Incoming::create(&dir.below(name), &DIGEST, false, false).unwrap();
             incoming.stream(0).unwrap().write_all(b"abcdef").unwrap();
             incoming.complete(6, time()).unwrap();
             incoming
@@ -876,7 +892,7 @@ mod tests {
         for mode in [0o600, 0o755, 0o400, 0o4755] {
             std::fs::write(dir.0.join("file"), b"old").unwrap();
             std::fs::set_permissions(dir.0.join("file"), PermissionsExt::from_mode(mode)).unwrap();
-            let mut incoming = Incoming::create(&dir.file("file"), &DIGEST, true).unwrap();
+            let mut incoming = Incoming::create(&dir.file("file"), &DIGEST, true, false).unwrap();
             incoming.stream(0).unwrap().write_all(b"abc").unwrap();
             // Nobody else can read what may be secret, not even while it arrives.
             let part = std::fs::metadata(dir.part("file")).unwrap().mode();
@@ -895,16 +911,16 @@ mod tests {
     fn a_job_ends_when_its_drive_is_gone() {
         let dir = Dir::new();
         let mut target = dir.below("sub/file");
-        let incoming = Incoming::create(&target, &DIGEST, true).unwrap();
+        let incoming = Incoming::create(&target, &DIGEST, true, false).unwrap();
         target.drive = Some(incoming.drive());
         drop(incoming);
         receive(&target, b"abcdef").unwrap();
         let is_gone = |result: io::Result<Incoming>| result.unwrap_err().get_ref()
             .map_or(false, |cause| cause.is::<super::super::folder::Gone>());
         // The stick was pulled out: another drive has the path, or nothing has it and it is not made again.
-        assert!(is_gone(Incoming::create(&Target { drive: target.drive.map(|drive| drive + 1), ..target.clone() }, &DIGEST, true)));
+        assert!(is_gone(Incoming::create(&Target { drive: target.drive.map(|drive| drive + 1), ..target.clone() }, &DIGEST, true, false)));
         std::fs::remove_dir_all(&dir.0).unwrap();
-        assert!(is_gone(Incoming::create(&target, &DIGEST, true)));
+        assert!(is_gone(Incoming::create(&target, &DIGEST, true, false)));
         assert!(!dir.0.exists());
     }
 
@@ -963,7 +979,7 @@ mod tests {
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => None,
             found => Some(found.unwrap().0),
         };
-        let first = Incoming::create(&target, &DIGEST, true).unwrap();
+        let first = Incoming::create(&target, &DIGEST, true, false).unwrap();
         first.stream(0).unwrap().write_all(b"abc").unwrap();
         std::thread::sleep(IDLE * 2);
         // A job of the same connection does not ask for it. So this one is alive, too.

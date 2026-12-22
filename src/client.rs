@@ -2457,6 +2457,11 @@ impl LoginConfigHandler {
         self.features.as_ref().map_or(false, |features| features.file_list_pieces)
     }
 
+    /// Whether the peer answers for files that are announced before their turn.
+    pub fn takes_files_ahead(&self) -> bool {
+        self.features.as_ref().map_or(false, |features| features.files_ahead)
+    }
+
     pub fn is_privacy_mode_supported(&self) -> bool {
         if let Some(features) = &self.features {
             features.privacy_mode

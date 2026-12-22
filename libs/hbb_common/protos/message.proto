@@ -117,6 +117,8 @@ message Features {
   bool terminal = 2;
   // Takes and sends the list of the files of a transfer in pieces, with `FileListPiece`.
   bool file_list_pieces = 3;
+  // Answers for files that are announced before their turn, see `FileTransferAhead`.
+  bool files_ahead = 4;
 }
 
 message CodecAbility {
@@ -493,6 +495,7 @@ message FileAction {
     FileTransferSendConfirmRequest send_confirm = 9;
     FileRename rename = 10;
     ReadEmptyDirs read_empty_dirs = 11;
+    FileAheadAnswers ahead_answers = 12;
   }
 }
 
@@ -506,7 +509,50 @@ message FileResponse {
     FileTransferDone done = 4;
     FileTransferDigest digest = 5;
     ReadEmptyDirsResponse empty_dirs = 6;
+    FileTransferAhead ahead = 7;
+    FileTransferBundle bundle = 8;
   }
+}
+
+// The sender of the files asks for some of them before their turn. The receiver looks and answers for all of them with one
+// `FileAheadAnswers`. The files still come in the order of their numbers. One that the receiver wants comes without a
+// `FileTransferDigest`, and one that it does not want is left out without a word.
+message FileTransferAhead {
+  int32 id = 1;
+  repeated AheadFile files = 2;
+  // Only for a host that receives, because the user decides at the viewer: what he has answered for all files that
+  // exist, and whether files that are the same can be left out, because an earlier attempt has brought them.
+  optional bool overwrite = 3;
+  bool resumes = 4;
+}
+
+message AheadFile {
+  sint32 file_num = 1;
+  uint64 size = 2;
+  uint64 last_modified = 3;
+}
+
+message FileAheadAnswers {
+  enum Answer {
+    // As if it had not been announced, with a `FileTransferDigest`.
+    AtItsTurn = 0;
+    Send = 1;
+    Skip = 2;
+  }
+  int32 id = 1;
+  // Both lists have the same length.
+  repeated sint32 files = 2;
+  repeated Answer answers = 3;
+}
+
+// Several small files that the receiver wants, each of them whole.
+message FileTransferBundle {
+  int32 id = 1;
+  repeated sint32 files = 2;
+  repeated uint32 sizes = 3;
+  // Their contents one after the other, no more than a block has.
+  bytes data = 4;
+  bool compressed = 5;
 }
 
 message FileTransferDigest {
@@ -565,6 +611,8 @@ message FileTransferSendRequest {
   // attempt has had those before it. `file_num` is only its number then.
   bool for_windows = 7;
   string start_at = 8;
+  // The receiver answers for files that are announced before their turn.
+  bool ahead = 9;
 }
 
 message FileTransferSendConfirmRequest {

@@ -1592,11 +1592,55 @@ pub fn changed_names_message((count, name, stored): (i32, String, String)) -> hb
     hbb_common::message_proto::ChangedNames { count, name, stored, ..Default::default() }
 }
 
+impl CmFileResponseKind {
+    /// The bytes of files. They follow in a frame of their own.
+    pub fn content(&self) -> Option<&Bytes> {
+        match self {
+            Self::ReadBlock { data, .. } | Self::ReadBundle { data, .. } => Some(data),
+            _ => None,
+        }
+    }
+
+    pub fn content_mut(&mut self) -> Option<&mut Bytes> {
+        match self {
+            Self::ReadBlock { data, .. } | Self::ReadBundle { data, .. } => Some(data),
+            _ => None,
+        }
+    }
+}
+
+impl FS {
+    /// The bytes of files. They follow in a frame of their own.
+    pub fn content_mut(&mut self) -> Option<&mut Bytes> {
+        match self {
+            Self::WriteBlock { data, .. } | Self::WriteBundle { data, .. } => Some(data),
+            _ => None,
+        }
+    }
+}
+
+pub fn cm_files_ahead(files: &[hbb_common::message_proto::AheadFile]) -> Vec<(i32, u64, u64)> {
+    files.iter().map(|file| (file.file_num, file.size, file.last_modified)).collect()
+}
+
+pub fn files_ahead(files: Vec<(i32, u64, u64)>) -> Vec<hbb_common::message_proto::AheadFile> {
+    files.into_iter().map(|(file_num, size, last_modified)| hbb_common::message_proto::AheadFile {
+        file_num, size, last_modified, ..Default::default()
+    }).collect()
+}
+
+pub fn answers_ahead(id: i32, files: Vec<i32>, answers: Vec<i32>) -> hbb_common::message_proto::FileAheadAnswers {
+    let answers = answers.into_iter().map(hbb_common::protobuf::EnumOrUnknown::from_i32).collect();
+    hbb_common::message_proto::FileAheadAnswers { id, files, answers, ..Default::default() }
+}
+
 /// How a viewer wants the list of a download, see `FileTransferSendRequest`.
 #[derive(Debug, Serialize, Deserialize, Clone, Eq, PartialEq)]
 pub struct CmPieces {
     pub for_windows: bool,
     pub start_at: String,
+    /// The viewer answers for files that are announced before their turn.
+    pub ahead: bool,
 }
 
 impl From<hbb_common::message_proto::FileListPiece> for CmFileListPiece {
@@ -1738,6 +1782,22 @@ pub enum CmFileResponseKind {
         data: Bytes,
         compressed: bool,
     },
+    /// The same as `FileTransferAhead` in the session protocol: the number, the size and the time of each file.
+    ReadAhead {
+        id: i32,
+        generation: u64,
+        files: Vec<(i32, u64, u64)>,
+    },
+    /// The same as `FileTransferBundle`.
+    ReadBundle {
+        id: i32,
+        generation: u64,
+        files: Vec<i32>,
+        sizes: Vec<u32>,
+        #[serde(skip)]
+        data: Bytes,
+        compressed: bool,
+    },
     ReadDone {
         id: i32,
         generation: u64,
@@ -1781,6 +1841,13 @@ pub enum CmFileResponseKind {
         id: i32,
         generation: u64,
         names: (i32, String, String),
+    },
+    /// The same as `FileAheadAnswers`, with the numbers of the answers.
+    WriteAheadAnswers {
+        id: i32,
+        generation: u64,
+        files: Vec<i32>,
+        answers: Vec<i32>,
     },
     WriteCancelled {
         id: i32,
@@ -1881,6 +1948,31 @@ pub enum FS {
         data: Bytes,
         compressed: bool,
         generation: u64,
+    },
+    /// Files that a viewer announces before their turn, as in `ReadAhead`, and what its user has decided for all files.
+    WriteAhead {
+        id: i32,
+        conn_id: i32,
+        generation: u64,
+        files: Vec<(i32, u64, u64)>,
+        overwrite: Option<bool>,
+        resumes: bool,
+    },
+    WriteBundle {
+        id: i32,
+        conn_id: i32,
+        generation: u64,
+        files: Vec<i32>,
+        sizes: Vec<u32>,
+        data: Bytes,
+        compressed: bool,
+    },
+    ReadAheadAnswers {
+        id: i32,
+        conn_id: i32,
+        generation: u64,
+        files: Vec<i32>,
+        answers: Vec<i32>,
     },
     WriteDone {
         id: i32,

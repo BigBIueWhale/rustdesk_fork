@@ -201,6 +201,8 @@ struct CmReadAuthority {
     // How many files the lists have had so far, and whether another list follows.
     file_count: Option<usize>,
     list_goes_on: bool,
+    /// Files are announced before their turn. Then some can be left out without a word.
+    ahead: bool,
 }
 
 impl CmReadAuthority {
@@ -211,7 +213,8 @@ impl CmReadAuthority {
             (CmReadPhase::Initializing, None) => true,
             // All files before it are done with.
             (CmReadPhase::Reading { file_num }, Some(count)) => self.list_goes_on && first == Some(count)
-                && usize::try_from(*file_num).map_or(false, |file_num| file_num == count || file_num + 1 == count),
+                && usize::try_from(*file_num).map_or(false, |file_num| file_num == count || file_num + 1 == count
+                    || self.ahead && file_num < count),
             _ => false,
         };
         let Some(count) = first.and_then(|first| first.checked_add(list.entries.len())) else { return false };
@@ -1284,6 +1287,7 @@ fn cm_read_progress_authorized(authority: &CmReadAuthority, file_num: i32) -> bo
             file_num: current_file_num,
         } if file_num == current_file_num
             || current_file_num.checked_add(1) == Some(file_num)
+            || authority.ahead && current_file_num < file_num
     )
 }
 
@@ -1297,7 +1301,8 @@ fn cm_read_terminal_authorized(authority: &CmReadAuthority, file_num: i32, done:
         } if done => !authority.list_goes_on && authority.file_count == usize::try_from(file_num).ok(),
         CmReadPhase::Reading {
             file_num: current_file_num,
-        } => file_num == current_file_num || current_file_num.checked_add(1) == Some(file_num),
+        } => file_num == current_file_num || current_file_num.checked_add(1) == Some(file_num)
+            || authority.ahead && current_file_num < file_num,
         CmReadPhase::AwaitingPeerConfirm {
             file_num: expected_file_num,
         } => !done && expected_file_num == file_num,
@@ -8245,6 +8250,7 @@ impl Connection {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             terminal,
             file_list_pieces: true,
+            files_ahead: true,
             ..Default::default()
         })
         .into();
@@ -10140,6 +10146,9 @@ impl Connection {
                                                     return true;
                                                 }
                                             };
+                                            if let Some(job) = self.cm_read_jobs.get_mut(&id) {
+                                                job.ahead = s.pieces && s.ahead;
+                                            }
                                             if let Err(error) = self.send_fs(ipc::FS::ReadFile {
                                                 path,
                                                 id,
@@ -10150,6 +10159,7 @@ impl Connection {
                                                 pieces: s.pieces.then(|| ipc::CmPieces {
                                                     for_windows: s.for_windows,
                                                     start_at: s.start_at.clone(),
+                                                    ahead: s.ahead,
                                                 }),
                                                 generation,
                                             })
@@ -10175,6 +10185,7 @@ impl Connection {
                                                 s.include_hidden,
                                                 od,
                                                 pieces,
+                                                s.ahead,
                                             )
                                             .await;
                                         }
@@ -10403,6 +10414,33 @@ impl Connection {
                                     }
                                 }
                             }
+                            Some(file_action::Union::AheadAnswers(answers)) => {
+                                let id = answers.id;
+                                if self.file_confirmations.contains(id) {
+                                    self.file_confirmations.cancel(id);
+                                    self.send(fs::new_error(id, "file confirmation is already pending", -1)).await;
+                                } else if let Some(job) = fs::get_job(id, &mut self.read_jobs) {
+                                    if let Err(error) = job.take_answers_ahead(&answers) {
+                                        let file_num = job.file_num();
+                                        fs::remove_job(id, &mut self.read_jobs);
+                                        self.send(fs::new_error(id, error, file_num)).await;
+                                    }
+                                } else if let Some(generation) = self.cm_read_jobs.get(&id).map(|job| job.generation) {
+                                    let answers = ipc::FS::ReadAheadAnswers {
+                                        id,
+                                        conn_id: self.inner.id(),
+                                        generation,
+                                        // One more than allowed is enough to be refused.
+                                        answers: answers.answers.iter().map(|answer| answer.value())
+                                            .take(fs::MAX_FILES_AHEAD + 1).collect(),
+                                        files: answers.files.into_iter().take(fs::MAX_FILES_AHEAD + 1).collect(),
+                                    };
+                                    if let Err(error) = self.send_fs(answers).await {
+                                        self.cm_read_jobs.remove(&id);
+                                        self.send(fs::new_error(id, error, -1)).await;
+                                    }
+                                }
+                            }
                             Some(file_action::Union::Rename(r)) => {
                                 let operation = ipc::CmFileOperation::Rename {
                                     path: r.path.clone(),
@@ -10467,6 +10505,44 @@ impl Connection {
                             self.cm_write_jobs.remove(&block.id);
                             self.send(fs::new_error(block.id, error, block.file_num))
                                 .await;
+                        }
+                    }
+                    Some(file_response::Union::Ahead(ahead)) => {
+                        let Some(generation) = self.active_cm_write_generation(ahead.id, "Ahead") else {
+                            return true;
+                        };
+                        // One more than allowed is enough to be refused.
+                        let files = &ahead.files[..ahead.files.len().min(fs::MAX_FILES_AHEAD + 1)];
+                        let asked = ipc::FS::WriteAhead {
+                            id: ahead.id,
+                            conn_id: self.inner.id(),
+                            generation,
+                            files: ipc::cm_files_ahead(files),
+                            overwrite: ahead.overwrite,
+                            resumes: ahead.resumes,
+                        };
+                        if let Err(error) = self.send_fs(asked).await {
+                            self.cm_write_jobs.remove(&ahead.id);
+                            self.send(fs::new_error(ahead.id, error, -1)).await;
+                        }
+                    }
+                    Some(file_response::Union::Bundle(bundle)) => {
+                        let Some(generation) = self.active_cm_write_generation(bundle.id, "Bundle") else {
+                            return true;
+                        };
+                        let id = bundle.id;
+                        let files = ipc::FS::WriteBundle {
+                            id,
+                            conn_id: self.inner.id(),
+                            generation,
+                            files: bundle.files.into_iter().take(fs::MAX_FILES_AHEAD + 1).collect(),
+                            sizes: bundle.sizes.into_iter().take(fs::MAX_FILES_AHEAD + 1).collect(),
+                            data: bundle.data,
+                            compressed: bundle.compressed,
+                        };
+                        if let Err(error) = self.send_fs(files).await {
+                            self.cm_write_jobs.remove(&id);
+                            self.send(fs::new_error(id, error, -1)).await;
                         }
                     }
                     Some(file_response::Union::Done(d)) => {
@@ -12799,6 +12875,31 @@ impl Connection {
                 block.compressed = compressed;
                 self.send_manager_read(fs::new_block(block), generation).await;
             }
+            ipc::CmFileResponseKind::ReadAhead { id, generation, files } => {
+                if self.cm_read_jobs.get(&id).map_or(true, |job| job.generation != generation) { return; }
+                let mut response = FileResponse::new();
+                response.set_ahead(FileTransferAhead { id, files: ipc::files_ahead(files), ..Default::default() });
+                let mut message = Message::new();
+                message.set_file_response(response);
+                self.send_manager_read(message, generation).await;
+            }
+            ipc::CmFileResponseKind::ReadBundle { id, generation, files, sizes, data, compressed } => {
+                let (Some(first), Some(last)) = (files.first().copied(), files.last().copied()) else {
+                    return self.refuse_read_out_of_turn(id, generation, -1).await;
+                };
+                if !self.advance_cm_read(id, generation, first) || !self.advance_cm_read(id, generation, last) {
+                    return self.refuse_read_out_of_turn(id, generation, first).await;
+                }
+                if data.len() > ipc::CM_FILE_BLOCK_MAX_FRAME_BYTES {
+                    let error = "connection manager file block exceeded limit";
+                    return self.refuse_manager_read(id, first, error).await;
+                }
+                let mut response = FileResponse::new();
+                response.set_bundle(FileTransferBundle { id, files, sizes, data, compressed, ..Default::default() });
+                let mut message = Message::new();
+                message.set_file_response(response);
+                self.send_manager_read(message, generation).await;
+            }
             ipc::CmFileResponseKind::ReadDone {
                 id,
                 generation,
@@ -12882,6 +12983,15 @@ impl Connection {
                     file_num,
                 ))
                 .await;
+            }
+            ipc::CmFileResponseKind::WriteAheadAnswers { id, generation, files, answers } => {
+                if self.cm_write_jobs.get(&id).map_or(false, |job| job.generation == generation) {
+                    let mut action = FileAction::new();
+                    action.set_ahead_answers(ipc::answers_ahead(id, files, answers));
+                    let mut message = Message::new();
+                    message.set_file_action(action);
+                    self.send(message).await;
+                }
             }
             ipc::CmFileResponseKind::WriteSkipped { id, generation, file_num, reason } => {
                 if self.cm_write_jobs.get(&id).map_or(false, |job| job.generation == generation) {
@@ -13163,6 +13273,7 @@ impl Connection {
                     first_file_num,
                     file_count: None,
                     list_goes_on: false,
+                    ahead: false,
                 },
             )
             .is_some()
@@ -13277,6 +13388,7 @@ impl Connection {
         include_hidden: bool,
         overwrite_detection: bool,
         pieces: Option<fs::Pieces>,
+        ahead: bool,
     ) {
         if let Err(msg) = self.ensure_can_start_read_job(id) {
             self.send(fs::new_error(id, msg, -1)).await;
@@ -13300,7 +13412,8 @@ impl Connection {
             Err(err) => {
                 self.send(fs::new_error(id, fs::explain(&err, fs::Task::Read), 0)).await;
             }
-            Ok(job) => {
+            Ok(mut job) => {
+                if ahead { job.announce_ahead(); }
                 self.process_new_read_job(job).await;
             }
         }
@@ -13783,6 +13896,7 @@ mod cm_file_response_authority_tests {
             first_file_num: 1,
             file_count: Some(3),
             list_goes_on: false,
+            ahead: false,
         };
         assert!(!cm_read_progress_authorized(&authority, 1));
 
@@ -13817,6 +13931,7 @@ mod cm_file_response_authority_tests {
             first_file_num: 4,
             file_count: None,
             list_goes_on: false,
+            ahead: false,
         };
         // A transfer that goes on starts in the piece in which it stopped.
         assert!(!authority.admit_list(&list(0, 3, true, "/a")) && !authority.admit_list(&list(-1, 9, true, "/a")));
@@ -15091,10 +15206,7 @@ where
                     Ok(Some(data)) => {
                         match data {
                             ipc::Data::CmFileResponse(mut envelope)
-                                if matches!(
-                                    envelope.response.as_ref(),
-                                    ipc::CmFileResponseKind::ReadBlock { .. }
-                                ) =>
+                                if envelope.response.content().is_some() =>
                             {
                                 if !cm_file_response_enabled
                                     || !cm_file_response_matches_connection(
@@ -15113,10 +15225,8 @@ where
                                 )
                                 .await??;
                                 stream.set_max_packet_length(ipc::CM_IPC_MAX_FRAME_BYTES);
-                                if let ipc::CmFileResponseKind::ReadBlock { data, .. } =
-                                    envelope.response.as_mut()
-                                {
-                                    *data = raw_data.into();
+                                if let Some(content) = envelope.response.content_mut() {
+                                    *content = raw_data.into();
                                 }
                                 tx_from_cm.send(ipc::Data::CmFileResponse(envelope))?;
                             }
@@ -15133,7 +15243,7 @@ where
             }
             hbb_common::futures::future::Either::Right(res) => {
                 match res {
-                    Some(data) => {
+                    Some(mut data) => {
                         if let Data::Login {
                             authorized,
                             conn_type,
@@ -15145,23 +15255,19 @@ where
                                 && *file
                                 && conn_type.allows_file_authority();
                         }
-                        if let Data::AuthorizedFS { cm_auth_token, fs: ipc::FS::WriteBlock{id,
-                            file_num,
-                            conn_id,
-                            data,
-                            compressed,
-                            generation} } = data {
-                                timeout(
-                                    CM_IPC_COMMAND_SEND_TIMEOUT_MS,
-                                    async {
-                                        stream.send(&Data::AuthorizedFS {
-                                            cm_auth_token,
-                                            fs: ipc::FS::WriteBlock{id, file_num, conn_id, data: Bytes::new(), compressed, generation},
-                                        }).await?;
-                                        stream.send_raw(data).await
-                                    },
-                                )
-                                .await??;
+                        let content = match &mut data {
+                            Data::AuthorizedFS { fs, .. } => fs.content_mut().map(std::mem::take),
+                            _ => None,
+                        };
+                        if let Some(content) = content {
+                            timeout(
+                                CM_IPC_COMMAND_SEND_TIMEOUT_MS,
+                                async {
+                                    stream.send(&data).await?;
+                                    stream.send_raw(content).await
+                                },
+                            )
+                            .await??;
                         } else {
                             let sent = timeout(
                                 CM_IPC_COMMAND_SEND_TIMEOUT_MS,

@@ -845,6 +845,14 @@ fn try_start_server_(
     child
 }
 
+/// Whether this is the child that the service starts when there is no desktop.
+pub fn serves_without_desktop() -> bool {
+    let is_empty = |name| std::env::var_os(name).map_or(true, |value| value.is_empty());
+    crate::common::is_service_owned_server_process()
+        && is_empty("DISPLAY")
+        && is_empty("WAYLAND_DISPLAY")
+}
+
 /// The first step of a server child, while it is still root: give root up, close itself to the other
 /// programs of its user, and end with the service from now on.
 pub fn become_server_child() -> ResultType<()> {

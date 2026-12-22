@@ -13961,6 +13961,10 @@ async fn start_ipc(
             let uid = uid_for_username(&username).await?;
             user = Some((uid, username));
             args = vec!["--cm-no-ui"];
+        } else if headless_service_user && crate::platform::linux::serves_without_desktop() {
+            // Its window needs a screen, but the owner's files do not.
+            user = Some((current_euid().to_string(), String::new()));
+            args = vec!["--cm-no-ui"];
         }
         #[cfg(target_os = "linux")]
         let cm_uid: Option<u32> = match &user {

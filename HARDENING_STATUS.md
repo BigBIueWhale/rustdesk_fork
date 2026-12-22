@@ -343,13 +343,15 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   passes each one to the server process. Whoever connects while that one is being replaced, as at the login or after a crash,
   waits for the next. Systemd keeps the port while the service itself starts again, and at boot the service starts before the
   programs of other accounts. So nobody else gets the port or a connection, not even an intruder who had taken over a
-  server process before. (tested in one process, also in a flood; an installed service has not run with this)
+  server process before, and he cannot make the service wait either. (used on Debian 12 with LightDM: login, logout, killed
+  processes, `pkill`, a restart of the service and of the computer, with another account that tried to take the port all the
+  time; the flood and the waiting are tested without an installed service)
 - A server process that has taken no connection for a minute is replaced. One that is stuck in the kernel, for example by a
-  network folder, stays behind, and the next one starts beside it. If another program had the port before, the service
-  tries again every five seconds, and the main window says so. (read)
+  network folder, stays behind, and the next one starts beside it. (used) If another program had the port before, the
+  service tries again every five seconds (used), and the main window says so. (read)
 - Without a desktop and a login screen, for example when an update of a driver leaves only a text prompt, root serves after
-  30 seconds, so that the terminal and the files can be reached. (read)
-- A server that the user has started by hand does not keep the one of the service from starting. (tested)
+  30 seconds. The terminal is one of root then (used), and files can be reached too. (type check only)
+- A server that the user has started by hand does not keep the one of the service from starting. (used)
 - When the login manager answers late, everything stays as it was. Without somebody at the screen, the desktop that is
   controlled stays when another account logs in through xrdp or VNC, and only its user can change the password and the
   recording in the program. (tested) It also stays when somebody uses or logs in on the text console. (only the rule is
@@ -362,8 +364,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - A user without a home folder can be controlled; his settings are not kept. (type check only)
 - The kernel ends the server process when the service ends, however that happens. After a crash, the next one starts and
   lets its owner in. (tested with an installed service)
-- systemd starts the service again whatever ended it, also after `pkill rustdesk` by root, and when its loop has not turned for
-  five minutes. Only `systemctl stop` ends it for longer. (read)
+- systemd starts the service again whatever ended it, also after `pkill rustdesk` by root (used), and when its loop has not
+  turned for five minutes. (read) Only `systemctl stop` ends it for longer.
 - The settings are found and saved when the home folder or `~/.config` is a link to another disk. A folder that cannot be
   synchronized gives an entry in the log; the settings count as saved. (tested)
 - Neither the unit nor the service takes rights from the owner's programs: `sudo`, mounts, network tools and services work in

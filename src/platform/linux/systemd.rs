@@ -1,5 +1,5 @@
 use super::descriptors;
-use crate::direct_service::{door, get_direct_port};
+use crate::direct_service::door;
 use hbb_common::libc;
 use std::{
     io,
@@ -22,16 +22,13 @@ pub fn stored_port() -> Option<libc::c_int> {
         .then_some(libc::STDERR_FILENO + 1)
 }
 
-/// The port that systemd has kept, if there is one and it is the right one. Only for the start.
+/// The port that systemd has kept, if there is one. Only for the start.
 pub(super) fn take_stored_port() -> io::Result<Option<TcpListener>> {
     let Some(stored) = stored_port() else {
         return Ok(None);
     };
     // The programs that the service starts would inherit what systemd passes, but not a copy.
     let port = unsafe { TcpListener::from_raw_fd(stored) }.try_clone()?;
-    if port.local_addr()?.port() != get_direct_port() {
-        return Err(io::ErrorKind::AddrNotAvailable.into());
-    }
     door::listen(port).map(Some)
 }
 

@@ -1124,6 +1124,16 @@ impl PublicPort {
         Ok(Self::Listener(tokio::net::TcpListener::from_std(listener)?))
     }
 
+    /// Whether this process has to open its port anew. A service looks after its port itself.
+    fn is_outdated(&self) -> bool {
+        match self {
+            Self::Listener(listener) if !crate::common::is_service_owned_server_process() => listener
+                .local_addr()
+                .is_ok_and(|address| !public_port::is_right(address, get_direct_port())),
+            _ => false,
+        }
+    }
+
     async fn accept(&self) -> std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)> {
         match self {
             Self::Listener(listener) => listener.accept().await,
@@ -1153,13 +1163,16 @@ fn take_connections(
 /// readable for a moment when it started.
 const PASSWORD_SEARCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// How often a server without a service looks whether its port is still the right one.
+const PORT_LOOK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
 #[cfg_attr(not(target_os = "android"), allow(unused_variables))]
 async fn direct_server(
     server: ServerPtr,
     android_generation: Option<u64>,
     connection_cancellation: hbb_common::tokio_util::sync::CancellationToken,
 ) {
-    let mut listener = None;
+    let mut listener: Option<(PublicPort, ListenerBoundGuard)> = None;
     let mut port = 0;
     note_listener_closed("opening");
     // R-D7a (Android, N1/F1 fix): the service-owned-listener generation this accept task runs
@@ -1208,6 +1221,7 @@ async fn direct_server(
     // than on every 1s poll. Reset the moment a usable password is present.
     let mut parked_no_password = false;
     let mut next_password_search = tokio::time::Instant::now() + PASSWORD_SEARCH_INTERVAL;
+    let mut next_look_at_port = tokio::time::Instant::now() + PORT_LOOK_INTERVAL;
     let mut connection_tasks = tokio::task::JoinSet::<DirectConnectionTaskResult>::new();
     'admission: loop {
         #[cfg(windows)]
@@ -1323,6 +1337,13 @@ async fn direct_server(
         // and the stop-service runtime toggle that could suppress it is now excised too (R-X9):
         // the listener reads no option to decide whether to start — it always starts. R-F4 pins
         // the port as the compile-time constant get_direct_port() → 21118, never a runtime option.
+        if tokio::time::Instant::now() >= next_look_at_port {
+            next_look_at_port = tokio::time::Instant::now() + PORT_LOOK_INTERVAL;
+            if listener.as_ref().is_some_and(|(port, _)| port.is_outdated()) {
+                log::info!("The public port is opened anew, for IPv4 and IPv6");
+                listener = None;
+            }
+        }
         if listener.is_none() {
             port = get_direct_port();
             let bind_result = PublicPort::open().await;

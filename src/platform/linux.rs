@@ -1147,8 +1147,7 @@ pub fn start_os_service() -> ResultType<()> {
     let mut next_sign_of_life = Instant::now();
     let mut result = (|| -> ResultType<()> {
         if running.load(Ordering::SeqCst) {
-            // The programs of other accounts start only after this, and cannot take the port.
-            public_port.look_after(None, &mut notification);
+            public_port.open_first(&mut notification);
             notification.ready()
                 .map_err(|err| anyhow!("Failed to notify systemd of service readiness: {err}"))?;
         }

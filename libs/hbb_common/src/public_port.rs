@@ -40,6 +40,19 @@ pub fn open(port: u16) -> io::Result<TcpListener> {
     listen(bind(port, |_| Ok(()))?)
 }
 
+/// Whether a socket at `address` is what the public port should be. One for IPv4 only is not, once the
+/// system has IPv6, which can come later than this program, for example when the computer starts.
+pub fn is_right(address: SocketAddr, port: u16) -> bool {
+    address.port() == port && address.ip().is_unspecified() && (address.is_ipv6() || !has_ipv6())
+}
+
+fn has_ipv6() -> bool {
+    bind_listener((Ipv6Addr::UNSPECIFIED, 0).into(), |socket| {
+        SockRef::from(socket).set_only_v6(false)
+    })
+    .is_ok()
+}
+
 /// Where a connection comes from, with an IPv4 host as such. The limits, the log and the window
 /// all get this form.
 pub fn origin(address: SocketAddr) -> SocketAddr {
@@ -112,5 +125,17 @@ mod tests {
         };
         let host = bind(0, refuses_ipv6).unwrap();
         assert!(host.local_addr().unwrap().is_ipv4());
+        // It stays only as long as the system really has none.
+        let address = host.local_addr().unwrap();
+        assert_eq!(is_right(address, address.port()), TcpSocket::new_v6().is_err());
+    }
+
+    #[test]
+    fn a_kept_socket_has_to_fit() {
+        let host = open(0).unwrap().local_addr().unwrap();
+        assert!(is_right(host, host.port()));
+        assert!(!is_right(host, host.port() ^ 1));
+        assert!(!is_right((Ipv4Addr::LOCALHOST, 5).into(), 5));
+        assert!(!is_right((Ipv6Addr::LOCALHOST, 5).into(), 5));
     }
 }

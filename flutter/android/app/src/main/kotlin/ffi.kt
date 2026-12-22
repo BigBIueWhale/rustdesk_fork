@@ -32,10 +32,7 @@ object FFI {
     external fun updateScreenInfo(generation: Long, width: Int, height: Int, scale: Int): Boolean
     external fun setVideoFrameRawEnable(generation: Long, value: Boolean): Boolean
     external fun setAudioCoordinator(coordinator: Any): Boolean
-    external fun getLocalOption(key: String): String
-    external fun getBuildinOption(key: String): String
     external fun onClipboardUpdate(clips: ByteBuffer)
     external fun admitViewerClip(copiedAt: Long): Long
     external fun onViewerClip(session: Long, copiedAt: Long, clips: ByteBuffer)
-    external fun isServiceClipboardEnabled(): Boolean
 }

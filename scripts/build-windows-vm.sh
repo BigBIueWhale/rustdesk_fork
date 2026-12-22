@@ -787,19 +787,19 @@ verify_sha512_file() {
     [ "$(sha512sum "$file" | awk '{print $1}')" = "$expected" ] || die "SHA512 mismatch for $file"
 }
 
-verify_libvpx_windows_tools() {
+verify_windows_native_tools() {
     local hash name extra count=0
     [ "$(sha256sum "$REPO_ROOT/res/vcpkg/libvpx/windows-tools.sha512" | awk '{print $1}')" = "$SHA256_LIBVPX_WINDOWS_TOOLS_MANIFEST" ] \
-        || die "libvpx Windows tool manifest does not match its pin"
+        || die "Windows native tool manifest does not match its pin"
     while read -r hash name extra; do
         [ -n "$hash" ] && [ -n "$name" ] && [ -z "$extra" ] \
-            || die "malformed libvpx Windows tool manifest entry"
-        [[ "$hash" =~ ^[0-9a-f]{128}$ ]] || die "malformed libvpx Windows tool SHA512"
-        [[ "$name" =~ ^[A-Za-z0-9._~+-]+$ ]] || die "malformed libvpx Windows tool name"
+            || die "malformed Windows native tool manifest entry"
+        [[ "$hash" =~ ^[0-9a-f]{128}$ ]] || die "malformed Windows native tool SHA512"
+        [[ "$name" =~ ^[A-Za-z0-9._~+-]+$ ]] || die "malformed Windows native tool name"
         verify_sha512_file "$ONLINE_DIR/vcpkg-distfiles/windows-tools/$name" "$hash"
         count=$((count + 1))
     done <"$REPO_ROOT/res/vcpkg/libvpx/windows-tools.sha512"
-    [ "$count" = 32 ] || die "libvpx Windows tool manifest must contain exactly 32 entries"
+    [ "$count" = 32 ] || die "Windows native tool manifest must contain exactly 32 entries"
 }
 
 assert_head_source() {
@@ -1003,13 +1003,11 @@ preflight() {
     [ -d "$ONLINE_DIR/pub-cache" ] && [ ! -L "$ONLINE_DIR/pub-cache" ] || die "pub-cache is missing"
     verify_wix_nuget_packages
     verify_sha256 "$ONLINE_DIR/olefile-${OLEFILE_VERSION}-py2.py3-none-any.whl" "$SHA256_OLEFILE_0_47"
+    verify_sha512_file "$ONLINE_DIR/vcpkg-distfiles/libsodium-${LIBSODIUM_VERSION}.tar.gz" "$SHA512_LIBSODIUM_SOURCE"
     verify_sha512_file "$ONLINE_DIR/vcpkg-distfiles/libvpx-${LIBVPX_SOURCE_REF}.tar.gz" "$SHA512_LIBVPX_SOURCE"
-    verify_sha512_file "$ONLINE_DIR/vcpkg-distfiles/libvpx-${LIBVPX_FIX_COMMIT}.patch" "$SHA512_LIBVPX_PATCH"
+    verify_sha512_file "$ONLINE_DIR/vcpkg-distfiles/opus-v${OPUS_VERSION}.tar.gz" "$SHA512_OPUS_SOURCE"
     verify_sha512_file "$ONLINE_DIR/libyuv-${LIBYUV_COMMIT}.tar.gz" "$SHA512_LIBYUV"
-    verify_libvpx_windows_tools
-    [ -f "$ONLINE_DIR/vcpkg-distfiles/libvpx-native-key.txt" ] \
-        && [ ! -L "$ONLINE_DIR/vcpkg-distfiles/libvpx-native-key.txt" ] \
-        || die "libvpx native key is missing"
+    verify_windows_native_tools
     windows_helper_runtime_resolve "$ONLINE_DIR/build-images/win-helper.docker.tar.gz"
     require_pinned_builder_image deb-builder "$DEB_BUILDER_CONFIG_ID" \
         windows_helper_image_provenance
@@ -1306,30 +1304,16 @@ materialize_source_snapshot() {
     chmod -R a-w "$SOURCE_SNAPSHOT"
 }
 
-libvpx_native_key_for_tree() {
-    local root="$1"
-    (
-        printf 'VCPKG_BASELINE=%s\n' "$VCPKG_BASELINE"
-        printf 'LIBVPX_SOURCE_REF=%s\n' "$LIBVPX_SOURCE_REF"
-        printf 'SHA512_LIBVPX_SOURCE=%s\n' "$SHA512_LIBVPX_SOURCE"
-        printf 'LIBVPX_FIX_COMMIT=%s\n' "$LIBVPX_FIX_COMMIT"
-        printf 'SHA512_LIBVPX_PATCH=%s\n' "$SHA512_LIBVPX_PATCH"
-        cd "$root"
-        find res/vcpkg/libvpx -type f -print | LC_ALL=C sort | while IFS= read -r file; do
-            sha256sum "$file"
-        done
-    ) | sha256sum | awk '{print $1}'
-}
-
 write_offline_manifest() {
     local output="$1"
     python3 "$SOURCE_SNAPSHOT/scripts/windows-offline-manifest.py" \
         --online-root "$ONLINE_DIR" \
         --wix-root "$ONLINE_DIR/wix-nuget-packages" \
         --olefile-version "$OLEFILE_VERSION" \
+        --libsodium-version "$LIBSODIUM_VERSION" \
         --libvpx-source-ref "$LIBVPX_SOURCE_REF" \
-        --libvpx-fix-commit "$LIBVPX_FIX_COMMIT" \
         --libyuv-commit "$LIBYUV_COMMIT" \
+        --opus-version "$OPUS_VERSION" \
         --output "$output"
 }
 
@@ -1352,9 +1336,9 @@ build_offline_media() {
             /cargo-vendor=/online/cargo-vendor \
             /cargo-vendor-config.toml=/online/cargo-vendor-config.toml \
             /pub-cache=/online/pub-cache \
+            "/vcpkg-distfiles/libsodium-${LIBSODIUM_VERSION}.tar.gz=/online/vcpkg-distfiles/libsodium-${LIBSODIUM_VERSION}.tar.gz" \
             "/vcpkg-distfiles/libvpx-${LIBVPX_SOURCE_REF}.tar.gz=/online/vcpkg-distfiles/libvpx-${LIBVPX_SOURCE_REF}.tar.gz" \
-            "/vcpkg-distfiles/libvpx-${LIBVPX_FIX_COMMIT}.patch=/online/vcpkg-distfiles/libvpx-${LIBVPX_FIX_COMMIT}.patch" \
-            /vcpkg-distfiles/libvpx-native-key.txt=/online/vcpkg-distfiles/libvpx-native-key.txt \
+            "/vcpkg-distfiles/opus-v${OPUS_VERSION}.tar.gz=/online/vcpkg-distfiles/opus-v${OPUS_VERSION}.tar.gz" \
             "/vcpkg-distfiles/libyuv-${LIBYUV_COMMIT}.tar.gz=/online/libyuv-${LIBYUV_COMMIT}.tar.gz" \
             /vcpkg-distfiles/windows-tools=/online/vcpkg-distfiles/windows-tools \
             "/python-wheels/olefile-${OLEFILE_VERSION}-py2.py3-none-any.whl=/online/olefile-${OLEFILE_VERSION}-py2.py3-none-any.whl" \
@@ -1411,7 +1395,7 @@ build_pass_media() {
     local pass="$1"
     local frb_root="$CURRENT_PASS_ROOT/frb"
     local media_root="$CURRENT_PASS_ROOT/source-media"
-    local frb_manifest_sha final_manifest_sha staged_key source_key
+    local frb_manifest_sha final_manifest_sha
     local identity_sha epoch_sha run_id_sha manifest_sha
     verify_manifest "$SOURCE_SNAPSHOT" "$RUN_ROOT/base-source-manifest.json"
     FRB_IMAGE_ID="$DEB_BUILDER_IMAGE" bash "$SOURCE_SNAPSHOT/scripts/frb-codegen.sh" \
@@ -1452,10 +1436,6 @@ build_pass_media() {
     create_source_identity "$media_root" "$RUN_ID-$pass" "$final_manifest_sha" "$frb_manifest_sha"
     verify_manifest "$media_root" "$media_root/.source-manifest.json" 1
 
-    source_key="$(libvpx_native_key_for_tree "$media_root")"
-    staged_key="$(<"$ONLINE_DIR/vcpkg-distfiles/libvpx-native-key.txt")"
-    [ "$source_key" = "$staged_key" ] \
-        || die "libvpx offline key does not match the immutable source snapshot"
     identity_sha="$(sha256sum "$media_root/.source-identity.json" | awk '{print $1}')"
     epoch_sha="$(sha256sum "$media_root/.source-date-epoch" | awk '{print $1}')"
     run_id_sha="$(sha256sum "$media_root/.build-run-id" | awk '{print $1}')"

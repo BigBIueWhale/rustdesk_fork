@@ -1,0 +1,44 @@
+vp9: keep a reused partition motion vector inside the search window
+
+61cd13437e34b4a59a2b45e1868362ac34c99424 vp9: Check mv_limits for reuse part MV in NEWMV search
+  The encoder could read past the motion vector cost table. Speed 7, which scrap uses, takes this
+  path for every inter frame. Upstream's change after v1.17.0, without its unit test.
+
+diff --git a/vp9/encoder/vp9_pickmode.c b/vp9/encoder/vp9_pickmode.c
+index 93b2089dd..93c23f8b3 100644
+--- a/vp9/encoder/vp9_pickmode.c
++++ b/vp9/encoder/vp9_pickmode.c
+@@ -216,13 +216,26 @@ static int combined_motion_search(VP9_COMP *cpi, MACROBLOCK *x,
+   else
+     center_mv = tmp_mv->as_mv;
+ 
+-  if (x->sb_use_mv_part) {
+-    tmp_mv->as_mv.row = x->sb_mvrow_part >> 3;
+-    tmp_mv->as_mv.col = x->sb_mvcol_part >> 3;
+-  } else {
+-    vp9_full_pixel_search(
+-        cpi, x, bsize, &mvp_full, step_param, cpi->sf.mv.search_method, sadpb,
+-        cond_cost_list(cpi, cost_list), &center_mv, &tmp_mv->as_mv, INT_MAX, 0);
++  {
++    int use_mv_part = 0;
++    if (x->sb_use_mv_part) {
++      const int sb_mvrow_part = x->sb_mvrow_part >> 3;
++      const int sb_mvcol_part = x->sb_mvcol_part >> 3;
++      if (sb_mvrow_part >= x->mv_limits.row_min &&
++          sb_mvrow_part <= x->mv_limits.row_max &&
++          sb_mvcol_part >= x->mv_limits.col_min &&
++          sb_mvcol_part <= x->mv_limits.col_max) {
++        tmp_mv->as_mv.row = sb_mvrow_part;
++        tmp_mv->as_mv.col = sb_mvcol_part;
++        use_mv_part = 1;
++      }
++    }
++    if (!use_mv_part) {
++      vp9_full_pixel_search(cpi, x, bsize, &mvp_full, step_param,
++                            cpi->sf.mv.search_method, sadpb,
++                            cond_cost_list(cpi, cost_list), &center_mv,
++                            &tmp_mv->as_mv, INT_MAX, 0);
++    }
+   }
+ 
+   x->mv_limits = tmp_mv_limits;

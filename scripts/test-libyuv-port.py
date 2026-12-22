@@ -86,7 +86,7 @@ def main():
     require(f"SHA512 {hashlib.sha512(archive.read_bytes()).hexdigest()}" in portfile,
             "the archive is not the pinned source")
     lists = [block.split() for block in re.findall(r"PATCHES\n((?:\s+\S+\.patch\n)+)", portfile)]
-    require(len(lists) == 2 and lists[0] == lists[1], "the two source paths apply different patches")
+    require(len(lists) == 1, "the port must have one source path")
     require(set(lists[0]) == {p.name for p in PORT.glob("*.patch")}, "a port patch is not applied")
     api = re.search(r'LIBYUV_API: &str = "(.*?)";', BINDINGS.read_text(), re.S)[1]
     functions = set(re.sub(r"[\\\s]", "", api).split("|")) - {"RotationMode"}

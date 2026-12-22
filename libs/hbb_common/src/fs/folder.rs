@@ -167,8 +167,19 @@ impl Folder {
         super::nt_nofollow::open_part(&self.0, name, false)
     }
 
+    /// Whether no other account can have put this file here.
     pub(super) fn is_own(&self, file: &File) -> bool {
-        super::nt_nofollow::number_of_links(file).map_or(false, |links| links <= 1)
+        let is_own = || -> io::Result<bool> {
+            if super::nt_nofollow::number_of_links(file)? > 1 { return Ok(false); }
+            let Some(owner) = super::nt_nofollow::foreign_owner(file)? else { return Ok(true) };
+            // A share can give every file the same owner.
+            let name = super::receive::random_part_name(OsStr::new(""));
+            let new = self.create_file(&name)?;
+            let own = super::nt_nofollow::foreign_owner(&new);
+            self.remove(&name, &new)?;
+            Ok(own? == Some(owner))
+        };
+        is_own().unwrap_or(false)
     }
 
     pub(super) fn existing(&self, name: &OsStr) -> io::Result<Option<Existing>> {

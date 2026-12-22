@@ -52,6 +52,9 @@ elif [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = hbb-common-fs:tcp-key-transition ]; 
     readonly VM_STORAGE_PROFILE=tcp-key-transition
 elif [ "${MODE:-}:${HBB_LOGIND_NATIVE:-}" = hbb-common-fs:1 ]; then
     readonly VM_STORAGE_PROFILE=linux-logind
+elif [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = hbb-common-fs:file-metadata ]; then
+    # Its image is larger than the one of the other library tests.
+    readonly VM_STORAGE_PROFILE=linux-parent-libtest
 elif [ "${MODE:-}" = hbb-common-fs ] && [ "${HBB_LOGIND_NATIVE:-}" = 0 ] \
     && [ "${HBB_FUSE_READ_TESTS:-}" = 0 ]; then
     readonly VM_STORAGE_PROFILE=hbb-common-fs

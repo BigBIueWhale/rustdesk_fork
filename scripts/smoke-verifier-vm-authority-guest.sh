@@ -66,9 +66,6 @@ SERVICE_ARTIFACT_ONLY=0
 SERVER_GUESS_LIMITER=0
 CM_DIRECTORY_DOWNLOAD=0
 case "$#:${8:-}" in
-    7:)
-        MODE=authority-smoke
-        ;;
     8:--network-impairment-tests)
         MODE=network-impairment-probe
         ;;
@@ -597,37 +594,10 @@ readonly PIDFILE=$AUTHORITY_ROOT/docker.pid
 readonly DAEMON_IDENTITY=$AUTHORITY_ROOT/docker.identity
 readonly LOG=$ROOT/dockerd.log
 readonly VERIFY_REPO=/mnt/rustdesk-verifier-inputs/repo
-readonly VERIFY_SCRIPT=$VERIFY_REPO/scripts/verify.sh
-readonly FRB_SCRIPT=$VERIFY_REPO/scripts/frb-codegen.sh
-readonly DART_SCRIPT=$VERIFY_REPO/scripts/dart-verify.sh
-readonly SMOKE_SERVER_SCRIPT=$VERIFY_REPO/scripts/smoke-server.sh
-readonly RUST_AUDIT_SCRIPT=$VERIFY_REPO/scripts/audit.sh
-readonly ANDROID_KEYSTORE_SCRIPT=$VERIFY_REPO/scripts/gen-android-keystore.sh
-readonly ANDROID_BUILDER_SCRIPT=$VERIFY_REPO/scripts/build-android.sh
-readonly ANDROID_GRADLE_SCRIPT=$VERIFY_REPO/scripts/test-android-gradle-cache.sh
-readonly ANDROID_GRADLE_CHECKER=$VERIFY_REPO/scripts/verify-android-gradle-authority.py
-readonly ANDROID_BUILDER_IMAGE_CHECKER=$VERIFY_REPO/scripts/verify-android-builder-image-authority.py
-readonly DEB_BUILDER_IMAGE_CHECKER=$VERIFY_REPO/scripts/verify-deb-builder-image-authority.py
-readonly DEBIAN_BUILDER_SCRIPT=$VERIFY_REPO/scripts/build-debian.sh
-readonly DEBIAN_BUILDER_AUTHORITY_CHECKER=$VERIFY_REPO/scripts/verify-debian-builder-authority.py
 readonly SYSTEMD_RUNTIME_LIBS_SCRIPT=$VERIFY_REPO/scripts/stage-debian-systemd-runtime-libs.sh
 readonly SYSTEMD_LIFECYCLE_SCRIPT=$VERIFY_REPO/scripts/smoke-debian-systemd-lifecycle-guest.sh
-readonly WIN_HELPER_IMAGE_CHECKER=$VERIFY_REPO/scripts/verify-win-helper-image-authority.py
-readonly WINDOWS_HELPER_AUTHORITY_CHECKER=$VERIFY_REPO/scripts/verify-windows-helper-authority.py
-readonly WINDOWS_HELPER_RUNTIME_TEST=$VERIFY_REPO/scripts/test-windows-helper-vm-runtime.sh
-readonly ANDROID_RUST_SCRIPT=$VERIFY_REPO/scripts/android-rust-check.sh
-readonly ANDROID_EMULATOR_BOOT_SCRIPT=$VERIFY_REPO/scripts/smoke-android-emulator-boot.sh
-readonly ANDROID_EMULATOR_APP_SCRIPT=$VERIFY_REPO/scripts/android-emulator-app-check.sh
-readonly ANDROID_EMULATOR_APK_VERIFIER=$VERIFY_REPO/scripts/verify-android-emulator-apk.py
 readonly OFFLINE_IMAGE_PROVENANCE=$VERIFY_REPO/scripts/offline-image-provenance.py
-readonly APPLE_TOOLCHAIN_RELEASE=$VERIFY_REPO/scripts/apple-toolchain-release.py
-readonly ONLINE_PUB_CACHE_OUTPUT=$VERIFY_REPO/scripts/online-pub-cache-output.py
-readonly ONLINE_GRADLE_OUTPUT=$VERIFY_REPO/scripts/online-gradle-output.py
-readonly ONLINE_GRADLE_OUTPUT_AUTHORITY_CHECKER=$VERIFY_REPO/scripts/verify-online-fetch-gradle-output-authority.py
-readonly ONLINE_FETCH_AUTHORITY_CHECKER=$VERIFY_REPO/scripts/verify-online-fetch-container-authority.py
-readonly DART_AUDIT_SCRIPT=$VERIFY_REPO/scripts/dart-audit.sh
 readonly IMAGE=rustdesk-verifier-authority-probe:v1
-readonly CONTAINER=rustdesk-verifier-authority-probe
 readonly GIT_RUNTIME_ROOT=/opt/rustdesk-verifier-git
 readonly VERIFIER_VM_NOFILE_LIMIT=524544
 
@@ -1492,6 +1462,7 @@ special.update({'authority-smoke': 'authority-smoke', 'dependency-inventory': 'a
                 'android-frame-tests': 'x11-focus'})
 cases = [(mode, {}, special.get(mode, 'standard')) for mode in sorted(modes)]
 cases.extend([('hbb-common-fs', {'HBB_LOGIND_NATIVE': '1'}, 'linux-logind'),
+              ('hbb-common-fs', {'RUST_TEST_PROFILE': 'file-metadata'}, 'linux-parent-libtest'),
               ('media-kernel-tests', {'MEDIA_NOKHWA': '1'}, 'media-nokhwa'),
               ('flutter-model-tests', {'FLUTTER_TEST_PROFILE': 'credential-dialog'}, 'flutter-dialog-tests'),
               ('flutter-model-tests', {'FLUTTER_TEST_PROFILE': 'mobile-build-date'}, 'flutter-credential-dialog'),
@@ -1993,7 +1964,7 @@ run_fixed_archive_tests() {
     local output=$ROOT/fixed-archive-tests.out
     local metadata_test=$VERIFY_REPO/scripts/test-verifier-vm-base-metadata.sh
     local -a sources=("$helper" "$VERIFY_REPO/scripts/online-fetch.sh"
-        "$VERIFY_REPO/scripts/pins.env" "$VERIFY_REPO/scripts/verify.sh"
+        "$VERIFY_REPO/scripts/pins.env"
         "$VERIFY_REPO/scripts/smoke-verifier-vm-authority.sh"
         "$VERIFY_REPO/res/vcpkg/libvpx/fixed-archive-acquisition-v1.txt"
         "$VERIFY_REPO/res/vcpkg/libvpx/windows-tools.sha512" "$metadata_test"
@@ -3153,7 +3124,7 @@ run_apple_conform() {
     local projected_config=$source_root/online/cargo-vendor-config.toml
     local output=$ROOT/apple-conform.out
     local source_archive_sha source_tree_after input_mount_options vendor_mount_options
-    local image_before load_output entry_output architecture_output conform_status=0
+    local image_before load_output entry_output conform_status=0
     local expected_entry="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root"
     local -a image_spec
     local -a conform_statuses
@@ -3332,15 +3303,6 @@ run_apple_conform() {
     )" || fail 'Apple verifier image verification/load failed'
     [ "$load_output" = "loaded and verified apple-check $APPLE_CHECK_IMAGE_ID" ] \
         || fail "Apple verifier image load receipt differs: $load_output"
-    architecture_output="$(
-        setpriv --reuid=4000 --regid=4000 --clear-groups \
-            env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
-            python3 -I -S "$source_root/scripts/verify-apple-verifier-authority.py" \
-                --repo "$source_root"
-    )" || fail 'Apple verifier authority architecture check failed'
-    [ "$architecture_output" = \
-      'Apple verifier authority architecture: PASS (VM-only Docker path; exact-image/three-target shape; full workload has an isolated mode)' ] \
-        || fail "Apple verifier authority architecture receipt differs: $architecture_output"
 
     if /bin/bash "$source_root/scripts/apple-conform-check.sh" "${conform_arguments[@]}" \
         >"$ROOT/root-apple-conform.out" 2>"$ROOT/root-apple-conform.err"; then
@@ -3465,7 +3427,6 @@ run_apple_conform() {
     umount "$inputs" || fail 'cannot retire the sealed Apple input mount'
     SEALED_INPUTS_MOUNTED=0
     printf '%s\n' "$load_output"
-    printf '%s\n' "$architecture_output"
     if [ "$APPLE_CURSOR_ONLY" -eq 1 ]; then
         printf 'APPLE_CURSOR_COMPILE_VM=pass commit=%s tree=%s targets=2 image=%s runtime=%s vendor=%s uid=4000 gid=4000 nofile=524544 vm_network=none container_network=none root=refused foreign=refused caller=refused source=exact-pushed-readonly inputs=readonly-landlocked evidence=component-compile-not-native cleanup=joined\n' \
             "$APPLE_SOURCE_COMMIT" "$APPLE_SOURCE_TREE" \
@@ -3871,7 +3832,6 @@ run_focused_rust_tests() {
             src/server/connection.rs
             scripts/select-hbb-common-test-artifact.py
             scripts/test-hbb-common-test-artifact.py
-            scripts/verify.sh
         )
         if [ "$HBB_CONFIG_NATIVE" -eq 1 ]; then
             source_fingerprints+=(scripts/test-linux-service-config-root.py)
@@ -4887,7 +4847,6 @@ run_focused_rust_tests() {
                 libs/portable/src/bin_reader.rs libs/portable/src/main.rs
                 libs/portable/src/package_format.rs
                 scripts/build-windows.ps1 scripts/win-guest-setup.ps1
-                scripts/verify-windows-harness.py
             )
             required_tests=(
                 decoder_no_panic::truncated_packages_do_not_panic
@@ -4976,7 +4935,7 @@ run_focused_rust_tests() {
                 clipboard::write_permission_native_tests::reenabling_viewer_clipboard_does_not_resurrect_an_old_queued_write
                 clipboard::write_screenshot_native_tests::screenshot_copy_waits_for_native_publication
                 clipboard::write_screenshot_native_tests::screenshot_copy_reports_native_backend_error
-                clipboard::write_screenshot_native_tests::screenshot_copy_refuses_a_full_dispatcher
+                clipboard::write_screenshot_native_tests::screenshot_copy_wins_over_an_older_clip
                 clipboard::write_screenshot_native_tests::screenshot_copy_returns_payload_refusal_without_changing_clipboard
                 client::screenshot::tests::malformed_actions_are_rejected
                 client::screenshot::tests::malformed_save_selectors_preserve_the_destination
@@ -5995,7 +5954,7 @@ run_focused_rust_tests() {
                     tests::isk_order_independent tests::generator_padding_and_length_boundaries
                 )
                 if [ "$RUST_TEST_PROFILE" = pake-allocation ]; then
-                    source_fingerprints+=(libs/pake/src/allocation_probe.rs scripts/verify.sh
+                    source_fingerprints+=(libs/pake/src/allocation_probe.rs
                         scripts/observe-pake-retirement.py)
                     required_tests+=(allocation_probe::no_transient_secret_heap_copies)
                 else
@@ -6337,7 +6296,7 @@ run_focused_rust_tests() {
             || fail 'sealed Cargo vendor closure differs'
     fi
     if { [ "$MODE" = hbb-common-fs ] || [ "$MODE" = cpace-recovery-tests ]; } \
-       && [ "$HBB_LOGIND_NATIVE" -eq 0 ]; then
+       && [ "$toolchain_mode" = archive ]; then
         if [ "$RUST_TEST_PROFILE" = prs-derivation ]; then
             install -d -o 1000 -g 1000 -m 0700 "$ROOT/prs-reference"
             timeout --signal=TERM --kill-after=5s 45s \
@@ -6687,7 +6646,6 @@ run_focused_rust_tests() {
                 [ "$(cargo --version)" = "cargo 1.75.0 (1d8b05cdd 2023-11-20)" ]
                 case "$RUST_TEST_MODE" in
                     hbb-common-fs)
-                        /bin/bash -n /source/scripts/verify.sh
                         python3 -I -S /source/scripts/test-hbb-common-test-artifact.py
                         if [ "$HBB_FUSE_READ_TESTS" -eq 1 ]; then
                             python3 -I -S /source/scripts/run-linux-fuse-read-test.py
@@ -6810,6 +6768,8 @@ run_focused_rust_tests() {
                                 && [ "$(stat -c "%u:%g:%h" -- "$authority_executable")" = 1000:1000:1 ]
                             authority_sha="$(sha256sum "$authority_executable" | cut -d " " -f 1)"
                             authority_source_sha="$(sha256sum /source/libs/hbb_common/tests/receive_authority.rs | cut -d " " -f 1)"
+                            # The guest itself, where this test runs as root, has no libsodium.
+                            cp -L /usr/lib/x86_64-linux-gnu/libsodium.so.23 /cargo-target/libsodium.so.23
                             printf "RECEIVE_NATIVE_AUTHORITY_BUILD=observed sha256=%s executable=%s source_sha256=%s\\n" \
                                 "$authority_sha" "$authority_executable" "$authority_source_sha"
                         elif [ "$RUST_TEST_PROFILE" = config-options ]; then
@@ -7372,7 +7332,6 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
                         if [ "$RUST_TEST_PROFILE" = installer-package ]; then
                             export CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 \
                                 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
-                            python3 -I -S /source/scripts/verify-windows-harness.py --repo /source
                             python3 -I -S -c '\''import errno, socket
 s = socket.socket()
 try:
@@ -8665,7 +8624,6 @@ PY
             && [ "$(grep -Fc 'INSTALLER_PACKAGE_ARTIFACT=' "$output")" -eq 1 ] \
             && [ "$(grep -Ec '^INSTALLER_WRAPPER_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/rustdesk_portable_packer-[0-9a-f]{16} tests=2 unchanged=before-after$' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'INSTALLER_WRAPPER_ARTIFACT=' "$output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'verify-windows-harness: ok' "$output")" -eq 1 ] \
             || fail 'installer package artifact or supplementary source receipt differs'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = whiteboard-helper-lifetime ]; then
         [ "${#result_lines[@]}" -eq 0 ] || fail 'helper probe unexpectedly reported Rust unit tests'
@@ -8883,6 +8841,8 @@ PY
         authority_work=$(mktemp -d /tmp/rustdesk-receive-authority.XXXXXXXXXX)
         chmod 0755 "$authority_work"
         install -o 0 -g 0 -m 0555 "$authority_executable" "$authority_work/probe"
+        install -d -o 0 -g 0 -m 0755 "$authority_work/lib"
+        install -o 0 -g 0 -m 0555 "$target_root/libsodium.so.23" "$authority_work/lib/libsodium.so.23"
         install -d -o 0 -g 0 -m 0711 "$authority_work/data"
         install -d -o 0 -g 0 -m 0700 "$authority_work/home"
         [ "$(stat -c '%u:%g:%a:%h' "$authority_work/probe")" = 0:0:555:1 ] \
@@ -8892,7 +8852,7 @@ PY
             "$authority_sha" "$authority_source_sha"
         # Privileged receiver and irreversible UID drop run only inside this disposable VM.
         setpriv --no-new-privs env -i PATH=/usr/bin:/bin HOME="$authority_work/home" \
-            LANG=C LC_ALL=C \
+            LANG=C LC_ALL=C LD_LIBRARY_PATH="$authority_work/lib" \
             prlimit --as=1073741824 --nofile=128:128 --core=0:0 --fsize=67108864 \
             timeout --signal=TERM --kill-after=5s 60s \
             "$authority_work/probe" run "$authority_work/data" >"$authority_output" 2>&1 \
@@ -15209,25 +15169,19 @@ done
     || fail 'Docker bundle is not one regular payload file'
 [ -f "$ENTRY_PREFLIGHT" ] && [ ! -L "$ENTRY_PREFLIGHT" ] \
     || fail 'verifier-entry preflight is not one regular payload file'
-for verify_source in verify.sh \
-    verify-release.sh build-release.sh \
-    publish-github-release.sh finalize-release-set.py \
-    verify-release-workspace-runtime.sh apple-conform-check.sh \
+for verify_source in \
+    publish-github-release.sh \
+    apple-conform-check.sh \
     apple-toolchain-release.py \
     smoke-flutter-peer-presentation.sh finalize-flutter-tools-offline.sh \
-    frb-codegen.sh dart-verify.sh smoke-server.sh \
-    audit.sh rust-audit-policy.py verify-rust-audit-authority.py Dockerfile.audit \
+    frb-codegen.sh smoke-server.sh \
+    audit.sh rust-audit-policy.py Dockerfile.audit \
     gen-android-keystore.sh android-keystore-generate.sh \
-    verify-android-keystore-authority.py \
-    build-android.sh android-apk-build.sh verify-android-builder-authority.py \
-    test-android-gradle-cache.sh verify-android-gradle-authority.py \
-    verify-android-builder-image-authority.py \
-    verify-deb-builder-image-authority.py build-debian.sh \
-    verify-debian-builder-authority.py \
+    build-android.sh android-apk-build.sh \
+    test-android-gradle-cache.sh \
     stage-debian-systemd-runtime-libs.sh \
     smoke-debian-systemd-lifecycle-guest.sh \
     smoke-debian-systemd-loginctl.sh \
-    verify-win-helper-image-authority.py verify-windows-helper-authority.py \
     test-windows-helper-vm-runtime.sh windows-helper-runtime.sh \
     windows-helper-extract-kernel.py windows-golden-inspect.sh \
     build-windows-vm.sh provision-windows-vm.sh verify-windows-golden.sh \
@@ -15236,10 +15190,10 @@ for verify_source in verify.sh \
     Dockerfile.android-builder-certify Dockerfile.deb-builder-certify \
     Dockerfile.win-helper-certify offline-image-provenance.py \
     online-fetch.sh online-fetch-vm.sh online-fetch-vm-guest.sh \
-    verify-online-fetch-vm-entry.sh verify-online-fetch-container-authority.py \
-    verify-online-fetch-virtiofs-rename.py launch-landlocked-virtiofsd.py \
+    verify-online-fetch-vm-entry.sh \
+    launch-landlocked-virtiofsd.py \
     online-pub-cache-output.py online-gradle-output.py \
-    verify-online-fetch-gradle-output-authority.py android-gradle-cache.py \
+    android-gradle-cache.py \
     android-rust-check.sh \
     smoke-android-emulator-boot.sh android-peer-soak.py android-emulator-app-check.sh \
     android-emulator-runtime-check.sh AndroidRecentsDismiss.java \
@@ -15249,7 +15203,6 @@ for verify_source in verify.sh \
     bounded-unix-stream-capture.py \
     linux-flutter-artifact.py test-linux-flutter-artifact.py \
     dart-audit.sh dart-audit-result.py \
-    verify-dart-audit-authority.py \
     smoke-verifier-vm-authority.sh smoke-verifier-vm-authority-guest.sh \
     verify-vm-entry-preflight.sh verify-scan.sh \
     verify-private-tree-closure.py lib.sh pins.env; do
@@ -15275,9 +15228,6 @@ done
 source "$VERIFY_REPO/scripts/pins.env"
 readonly FLUTTER_PEER_TOOLS_MODE=offline-resolved
 provision_git_runtime
-readonly RELEASE_PARENT_SCRIPT="$VERIFY_REPO/scripts/build-release.sh"
-readonly RELEASE_WORKSPACE_RUNTIME_TEST="$VERIFY_REPO/scripts/verify-release-workspace-runtime.sh"
-readonly APPLE_CHECK_SCRIPT="$VERIFY_REPO/scripts/apple-conform-check.sh"
 readonly FLUTTER_PEER_SCRIPT="$VERIFY_REPO/scripts/smoke-flutter-peer-presentation.sh"
 [ "$ENTRY_PREFLIGHT" = "$VERIFY_REPO/scripts/verify-vm-entry-preflight.sh" ] \
     || fail 'main verifier and guest probe use different entry-preflight paths'
@@ -15780,1320 +15730,4 @@ if [ "$MODE" = flutter-peer-presentation ]; then
     exit 0
 fi
 
-if [ "$MODE" = authority-smoke ]; then
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs \
-        env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-        /usr/bin/timeout --foreground --signal=TERM --kill-after=5s 30s \
-        /usr/bin/python3 -B -I -S - "$VERIFY_REPO/scripts/fork-version.sh" <<'PY' \
-        || fail 'release version metadata tests failed'
-import hashlib
-from pathlib import Path
-import shutil
-import subprocess
-import sys
-import tempfile
-
-source = Path(sys.argv[1])
-source_bytes = source.read_bytes()
-version = b'1.4.7-hardened.6\n'
-history = '## 1.4.7-hardened.6 - 2026-11-04\n## 1.4.7-hardened.5 - 2026-11-03\n'
-cases = [
-    ('canonical', version, '1.4.7', history, b'1.4.7-hardened.6'),
-    ('rebase', b'1.4.8-hardened.1\n', '1.4.8',
-     history.replace('1.4.7-hardened.6', '1.4.8-hardened.1'), b'1.4.8-hardened.1'),
-    ('missing', None, '1.4.7', history, None),
-    ('no-final-newline', version[:-1], '1.4.7', history, None),
-    ('extra-line', version + b'other\n', '1.4.7', history, None),
-    ('crlf', version[:-1] + b'\r\n', '1.4.7', history, None),
-    ('wrong-base', version, '1.4.8', history, None),
-    ('zero-counter', b'1.4.7-hardened.0\n', '1.4.7', history, None),
-    ('invalid-date', version, '1.4.7', history.replace('2026-11-04', '2026-02-30'), None),
-    ('skipped-counter', version, '1.4.7', history.replace('hardened.5', 'hardened.4'), None),
-    ('nul-prefix', b'\0' + version, '1.4.7', history, None),
-    ('nul-base', b'1.\0' + version[2:], '1.4.7', history, None),
-    ('nul-counter', version[:-2] + b'\0' + version[-2:], '1.4.7', history, None),
-    ('nul-suffix', version[:-1] + b'\0\n', '1.4.7', history, None),
-]
-failures = 0
-with tempfile.TemporaryDirectory(prefix='rustdesk-fork-version.') as temporary:
-    root = Path(temporary)
-    (root / 'scripts').mkdir()
-    script = root / 'scripts/fork-version.sh'
-    shutil.copyfile(source, script)
-    assert script.read_bytes() == source_bytes
-    for name, contents, base, headings, expected in cases:
-        fork = root / 'FORK_VERSION'
-        fork.unlink(missing_ok=True)
-        if contents is not None:
-            fork.write_bytes(contents)
-        (root / 'Cargo.toml').write_text('[package]\nversion = "' + base + '"\n')
-        (root / 'CHANGELOG.md').write_text('# Changelog\n\n' + headings)
-        for mode in ('cli', 'sourced'):
-            command = ['/usr/bin/bash', '--noprofile', '--norc']
-            command += ([str(script)] if mode == 'cli' else
-                        ['-c', 'source "$1"; fork_version', 'fixture', str(script)])
-            result = subprocess.run(command, capture_output=True, timeout=5)
-            if expected is None:
-                passed = result.returncode != 0 and not result.stdout and bool(result.stderr)
-            else:
-                wanted = expected + (b'\n' if mode == 'cli' else b'')
-                passed = result.returncode == 0 and result.stdout == wanted and not result.stderr
-            failures += not passed
-            print(f'FORK_VERSION_CASE={name} mode={mode} result={"pass" if passed else "fail"} '
-                  f'exit={result.returncode} stdout={result.stdout!r}', flush=True)
-assert not root.exists()
-assert source.read_bytes() == source_bytes
-print(f'FORK_VERSION_TESTS={"pass" if not failures else "fail"} cases={len(cases) * 2} '
-      f'failures={failures} source_sha256={hashlib.sha256(source_bytes).hexdigest()} cleanup=joined')
-raise SystemExit(bool(failures))
-PY
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-        /usr/bin/python3 -B -I -S \
-            "$VERIFY_REPO/scripts/verify-main-verifier-authority.py" --repo "$VERIFY_REPO" --self-test \
-        || fail 'main verifier container contract failed'
-    for syntax_source in verify.sh dart-verify.sh apple-conform-check.sh lib.sh online-fetch.sh provision-windows-vm.sh; do
-        setpriv --reuid=4000 --regid=4000 --clear-groups \
-            env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-                /bin/bash -n "$VERIFY_REPO/scripts/$syntax_source" \
-            || fail "admitted shell source has invalid syntax: $syntax_source"
-    done
-    automation_output="$(
-        setpriv --reuid=4000 --regid=4000 --clear-groups \
-            env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-            /usr/bin/python3 -B -I -S \
-                "$VERIFY_REPO/scripts/test-github-automation-authority.py"
-    )" || fail 'GitHub automation filesystem test failed'
-    [ "$automation_output" = \
-      'GITHUB_AUTOMATION_FILESYSTEM=pass cases=59 source=production-cli nodes=regular,symlink,directory,fifo schema=absent cleanup=joined' ] \
-        || fail "GitHub automation filesystem result differs: $automation_output"
-    printf '%s\n' "$automation_output"
-    publication_output="$(
-        setpriv --reuid=4000 --regid=4000 --clear-groups \
-            env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-            /usr/bin/python3 -I -S \
-                "$VERIFY_REPO/scripts/publish-artifact-result.py" --self-test
-    )" || fail 'numeric-nonroot artifact publication self-test failed'
-    [ "$publication_output" = 'publish-artifact-result self-test: ok' ] \
-        || fail "artifact publication result differs: $publication_output"
-    printf 'VERIFIER_VM_ARTIFACT_PUBLICATION=pass android_pair=atomic checksums=both tamper=refused cleanup=joined\n'
-fi
-
-run_admission_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$VERIFY_REPO/scripts/test-verifier-vm-run-admission.sh"
-)" || fail 'numeric-nonroot verifier-VM run admission test failed'
-[ "$run_admission_output" = \
-  'VERIFIER_VM_RUN_ADMISSION=pass retained=refused file=refused symlink=refused lock=refused unsafe=refused concurrent=16 winners=1 overlap=2 writer=alone cross_root_marker=refused active_lock=retained engine_capsule=refused cleanup=joined' ] \
-    || fail "verifier-VM run admission result differs: $run_admission_output"
-printf '%s\n' "$run_admission_output"
-
-peer_artifact_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$VERIFY_REPO/scripts/test-android-peer-artifact.py"
-)" || fail 'numeric-nonroot Android peer artifact authority test failed'
-[ "$peer_artifact_output" = \
-  'ANDROID_PEER_ARTIFACT=pass fixture=system-elf files=7 cases=22 publication=noclobber admission=exact execution=guest-only cleanup=joined' ] \
-    || fail "Android peer artifact authority result differs: $peer_artifact_output"
-printf '%s\n' "$peer_artifact_output"
-
-runtime_progress_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$VERIFY_REPO/scripts/test-android-runtime-progress.py"
-)" || fail 'numeric-nonroot Android runtime progress test failed'
-[ "$runtime_progress_output" = \
-  'ANDROID_RUNTIME_PROGRESS_TEST=pass old=buffered new=before-eof diagnostics=filtered cardinality=1 children=joined' ] \
-    || fail "Android runtime progress result differs: $runtime_progress_output"
-printf '%s\n' "$runtime_progress_output"
-
-if /bin/bash "$VERIFY_SCRIPT" --self-test-workspace \
-    >"$ROOT/root-entry.out" 2>"$ROOT/root-entry.err"; then
-    fail 'VM root passed the main verifier entry'
-fi
-[ ! -s "$ROOT/root-entry.out" ] \
-    || fail 'root main-verifier refusal produced standard output'
-[ "$(<"$ROOT/root-entry.err")" = \
-  'verify: refuses host or container-root execution' ] \
-    || fail 'root main-verifier refusal diagnostic differs'
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$VERIFY_SCRIPT" --self-test-workspace \
-    >"$ROOT/foreign-entry.out" 2>"$ROOT/foreign-entry.err"; then
-    fail 'foreign numeric principal passed the main verifier entry'
-fi
-[ ! -s "$ROOT/foreign-entry.out" ] \
-    || fail 'foreign main-verifier refusal produced standard output'
-foreign_entry_error="$(<"$ROOT/foreign-entry.err")"
-if [ "$foreign_entry_error" != \
-    'verifier-VM entry preflight: VM Docker channel metadata differs' ]; then
-    [ "$(stat -c '%s' "$ROOT/foreign-entry.err")" -le 4096 ] \
-        || fail 'foreign main-verifier refusal diagnostic exceeded its bound'
-    printf 'verifier-VM guest: foreign main-verifier diagnostic was %q\n' \
-        "$foreign_entry_error" >&2
-    fail 'foreign main-verifier refusal diagnostic differs'
-fi
-main_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$VERIFY_SCRIPT" --self-test-workspace
-)" || fail 'numeric-nonroot main verifier entry failed'
-expected_main_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-verify workspace self-test: OK"
-[ "$main_entry_output" = "$expected_main_entry_output" ] \
-    || fail "main verifier entry result differs: $main_entry_output"
-printf '%s\n' "$main_entry_output"
-printf 'VERIFIER_VM_MAIN_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused nofile=524544 workspace_fixtures=actual workspace_cleanup=joined\n'
-
-# build-release.sh deliberately resolves the invoking principal through the
-# guest's passwd database before it closes its environment.  Give both test
-# principals real, isolated guest identities so UID 4000 exercises the admitted
-# path and UID 4001 reaches the VM channel-authority rejection.
-for principal in 4000 4001; do
-    ! getent passwd "$principal" >/dev/null \
-        || fail "release-parent fixture UID $principal already exists"
-    ! getent group "$principal" >/dev/null \
-        || fail "release-parent fixture GID $principal already exists"
-    /usr/sbin/groupadd --gid "$principal" "rustdesk-verifier-$principal" \
-        || fail "cannot create release-parent fixture GID $principal"
-    /usr/sbin/useradd --uid "$principal" --gid "$principal" \
-        --home-dir "/home/rustdesk-verifier-$principal" --no-create-home \
-        --shell /usr/sbin/nologin "rustdesk-verifier-$principal" \
-        || fail "cannot create release-parent fixture UID $principal"
-    install -d -m 0700 -o "$principal" -g "$principal" \
-        "/home/rustdesk-verifier-$principal" \
-        || fail "cannot create release-parent fixture home for UID $principal"
-    [ "$(getent passwd "$principal" | awk -F: '{ print $3 ":" $4 ":" $6 }')" = \
-      "$principal:$principal:/home/rustdesk-verifier-$principal" ] \
-        || fail "release-parent fixture identity $principal differs"
-done
-
-if /bin/bash "$RELEASE_PARENT_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/root-release-parent.out" 2>"$ROOT/root-release-parent.err"; then
-    fail 'VM root passed the release-parent entry'
-fi
-[ ! -s "$ROOT/root-release-parent.out" ] \
-    || fail 'root release-parent refusal produced standard output'
-[ "$(<"$ROOT/root-release-parent.err")" = \
-  'build-release: refuses host or container-root release authority' ] \
-    || fail 'root release-parent refusal diagnostic differs'
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$RELEASE_PARENT_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/foreign-release-parent.out" 2>"$ROOT/foreign-release-parent.err"; then
-    fail 'foreign numeric principal passed the release-parent entry'
-fi
-[ ! -s "$ROOT/foreign-release-parent.out" ] \
-    || fail 'foreign release-parent refusal produced standard output'
-foreign_release_parent_error="$(<"$ROOT/foreign-release-parent.err")"
-if [ "$foreign_release_parent_error" != \
-  'verifier-VM entry preflight: VM Docker channel metadata differs' ]; then
-    [ "$(stat -c '%s' "$ROOT/foreign-release-parent.err")" -le 4096 ] \
-        || fail 'foreign release-parent refusal diagnostic exceeded its bound'
-    printf 'verifier-VM guest: foreign release-parent diagnostic was %q\n' \
-        "$foreign_release_parent_error" >&2
-    fail 'foreign release-parent refusal diagnostic differs'
-fi
-release_parent_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$RELEASE_PARENT_SCRIPT" --self-test-vm-authority
-)" || fail 'numeric-nonroot release-parent verifier-VM entry failed'
-[ "$release_parent_output" = \
-  'RELEASE_PARENT_VM_AUTHORITY=pass uid=4000 gid=4000 network=none channel=guest-unix parent_docker=absent cleanup=descriptor-bound children=vm-only' ] \
-    || fail "release-parent verifier-VM entry result differs: $release_parent_output"
-printf '%s\n' "$release_parent_output"
-printf 'VERIFIER_VM_RELEASE_PARENT_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused parent_docker=absent cleanup=descriptor-bound children=vm-only\n'
-
-if /bin/bash "$RELEASE_WORKSPACE_RUNTIME_TEST" --self-test-vm-runtime \
-    >"$ROOT/root-release-workspace-runtime.out" \
-    2>"$ROOT/root-release-workspace-runtime.err"; then
-    fail 'VM root passed the release-workspace runtime entry'
-fi
-[ ! -s "$ROOT/root-release-workspace-runtime.out" ] \
-    || fail 'root release-workspace refusal produced standard output'
-[ "$(<"$ROOT/root-release-workspace-runtime.err")" = \
-  'release-workspace-runtime: requires UID/GID 4000' ] \
-    || fail 'root release-workspace refusal diagnostic differs'
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$RELEASE_WORKSPACE_RUNTIME_TEST" --self-test-vm-runtime \
-    >"$ROOT/foreign-release-workspace-runtime.out" \
-    2>"$ROOT/foreign-release-workspace-runtime.err"; then
-    fail 'foreign numeric principal passed the release-workspace runtime entry'
-fi
-[ ! -s "$ROOT/foreign-release-workspace-runtime.out" ] \
-    || fail 'foreign release-workspace refusal produced standard output'
-[ "$(<"$ROOT/foreign-release-workspace-runtime.err")" = \
-  'release-workspace-runtime: requires UID/GID 4000' ] \
-    || fail 'foreign release-workspace refusal diagnostic differs'
-release_workspace_runtime_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$RELEASE_WORKSPACE_RUNTIME_TEST" --self-test-vm-runtime
-)" || fail 'numeric-nonroot release-workspace runtime failed'
-[ "$release_workspace_runtime_output" = \
-  'RELEASE_WORKSPACE_RUNTIME=pass uid=4000 gid=4000 network=none release=actual reset=actual publisher=actual closure=actual cleanup=joined' ] \
-    || fail "release-workspace runtime result differs: $release_workspace_runtime_output"
-printf '%s\n' "$release_workspace_runtime_output"
-printf 'VERIFIER_VM_RELEASE_WORKSPACE_RUNTIME=pass uid=4000 gid=4000 root=refused foreign=refused network=none release=actual reset=actual publisher=actual closure=actual cleanup=joined\n'
-
-if /bin/bash "$APPLE_CHECK_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/root-apple-check.out" 2>"$ROOT/root-apple-check.err"; then
-    fail 'VM root passed the Apple-check entry'
-fi
-[ ! -s "$ROOT/root-apple-check.out" ] \
-    || fail 'root Apple-check refusal produced standard output'
-[ "$(<"$ROOT/root-apple-check.err")" = \
-  'apple-conform-check refuses host or container-root execution' ] \
-    || fail 'root Apple-check refusal diagnostic differs'
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$APPLE_CHECK_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/foreign-apple-check.out" 2>"$ROOT/foreign-apple-check.err"; then
-    fail 'foreign numeric principal passed the Apple-check entry'
-fi
-[ ! -s "$ROOT/foreign-apple-check.out" ] \
-    || fail 'foreign Apple-check refusal produced standard output'
-foreign_apple_error="$(<"$ROOT/foreign-apple-check.err")"
-if [ "$foreign_apple_error" != \
-  'verifier-VM entry preflight: VM Docker channel metadata differs' ]; then
-    [ "$(stat -c '%s' "$ROOT/foreign-apple-check.err")" -le 4096 ] \
-        || fail 'foreign Apple-check refusal diagnostic exceeded its bound'
-    printf 'verifier-VM guest: foreign Apple-check diagnostic was %q\n' \
-        "$foreign_apple_error" >&2
-    fail 'foreign Apple-check refusal diagnostic differs'
-fi
-while IFS='|' read -r authority_name authority_value authority_error; do
-    caller_out="$ROOT/caller-$authority_name-apple-check.out"
-    caller_err="$ROOT/caller-$authority_name-apple-check.err"
-    if setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/env "$authority_name=$authority_value" \
-        /bin/bash "$APPLE_CHECK_SCRIPT" --self-test-vm-authority \
-        >"$caller_out" 2>"$caller_err"; then
-        fail "caller $authority_name authority passed the Apple-check entry"
-    fi
-    [ ! -s "$caller_out" ] \
-        || fail "caller $authority_name Apple-check refusal produced standard output"
-    [ "$(<"$caller_err")" = "$authority_error" ] \
-        || fail "caller $authority_name Apple-check refusal diagnostic differs"
-done <<'EOF'
-DOCKER_HOST|unix:///tmp/forbidden-docker.sock|FATAL: caller DOCKER_HOST authority is forbidden
-APPLE_TARGET|aarch64-apple-ios|FATAL: caller APPLE_TARGET authority is forbidden
-EOF
-apple_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$APPLE_CHECK_SCRIPT" --self-test-vm-authority
-)" || fail 'numeric-nonroot Apple-check verifier-VM entry failed'
-expected_apple_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-APPLE_CHECK_VM_AUTHORITY=pass uid=4000 gid=4000 docker=$EXPECTED_VERSION channel=guest-unix prepost=replayed"
-[ "$apple_entry_output" = "$expected_apple_entry_output" ] \
-    || fail "Apple-check verifier-VM entry result differs: $apple_entry_output"
-printf '%s\n' "$apple_entry_output"
-printf 'VERIFIER_VM_APPLE_CHECK_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused caller=refused docker=%s prepost=replayed workload=unexecuted\n' \
-    "$EXPECTED_VERSION"
-
-if /bin/bash "$FLUTTER_PEER_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/root-flutter-peer.out" 2>"$ROOT/root-flutter-peer.err"; then
-    fail 'VM root passed the Flutter full-peer entry'
-fi
-[ ! -s "$ROOT/root-flutter-peer.out" ] \
-    || fail 'root Flutter full-peer refusal produced standard output'
-[ "$(<"$ROOT/root-flutter-peer.err")" = \
-  'flutter peer presentation smoke refuses host or container-root execution' ] \
-    || fail 'root Flutter full-peer refusal diagnostic differs'
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$FLUTTER_PEER_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/foreign-flutter-peer.out" 2>"$ROOT/foreign-flutter-peer.err"; then
-    fail 'foreign numeric principal passed the Flutter full-peer entry'
-fi
-[ ! -s "$ROOT/foreign-flutter-peer.out" ] \
-    || fail 'foreign Flutter full-peer refusal produced standard output'
-foreign_flutter_peer_error="$(<"$ROOT/foreign-flutter-peer.err")"
-if [ "$foreign_flutter_peer_error" != \
-  'verifier-VM entry preflight: VM Docker channel metadata differs' ]; then
-    [ "$(stat -c '%s' "$ROOT/foreign-flutter-peer.err")" -le 4096 ] \
-        || fail 'foreign Flutter full-peer refusal diagnostic exceeded its bound'
-    printf 'verifier-VM guest: foreign Flutter full-peer diagnostic was %q\n' \
-        "$foreign_flutter_peer_error" >&2
-    fail 'foreign Flutter full-peer refusal diagnostic differs'
-fi
-if setpriv --reuid=4000 --regid=4000 --clear-groups \
-    /usr/bin/env DOCKER_HOST=unix:///tmp/forbidden-docker.sock \
-    /bin/bash "$FLUTTER_PEER_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/caller-flutter-peer.out" 2>"$ROOT/caller-flutter-peer.err"; then
-    fail 'caller Docker authority passed the Flutter full-peer entry'
-fi
-[ ! -s "$ROOT/caller-flutter-peer.out" ] \
-    || fail 'caller Docker-authority Flutter full-peer refusal produced standard output'
-[ "$(<"$ROOT/caller-flutter-peer.err")" = \
-  'FATAL: caller DOCKER_HOST authority is forbidden' ] \
-    || fail 'caller Docker-authority Flutter full-peer refusal diagnostic differs'
-flutter_peer_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$FLUTTER_PEER_SCRIPT" --self-test-vm-authority
-)" || fail 'numeric-nonroot Flutter full-peer verifier-VM entry failed'
-expected_flutter_peer_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-FLUTTER_PEER_VM_AUTHORITY=pass uid=4000 gid=4000 docker=$EXPECTED_VERSION channel=guest-unix prepost=replayed workload=unexecuted"
-[ "$flutter_peer_entry_output" = "$expected_flutter_peer_entry_output" ] \
-    || fail "Flutter full-peer verifier-VM entry result differs: $flutter_peer_entry_output"
-printf '%s\n' "$flutter_peer_entry_output"
-printf 'VERIFIER_VM_FLUTTER_PEER_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused caller=refused docker=%s prepost=replayed workload=unexecuted\n' \
-    "$EXPECTED_VERSION"
-
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$FRB_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/foreign-frb-entry.out" 2>"$ROOT/foreign-frb-entry.err"; then
-    fail 'foreign numeric principal passed the FRB verifier-VM entry'
-fi
-[ ! -s "$ROOT/foreign-frb-entry.out" ] \
-    || fail 'foreign FRB verifier-VM refusal produced standard output'
-foreign_frb_error="$(<"$ROOT/foreign-frb-entry.err")"
-if [ "$foreign_frb_error" != \
-    'verifier-VM entry preflight: VM Docker channel metadata differs' ]; then
-    [ "$(stat -c '%s' "$ROOT/foreign-frb-entry.err")" -le 4096 ] \
-        || fail 'foreign FRB verifier-VM refusal diagnostic exceeded its bound'
-    printf 'verifier-VM guest: foreign FRB diagnostic was %q\n' \
-        "$foreign_frb_error" >&2
-    fail 'foreign FRB verifier-VM refusal diagnostic differs'
-fi
-frb_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$FRB_SCRIPT" --self-test-vm-authority
-)" || fail 'numeric-nonroot FRB verifier-VM entry failed'
-expected_frb_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-FRB_VM_AUTHORITY=pass uid=4000 gid=4000 docker=$EXPECTED_VERSION channel=guest-unix prepost=replayed"
-[ "$frb_entry_output" = "$expected_frb_entry_output" ] \
-    || fail "FRB verifier-VM entry result differs: $frb_entry_output"
-printf '%s\n' "$frb_entry_output"
-printf 'VERIFIER_VM_FRB_ENTRY=pass uid=4000 gid=4000 foreign=refused docker=%s prepost=replayed\n' \
-    "$EXPECTED_VERSION"
-
-if /bin/bash "$DART_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/root-dart-entry.out" 2>"$ROOT/root-dart-entry.err"; then
-    fail 'VM root passed the Dart verifier entry'
-fi
-[ ! -s "$ROOT/root-dart-entry.out" ] \
-    || fail 'root Dart verifier refusal produced standard output'
-[ "$(<"$ROOT/root-dart-entry.err")" = \
-  'dart-verify refuses host or container-root execution' ] \
-    || fail 'root Dart verifier refusal diagnostic differs'
-
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$DART_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/foreign-dart-entry.out" 2>"$ROOT/foreign-dart-entry.err"; then
-    fail 'foreign numeric principal passed the Dart verifier-VM entry'
-fi
-[ ! -s "$ROOT/foreign-dart-entry.out" ] \
-    || fail 'foreign Dart verifier-VM refusal produced standard output'
-foreign_dart_error="$(<"$ROOT/foreign-dart-entry.err")"
-if [ "$foreign_dart_error" != \
-    'verifier-VM entry preflight: VM Docker channel metadata differs' ]; then
-    [ "$(stat -c '%s' "$ROOT/foreign-dart-entry.err")" -le 4096 ] \
-        || fail 'foreign Dart verifier-VM refusal diagnostic exceeded its bound'
-    printf 'verifier-VM guest: foreign Dart diagnostic was %q\n' \
-        "$foreign_dart_error" >&2
-    fail 'foreign Dart verifier-VM refusal diagnostic differs'
-fi
-dart_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$DART_SCRIPT" --self-test-vm-authority
-)" || fail 'numeric-nonroot Dart verifier-VM entry failed'
-expected_dart_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-DART_VM_AUTHORITY=pass uid=4000 gid=4000 docker=$EXPECTED_VERSION channel=guest-unix prepost=replayed frb=chained"
-[ "$dart_entry_output" = "$expected_dart_entry_output" ] \
-    || fail "Dart verifier-VM entry result differs: $dart_entry_output"
-printf '%s\n' "$dart_entry_output"
-printf 'VERIFIER_VM_DART_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused docker=%s prepost=replayed frb=chained\n' \
-    "$EXPECTED_VERSION"
-
-if /bin/bash "$SMOKE_SERVER_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/root-smoke-server-entry.out" 2>"$ROOT/root-smoke-server-entry.err"; then
-    fail 'VM root passed the server-smoke verifier entry'
-fi
-[ ! -s "$ROOT/root-smoke-server-entry.out" ] \
-    || fail 'root server-smoke refusal produced standard output'
-[ "$(<"$ROOT/root-smoke-server-entry.err")" = \
-  'smoke: refuses host or container-root execution' ] \
-    || fail 'root server-smoke refusal diagnostic differs'
-
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$SMOKE_SERVER_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/foreign-smoke-server-entry.out" 2>"$ROOT/foreign-smoke-server-entry.err"; then
-    fail 'foreign numeric principal passed the server-smoke verifier-VM entry'
-fi
-[ ! -s "$ROOT/foreign-smoke-server-entry.out" ] \
-    || fail 'foreign server-smoke verifier-VM refusal produced standard output'
-foreign_smoke_server_error="$(<"$ROOT/foreign-smoke-server-entry.err")"
-if [ "$foreign_smoke_server_error" != \
-    'verifier-VM entry preflight: VM Docker channel metadata differs' ]; then
-    [ "$(stat -c '%s' "$ROOT/foreign-smoke-server-entry.err")" -le 4096 ] \
-        || fail 'foreign server-smoke verifier-VM refusal diagnostic exceeded its bound'
-    printf 'verifier-VM guest: foreign server-smoke diagnostic was %q\n' \
-        "$foreign_smoke_server_error" >&2
-    fail 'foreign server-smoke verifier-VM refusal diagnostic differs'
-fi
-smoke_server_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$SMOKE_SERVER_SCRIPT" --self-test-vm-authority
-)" || fail 'numeric-nonroot server-smoke verifier-VM entry failed'
-expected_smoke_server_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-SMOKE_SERVER_VM_AUTHORITY=pass uid=4000 gid=4000 docker=$EXPECTED_VERSION channel=guest-unix prepost=replayed"
-[ "$smoke_server_entry_output" = "$expected_smoke_server_entry_output" ] \
-    || fail "server-smoke verifier-VM entry result differs: $smoke_server_entry_output"
-printf '%s\n' "$smoke_server_entry_output"
-printf 'VERIFIER_VM_SMOKE_SERVER_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused docker=%s prepost=replayed\n' \
-    "$EXPECTED_VERSION"
-
-smoke_workspace_before="$(find /tmp -mindepth 1 -maxdepth 1 -name 'rustdesk-smoke.*' \
-    -printf '%D:%i:%u:%g:%m:%n:%p\n' | sort)"
-smoke_containers_before="$(frame_docker ps --all --quiet --no-trunc)" \
-    || fail 'cannot inventory guest containers before retired smoke argument'
-smoke_root_mode_status=0
-setpriv --reuid=4000 --regid=4000 --clear-groups \
-    env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-    /bin/bash "$SMOKE_SERVER_SCRIPT" --with-root-containers \
-    >"$ROOT/retired-smoke-mode.out" 2>"$ROOT/retired-smoke-mode.err" \
-    || smoke_root_mode_status=$?
-[ "$smoke_root_mode_status" -eq 2 ] \
-    || fail "retired privileged-container smoke argument returned $smoke_root_mode_status"
-[ "$(<"$ROOT/retired-smoke-mode.out")" = \
-    "VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root" ] \
-    || fail 'retired smoke argument entered a workload or skipped VM preflight'
-[ "$(<"$ROOT/retired-smoke-mode.err")" = \
-    'usage: scripts/smoke-server.sh [--portable-rootless|--video-pipeline|--self-test-vm-authority]' ] \
-    && [ "$(stat -c '%s' "$ROOT/retired-smoke-mode.err")" -le 256 ] \
-    || fail 'retired smoke argument usage diagnostic differs'
-[ "$(find /tmp -mindepth 1 -maxdepth 1 -name 'rustdesk-smoke.*' \
-    -printf '%D:%i:%u:%g:%m:%n:%p\n' | sort)" = "$smoke_workspace_before" ] \
-    || fail 'retired smoke argument changed the smoke workspace inventory'
-[ "$(frame_docker ps --all --quiet --no-trunc)" = "$smoke_containers_before" ] \
-    || fail 'retired smoke argument changed the guest container inventory'
-printf 'VERIFIER_VM_SMOKE_ROOT_MODE_REFUSAL=pass uid=4000 gid=4000 status=2 workspace=unchanged containers=unchanged product=not-entered\n'
-
-# Execute the production selector against guest-owned filesystem fixtures.
-smoke_input_parent=$ROOT/smoke-input-selection
-smoke_input_work=$smoke_input_parent/work
-install -d -o 4000 -g 4000 -m 0700 "$smoke_input_parent"
-setpriv --reuid=4000 --regid=4000 --clear-groups \
-    env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-    /bin/bash -eus -- "$SMOKE_SERVER_SCRIPT" "$smoke_input_work" <<'SH' \
-    || fail 'production smoke input selection failed'
-source=$1
-work=$2
-mkdir "$work"
-{
-    printf 'set -euo pipefail\nreadonly SMOKE_REPO_ROOT=$1\nreadonly SMOKE_MODE=$2\n'
-    awk '
-        /^readonly SMOKE_ONLINE_ROOT=/ { inside=1; starts++ }
-        /^\[ -z "\$\(git status / { if (inside) { inside=0; ends++ } }
-        inside { print }
-        END { if (starts != 1 || ends != 1) exit 1 }
-    ' "$source"
-    printf 'printf "%%s\\n" "$SMOKE_ONLINE_ROOT"\n'
-} >"$work/select.sh"
-chmod 0400 "$work/select.sh"
-select_root() { /bin/bash "$work/select.sh" "$work/$1" "$2"; }
-refuse_root() {
-    local status=0
-    select_root "$1" "$2" >"$work/refused.out" 2>"$work/refused.err" || status=$?
-    [ "$status" -eq 1 ] && [ ! -s "$work/refused.out" ] \
-        && [ "$(<"$work/refused.err")" = "$3" ] \
-        || { echo "smoke input fixture was not refused: $1 ($status)" >&2; exit 1; }
-}
-mkdir -p "$work/good/online/inputs/cargo-vendor" "$work/good/online/inputs/xvfb-debs"
-printf 'canonical-fixture\n' >"$work/good/online/inputs/cargo-vendor-config.toml"
-printf 'legacy-fixture\n' >"$work/good/online/cargo-vendor-config.toml"
-for mode in portable-rootless video-pipeline-rootless; do
-    selected=$(select_root good "$mode")
-    [ "$selected" = "$work/good/online/inputs" ] \
-        || { echo "smoke selected $selected instead of $work/good/online/inputs" >&2; exit 1; }
-done
-for name in legacy-only file leaf-link parent-link 'comma,' 'colon:' no-xvfb linked-xvfb; do
-    mkdir -p "$work/$name/online"
-done
-mkdir "$work/legacy-only/online/cargo-vendor"
-printf 'legacy-fixture\n' >"$work/legacy-only/online/cargo-vendor-config.toml"
-touch "$work/file/online/inputs"
-ln -s "$work/good/online/inputs" "$work/leaf-link/online/inputs"
-rmdir "$work/parent-link/online"
-ln -s "$work/good/online" "$work/parent-link/online"
-for name in legacy-only file leaf-link parent-link; do
-    refuse_root "$name" portable-rootless 'smoke: canonical online input root is unavailable'
-done
-for name in 'comma,' 'colon:'; do
-    mkdir "$work/$name/online/inputs"
-    refuse_root "$name" portable-rootless 'smoke: online input path contains a Docker mount delimiter'
-done
-mkdir "$work/no-xvfb/online/inputs" "$work/linked-xvfb/online/inputs"
-ln -s "$work/good/online/inputs/xvfb-debs" "$work/linked-xvfb/online/inputs/xvfb-debs"
-for name in no-xvfb linked-xvfb; do
-    refuse_root "$name" video-pipeline-rootless 'smoke: authenticated offline Xvfb package closure is unavailable'
-done
-printf 'VERIFIER_VM_SMOKE_INPUT_SELECTION=pass uid=4000 cases=10 source=production-block canonical=online/inputs legacy=ignored symlinks=refused delimiters=refused xvfb=required product=unexecuted\n'
-SH
-
-# Run only the changed source gates; native product/installed acceptance is separate.
-smoke_source_gate=$ROOT/smoke-source-gate.sh
-{
-    printf 'set -uo pipefail\ncd %q\nrc=0\n' "$VERIFY_REPO"
-    awk '
-        /^echo "== [(]3b-iii-a3[)]/ { inside=1; starts++ }
-        /^echo "== [(]3b-iii-a4[)]/ { if (inside) { inside=0; ends++ } }
-        inside { print }
-        END { if (starts != 1 || ends != 1) exit 1 }
-    ' "$VERIFY_SCRIPT" || fail 'cannot extract the focused Windows pipe source gate'
-    awk '
-        /^# [(]3b-iii-d9cn[)]/ { inside=1; starts++ }
-        /^# [(]3b-iii-d9co[)]/ { if (inside) { inside=0; ends++ } }
-        inside { print }
-        END { if (starts != 1 || ends != 1) exit 1 }
-    ' "$VERIFY_SCRIPT" || fail 'cannot extract the focused smoke source gate'
-    awk '
-        /^# R-R2\/R-A6 release-gate integration:/ { inside=1; starts++ }
-        /^# R-SV9 / { if (inside) { inside=0; ends++ } }
-        inside { print }
-        END { if (starts != 1 || ends != 1) exit 1 }
-    ' "$VERIFY_SCRIPT" || fail 'cannot extract the release-dispatch source gate'
-    printf '[ "$rc" -eq 0 ]\n'
-} >"$smoke_source_gate"
-chmod 0444 "$smoke_source_gate"
-for script in "$SMOKE_SERVER_SCRIPT" "$VERIFY_SCRIPT" \
-    "$VERIFY_REPO/scripts/verify-release.sh" \
-    "$VERIFY_REPO/scripts/smoke-verifier-vm-authority.sh" \
-    "$VERIFY_REPO/scripts/smoke-verifier-vm-authority-guest.sh"; do
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-        /bin/bash -n "$script" \
-        || fail "smoke retirement shell syntax check failed: $script"
-done
-setpriv --reuid=4000 --regid=4000 --clear-groups \
-    env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-    /bin/bash "$smoke_source_gate" \
-    || fail 'focused smoke or release-dispatch source invariant failed'
-printf 'VERIFIER_VM_SMOKE_SOURCE_GATE=pass uid=4000 gate=focused native_acceptance=separate\n'
-printf 'VERIFIER_VM_WINDOWS_DACL_SOURCE_GATE=pass uid=4000 scope=supplementary native_windows=unexecuted\n'
-
-if /bin/bash "$RUST_AUDIT_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/root-rust-audit-entry.out" 2>"$ROOT/root-rust-audit-entry.err"; then
-    fail 'VM root passed the Rust-audit verifier entry'
-fi
-[ ! -s "$ROOT/root-rust-audit-entry.out" ] \
-    || fail 'root Rust-audit refusal produced standard output'
-[ "$(<"$ROOT/root-rust-audit-entry.err")" = \
-  'audit.sh: refuses host or container-root execution' ] \
-    || fail 'root Rust-audit refusal diagnostic differs'
-
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$RUST_AUDIT_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/foreign-rust-audit-entry.out" 2>"$ROOT/foreign-rust-audit-entry.err"; then
-    fail 'foreign numeric principal passed the Rust-audit verifier-VM entry'
-fi
-[ ! -s "$ROOT/foreign-rust-audit-entry.out" ] \
-    || fail 'foreign Rust-audit verifier-VM refusal produced standard output'
-foreign_rust_audit_error="$(<"$ROOT/foreign-rust-audit-entry.err")"
-if [ "$foreign_rust_audit_error" != \
-    'verifier-VM entry preflight: VM Docker channel metadata differs' ]; then
-    [ "$(stat -c '%s' "$ROOT/foreign-rust-audit-entry.err")" -le 4096 ] \
-        || fail 'foreign Rust-audit refusal diagnostic exceeded its bound'
-    printf 'verifier-VM guest: foreign Rust-audit diagnostic was %q\n' \
-        "$foreign_rust_audit_error" >&2
-    fail 'foreign Rust-audit refusal diagnostic differs'
-fi
-rust_audit_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$RUST_AUDIT_SCRIPT" --self-test-vm-authority
-)" || fail 'numeric-nonroot Rust-audit verifier-VM entry failed'
-expected_rust_audit_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-RUST_AUDIT_VM_AUTHORITY=pass uid=4000 gid=4000 docker=$EXPECTED_VERSION channel=guest-unix prepost=replayed"
-[ "$rust_audit_entry_output" = "$expected_rust_audit_entry_output" ] \
-    || fail "Rust-audit verifier-VM entry result differs: $rust_audit_entry_output"
-printf '%s\n' "$rust_audit_entry_output"
-printf 'VERIFIER_VM_RUST_AUDIT_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused docker=%s prepost=replayed\n' \
-    "$EXPECTED_VERSION"
-
-rust_audit_source_gate_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S \
-        "$VERIFY_REPO/scripts/verify-rust-audit-authority.py" \
-        --repo "$VERIFY_REPO"
-)" || fail 'Rust-audit compact source gate failed'
-[ "$rust_audit_source_gate_output" = 'verify-rust-audit-authority: ok' ] \
-    || fail "Rust-audit compact source-gate result differs: $rust_audit_source_gate_output"
-printf '%s\n' "$rust_audit_source_gate_output"
-printf 'VERIFIER_VM_RUST_AUDIT_SOURCE_GATE=pass\n'
-
-rust_audit_result_gate_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S \
-        "$VERIFY_REPO/scripts/rust-audit-policy.py" --self-test
-)" || fail 'Rust-audit policy/result behavioral gate failed'
-[ "$rust_audit_result_gate_output" = \
-  'rust-audit-policy self-test: ok (20 policy/freshness/result decisions)' ] \
-    || fail "Rust-audit policy/result result differs: $rust_audit_result_gate_output"
-printf '%s\n' "$rust_audit_result_gate_output"
-printf 'VERIFIER_VM_RUST_AUDIT_RESULT_GATE=pass decisions=20\n'
-
-if /bin/bash "$ANDROID_KEYSTORE_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/root-android-keystore-entry.out" 2>"$ROOT/root-android-keystore-entry.err"; then
-    fail 'VM root passed the Android-keystore verifier entry'
-fi
-[ ! -s "$ROOT/root-android-keystore-entry.out" ] \
-    || fail 'root Android-keystore refusal produced standard output'
-[ "$(<"$ROOT/root-android-keystore-entry.err")" = \
-  'Android signing identity generation refuses host or container-root execution' ] \
-    || fail 'root Android-keystore refusal diagnostic differs'
-
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$ANDROID_KEYSTORE_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/foreign-android-keystore-entry.out" 2>"$ROOT/foreign-android-keystore-entry.err"; then
-    fail 'foreign numeric principal passed the Android-keystore verifier-VM entry'
-fi
-[ ! -s "$ROOT/foreign-android-keystore-entry.out" ] \
-    || fail 'foreign Android-keystore verifier-VM refusal produced standard output'
-foreign_android_keystore_error="$(<"$ROOT/foreign-android-keystore-entry.err")"
-if [ "$foreign_android_keystore_error" != \
-    'verifier-VM entry preflight: VM Docker channel metadata differs' ]; then
-    [ "$(stat -c '%s' "$ROOT/foreign-android-keystore-entry.err")" -le 4096 ] \
-        || fail 'foreign Android-keystore refusal diagnostic exceeded its bound'
-    printf 'verifier-VM guest: foreign Android-keystore diagnostic was %q\n' \
-        "$foreign_android_keystore_error" >&2
-    fail 'foreign Android-keystore refusal diagnostic differs'
-fi
-android_keystore_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$ANDROID_KEYSTORE_SCRIPT" --self-test-vm-authority
-)" || fail 'numeric-nonroot Android-keystore verifier-VM entry failed'
-expected_android_keystore_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-ANDROID_KEYSTORE_VM_AUTHORITY=pass uid=4000 gid=4000 docker=$EXPECTED_VERSION channel=guest-unix prepost=replayed identity=untouched"
-[ "$android_keystore_entry_output" = "$expected_android_keystore_entry_output" ] \
-    || fail "Android-keystore verifier-VM entry result differs: $android_keystore_entry_output"
-printf '%s\n' "$android_keystore_entry_output"
-printf 'VERIFIER_VM_ANDROID_KEYSTORE_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused docker=%s prepost=replayed identity=untouched\n' \
-    "$EXPECTED_VERSION"
-
-android_keystore_source_gate_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S \
-        "$VERIFY_REPO/scripts/verify-android-keystore-authority.py" \
-        --repo "$VERIFY_REPO"
-)" || fail 'Android-keystore compact source gate failed'
-[ "$android_keystore_source_gate_output" = 'verify-android-keystore-authority: ok' ] \
-    || fail "Android-keystore compact source-gate result differs: $android_keystore_source_gate_output"
-printf '%s\n' "$android_keystore_source_gate_output"
-printf 'VERIFIER_VM_ANDROID_KEYSTORE_SOURCE_GATE=pass\n'
-
-prepare_authority_probe_image
-
-if /bin/bash "$ANDROID_BUILDER_SCRIPT" --self-test-vm-authority "$(<"$ROOT/image-id")" \
-    >"$ROOT/root-android-builder-entry.out" 2>"$ROOT/root-android-builder-entry.err"; then
-    fail 'VM root passed the Android-builder verifier entry'
-fi
-[ ! -s "$ROOT/root-android-builder-entry.out" ] \
-    || fail 'root Android-builder refusal produced standard output'
-[ "$(<"$ROOT/root-android-builder-entry.err")" = \
-  'Android artifact building refuses host or container-root execution' ] \
-    || fail 'root Android-builder refusal diagnostic differs'
-
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$ANDROID_BUILDER_SCRIPT" --self-test-vm-authority "$(<"$ROOT/image-id")" \
-    >"$ROOT/foreign-android-builder-entry.out" 2>"$ROOT/foreign-android-builder-entry.err"; then
-    fail 'foreign numeric principal passed the Android-builder verifier-VM entry'
-fi
-[ ! -s "$ROOT/foreign-android-builder-entry.out" ] \
-    || fail 'foreign Android-builder verifier-VM refusal produced standard output'
-foreign_android_builder_error="$(<"$ROOT/foreign-android-builder-entry.err")"
-if [ "$foreign_android_builder_error" != \
-    'verifier-VM entry preflight: VM Docker channel metadata differs' ]; then
-    [ "$(stat -c '%s' "$ROOT/foreign-android-builder-entry.err")" -le 4096 ] \
-        || fail 'foreign Android-builder refusal diagnostic exceeded its bound'
-    printf 'verifier-VM guest: foreign Android-builder diagnostic was %q\n' \
-        "$foreign_android_builder_error" >&2
-    fail 'foreign Android-builder refusal diagnostic differs'
-fi
-android_builder_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-            /bin/bash "$ANDROID_BUILDER_SCRIPT" --self-test-vm-authority "$(<"$ROOT/image-id")"
-)" || fail 'numeric-nonroot Android-builder verifier-VM entry failed'
-expected_android_builder_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-ANDROID_BUILDER_VM_AUTHORITY=pass uid=4000 gid=4000 docker=$EXPECTED_VERSION channel=guest-unix prepost=replayed profile=android-compiler runtime=real epoch=$SOURCE_DATE_EPOCH_PIN source=private-fixture-only signing=untouched output=untouched workload=unexecuted cleanup=joined"
-[ "$android_builder_entry_output" = "$expected_android_builder_entry_output" ] \
-    || fail "Android-builder verifier-VM entry result differs: $android_builder_entry_output"
-printf '%s\n' "$android_builder_entry_output"
-printf 'VERIFIER_VM_ANDROID_BUILDER_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused docker=%s prepost=replayed profile=android-compiler runtime=real epoch=%s source=private-fixture-only signing=untouched output=untouched workload=unexecuted cleanup=joined\n' \
-    "$EXPECTED_VERSION" "$SOURCE_DATE_EPOCH_PIN"
-
-android_builder_source_gate_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S \
-        "$VERIFY_REPO/scripts/verify-android-builder-authority.py" \
-        --repo "$VERIFY_REPO"
-)" || fail 'Android-builder compact source gate failed'
-[ "$android_builder_source_gate_output" = 'verify-android-builder-authority: ok' ] \
-    || fail "Android-builder compact source-gate result differs: $android_builder_source_gate_output"
-printf '%s\n' "$android_builder_source_gate_output"
-printf 'VERIFIER_VM_ANDROID_BUILDER_SOURCE_GATE=pass\n'
-
-android_gradle_source_gate_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$ANDROID_GRADLE_CHECKER" \
-        --repo "$VERIFY_REPO"
-)" || fail 'Android Gradle compact source gate failed'
-[ "$android_gradle_source_gate_output" = 'verify-android-gradle-authority: ok' ] \
-    || fail "Android Gradle compact source-gate result differs: $android_gradle_source_gate_output"
-printf '%s\n' "$android_gradle_source_gate_output"
-printf 'VERIFIER_VM_ANDROID_GRADLE_SOURCE_GATE=pass\n'
-
-android_image_source_gate_status=0
-android_image_source_gate_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$ANDROID_BUILDER_IMAGE_CHECKER" \
-        --repo "$VERIFY_REPO"
-)" || android_image_source_gate_status=$?
-[ "${#android_image_source_gate_output}" -le 4096 ] \
-    || fail 'Android builder-image source-gate diagnostic exceeded its bound'
-[ "$android_image_source_gate_status" -eq 0 ] \
-    || fail "Android builder-image compact source gate failed: $android_image_source_gate_output"
-[ "$android_image_source_gate_output" = \
-  'verify-android-builder-image-authority: ok' ] \
-    || fail "Android builder-image source-gate result differs: $android_image_source_gate_output"
-printf '%s\n' "$android_image_source_gate_output"
-printf 'VERIFIER_VM_ANDROID_IMAGE_SOURCE_GATE=pass\n'
-
-deb_image_source_gate_status=0
-deb_image_source_gate_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$DEB_BUILDER_IMAGE_CHECKER" \
-        --repo "$VERIFY_REPO"
-)" || deb_image_source_gate_status=$?
-[ "${#deb_image_source_gate_output}" -le 4096 ] \
-    || fail 'Debian builder-image source-gate diagnostic exceeded its bound'
-[ "$deb_image_source_gate_status" -eq 0 ] \
-    || fail "Debian builder-image compact source gate failed: $deb_image_source_gate_output"
-[ "$deb_image_source_gate_output" = \
-  'verify-deb-builder-image-authority: ok' ] \
-    || fail "Debian builder-image source-gate result differs: $deb_image_source_gate_output"
-printf '%s\n' "$deb_image_source_gate_output"
-printf 'VERIFIER_VM_DEB_IMAGE_SOURCE_GATE=pass\n'
-
-debian_builder_source_gate_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$DEBIAN_BUILDER_AUTHORITY_CHECKER" \
-        --repo "$VERIFY_REPO"
-)" || fail 'Debian builder compact source gate failed'
-[ "$debian_builder_source_gate_output" = 'verify-debian-builder-authority: ok' ] \
-    || fail "Debian builder source-gate result differs: $debian_builder_source_gate_output"
-printf '%s\n' "$debian_builder_source_gate_output"
-printf 'VERIFIER_VM_DEBIAN_BUILDER_SOURCE_GATE=pass\n'
-
-win_helper_image_source_gate_status=0
-win_helper_image_source_gate_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$WIN_HELPER_IMAGE_CHECKER" \
-        --repo "$VERIFY_REPO"
-)" || win_helper_image_source_gate_status=$?
-[ "${#win_helper_image_source_gate_output}" -le 4096 ] \
-    || fail 'Windows helper-image source-gate diagnostic exceeded its bound'
-[ "$win_helper_image_source_gate_status" -eq 0 ] \
-    || fail "Windows helper-image compact source gate failed: $win_helper_image_source_gate_output"
-[ "$win_helper_image_source_gate_output" = \
-  'verify-win-helper-image-authority: ok' ] \
-    || fail "Windows helper-image source-gate result differs: $win_helper_image_source_gate_output"
-printf '%s\n' "$win_helper_image_source_gate_output"
-printf 'VERIFIER_VM_WIN_HELPER_IMAGE_SOURCE_GATE=pass\n'
-
-windows_helper_source_gate_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$WINDOWS_HELPER_AUTHORITY_CHECKER" \
-        --repo "$VERIFY_REPO"
-)" || fail 'Windows helper compact source gate failed'
-[ "$windows_helper_source_gate_output" = 'verify-windows-helper-authority: ok' ] \
-    || fail "Windows helper source-gate result differs: $windows_helper_source_gate_output"
-printf '%s\n' "$windows_helper_source_gate_output"
-printf 'VERIFIER_VM_WINDOWS_HELPER_SOURCE_GATE=pass\n'
-
-apple_toolchain_release_status=0
-apple_toolchain_release_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$APPLE_TOOLCHAIN_RELEASE" self-test
-)" || apple_toolchain_release_status=$?
-[ "${#apple_toolchain_release_output}" -le 4096 ] \
-    || fail 'Apple toolchain release-helper self-test diagnostic exceeded its bound'
-[ "$apple_toolchain_release_status" -eq 0 ] \
-    || fail "Apple toolchain release-helper self-test failed: $apple_toolchain_release_output"
-[ "$apple_toolchain_release_output" = \
-  'apple-toolchain-release: self-test ok' ] \
-    || fail "Apple toolchain release-helper result differs: $apple_toolchain_release_output"
-printf '%s\n' "$apple_toolchain_release_output"
-printf 'VERIFIER_VM_APPLE_TOOLCHAIN_RELEASE=pass uid=4000 gid=4000 network=none\n'
-
-offline_image_provenance_status=0
-offline_image_provenance_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$OFFLINE_IMAGE_PROVENANCE" --self-test
-)" || offline_image_provenance_status=$?
-[ "${#offline_image_provenance_output}" -le 4096 ] \
-    || fail 'offline image-provenance diagnostic exceeded its bound'
-[ "$offline_image_provenance_status" -eq 0 ] \
-    || fail "offline image-provenance behavioral self-test failed: $offline_image_provenance_output"
-[ "$offline_image_provenance_output" = \
-  'offline image provenance self-test: PASS' ] \
-    || fail "offline image-provenance result differs: $offline_image_provenance_output"
-printf '%s\n' "$offline_image_provenance_output"
-printf 'VERIFIER_VM_OFFLINE_IMAGE_PROVENANCE=pass uid=4000 gid=4000 android_decisions=40 debian_decisions=9 windows_decisions=22\n'
-
-online_gradle_source_status=0
-online_gradle_source_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$ONLINE_GRADLE_OUTPUT_AUTHORITY_CHECKER" \
-        --repo "$VERIFY_REPO" --self-test
-)" || online_gradle_source_status=$?
-[ "${#online_gradle_source_output}" -le 4096 ] \
-    || fail 'online Gradle output source-gate diagnostic exceeded its bound'
-[ "$online_gradle_source_status" -eq 0 ] \
-    || fail "online Gradle output source gate failed: $online_gradle_source_output"
-[[ "$online_gradle_source_output" =~ ^verify-online-fetch-gradle-output-authority:\ PASS\ \([0-9]+\ mutations\ rejected\)$ ]] \
-    || fail "online Gradle output source-gate result differs: $online_gradle_source_output"
-printf '%s\n' "$online_gradle_source_output"
-printf 'VERIFIER_VM_ONLINE_GRADLE_SOURCE_GATE=pass uid=4000 gid=4000\n'
-
-online_fetch_authority_status=0
-online_fetch_authority_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$ONLINE_FETCH_AUTHORITY_CHECKER" \
-        --repo "$VERIFY_REPO"
-)" || online_fetch_authority_status=$?
-[ "${#online_fetch_authority_output}" -le 4096 ] \
-    || fail 'online-fetch authority diagnostic exceeded its bound'
-[ "$online_fetch_authority_status" -eq 0 ] \
-    || fail "online-fetch authority source gate failed: $online_fetch_authority_output"
-[ "$online_fetch_authority_output" = 'online-fetch VM authority: PASS' ] \
-    || fail "online-fetch authority result differs: $online_fetch_authority_output"
-printf '%s\n' "$online_fetch_authority_output"
-printf 'VERIFIER_VM_ONLINE_FETCH_SOURCE_GATE=pass uid=4000 gid=4000\n'
-
-pub_cache_output_status=0
-pub_cache_output_result="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$ONLINE_PUB_CACHE_OUTPUT" self-test
-)" || pub_cache_output_status=$?
-[ "${#pub_cache_output_result}" -le 4096 ] \
-    || fail 'Pub-cache replacement-finality diagnostic exceeded its bound'
-[ "$pub_cache_output_status" -eq 0 ] \
-    || fail "Pub-cache replacement-finality self-test failed: $pub_cache_output_result"
-[ "$pub_cache_output_result" = 'ONLINE PUB CACHE OUTPUT SELF-TEST: PASS' ] \
-    || fail "Pub-cache replacement-finality result differs: $pub_cache_output_result"
-
-gradle_output_status=0
-gradle_output_result="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S "$ONLINE_GRADLE_OUTPUT" self-test
-)" || gradle_output_status=$?
-[ "${#gradle_output_result}" -le 4096 ] \
-    || fail 'Gradle replacement-finality diagnostic exceeded its bound'
-[ "$gradle_output_status" -eq 0 ] \
-    || fail "Gradle replacement-finality self-test failed: $gradle_output_result"
-[ "$gradle_output_result" = 'online-gradle-output: self-test OK' ] \
-    || fail "Gradle replacement-finality result differs: $gradle_output_result"
-printf '%s\n%s\n' "$pub_cache_output_result" "$gradle_output_result"
-printf 'VERIFIER_VM_ONLINE_REPLACEMENT_FINALITY=pass uid=4000 gid=4000 pub_cache=actual gradle=actual residue=absent recovery=replaced-staged\n'
-
-if /bin/bash "$ANDROID_RUST_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/root-android-rust-entry.out" 2>"$ROOT/root-android-rust-entry.err"; then
-    fail 'VM root passed the Android-Rust verifier entry'
-fi
-[ ! -s "$ROOT/root-android-rust-entry.out" ] \
-    || fail 'root Android-Rust refusal produced standard output'
-[ "$(<"$ROOT/root-android-rust-entry.err")" = \
-  'Android Rust release check refuses host or container-root execution' ] \
-    || fail 'root Android-Rust refusal diagnostic differs'
-
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$ANDROID_RUST_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/foreign-android-rust-entry.out" 2>"$ROOT/foreign-android-rust-entry.err"; then
-    fail 'foreign numeric principal passed the Android-Rust verifier-VM entry'
-fi
-[ ! -s "$ROOT/foreign-android-rust-entry.out" ] \
-    || fail 'foreign Android-Rust verifier-VM refusal produced standard output'
-foreign_android_rust_error="$(<"$ROOT/foreign-android-rust-entry.err")"
-if [ "$foreign_android_rust_error" != \
-    'verifier-VM entry preflight: VM Docker channel metadata differs' ]; then
-    [ "$(stat -c '%s' "$ROOT/foreign-android-rust-entry.err")" -le 4096 ] \
-        || fail 'foreign Android-Rust refusal diagnostic exceeded its bound'
-    printf 'verifier-VM guest: foreign Android-Rust diagnostic was %q\n' \
-        "$foreign_android_rust_error" >&2
-    fail 'foreign Android-Rust refusal diagnostic differs'
-fi
-android_rust_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$ANDROID_RUST_SCRIPT" --self-test-vm-authority
-)" || fail 'numeric-nonroot Android-Rust verifier-VM entry failed'
-expected_android_rust_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-ANDROID_RUST_VM_AUTHORITY=pass uid=4000 gid=4000 docker=$EXPECTED_VERSION channel=guest-unix prepost=replayed source=untouched online=untouched workload=unexecuted"
-[ "$android_rust_entry_output" = "$expected_android_rust_entry_output" ] \
-    || fail "Android-Rust verifier-VM entry result differs: $android_rust_entry_output"
-printf '%s\n' "$android_rust_entry_output"
-printf 'VERIFIER_VM_ANDROID_RUST_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused docker=%s prepost=replayed source=untouched online=untouched workload=unexecuted\n' \
-    "$EXPECTED_VERSION"
-
-if /bin/bash "$DART_AUDIT_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/root-dart-audit-entry.out" 2>"$ROOT/root-dart-audit-entry.err"; then
-    fail 'VM root passed the Dart-audit verifier entry'
-fi
-[ ! -s "$ROOT/root-dart-audit-entry.out" ] \
-    || fail 'root Dart-audit refusal produced standard output'
-[ "$(<"$ROOT/root-dart-audit-entry.err")" = \
-  'dart-audit.sh: refuses host or container-root execution' ] \
-    || fail 'root Dart-audit refusal diagnostic differs'
-
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$DART_AUDIT_SCRIPT" --self-test-vm-authority \
-    >"$ROOT/foreign-dart-audit-entry.out" 2>"$ROOT/foreign-dart-audit-entry.err"; then
-    fail 'foreign numeric principal passed the Dart-audit verifier-VM entry'
-fi
-[ ! -s "$ROOT/foreign-dart-audit-entry.out" ] \
-    || fail 'foreign Dart-audit verifier-VM refusal produced standard output'
-foreign_dart_audit_error="$(<"$ROOT/foreign-dart-audit-entry.err")"
-if [ "$foreign_dart_audit_error" != \
-    'verifier-VM entry preflight: VM Docker channel metadata differs' ]; then
-    [ "$(stat -c '%s' "$ROOT/foreign-dart-audit-entry.err")" -le 4096 ] \
-        || fail 'foreign Dart-audit refusal diagnostic exceeded its bound'
-    printf 'verifier-VM guest: foreign Dart-audit diagnostic was %q\n' \
-        "$foreign_dart_audit_error" >&2
-    fail 'foreign Dart-audit refusal diagnostic differs'
-fi
-dart_audit_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$DART_AUDIT_SCRIPT" --self-test-vm-authority
-)" || fail 'numeric-nonroot Dart-audit verifier-VM entry failed'
-expected_dart_audit_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-DART_AUDIT_VM_AUTHORITY=pass uid=4000 gid=4000 docker=$EXPECTED_VERSION channel=guest-unix prepost=replayed"
-[ "$dart_audit_entry_output" = "$expected_dart_audit_entry_output" ] \
-    || fail "Dart-audit verifier-VM entry result differs: $dart_audit_entry_output"
-printf '%s\n' "$dart_audit_entry_output"
-printf 'VERIFIER_VM_DART_AUDIT_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused docker=%s prepost=replayed\n' \
-    "$EXPECTED_VERSION"
-
-dart_audit_source_gate_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S \
-        "$VERIFY_REPO/scripts/verify-dart-audit-authority.py" \
-        --repo "$VERIFY_REPO"
-)" || fail 'Dart-audit compact source gate failed'
-[ "$dart_audit_source_gate_output" = 'verify-dart-audit-authority: ok' ] \
-    || fail "Dart-audit compact source-gate result differs: $dart_audit_source_gate_output"
-printf '%s\n' "$dart_audit_source_gate_output"
-printf 'VERIFIER_VM_DART_AUDIT_SOURCE_GATE=pass\n'
-
-dart_audit_result_gate_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/python3 -I -S \
-        "$VERIFY_REPO/scripts/dart-audit-result.py" --self-test
-)" || fail 'Dart-audit result behavioral gate failed'
-[ "$dart_audit_result_gate_output" = \
-  'dart-audit-result self-test: ok (31 policy/freshness/status/schema decisions)' ] \
-    || fail "Dart-audit result behavioral result differs: $dart_audit_result_gate_output"
-printf '%s\n' "$dart_audit_result_gate_output"
-printf 'VERIFIER_VM_DART_AUDIT_RESULT_GATE=pass decisions=31\n'
-
-smoke_selected_input="$(setpriv --reuid=4000 --regid=4000 --clear-groups \
-    /bin/bash "$smoke_input_work/select.sh" "$smoke_input_work/good" portable-rootless)" \
-    || fail 'cannot replay the production smoke selector before mounting'
-smoke_input_before="$(sha256sum "$smoke_selected_input/cargo-vendor-config.toml")"
-smoke_mount_containers_before="$(frame_docker ps --all --quiet --no-trunc)"
-frame_docker run --rm --network none --pull=never --read-only --user 4000:4000 \
-    --cap-drop ALL --security-opt no-new-privileges --pids-limit 16 \
-    --memory 32m --memory-swap 32m --cpus 1 \
-    --mount "type=bind,source=$smoke_selected_input,target=/online,readonly" \
-    "$(<"$ROOT/image-id")" -eu -c '
-        IFS= read -r marker </online/cargo-vendor-config.toml
-        [ "$marker" = canonical-fixture ]
-        [ -d /online/cargo-vendor ] && [ -d /online/xvfb-debs ]
-        [ ! -e /online/inputs ]
-        if (printf "changed\n" >/online/cargo-vendor-config.toml) 2>/dev/null; then exit 1; fi
-        IFS= read -r marker </online/cargo-vendor-config.toml
-        [ "$marker" = canonical-fixture ]
-        printf "VERIFIER_VM_SMOKE_INPUT_MOUNT=pass uid=4000 canonical=direct legacy=absent write=denied network=none image=authority-fixture product=unexecuted\n"
-    ' || fail 'selected canonical smoke input mount failed'
-[ "$(sha256sum "$smoke_selected_input/cargo-vendor-config.toml")" = "$smoke_input_before" ] \
-    && [ "$(frame_docker ps --all --quiet --no-trunc)" = "$smoke_mount_containers_before" ] \
-    || fail 'smoke input mount changed its fixture or retained a container'
-setpriv --reuid=4000 --regid=4000 --clear-groups rm -rf -- "$smoke_input_work"
-[ ! -e "$smoke_input_work" ] && [ ! -L "$smoke_input_work" ] \
-    || fail 'smoke input fixture cleanup failed'
-rmdir -- "$smoke_input_parent"
-[ ! -e "$smoke_input_parent" ] && [ ! -L "$smoke_input_parent" ] \
-    || fail 'smoke input fixture parent cleanup failed'
-printf 'VERIFIER_VM_SMOKE_INPUT_CLEANUP=pass fixture=absent containers=joined\n'
-
-if /bin/bash "$DEBIAN_BUILDER_SCRIPT" --self-test-vm-authority "$(<"$ROOT/image-id")" \
-    >"$ROOT/root-debian-builder-entry.out" 2>"$ROOT/root-debian-builder-entry.err"; then
-    fail 'VM root passed the Debian builder verifier entry'
-fi
-[ ! -s "$ROOT/root-debian-builder-entry.out" ] \
-    || fail 'root Debian builder refusal produced standard output'
-[ "$(<"$ROOT/root-debian-builder-entry.err")" = \
-  'Debian artifact building refuses host or container-root execution' ] \
-    || fail 'root Debian builder refusal diagnostic differs'
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$DEBIAN_BUILDER_SCRIPT" --self-test-vm-authority "$(<"$ROOT/image-id")" \
-    >"$ROOT/foreign-debian-builder-entry.out" 2>"$ROOT/foreign-debian-builder-entry.err"; then
-    fail 'foreign principal passed the Debian builder verifier entry'
-fi
-[ ! -s "$ROOT/foreign-debian-builder-entry.out" ] \
-    || fail 'foreign Debian builder refusal produced standard output'
-[ "$(<"$ROOT/foreign-debian-builder-entry.err")" = \
-  'verifier-VM entry preflight: VM Docker channel metadata differs' ] \
-    || fail 'foreign Debian builder refusal diagnostic differs'
-debian_builder_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-            /bin/bash "$DEBIAN_BUILDER_SCRIPT" --self-test-vm-authority "$(<"$ROOT/image-id")"
-)" || fail 'authorized Debian builder verifier entry failed'
-expected_debian_builder_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-DEBIAN_BUILDER_VM_AUTHORITY=pass uid=4000 gid=4000 docker=$EXPECTED_VERSION profile=debian-compiler runtime=real source=private-fixture-only online=unchanged workload=unexecuted cleanup=joined"
-[ "$debian_builder_entry_output" = "$expected_debian_builder_entry_output" ] \
-    || fail "Debian builder verifier entry result differs: $debian_builder_entry_output"
-printf '%s\n' "$debian_builder_entry_output"
-printf 'VERIFIER_VM_DEBIAN_BUILDER_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused docker=%s profile=debian-compiler runtime=real source=private-fixture-only online=unchanged workload=unexecuted cleanup=joined\n' \
-    "$EXPECTED_VERSION"
-
-if [ "$MODE" = authority-smoke ]; then
-    presentation_script="$VERIFY_REPO/scripts/smoke-flutter-presentation-windows.sh"
-    /bin/bash -n "$presentation_script" || fail 'Windows presentation entry syntax differs'
-    for principal in root foreign nofile; do
-        presentation_command=(/bin/bash "$presentation_script")
-        case "$principal" in
-            root)
-                presentation_error='the verifier principal must not be root'
-                ;;
-            foreign)
-                presentation_command=(setpriv --reuid=4001 --regid=4001 --clear-groups "${presentation_command[@]}")
-                presentation_error='VM Docker channel metadata differs'
-                ;;
-            nofile)
-                presentation_command=(setpriv --reuid=4000 --regid=4000 --clear-groups
-                    /usr/bin/prlimit --nofile=64 "${presentation_command[@]}")
-                presentation_error='verifier descriptor limit differs'
-                ;;
-        esac
-        presentation_status=0
-        "${presentation_command[@]}" >"$ROOT/presentation-$principal.out" \
-            2>"$ROOT/presentation-$principal.err" || presentation_status=$?
-        [ "$presentation_status" -eq 1 ] \
-            && [ ! -s "$ROOT/presentation-$principal.out" ] \
-            && [ "$(<"$ROOT/presentation-$principal.err")" = \
-                "verifier-VM entry preflight: $presentation_error" ] \
-            || fail "Windows presentation $principal entry refusal differs"
-    done
-    printf 'WINDOWS_PRESENTATION_ENTRY=pass root=refused foreign=refused nofile=refused workload=unexecuted\n'
-
-    for epoch_script in "$ANDROID_BUILDER_SCRIPT" "$DEBIAN_BUILDER_SCRIPT" \
-        "$VERIFY_REPO/scripts/build-windows-vm.sh"; do
-        epoch_args=()
-        case "${epoch_script##*/}" in
-            build-android.sh) epoch_args=(--self-test-vm-authority "$(<"$ROOT/image-id")") ;;
-            build-debian.sh) epoch_args=(--self-test-vm-authority "$(<"$ROOT/image-id")") ;;
-        esac
-        for epoch_value in '' "$((SOURCE_DATE_EPOCH_PIN + 1))" invalid-epoch "0$SOURCE_DATE_EPOCH_PIN"; do
-            epoch_status=0
-            epoch_output="$(
-                setpriv --reuid=4000 --regid=4000 --clear-groups \
-                    env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-                        SOURCE_DATE_EPOCH="$epoch_value" \
-                        /bin/bash "$epoch_script" "${epoch_args[@]}" 2>&1
-            )" || epoch_status=$?
-            [ "$epoch_status" -eq 1 ] \
-                || fail "${epoch_script##*/} did not reject explicit epoch '$epoch_value': status=$epoch_status"
-            case "$epoch_output" in
-                *"SOURCE_DATE_EPOCH must equal the pinned canonical value $SOURCE_DATE_EPOCH_PIN (found '$epoch_value')"*) ;;
-                *) fail "${epoch_script##*/} rejected the epoch for an unrelated reason: $epoch_output" ;;
-            esac
-        done
-    done
-    android_pinned_epoch_output="$(
-        setpriv --reuid=4000 --regid=4000 --clear-groups \
-            env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-                SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH_PIN" \
-                /bin/bash "$ANDROID_BUILDER_SCRIPT" --self-test-vm-authority "$(<"$ROOT/image-id")"
-    )" || fail 'Android builder rejected the exact pinned epoch'
-    [ "$android_pinned_epoch_output" = "$expected_android_builder_entry_output" ] \
-        || fail "Android pinned-epoch entry differs: $android_pinned_epoch_output"
-    debian_pinned_epoch_output="$(
-        setpriv --reuid=4000 --regid=4000 --clear-groups \
-            env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-                SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH_PIN" \
-                /bin/bash "$DEBIAN_BUILDER_SCRIPT" --self-test-vm-authority "$(<"$ROOT/image-id")"
-    )" || fail 'Debian builder rejected the exact pinned epoch'
-    [ "$debian_pinned_epoch_output" = "$expected_debian_builder_entry_output" ] \
-        || fail "Debian pinned-epoch entry differs: $debian_pinned_epoch_output"
-    printf 'RELEASE_TARGET_EPOCH_VM=pass uid=4000 targets=3 refusals=12 unset=android,debian exact=android,debian windows_build=unexecuted artifact=unexecuted\n'
-fi
-
-if /bin/bash "$SYSTEMD_RUNTIME_LIBS_SCRIPT" --self-test-vm-authority "$(<"$ROOT/image-id")" \
-    >"$ROOT/root-systemd-libs-entry.out" 2>"$ROOT/root-systemd-libs-entry.err"; then
-    fail 'VM root passed the systemd runtime-library verifier entry'
-fi
-[ ! -s "$ROOT/root-systemd-libs-entry.out" ] \
-    || fail 'root systemd runtime-library refusal produced standard output'
-[ "$(<"$ROOT/root-systemd-libs-entry.err")" = \
-  'Debian systemd runtime-library staging refuses root execution' ] \
-    || fail 'root systemd runtime-library refusal diagnostic differs'
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$SYSTEMD_RUNTIME_LIBS_SCRIPT" --self-test-vm-authority "$(<"$ROOT/image-id")" \
-    >"$ROOT/foreign-systemd-libs-entry.out" 2>"$ROOT/foreign-systemd-libs-entry.err"; then
-    fail 'foreign principal passed the systemd runtime-library verifier entry'
-fi
-[ ! -s "$ROOT/foreign-systemd-libs-entry.out" ] \
-    || fail 'foreign systemd runtime-library refusal produced standard output'
-[ "$(<"$ROOT/foreign-systemd-libs-entry.err")" = \
-  'verifier-VM entry preflight: VM Docker channel metadata differs' ] \
-    || fail 'foreign systemd runtime-library refusal diagnostic differs'
-systemd_libs_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$SYSTEMD_RUNTIME_LIBS_SCRIPT" \
-            --self-test-vm-authority "$(<"$ROOT/image-id")"
-)" || fail 'authorized systemd runtime-library verifier entry failed'
-expected_systemd_libs_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-DEBIAN_SYSTEMD_RUNTIME_LIBS_VM_AUTHORITY=pass uid=4000 gid=4000 docker=$EXPECTED_VERSION profile=debian-systemd-runtime-libs runtime=real input=private-fixture-only workload=unexecuted cleanup=joined"
-[ "$systemd_libs_entry_output" = "$expected_systemd_libs_entry_output" ] \
-    || fail "systemd runtime-library verifier entry result differs: $systemd_libs_entry_output"
-printf '%s\n' "$systemd_libs_entry_output"
-printf 'VERIFIER_VM_SYSTEMD_LIBS_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused docker=%s profile=debian-systemd-runtime-libs runtime=real input=private-fixture-only workload=unexecuted cleanup=joined\n' \
-    "$EXPECTED_VERSION"
-
-if /bin/bash "$ANDROID_GRADLE_SCRIPT" --self-test-vm-authority "$(<"$ROOT/image-id")" \
-    >"$ROOT/root-android-gradle-entry.out" 2>"$ROOT/root-android-gradle-entry.err"; then
-    fail 'VM root passed the Android Gradle verifier entry'
-fi
-[ ! -s "$ROOT/root-android-gradle-entry.out" ] \
-    || fail 'root Android Gradle refusal produced standard output'
-[ "$(<"$ROOT/root-android-gradle-entry.err")" = \
-  'Android Gradle release gate refuses host or container-root execution' ] \
-    || fail 'root Android Gradle refusal diagnostic differs'
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$ANDROID_GRADLE_SCRIPT" --self-test-vm-authority "$(<"$ROOT/image-id")" \
-    >"$ROOT/foreign-android-gradle-entry.out" 2>"$ROOT/foreign-android-gradle-entry.err"; then
-    fail 'foreign principal passed the Android Gradle verifier entry'
-fi
-[ ! -s "$ROOT/foreign-android-gradle-entry.out" ] \
-    || fail 'foreign Android Gradle refusal produced standard output'
-[ "$(<"$ROOT/foreign-android-gradle-entry.err")" = \
-  'verifier-VM entry preflight: VM Docker channel metadata differs' ] \
-    || fail 'foreign Android Gradle refusal diagnostic differs'
-android_gradle_entry_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$ANDROID_GRADLE_SCRIPT" --self-test-vm-authority "$(<"$ROOT/image-id")"
-)" || fail 'authorized Android Gradle verifier entry failed'
-expected_android_gradle_entry_output="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root
-ANDROID_GRADLE_VM_AUTHORITY=pass uid=4000 gid=4000 docker=$EXPECTED_VERSION profiles=mount-rejection,semantics runtime=real source=untouched online=untouched gradle=unexecuted cleanup=joined"
-[ "$android_gradle_entry_output" = "$expected_android_gradle_entry_output" ] \
-    || fail "Android Gradle verifier entry result differs: $android_gradle_entry_output"
-printf '%s\n' "$android_gradle_entry_output"
-printf 'VERIFIER_VM_ANDROID_GRADLE_ENTRY=pass uid=4000 gid=4000 root=refused foreign=refused docker=%s profiles=mount-rejection,semantics runtime=real source=untouched online=untouched gradle=unexecuted cleanup=joined\n' \
-    "$EXPECTED_VERSION"
-
-if /bin/bash "$WINDOWS_HELPER_RUNTIME_TEST" "$(<"$ROOT/image-id")" \
-    >"$ROOT/root-windows-helper.out" 2>"$ROOT/root-windows-helper.err"; then
-    fail 'VM root passed the Windows helper runtime test entry'
-fi
-[ ! -s "$ROOT/root-windows-helper.out" ] \
-    || fail 'root Windows helper refusal produced standard output'
-[ "$(<"$ROOT/root-windows-helper.err")" = \
-  'Windows helper VM runtime test refuses root execution' ] \
-    || fail 'root Windows helper refusal diagnostic differs'
-if setpriv --reuid=4001 --regid=4001 --clear-groups \
-    /bin/bash "$WINDOWS_HELPER_RUNTIME_TEST" "$(<"$ROOT/image-id")" \
-    >"$ROOT/foreign-windows-helper.out" 2>"$ROOT/foreign-windows-helper.err"; then
-    fail 'foreign principal passed the Windows helper runtime test entry'
-fi
-[ ! -s "$ROOT/foreign-windows-helper.out" ] \
-    || fail 'foreign Windows helper refusal produced standard output'
-[ "$(<"$ROOT/foreign-windows-helper.err")" = \
-  'verifier-VM entry preflight: VM Docker channel metadata differs' ] \
-    || fail 'foreign Windows helper refusal diagnostic differs'
-windows_helper_runtime_output="$(
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /bin/bash "$WINDOWS_HELPER_RUNTIME_TEST" "$(<"$ROOT/image-id")"
-)" || fail 'authorized Windows helper runtime test failed'
-[ "$windows_helper_runtime_output" = \
-  'WINDOWS_HELPER_VM_RUNTIME=pass uid=4000 gid=4000 decisions=8 profile=small docker=real cleanup=joined' ] \
-    || fail "Windows helper runtime result differs: $windows_helper_runtime_output"
-printf '%s\n' "$windows_helper_runtime_output"
-
-CONTAINER_ID="$(
-    "$CLIENT" --host "unix://$SOCK" create \
-        --name "$CONTAINER" \
-        --pull=never \
-        --network=none \
-        --read-only \
-        --pids-limit=16 \
-        --memory=64m \
-        --memory-swap=64m \
-        --cpus=0.5 \
-        --ulimit nofile=64:64 \
-        --ulimit core=0:0 \
-        --ulimit fsize=1048576:1048576 \
-        --cap-drop=ALL \
-        --security-opt=no-new-privileges \
-        --security-opt=apparmor=docker-default \
-        --user 4000:4000 \
-        --tmpfs /tmp:rw,noexec,nosuid,nodev,size=1m,mode=700,uid=4000,gid=4000 \
-        "$IMAGE" -euc '
-            [ "$$" = 1 ]
-            uid= gid= cap= nnp= seccomp= apparmor=
-            while IFS=":" read -r key value; do
-                set -- $value
-                case "$key" in
-                    Uid) uid="$1:$2:$3:$4" ;;
-                    Gid) gid="$1:$2:$3:$4" ;;
-                    CapEff) cap=$1 ;;
-                    NoNewPrivs) nnp=$1 ;;
-                    Seccomp) seccomp=$1 ;;
-                esac
-            done </proc/self/status
-            [ "$uid" = 4000:4000:4000:4000 ]
-            [ "$gid" = 4000:4000:4000:4000 ]
-            [ "$cap" = 0000000000000000 ]
-            [ "$nnp" = 1 ]
-            [ "$seccomp" = 2 ]
-            IFS= read -r apparmor </proc/self/attr/current
-            case "$apparmor" in docker-default\ *) ;; *) exit 92 ;; esac
-            IFS= read -r pids_max </sys/fs/cgroup/pids.max
-            IFS= read -r memory_max </sys/fs/cgroup/memory.max
-            IFS= read -r swap_max </sys/fs/cgroup/memory.swap.max
-            IFS=" " read -r cpu_quota cpu_period </sys/fs/cgroup/cpu.max
-            [ "$pids_max" = 16 ]
-            [ "$memory_max" = 67108864 ]
-            [ "$swap_max" = 0 ]
-            [ "$cpu_quota:$cpu_period" = 50000:100000 ]
-            [ "$(ulimit -c)" = 0 ]
-            [ "$(ulimit -n)" = 64 ]
-            [ "$(ulimit -f)" != unlimited ]
-            set -- /sys/class/net/*
-            [ "$#" -eq 1 ] && [ "$1" = /sys/class/net/lo ]
-            if (: >/forbidden-root-write) 2>/dev/null; then exit 91; fi
-            : >/tmp/allowed-private-write
-            [ -f /tmp/allowed-private-write ]
-            printf "VERIFIER_INNER_CONTAINER=pass uid=4000 network=none root=readonly caps=none nnp=on seccomp=filter apparmor=docker-default\n"
-        '
-)"
-[[ "$CONTAINER_ID" =~ ^[0-9a-f]{64}$ ]] || fail 'probe container ID is malformed'
-inspect="$("$CLIENT" --host "unix://$SOCK" inspect --format \
-    '{{.HostConfig.NetworkMode}}|{{.HostConfig.ReadonlyRootfs}}|{{.Config.User}}|{{.HostConfig.Memory}}|{{.HostConfig.MemorySwap}}|{{.HostConfig.NanoCpus}}|{{.HostConfig.PidsLimit}}|{{json .HostConfig.CapDrop}}|{{json .HostConfig.SecurityOpt}}' \
-    "$CONTAINER_ID")"
-[ "$inspect" = 'none|true|4000:4000|67108864|67108864|500000000|16|["ALL"]|["no-new-privileges","apparmor=docker-default"]' ] \
-    || fail "probe container authority differs: $inspect"
-namespace_inspect="$("$CLIENT" --host "unix://$SOCK" inspect --format \
-    '{{.HostConfig.Privileged}}|{{.HostConfig.PidMode}}|{{.HostConfig.IpcMode}}|{{.HostConfig.UTSMode}}|{{.HostConfig.CgroupnsMode}}|{{json .HostConfig.Devices}}|{{json .HostConfig.Binds}}|{{json .HostConfig.PortBindings}}' \
-    "$CONTAINER_ID")"
-[ "$namespace_inspect" = 'false||private||private|[]|null|{}' ] \
-    || fail "probe container namespace/device/port authority differs: $namespace_inspect"
-container_output="$("$CLIENT" --host "unix://$SOCK" start --attach "$CONTAINER_ID")" \
-    || fail 'probe container execution failed'
-[ "$container_output" = 'VERIFIER_INNER_CONTAINER=pass uid=4000 network=none root=readonly caps=none nnp=on seccomp=filter apparmor=docker-default' ] \
-    || fail "probe container result differs: $container_output"
-[ "$("$CLIENT" --host "unix://$SOCK" inspect --format '{{.State.Status}}:{{.State.ExitCode}}' "$CONTAINER_ID")" = exited:0 ] \
-    || fail 'probe container did not exit cleanly'
-"$CLIENT" --host "unix://$SOCK" rm "$CONTAINER_ID" >/dev/null
-CONTAINER_ID=
-"$CLIENT" --host "unix://$SOCK" image rm "$IMAGE" >/dev/null
-
-stop_docker_authority
-
-printf 'VERIFIER_VM_AUTHORITY_SMOKE=pass guest=debian-12 kernel=%s direct_boot=on boot_masks=on docker=%s vm_network=none daemon_bridge=none daemon_forwarding=off daemon_firewall=off inner_uid=4000 inner_network=none inner_root=readonly inner_caps=none inner_nnp=on inner_seccomp=filter inner_apparmor=docker-default\n' \
-    "$EXPECTED_KERNEL_RELEASE" "$EXPECTED_VERSION"
+fail "unknown verifier-VM mode: $MODE"

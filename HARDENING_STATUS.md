@@ -11453,6 +11453,19 @@ online-output transaction. Actual Pub and Gradle state machines passed as UID/GI
 this is output-publication/finality evidence only, not a complete canonical input closure, product build, package,
 installed lifecycle, native presentation, cold R-B2/R-B10, or independent-reproduction result.
 
+### Linux viewer without a graphics driver — a crash in old Mesa; known limit
+
+- **Seen once** (package of `2970ef462`, Debian 12, no graphics driver): the host rebooted, two viewer windows
+  showed "Connecting", and the viewer ended with a segmentation fault. Every window was gone.
+- **Cause, outside of this project:** Mesa's llvmpipe asks the scenes of all GL contexts of a process whether they
+  use a texture (`lp_flush.c`, `llvmpipe_flush_resource`), while the thread of another context frees the list of its
+  scene without the same lock. Each Flutter window draws with a context and a thread of its own.
+- **Support:** a C program with two threads and two contexts, without Flutter or RustDesk, crashes at the same
+  instruction in three of three runs, with freed blocks returned to the system at once. One thread runs clean.
+- **Affected:** Mesa 22.3.6 of Debian 12, and by its source 23.1.0. Mesa 23.2.1 has the lock and names the fault in
+  its release notes. Drivers for graphics cards do not use this code.
+- **Decision (2026-12-22):** no change in the program. A newer Mesa or a graphics driver removes the crash.
+
 ### Authoritative native/runtime evidence retained
 
 These are observations of the named source/artifact generations. They do not establish
@@ -11883,7 +11896,8 @@ Additional Linux command/provenance closures whose earlier entries were prose ra
 - R-S11c-10n closes the Linux headless CM uid lookup.
 - R-S11c-10o closes the Linux clipboard FUSE stale-unmount provenance path.
 - R-S11c-10p closes the Linux self-relaunch AppImage fallback.
-- R-S11c-10q closes the Linux clipboard FUSE root-process path.
+- R-S11c-10q refused the clipboard FUSE to root and is withdrawn: it stopped no attack, and a root desktop could not
+  paste files.
 - R-S11c-10r closes the Linux clipboard FUSE direct-mount/PATH-helper abstraction.
 - R-S11c-10s closes the Linux Flutter runner Rust core library load provenance.
 - R-S11c-10t closes the Linux Debian package tree authority.
@@ -12872,6 +12886,42 @@ sandbox implementation and checker-repair history remain in Git.
   Download. The peer is told about the limit, and a notice on the phone offers the setting. Between two landings on
   2026-12-22 the login was refused instead; that took a function away and stopped nobody.
   Open in an emulator: both messages, sending into Download without the access, and the full view after the grant.
+
+- **Linux viewer: who gets the keyboard (R-F5, R-S11es) — corrected; open points below.**
+  A window only records that the pointer entered or left its picture. One thread (`src/keyboard/grab.rs`) holds the X11
+  grab, reads the keys and sends each to the session that has the keyboard at that moment, or to nobody. Before, the
+  Dart thread slept 50 to 150 ms for each change, what was typed locally after a short visit went to the remote
+  computer, and a refused grab left the keyboard dead.
+  - *Touch.* Flutter reports no enter for a finger, so a touched picture had no keyboard. Each pointer event in the picture
+    now gives it to that session. The visit ends with the next press or touch anywhere that the picture does not report
+    within 200 ms.
+  - *Viewer in a virtual machine.* GTK takes an absolute pointer with an unknown name for a touch screen, such as QEMU's
+    virtio tablet. `flutter/linux/my_application.cc` corrects that, so it moves and clicks as the mouse that it is.
+  - *Two `rustdesk --connect`* are two processes with a grab each. The second asks again after 5 ms, then less often.
+
+  A modifier that is held while the pointer changes sessions is released on the old one and has to be pressed again.
+  The first remote window of a process still opens one X11 connection on the Dart thread (`rdev::Keyboard::new`).
+
+  **OPEN on Windows and macOS:** if the new window reports first, the keys that are down on the old session are released on
+  the new one; and choosing input source 1 enters the session even if the pointer is not in its picture.
+  Also there, with input source 1 a view-only session takes the keyboard and sends the keys. The peer drops them, but
+  what is typed over such a picture leaves this computer. Linux and input source 2 do not send them.
+  **OPEN, Linux:** upstream reports a loop of pointer leave and enter on MATE that the grab itself causes
+  (rustdesk/rustdesk#14836). No path for it was found, and a brake limits it to ten rounds per second; it has not been tried on MATE.
+
+  **Other synchronous calls that block the Dart thread, in the order in which they should go:**
+  1. `session_take_latest_rgba`: copies every software frame, 8 MB at 1920x1080, and waits for the decoder's lock. It runs for each
+     picture, so it is the only constant load.
+  2. `session_set_connect_password`: joins the former network thread without a limit. Rare, but the only one without a bound.
+  3. `main_set_peer_flutter_option_sync`: reads and writes a settings file with `fsync`, once per tab after each move or
+     resize of a remote window (`_saveSessionWindowPosition` in `common.dart`).
+  4. `session_add_sync`: the same kind of write, once per connection.
+  5. `main_get_displays`, `main_get_main_display`: ask for all monitors when a window or a menu opens; an installed Windows
+     without a monitor may plug in a virtual one.
+  6. `main_get_peer_option_sync`: reads a settings file for the label of a tab.
+  7. `main_is_installed_daemon`: compares two files on macOS whenever the home page is built.
+  8. `main_set_cursor_position`: one X11 request per movement in relative mouse mode.
+  9. `main_get_common_sync`: up to one second, but no desktop page calls it.
 
 - **Linux wallpaper restoration — OPEN; corrected in source; unit tests pass on Linux; no native evidence yet.**
   The pinned wallpaper.rs saved the first Xfce `last-image` and wrote it to every monitor and
@@ -17015,61 +17065,41 @@ sandbox implementation and checker-repair history remain in Git.
   the candidates and run `--rust-audit` and `--dart-audit`; (5) pin the whole input closure again. Also open:
   removing the never-enabled `hwcodec`, `vram` and `mediacodec` features with their code, and the independently
   archived image distribution of R-B2/R-B10. `scripts/native-codec-watch.sh` covers the vcpkg codecs.
-- **Reading the clipboard — bounded in source; the Windows and macOS code is not compiled, and no real X server or
-  Wayland compositor has been used: OPEN.** Any program on the desktop chooses what the clipboard holds. Every
-  reader copied items of any size, on Linux as well as on Windows.
+- **Clips and copied files between two computers — OPEN: not used on real desktops since these changes.** Any program
+  on the desktop chooses what the clipboard holds, and a peer what it sends. A bad clip ends that clip only.
 
-  | Platform | Process that reads | Where |
-  | --- | --- | --- |
-  | Linux host | The service child `--server`, as the selected desktop's user, or as root for a root desktop and at a Wayland login screen (`linux.rs:328`) | `check_clipboard_file` and `get_clipboard_msg` in `clipboard_service.rs` |
-  | Windows host | `--cm`, or `--server` without the service | see the entry above |
-  | macOS host | `--server` | The same two functions |
-  | Viewer | The app | `check_clipboard` in `client.rs`, `get_current_clipboard_msg` from `io_loop.rs:3293` |
+  - **Size.** A clip can have 256 MiB, a list of files as much, and on Windows 90 MiB, which are about 159,000 files.
+    Above 32 MiB a clip used to end the session on both sides, and more than 56,000 files too: a frame that is too
+    large closes the stream for good. Large ones now go in parts of 256 KiB between the other messages
+    (`src/clipboard/wire.rs`), outside the queues whose overflow ends the session. A peer of an earlier version gets
+    what fits into one message. What cannot be sent is left out or refused, and the user is told.
+  - **The newest copy wins**, whatever it is: at the listener, on the way, in the peer's inbox and in the thread that
+    sets the clipboard. Before, a large picture could replace files or a text that had been copied after it, and of
+    three quick copies the last one was lost. What is switched off stops, also a clip that is on its way.
+  - **Pictures.** The pixels are left out if there is a PNG. Windows and macOS make them again from it, because many
+    programs there take nothing else.
+  - **Reading** (`libs/arboard`). One read keeps 256 MiB over all formats, so a hostile program can make RustDesk hold
+    about 1 GiB for a moment (calculated). On Linux it takes 10 seconds at most. Only the formats that the owner lists
+    are asked for. xclip 0.13 gives its text for every format and, if that is large, answers nobody until it was read:
+    we asked for files first, and texts above 1 MiB never arrived. An owner that forgot a request is asked again.
+  - **Our own clips** carry a mark, which prevents only that they are sent back. Its exact value counts. A viewer that
+    connects sends whatever is there, also a clip of another peer, so one can copy on one computer and paste on the
+    next. It reads the clipboard anew, in a thread of its own; before, it sent the last clip of an earlier session,
+    and a stalled owner stopped the picture for up to 30 seconds. Files copied before connecting are announced too.
+  - **Giving clips to X11 programs.** An item above the X server's request limit, 16 MiB on Xorg, ended the thread
+    that owns the clipboard, and nothing could be copied until a restart. It now goes in parts (INCR,
+    `platform/linux/outgoing.rs`), and no error of one program ends the thread.
+  - **Files on Linux.** They are mounted in `/run/user/<uid>`, or for an account without a login session in a
+    directory of its own in `/tmp`. Before, the first account that pasted owned `/tmp/RustDesk`, and every other one
+    was refused. Root may paste too: the refusal stopped no attack. If the mount fails, the viewer shows why.
 
-  arboard's Wayland code is reachable in this fork: it is used whenever `WAYLAND_DISPLAY` is set and the compositor
-  offers wlr data-control, and the supervisor passes that variable to the service child (`linux.rs:1994`).
+  Not bounded: the copy that Windows and macOS make in our process before we see its size, how long their call waits
+  for the owner, an X server that does not answer, and the names of the formats that a Wayland owner offers.
 
-  One read keeps at most 64 MiB over all formats (`libs/arboard/src/item.rs`), because the receiver refuses a whole
-  update above that total (`src/clipboard/limits.rs`). A format that does not fit is left out, the others are sent,
-  and the session goes on. Before, a large image sent as RGBA and PNG could lose the whole update. Files, text and
-  other structured formats are read before RTF and pictures, so that the picture of a copied spreadsheet does not
-  take the room of its cells. Converted text and images are counted before memory for them is requested, and that
-  request may fail. For the one item being read, its unconverted data comes on top, and for a 16-bit image its
-  pixels: each at most twice what the item may keep plus 1 MiB. With 4 MiB for the PNG decoder itself, arboard
-  holds at most about 265 MiB by this calculation; it has not been measured.
-
-  RustDesk marks what it puts on the clipboard for a peer, so that it does not send that back. The mark is checked
-  first, and nothing else is read if it is there. A viewer that connects sends the clipboard whoever filled it, so
-  one can copy on one computer and paste on the next. The mark counts only with exactly the value that RustDesk
-  writes: x11vnc answers a request for any format with its text. On X11 the owner is first asked for its list of formats (`TARGETS`), which every owner has to give;
-  a list without the mark settles the question. Without a usable list, the mark itself is requested. An owner that
-  answers neither within the 10 seconds of a read is not synchronised. A read is discarded if the clipboard got
-  another owner in the meantime (X11), if the mark is offered at its end (Wayland), or if the change count moved
-  (macOS); Windows keeps the clipboard open. A clipboard that changes and changes back during one read is not seen.
-
-  On Linux a read ends after 10 seconds, or when the owner pauses for 1 second (X11) or 4 (Wayland). Without a
-  limit were: an owner that never closed its Wayland pipe, or that sent an X11 transfer in small parts. X11 parts
-  are counted as they arrive, whatever size was announced. A small PNG could make Linux decode 512 MiB, in any
-  image format that the build knows; now it decodes only PNG, within the budget.
-
-  Not bounded: the copy that Windows and macOS make in our process before we see the size, how long their call
-  waits for the owner, an X server that does not answer, and the copies that `src/clipboard.rs` makes of the at
-  most 64 MiB afterwards. On Wayland, wl-clipboard-rs collects the name of every format that the owner offers,
-  without a limit, before ours apply.
-
-  The viewer reads the clipboard inside its network loop when it connects (`io_loop.rs:3293`), and first waits for
-  the lock that its clipboard listener holds during its own two reads. A stalled owner can therefore hold up the
-  session for about 30 seconds, and the host ends a session whose peer is silent for 30 seconds (`expiry_reason` in
-  `connection.rs`). OPEN: that read must leave the network loop.
-
-  At `ac3e0d389` 34 tests of `libs/arboard` pass in the verifier VM, with the Wayland module compiled in. They cover
-  the budget, the conversions, a PNG with a large colour profile, hostile X11 owners in simulated time, and Unix
-  sockets in place of the Wayland pipe. Reads also go through the real X11 client library to a small server written
-  for the tests, with owners that refuse like SDL2, answer every request with the same text, list their formats
-  under another type, answer late or change during the read. The main crate compiles, and 55 clipboard and
-  `common` tests pass. The Flutter bridge generator succeeds on the same commit; the code behind the `flutter`
-  feature was not compiled. Next: `--windows-rust-check` and `--apple-conform` on this code, then a copy between
-  two programs on a real desktop.
+  Support: unit tests in the sandbox of `scripts/fast`, with the real X11 client library against a small server that
+  plays owners like SDL2, x11vnc, xclip and hostile ones; type checks for Linux, Flutter, Windows and Android.
+  `wf_cliprdr.c`, macOS and iOS are not compiled. Next: pictures above 32 MiB, large texts and thousands of files
+  between two real desktops, and a Windows build.
 - **Peer msgbox-text → tappable `launchUrl` egress — ✅ CLOSED 2026-07-01.** A
   taint audit (any peer-controlled wire field reaching a dangerous sink) found one: a peer's `MessageBox.text` /
   `LoginResponse.error` (`src/client/io_loop.rs` → `src/flutter.rs`) reached
@@ -19943,7 +19973,10 @@ guard only against another local account that changes names while a privileged r
    of root and of the receiving user are followed. A link of another user is followed only to a
    directory of that user which he can reach himself. In the names that the peer sends, no link is
    followed. On Windows, a process without administrator rights opens the selected path as the system
-   does, including shares, junctions and mapped drives; one with these rights follows no link.
+   does, including shares, junctions and mapped drives. One with these rights follows a junction, a
+   volume mounted in a folder or a symbolic link if no other account can change it, or if each
+   account that can may also change the directory to which it leads (`fs/windows_links.rs`). The second
+   case is the usual one: most folders at the top of a drive let every account change what is in them.
 2. *The part* `<name>.<key>.rustdesk.part` is created exclusively in this directory and written only
    through its descriptor. The key is a hash of the name, size and time that the sender states. The
    name is in front so that a filesystem refuses a character it does not allow before the first byte
@@ -19972,9 +20005,10 @@ stays. Creating, renaming and removing in the file manager use the same rule for
 filesystem cannot rename without replacing (NFS, many FUSE mounts), a file that is there already is
 still refused, but in two steps. On Windows, removal and rename also work on FAT and on shares.
 
-*Still refused.* A privileged Windows process and a path through a junction or symbolic link: other
-accounts can usually change these, because directories inherit that permission. On Unix, another
-user's link to a directory that is not his, or that he cannot reach. In both cases the real path works.
+*Still refused.* On Windows, a process with administrator rights and a link that other accounts can
+change, to a directory that they cannot. On Unix, another user's link to a directory that is not his,
+or that he cannot reach. In both cases that account could lead the receiver elsewhere, and the real
+path works.
 
 *Evidence.* With `scripts/fast` (Rust 1.75, one unprivileged account, no VM) the main crate compiles for
 Linux with and without Flutter, Windows and Android. All `fs::` tests of `hbb_common` pass, among them a

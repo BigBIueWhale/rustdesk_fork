@@ -261,6 +261,17 @@ vm_refuse() {
     fail "$2"
 }
 
+# Everything bulky belongs on the SSD. PROJECT_STORAGE, which the caller took from the helper, is
+# there. Refuse to write to any other disk, such as that of a checkout.
+vm_require_ssd() {
+    local path device
+    device=$(/usr/bin/stat -c '%d' -- "$PROJECT_STORAGE") || fail 'cannot identify the SSD'
+    for path in "$@"; do
+        [ "$(/usr/bin/stat -c '%d' -- "$path")" = "$device" ] \
+            || fail "refusing to write bulk data outside the SSD: $path"
+    done
+}
+
 # Queue for a turn. The ticket is this run's place in the queue and then its reservation; the
 # slot is held in shared mode, so an exclusive job outside the queue never overlaps. Every child
 # inherits both, so they last exactly as long as the last process of the run. The wait is a

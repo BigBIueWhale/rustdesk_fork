@@ -72,6 +72,8 @@
   | `lanes/` | lane worktrees |
   | `build/` | build outputs and caches |
   | `vm/` | VM images, overlays and run workspaces |
+  | `online/` | acquired inputs and candidates, for every checkout |
+  | `.harness-state/` | boot cache, run markers and older evidence, for every checkout |
   | `scratch/` | container output and temporary files |
   | `research/` | research clones and downloads |
   | `evidence/` | retained evidence too large for the repository |

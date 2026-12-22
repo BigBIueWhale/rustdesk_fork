@@ -329,24 +329,25 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - Ordinary desktops of Debian and Ubuntu with GDM, LightDM or SDDM and Xorg. A session for which the system names no display is
   found through its X server. (tested; used with LightDM)
 - A changed password is in use within 4 seconds, also when an intruder with the old one stops the server process or removes its
-  sockets: a server process that does not confirm the change is replaced. (tested with real processes of one account; an
-  installed service has not run with this)
+  sockets: a server process that does not confirm the change is replaced. (tested with an installed service)
 - When the login manager answers late, everything stays as it was. Without somebody at the screen, the desktop that is
   controlled stays when another account logs in through xrdp or VNC, and only its user can change the password and the
-  recording in the program. It also stays behind a text console where nobody has logged in. (tested)
+  recording in the program. (tested) It also stays when somebody uses or logs in on the text console. (only the rule is
+  tested)
 - The server process starts as root and gives root up as its first step. Programs of the desktop's user cannot stop it before
   that, which would have held up the service for good. Stopped later, it goes on after ten seconds. (tested as root with a
-  second account; an installed service has not run with this)
+  second account; installed services start it this way)
 - Root can always change the password, also while somebody holds every other place with prompts that he does not answer.
   (tested for the places, not with real prompts)
 - A user without a home folder can be controlled; his settings are not kept. (type check only)
-- The kernel ends the server process when the service ends, however that happens. (tested)
+- The kernel ends the server process when the service ends, however that happens. After a crash, the next one starts and
+  lets its owner in. (tested with an installed service)
 - The settings are found and saved when the home folder or `~/.config` is a link to another disk. A folder that cannot be
   synchronized gives an entry in the log; the settings count as saved. (tested)
 - Neither the unit nor the service takes rights from the owner's programs: `sudo`, mounts, network tools and services work in
   the terminal.
 - Another local account can neither stop logins nor the start of the server, nor read the password. The server process cannot
-  be inspected by programs of the desktop's account. (tested)
+  be inspected by programs of the desktop's account. (tested; logins also while another account floods an installed service)
 - An update does not interrupt itself, also when it is started in the RustDesk terminal and the connection breaks. A service
   that was running runs again afterwards. (tested with the real `dpkg`, `apt` and systemd; used)
 - An administrator's own unit, a mask or another service manager (SysV, OpenRC, runit) stays untouched. The templates for
@@ -356,8 +357,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 - A settings *file* that is itself a link is still refused; a linked folder on the way to it is followed.
 - Hiding the wallpaper works by tests only, on GNOME and Xfce. After a crash it stays hidden until the next session.
-- Services that are installed and flooded by another account: the test exists (`--linux-service-owner-access-tests`) and has
-  not run.
+- A program of the desktop's own account that acts as the server holds a socket which the real server process needs. As long
+  as it runs, that process cannot start again. (seen in a test)
 - A program of the desktop's own account can occupy the places of the settings sockets. That does not affect a login.
 - When a desktop ends, another account can take the number of its X display. Until the service notices, within a second or
   two, the server process could connect there and show that account's desktop.

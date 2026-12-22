@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_breadcrumb/flutter_breadcrumb.dart';
+import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/models/file_model.dart';
 import 'package:get/get.dart';
 import 'package:toggle_switch/toggle_switch.dart';
@@ -301,19 +302,22 @@ class _FileManagerPageState extends State<FileManagerPage> {
                 }),
           ],
         ),
-        body: showLocal
-            ? FileManagerView(
-                key: const ValueKey('local-file-manager'),
-                controller: model.localController,
-                selectMode: selectMode,
-                expectedSessionId: sessionId,
-              )
-            : FileManagerView(
-                key: const ValueKey('remote-file-manager'),
-                controller: model.remoteController,
-                selectMode: selectMode,
-                expectedSessionId: sessionId,
-              ),
+        body: Stack(fit: StackFit.passthrough, children: [
+          showLocal
+              ? FileManagerView(
+                  key: const ValueKey('local-file-manager'),
+                  controller: model.localController,
+                  selectMode: selectMode,
+                  expectedSessionId: sessionId,
+                )
+              : FileManagerView(
+                  key: const ValueKey('remote-file-manager'),
+                  controller: model.remoteController,
+                  selectMode: selectMode,
+                  expectedSessionId: sessionId,
+                ),
+          SilenceNotice(gFFI),
+        ]),
         bottomSheet: bottomSheet(),
       ));
 

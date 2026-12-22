@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/models/model.dart';
@@ -214,6 +215,7 @@ class _TerminalPageState extends State<TerminalPage>
               ),
             ),
           ),
+          SilenceNotice(_ffi),
           if (_showTerminalExtraKeys) _buildFloatingKeyboard(),
           // iOS-style circular close button in top-right corner
           if (isIOS) _buildCloseButton(),

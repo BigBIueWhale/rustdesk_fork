@@ -23,7 +23,7 @@ pub(super) const MAX_WAITING: usize = 128;
 /// How long a login waits for the session that it replaces to stop.
 const TAKE_OVER_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The viewer tries again by itself (`client::check_if_retry`).
+/// The viewer tries again by itself (`client::host_reason_passes`).
 pub(super) const NO_PLACE: &str = "Too many sessions are open on the remote computer.";
 
 /// So it does if a session that is ending still holds what the login needs.

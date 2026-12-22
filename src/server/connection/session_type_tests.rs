@@ -98,6 +98,45 @@ async fn a_second_login_ends_the_session_and_changes_nothing() {
     assert!(conn.options_in_login.is_none());
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[tokio::test]
+async fn input_from_before_an_outage_is_not_carried_out_after_it() {
+    let id = 5_000_005;
+    let (mut conn, _mailboxes, _peer) = connection(id).await;
+    let mut owner = session_owner(id, AuthConnType::Remote).await;
+    owner.commit_publication().unwrap();
+    conn.authed_conn_id = Some(owner);
+    conn.authorized = true;
+    let queued = |conn: &Connection| conn.tx_input.queued_bytes.load(Ordering::Acquire);
+    let key = |down| {
+        let mut key = KeyEvent { down, ..Default::default() };
+        key.set_control_key(ControlKey::Delete);
+        let mut message = Message::new();
+        message.set_key_event(key);
+        message
+    };
+
+    let start = Instant::now();
+    let mut probe = 0;
+    for second in 0..4 {
+        let now = start + Duration::from_secs(second);
+        probe = conn.latency_probe.on_timer(now).unwrap().unwrap_or(probe);
+    }
+    assert!(conn.latency_probe.peer_is_silent());
+    conn.latency_probe.peer_was_heard();
+    assert!(conn.on_message(key(true)).await);
+    assert_eq!(queued(&conn), 0, "it was typed into what was there before");
+    assert!(conn.on_message(key(false)).await);
+    let released = queued(&conn);
+    assert!(released > 0, "letting go is never too late");
+
+    let mut answer = Message::new();
+    answer.set_test_delay(TestDelay { time: probe, ..Default::default() });
+    assert!(conn.on_message(answer).await);
+    assert!(conn.on_message(key(true)).await);
+    assert!(queued(&conn) > released);
+}
+
 #[tokio::test]
 async fn only_a_remote_session_keeps_the_clipboard() {
     for (offset, (conn_type, clipboard, file)) in [

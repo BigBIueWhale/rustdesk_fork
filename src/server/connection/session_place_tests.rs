@@ -199,18 +199,8 @@ async fn a_reconnect_replaces_the_dead_session_and_no_live_one() {
     assert_eq!(refusal.misc().close_reason(), NO_PLACE);
     let for_a_tunnel = next_message(&mut peer).await.unwrap();
     assert_eq!(for_a_tunnel.login_response().error(), NO_PLACE);
-    for (reason, before_first_message) in [
-        (NO_PLACE, false),
-        (NO_PLACE, true),
-        (EARLIER_SESSION, false),
-        (EARLIER_SESSION, true),
-    ] {
-        assert!(crate::client::check_if_retry(
-            "error",
-            "Connection Error",
-            reason,
-            before_first_message,
-        ));
+    for reason in [NO_PLACE, EARLIER_SESSION] {
+        assert!(crate::client::host_reason_passes(reason));
     }
 
     time::sleep(Duration::from_millis(6_500)).await;

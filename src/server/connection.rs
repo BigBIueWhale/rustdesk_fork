@@ -7012,7 +7012,7 @@ impl Connection {
                     if conn.is_authed_view_camera_conn()
                         && conn.camera_catalog.as_ref().map_or(false, |catalog| catalog.is_retired())
                     {
-                        conn.send_close_reason_no_retry("Camera capture failed").await;
+                        conn.send_close_reason_no_retry(crate::client::CAMERA_FAILED).await;
                         conn.on_close("camera capture failed", false).await;
                         break;
                     }
@@ -7026,7 +7026,7 @@ impl Connection {
                                 err
                             );
                             conn.send_close_reason_no_retry(
-                                "Terminal authority is no longer valid",
+                                crate::client::TERMINAL_REVOKED,
                             )
                             .await;
                             conn.on_close("terminal authority revoked", false).await;
@@ -7037,7 +7037,7 @@ impl Connection {
                     conn.explain_missing_picture().await;
                     if let Some((instant, minute)) = conn.auto_disconnect_timer.as_ref() {
                         if instant.elapsed().as_secs() > u64::from(*minute) * 60 {
-                            conn.send_close_reason_no_retry("Connection failed due to inactivity").await;
+                            conn.send_close_reason_no_retry(crate::client::CLOSED_FOR_INACTIVITY).await;
                             conn.on_close("auto disconnect", true).await;
                             break;
                         }
@@ -7554,7 +7554,7 @@ impl Connection {
         admitted
     }
 
-    /// Refuses a login that can succeed a little later. `client::check_if_retry` knows `reason`.
+    /// Refuses a login that can succeed a little later. The viewer tries again by itself after `reason`.
     async fn ask_to_retry(&mut self, reason: &str) {
         // The viewer closes at the first message and tries again. A tunnel's viewer reads nothing but
         // the answer to its login, which is the second one.
@@ -9142,7 +9142,10 @@ impl Connection {
                 }
                 // It was meant for what the screen showed before the network went. Nobody knows what
                 // it would do now, and the window has said that it is not carried out.
-                if is_remote_input && self.latency_probe.peer_is_silent() {
+                if is_remote_input
+                    && self.latency_probe.peer_is_silent()
+                    && crate::client::is_new_input(&msg)
+                {
                     return true;
                 }
             }
@@ -10311,7 +10314,7 @@ impl Connection {
                                     format.channels,
                                 ) {
                                     NativeOpusFormatAdmission::AcceptFirst => {
-                                        let decoder = start_audio_thread();
+                                        let mut decoder = start_audio_thread();
                                         let format_key = native_opus_format_key(
                                             format.sample_rate,
                                             format.channels,
@@ -10330,7 +10333,7 @@ impl Connection {
                                                 log::error!(
                                                     "fresh controlled audio decoder refused its first validated format"
                                                 );
-                                                decoder.close_and_join().await;
+                                                decoder.stop().await;
                                             }
                                         }
                                     }
@@ -11250,8 +11253,8 @@ impl Connection {
     }
 
     async fn stop_controlled_audio(&mut self) {
-        if let Some(audio) = self.controlled_audio.take() {
-            audio.decoder.close_and_join().await;
+        if let Some(mut audio) = self.controlled_audio.take() {
+            audio.decoder.stop().await;
         }
     }
 
@@ -11836,11 +11839,11 @@ impl Connection {
         self.port_forward_socket.take();
     }
 
-    // The `reason` should be consistent with `check_if_retry` if not empty
+    /// The viewer decides by the reason whether to connect again (`client::host_reason_passes`).
     async fn send_close_reason_no_retry(&mut self, reason: &str) {
         let mut misc = Misc::new();
         if reason.is_empty() {
-            misc.set_close_reason("Closed manually by the peer".to_string());
+            misc.set_close_reason(crate::client::CLOSED_BY_HOST.to_string());
         } else {
             misc.set_close_reason(reason.to_string());
         }
@@ -14584,8 +14587,6 @@ impl Drop for Connection {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         drop(self.cm_ipc_owner.take());
         drop(self.voice_call_input.take());
-        // OwnedMediaThread::drop closes peer-audio admission and transfers the
-        // exact decoder handle to the fixed reaper; it never joins inline here.
         drop(self.controlled_audio.take());
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if let Some(worker) = self.input_worker.take() {

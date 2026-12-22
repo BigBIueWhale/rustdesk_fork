@@ -1841,7 +1841,7 @@ fn macos_installed_app_bundled_helper_path() -> PathBuf {
 fn macos_open_regular_file_no_follow(path: &Path) -> std::io::Result<fs::File> {
     fs::OpenOptions::new()
         .read(true)
-        .custom_flags(crate::libc::O_CLOEXEC | crate::libc::O_NOFOLLOW)
+        .custom_flags(hbb_common::libc::O_CLOEXEC | hbb_common::libc::O_NOFOLLOW)
         .open(path)
 }
 

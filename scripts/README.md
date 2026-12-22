@@ -3,7 +3,7 @@
 Everything runs on one Linux computer (x86-64) as an ordinary user, never as root.
 
 ```sh
-scripts/fast check                               # does it compile? Linux, Flutter, Windows, Android, Dart
+scripts/fast check                               # does it compile? Linux, Flutter, Windows, macOS, Android, Dart
 scripts/fast rustdesk lib linux-pkg-config       # the tests of the program; add a word to choose some
 scripts/fast hbb_common lib -                    # the tests of the shared library
 scripts/fast flutter test/NAME_test.dart         # the tests of the windows
@@ -83,7 +83,7 @@ to wait for a turn either, because that stops new runs until the active ones fin
 ### Large runs
 
 A run needs its guest's memory and 7 GiB more: 27 GiB for a rebuild of the native
-libraries or `--android-emulator-app`, 23 GiB for the Flutter engine or `--apple-conform`.
+libraries or `--android-emulator-app`, 23 GiB for the Flutter engine.
 Other projects often use so much of this machine that this is not there, and the queue can
 only wait for them.
 
@@ -98,8 +98,8 @@ only wait for them.
   with status 75 and loses its place. If they do so later, the monitor stops it, and its work is lost.
 - While it runs, hardly anything else fits beside it, and nothing starts beside the rebuild
   of the native libraries, because that is an acquisition. The time limits are twelve hours
-  for that rebuild, six hours for `--android-emulator-app`, 130 minutes for the engine and
-  one hour for `--apple-conform`. Runs that wait behind it for six hours end with status 75.
+  for that rebuild, six hours for `--android-emulator-app` and 130 minutes for the engine. Runs
+  that wait behind it for six hours end with status 75.
 
 So look at `--queue` first: `available`, plus what the active runs use, must be above the
 number. If it is not, choose a quiet time or ask the owner of the machine for memory. Start the
@@ -174,6 +174,9 @@ and probes that `build-windows.ps1` compiles. It is not a Windows build. It cann
 - linking: missing symbols, import libraries, DLL imports and linker flags;
 - how the program behaves.
 
+`scripts/fast check macos` does the same for macOS, with a silent stand-in for the sound. iOS does not compile: the viewer
+there still contains parts of the connection manager.
+
 The bindings to libvpx, libyuv and opus come from the headers of the pinned Linux libraries, parsed for the
 Windows target. They are right as long as both platforms build the same port versions.
 
@@ -234,7 +237,7 @@ every file that is in place against its pin.
 | [native-tests.py](./native-tests.py), [x11_native_tests.py](./x11_native_tests.py) | the tests that need a display, a sound server or a second account |
 | [windows-check.py](./windows-check.py) | the type check for Windows, for `scripts/fast check windows` |
 | [smoke-flutter-peer-presentation.sh](./smoke-flutter-peer-presentation.sh) | two real programs, host and viewer, measured on the screen of the viewer |
-| [apple-conform-check.sh](./apple-conform-check.sh) | type check for macOS and iOS, as far as Linux can |
+| [macos-check.sh](./macos-check.sh) | the type check for macOS, for `scripts/fast check macos` |
 | [audit.sh](./audit.sh), [dart-audit.sh](./dart-audit.sh), [native-codec-watch.sh](./native-codec-watch.sh) | known holes in Rust and Dart packages; pins of the libraries in C |
 | [package-identity.py](./package-identity.py), [fork-version.sh](./fork-version.sh) | [versions](../docs/VERSIONING.md) |
 | [gen-android-keystore.sh](./gen-android-keystore.sh) | a new [signing key](../docs/ANDROID-SIGNING-RECOVERY.md) for Android |

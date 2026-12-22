@@ -937,6 +937,12 @@ fn passwd_name_home(passwd: &hbb_common::libc::passwd) -> Option<(String, PathBu
     Some((name, PathBuf::from(OsString::from_vec(home_bytes))))
 }
 
+pub fn get_active_username() -> String {
+    active_console_passwd_entry()
+        .map(|(username, _)| username)
+        .unwrap_or_default()
+}
+
 pub fn get_active_userid() -> String {
     console_owner_uid()
         .map(|uid| uid.to_string())

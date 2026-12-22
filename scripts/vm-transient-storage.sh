@@ -94,7 +94,7 @@ elif [[ "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:connect-pass
     || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:status-refresh \
     || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:window-dispatch ]]; then
     readonly VM_STORAGE_PROFILE=flutter-credential-dialog
-elif [ "${MODE:-}:${PEER_BUILD_PROFILE:-}" = android-peer-build:bounded ]; then
+elif [ "${MODE:-}" = android-peer-build ]; then
     readonly VM_STORAGE_PROFILE=linux-service-build
 elif [[ "${MODE:-}:${LINUX_RECEIVER_PROFILE:-}" = linux-service-receiver-tests:authorization-timeout \
     || "${MODE:-}:${LINUX_RECEIVER_PROFILE:-}" = linux-service-receiver-tests:committed-requester-exit ]]; then
@@ -117,7 +117,7 @@ elif [ "${MODE:-}" = android-emulator-runtime ]; then
     readonly VM_STORAGE_PROFILE=android-replay
 else
     case "${MODE:-}" in
-        android-emulator-boot|android-owner-tests|android-peer-build|apple-conform|cm-file-replay|dart-audit|\
+        android-emulator-boot|android-owner-tests|cm-file-replay|dart-audit|\
         debian-systemd-lifecycle|flutter-model-tests|flutter-peer-presentation|harness-tests|\
         linux-service-receiver-tests|rust-audit|rust-tests|transaction)
             readonly VM_STORAGE_PROFILE=standard

@@ -47,10 +47,7 @@ FLUTTER_TEST_PROFILE=models
 RUST_TEST_COMMAND=()
 ENGINE_COMPOSITOR_ONLY=0
 MEDIA_NOKHWA=0
-APPLE_CURSOR_ONLY=0
-APPLE_FILE_MODE_ONLY=0
 LINUX_RECEIVER_PROFILE=focused
-PEER_BUILD_PROFILE=default
 SERVICE_ARTIFACT_ONLY=0
 CM_DIRECTORY_DOWNLOAD=0
 LIFECYCLE_ARTIFACT=
@@ -214,11 +211,8 @@ case "$#:${1:-}" in
         MODE=linux-flutter-engine-prepare
         ENGINE_COMPOSITOR_ONLY=1
         ;;
-    1:--android-peer-build|1:--linux-service-build|1:--linux-service-artifact-build)
+    1:--linux-service-build|1:--linux-service-artifact-build)
         MODE=android-peer-build
-        if [ "$1" != --android-peer-build ]; then
-            PEER_BUILD_PROFILE=bounded
-        fi
         if [ "$1" = --linux-service-artifact-build ]; then
             SERVICE_ARTIFACT_ONLY=1
         fi
@@ -269,19 +263,6 @@ case "$#:${1:-}" in
         if [ "$#" -eq 14 ]; then
             { [ "${14}" = --soak ] || [ "${14}" = --network-impairment ] || [ "${14}" = --network-congestion ] || [ "${14}" = --input-latency ] || [ "${14}" = --input-recovery ]; } && [ "$ANDROID_RUNTIME_SCENARIO" = peer-lifecycle ] || exit 2
             ANDROID_RUNTIME_EXTENSION=${14}
-        fi
-        ;;
-    1:--apple-conform)
-        MODE=apple-conform
-        ;;
-    2:--apple-conform)
-        [[ "$2" = --cursor-compile || "$2" = --file-mode-compile ]] \
-            || { echo 'invalid focused Apple compile arguments or overrides' >&2; exit 2; }
-        MODE=apple-conform
-        if [ "$2" = --cursor-compile ]; then
-            APPLE_CURSOR_ONLY=1
-        else
-            APPLE_FILE_MODE_ONLY=1
         fi
         ;;
     1:--dart-audit)
@@ -492,7 +473,6 @@ readonly DEB_BUILDER_ARCHIVE="$ONLINE_INPUTS/build-images/deb-builder.docker.tar
 readonly ANDROID_BUILDER_ARCHIVE="$ONLINE_INPUTS/build-images/android-builder.docker.tar.gz"
 readonly DEV_CHECK_IMAGE_ARCHIVE="$ONLINE_INPUTS/verifier-images/devcheck.docker.tar.gz"
 readonly PA_RUNTIME_CANDIDATE="$PROJECT_STORAGE/online/candidates/pa-runtime/pa-runtime-candidate.tar.gz"
-readonly APPLE_CHECK_IMAGE_ARCHIVE="$ONLINE_INPUTS/verifier-images/apple-check.docker.tar.gz"
 readonly DART_AUDIT_IMAGE_ARCHIVE="$ONLINE_INPUTS/verifier-images/dart-audit.docker.tar.gz"
 readonly RUST_AUDIT_IMAGE_ARCHIVE="$ONLINE_INPUTS/verifier-images/rust-audit.docker.tar.gz"
 SEALED_INPUT_ROOT=$ONLINE_INPUTS
@@ -609,18 +589,13 @@ elif [ "$MODE" = linux-flutter-engine-build ]; then
     readonly VM_MEMORY=16384
 elif [ "$MODE" = android-peer-build ]; then
     readonly OVERLAY_SIZE=40G
-    if [ "$PEER_BUILD_PROFILE" = bounded ]; then
-        # The compiler alone takes more than eight minutes beside three other VMs.
-        readonly VM_TIMEOUT_SECONDS=1500
-        readonly VM_MEMORY=8192
-    else
-        readonly VM_TIMEOUT_SECONDS=2400
-        readonly VM_MEMORY=16384
-    fi
+    # The compiler alone takes more than eight minutes beside three other VMs.
+    readonly VM_TIMEOUT_SECONDS=1500
+    readonly VM_MEMORY=8192
 elif [ "$MODE" = cm-file-replay ]; then
     readonly VM_TIMEOUT_SECONDS=2400
     readonly OVERLAY_SIZE=40G
-    readonly VM_MEMORY=16384
+    readonly VM_MEMORY=8192
 elif [ "$MODE" = android-emulator-boot ]; then
     if [ "$ANDROID_STORAGE_TESTS" -eq 1 ]; then
         readonly VM_TIMEOUT_SECONDS=600
@@ -642,16 +617,6 @@ elif [ "$MODE" = android-emulator-runtime ]; then
     fi
     readonly OVERLAY_SIZE=48G
     readonly VM_MEMORY=18432
-elif [ "$MODE" = apple-conform ]; then
-    if [ "$APPLE_CURSOR_ONLY" -eq 1 ] || [ "$APPLE_FILE_MODE_ONLY" -eq 1 ]; then
-        readonly VM_TIMEOUT_SECONDS=300
-        readonly OVERLAY_SIZE=12G
-        readonly VM_MEMORY=4096
-    else
-        readonly VM_TIMEOUT_SECONDS=3600
-        readonly OVERLAY_SIZE=40G
-        readonly VM_MEMORY=16384
-    fi
 elif [ "$MODE" = flutter-peer-presentation ]; then
     if [ "$FLUTTER_APP_REPLAY" -eq 1 ]; then
         if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 21 ]; then
@@ -671,14 +636,10 @@ elif [ "$MODE" = flutter-peer-presentation ]; then
         fi
         readonly OVERLAY_SIZE=12G
         readonly VM_MEMORY=10240
-    elif [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
-        readonly VM_TIMEOUT_SECONDS=7200
-        readonly OVERLAY_SIZE=48G
-        readonly VM_MEMORY=14336
     else
         readonly VM_TIMEOUT_SECONDS=7200
         readonly OVERLAY_SIZE=48G
-        readonly VM_MEMORY=24576
+        readonly VM_MEMORY=14336
     fi
 elif [ "$MODE" = dart-audit ]; then
     readonly VM_TIMEOUT_SECONDS=300
@@ -2127,36 +2088,6 @@ if [ "$MODE" = rust-tests ]; then
         verify_sha256 "$PA_RUNTIME_CANDIDATE" "$PA_RUNTIME_CANDIDATE_ARCHIVE_SHA256"
         engine_xvfb_input_inventory >/dev/null || fail 'the X server is not prepared'
     fi
-elif [ "$MODE" = apple-conform ]; then
-    [ -d "$ONLINE_INPUTS" ] && [ ! -L "$ONLINE_INPUTS" ] \
-        && [ "$(/usr/bin/readlink -f -- "$ONLINE_INPUTS")" = "$ONLINE_INPUTS" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ONLINE_INPUTS")" = \
-             "$HOST_UID:$HOST_GID:700" ] \
-        || fail 'sealed Apple-conformance input root metadata differs'
-    for input in \
-        "$CARGO_VENDOR_CONFIG:$SIZE_CARGO_VENDOR_CONFIG:$SHA256_CARGO_VENDOR_CONFIG" \
-        "$APPLE_CHECK_IMAGE_ARCHIVE:$SIZE_APPLE_CHECK_IMAGE_ARCHIVE:$SHA256_APPLE_CHECK_IMAGE_ARCHIVE" \
-        "$VIRTIOFSD_PACKAGE:$SIZE_VERIFIER_VM_VIRTIOFSD_PACKAGE:$SHA256_VERIFIER_VM_VIRTIOFSD_PACKAGE"; do
-        path=${input%%:*}
-        remainder=${input#*:}
-        size=${remainder%%:*}
-        digest=${remainder#*:}
-        [ -f "$path" ] && [ ! -L "$path" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$path")" = \
-                 "$HOST_UID:$HOST_GID:400:1:$size" ] \
-            || fail "sealed Apple-conformance input metadata differs: $path"
-        verify_sha256 "$path" "$digest"
-    done
-    verify_sha512 "$VIRTIOFSD_PACKAGE" "$SHA512_VERIFIER_VM_VIRTIOFSD_PACKAGE"
-    [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Package)" = virtiofsd ] \
-        && [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Version)" = \
-             "$VERIFIER_VM_VIRTIOFSD_PACKAGE_VERSION" ] \
-        && [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Architecture)" = amd64 ] \
-        || fail 'authenticated virtiofsd package identity differs'
-    [ -d "$CARGO_VENDOR_ROOT" ] && [ ! -L "$CARGO_VENDOR_ROOT" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$CARGO_VENDOR_ROOT")" = \
-             "$HOST_UID:$HOST_GID:500" ] \
-        || fail 'sealed Apple-conformance Cargo vendor root metadata differs'
 elif [ "$MODE" = flutter-model-tests ]; then
     model_count_file=$SCRIPT_DIR/flutter-model-test-count.txt
     [ -f "$model_count_file" ] && [ ! -L "$model_count_file" ] \
@@ -2575,9 +2506,6 @@ verify_sha256 "$INITRD" "$SHA256_VERIFIER_VM_INITRD"
 RUST_TEST_SOURCE_COMMIT=$FOCUSED_TEST_COMMIT
 RUST_TEST_SOURCE_TREE=$FOCUSED_TEST_TREE
 RUST_TEST_SOURCE_ARCHIVE_SHA256=
-APPLE_SOURCE_COMMIT=$FOCUSED_TEST_COMMIT
-APPLE_SOURCE_TREE=$FOCUSED_TEST_TREE
-APPLE_SOURCE_ARCHIVE_SHA256=
 FLUTTER_SOURCE_COMMIT=$FOCUSED_TEST_COMMIT
 FLUTTER_SOURCE_TREE=$FOCUSED_TEST_TREE
 FLUTTER_SOURCE_ARCHIVE_SHA256=
@@ -2981,7 +2909,6 @@ readonly NEW_DURING=$RUN/listeners.new-during
 readonly NEW_AFTER=$RUN/listeners.new-after
 LISTENER_OBSERVATION_NUMBER=0
 readonly RUST_TEST_SOURCE_ARCHIVE=$VM_TRANSIENT/source.tar
-readonly APPLE_SOURCE_ARCHIVE=$VM_TRANSIENT/apple-source.tar
 readonly FLUTTER_SOURCE_ARCHIVE=$VM_TRANSIENT/flutter-source.tar
 readonly ANDROID_OWNER_SOURCE_ARCHIVE=$VM_TRANSIENT/android-owner-source.tar
 readonly ANDROID_EMULATOR_SOURCE_ARCHIVE=$VM_TRANSIENT/android-emulator-source.tar
@@ -3090,27 +3017,6 @@ elif [ "$MODE" = rust-tests ]; then
         || fail 'focused Rust-workload source archive metadata differs'
     RUST_TEST_SOURCE_ARCHIVE_SHA256="$(
         /usr/bin/sha256sum "$RUST_TEST_SOURCE_ARCHIVE" | /usr/bin/awk '{ print $1 }'
-    )"
-    /usr/bin/install -d -m 0700 -- "$RUN/virtiofsd-package"
-    /usr/bin/dpkg-deb --extract "$VIRTIOFSD_PACKAGE" "$RUN/virtiofsd-package" \
-        || fail 'cannot extract the authenticated virtiofsd package privately'
-    VIRTIOFSD_BINARY="$RUN/virtiofsd-package/usr/libexec/virtiofsd"
-    [ -f "$VIRTIOFSD_BINARY" ] && [ ! -L "$VIRTIOFSD_BINARY" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%h:%s' -- "$VIRTIOFSD_BINARY")" = \
-             "$HOST_UID:$HOST_GID:1:$SIZE_VERIFIER_VM_VIRTIOFSD_BINARY" ] \
-        || fail 'extracted virtiofsd binary is absent or ambiguous'
-    /usr/bin/chmod 0500 "$VIRTIOFSD_BINARY"
-    verify_sha256 "$VIRTIOFSD_BINARY" "$SHA256_VERIFIER_VM_VIRTIOFSD_BINARY"
-elif [ "$MODE" = apple-conform ]; then
-    vm_source_command git_closed -C "$REPO_ROOT" archive --format=tar "$APPLE_SOURCE_COMMIT" \
-        >"$APPLE_SOURCE_ARCHIVE" \
-        || fail 'cannot create the exact Apple-conformance source archive'
-    /usr/bin/chmod 0400 "$APPLE_SOURCE_ARCHIVE"
-    [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$APPLE_SOURCE_ARCHIVE")" = \
-      "$HOST_UID:$HOST_GID:400:1" ] \
-        || fail 'Apple-conformance source archive metadata differs'
-    APPLE_SOURCE_ARCHIVE_SHA256="$(
-        /usr/bin/sha256sum "$APPLE_SOURCE_ARCHIVE" | /usr/bin/awk '{ print $1 }'
     )"
     /usr/bin/install -d -m 0700 -- "$RUN/virtiofsd-package"
     /usr/bin/dpkg-deb --extract "$VIRTIOFSD_PACKAGE" "$RUN/virtiofsd-package" \
@@ -3271,9 +3177,6 @@ elif [ "$MODE" = rust-tests ]; then
     if [ "${RUST_TEST_COMMAND[0]}" = native ]; then
         lifecycle_payload_grafts+=("pa-runtime-candidate.tar.gz=$PA_RUNTIME_CANDIDATE")
     fi
-elif [ "$MODE" = apple-conform ]; then
-    payload_identity=(-uid 4000 -gid 4000)
-    lifecycle_payload_grafts=("source.tar=$APPLE_SOURCE_ARCHIVE")
 elif [ "$MODE" = flutter-model-tests ]; then
     payload_identity=(-uid 4000 -gid 4000)
     lifecycle_payload_grafts=("source.tar=$FLUTTER_SOURCE_ARCHIVE")
@@ -3537,13 +3440,6 @@ elif [ "$MODE" = linux-service-receiver-tests ]; then
     guest_invocation+=" $linux_receiver_guest_flag $ANDROID_RUNTIME_PEER_COMMIT $ANDROID_RUNTIME_PEER_TREE $ANDROID_RUNTIME_PEER_MANIFEST_SHA256 $FOCUSED_TEST_COMMIT"
 elif [ "$MODE" = rust-tests ]; then
     guest_invocation+=" --rust-tests /mnt/rustdesk-verifier-inputs/source.tar $RUST_TEST_SOURCE_COMMIT $RUST_TEST_SOURCE_TREE $RUST_TEST_SOURCE_ARCHIVE_SHA256 ${RUST_TEST_COMMAND[*]}"
-elif [ "$MODE" = apple-conform ]; then
-    guest_invocation+=" --apple-conform /mnt/rustdesk-verifier-inputs/source.tar $APPLE_SOURCE_COMMIT $APPLE_SOURCE_TREE $APPLE_SOURCE_ARCHIVE_SHA256"
-    if [ "$APPLE_CURSOR_ONLY" -eq 1 ]; then
-        guest_invocation+=" --cursor-compile"
-    elif [ "$APPLE_FILE_MODE_ONLY" -eq 1 ]; then
-        guest_invocation+=" --file-mode-compile"
-    fi
 elif [ "$MODE" = flutter-model-tests ]; then
     guest_invocation+=" --flutter-model-tests /mnt/rustdesk-verifier-inputs/source.tar $FLUTTER_SOURCE_COMMIT $FLUTTER_SOURCE_TREE $FLUTTER_SOURCE_ARCHIVE_SHA256"
     if [ "$FLUTTER_TEST_PROFILE" != models ]; then
@@ -3555,7 +3451,7 @@ elif [ "$MODE" = android-peer-build ]; then
     guest_invocation+=" --android-peer-build /mnt/rustdesk-verifier-inputs/source.tar $ANDROID_EMULATOR_SOURCE_COMMIT $ANDROID_EMULATOR_SOURCE_TREE $ANDROID_EMULATOR_SOURCE_ARCHIVE_SHA256"
     if [ "$SERVICE_ARTIFACT_ONLY" -eq 1 ]; then
         guest_invocation+=" --linux-service-artifact-build"
-    elif [ "$PEER_BUILD_PROFILE" = bounded ]; then
+    else
         guest_invocation+=" --linux-service-build"
     fi
 elif [ "$MODE" = cm-file-replay ]; then
@@ -3794,7 +3690,7 @@ if [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engin
     /usr/bin/comm -13 "$LISTENERS_BEFORE" "$LISTENERS_DURING" >"$NEW_DURING"
     report_listener_delta during "$NEW_DURING"
 fi
-if [ "$MODE" = rust-tests ] || [ "$MODE" = apple-conform ] || [ "$MODE" = flutter-model-tests ] || [ "$MODE" = android-owner-tests ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ] || [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-app ] || [ "$MODE" = android-emulator-runtime ] || [ "$MODE" = flutter-peer-presentation ] || [ "$MODE" = rust-audit ]; then
+if [ "$MODE" = rust-tests ] || [ "$MODE" = flutter-model-tests ] || [ "$MODE" = android-owner-tests ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ] || [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-app ] || [ "$MODE" = android-emulator-runtime ] || [ "$MODE" = flutter-peer-presentation ] || [ "$MODE" = rust-audit ]; then
     start_virtiofsd sealed-input "$SEALED_INPUT_ROOT" \
         "$(/usr/bin/stat -c '%d:%i' -- "$SEALED_INPUT_ROOT")" \
         "$VIRTIOFS_SOCKET" "$VIRTIOFSD_LOG"

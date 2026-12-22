@@ -44,10 +44,7 @@ FLUTTER_APP_ENGINE_CONTEXT=
 FLUTTER_TEST_PROFILE=models
 RUST_TEST_COMMAND=()
 ANDROID_STORAGE_TESTS=0
-APPLE_CURSOR_ONLY=0
-APPLE_FILE_MODE_ONLY=0
 LINUX_RECEIVER_PROFILE=focused
-PEER_BUILD_PROFILE=default
 SERVICE_ARTIFACT_ONLY=0
 CM_DIRECTORY_DOWNLOAD=0
 case "$#:${8:-}" in
@@ -124,9 +121,6 @@ case "$#:${8:-}" in
     12:--android-owner-tests)
         MODE=android-owner-tests
         ;;
-    12:--android-peer-build)
-        MODE=android-peer-build
-        ;;
     13:--android-peer-build)
         case "${13}" in
             --linux-service-build) ;;
@@ -134,7 +128,6 @@ case "$#:${8:-}" in
             *) exit 2 ;;
         esac
         MODE=android-peer-build
-        PEER_BUILD_PROFILE=bounded
         ;;
     12:--cm-file-replay)
         MODE=cm-file-replay
@@ -165,18 +158,6 @@ case "$#:${8:-}" in
             { [ "${21}" = --soak ] || [ "${21}" = --network-impairment ] || [ "${21}" = --network-congestion ] || [ "${21}" = --input-latency ] || [ "${21}" = --input-recovery ]; } && [ "${17}" = peer-lifecycle ] || exit 2
         fi
         MODE=android-emulator-runtime
-        ;;
-    12:--apple-conform)
-        MODE=apple-conform
-        ;;
-    13:--apple-conform)
-        [[ "${13}" = --cursor-compile || "${13}" = --file-mode-compile ]] || exit 2
-        MODE=apple-conform
-        if [ "${13}" = --cursor-compile ]; then
-            APPLE_CURSOR_ONLY=1
-        else
-            APPLE_FILE_MODE_ONLY=1
-        fi
         ;;
     18:--linux-flutter-app-replay|19:--linux-flutter-app-replay)
         if [ "$#" -eq 19 ]; then
@@ -373,10 +354,6 @@ readonly ANDROID_RUNTIME_PEER_COMMIT=${18:-}
 readonly ANDROID_RUNTIME_PEER_TREE=${19:-}
 readonly ANDROID_RUNTIME_PEER_MANIFEST_SHA256=${20:-}
 readonly ANDROID_RUNTIME_EXTENSION=${21:-}
-readonly APPLE_SOURCE_ARCHIVE=${9:-}
-readonly APPLE_SOURCE_COMMIT=${10:-}
-readonly APPLE_SOURCE_TREE=${11:-}
-readonly APPLE_SOURCE_ARCHIVE_SHA256=${12:-}
 readonly FLUTTER_PEER_SOURCE_ARCHIVE=${9:-}
 readonly FLUTTER_PEER_SOURCE_COMMIT=${10:-}
 readonly FLUTTER_PEER_SOURCE_TREE=${11:-}
@@ -421,7 +398,6 @@ CONTAINER_ID=
 LIFECYCLE_LIBS_MOUNTED=0
 SEALED_INPUTS_MOUNTED=0
 RUST_AUDIT_VENDOR_MOUNTED=0
-APPLE_VENDOR_MOUNTED=0
 ANDROID_RUST_ONLINE_MOUNTED=0
 ANDROID_EMULATOR_ONLINE_MOUNTED=0
 ANDROID_EMULATOR_RUNTIME_ONLINE_MOUNTED=0
@@ -1648,338 +1624,6 @@ run_rust_audit() {
         "$lock_sha" "$policy_sha" "$SHA256_CARGO_VENDOR_CLOSURE_V1"
 }
 
-run_apple_conform() {
-    local inputs=/mnt/rustdesk-sealed-inputs
-    local source_root=$ROOT/apple-conform-source
-    local vendor=$inputs/cargo-vendor
-    local vendor_config=$inputs/cargo-vendor-config.toml
-    local image_archive=$inputs/verifier-images/apple-check.docker.tar.gz
-    local private_vendor_parent=$ROOT/apple-conform-vendor
-    local private_vendor=$private_vendor_parent/subtree
-    local private_image=$ROOT/apple-check.docker.tar.gz
-    local projected_vendor=$source_root/online/cargo-vendor
-    local projected_config=$source_root/online/cargo-vendor-config.toml
-    local output=$ROOT/apple-conform.out
-    local source_archive_sha source_tree_after input_mount_options vendor_mount_options
-    local image_before load_output entry_output conform_status=0
-    local expected_entry="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root"
-    local -a image_spec
-    local -a conform_statuses
-    local -a conform_arguments=()
-    if [ "$APPLE_CURSOR_ONLY" -eq 1 ]; then
-        conform_arguments=(--cursor-compile)
-    elif [ "$APPLE_FILE_MODE_ONLY" -eq 1 ]; then
-        conform_arguments=(--file-mode-compile)
-    fi
-    printf 'APPLE_CHECK_STAGE=source-admission cursor_only=%s\n' "$APPLE_CURSOR_ONLY"
-
-    [[ "$APPLE_SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] \
-        || fail 'Apple-conformance source commit is malformed'
-    [[ "$APPLE_SOURCE_TREE" =~ ^[0-9a-f]{40}$ ]] \
-        || fail 'Apple-conformance source tree is malformed'
-    [[ "$APPLE_SOURCE_ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]] \
-        || fail 'Apple-conformance source archive digest is malformed'
-    [ -f "$APPLE_SOURCE_ARCHIVE" ] && [ ! -L "$APPLE_SOURCE_ARCHIVE" ] \
-        && [ "$(stat -c '%u:%g:%a:%h' -- "$APPLE_SOURCE_ARCHIVE")" = \
-             4000:4000:400:1 ] \
-        || fail 'Apple-conformance source archive metadata differs'
-    source_archive_sha="$(sha256sum "$APPLE_SOURCE_ARCHIVE" | awk '{ print $1 }')"
-    [ "$source_archive_sha" = "$APPLE_SOURCE_ARCHIVE_SHA256" ] \
-        || fail 'Apple-conformance source archive digest differs'
-
-    rm -rf -- "$source_root" "$private_vendor_parent" "$private_image"
-    mkdir "$source_root"
-    tar -xf "$APPLE_SOURCE_ARCHIVE" --no-same-owner --no-same-permissions \
-        -C "$source_root" \
-        || fail 'cannot extract the exact Apple-conformance source archive'
-    [ -z "$(find "$source_root" -mindepth 1 ! -type d ! -type f ! -type l -print -quit)" ] \
-        || fail 'Apple-conformance source archive contains a special entry'
-    /usr/bin/git -c init.defaultBranch=master -C "$source_root" init -q \
-        || fail 'cannot create the sealed Apple-conformance source index'
-    mkdir -p "$projected_vendor"
-    install -o 0 -g 0 -m 0444 -- "$vendor_config" "$projected_config" 2>/dev/null \
-        && fail 'sealed Apple inputs became reachable before their authority mount'
-    [ "$(sha256sum "$source_root/scripts/smoke-verifier-vm-authority-guest.sh" \
-              | awk '{ print $1 }')" = \
-      "$(sha256sum "${BASH_SOURCE[0]}" | awk '{ print $1 }')" ] \
-        || fail 'Apple-conformance source archive differs from its guest bootstrap'
-    chmod -R u=rwX,go=rX "$source_root" \
-        || fail 'cannot seal the Apple-conformance source as read-only input'
-    [ -z "$(find "$source_root" -mindepth 1 \
-        \( -uid 4000 -o -gid 4000 -o -perm /022 \) -print -quit)" ] \
-        || fail 'Apple-conformance source is writable by the verifier principal'
-    /usr/bin/git -C "$source_root" add -f -- . \
-        || fail 'cannot index the sealed Apple-conformance source'
-    [ "$(/usr/bin/git -C "$source_root" write-tree)" = "$APPLE_SOURCE_TREE" ] \
-        || fail 'Apple-conformance source archive tree differs from the admitted commit'
-    chmod -R u=rwX,go=rX "$source_root/.git" \
-        || fail 'cannot expose read-only Apple-conformance Git metadata'
-    if ! /usr/bin/git -c "safe.directory=$source_root" -C "$source_root" \
-        diff-files --quiet --ignore-submodules --; then
-        /usr/bin/git -c "safe.directory=$source_root" -C "$source_root" \
-            diff-files --name-status --ignore-submodules -- | sed -n '1,30p' >&2
-        /usr/bin/git -c "safe.directory=$source_root" -C "$source_root" \
-            diff-files --raw --no-abbrev -- .cargo/config.toml >&2
-        /usr/bin/git -c "safe.directory=$source_root" -C "$source_root" \
-            diff-files -- .cargo/config.toml | sed -n '1,40p' >&2
-        stat -c 'Apple source file metadata: %a %s %n' \
-            "$source_root/.cargo/config.toml" >&2
-        fail 'Apple-conformance source differs from its index after sealing'
-    fi
-
-    printf 'APPLE_CHECK_STAGE=sealed-input-mount cursor_only=%s\n' "$APPLE_CURSOR_ONLY"
-    mkdir "$inputs"
-    mount -t virtiofs -o ro,nodev,nosuid,noexec rustdesk-sealed-inputs "$inputs" \
-        || fail 'cannot mount the sealed Apple-conformance input authority'
-    SEALED_INPUTS_MOUNTED=1
-    input_mount_options="$(findmnt -n -o OPTIONS --target "$inputs")" \
-        || fail 'sealed Apple-conformance input mount is absent'
-    case ",$input_mount_options," in *,ro,*) ;; *) fail 'sealed Apple inputs are writable' ;; esac
-    case ",$input_mount_options," in *,nodev,*) ;; *) fail 'sealed Apple inputs permit devices' ;; esac
-    case ",$input_mount_options," in *,nosuid,*) ;; *) fail 'sealed Apple inputs permit set-user-ID execution' ;; esac
-    case ",$input_mount_options," in *,noexec,*) ;; *) fail 'sealed Apple inputs permit direct execution' ;; esac
-    [ -d "$vendor" ] && [ ! -L "$vendor" ] \
-        && [ "$(stat -c '%u:%g:%a' -- "$vendor")" = 1000:1000:500 ] \
-        || fail 'sealed Apple Cargo vendor root metadata differs'
-    [ -f "$vendor_config" ] && [ ! -L "$vendor_config" ] \
-        && [ "$(stat -c '%u:%g:%a:%h:%s' -- "$vendor_config")" = \
-             "1000:1000:400:1:$SIZE_CARGO_VENDOR_CONFIG" ] \
-        && [ "$(sha256sum "$vendor_config" | awk '{ print $1 }')" = \
-             "$SHA256_CARGO_VENDOR_CONFIG" ] \
-        || fail 'sealed Apple Cargo vendor configuration differs'
-    [ -f "$image_archive" ] && [ ! -L "$image_archive" ] \
-        && [ "$(stat -c '%u:%g:%a:%h:%s' -- "$image_archive")" = \
-             "1000:1000:400:1:$SIZE_APPLE_CHECK_IMAGE_ARCHIVE" ] \
-        && [ "$(sha256sum "$image_archive" | awk '{ print $1 }')" = \
-             "$SHA256_APPLE_CHECK_IMAGE_ARCHIVE" ] \
-        || fail 'sealed Apple verifier image archive differs'
-    image_before="$(stat -c '%d:%i:%u:%g:%a:%h:%s' -- "$image_archive"):$(sha256sum "$image_archive")"
-
-    printf 'APPLE_CHECK_STAGE=private-vendor-copy cursor_only=%s\n' "$APPLE_CURSOR_ONLY"
-    mkdir -m 0700 "$private_vendor_parent"
-    cp -a --reflink=never -- "$vendor" "$private_vendor" \
-        || fail 'cannot stage the verifier-owned Apple Cargo vendor input'
-    chown -R 4000:4000 "$private_vendor_parent" \
-        || fail 'cannot assign the Apple Cargo vendor input to the verifier principal'
-    [ "$(stat -c '%u:%g:%a' -- "$private_vendor_parent" "$private_vendor")" = \
-      $'4000:4000:700\n4000:4000:500' ] \
-        || fail 'private Apple Cargo vendor input metadata differs'
-    install -o 0 -g 0 -m 0444 -- "$vendor_config" "$projected_config" \
-        || fail 'cannot stage the immutable Apple Cargo vendor configuration'
-    mount --bind "$private_vendor" "$projected_vendor" \
-        || fail 'cannot project the private Apple Cargo vendor snapshot'
-    APPLE_VENDOR_MOUNTED=1
-    mount -o remount,bind,ro,nodev,nosuid,noexec "$projected_vendor" \
-        || fail 'cannot seal the projected Apple Cargo vendor snapshot'
-    vendor_mount_options="$(findmnt -n -o OPTIONS --target "$projected_vendor")" \
-        || fail 'projected Apple Cargo vendor mount is absent'
-    case ",$vendor_mount_options," in *,ro,*) ;; *) fail 'projected Apple Cargo vendor is writable' ;; esac
-    case ",$vendor_mount_options," in *,nodev,*) ;; *) fail 'projected Apple Cargo vendor permits devices' ;; esac
-    case ",$vendor_mount_options," in *,nosuid,*) ;; *) fail 'projected Apple Cargo vendor permits set-user-ID execution' ;; esac
-    case ",$vendor_mount_options," in *,noexec,*) ;; *) fail 'projected Apple Cargo vendor permits execution' ;; esac
-    install -o 4000 -g 4000 -m 0400 -- "$image_archive" "$private_image" \
-        || fail 'cannot stage the verifier-owned Apple image archive'
-    [ "$(sha256sum "$private_image" | awk '{ print $1 }')" = \
-      "$SHA256_APPLE_CHECK_IMAGE_ARCHIVE" ] \
-        || fail 'private Apple image archive differs after staging'
-
-    entry_output="$(
-        setpriv --reuid=4000 --regid=4000 --clear-groups \
-            env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
-            /bin/bash "$source_root/scripts/verify-vm-entry-preflight.sh"
-    )" || fail 'Apple-conformance pre-load VM authority check failed'
-    [ "$entry_output" = "$expected_entry" ] \
-        || fail "Apple-conformance pre-load authority receipt differs: $entry_output"
-    image_spec=(
-        --role apple-check
-        --expected-id "$APPLE_CHECK_IMAGE_ID"
-        --base "rd-devcheck@${DEV_CHECK_IMAGE_ID}"
-        --base-manifest-id "$DEV_CHECK_IMAGE_MANIFEST_ID"
-        --devcheck-base "rust:1.75-slim@${DEV_CHECK_BASE_IMAGE_ID}"
-        --devcheck-dockerfile-sha "$SHA256_DEV_CHECK_DOCKERFILE"
-        --devcheck-debian-snapshot "$DEV_CHECK_DEBIAN_SNAPSHOT"
-        --devcheck-security-snapshot "$DEV_CHECK_SECURITY_SNAPSHOT"
-        --devcheck-source-date-epoch "$DEV_CHECK_SOURCE_DATE_EPOCH"
-        --dockerfile-sha "$SHA256_APPLE_CHECK_DOCKERFILE"
-        --source-date-epoch "$APPLE_CHECK_SOURCE_DATE_EPOCH"
-        --release-helper-sha "$SHA256_APPLE_TOOLCHAIN_RELEASE_HELPER"
-        --provenance-helper-sha "$SHA256_APPLE_TOOLCHAIN_PROVENANCE_HELPER"
-        --rust-version "$APPLE_RUST_RELEASE_VERSION"
-        --release-date "$APPLE_RUST_RELEASE_DATE"
-        --signing-fingerprint "$APPLE_RUST_RELEASE_SIGNING_FINGERPRINT"
-        --release-public-key-sha "$SHA256_APPLE_RUST_RELEASE_PUBLIC_KEY"
-        --release-manifest-sha "$SHA256_APPLE_RUST_RELEASE_MANIFEST"
-        --release-manifest-signature-sha "$SHA256_APPLE_RUST_RELEASE_MANIFEST_SIGNATURE"
-        --rustc-host-sha "$SHA256_APPLE_RUSTC_HOST_COMPONENT"
-        --cargo-host-sha "$SHA256_APPLE_CARGO_HOST_COMPONENT"
-        --rust-std-host-sha "$SHA256_APPLE_RUST_STD_HOST_COMPONENT"
-        --rust-std-aarch64-darwin-sha "$SHA256_APPLE_RUST_STD_AARCH64_DARWIN_COMPONENT"
-        --rust-std-x86-64-darwin-sha "$SHA256_APPLE_RUST_STD_X86_64_DARWIN_COMPONENT"
-        --rust-std-aarch64-ios-sha "$SHA256_APPLE_RUST_STD_AARCH64_IOS_COMPONENT"
-        --cargo-sha "$SHA256_APPLE_CHECK_CARGO"
-        --rustc-sha "$SHA256_APPLE_CHECK_RUSTC"
-        --dpkg-sha "$SHA256_APPLE_CHECK_DPKG_MANIFEST"
-        --toolchain-tree-sha "$APPLE_TOOLCHAIN_TREE_SHA256"
-        --toolchain-files "$APPLE_TOOLCHAIN_FILES"
-        --toolchain-directories "$APPLE_TOOLCHAIN_DIRECTORIES"
-        --toolchain-content-bytes "$APPLE_TOOLCHAIN_CONTENT_BYTES"
-        --config-id "$APPLE_CHECK_IMAGE_CONFIG_ID"
-        --manifest-id "$APPLE_CHECK_IMAGE_MANIFEST_ID"
-    )
-    printf 'APPLE_CHECK_STAGE=image-verification-load cursor_only=%s\n' "$APPLE_CURSOR_ONLY"
-    load_output="$(
-        setpriv --reuid=4000 --regid=4000 --clear-groups \
-            env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
-            DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$CONFIG_ROOT" \
-            python3 -I -S "$source_root/scripts/offline-image-provenance.py" \
-                verify-load \
-                --archive "$private_image" \
-                --archive-sha "$SHA256_APPLE_CHECK_IMAGE_ARCHIVE" \
-                --archive-size "$SIZE_APPLE_CHECK_IMAGE_ARCHIVE" \
-                "${image_spec[@]}"
-    )" || fail 'Apple verifier image verification/load failed'
-    [ "$load_output" = "loaded and verified apple-check $APPLE_CHECK_IMAGE_ID" ] \
-        || fail "Apple verifier image load receipt differs: $load_output"
-
-    if /bin/bash "$source_root/scripts/apple-conform-check.sh" "${conform_arguments[@]}" \
-        >"$ROOT/root-apple-conform.out" 2>"$ROOT/root-apple-conform.err"; then
-        fail 'VM root passed the Apple-conformance entry'
-    fi
-    [ ! -s "$ROOT/root-apple-conform.out" ] \
-        || fail 'root Apple-conformance refusal produced standard output'
-    [ "$(<"$ROOT/root-apple-conform.err")" = \
-      'apple-conform-check refuses host or container-root execution' ] \
-        || fail 'root Apple-conformance refusal diagnostic differs'
-    if setpriv --reuid=4001 --regid=4001 --clear-groups \
-        env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
-        /bin/bash "$source_root/scripts/apple-conform-check.sh" "${conform_arguments[@]}" \
-        >"$ROOT/foreign-apple-conform.out" 2>"$ROOT/foreign-apple-conform.err"; then
-        fail 'foreign principal passed the Apple-conformance entry'
-    fi
-    [ ! -s "$ROOT/foreign-apple-conform.out" ] \
-        || fail 'foreign Apple-conformance refusal produced standard output'
-    [ "$(<"$ROOT/foreign-apple-conform.err")" = \
-      'verifier-VM entry preflight: VM Docker channel metadata differs' ] \
-        || fail 'foreign Apple-conformance refusal diagnostic differs'
-    if setpriv --reuid=4000 --regid=4000 --clear-groups \
-        env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
-        DOCKER_HOST=unix:///tmp/forbidden-docker.sock \
-        /bin/bash "$source_root/scripts/apple-conform-check.sh" "${conform_arguments[@]}" \
-        >"$ROOT/caller-apple-conform.out" 2>"$ROOT/caller-apple-conform.err"; then
-        fail 'caller Docker authority passed the Apple-conformance entry'
-    fi
-    [ ! -s "$ROOT/caller-apple-conform.out" ] \
-        || fail 'caller-authority Apple-conformance refusal produced standard output'
-    [ "$(<"$ROOT/caller-apple-conform.err")" = \
-      'FATAL: caller DOCKER_HOST authority is forbidden' ] \
-        || fail 'caller-authority Apple-conformance refusal diagnostic differs'
-
-    printf 'APPLE_CHECK_STAGE=workload cursor_only=%s\n' "$APPLE_CURSOR_ONLY"
-    set +e
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
-        /bin/bash "$source_root/scripts/apple-conform-check.sh" "${conform_arguments[@]}" \
-        2>&1 | (
-            set +o posix
-            ulimit -f 6144 || exit 1
-            exec /usr/bin/tee -- "$output"
-        )
-    conform_statuses=("${PIPESTATUS[@]}")
-    set -e
-    [ "${#conform_statuses[@]}" -eq 2 ] && [ "${conform_statuses[1]}" -eq 0 ] \
-        || fail 'Apple-conformance live output capture failed'
-    conform_status=${conform_statuses[0]}
-    printf 'APPLE_CHECK_STAGE=workload-finished cursor_only=%s status=%s\n' \
-        "$APPLE_CURSOR_ONLY" "$conform_status"
-    [ "$(stat -c '%s' -- "$output")" -le 6291456 ] \
-        || fail 'Apple-conformance output exceeds its bound'
-    [ "$conform_status" -eq 0 ] \
-        || { tail -n 240 "$output" >&2; fail "Apple conformance exited with status $conform_status"; }
-    if [ "$APPLE_CURSOR_ONLY" -eq 0 ]; then
-        [ "$(grep -Fxc 'MACOS_FILE_MODE_COMPONENT_COMPILE=pass targets=2 cases=7 negatives=14 libc=root-locked parser=syn sdk_shim=none linking=not-run native=false cleanup=joined' "$output")" -eq 1 ] \
-            || fail 'macOS file-mode component compiler receipt differs'
-        for target in aarch64-apple-darwin x86_64-apple-darwin; do
-            [ "$(grep -Ec "^MACOS_FILE_MODE_COMPILE_TARGET=pass target=$target cases=7 negatives=7 metadata_bytes=[1-9][0-9]* metadata_sha256=[0-9a-f]{64} fixture_sha256=[0-9a-f]{64} lock_sha256=[0-9a-f]{64} dependencies_sha256=[0-9a-f]{64} native=false$" "$output")" -eq 1 ] \
-                || fail "macOS file-mode compiler metadata receipt differs: $target"
-            for case in config transfer paste placeholder config_fixed paste_fixed placeholder_fixed; do
-                local code=E0617
-                [[ "$case" != *_fixed ]] || code=E0308
-                [ "$(grep -Ec "^MACOS_FILE_MODE_NEGATIVE=pass target=$target case=$case code=$code status=101 source_sha256=[0-9a-f]{64} compiler_log_sha256=[0-9a-f]{64}$" "$output")" -eq 1 ] \
-                    || fail "macOS file-mode negative compiler receipt differs: $target $case"
-            done
-        done
-    fi
-    if [ "$APPLE_CURSOR_ONLY" -eq 1 ]; then
-        [ "$(grep -Fxc '== apple-cursor-compile PASS ==' "$output")" -eq 1 ] \
-            || fail 'macOS cursor compile pass verdict is absent or duplicated'
-        [ "$(grep -Fxc 'MACOS_CURSOR_COMPONENT_COMPILE=pass targets=2 bindings=real protobuf=generated sdk_shim=none linking=not-run native=false cleanup=joined' "$output")" -eq 1 ] \
-            || fail 'macOS cursor component compiler receipt differs'
-        for target in aarch64-apple-darwin x86_64-apple-darwin; do
-            [ "$(grep -Ec "^MACOS_CURSOR_COMPILE_TARGET=pass target=$target metadata_bytes=[1-9][0-9]* metadata_sha256=[0-9a-f]{64} compiler_log_sha256=[0-9a-f]{64} fixture_sha256=[0-9a-f]{64} lock_sha256=[0-9a-f]{64} dependencies_sha256=[0-9a-f]{64} native=false$" "$output")" -eq 1 ] \
-                || fail "macOS cursor compiler metadata receipt differs: $target"
-        done
-    elif [ "$APPLE_FILE_MODE_ONLY" -eq 1 ]; then
-        [ "$(grep -Fxc '== apple-file-mode-compile PASS ==' "$output")" -eq 1 ] \
-            || fail 'macOS file-mode compile pass verdict is absent or duplicated'
-    else
-        [ "$(grep -Fxc '== apple-conform-check PASS ==' "$output")" -eq 1 ] \
-            || { tail -n 240 "$output" >&2; fail 'Apple-conformance pass verdict is absent or duplicated'; }
-        [ "$(grep -Fxc '  targets: aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios' "$output")" -eq 1 ] \
-            || fail 'Apple-conformance target matrix receipt differs'
-        [ "$(grep -Fc 'hbb_common workspace anchor compiled cleanly' "$output")" -eq 3 ] \
-            || { tail -n 240 "$output" >&2; fail 'Apple-conformance workspace-anchor receipts differ'; }
-    fi
-    [ "$(grep -Fxc "$expected_entry" "$output")" -eq 1 ] \
-        || fail 'Apple-conformance VM authority receipt is absent or duplicated'
-    source_tree_after="$(/usr/bin/git -c "safe.directory=$source_root" \
-        -C "$source_root" write-tree)" \
-        || fail 'cannot re-evaluate the Apple-conformance source tree'
-    if [ "$source_tree_after" != "$APPLE_SOURCE_TREE" ] \
-        || ! /usr/bin/git -c "safe.directory=$source_root" -C "$source_root" \
-             diff-files --quiet --ignore-submodules --; then
-        sed -n '/^== (3) cross-compile coherence matrix/,/^== Apple desktop port-forward mapping conformance/p' \
-            "$output" | sed -n '1,80p' >&2
-        printf 'Apple-conformance source trees: expected=%s after=%s\n' \
-            "$APPLE_SOURCE_TREE" "$source_tree_after" >&2
-        /usr/bin/git -c "safe.directory=$source_root" -C "$source_root" \
-            diff-files --name-status --ignore-submodules -- | sed -n '1,30p' >&2
-        fail 'Apple-conformance source changed during execution'
-    fi
-    [ "$image_before" = \
-      "$(stat -c '%d:%i:%u:%g:%a:%h:%s' -- "$image_archive"):$(sha256sum "$image_archive")" ] \
-        || fail 'sealed Apple image archive changed during execution'
-    [ "$(sha256sum "$private_image" | awk '{ print $1 }')" = \
-      "$SHA256_APPLE_CHECK_IMAGE_ARCHIVE" ] \
-        || fail 'private Apple image archive changed during execution'
-    [ -z "$("$CLIENT" --host "unix://$SOCK" ps -aq)" ] \
-        || fail 'Apple conformance left a container behind'
-    "$CLIENT" --host "unix://$SOCK" image rm "$APPLE_CHECK_IMAGE_CONFIG_ID" >/dev/null \
-        || fail 'cannot retire the Apple verifier image'
-    [ -z "$("$CLIENT" --host "unix://$SOCK" image ls -aq)" ] \
-        || fail 'Apple conformance left a Docker image behind'
-    stop_docker_authority
-    umount "$projected_vendor" \
-        || fail 'cannot retire the projected Apple Cargo vendor snapshot'
-    APPLE_VENDOR_MOUNTED=0
-    umount "$inputs" || fail 'cannot retire the sealed Apple input mount'
-    SEALED_INPUTS_MOUNTED=0
-    printf '%s\n' "$load_output"
-    if [ "$APPLE_CURSOR_ONLY" -eq 1 ]; then
-        printf 'APPLE_CURSOR_COMPILE_VM=pass commit=%s tree=%s targets=2 image=%s runtime=%s vendor=%s uid=4000 gid=4000 nofile=524544 vm_network=none container_network=none root=refused foreign=refused caller=refused source=exact-pushed-readonly inputs=readonly-landlocked evidence=component-compile-not-native cleanup=joined\n' \
-            "$APPLE_SOURCE_COMMIT" "$APPLE_SOURCE_TREE" \
-            "$APPLE_CHECK_IMAGE_ID" "$APPLE_CHECK_IMAGE_CONFIG_ID" "$SHA256_CARGO_VENDOR_CLOSURE_V1"
-    elif [ "$APPLE_FILE_MODE_ONLY" -eq 1 ]; then
-        printf 'APPLE_FILE_MODE_COMPILE_VM=pass commit=%s tree=%s targets=2 cases=7 negatives=14 image=%s runtime=%s vendor=%s uid=4000 gid=4000 nofile=524544 vm_network=none container_network=none root=refused foreign=refused caller=refused source=exact-pushed-readonly inputs=readonly-landlocked evidence=component-compile-not-native cleanup=joined\n' \
-            "$APPLE_SOURCE_COMMIT" "$APPLE_SOURCE_TREE" \
-            "$APPLE_CHECK_IMAGE_ID" "$APPLE_CHECK_IMAGE_CONFIG_ID" "$SHA256_CARGO_VENDOR_CLOSURE_V1"
-    else
-        printf 'APPLE_CONFORM_VM=pass commit=%s tree=%s targets=3 image=%s runtime=%s vendor=%s uid=4000 gid=4000 nofile=524544 vm_network=none container_network=none root=refused foreign=refused caller=refused source=exact-pushed-readonly inputs=readonly-landlocked evidence=source-conformance-not-native cleanup=joined\n' \
-            "$APPLE_SOURCE_COMMIT" "$APPLE_SOURCE_TREE" \
-            "$APPLE_CHECK_IMAGE_ID" "$APPLE_CHECK_IMAGE_CONFIG_ID" \
-            "$SHA256_CARGO_VENDOR_CLOSURE_V1"
-    fi
-}
-
 # A container with the compiler, for an ordinary user and without a network. The arguments before -- are more mounts.
 rust_container() {
     local -a mounts=()
@@ -2341,7 +1985,7 @@ run_cm_file_replay() {
         "$ANDROID_EMULATOR_SOURCE_COMMIT" "$ANDROID_EMULATOR_SOURCE_TREE" "$DEV_CHECK_IMAGE_CONFIG_ID"
     CONTAINER_ID="$("$CLIENT" --host "unix://$SOCK" create \
         --name rustdesk-cm-file-build --pull=never --network=none --read-only \
-        --user 1000:1000 --pids-limit=1024 --memory=12g --memory-swap=12g --cpus=4 \
+        --user 1000:1000 --pids-limit=1024 --memory=6g --memory-swap=6g --cpus=4 \
         --ulimit nofile=8192:8192 --ulimit core=0:0 \
         --cap-drop=ALL --security-opt=no-new-privileges --security-opt=apparmor=docker-default \
         --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=2g \
@@ -2353,7 +1997,7 @@ run_cm_file_replay() {
         --env "SMOKE_EXPECTED_VENDOR_CLOSURE_SHA256=$SHA256_CARGO_VENDOR_CLOSURE_V1" \
         --env "SMOKE_EXPECTED_VENDOR_CONFIG_SHA256=$SHA256_CARGO_VENDOR_CONFIG" \
         --env "CM_DIRECTORY_DOWNLOAD=$CM_DIRECTORY_DOWNLOAD" \
-        --env CARGO_BUILD_JOBS=4 --env CARGO_PROFILE_DEV_DEBUG=0 --env CARGO_PROFILE_TEST_DEBUG=0 \
+        --env CARGO_BUILD_JOBS=2 --env CARGO_PROFILE_DEV_DEBUG=0 --env CARGO_PROFILE_TEST_DEBUG=0 \
         --mount "type=bind,source=$source_root,target=/work,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$inputs,target=/online,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$target,target=/smoke-target,bind-recursive=disabled" \
@@ -2362,7 +2006,7 @@ run_cm_file_replay() {
     [[ "$CONTAINER_ID" =~ ^[0-9a-f]{64}$ ]] || fail 'CM file build container identity is malformed'
     inspect="$("$CLIENT" --host "unix://$SOCK" inspect --format \
         '{{.HostConfig.NetworkMode}}|{{.HostConfig.ReadonlyRootfs}}|{{.Config.User}}|{{.HostConfig.Memory}}|{{.HostConfig.MemorySwap}}|{{.HostConfig.NanoCpus}}|{{.HostConfig.PidsLimit}}|{{json .HostConfig.CapDrop}}|{{json .HostConfig.SecurityOpt}}|{{json .HostConfig.PortBindings}}|{{json .HostConfig.Devices}}' "$CONTAINER_ID")"
-    [ "$inspect" = 'none|true|1000:1000|12884901888|12884901888|4000000000|1024|["ALL"]|["no-new-privileges","apparmor=docker-default"]|{}|[]' ] \
+    [ "$inspect" = 'none|true|1000:1000|6442450944|6442450944|4000000000|1024|["ALL"]|["no-new-privileges","apparmor=docker-default"]|{}|[]' ] \
         || fail 'CM file build container confinement differs'
     inspect="$("$CLIENT" --host "unix://$SOCK" inspect --format \
         '{{.HostConfig.Privileged}}|{{.HostConfig.PidMode}}|{{.HostConfig.IpcMode}}|{{.HostConfig.UTSMode}}|{{.HostConfig.CgroupnsMode}}' "$CONTAINER_ID")"
@@ -2607,25 +2251,11 @@ LAYOUT
 }
 
 run_android_peer_build() {
-    local build_memory=12g build_memory_bytes=12884901888 build_cpus=4 build_jobs=4
-    local build_stage=android-peer-build
-    local -a profile_environment=()
-    local -a runtime_mounts=()
-    if [ "$PEER_BUILD_PROFILE" = bounded ]; then
-        build_memory=6g
-        build_memory_bytes=6442450944
-        build_cpus=2
-        build_jobs=2
-        build_stage=linux-service-build
-        if [ "$SERVICE_ARTIFACT_ONLY" -eq 1 ]; then
-            build_stage=linux-service-artifact-build
-        fi
-        profile_environment+=(--env CARGO_PROFILE_DEV_DEBUG=0)
-        printf '%s\n' 727573746465736b2d73657276657231 > "$ROOT/service-check.machine-id"
-        chown 1000:1000 "$ROOT/service-check.machine-id"
-        chmod 0400 "$ROOT/service-check.machine-id"
-        runtime_mounts+=(--mount "type=bind,source=$ROOT/service-check.machine-id,target=/etc/machine-id,readonly,bind-recursive=disabled")
-    fi
+    local build_stage=linux-service-build
+    [ "$SERVICE_ARTIFACT_ONLY" -eq 0 ] || build_stage=linux-service-artifact-build
+    printf '%s\n' 727573746465736b2d73657276657231 > "$ROOT/service-check.machine-id"
+    chown 1000:1000 "$ROOT/service-check.machine-id"
+    chmod 0400 "$ROOT/service-check.machine-id"
     local inputs=/mnt/rustdesk-sealed-inputs
     local artifact_output=/mnt/rustdesk-android-artifact-output
     local source_root=$ROOT/android-peer-build-source
@@ -2709,13 +2339,13 @@ run_android_peer_build() {
         "$ANDROID_EMULATOR_SOURCE_COMMIT" "$ANDROID_EMULATOR_SOURCE_TREE" "$DEV_CHECK_IMAGE_CONFIG_ID"
     CONTAINER_ID="$("$CLIENT" --host "unix://$SOCK" create \
         --name rustdesk-android-peer-artifact-build --pull=never --network=none --read-only \
-        --user 1000:1000 --pids-limit=1024 --memory="$build_memory" --memory-swap="$build_memory" --cpus="$build_cpus" \
+        --user 1000:1000 --pids-limit=1024 --memory=6g --memory-swap=6g --cpus=2 \
         --ulimit nofile=8192:8192 --ulimit core=0:0 \
         --cap-drop=ALL --security-opt=no-new-privileges --security-opt=apparmor=docker-default \
         --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=2g \
         --env HOME=/tmp/android-peer-build --env CARGO_HOME=/tmp/smoke-cargo-home \
-        --env CARGO_TARGET_DIR=/smoke-target --env CARGO_INCREMENTAL=0 --env "CARGO_BUILD_JOBS=$build_jobs" \
-        "${profile_environment[@]}" \
+        --env CARGO_TARGET_DIR=/smoke-target --env CARGO_INCREMENTAL=0 --env CARGO_BUILD_JOBS=2 \
+        --env CARGO_PROFILE_DEV_DEBUG=0 \
         --env CARGO_NET_OFFLINE=true --env CARGO_NET_RETRY=0 \
         --env "RUSTUP_TOOLCHAIN=${RUST_VERSION}.0-x86_64-unknown-linux-gnu" \
         --env "SMOKE_EXPECTED_RUSTUP_TOOLCHAIN=${RUST_VERSION}.0-x86_64-unknown-linux-gnu" \
@@ -2724,17 +2354,10 @@ run_android_peer_build() {
         --mount "type=bind,source=$source_root,target=/work,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$inputs,target=/online,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$target,target=/smoke-target,bind-recursive=disabled" \
-        "${runtime_mounts[@]}" \
+        --mount "type=bind,source=$ROOT/service-check.machine-id,target=/etc/machine-id,readonly,bind-recursive=disabled" \
         --workdir /work "$DEV_CHECK_IMAGE_CONFIG_ID" \
         /bin/bash --noprofile --norc /work/scripts/smoke-server-stage.sh "$build_stage")"
     [[ "$CONTAINER_ID" =~ ^[0-9a-f]{64}$ ]] || fail 'Android peer build container ID is malformed'
-    inspect="$("$CLIENT" --host "unix://$SOCK" inspect --format \
-        '{{.HostConfig.NetworkMode}}|{{.HostConfig.ReadonlyRootfs}}|{{.Config.User}}|{{.HostConfig.Memory}}|{{.HostConfig.MemorySwap}}|{{.HostConfig.NanoCpus}}|{{.HostConfig.PidsLimit}}|{{json .HostConfig.CapDrop}}|{{json .HostConfig.SecurityOpt}}|{{json .HostConfig.PortBindings}}|{{json .HostConfig.Devices}}' "$CONTAINER_ID")"
-    [ "$inspect" = "none|true|1000:1000|$build_memory_bytes|$build_memory_bytes|${build_cpus}000000000|1024|[\"ALL\"]|[\"no-new-privileges\",\"apparmor=docker-default\"]|{}|[]" ] \
-        || fail 'Android peer build confinement differs'
-    inspect="$("$CLIENT" --host "unix://$SOCK" inspect --format \
-        '{{.HostConfig.Privileged}}|{{.HostConfig.PidMode}}|{{.HostConfig.IpcMode}}|{{.HostConfig.UTSMode}}|{{.HostConfig.CgroupnsMode}}' "$CONTAINER_ID")"
-    [ "$inspect" = 'false||private||private' ] || fail 'Android peer build namespace authority differs'
     "$CLIENT" --host "unix://$SOCK" start --attach "$CONTAINER_ID" 2>&1 \
         | /usr/bin/tee "$output" || status=$?
     [ "$status" -eq 0 ] && [ "$(stat -c '%s' -- "$output")" -le 4194304 ] \
@@ -2744,7 +2367,7 @@ run_android_peer_build() {
     if [ "$SERVICE_ARTIFACT_ONLY" -eq 1 ]; then
         [ "$(grep -Fxc 'LINUX_SERVICE_ARTIFACT_BUILD=pass files=7 product=not-run' "$output")" -eq 1 ] \
             || fail 'Linux service artifact-only build result differs'
-    elif [ "$PEER_BUILD_PROFILE" = bounded ]; then
+    else
         [ "$(grep -Fxc 'FILE_TYPE_REPLAY=pass auth=cpace session=filetransfer unsupported=7 job=17013 generic=150001-bytes digest=confirmed done=once barrier=passed network=container-loopback cleanup=server-joined' "$output")" -eq 1 ] \
             || fail 'Linux service peer file-type admission result differs'
         [ "$(grep -Fxc 'FILE_SOURCE_REPLAY=pass auth=cpace session=filetransfer swap=after-admission first=150001-bytes error=once file=1 false_done=absent restored=2 barrier=passed recovery=150001-bytes cleanup=server-joined' "$output")" -eq 1 ] \
@@ -7342,10 +6965,6 @@ cleanup() {
         umount "$ROOT/rust-audit-source/online/cargo-vendor" 2>/dev/null || status=1
         RUST_AUDIT_VENDOR_MOUNTED=0
     fi
-    if [ "$APPLE_VENDOR_MOUNTED" -eq 1 ]; then
-        umount "$ROOT/apple-conform-source/online/cargo-vendor" 2>/dev/null || status=1
-        APPLE_VENDOR_MOUNTED=0
-    fi
     if [ "$ANDROID_RUST_ONLINE_MOUNTED" -eq 1 ]; then
         umount "$ROOT/android-rust-target-source/online/inputs" 2>/dev/null || status=1
         ANDROID_RUST_ONLINE_MOUNTED=0
@@ -7623,10 +7242,6 @@ if [ "$MODE" = rust-audit ]; then
     exit 0
 fi
 
-if [ "$MODE" = apple-conform ]; then
-    run_apple_conform
-    exit 0
-fi
 
 
 

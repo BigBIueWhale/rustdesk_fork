@@ -3510,7 +3510,8 @@ class EdgeThicknessControl extends StatefulWidget {
 
 class _EdgeThicknessControlState extends State<EdgeThicknessControl> {
   late int _value;
-  late int _confirmed;
+  // Null after a failed save: nobody knows then which value is stored.
+  int? _confirmed;
   late int _input;
   Timer? _timer;
   bool _saving = false;
@@ -3540,7 +3541,8 @@ class _EdgeThicknessControlState extends State<EdgeThicknessControl> {
       _dirty = _failed = false;
       _value = _confirmed = _input = next;
     } else if (next != _input) {
-      _input = _confirmed = next;
+      _input = next;
+      if (_confirmed != null) _confirmed = next;
       if (!_dirty && !_saving) _value = next;
     }
   }
@@ -3589,6 +3591,7 @@ class _EdgeThicknessControlState extends State<EdgeThicknessControl> {
         });
       }
     } catch (error, stack) {
+      if (epoch == _epoch) _confirmed = null;
       debugPrint('Failed to save edge scroll thickness: $error');
       debugPrintStack(stackTrace: stack);
       if (_current(epoch) && revision == _revision) setState(() => _failed = true);

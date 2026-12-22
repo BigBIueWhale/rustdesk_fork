@@ -316,6 +316,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_tray_icon_has_a_format_that_we_compile() {
+        for icon in [
+            &include_bytes!("../res/tray-icon.ico")[..],
+            include_bytes!("../res/mac-tray-dark-x2.png"),
+        ] {
+            assert!(image::load_from_memory(icon).unwrap().into_rgba8().width() > 0);
+        }
+    }
+
+    #[test]
     fn tray_session_count_publication_is_latest_state_only() {
         let (sender, mut receiver) = tray_session_count_channel();
         assert_eq!(

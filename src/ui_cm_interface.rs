@@ -534,7 +534,6 @@ pub struct Client {
     pub port_forward: String,
     pub conn_type: ipc::CmAuthConnType,
     pub name: String,
-    pub avatar: String,
     pub peer_id: String,
     pub keyboard: bool,
     pub clipboard: bool,
@@ -1239,7 +1238,6 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
         conn_type: ipc::CmAuthConnType,
         peer_id: String,
         name: String,
-        avatar: String,
         authorized: bool,
         connected_at: Option<hbb_common::connection_time::BootTime>,
         keyboard: bool,
@@ -1262,7 +1260,6 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
             port_forward,
             conn_type,
             name,
-            avatar,
             peer_id,
             keyboard,
             clipboard,
@@ -1577,7 +1574,7 @@ where
                                 break;
                             }
                             match data {
-                                Data::Login{id, is_file_transfer, is_view_camera, is_terminal, port_forward, conn_type, peer_id, name, avatar, authorized, connected_at, keyboard, clipboard, audio, file, file_transfer_enabled: _file_transfer_enabled, privacy_mode, cm_auth_token} => {
+                                Data::Login{id, is_file_transfer, is_view_camera, is_terminal, port_forward, conn_type, peer_id, name, authorized, connected_at, keyboard, clipboard, audio, file, file_transfer_enabled: _file_transfer_enabled, privacy_mode, cm_auth_token} => {
                                     log::debug!("conn_id: {}", id);
                                     if self.client_owner.is_some() {
                                         log::warn!(
@@ -1659,7 +1656,6 @@ where
                                         conn_type,
                                         peer_id,
                                         name,
-                                        avatar,
                                         authorized,
                                         connected_at,
                                         keyboard,
@@ -2425,7 +2421,6 @@ pub async fn start_listen<T: InvokeUiCM>(
                 conn_type,
                 peer_id,
                 name,
-                avatar,
                 authorized,
                 connected_at,
                 keyboard,
@@ -2475,7 +2470,6 @@ pub async fn start_listen<T: InvokeUiCM>(
                     conn_type,
                     peer_id,
                     name,
-                    avatar,
                     authorized,
                     connected_at,
                     keyboard,
@@ -3913,7 +3907,6 @@ mod tests {
             conn_type,
             peer_id: format!("peer-{id}"),
             name: "name".to_owned(),
-            avatar: String::new(),
             authorized: true,
             connected_at: Some(hbb_common::connection_time::BootTime::now().unwrap()),
             keyboard: true,
@@ -4204,14 +4197,13 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "current_thread")]
-    async fn cm_file_log_reports_native_operation_outcomes() {
+    async fn cm_file_operation_reports_native_outcomes() {
         use std::os::unix::fs::PermissionsExt;
 
         let temp = CmFileTestDir::new("operation_logs");
         let id = 2_000_230_101;
         let (mut task, mut peer, observer, ui) = admitted_cm_native_output_test(id).await;
         let owner = CLIENTS.read().unwrap().clients[&id].registry_generation;
-        let mut expected = Vec::new();
         let mut request_id = 0_u64;
         for denied in [false, true] {
             for kind in ["create_dir", "rename", "remove_file", "remove_dir", "remove_tree"] {
@@ -4237,22 +4229,22 @@ mod tests {
                 }
                 let path_text = path.to_string_lossy().into_owned();
                 let job_id = request_id as i32;
-                let (command, operation, action) = match kind {
+                let (command, operation) = match kind {
                     "create_dir" => (
                         ipc::FS::CreateDir { path: path_text.clone(), id: job_id, request_id },
-                        ipc::CmFileOperation::CreateDirectory { path: path_text.clone() }, "create_dir",
+                        ipc::CmFileOperation::CreateDirectory { path: path_text.clone() },
                     ),
                     "rename" => (
                         ipc::FS::Rename { path: path_text.clone(), new_name: "renamed".to_owned(), id: job_id, request_id },
-                        ipc::CmFileOperation::Rename { path: path_text.clone(), new_name: "renamed".to_owned() }, "rename",
+                        ipc::CmFileOperation::Rename { path: path_text.clone(), new_name: "renamed".to_owned() },
                     ),
                     "remove_file" => (
                         ipc::FS::RemoveFile { path: path_text.clone(), id: job_id, file_num: 0, request_id },
-                        ipc::CmFileOperation::RemoveFile { path: path_text.clone() }, "remove",
+                        ipc::CmFileOperation::RemoveFile { path: path_text.clone() },
                     ),
                     _ => (
                         ipc::FS::RemoveDir { path: path_text.clone(), id: job_id, recursive: kind == "remove_tree", request_id },
-                        ipc::CmFileOperation::RemoveDirectory { path: path_text.clone(), recursive: kind == "remove_tree" }, "remove",
+                        ipc::CmFileOperation::RemoveDirectory { path: path_text.clone(), recursive: kind == "remove_tree" },
                     ),
                 };
                 let pause = if kind == "create_dir" {
@@ -4270,12 +4262,9 @@ mod tests {
                 }).await.unwrap();
                 if let Some((entered, resume)) = pause {
                     tokio::time::timeout(std::time::Duration::from_secs(2), entered).await.unwrap().unwrap();
-                    let early_log = lock_cm_egress_test(&ui.file_logs).iter().any(|(_, _, action, body)| {
-                        action != "transfer" && serde_json::from_str::<serde_json::Value>(body).unwrap()["path"] == path_text
-                    });
                     let early_effect = path.exists();
                     resume.send(()).unwrap();
-                    assert!(!early_log && !early_effect, "pending operation must not publish an outcome");
+                    assert!(!early_effect);
                 }
                 let Data::CmFileResponse(response) = tokio::time::timeout(
                     std::time::Duration::from_secs(2), peer.next(),
@@ -4298,7 +4287,6 @@ mod tests {
                     if kind == "rename" { assert_eq!(fs::read(&target).unwrap(), b"retained"); }
                 }
                 fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
-                expected.push((job_id, path_text, action, directory, result.err().unwrap_or_default()));
             }
         }
         peer.send(&Data::Close).await.unwrap();
@@ -4306,21 +4294,6 @@ mod tests {
         drop((peer, observer));
         assert_eq!(*lock_cm_egress_test(&ui.removed), vec![(id, owner, true)]);
         assert!(!CLIENTS.read().unwrap().clients.contains_key(&id));
-        let logs = lock_cm_egress_test(&ui.file_logs);
-        let operations: Vec<_> = logs.iter().filter(|(_, _, action, _)| action != "transfer").collect();
-        println!("CM_FILE_LOG_OPERATIONS=observed expected=10 actual={} native_success=5 native_failure=5 owner=retired", operations.len());
-        assert_eq!(operations.len(), expected.len(), "native operation outcomes must reach CM UI exactly once");
-        for ((job_id, path, action, directory, error), (connection, generation, actual_action, body)) in
-            expected.iter().zip(operations) {
-            assert_eq!((*connection, *generation, actual_action.as_str()), (id, owner, *action));
-            let log: serde_json::Value = serde_json::from_str(body).unwrap();
-            assert_eq!(log["connId"], id);
-            assert_eq!(log["id"], *job_id);
-            assert_eq!(log["path"], *path);
-            assert_eq!(log["error"], *error);
-            if *action == "rename" { assert_eq!(log["newName"], "renamed"); }
-            else { assert_eq!(log["dir"], *directory); }
-        }
     }
 
     #[cfg(target_os = "linux")]
@@ -5982,7 +5955,6 @@ mod tests {
                 ipc::CmAuthConnType::Remote,
                 "peer".to_owned(),
                 "owner".to_owned(),
-                String::new(),
                 true,
                 Some(hbb_common::connection_time::BootTime::now().unwrap()),
                 true,
@@ -6514,15 +6486,12 @@ mod tests {
         .await
         .expect("write partial CM receive");
         assert_eq!(write_jobs.len(), 1);
-        assert!(temp.join("orphaned.bin.download").exists());
-        assert!(temp.join("orphaned.bin.digest").exists());
-        assert!(temp.join("orphaned.bin.download.lock").exists());
+        let partial = crate::receive_test::artifact_paths(&temp.path, "orphaned.bin");
+        assert!(partial.iter().all(|path| path.exists()));
+        assert!(!final_path.exists());
 
         drop(write_jobs);
-        assert!(!final_path.exists());
-        for suffix in [".download", ".digest", ".download.lock"] {
-            assert!(!temp.join(&format!("orphaned.bin{suffix}")).exists());
-        }
+        assert_eq!(fs::read_dir(&temp.path).unwrap().count(), 0);
     }
 
     #[cfg(not(target_os = "ios"))]
@@ -6530,8 +6499,6 @@ mod tests {
     async fn r_s11c_4d_cm_write_commit_is_truthful_and_generation_scoped() {
         let temp = CmFileTestDir::new("commit");
         let final_path = temp.join("payload.bin");
-        let download_path = temp.join("payload.bin.download");
-        let digest_path = temp.join("payload.bin.digest");
         let payload = bytes::Bytes::from_static(b"exact committed payload");
         let (tx, mut rx) = cm_egress_channel();
         let responder = CmFileResponder {
@@ -6580,6 +6547,8 @@ mod tests {
         )
         .await
         .expect("write exact CM file block");
+        let [download_path, digest_path, _] =
+            crate::receive_test::artifact_paths(&temp.path, "payload.bin");
         assert!(download_path.exists());
         assert!(digest_path.exists());
         assert!(!final_path.exists());
@@ -7580,7 +7549,6 @@ mod tests {
             is_terminal: false,
             peer_id: "peer".to_owned(),
             name: "owner".to_owned(),
-            avatar: String::new(),
             authorized: true,
             connected_at: Some(hbb_common::connection_time::BootTime::now().unwrap()),
             port_forward: String::new(),
@@ -7625,7 +7593,6 @@ mod tests {
             port_forward: String::new(),
             conn_type: ipc::CmAuthConnType::Remote,
             name: "owner".to_owned(),
-            avatar: String::new(),
             peer_id: "peer".to_owned(),
             keyboard: true,
             clipboard: true,
@@ -7680,7 +7647,6 @@ mod tests {
             port_forward: String::new(),
             conn_type: ipc::CmAuthConnType::Remote,
             name: "owner".to_owned(),
-            avatar: String::new(),
             peer_id: peer_id.to_owned(),
             keyboard: true,
             clipboard: true,

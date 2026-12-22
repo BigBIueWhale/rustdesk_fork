@@ -19,7 +19,6 @@ mod chat_tests {
             port_forward: String::new(),
             conn_type,
             name: peer.to_owned(),
-            avatar: String::new(),
             peer_id: peer.to_owned(),
             keyboard: true,
             clipboard: true,

@@ -3007,6 +3007,7 @@ async fn handle_fs(
                     generation,
                     files: answers.files,
                     answers: answers.answers.iter().map(|answer| answer.value()).collect(),
+                    saved: answers.saved,
                 })?,
                 Err(error) =>
                     fail_write_job(write_jobs, id, conn_id, file_num, generation, error, responder).await?,

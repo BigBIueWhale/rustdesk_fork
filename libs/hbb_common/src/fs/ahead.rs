@@ -43,6 +43,8 @@ pub(super) struct Announcements {
     on_the_way: VecDeque<(usize, i32)>,
     /// All files before this one have arrived.
     arrived: i32,
+    /// The file that the receiver has named last as the first one that it has not saved.
+    saved: Option<(i32, String)>,
 }
 
 impl Announcements {
@@ -123,10 +125,11 @@ impl Announcements {
     /// The receiver has answered for this file at its turn, so it has everything before.
     pub(super) fn has_arrived(&mut self, file_num: i32) { self.arrived = self.arrived.max(file_num); }
 
+    pub(super) fn has_saved(&mut self, file_num: i32, name: String) { self.saved = Some((file_num, name)); }
+
     /// Where a later attempt starts, if that is not the beginning of this one.
-    pub(super) fn resume_point<'a>(&self, recent: &'a Recent, start: i32) -> Option<&'a (i32, String)> {
-        let first_missing = self.arrived - Recent::FILES as i32;
-        if first_missing <= start { None } else { recent.up_to(first_missing) }
+    pub(super) fn resume_point<'a>(&'a self, recent: &'a Recent) -> Option<&'a (i32, String)> {
+        self.saved.iter().chain(recent.first_before(self.arrived)).max_by_key(|(file_num, _)| *file_num)
     }
 }
 

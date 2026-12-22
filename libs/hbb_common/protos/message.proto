@@ -543,6 +543,8 @@ message FileAheadAnswers {
   // Both lists have the same length.
   repeated sint32 files = 2;
   repeated Answer answers = 3;
+  // All files before this one are saved, or nothing is to be saved for them. A later attempt can begin here.
+  int32 saved = 4;
 }
 
 // Several small files that the receiver wants, each of them whole.

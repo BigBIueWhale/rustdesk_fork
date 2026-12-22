@@ -3244,6 +3244,7 @@ impl TransferJob {
             self.agreements.insert(file_num, Agreed { digest, is_wanted: answer == Answer::Send, is_new });
         }
         self.pass_left_out();
+        message.saved = self.unsaved.first().map_or(self.file_num, |(file_num, _)| file_num);
         Ok(message)
     }
 
@@ -3869,7 +3870,6 @@ impl TransferJob {
 
     fn pass_unwanted(&mut self) {
         while self.announcements.as_ref().map_or(false, |announced| announced.is_unwanted(self.file_num)) {
-            self.note_recent();
             self.file_num += 1;
         }
         let file_num = self.file_num;
@@ -3943,6 +3943,10 @@ impl TransferJob {
             .ok_or_else(|| anyhow!("the other computer answered for files that were not announced"))?;
         announced.answer(answers)?;
         self.pass_unwanted();
+        let first_unsaved = self.file(answers.saved).map(|file| &file.name)
+            .or_else(|| self.recent.get(answers.saved).map(|(_, name)| name))
+            .filter(|_| answers.saved <= self.file_num).cloned();
+        if let (Some(announced), Some(name)) = (&mut self.announcements, first_unsaved) { announced.has_saved(answers.saved, name); }
         Ok(())
     }
 
@@ -4354,7 +4358,7 @@ impl TransferJob {
     /// Where a later attempt has to start: the number and the name of the first file that may be missing.
     fn resume_point(&self) -> (i32, String) {
         if let Some(announced) = &self.announcements {
-            return announced.resume_point(&self.recent, self.start_num).cloned()
+            return announced.resume_point(&self.recent).cloned()
                 .unwrap_or_else(|| (self.start_num, self.start_at.clone()));
         }
         if self.in_pieces && self.role == TransferRole::Receive {
@@ -4367,13 +4371,12 @@ impl TransferJob {
         }
         // An older computer knows only the number, and a sender from before 1.1.10 does not ask, so it could
         // not find out what has arrived.
-        let back = match self.role {
-            _ if !self.enable_overwrite_detection => 0,
-            TransferRole::Receive if self.unsaved.is_empty() => 0,
-            TransferRole::Receive => Group::FILES as i32,
-            TransferRole::Send => Group::FILES as i32 + 1,
+        let first = match self.role {
+            _ if !self.enable_overwrite_detection => self.file_num,
+            TransferRole::Receive => self.unsaved.first().map_or(self.file_num, |(file_num, _)| file_num),
+            TransferRole::Send => self.file_num - Group::FILES as i32 - 1,
         };
-        ((self.file_num - back).max(0), String::new())
+        (first.max(0), String::new())
     }
 
     #[inline]
@@ -7968,7 +7971,7 @@ mod tests {
     async fn a_later_attempt_begins_at_the_first_missing_file() {
         let tmp = TestTempDir::new("rustdesk_first_missing");
         for folder in ["from", "to"] { std::fs::create_dir_all(tmp.join(folder)).unwrap(); }
-        let is_missing = |index: usize| index == 100 || index == 700;
+        let is_missing = |index: usize| (100..110).contains(&index) || index == 700;
         for index in 0..1000 {
             let name = format!("{index:04}");
             std::fs::write(tmp.join("from").join(&name), "content").unwrap();
@@ -7979,22 +7982,26 @@ mod tests {
         }
         let mut wire = wire_that_asks_ahead(&tmp).await;
         wire.receiver.is_resume = true;
-        let (mut furthest, mut steps) = (0, 0);
+        let (mut furthest, mut most_there, mut steps) = (0, 0, 0);
         while wire.end.is_none() {
             wire.send().await;
             wire.receive().await;
             wire.receive_back();
             // Otherwise a second has to pass.
             steps += 1;
-            if steps % 5 == 0 { wire.receiver.save_files().await.unwrap(); }
+            if steps % 25 == 0 { wire.receiver.save_files().await.unwrap(); }
             let meta = wire.receiver.gen_meta();
             // Nothing that is not saved yet lies before it.
             let first_missing = (0..1000).find(|index| !tmp.join("to").join(format!("{index:04}")).exists()).unwrap_or(1000);
             assert!(meta.file_num as usize <= first_missing, "{} {first_missing}", meta.file_num);
+            // The sender knows it less exactly, and must not take a file for saved that has only arrived.
+            let meta_there = wire.sender.gen_meta();
+            assert!(meta_there.file_num as usize <= first_missing, "sender: {} {first_missing}", meta_there.file_num);
+            most_there = most_there.max(meta_there.file_num);
             // Before the content of this one is here.
             if first_missing == 700 && wire.receiver.unsaved.is_empty() { furthest = furthest.max(meta.file_num); }
         }
-        assert_eq!((wire.end, furthest), (Some(None), 700));
+        assert_eq!((wire.end, furthest, most_there), (Some(None), 700, 700));
     }
 
     /// The user has decided to keep his file. A hostile host sends its own nevertheless.
@@ -8202,6 +8209,18 @@ mod tests {
             PIECE_FILES.store([5, 40, 70, 10_000][random.below(4)], Ordering::SeqCst);
             let receiving = [PathStyle::Unix, PathStyle::Windows][random.below(2)];
             let upload = random.once_in(2);
+            // Much of the folder may have been copied before.
+            if random.once_in(3) {
+                for path in &paths {
+                    let is_plain = !path.contains(['?', ':']) && !path.starts_with("a/b") && !path.starts_with("z.")
+                        && !path.rsplit('/').next().unwrap().starts_with(['g', 'G']);
+                    if !is_plain || *path == unreadable || random.once_in(3) { continue; }
+                    let time = filetime::FileTime::from_last_modification_time(&std::fs::metadata(from.join(path)).unwrap());
+                    std::fs::create_dir_all(to.join(path).parent().unwrap()).unwrap();
+                    std::fs::copy(from.join(path), to.join(path)).unwrap();
+                    filetime::set_file_mtime(to.join(path), time).unwrap();
+                }
+            }
             // An older computer does not know announcements.
             let (ahead, replaces) = (!random.once_in(4), random.once_in(3));
             ahead_rounds += usize::from(ahead);

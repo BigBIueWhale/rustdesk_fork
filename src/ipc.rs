@@ -1859,6 +1859,7 @@ pub enum CmFileResponseKind {
         generation: u64,
         files: Vec<i32>,
         answers: Vec<i32>,
+        saved: i32,
     },
     WriteCancelled {
         id: i32,

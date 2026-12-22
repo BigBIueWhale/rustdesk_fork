@@ -13019,10 +13019,10 @@ impl Connection {
                 ))
                 .await;
             }
-            ipc::CmFileResponseKind::WriteAheadAnswers { id, generation, files, answers } => {
+            ipc::CmFileResponseKind::WriteAheadAnswers { id, generation, files, answers, saved } => {
                 if self.cm_write_jobs.get(&id).map_or(false, |job| job.generation == generation) {
                     let mut action = FileAction::new();
-                    action.set_ahead_answers(ipc::answers_ahead(id, files, answers));
+                    action.set_ahead_answers(FileAheadAnswers { saved, ..ipc::answers_ahead(id, files, answers) });
                     let mut message = Message::new();
                     message.set_file_action(action);
                     self.send(message).await;

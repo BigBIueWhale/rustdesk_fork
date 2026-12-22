@@ -164,8 +164,13 @@ impl Recent {
     /// The first file that may be missing, if there were that many.
     pub(super) fn first(&self) -> Option<&(i32, String)> { self.0.get(self.0.len().checked_sub(Self::FILES)?) }
 
-    /// The file with this number, or the last one before it.
-    pub(super) fn up_to(&self, file_num: i32) -> Option<&(i32, String)> {
-        self.0.iter().rev().find(|(known, _)| *known <= file_num)
+    pub(super) fn get(&self, file_num: i32) -> Option<&(i32, String)> { self.0.iter().find(|(known, _)| *known == file_num) }
+
+    /// The first file that may be missing, if all that were sent before this number have arrived. Files that the receiver did
+    /// not want do not count, because it saves nothing for them.
+    pub(super) fn first_before(&self, file_num: i32) -> Option<&(i32, String)> {
+        let arrived = self.0.partition_point(|(known, _)| *known < file_num);
+        if arrived == 0 || arrived < Self::FILES && self.0.len() == Self::KEPT { return None; }
+        self.0.get(arrived.saturating_sub(Self::FILES))
     }
 }

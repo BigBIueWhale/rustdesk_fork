@@ -415,6 +415,66 @@ void main() {
     }
   });
 
+  test('totals are shown as open while more files are found', () {
+    final h = _ProgressHarness();
+    void summary(int files, int bytes, Object? more) =>
+        h.controller.updateFolderFiles({
+          'info': jsonEncode({
+            'id': 7,
+            'num_entries': files,
+            'total_size': bytes,
+            'more': more
+          })
+        }, h.session);
+    h.job.state = JobState.inProgress;
+    summary(10000, 4096, true);
+    expect(h.job.percent, 0);
+    expect(h.job.percentText, isEmpty);
+    expect(h.job.getStatus(), contains('/10000+ files'));
+    expect(h.job.getStatus(), endsWith('+'));
+    summary(10050, 40, 'yes');
+    expect(h.job.fileCount, 10000);
+    summary(10050, 40, false);
+    expect(h.job.percentText, '50%');
+    expect(h.job.getStatus(), contains('/10050 files'));
+    expect(h.job.getStatus(), isNot(contains('+')));
+  });
+
+  test('a transfer goes on after the connection was lost', () async {
+    final h = _ResumeHarness();
+    h.job.state = JobState.inProgress;
+    h.controller.pauseTransfers(const Uuid().v4obj());
+    expect(h.job.state, JobState.inProgress);
+    h.controller.pauseTransfers(h.session);
+    expect(h.job.state, JobState.paused);
+    Map<String, dynamic> saved(bool sameWindow) => {
+          'value': jsonEncode({
+            'id': sameWindow ? 7 : 3,
+            'remote': '/source/file',
+            'to': '/target',
+            'show_hidden': false,
+            'file_num': 0,
+            'is_remote': true,
+            if (sameWindow) 'auto_start': true,
+          })
+        };
+    // The same window shows the same row.
+    final again = h.controller.loadLastJob(saved(true), h.session);
+    await pumpEventQueue();
+    h.replies.removeLast().complete();
+    await again;
+    expect(h.job.state, JobState.inProgress);
+    // A new window has a new row, and it goes on as well.
+    h.controller.clear();
+    final reopened = h.controller.loadLastJob(saved(false), h.session);
+    await pumpEventQueue();
+    expect(h.job.state, JobState.paused);
+    h.replies.removeLast().complete();
+    await reopened;
+    expect(h.job.state, JobState.inProgress);
+    expect(h.calls, hasLength(2));
+  });
+
   test('folder summary refuses malformed shapes and oversized input', () {
     final h = _ProgressHarness();
     h.job.fileCount = 2;

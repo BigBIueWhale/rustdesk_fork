@@ -2301,26 +2301,23 @@ impl InvokeUiSession for FlutterHandler {
         entries: &Vec<FileEntry>,
         path: String,
         is_local: bool,
-        only_count: bool,
+        more: bool,
     ) {
-        // TODO opt
-        if only_count {
-            self.push_event(
-                "update_folder_files",
-                &[("info", &make_fd_flutter(id, entries, only_count))],
-                &[],
-            );
-        } else {
-            let is_local = is_local.to_string();
-            self.push_event(
-                "file_dir",
-                &[
-                    ("is_local", &is_local),
-                    ("value", &crate::common::make_fd_to_json(id, path, entries)),
-                ],
-                &[],
-            );
-        }
+        let mut list = crate::common::_make_fd_to_json(id, path, entries);
+        list.insert("more".into(), json!(more));
+        self.push_event(
+            "file_dir",
+            &[
+                ("is_local", &is_local.to_string()),
+                ("value", &serde_json::to_string(&list).unwrap_or_default()),
+            ],
+            &[],
+        );
+    }
+
+    fn update_job_totals(&self, id: i32, files: usize, size: u64, complete: bool) {
+        let info = json!({"id": id, "num_entries": files, "total_size": size, "more": !complete});
+        self.push_event("update_folder_files", &[("info", &info.to_string())], &[]);
     }
 
     fn folder_error(&self, folder: &str, error: &str) {
@@ -2415,6 +2412,7 @@ impl InvokeUiSession for FlutterHandler {
         let mut features: HashMap<&str, bool> = Default::default();
         for ref f in pi.features.iter() {
             features.insert("privacy_mode", f.privacy_mode);
+            features.insert("file_list_pieces", f.file_list_pieces);
         }
         // compatible with 1.1.9
         if get_version_number(&pi.version) < get_version_number("1.2.0") {
@@ -3450,33 +3448,6 @@ pub mod connection_manager {
         start_listen(cm, rx, terminal, tx).await;
         Ok(())
     }
-}
-
-pub fn make_fd_flutter(id: i32, entries: &Vec<FileEntry>, only_count: bool) -> String {
-    let mut m = serde_json::Map::new();
-    m.insert("id".into(), json!(id));
-    let mut a = vec![];
-    let mut n: u64 = 0;
-    for entry in entries {
-        n += entry.size;
-        if only_count {
-            continue;
-        }
-        let mut e = serde_json::Map::new();
-        e.insert("name".into(), json!(entry.name.to_owned()));
-        let tmp = entry.entry_type.value();
-        e.insert("type".into(), json!(if tmp == 0 { 1 } else { tmp }));
-        e.insert("time".into(), json!(entry.modified_time as f64));
-        e.insert("size".into(), json!(entry.size as f64));
-        a.push(e);
-    }
-    if only_count {
-        m.insert("num_entries".into(), json!(entries.len() as i32));
-    } else {
-        m.insert("entries".into(), json!(a));
-    }
-    m.insert("total_size".into(), json!(n as f64));
-    serde_json::to_string(&m).unwrap_or("".into())
 }
 
 pub fn get_cur_session_id() -> SessionID {

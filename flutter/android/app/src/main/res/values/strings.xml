@@ -1,4 +1,4 @@
 <resources>
     <string name="app_name">RustDesk</string>
-    <string name="accessibility_service_description">Allow other devices to control your phone using virtual touch, when RustDesk screen sharing is established</string>
+    <string name="accessibility_service_description">Whoever connects with the RustDesk password can control this device by touch and keyboard. While Android gives RustDesk no screen capture, for example after a restart, this service also shows the screen to them.</string>
 </resources>

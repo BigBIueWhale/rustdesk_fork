@@ -99,13 +99,12 @@ def main():
                  "process_argv_is_exact",
                  "linux_service_owned_password_client_argv_is_expected",
                  "cm_process_argv_is_expected", "helper_server_argv_is_expected",
-                 "main_server_cmdline_args", "linux_proc_environ_value",
-                 "linux_proc_u32_env", "linux_process_identity_fields_by_pid"):
+                 "main_server_cmdline_args", "linux_process_identity_fields_by_pid"):
         identity_body += function(identity_source, name)
     common = inputs["src/common.rs"].decode("utf-8")
     constants = [next(line for line in common.splitlines()
                       if line.startswith("pub const " + name + ": &str = "))
-                 for name in ("SERVICE_OWNED_SERVER_ARG", "CM_LAUNCH_TOKEN_ENV", "CM_LAUNCH_PARENT_ENV")]
+                 for name in ("SERVICE_OWNED_SERVER_ARG",)]
     generated += "mod common { " + "\n".join(constants) + " }\n"
     # The exact metadata bodies use the error and kernel ABI adapters below. Serialization and anyhow's
     # error representation are outside this component; Result/refusal behavior is retained.

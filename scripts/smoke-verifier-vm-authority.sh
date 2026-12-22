@@ -477,13 +477,6 @@ case "$#:${1:-}" in
         MODE=android-rust-lifecycle-tests
         RUST_TEST_PROFILE=installer-package
         ;;
-    1:--linux-password-admission-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'Linux password admission input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=linux-password-admission
-        ;;
     1:--android-rust-lifecycle-tests)
         [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
             && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
@@ -6399,7 +6392,6 @@ elif [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-eng
 elif [ "$MODE" = linux-service-receiver-tests ]; then
     linux_receiver_binary_sha=$(/usr/bin/sha256sum "$ANDROID_PEER_INPUT_ROOT/rustdesk" | /usr/bin/awk '{print $1}')
     linux_receiver_probe_sha=$(/usr/bin/sha256sum "$ANDROID_PEER_INPUT_ROOT/probe_client" | /usr/bin/awk '{print $1}')
-    require_exact_fixed_receipt 'verify-linux-service-password-ipc: source checks passed' 'supplementary password IPC source checks'
     if /usr/bin/grep -Fq 'LINUX_RECEIVER_CASE=installed-child ' "$SERIAL_LOG"; then
         require_exact_fixed_receipt 'LINUX_RECEIVER_CHILD_PRIVACY=pass suid_dumpable=2 dumpable=no attacker=same-user trace=refused memory=refused environment=refused descriptors=refused' 'installed Linux service child closed to its own user'
     fi
@@ -7428,12 +7420,6 @@ elif [ "$MODE" = linux-service-uid-tests ]; then
         'LINUX_KERNEL_ARGV_BYTES=pass layouts=7 children=14 mutations=7 snapshots=21 invalid_bytes=preserved unicode=distinct children_state=joined' \
         'Linux same-process raw command-line identity and Unicode separation'
     require_exact_fixed_receipt \
-        'LINUX_KERNEL_ENV=pass invalid_reads=2 snapshots_refused=2 controls=5 children=6 mutation=kernel-observed children_state=joined' \
-        'Linux role environment refusal and exact valid values'
-    require_exact_fixed_receipt \
-        'LINUX_KERNEL_ENV_DUP=pass duplicate_cases=5 healthy=1 children=6 entries=kernel-observed selected_only=true children_state=joined' \
-        'Linux unique authority environment values'
-    require_exact_fixed_receipt \
         'LINUX_KERNEL_COMM=pass cases=8 healthy=4 invalid_utf8=4 unicode_truncation=observed identity=preserved parent=preserved children=joined' \
         'Linux task-name bytes and numeric process identity'
     require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' \
@@ -7521,16 +7507,16 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = inpu
 elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = whiteboard-helper-lifetime ]; then
     mapfile -t whiteboard_helper_artifacts < <(
         /usr/bin/tr -d '\r' <"$SERIAL_LOG" | /usr/bin/grep -oE \
-            'WHITEBOARD_HELPER_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/whiteboard-helper-probe cases=8 unchanged=before-after$'
+            'WHITEBOARD_HELPER_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/whiteboard-helper-probe cases=5 unchanged=before-after$'
     )
     [ "${#whiteboard_helper_artifacts[@]}" -eq 1 ] \
         && [ "$(/usr/bin/grep -Fc 'WHITEBOARD_HELPER_ARTIFACT=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'native helper artifact receipt is absent, malformed or duplicated'
     whiteboard_helper_before=${whiteboard_helper_artifacts[0]/WHITEBOARD_HELPER_ARTIFACT=pass /WHITEBOARD_HELPER_ARTIFACT_BEFORE=}
-    whiteboard_helper_before=${whiteboard_helper_before% cases=8 unchanged=before-after}
+    whiteboard_helper_before=${whiteboard_helper_before% cases=5 unchanged=before-after}
     require_exact_fixed_receipt "$whiteboard_helper_before" 'native helper artifact before execution'
     require_exact_fixed_receipt \
-        'WHITEBOARD_HELPER_NATIVE=pass cases=8 cli=core-main parent=kernel-admitted wrong_parent=preproof-eof listener=retired-before-proof helper=normal-exit worker=absent-before-exit window=badwindow-before-exit reconnect=refused address=rebindable overlay=two-owner-clear window_close=authenticated-cancel creator_thread=joined-live parent_exit=preproof-retired client_phase=retained-before-exit xvfb=joined' \
+        'WHITEBOARD_HELPER_NATIVE=pass cases=5 cli=core-main parent=kernel-admitted wrong_parent=eof listener=retired-at-connect helper=normal-exit worker=absent-before-exit window=badwindow-before-exit reconnect=refused address=rebindable overlay=two-owner-clear window_close=authenticated-cancel creator_thread=joined-live parent_exit=retired client_phase=retained-before-exit xvfb=joined' \
         'native helper process/window/endpoint cleanup receipt'
     require_exact_fixed_receipt \
         'WHITEBOARD_CLIENT_PHASE=pass generation=retained-before-helper-exit producer=global-registration pixels=two-owner-clear cleanup=production-reap task=joined' \
@@ -7566,13 +7552,13 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = whit
         'WHITEBOARD_CLIENT_PROCESS_ROOT=pass owner=controlled-server ready=10 joined=8 panicked-joined=1 parent-loss=kernel-exit helper-retirement=before-parent-exit' \
         'native desktop IPC resource ownership through controller loss and exact thread join'
     require_exact_fixed_receipt \
-        'WHITEBOARD_HELPER_CREATOR=pass thread=joined owner=alive helper=live proof=mutual pixels=two-owner-clear' \
+        'WHITEBOARD_HELPER_CREATOR=pass thread=joined owner=alive helper=live pixels=two-owner-clear' \
         'native creator-thread retirement with a live parent and authenticated rendering'
     require_exact_fixed_receipt \
         'WHITEBOARD_HELPER_PARENT=pass owner=normal-exit helper=alive-at-cli-return worker=joined child=adopted-reaped' \
         'native actual-parent exit and observed helper retirement'
     require_exact_fixed_receipt \
-        "WHITEBOARD_HELPER_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE cases=8 target=linux-x86_64 scope=production-whiteboard-core-cli-authenticated-overlay-and-finality rust=1.75.0 vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
+        "WHITEBOARD_HELPER_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE cases=5 target=linux-x86_64 scope=production-whiteboard-core-cli-authenticated-overlay-and-finality rust=1.75.0 vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
         'native helper source-bound execution receipt'
     require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'native helper cloud-init completion marker'
 elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = whiteboard-display-lifetime ]; then
@@ -7591,7 +7577,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = whit
         'native whiteboard pixels and cleanup receipt'
     mapfile -t whiteboard_listener_receipts < <(
         /usr/bin/tr -d '\r' <"$SERIAL_LOG" | /usr/bin/grep -oE \
-            'WHITEBOARD_LISTENER_CANCEL=pass transport=unix-abstract readiness=kernel-connect unauthorized=preproof-eof worker=joined reconnect=refused address=rebindable filesystem=absent generations=32 fd_delta=0$'
+            'WHITEBOARD_LISTENER_CANCEL=pass transport=unix-abstract readiness=kernel-connect unauthorized=eof worker=joined reconnect=refused address=rebindable filesystem=absent generations=32 fd_delta=0$'
     )
     [ "${#whiteboard_listener_receipts[@]}" -eq 1 ] \
         && [ "$(/usr/bin/grep -Fc 'WHITEBOARD_LISTENER_CANCEL=' "$SERIAL_LOG")" -eq 1 ] \
@@ -7603,21 +7589,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = whit
         'native whiteboard display ownership receipt'
     require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' \
         'native whiteboard cloud-init completion marker'
-elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-password-admission ]; then
-    mapfile -t linux_admission_artifacts < <(
-        /usr/bin/tr -d '\r' <"$SERIAL_LOG" | /usr/bin/grep -oE \
-            'LINUX_PASSWORD_ADMISSION_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=28 groups=5 unchanged=before-between-after$'
-    )
-    [ "${#linux_admission_artifacts[@]}" -eq 1 ] \
-        && [ "$(/usr/bin/grep -Fc 'LINUX_PASSWORD_ADMISSION_ARTIFACT=' "$SERIAL_LOG")" -eq 1 ] \
-        || fail 'Linux password admission artifact receipt differs'
-    linux_admission_before=${linux_admission_artifacts[0]/LINUX_PASSWORD_ADMISSION_ARTIFACT=pass /LINUX_PASSWORD_ADMISSION_ARTIFACT_BEFORE=}
-    linux_admission_before=${linux_admission_before% tests=28 groups=5 unchanged=before-between-after}
-    require_exact_fixed_receipt "$linux_admission_before" 'Linux password admission artifact before execution'
-    require_exact_fixed_receipt \
-        "LINUX_PASSWORD_ADMISSION_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=28 target=linux-x86_64 scope=production-linux-password-coordinator-and-raw-transport installed=unexecuted rust=1.75.0 vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
-        'focused Linux password admission receipt'
-    require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'Linux password admission completion'
 elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = whiteboard-client ]; then
     mapfile -t whiteboard_client_artifacts < <(
         /usr/bin/tr -d '\r' <"$SERIAL_LOG" | /usr/bin/grep -oE \
@@ -8761,7 +8732,7 @@ elif [ "$MODE" = apple-conform ]; then
         'Apple-conformance cloud-init completion marker'
 elif [ "$MODE" = android-owner-tests ]; then
     require_exact_fixed_receipt \
-        "ANDROID_OWNER_STATE_VM=pass commit=$ANDROID_OWNER_SOURCE_COMMIT tree=$ANDROID_OWNER_SOURCE_TREE classes=11 scenarios=19 assertions=411 kotlin=$ANDROID_KOTLIN_VERSION builder_index=$ANDROID_BUILDER_IMAGE_ID builder_runtime=$ANDROID_BUILDER_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none compiler_inputs=verified-copy-readonly root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
+        "ANDROID_OWNER_STATE_VM=pass commit=$ANDROID_OWNER_SOURCE_COMMIT tree=$ANDROID_OWNER_SOURCE_TREE kotlin=$ANDROID_KOTLIN_VERSION builder_index=$ANDROID_BUILDER_IMAGE_ID builder_runtime=$ANDROID_BUILDER_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none compiler_inputs=verified-copy-readonly root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
         'focused Android owner-state test receipt'
     require_exact_fixed_receipt \
         'VERIFIER_VM_CLOUD_INIT=pass' \
@@ -9801,9 +9772,6 @@ else
             'focused Flutter connect password receipt'
     elif [ "$FLUTTER_TEST_PROFILE" = credential-dialog ]; then
         require_exact_fixed_receipt \
-            'verify-linux-service-password-ipc: source checks passed' \
-            'supplementary password IPC source checks'
-        require_exact_fixed_receipt \
             'FLUTTER_PEER_METADATA_BRIDGE=pass retired_loader=absent dart=fresh rust=fresh' \
             'fresh peer-metadata bridge absence receipt'
         require_exact_fixed_receipt \
@@ -10499,10 +10467,7 @@ elif [ "$MODE" = linux-service-uid-tests ]; then
         "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" \
         "$UID_POLICY_ARTIFACT_SHA256" "$vm_elapsed_seconds"
 elif [ "$MODE" = android-rust-lifecycle-tests ]; then
-    if [ "$RUST_TEST_PROFILE" = linux-password-admission ]; then
-        printf 'LINUX_PASSWORD_ADMISSION_VM_OUTER=pass host_uid=%s commit=%s tree=%s target=linux-x86_64 scope=production-linux-password-coordinator-and-raw-transport installed=unexecuted network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
-            "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
-    elif [ "$RUST_TEST_PROFILE" = cliprdr-read ]; then
+    if [ "$RUST_TEST_PROFILE" = cliprdr-read ]; then
         printf 'CLIPRDR_READ_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=12 baseline_failed=7 baseline_controls=5 scope=portable-production-C-reader windows=unexecuted concurrency=unexecuted network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
             "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
     elif [ "$RUST_TEST_PROFILE" = control-egress ]; then

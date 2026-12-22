@@ -3360,6 +3360,9 @@ fn peer_listing_long_addresses_preserve_settings_workflows() {
             peer.options.insert("alias".into(), "changed".into());
             let transfer = TransferSerde { read_jobs: vec!["checkpoint".into()], ..Default::default() };
             PeerConfig::set_transfer(&id, &transfer).unwrap();
+            // A window that read these settings earlier stores something else.
+            peer.options.insert("other".into(), "window".into());
+            peer.store(&id).unwrap();
             peer.transfer = transfer;
             let mapping = (34000, "127.0.0.1".into(), 22);
             assert!(PeerConfig::add_port_forward(&id, &mapping).unwrap().1);

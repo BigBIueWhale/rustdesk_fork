@@ -33,6 +33,13 @@ const _connectOption = 'wake-connect';
 /// An option that is empty does not exist, and nothing has been chosen then.
 const _thisComputer = '.';
 
+/// What tells computers apart: the name that the user gave, or that of the computer with its address.
+String wakeName(Peer peer) => peer.alias.isNotEmpty
+    ? peer.alias
+    : peer.hostname.isEmpty
+        ? peer.id
+        : '${peer.hostname} (${peer.id})';
+
 /// Wakes the computer of [peer], and calls [connect] when it answers, if the user wants that.
 Future<void> showWakeDialog(
     Peer peer, WakeReadiness readiness, VoidCallback connect) async {
@@ -51,9 +58,11 @@ Future<void> showWakeDialog(
       (near.contains(b.id) ? 1 : 0) - (near.contains(a.id) ? 1 : 0));
   await gFFI.dialogManager.show<void>((_, close, __) => WakeDialog(
         computer: peer.id,
-        name: peer.getId(),
+        name: wakeName(peer),
         readiness: readiness,
-        helpers: [for (final other in others) (id: other.id, name: other.getId())],
+        helpers: [
+          for (final other in others) (id: other.id, name: wakeName(other))
+        ],
         suggested: near.isEmpty ? null : others.first.id,
         chosen: through.isEmpty
             ? null

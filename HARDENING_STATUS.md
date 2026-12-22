@@ -141,7 +141,9 @@ directions.
 - A sleeping computer can be woken: another computer of the owner in the same network sends the packet for him, after it has
   checked its password, or the viewer does it itself at home. Computers name their network cards after each login, in the background, and
   the viewer remembers eight at most. The helper opens no session and no window. All that the viewer chooses is which cards the packet
-  names. Nothing new listens. (tested with real connections; not used yet, and on Windows and macOS it is a type check or
+  names. Nothing new listens. (used between three Debian computers, from another network through a helper that was the router: the first time with
+  its password, later with one click in 6 seconds, with a helper of an older version, and with one that did not wake. The test played
+  the network card, because the cards of QEMU do not wake a computer. No real card, no phone; on Windows and macOS it is a type check or
   less)
 - The viewer takes an IPv4 or IPv6 address or a host name, each with or without a port. A name with addresses of both
   families is tried in turns, ten of them at most, so a network without IPv6 costs a quarter of a second. Looking up a

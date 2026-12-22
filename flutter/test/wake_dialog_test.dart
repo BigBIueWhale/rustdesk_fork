@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/wake_dialog.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
+import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _Scene {
@@ -57,6 +58,15 @@ void main() {
     final known = WakeReadiness.decode('{"cards":2,"isReady":false}');
     expect((known.cards, known.isReady), (2, false));
     expect(WakeReadiness.decode('{"cards":0,"isReady":null}').isReady, isNull);
+  });
+
+  test('a computer is called by its name', () {
+    Peer peer(Map<String, String> data) =>
+        Peer.fromJson({'id': '192.0.2.7', ...data});
+    expect(wakeName(peer({'alias': 'my office', 'hostname': 'pc-7'})),
+        'my office');
+    expect(wakeName(peer({'hostname': 'pc-7'})), 'pc-7 (192.0.2.7)');
+    expect(wakeName(peer({})), '192.0.2.7');
   });
 
   testWidgets('the first time it asks, and then connects', (tester) async {

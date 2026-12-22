@@ -5552,6 +5552,9 @@ fn normalize_custom_fps(value: &str) -> String {
     }
 }
 
+/// Orders what the windows of this process store about a peer.
+static PEER_STORE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 impl PeerConfig {
     pub fn load(id: &str) -> PeerConfig {
         let mut config = Self::load_with_status(id).into_value();
@@ -5623,7 +5626,19 @@ impl PeerConfig {
         }
     }
 
+    /// Stores the settings of a peer, but not its interrupted transfers: another window to the same computer
+    /// can have saved them since this copy was read. Only `set_transfer` changes them.
     pub fn store(&self, id: &str) -> crate::ResultType<()> {
+        let _order = PEER_STORE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut config = self.clone();
+        let saved = Self::load_with_status(id);
+        if matches!(saved.status, ConfigLoadStatus::Loaded) {
+            config.transfer = saved.into_value().transfer;
+        }
+        config.store_all(id)
+    }
+
+    fn store_all(&self, id: &str) -> crate::ResultType<()> {
         let _lock = CONFIG.read().unwrap();
         Self::store_path(&Self::path(id), self, Some(id))
     }
@@ -5705,12 +5720,13 @@ impl PeerConfig {
     }
 
     pub fn set_transfer(id: &str, transfer: &TransferSerde) -> crate::ResultType<()> {
+        let _order = PEER_STORE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut config = Self::load_for_write(id)?;
         if config.transfer == *transfer {
             return Ok(());
         }
         config.transfer = transfer.clone();
-        config.store(id)
+        config.store_all(id)
     }
 
     pub fn add_port_forward(

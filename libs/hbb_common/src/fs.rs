@@ -443,6 +443,9 @@ pub struct TransferJob {
     pub is_last_job: bool,
     pub is_resume: bool,
     pub file_num: i32,
+    // Where the current file goes on if the user agrees to replace the one that is there.
+    #[serde(skip_serializing)]
+    pub resume_offset: u64,
     // The current piece of the list. The files before it are done with.
     #[serde(skip_serializing)]
     files: Vec<FileEntry>,
@@ -3438,7 +3441,8 @@ impl TransferJob {
             file_num: self.file_num,
             last_modified,
             file_size,
-            is_resume: self.is_resume,
+            // The receiver looks for a part of this file. An earlier job can have left it.
+            is_resume: true,
             ..Default::default()
         });
         msg.set_file_response(resp);
@@ -3529,6 +3533,7 @@ impl TransferJob {
         self.set_file_confirmed(false);
         self.set_file_is_waiting(false);
         self.file_num += 1;
+        self.resume_offset = 0;
         self.receive_file_offset = 0;
         self.file_skipped = true;
         Ok(true)
@@ -4099,6 +4104,7 @@ fn inspect_write_destination(
             file_size: digest.file_size,
             is_identical: true,
             transferred_size: saved,
+            exists: existing.is_some(),
             ..answer
         }),
         Some(existing) => DigestCheckResult::NeedConfirm(FileTransferDigest {

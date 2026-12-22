@@ -2204,6 +2204,7 @@ pub enum CmWriteDigestResult {
         file_size: u64,
         is_identical: bool,
         transferred_size: u64,
+        exists: bool,
     },
     Error(String),
 }

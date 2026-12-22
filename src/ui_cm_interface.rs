@@ -2951,6 +2951,7 @@ async fn handle_fs(
                             file_size: digest.file_size,
                             is_identical: digest.is_identical,
                             transferred_size: digest.transferred_size,
+                            exists: digest.exists,
                         }
                     }
                     Err(error) => ipc::CmWriteDigestResult::Error(fs::explain(&error, fs::Task::Write)),
@@ -3354,7 +3355,7 @@ async fn init_read_job_for_cm(
             file_num: job.file_num(),
             last_modified,
             file_size,
-            is_resume: job.is_resume,
+            is_resume: true,
         })),
         None => Ok(None),
     }

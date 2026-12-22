@@ -12470,6 +12470,7 @@ impl Connection {
                         file_size,
                         is_identical,
                         transferred_size,
+                        exists,
                     } => {
                         authority.phase = CmWritePhase::AwaitingPeerConfirm { file_num };
                         let digest = FileTransferDigest {
@@ -12480,6 +12481,7 @@ impl Connection {
                             is_upload: true,
                             is_identical,
                             transferred_size,
+                            exists,
                             ..Default::default()
                         };
                         let mut response = FileResponse::new();

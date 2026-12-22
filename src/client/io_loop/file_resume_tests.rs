@@ -153,7 +153,7 @@ async fn upload_refuses_unrepresentable_resume_before_wire_confirmation() {
         }).await);
         let (context, error) = remote.file_flow_failure.as_ref().unwrap();
         assert_eq!((context.job_id, context.file_num), (Some(371), 0));
-        assert!(error.contains("exceeds the protocol limit"));
+        assert!(matches!(error, FileFlowFailure::Fault(error) if error.contains("exceeds the protocol limit")));
         assert_eq!(remote.read_jobs.len(), 1);
         assert!(!remote.file_confirmation_pending(371));
         let job = &remote.read_jobs[0];
@@ -165,6 +165,56 @@ async fn upload_refuses_unrepresentable_resume_before_wire_confirmation() {
         assert_eq!(std::fs::read(fixture.0.join("source")).unwrap(), b"partial");
         no_confirmation(&mut viewer, &mut peer).await;
         remote.audio_thread.close_and_join().await;
+    }
+}
+
+#[tokio::test]
+async fn a_lost_connection_is_no_fault_and_only_file_sessions_save_transfers() {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.0.join("source"), b"partial").unwrap();
+    let mut remote = remote();
+    remote.read_jobs.push(sender(&fixture));
+    // The connection takes nothing for longer than it may, or its writer ends.
+    for silent in [true, false] {
+        let mut writes = ViewerFileWriteTracker::with_limits(ViewerFileWriteLimits {
+            timeout: Duration::from_millis(20), ..VIEWER_FILE_WRITE_LIMITS });
+        let (sent, receipt) = tokio::sync::oneshot::channel();
+        let sent = silent.then_some(sent);
+        let reservation = writes.reserve(ViewerFileWriteContext::control(Some(371), 0, "test"), 1).unwrap();
+        writes.attach(reservation, receipt).unwrap();
+        let lost = writes.next().await.unwrap().result.unwrap_err();
+        assert!(matches!(lost, FileFlowFailure::ConnectionLost(_)), "{lost:?}");
+        drop(sent);
+        assert!(!remote.record_file_flow_failure(ViewerFileWriteContext::control(None, -1, "test"), lost));
+    }
+    remote.finish_file_flow();
+    assert_eq!(remote.transfer_checkpoint().unwrap().unwrap().read_jobs.len(), 1);
+    assert!(client::check_if_retry("error", "Connection Error", "Timeout", false));
+    // The end of a desktop session to the same computer must not replace them.
+    remote.handler.lc.write().unwrap().conn_type = ConnType::DEFAULT_CONN;
+    assert!(remote.transfer_checkpoint().unwrap().is_none());
+    remote.audio_thread.close_and_join().await;
+}
+
+#[test]
+fn a_new_job_goes_on_where_an_earlier_one_was() {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.0.join("source"), b"partial").unwrap();
+    let mut job = sender(&fixture);
+    for (is_resume, transferred_size, exists, expected) in [
+        (false, 3, false, Some(true)),
+        // The user has not said that the other file may be replaced.
+        (false, 3, true, None),
+        (true, 3, true, Some(true)),
+        // The same file is here completely.
+        (true, 0, true, Some(false)),
+        (false, 0, true, None),
+    ] {
+        job.is_resume = is_resume;
+        let mut digest = FileTransferDigest { is_identical: true, transferred_size, exists, ..Default::default() };
+        assert_eq!(continues(&job, &digest), expected);
+        digest.is_identical = false;
+        assert_eq!(continues(&job, &digest), None);
     }
 }
 

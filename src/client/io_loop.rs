@@ -73,6 +73,8 @@ const PRIVACY_MODE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_PENDING_VIEWER_FILE_WRITES: usize = 256;
 const MAX_PENDING_VIEWER_FILE_WRITE_BYTES: usize = hbb_common::cpace::MAX_SESSION_PACKET * 2;
 const VIEWER_FILE_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+/// A connection from which nothing came for this long is taken for lost.
+const SILENT_NETWORK: Duration = Duration::from_secs(5);
 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
 const CLIPBOARD_RESPONSE_FAIL: i32 = 0x2;
 
@@ -462,7 +464,7 @@ struct ViewerFileWriteReservation {
 
 struct ViewerFileWriteCompletion {
     context: Option<ViewerFileWriteContext>,
-    result: Result<(), String>,
+    result: Result<(), FileFlowFailure>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -544,12 +546,20 @@ async fn confirm_viewer_file_job(
     Ok(true)
 }
 
+/// What happens to a file without a question: it goes on where an earlier attempt was, or it is skipped
+/// because it had arrived completely. A file that is here beside the part may be another one, unless the
+/// user has agreed to this job before.
+fn continues(job: &fs::TransferJob, digest: &FileTransferDigest) -> Option<bool> {
+    let has_part = digest.transferred_size > 0;
+    (digest.is_identical && (job.is_resume || has_part && !digest.exists)).then_some(has_part)
+}
+
 async fn inspect_viewer_download_digest(
     job: &mut fs::TransferJob,
     digest: &FileTransferDigest,
     peer_supports_resume: bool,
 ) -> Result<(DigestCheckResult, PathBuf), String> {
-    job.inspect_receive_digest(digest, peer_supports_resume && job.is_resume).await
+    job.inspect_receive_digest(digest, peer_supports_resume).await
         .map_err(|error| fs::explain(&error, fs::Task::Write))
 }
 
@@ -558,7 +568,23 @@ struct ViewerFileWriteTracker {
     pending_bytes: usize,
     limits: ViewerFileWriteLimits,
     contexts: HashMap<u64, (ViewerFileWriteContext, usize)>,
-    completions: FuturesUnordered<BoxFuture<'static, (u64, Result<(), String>)>>,
+    completions: FuturesUnordered<BoxFuture<'static, (u64, Result<(), FileFlowFailure>)>>,
+}
+
+/// Why the file transfer of this session cannot go on.
+#[derive(Debug, Eq, PartialEq)]
+enum FileFlowFailure {
+    /// The viewer connects again, and the jobs go on where they were.
+    ConnectionLost(String),
+    Fault(String),
+}
+
+impl From<String> for FileFlowFailure {
+    fn from(error: String) -> Self { Self::Fault(error) }
+}
+
+impl From<&str> for FileFlowFailure {
+    fn from(error: &str) -> Self { Self::Fault(error.to_owned()) }
 }
 
 impl ViewerFileWriteTracker {
@@ -630,7 +656,7 @@ impl ViewerFileWriteTracker {
                     }
                     Err(_) => Err("transport writer completion timed out".to_owned()),
                 };
-                (id, result)
+                (id, result.map_err(FileFlowFailure::ConnectionLost))
             }
             .boxed(),
         );
@@ -669,13 +695,13 @@ impl ViewerFileWriteTracker {
                     Some(pending_bytes) => self.pending_bytes = pending_bytes,
                     None => {
                         self.pending_bytes = 0;
-                        result = Err("viewer file writer byte accounting underflowed".to_owned());
+                        result = Err("viewer file writer byte accounting underflowed".into());
                     }
                 }
                 Some(context)
             }
             None => {
-                result = Err("viewer file writer completion identity was not pending".to_owned());
+                result = Err("viewer file writer completion identity was not pending".into());
                 None
             }
         };
@@ -720,6 +746,7 @@ pub struct Remote<T: InvokeUiSession> {
     timer: crate::RustDeskInterval,
     last_update_jobs_status: (Instant, HashMap<i32, u64>),
     is_connected: bool,
+    last_received: Instant,
     first_frame: bool,
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
     client_conn_id: i32, // used for file clipboard
@@ -742,7 +769,7 @@ pub struct Remote<T: InvokeUiSession> {
     pending_screenshot_requests: PendingScreenshotRequests,
     pending_privacy_mode_request: Option<PendingPrivacyModeRequest>,
     file_writes: ViewerFileWriteTracker,
-    file_flow_failure: Option<(ViewerFileWriteContext, String)>,
+    file_flow_failure: Option<(ViewerFileWriteContext, FileFlowFailure)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1145,6 +1172,7 @@ impl<T: InvokeUiSession> Remote<T> {
             timer: crate::rustdesk_interval(time::interval(SEC30)),
             last_update_jobs_status: (Instant::now(), Default::default()),
             is_connected: false,
+            last_received: Instant::now(),
             first_frame: false,
             #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
             client_conn_id: 0,
@@ -1179,7 +1207,7 @@ impl<T: InvokeUiSession> Remote<T> {
         peer: &mut Stream,
         message: &Message,
         context: ViewerFileWriteContext,
-    ) -> Result<(), String> {
+    ) -> Result<(), FileFlowFailure> {
         let payload_bytes = usize::try_from(message.compute_size())
             .map_err(|_| "viewer file message size does not fit usize".to_owned())?;
         let retained_bytes = payload_bytes
@@ -1191,16 +1219,16 @@ impl<T: InvokeUiSession> Remote<T> {
             Err(err) => {
                 let cancel_result = file_writes.cancel(reservation);
                 return match cancel_result {
-                    Ok(_) => Err(format!(
+                    Ok(_) => Err(FileFlowFailure::ConnectionLost(format!(
                         "failed to admit file message to transport writer: {err}"
-                    )),
-                    Err(cancel_err) => Err(format!(
+                    ))),
+                    Err(cancel_err) => Err(FileFlowFailure::Fault(format!(
                         "failed to admit file message to transport writer: {err}; {cancel_err}"
-                    )),
+                    ))),
                 };
             }
         };
-        file_writes.attach(reservation, receipt)
+        Ok(file_writes.attach(reservation, receipt)?)
     }
 
     fn file_message_context(message: &Message) -> Option<ViewerFileWriteContext> {
@@ -1270,7 +1298,7 @@ impl<T: InvokeUiSession> Remote<T> {
         read_jobs: &mut Vec<fs::TransferJob>,
         peer: &mut Stream,
         context: ViewerFileWriteContext,
-    ) -> Result<(), String> {
+    ) -> Result<(), FileFlowFailure> {
         // Reserve before the common producer admits its one possible maximum-size session packet.
         let reservation = file_writes.reserve(context, hbb_common::cpace::MAX_SESSION_PACKET)?;
         let receipt = match fs::handle_read_jobs(read_jobs, peer).await {
@@ -1279,36 +1307,32 @@ impl<T: InvokeUiSession> Remote<T> {
                 return match file_writes.cancel(reservation) {
                     Ok(Some(_)) => Ok(()),
                     Ok(None) => Err(
-                        "file transfer writer reservation disappeared before cancellation"
-                            .to_owned(),
+                        "file transfer writer reservation disappeared before cancellation".into(),
                     ),
-                    Err(err) => Err(err),
+                    Err(err) => Err(err.into()),
                 };
             }
             Err(err) => {
                 let cancel_result = file_writes.cancel(reservation);
                 return match cancel_result {
-                    Ok(_) => Err(err.to_string()),
-                    Err(cancel_err) => Err(format!(
+                    // An error of a file ends its job and not this step.
+                    Ok(_) => Err(FileFlowFailure::ConnectionLost(err.to_string())),
+                    Err(cancel_err) => Err(FileFlowFailure::Fault(format!(
                         "file transfer producer failed: {err}; {cancel_err}"
-                    )),
+                    ))),
                 };
             }
         };
-        file_writes.attach(reservation, receipt)
+        Ok(file_writes.attach(reservation, receipt)?)
     }
 
     fn record_file_flow_failure(
         &mut self,
         context: ViewerFileWriteContext,
-        error: impl Into<String>,
+        error: impl Into<FileFlowFailure>,
     ) -> bool {
         let error = error.into();
-        log::error!(
-            "viewer {} failed before peer operation completion: {}",
-            context.operation,
-            error
-        );
+        log::error!("viewer {} failed before peer operation completion: {error:?}", context.operation);
         if self.file_flow_failure.is_none() {
             self.file_flow_failure = Some((context, error));
         }
@@ -1319,6 +1343,17 @@ impl<T: InvokeUiSession> Remote<T> {
         let pending = self.file_writes.retire();
         let Some((failed, error)) = self.file_flow_failure.take() else {
             return;
+        };
+        let error = match error {
+            FileFlowFailure::Fault(error) => error,
+            FileFlowFailure::ConnectionLost(_) => {
+                // The transfers are saved and go on after the reconnect. A deletion is not repeated by itself.
+                self.handler.msgbox("error", "Connection Error", "Timeout", "");
+                for id in self.remove_jobs.keys() {
+                    self.handler.job_error(*id, "Timeout".to_owned(), -1);
+                }
+                return;
+            }
         };
         let message = format!(
             "{} failed before peer operation completion: {}",
@@ -1522,6 +1557,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                     Ok(ref bytes) => {
                                         let received_at = std::time::Instant::now();
                                         last_recv_time = Instant::now();
+                                        self.last_received = last_recv_time;
                                         if !received {
                                             received = true;
                                             self.handler.update_received(true);
@@ -2165,8 +2201,10 @@ impl<T: InvokeUiSession> Remote<T> {
         match data {
             Data::Close => {
                 // The user has ended the session on purpose: what arrived of an unfinished file is
-                // removed. After a lost connection it stays, and the next one can continue there.
-                for job in &mut self.write_jobs {
+                // removed. After a lost connection it stays, and the next one can continue there. The
+                // connection can be lost without a notice yet.
+                let is_alive = self.last_received.elapsed() < SILENT_NETWORK;
+                for job in self.write_jobs.iter_mut().filter(|_| is_alive) {
                     if let Err(error) = job.retire_current_file_state() {
                         log::warn!("cannot remove an unfinished file: {error}");
                     }
@@ -2822,7 +2860,8 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     pub fn transfer_checkpoint(&self) -> hbb_common::ResultType<Option<TransferSerde>> {
-        if !self.is_connected {
+        // A desktop session to the same computer knows nothing about them.
+        if !self.is_connected || !self.handler.is_file_transfer() {
             return Ok(None);
         }
         let mut transfer_metas = TransferSerde::default();
@@ -3578,10 +3617,12 @@ impl<T: InvokeUiSession> Remote<T> {
                                         let mut overwrite_strategy =
                                             job.default_overwrite_strategy();
                                         let mut offset = 0;
-                                        if digest.is_identical && job.is_resume {
-                                            // Without an offset, the whole file had arrived before.
-                                            overwrite_strategy = Some(digest.transferred_size > 0);
+                                        if let Some(overwrite) = continues(job, &digest) {
+                                            overwrite_strategy = Some(overwrite);
+                                        }
+                                        if digest.is_identical {
                                             offset = digest.transferred_size;
+                                            job.resume_offset = offset;
                                         }
                                         if let Some(overwrite) = overwrite_strategy {
                                             if overwrite {
@@ -3663,10 +3704,12 @@ impl<T: InvokeUiSession> Remote<T> {
                                         let mut overwrite_strategy =
                                             job.default_overwrite_strategy();
                                         let mut offset = 0;
-                                        if digest.is_identical && job.is_resume {
-                                            // Without an offset, the whole file had arrived before.
-                                            overwrite_strategy = Some(digest.transferred_size > 0);
+                                        if let Some(overwrite) = continues(job, &digest) {
+                                            overwrite_strategy = Some(overwrite);
+                                        }
+                                        if digest.is_identical {
                                             offset = digest.transferred_size;
+                                            job.resume_offset = offset;
                                         }
                                         if let Some(overwrite) = overwrite_strategy {
                                             if overwrite {

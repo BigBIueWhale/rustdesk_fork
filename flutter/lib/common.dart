@@ -20,6 +20,7 @@ import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_hbb/utils/platform_channel.dart';
+import 'package:flutter_hbb/utils/window_frame.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:get/get.dart';
 import 'package:get/get_rx/src/rx_workers/utils/debouncer.dart';
@@ -2197,6 +2198,16 @@ Future<Offset?> _adjustRestoreMainWindowOffset(
   }
 }
 
+/// The size for a window that will be centered on the screen of this one.
+Future<Size> fitNewWindowSize(Size size) async {
+  if (!isDesktop) return size;
+  final screen = await window_size.getCurrentScreen() ??
+      (await window_size.getScreenList()).firstOrNull;
+  if (screen == null) return size;
+  final area = screen.visibleFrame;
+  return Size(min(size.width, area.width), min(size.height, area.height));
+}
+
 /// Restore window position and size on start
 /// Note that windowId must be provided if it's subwindow
 //
@@ -2270,13 +2281,24 @@ Future<bool> restoreWindowPosition(WindowType type,
     }
   }
 
-  final size = await _adjustRestoreMainWindowSize(lpos.width, lpos.height);
-  final offsetLeftTop = await _adjustRestoreMainWindowOffset(
+  var size = await _adjustRestoreMainWindowSize(lpos.width, lpos.height);
+  var offsetLeftTop = await _adjustRestoreMainWindowOffset(
     lpos.offsetWidth,
     lpos.offsetHeight,
     size.width,
     size.height,
   );
+  // The frame may come from a larger screen than the ones of today.
+  if (offsetLeftTop == null) {
+    size = await fitNewWindowSize(size);
+  } else if (isDesktop || isWebDesktop) {
+    final frame = fitWindowToScreens(
+        offsetLeftTop & size,
+        (await window_size.getScreenList())
+            .map((screen) => screen.visibleFrame));
+    offsetLeftTop = frame.topLeft;
+    size = frame.size;
+  }
   debugPrint(
       "restore lpos: ${size.width}/${size.height}, offset:${offsetLeftTop?.dx}/${offsetLeftTop?.dy}, isMaximized: ${lpos.isMaximized}, isFullscreen: ${lpos.isFullscreen}");
 

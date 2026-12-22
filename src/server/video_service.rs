@@ -1202,7 +1202,7 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
     let mut spf = video_qos.spf();
     let mut quality = video_qos.ratio();
     #[cfg(target_os = "linux")]
-    let record_incoming = crate::ipc::recording_policy::enabled_for_server()?;
+    let record_incoming = crate::ipc::recording_policy::records_now();
     #[cfg(not(target_os = "linux"))]
     let record_incoming = config::option2bool(
         "allow-auto-record-incoming",
@@ -1296,7 +1296,7 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
 
     while sp.ok() && frame_controller.is_capturing() {
         #[cfg(target_os = "linux")]
-        if crate::ipc::recording_policy::enabled_for_server()? != record_incoming {
+        if crate::ipc::recording_policy::records_now() != record_incoming {
             return Ok(());
         }
         #[cfg(windows)]

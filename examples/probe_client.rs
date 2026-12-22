@@ -448,6 +448,78 @@ async fn probe_remote_live(stream: &mut FramedStream) -> Result<(), String> {
     Ok(())
 }
 
+/// Types one line into the owner's terminal and returns what the terminal shows, up to `until`.
+async fn probe_terminal(
+    stream: &mut FramedStream,
+    line: &str,
+    until: &str,
+) -> Result<String, String> {
+    use hbb_common::message_proto::{
+        terminal_response, LoginRequest, OpenTerminal, Terminal, TerminalAction, TerminalData,
+    };
+    use hbb_common::tokio::time::{timeout_at, Duration, Instant};
+
+    let mut request = LoginRequest::new();
+    request.username = "127.0.0.1:21118".into();
+    request.my_id = "installed-terminal-probe".into();
+    request.my_name = "probe".into();
+    request.version = "1.4.0".into();
+    request.my_platform = "Linux".into();
+    request.set_terminal(Terminal::new());
+    let mut message = Message::new();
+    message.set_login_request(request);
+    send_probe_message(stream, message).await?;
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut shown = String::new();
+    loop {
+        let bytes = match timeout_at(deadline, stream.next()).await {
+            Err(_) => return Err(format!("terminal timed out after {shown:?}")),
+            Ok(None) => return Err(format!("terminal peer closed after {shown:?}")),
+            Ok(Some(result)) => result.map_err(|error| format!("terminal read: {error}"))?,
+        };
+        let message = Message::parse_from_bytes(&bytes)
+            .map_err(|error| format!("terminal parse: {error}"))?;
+        let mut action = TerminalAction::new();
+        match message.union {
+            Some(message::Union::LoginResponse(response)) => match response.union {
+                Some(login_response::Union::PeerInfo(_)) => action.set_open(OpenTerminal {
+                    rows: 24,
+                    cols: 1000,
+                    ..Default::default()
+                }),
+                other => return Err(format!("terminal login refused: {other:?}")),
+            },
+            Some(message::Union::TerminalResponse(response)) => match response.union {
+                Some(terminal_response::Union::Opened(opened)) if opened.success => {
+                    action.set_data(TerminalData {
+                        data: format!("{line}\n").into_bytes().into(),
+                        ..Default::default()
+                    });
+                }
+                Some(terminal_response::Union::Data(data)) => {
+                    let data = if data.compressed {
+                        hbb_common::compress::try_decompress(&data.data)
+                            .map_err(|error| format!("terminal data: {error}"))?
+                    } else {
+                        data.data.to_vec()
+                    };
+                    shown.push_str(&String::from_utf8_lossy(&data));
+                    if shown.contains(until) {
+                        return Ok(shown);
+                    }
+                    continue;
+                }
+                other => return Err(format!("terminal ended with {other:?} after {shown:?}")),
+            },
+            _ => continue,
+        }
+        let mut message = Message::new();
+        message.set_terminal_action(action);
+        send_probe_message(stream, message).await?;
+    }
+}
+
 async fn probe_cm_receive_write(stream: &mut FramedStream, report: &mut String) -> bool {
     use hbb_common::message_proto::{
         file_response, FileAction, FileEntry, FileResponse, FileTransferBlock, FileTransferDone,
@@ -2176,6 +2248,7 @@ fn main() {
     let do_read = mode == "read"
         || mode == "login"
         || mode == "remote-live"
+        || mode == "terminal"
         || mode == "inject"
         || mode == "portforward"
         || mode == "filetransfer"
@@ -2248,6 +2321,15 @@ fn main() {
                         Ok(Ok(())) => (true, "[REMOTE-LIVE-COMPLETE roundtrips=45]".into(), true, true),
                         Ok(Err(error)) => (true, format!("[REMOTE-LIVE-FAILED {error}]"), true, false),
                         Err(_) => (true, "[REMOTE-LIVE-TIMEOUT]".into(), true, false),
+                    };
+                }
+                if mode == "terminal" {
+                    stream.set_session_keys(keys);
+                    let line = std::env::var("PROBE_TERMINAL_LINE").unwrap_or_default();
+                    let until = std::env::var("PROBE_TERMINAL_UNTIL").unwrap_or_default();
+                    return match probe_terminal(&mut stream, &line, &until).await {
+                        Ok(shown) => (true, format!("[TERMINAL-SHOWED {shown:?}]"), true, true),
+                        Err(error) => (true, format!("[TERMINAL-FAILED {error}]"), true, false),
                     };
                 }
                 let mut pk = String::new();
@@ -2748,7 +2830,7 @@ fn main() {
             && mode != "ftreadfailure"
             && mode != "ftfiletype")
             || file_transfer_ok)
-        && ((mode != "login" && mode != "remote-live") || remote_login_ok);
+        && ((mode != "login" && mode != "remote-live" && mode != "terminal") || remote_login_ok);
     if pass {
         println!("probe_client: PASS");
     } else {
@@ -2760,7 +2842,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hbb_common::message_proto::PeerInfo;
+    use hbb_common::{message_proto::PeerInfo, tokio};
     use std::io::Cursor;
 
     #[cfg(unix)]

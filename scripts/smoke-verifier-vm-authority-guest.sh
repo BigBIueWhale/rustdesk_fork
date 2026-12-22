@@ -840,8 +840,8 @@ run_linux_service_receiver_tests() {
 run_harness_tests() {
     local test
     stop_docker_authority
-    for test in "test-vm-host-network.py" "test-vm-storage-watch.py $VERIFY_REPO/scripts/vm-transient-storage.py"; do
-        # shellcheck disable=SC2086 -- the second one takes an argument.
+    for test in test-vm-artifact-cache.py "test-vm-host-network.py" "test-vm-storage-watch.py $VERIFY_REPO/scripts/vm-transient-storage.py"; do
+        # shellcheck disable=SC2086 -- the last one takes an argument.
         setpriv --reuid=4000 --regid=4000 --clear-groups --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
             --no-new-privs env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
             timeout --signal=TERM --kill-after=2s 180s prlimit --as=536870912 --nofile="64:$VERIFIER_VM_NOFILE_LIMIT" --core=0 \

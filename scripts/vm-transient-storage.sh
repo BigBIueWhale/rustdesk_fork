@@ -68,36 +68,16 @@ else
     esac
 fi
 
-# The cache is shared by every worktree. Overlapping builds may be admitted together as
-# the last generation; the next one is refused. Retire classified obsolete artifacts before
-# admitting a seventeenth generation. Never silently archive or discard a replay input.
+# The caches of builds are shared by every worktree. A new build takes the place of the oldest one that no run holds.
 vm_artifact_cache_admit() {
-    /usr/bin/python3 -B -I -S - "$1" "$2" <<'PY'
-import os
-import stat
-import sys
+    /usr/bin/python3 -B -I -S "$SCRIPT_DIR/vm-artifact-cache.py" "$1" "$2"
+}
 
-path, expected = sys.argv[1:]
-if os.geteuid() == 0 or os.path.realpath(path) != path:
-    raise SystemExit('artifact cache requires an ordinary user and canonical path')
-fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-try:
-    metadata = os.fstat(fd)
-    if (f'{metadata.st_dev}:{metadata.st_ino}' != expected
-            or (metadata.st_uid, metadata.st_gid, stat.S_IMODE(metadata.st_mode))
-            != (os.geteuid(), os.getegid(), 0o700)):
-        raise SystemExit('artifact cache identity or ownership differs')
-    with os.scandir(fd) as entries:
-        for count, _ in enumerate(entries, 1):
-            if count >= 16:
-                raise SystemExit('artifact cache is full (16 generations); retire obsolete '
-                                 'artifacts before building another generation')
-    current = os.stat(path, follow_symlinks=False)
-    if (current.st_dev, current.st_ino) != (metadata.st_dev, metadata.st_ino):
-        raise SystemExit('artifact cache changed during admission')
-finally:
-    os.close(fd)
-PY
+# Keeps an entry that this run reads, until the run ends. Its descriptor stays open for that.
+vm_artifact_hold() {
+    local held
+    exec {held}<"$1" && /usr/bin/flock --shared --nonblock "$held" \
+        || fail "the build cannot be used: $1"
 }
 
 # The storage helper alone names the paths, and only after proving that the SSD is mounted.

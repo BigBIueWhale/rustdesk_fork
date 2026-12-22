@@ -142,7 +142,8 @@ bulk data to any other disk.
 `VERIFIER_VM_SOURCE=admitted` in its output records the exact commit, the tree and
 whether the commit has landed. Builds publish to `vm/artifacts/<kind>/<commit>/`
 on the SSD; replay workloads read that cache and accept only artifacts of landed
-commits. The Dart and Rust audits require pushed master. A lane
+commits. Each kind keeps 16 builds. A new one takes the place of the oldest that no run holds
+([vm-artifact-cache.py](./vm-artifact-cache.py)). The Dart and Rust audits require pushed master. A lane
 never writes the shared boot cache.
 
 Create the worktree with `umask 022`, or run `chmod -R go-w` on it once: the

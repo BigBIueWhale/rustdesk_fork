@@ -885,6 +885,7 @@ installed_settings_input_inventory() {
     local probe_root=$ANDROID_PEER_STATE_ROOT/$INSTALLED_SETTINGS_PROBE_COMMIT/linux-x86_64-peer
     local file
     local -a app_sources=(src libs flutter Cargo.toml Cargo.lock build.rs .cargo res)
+    [ ! -d "${probe_root%/*}" ] || vm_artifact_hold "${probe_root%/*}"
     for file in "$PROJECT_STORAGE/online/candidates" "${archive%/*}"; do
         [ -d "$file" ] && [ ! -L "$file" ] \
             && [ "$(/usr/bin/readlink -f -- "$file")" = "$file" ] \
@@ -909,6 +910,7 @@ installed_settings_input_inventory() {
     fi
     if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 8 ]; then
         local previous=$FLUTTER_APP_STATE_ROOT/$DEBIAN_UPGRADE_APP_COMMIT
+        vm_artifact_hold "$previous"
         git_closed -C "$REPO_ROOT" merge-base --is-ancestor "$DEBIAN_UPGRADE_APP_COMMIT" "$FLUTTER_APP_COMMIT" \
             || fail 'Debian upgrade baseline is not an ancestor of the selected app'
         for file in "${previous%/*}" "$previous" "$previous/linux-x86_64-flutter-app" \
@@ -2397,6 +2399,7 @@ if [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ] || [ "$FLUTTER_APP_REPLAY" -eq 1 ]; then
         app_context_tree=$FLUTTER_APP_TREE
         FLUTTER_APP_INPUT_PARENT="$FLUTTER_APP_STATE_ROOT/$FLUTTER_APP_COMMIT"
         FLUTTER_APP_INPUT_ROOT="$FLUTTER_APP_INPUT_PARENT/linux-x86_64-flutter-app"
+        vm_artifact_hold "$FLUTTER_APP_INPUT_PARENT"
         for app_parent in "$FLUTTER_APP_STATE_ROOT" "$FLUTTER_APP_INPUT_PARENT"; do
             [ -d "$app_parent" ] && [ ! -L "$app_parent" ] \
                 && [ "$(/usr/bin/readlink -f -- "$app_parent")" = "$app_parent" ] \
@@ -2678,6 +2681,7 @@ if [ "$MODE" = linux-service-receiver-tests ] \
     peer_parent="$peer_state/$ANDROID_RUNTIME_PEER_COMMIT"
     ANDROID_PEER_SHARE_ROOT=$peer_parent
     ANDROID_PEER_INPUT_ROOT="$peer_parent/linux-x86_64-peer"
+    vm_artifact_hold "$peer_parent"
     for parent in "$peer_state" "$peer_parent"; do
         [ -d "$parent" ] && [ ! -L "$parent" ] \
             && [ "$(/usr/bin/readlink -f -- "$parent")" = "$parent" ] \

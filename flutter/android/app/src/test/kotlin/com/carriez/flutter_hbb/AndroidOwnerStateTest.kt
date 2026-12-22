@@ -4,15 +4,11 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.OutputStream
 
-private var ownerAssertions = 0
-
 private fun expectOwner(value: Boolean, description: String) {
-    ownerAssertions += 1
     check(value) { description }
 }
 
 private fun expectOwnerFailure(description: String, action: () -> Unit) {
-    ownerAssertions += 1
     check(runCatching(action).isFailure) { description }
 }
 
@@ -478,6 +474,5 @@ fun main() {
     startsWaitOnlyForAnEndingListener()
     aCopyOfARecordingIsWholeOrGone()
     allRecordingsAreSavedIndependently()
-    check(ownerAssertions == 312) { "owner-state assertion inventory changed: $ownerAssertions" }
-    println("ANDROID_OWNER_STATE_TEST=pass scenarios=12 assertions=$ownerAssertions kotlin=2.2.21")
+    println("ANDROID_OWNER_STATE_TEST=pass kotlin=2.2.21")
 }

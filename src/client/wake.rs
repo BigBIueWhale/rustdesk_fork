@@ -134,9 +134,9 @@ pub(crate) async fn ask(helper: &str, prs: &str, cards: &[HardwareAddress]) -> R
     let Some(framed) = stream.as_framed_tcp_mut() else {
         return Err(ViewerKeyingError::UnsupportedTransport.into());
     };
-    let mut may_prove = || PROOFS.lock().unwrap().may_go(Instant::now());
+    let may_prove = LostProofs::turn(|now| PROOFS.lock().unwrap().may_go(now));
     let ticket = LocalConfig::get_ticket(helper);
-    let (keys, next) = hbb_common::cpace::run_viewer(framed, prs, ticket, &mut may_prove)
+    let (keys, next) = hbb_common::cpace::run_viewer(framed, prs, ticket, may_prove)
         .await
         .map_err(ViewerKeyingError::Handshake)?;
     PROOFS.lock().unwrap().one_was_right(Instant::now());

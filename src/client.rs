@@ -1595,7 +1595,7 @@ pub(crate) struct LostProofs {
 impl LostProofs {
     pub(crate) const NONE: Self = Self {
         full: None,
-        right: None,
+        filled: None,
     };
     /// On a train the network goes away in the middle of the exchange, again and again.
     const STORE: u32 = 20;

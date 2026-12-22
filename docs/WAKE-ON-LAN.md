@@ -4,7 +4,7 @@ A computer that sleeps can be woken through its network, and some also after the
 Whether the computer wakes is up to its network card, its BIOS and its system, so set them up and try it while you are still there.
 
 The packet has to start in the same network. From far away, another of your computers that is awake there sends it for you: a small
-server, a computer that is always on, or a phone with this app that you control. It needs RustDesk `hardened.8` or newer, and you need its
+server, a computer that is always on, or a phone with this app that you control. It needs RustDesk `hardened.7` or newer, and you need its
 password.
 
 ## Set up the computer that is to be woken
@@ -71,7 +71,7 @@ The viewer then waits for up to two minutes and connects as soon as the computer
 - **It falls asleep again:** Windows and some desktops go back to sleep after a few minutes if nobody comes. Tick "Connect as soon as it
   answers".
 - **The packet comes from another part of the network:** guest networks and VLANs do not pass it on. The computer that sends it has to be in the
-  same one.
+  same one. A desktop in a container reaches only the network of the container, unless the container uses the one of its host.
 
 ## Is that safe?
 

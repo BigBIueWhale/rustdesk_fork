@@ -3307,13 +3307,13 @@ pass; other compiles and native acceptance OPEN (R-S9, R-S19(d), R-S11bq, R-X8).
   not hold yet, see below.
 - *macOS.* Terminal is refused while nobody is logged in and whenever the receiver runs as root.
 
-At `ec92003d` the library compiled for Linux with the file clipboard and without Flutter, and 56 tests of
-this area passed in the verifier VM; four `config_it` tests passed at `f7faec96`. They run the session loop
-and a tunnel's relay over loopback sockets with changed, repeated and removed passwords, a peer that never
-leaves, privacy mode with every session type next to it, and the subscriptions of a call. The corrections of
-the independent review came after these runs: the user switch, the end of the silence, the role of each audio
-service and the late release of a call's lease. They have tests, which have not run yet. No test logs in
-through the connection manager, turns on a real privacy mode, records sound, or runs a terminal.
+At `8edb94d5` the library compiled for Linux with the file clipboard and without Flutter, and 61 tests of
+this area and four `config_it` tests passed in the verifier VM. They run the session loop and a tunnel's relay
+over loopback sockets with changed, repeated and removed passwords, a user switch, a silent owner until its
+time is over, a peer that never leaves, and privacy mode with every session type next to it. They also cover
+the subscriptions of a call, the late release of its lease, and the device that each audio service requests
+from the capture process. No test logs in through the connection manager, turns on a real privacy mode,
+records sound, or runs a terminal, and none runs on macOS.
 
 **Still required:** Windows, macOS, Android and Flutter compiles; a password change from another session, from
 the same session and from a terminal, in the user-owned and service-owned mode of each platform; privacy mode

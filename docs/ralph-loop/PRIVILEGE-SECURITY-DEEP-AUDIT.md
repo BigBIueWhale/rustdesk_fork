@@ -155191,11 +155191,10 @@ longer than 5 seconds, privacy mode is turned off and reported as failed.
 loads there as root (`agent.plist:10-15`) and a terminal got the process owner's shell
 (`connection.rs:10727-10731`). It is refused at login and again where the launch authority is chosen.
 
-**Tests.** In the verifier VM, `--named-tests` compiled the library at `ec92003d` with Rust 1.75 and
-`linux-pkg-config,unix-file-copy-paste`, and 56 tests passed; four `config_it` tests passed at `f7faec96`. The
-logs are in `evidence/session-policy/` on the SSD. The corrections of the review came later, and their tests
-have not run yet: the user switch and the silent service through the code that macOS runs, the end of the
-silence in the session loop, the device that each audio service requests, and the release of a call's lease.
+**Tests.** In the verifier VM, `--named-tests` compiled the library at `8edb94d5` with Rust 1.75 and
+`linux-pkg-config,unix-file-copy-paste`, and 61 tests passed, as did four `config_it` tests. The logs are in
+`evidence/session-policy/` on the SSD. The user switch and the silent service run through the code that macOS
+uses to apply a renewal, with a simulated console owner and clock.
 Not compiled: Windows, macOS, Android and the Flutter feature. The Windows and macOS recorder, the macOS
 terminal refusal, and the reading of the Windows transition flag outside a test are therefore supported by
 reasoning only, and so is privacy mode itself, which Linux does not have.

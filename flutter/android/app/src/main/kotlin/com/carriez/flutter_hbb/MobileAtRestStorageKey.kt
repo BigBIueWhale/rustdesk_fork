@@ -1,7 +1,6 @@
 package com.carriez.flutter_hbb
 
 import android.content.Context
-import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
@@ -92,15 +91,13 @@ object MobileAtRestStorageKey {
 
     private fun createWrappingKey(keyStore: KeyStore): SecretKey {
         check(!keyStore.containsAlias(WRAPPING_KEY_ALIAS)) { "Android wrapping-key alias is occupied" }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            try {
-                return generateWrappingKey(strongBox = true)
-            } catch (e: Exception) {
-                if (e !is StrongBoxUnavailableException || keyStore.containsAlias(WRAPPING_KEY_ALIAS)) {
-                    throw e
-                }
-                Log.i(TAG, "StrongBox AndroidKeyStore key unavailable; using ordinary AndroidKeyStore", e)
+        try {
+            return generateWrappingKey(strongBox = true)
+        } catch (e: Exception) {
+            if (e !is StrongBoxUnavailableException || keyStore.containsAlias(WRAPPING_KEY_ALIAS)) {
+                throw e
             }
+            Log.i(TAG, "StrongBox AndroidKeyStore key unavailable; using ordinary AndroidKeyStore", e)
         }
         check(!keyStore.containsAlias(WRAPPING_KEY_ALIAS)) { "Android wrapping-key alias is occupied" }
         return generateWrappingKey(strongBox = false)
@@ -120,11 +117,9 @@ object MobileAtRestStorageKey {
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setRandomizedEncryptionRequired(true)
             .setUserAuthenticationRequired(false)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            builder.setUnlockedDeviceRequired(false)
-            if (strongBox) {
-                builder.setIsStrongBoxBacked(true)
-            }
+            .setUnlockedDeviceRequired(false)
+        if (strongBox) {
+            builder.setIsStrongBoxBacked(true)
         }
         keyGenerator.init(builder.build())
         return keyGenerator.generateKey()

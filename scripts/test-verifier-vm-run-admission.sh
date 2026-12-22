@@ -18,7 +18,7 @@ cleanup() {
         --remove-private-root "$workspace" --expected-identity "$workspace_id" \
         || status=1
     if [ "$status" -eq 0 ] && [ "$success" -eq 1 ]; then
-        printf 'VERIFIER_VM_RUN_ADMISSION=pass retained=refused file=refused symlink=refused lock=refused unsafe=refused concurrent=16 winners=1 cross_root_marker=refused active_lock=retained engine_capsule=refused cleanup=joined\n'
+        printf 'VERIFIER_VM_RUN_ADMISSION=pass retained=refused file=refused symlink=refused lock=refused unsafe=refused concurrent=16 winners=1 overlap=2 writer=alone cross_root_marker=refused active_lock=retained engine_capsule=refused cleanup=joined\n'
     fi
     exit "$status"
 }
@@ -34,6 +34,12 @@ for entry in smoke-verifier-vm-authority online-fetch-vm; do
         END { if (found != 1 || copy) exit 1 }
     ' "$SCRIPT_DIR/$entry.sh" >"$workspace/$entry.function.sh"
 done
+/usr/bin/awk '
+    /^vm_run_is_live\(\) \{$/ { found++; copy = 1 }
+    copy { print; if ($0 == "}") copy = 0 }
+    END { if (found != 1 || copy) exit 1 }
+' "$SCRIPT_DIR/vm-transient-storage.sh" >>"$workspace/smoke-verifier-vm-authority.function.sh"
+/usr/bin/mkdir -m 0700 -- "$workspace/queue"
 /usr/bin/awk '
     /^capture_listeners\(\) \{$/ { found++; copy = 1 }
     copy { print; if ($0 == "}") copy = 0 }
@@ -341,6 +347,8 @@ shared_root() {
     esac
 }
 
+# WRITES=1 stands for a verifier run that publishes the boot cache. HOLD names a file: the
+# caller keeps its reservation until that file exists.
 invoke() {
     local inputs=${5:-}
     if [ -z "$inputs" ]; then
@@ -363,6 +371,12 @@ invoke() {
         FLUTTER_APP_STATE_ROOT=${4:-}
         FLUTTER_ENGINE_STATE_ROOT=${4:-}
         FLUTTER_APP_BUILD_ONLY=${5:-0}
+        VM_WRITES_INPUTS=$7
+        VM_QUEUE_ROOT=$8
+        ticket=$(/usr/bin/mktemp "$VM_QUEUE_ROOT/ticket.XXXXXXXXXX")
+        VM_RUN_NAME=run.${ticket##*.}
+        exec {ticket_descriptor}<>"$ticket"
+        /usr/bin/flock --exclusive --nonblock "$ticket_descriptor"
         reserve_verifier_run
         [ -n "$RUN_ADMISSION_FD" ] \
             && [ "/proc/$$/fd/$RUN_ADMISSION_FD" -ef "$INPUT_ROOT" ] \
@@ -370,6 +384,11 @@ invoke() {
         exec {probe_descriptor}<"$INPUT_ROOT"
         if /usr/bin/flock --exclusive --nonblock "$probe_descriptor"; then
             fail "shared run-admission lock was released before the run"
+        fi
+        if [ -n "$9" ]; then
+            printf "%s %s\n" "$RUN" "$RUN_ID"
+            until [ -e "$9" ]; do /usr/bin/sleep 0.02; done
+            exit 0
         fi
         exec {RUN_ADMISSION_FD}<&-
         exec {probe_descriptor}<&-
@@ -380,7 +399,8 @@ invoke() {
             fi
         done
         printf "%s %s\n" "$RUN" "$RUN_ID"
-    ' run-admission "$function_file" "$1" "${2:-authority-smoke}" "${3:-}" "${4:-0}" "$inputs"
+    ' run-admission "$function_file" "$1" "${2:-authority-smoke}" "${3:-}" "${4:-0}" "$inputs" \
+        "${WRITES:-0}" "$workspace/queue" "${HOLD:-}"
 }
 
 retire_run() {
@@ -408,7 +428,9 @@ run_admission_cases() {
     local entry=$1 scope=$workspace/$1
     local function_file=$workspace/$1.function.sh
     local root result run run_id kind capsule lock_fd index pid winners
+    local busy='another verifier run is active or reserving'
     local -a pids
+    [ "$entry" = online-fetch-vm ] || busy='another run is changing or using the shared verifier inputs'
     /usr/bin/mkdir -m 0700 -- "$scope"
     root=$scope/retained
     /usr/bin/mkdir -m 0700 -- "$root"
@@ -465,9 +487,15 @@ run_admission_cases() {
 
     root=$scope/locked
     /usr/bin/mkdir -m 0700 -- "$root"
-    exec {lock_fd}<"$root"
+    # The verifier launcher locks the shared inputs, the acquisition launcher also its own root.
+    if [ "$entry" = smoke-verifier-vm-authority ]; then
+        /usr/bin/mkdir -m 0700 -- "$(shared_root "$root")"
+        exec {lock_fd}<"$(shared_root "$root")"
+    else
+        exec {lock_fd}<"$root"
+    fi
     /usr/bin/flock --exclusive --nonblock "$lock_fd"
-    require_refusal "$root" 'another verifier run is active or reserving'
+    require_refusal "$root" "$busy"
     [ -z "$(/usr/bin/find "$root" -mindepth 1 -maxdepth 1 -print -quit)" ]
     exec {lock_fd}<&-
 
@@ -480,7 +508,7 @@ run_admission_cases() {
     /usr/bin/mkdir -m 0700 -- "$root"
     pids=()
     for index in $(/usr/bin/seq 1 16); do
-        invoke "$root" >"$scope/concurrent.$index.out" \
+        WRITES=1 invoke "$root" >"$scope/concurrent.$index.out" \
             2>"$scope/concurrent.$index.err" &
         pids+=("$!")
     done
@@ -505,7 +533,7 @@ run_admission_cases() {
             [ ! -s "$scope/concurrent.$index.err" ]
         else
             /usr/bin/grep -Eq \
-                'earlier verifier run remains|another verifier run is active or reserving' \
+                "earlier verifier run remains|$busy" \
                 "$scope/concurrent.$index.err"
         fi
     done
@@ -530,6 +558,42 @@ run_id=${result##* }
 function_file=$workspace/smoke-verifier-vm-authority.function.sh
 require_refusal "$direct" 'earlier verifier run remains' authority-smoke '' 0 "$shared"
 retire_run "$run" "$run_id" "$shared"
+# Two live verifier runs overlap; neither a run that writes the shared inputs nor the
+# acquisition launcher starts beside them, and no run starts beside such a writer.
+hold_run() {
+    local label=$1
+    HOLD=$workspace/finish.$label invoke "$direct" authority-smoke '' 0 "$shared" >"$workspace/held.$label" &
+    pids+=("$!")
+    for _ in $(/usr/bin/seq 1 250); do
+        [ -s "$workspace/held.$label" ] && return 0
+        /usr/bin/sleep 0.02
+    done
+    printf 'VERIFIER_VM_OVERLAP_FAILURE run=%s\n' "$label" >&2
+    exit 1
+}
+release_run() {
+    : >"$workspace/finish.$1"
+    wait "$2"
+    result=$(/usr/bin/cat -- "$workspace/held.$1")
+    retire_run "${result% *}" "${result##* }" "$shared"
+}
+smoke_function=$workspace/smoke-verifier-vm-authority.function.sh
+function_file=$smoke_function
+pids=()
+hold_run first
+hold_run second
+[ "$(/usr/bin/find "$direct" "$shared" -mindepth 1 -maxdepth 1 -name 'run.*' | /usr/bin/wc -l)" -eq 4 ]
+WRITES=1 require_refusal "$direct" 'another run is changing or using' authority-smoke '' 0 "$shared"
+function_file=$workspace/online-fetch-vm.function.sh
+require_refusal "$shared/online-fetch-runs" 'another verifier run is active or reserving' authority-smoke '' 0 "$shared"
+function_file=$smoke_function
+release_run first "${pids[0]}"
+release_run second "${pids[1]}"
+pids=()
+WRITES=1 hold_run writer
+require_refusal "$direct" 'another run is changing or using' authority-smoke '' 0 "$shared"
+release_run writer "${pids[0]}"
+
 pids=()
 for index in $(/usr/bin/seq 1 16); do
     if [ $((index % 2)) -eq 1 ]; then
@@ -539,7 +603,7 @@ for index in $(/usr/bin/seq 1 16); do
         function_file=$workspace/online-fetch-vm.function.sh
         root=$shared/online-fetch-runs
     fi
-    invoke "$root" authority-smoke '' 0 "$shared" >"$shared/concurrent.$index.out" \
+    WRITES=1 invoke "$root" authority-smoke '' 0 "$shared" >"$shared/concurrent.$index.out" \
         2>"$shared/concurrent.$index.err" &
     pids+=("$!")
 done
@@ -564,7 +628,7 @@ for index in $(/usr/bin/seq 1 16); do
         retire_run "$run" "$run_id" "$shared"
     else
         /usr/bin/grep -Eq \
-            'earlier verifier run remains|another verifier run is active or reserving' \
+            'earlier verifier run remains|another verifier run is active or reserving|another run is changing or using' \
             "$shared/concurrent.$index.err"
     fi
 done

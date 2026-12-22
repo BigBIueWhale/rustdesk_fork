@@ -12,7 +12,7 @@ case "$1" in
     purge)
         deb-systemd-helper purge "$unit" >/dev/null
         update-rc.d "$service" remove >/dev/null
-        rm -rf -- /root/.config/RustDesk /root/.config/rustdesk
+        rm -rf -- /root/.config/RustDesk /root/.config/rustdesk /run/rustdesk
         ;;
 esac
 

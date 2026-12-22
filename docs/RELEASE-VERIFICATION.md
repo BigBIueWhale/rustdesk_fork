@@ -76,5 +76,20 @@ authenticated artifact hash remains the release content trust anchor. These chec
 artifact identity and integrity. Native functionality, installed-service authorization and the
 other release acceptance requirements remain tracked in [HARDENING_STATUS.md](../HARDENING_STATUS.md).
 
+## Package Versions
+
+The system uses the version inside a package, not its file name, to decide whether the package is an update.
+[`VERSIONING.md`](./VERSIONING.md#package-versions) gives the value for each fork version. The release build
+checks that every package carries it. To read it yourself:
+
+```sh
+dpkg-deb --field rustdesk-x86_64.deb Version
+aapt2 dump badging rustdesk-arm64.apk | head -n 1
+```
+
+After installation, `rustdesk --fork-version` prints the installed fork version. On Windows, run
+`& "$env:ProgramFiles\RustDesk\RustDesk.exe" --fork-version | Out-String` in PowerShell. These versions do not
+authenticate a package; only the verification above does.
+
 Tool references: [GNU checksum options](https://www.gnu.org/software/coreutils/manual/coreutils.html#cksum-common-options),
 [Android apksigner](https://developer.android.com/tools/apksigner).

@@ -212,7 +212,7 @@ void main() {
     final releaseDispatch = Completer<void>();
     var duplicateRan = false;
 
-    final first = state.runCommand(() async {
+    final first = state.runStart((attempt) async {
       preflightEntered.complete();
       await releasePreflight.future;
       dispatchEntered.complete();
@@ -223,7 +223,7 @@ void main() {
     expect(state.commandInFlight, isTrue);
     expect(state.observedRunning, isFalse);
     expect(
-      await state.runCommand(() async {
+      await state.runStart((_) async {
         duplicateRan = true;
       }),
       isFalse,
@@ -234,7 +234,7 @@ void main() {
     await dispatchEntered.future;
     expect(state.commandInFlight, isTrue);
     expect(
-      await state.runCommand(() async {
+      await state.runStart((_) async {
         duplicateRan = true;
       }),
       isFalse,
@@ -247,6 +247,26 @@ void main() {
     expect(await first, isTrue);
     expect(state.commandInFlight, isFalse);
     expect(state.observedRunning, isTrue);
+
+    // Only a Stop takes over from a start that still waits.
+    final waiting = Completer<void>();
+    late final AndroidStartAttempt attempt;
+    final cancelled = state.runStart((started) async {
+      attempt = started;
+      await waiting.future;
+    });
+    expect(attempt.isCancelled, isFalse);
+    final releaseStop = Completer<void>();
+    final stop = state.runStop(() => releaseStop.future);
+    expect(attempt.isCancelled, isTrue);
+    expect(await state.runStop(() async {}), isFalse);
+    expect(await state.runStart((_) async {}), isFalse);
+    waiting.complete();
+    expect(await cancelled, isFalse);
+    expect(state.commandInFlight, isTrue);
+    releaseStop.complete();
+    expect(await stop, isTrue);
+    expect(state.commandInFlight, isFalse);
   });
 
   test('Android service command failure releases only the command latch',
@@ -255,7 +275,7 @@ void main() {
     state.observeRunning(true);
 
     await expectLater(
-      state.runCommand(() async {
+      state.runStart((_) async {
         throw StateError('expected command failure');
       }),
       throwsStateError,
@@ -263,7 +283,7 @@ void main() {
 
     expect(state.commandInFlight, isFalse);
     expect(state.observedRunning, isTrue);
-    expect(await state.runCommand(() async {}), isTrue);
+    expect(await state.runStart((_) async {}), isTrue);
     expect(state.observeRunning(false), isTrue);
     expect(state.observeRunning(false), isFalse);
     expect(state.observedRunning, isFalse);

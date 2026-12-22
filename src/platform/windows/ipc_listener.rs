@@ -166,7 +166,7 @@ fn parse_descriptor(sddl: &str) -> ResultType<WindowsSensitiveSecurityDescriptor
     Ok(WindowsSensitiveSecurityDescriptor(descriptor))
 }
 
-pub(super) fn create_instance(
+fn create_instance(
     path: &str,
     sddl: &str,
     first: bool,

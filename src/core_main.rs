@@ -533,14 +533,6 @@ pub fn core_main() -> Option<Vec<String>> {
         // R-X4: the `--set-id` (rendezvous-ID change), `--config` (trust-anchor +
         // server adoption), `--assign`, and `--deploy` account/control-plane CLI
         // paths are excised from this serverless direct-IP fork.
-        } else if args[0] == "--password-from" {
-            #[cfg(windows)]
-            std::process::exit(match args.get(1) {
-                Some(name) if args.len() == 2 => crate::platform::windows::elevated_password::run(name),
-                _ => 2,
-            });
-            #[cfg(not(windows))]
-            return None;
         } else if args[0] == "--option" {
             if args.len() != 2 && args.len() != 3 {
                 eprintln!("usage: rustdesk --option <name> [<value>]");

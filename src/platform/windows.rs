@@ -151,7 +151,6 @@ use windows_service::{
 };
 use winreg::{enums::*, RegKey};
 
-pub(crate) mod elevated_password;
 mod ipc_listener;
 mod port_reservation;
 mod server_page;

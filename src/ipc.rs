@@ -104,8 +104,7 @@ use ipc_auth::{
 pub(crate) use ipc_auth::{
     authenticate_windows_sensitive_pipe_server, authorize_windows_sensitive_pipe_client,
     authorize_windows_service_control_requester, authorize_windows_service_credential_requester,
-    ensure_windows_ipc_server_matches_current, ensure_windows_password_pipe_is_ours,
-    ensure_windows_service_main_server_pid, windows_user_sid,
+    ensure_windows_ipc_server_matches_current, ensure_windows_service_main_server_pid,
     preauthorize_windows_sensitive_pipe_client, windows_ipc_admits_logged_on_user,
     windows_ipc_listener_sddl, windows_named_pipe_client_access_mask,
     windows_sensitive_pipe_security, WindowsSensitivePipeClientProof, WindowsSensitivePipeSecurity,
@@ -7411,9 +7410,6 @@ fn set_windows_service_owned_unattended_password(
     // indeterminate buffered-pipe write and enter the admitted-operation
     // recovery loop even though this image can never be authorized.
     crate::platform::windows::require_current_exe_is_fixed_service_runtime()?;
-    if !crate::platform::windows::is_elevated(None)? {
-        return crate::platform::windows::elevated_password::change(&v);
-    }
     set_windows_service_owned_unattended_password_with_ack(v)
 }
 

@@ -1254,6 +1254,14 @@ class InputModel {
     _keyboardInput.backend.enterOrLeave(sessionId, enter);
   }
 
+  /// The pointer may be in the picture already when another input source takes over.
+  /// Windows and macOS enter the session in Rust.
+  void inputSourceChanged() {
+    if (isLinux && _pointerInsideImage) {
+      _keyboardInput.backend.enterOrLeave(sessionId, true);
+    }
+  }
+
   /// Send mouse movement event with distance in [x] and [y].
   Future<void> moveMouse(double x, double y) async {
     if (!keyboardPerm) return;

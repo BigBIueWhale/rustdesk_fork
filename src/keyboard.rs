@@ -2,23 +2,34 @@
 use crate::flutter;
 #[cfg(target_os = "windows")]
 use crate::platform::windows::{get_char_from_vk, get_unicode_from_vk};
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use crate::common::GrabState;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use enigo::{KeyboardState, ModifierKey, NumLockState};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use hbb_common::log;
 use hbb_common::message_proto::*;
+#[cfg(any(
+    target_os = "windows",
+    target_os = "macos",
+    all(target_os = "linux", feature = "flutter")
+))]
 use hbb_common::SessionID;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use rdev::KeyCode;
 use rdev::{Event, EventType, Key};
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(any(
+    target_os = "windows",
+    target_os = "macos",
+    all(target_os = "linux", feature = "flutter")
+))]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
+#[cfg(not(target_os = "linux"))]
+use std::sync::Arc;
+use std::{collections::HashMap, sync::Mutex};
+
+#[cfg(all(target_os = "linux", any(feature = "flutter", test)))]
+pub(crate) mod grab;
 
 #[cfg(windows)]
 static mut IS_ALT_GR: bool = false;
@@ -32,7 +43,7 @@ const OS_LOWER_MACOS: &str = "macos";
 #[allow(dead_code)]
 const OS_LOWER_ANDROID: &str = "android";
 
-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 static KEYBOARD_HOOKED: AtomicBool = AtomicBool::new(false);
 
 // Track key down state for relative mouse mode exit shortcut.
@@ -69,11 +80,15 @@ pub fn set_relative_mouse_mode_state(active: bool) {
 }
 
 #[cfg(feature = "flutter")]
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 static IS_RDEV_ENABLED: AtomicBool = AtomicBool::new(false);
 
+#[cfg(not(target_os = "linux"))]
 lazy_static::lazy_static! {
     static ref TO_RELEASE: Arc<Mutex<HashMap<Key, Event>>> = Arc::new(Mutex::new(HashMap::new()));
+}
+
+lazy_static::lazy_static! {
     static ref MODIFIERS_STATE: Mutex<HashMap<Key, bool>> = {
         let mut m = HashMap::new();
         m.insert(Key::ShiftLeft, false);
@@ -96,64 +111,20 @@ pub mod client {
     /// Multiple Flutter isolates (one per session window) call
     /// `change_grab_status(Run/Wait)` concurrently. Without serialization a
     /// stale `Wait` from session A can clobber session B's freshly acquired
-    /// grab on any desktop OS.
-    ///
-    /// Windows and macOS are less susceptible in practice because the Flutter
-    /// side triggers `enterView` only after a mouse click inside the window,
-    /// but we cannot rely on that. On Linux/X11, `XGrabKeyboard` can also
-    /// cause a focus-change feedback loop (~10 Hz), so `last_grab` debounces
-    /// spurious `Wait` events that arrive shortly after a `Run`.
+    /// grab. Linux has its own owner in `keyboard::grab`.
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     #[derive(Default)]
     struct GrabOwnerState {
         owner: Option<SessionID>,
-        last_grab: Option<std::time::Instant>,
-        /// True while a deferred-release thread is in flight. Prevents
-        /// spawning redundant threads during the X11 feedback loop.
-        deferred_pending: bool,
     }
 
-    /// How long after a grab acquisition we suppress Wait from the same session.
-    /// Must exceed one full X11 feedback cycle (~100 ms: 50 ms enable + 50 ms disable).
-    #[cfg(target_os = "linux")]
-    const GRAB_DEBOUNCE_MS: u128 = 300;
-
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     lazy_static::lazy_static! {
         static ref IS_GRAB_STARTED: Arc<Mutex<bool>> = Arc::new(Mutex::new(false));
         static ref GRAB_STATE: Arc<Mutex<GrabOwnerState>> = Arc::new(Mutex::new(GrabOwnerState::default()));
     }
 
-    #[cfg(target_os = "linux")]
-    lazy_static::lazy_static! {
-        static ref GRAB_OP_LOCK: Mutex<()> = Mutex::new(());
-    }
-
-    #[cfg(target_os = "linux")]
-    fn apply_run_grab_if_owner(session_id: SessionID, disable_first: bool) {
-        let _lock = GRAB_OP_LOCK.lock().unwrap();
-        let gs = GRAB_STATE.lock().unwrap();
-        if gs.owner != Some(session_id) {
-            return;
-        }
-        drop(gs);
-        if disable_first {
-            log::debug!("[grab] handoff: disable_grab before re-grab");
-            rdev::disable_grab();
-        }
-        rdev::enable_grab();
-    }
-
-    #[cfg(target_os = "linux")]
-    fn disable_grab_if_released() {
-        let _lock = GRAB_OP_LOCK.lock().unwrap();
-        let should_disable = {
-            let gs = GRAB_STATE.lock().unwrap();
-            gs.owner.is_none() && gs.last_grab.is_none()
-        };
-        if should_disable {
-            rdev::disable_grab();
-        }
-    }
-
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     pub fn start_grab_loop() {
         let mut lock = IS_GRAB_STARTED.lock().unwrap();
         if *lock {
@@ -163,7 +134,7 @@ pub mod client {
         *lock = true;
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     pub fn change_grab_status(state: GrabState, keyboard_mode: &str, session_id: SessionID) {
         #[cfg(feature = "flutter")]
         if !IS_RDEV_ENABLED.load(Ordering::SeqCst) {
@@ -172,10 +143,6 @@ pub mod client {
         // Serialize transitions so a stale `Wait` from a previous owner cannot
         // clobber a fresh `Run` from a different session window.
         let mut release_after_unlock = None;
-        #[cfg(target_os = "linux")]
-        let mut run_grab_after_unlock = None;
-        #[cfg(target_os = "linux")]
-        let mut disable_after_unlock = false;
         let mut gs = GRAB_STATE.lock().unwrap();
         match state {
             GrabState::Ready => {}
@@ -183,18 +150,9 @@ pub mod client {
                 #[cfg(windows)]
                 update_grab_get_key_name(keyboard_mode);
 
-                // Idempotent: if this session already owns the grab, just
-                // refresh the debounce timer (proves the session is still
-                // actively focused) and skip the actual grab call.
+                // Idempotent: this session already owns the grab.
                 if gs.owner == Some(session_id) {
-                    gs.last_grab = Some(std::time::Instant::now());
-                    // Reset so the next Wait can spawn a fresh deferred-release
-                    // timer with an up-to-date snapshot of last_grab.
-                    gs.deferred_pending = false;
-                    log::debug!(
-                        "[grab] Run({}): already owner, refresh debounce",
-                        session_id
-                    );
+                    log::debug!("[grab] Run({}): already owner", session_id);
                     return;
                 }
 
@@ -206,20 +164,8 @@ pub mod client {
                     keyboard_mode,
                 );
 
-                #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
                 KEYBOARD_HOOKED.store(true, Ordering::SeqCst);
-
-                #[cfg(target_os = "linux")]
-                let had_owner = gs.owner.is_some();
                 gs.owner = Some(session_id);
-                gs.last_grab = Some(std::time::Instant::now());
-                // Invalidate any in-flight deferred release from the previous
-                // owner so it cannot suppress a fresh timer for the new owner.
-                gs.deferred_pending = false;
-                #[cfg(target_os = "linux")]
-                {
-                    run_grab_after_unlock = Some(had_owner);
-                }
             }
             GrabState::Wait => {
                 // Drop stale `Wait` events that do not correspond to the
@@ -235,98 +181,25 @@ pub mod client {
                     return;
                 }
 
-                // Debounce: on Linux/X11, XGrabKeyboard causes a focus-change
-                // feedback loop (grab -> PointerExit -> ungrab -> PointerEnter ->
-                // grab -> ...). Suppress Wait if the grab was acquired recently
-                // by this same session -- it is X11 feedback, not a real leave.
-                // A deferred release is scheduled so that a genuine leave within
-                // the debounce window is not permanently lost.
-                #[cfg(target_os = "linux")]
-                if let Some(t) = gs.last_grab {
-                    let elapsed = t.elapsed().as_millis();
-                    if elapsed < GRAB_DEBOUNCE_MS {
-                        if !gs.deferred_pending {
-                            log::debug!(
-                                "[grab] Wait({}): debounced ({}ms < {}ms), scheduling deferred release",
-                                session_id, elapsed, GRAB_DEBOUNCE_MS,
-                            );
-                            gs.deferred_pending = true;
-                            let remaining = (GRAB_DEBOUNCE_MS - elapsed) as u64 + 50;
-                            let snapshot = gs.last_grab;
-                            let mode = keyboard_mode.to_string();
-                            std::thread::spawn(move || {
-                                std::thread::sleep(std::time::Duration::from_millis(remaining));
-                                let release_keys = {
-                                    let mut gs = GRAB_STATE.lock().unwrap();
-                                    // Release only if no new Run has refreshed the grab since.
-                                    if gs.owner == Some(session_id) && gs.last_grab == snapshot {
-                                        let to_release = take_remote_keys();
-                                        gs.deferred_pending = false;
-                                        log::debug!(
-                                            "[grab] Wait({}): deferred release",
-                                            session_id
-                                        );
-                                        KEYBOARD_HOOKED.store(false, Ordering::SeqCst);
-                                        gs.owner = None;
-                                        gs.last_grab = None;
-                                        Some(to_release)
-                                    } else {
-                                        log::debug!(
-                                            "[grab] Wait({}): deferred release cancelled (grab refreshed)",
-                                            session_id,
-                                        );
-                                        None
-                                    }
-                                };
-                                if let Some(to_release) = release_keys {
-                                    disable_grab_if_released();
-                                    release_remote_keys_for_events(&mode, to_release);
-                                }
-                            });
-                        } else {
-                            log::debug!(
-                                "[grab] Wait({}): debounced, deferred release already pending",
-                                session_id,
-                            );
-                        }
-                        return;
-                    }
-                }
-
                 log::debug!("[grab] Wait({}): releasing grab", session_id);
 
                 #[cfg(windows)]
                 rdev::set_get_key_unicode(false);
 
-                #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
                 KEYBOARD_HOOKED.store(false, Ordering::SeqCst);
 
                 gs.owner = None;
-                gs.last_grab = None;
-                gs.deferred_pending = false;
                 release_after_unlock = Some(take_remote_keys());
-                #[cfg(target_os = "linux")]
-                {
-                    disable_after_unlock = true;
-                }
             }
             GrabState::Exit => {}
         }
         drop(gs);
-        #[cfg(target_os = "linux")]
-        {
-            if disable_after_unlock {
-                disable_grab_if_released();
-            }
-            if let Some(disable_first) = run_grab_after_unlock {
-                apply_run_grab_if_owner(session_id, disable_first);
-            }
-        }
         if let Some(to_release) = release_after_unlock {
             release_remote_keys_for_events(keyboard_mode, to_release);
         }
     }
 
+    #[cfg(not(target_os = "linux"))]
     pub fn process_event(keyboard_mode: &str, event: &Event, lock_modes: Option<i32>) {
         let keyboard_mode = get_keyboard_mode_enum(keyboard_mode);
         if is_long_press(&event) {
@@ -445,7 +318,7 @@ static mut IS_0X021D_DOWN: bool = false;
 #[cfg(target_os = "macos")]
 static mut IS_LEFT_OPTION_DOWN: bool = false;
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn get_keyboard_mode() -> String {
     #[cfg(feature = "flutter")]
     if let Some(session) = flutter::get_cur_session() {
@@ -500,9 +373,8 @@ fn is_exit_relative_mouse_shortcut(key: Key) -> bool {
 /// Note: This is Flutter-only. Sciter client does not support relative mouse mode.
 #[cfg(feature = "flutter")]
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-fn notify_exit_relative_mouse_mode() {
-    let session_id = flutter::get_cur_session_id();
-    flutter::push_session_event(&session_id, "exit_relative_mouse_mode", vec![]);
+fn notify_exit_relative_mouse_mode(session_id: &SessionID) {
+    flutter::push_session_event(session_id, "exit_relative_mouse_mode", vec![]);
 }
 
 /// Handle relative mouse mode shortcuts in the rdev grab loop.
@@ -510,14 +382,14 @@ fn notify_exit_relative_mouse_mode() {
 #[cfg(feature = "flutter")]
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 #[inline]
-fn can_exit_relative_mouse_mode_from_grab_loop() -> bool {
+fn can_exit_relative_mouse_mode_from_grab_loop(session_id: &SessionID) -> bool {
     // Only process exit shortcuts when relative mouse mode is actually active.
     // This prevents blocking Ctrl+Alt (or Cmd+G) when not in relative mouse mode.
     if !RELATIVE_MOUSE_MODE_ACTIVE.load(Ordering::SeqCst) {
         return false;
     }
 
-    let Some(session) = flutter::get_cur_session() else {
+    let Some(session) = flutter::sessions::get_session_by_session_id(session_id) else {
         return false;
     };
 
@@ -542,11 +414,7 @@ fn can_exit_relative_mouse_mode_from_grab_loop() -> bool {
 #[cfg(feature = "flutter")]
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 #[inline]
-fn should_block_relative_mouse_shortcut(key: Key, is_press: bool) -> bool {
-    if !KEYBOARD_HOOKED.load(Ordering::SeqCst) {
-        return false;
-    }
-
+fn should_block_relative_mouse_shortcut(session_id: &SessionID, key: Key, is_press: bool) -> bool {
     // Determine which key to track for key-up blocking based on platform
     #[cfg(target_os = "macos")]
     let is_tracked_key = key == Key::KeyG;
@@ -565,14 +433,14 @@ fn should_block_relative_mouse_shortcut(key: Key, is_press: bool) -> bool {
     // - Windows/Linux: Ctrl+Alt
     // Guard it to supported/eligible sessions to avoid blocking the chord unexpectedly.
     if is_exit_relative_mouse_shortcut(key) {
-        if !can_exit_relative_mouse_mode_from_grab_loop() {
+        if !can_exit_relative_mouse_mode_from_grab_loop(session_id) {
             return false;
         }
         if is_press {
             // Only trigger exit on transition from "not pressed" to "pressed".
             // This prevents retriggering on OS key-repeat.
             if !EXIT_SHORTCUT_KEY_DOWN.swap(true, Ordering::SeqCst) {
-                notify_exit_relative_mouse_mode();
+                notify_exit_relative_mouse_mode(session_id);
             }
         }
         return true;
@@ -581,9 +449,9 @@ fn should_block_relative_mouse_shortcut(key: Key, is_press: bool) -> bool {
     false
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn start_grab_loop() {
     std::env::set_var("KEYBOARD_ONLY", "y");
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
     std::thread::spawn(move || {
         let try_handle_keyboard = move |event: Event, key: Key, is_press: bool| -> Option<Event> {
             // fix #2211：CAPS LOCK don't work
@@ -595,7 +463,13 @@ fn start_grab_loop() {
             let _code = event.platform_code as KeyCode;
 
             #[cfg(feature = "flutter")]
-            if should_block_relative_mouse_shortcut(key, is_press) {
+            if KEYBOARD_HOOKED.load(Ordering::SeqCst)
+                && should_block_relative_mouse_shortcut(
+                    &flutter::get_cur_session_id(),
+                    key,
+                    is_press,
+                )
+            {
                 return None;
             }
 
@@ -654,35 +528,13 @@ fn start_grab_loop() {
             log::error!("rdev Error: {:?}", error)
         }
     });
-
-    #[cfg(target_os = "linux")]
-    if let Err(err) = rdev::start_grab_listen(move |event: Event| match event.event_type {
-        EventType::KeyPress(key) | EventType::KeyRelease(key) => {
-            let is_press = matches!(event.event_type, EventType::KeyPress(_));
-            if let Key::Unknown(_) = key {
-                log::error!("Unsupported key from keyboard capture");
-            } else {
-                #[cfg(feature = "flutter")]
-                if should_block_relative_mouse_shortcut(key, is_press) {
-                    return None;
-                }
-                client::process_event(&get_keyboard_mode(), &event, None);
-            }
-            None
-        }
-        _ => Some(event),
-    }) {
-        log::error!("Failed to init rdev grab thread: {:?}", err);
-    };
 }
 
 // #[allow(dead_code)] is ok here. No need to stop grabbing loop.
 #[allow(dead_code)]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn stop_grab_loop() -> Result<(), rdev::GrabError> {
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
     rdev::exit_grab()?;
-    #[cfg(target_os = "linux")]
-    rdev::exit_grab_listen();
     Ok(())
 }
 
@@ -701,26 +553,39 @@ pub fn is_long_press(event: &Event) -> bool {
     return false;
 }
 
+#[cfg(not(target_os = "linux"))]
 fn take_remote_keys() -> HashMap<Key, Event> {
     let mut to_release = TO_RELEASE.lock().unwrap();
     std::mem::take(&mut *to_release)
 }
 
+/// The events that release a key which is still down on the peer.
+#[cfg(any(not(target_os = "linux"), feature = "flutter", test))]
+fn key_release_events(key: Key, mut event: Event) -> Vec<Event> {
+    let mut event_with = |event_type| {
+        event.event_type = event_type;
+        event.clone()
+    };
+    let mut events = vec![event_with(EventType::KeyRelease(key))];
+    // If Alt or AltGr is pressed, we need to send another key stoke to release it.
+    // Because the controlled side may hold the alt state, if local window is switched by [Alt + Tab].
+    if key == Key::Alt || key == Key::AltGr {
+        events.push(event_with(EventType::KeyPress(key)));
+        events.push(event_with(EventType::KeyRelease(key)));
+    }
+    events
+}
+
+#[cfg(not(target_os = "linux"))]
 fn release_remote_keys_for_events(keyboard_mode: &str, to_release: HashMap<Key, Event>) {
-    for (key, mut event) in to_release.into_iter() {
-        event.event_type = EventType::KeyRelease(key);
-        client::process_event(keyboard_mode, &event, None);
-        // If Alt or AltGr is pressed, we need to send another key stoke to release it.
-        // Because the controlled side may hold the alt state, if local window is switched by [Alt + Tab].
-        if key == Key::Alt || key == Key::AltGr {
-            event.event_type = EventType::KeyPress(key);
-            client::process_event(keyboard_mode, &event, None);
-            event.event_type = EventType::KeyRelease(key);
+    for (key, event) in to_release {
+        for event in key_release_events(key, event) {
             client::process_event(keyboard_mode, &event, None);
         }
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 #[allow(dead_code)]
 pub fn release_remote_keys(keyboard_mode: &str) {
     // todo!: client quit suddenly, how to release keys?
@@ -910,6 +775,15 @@ fn update_modifiers_state(event: &Event) {
     };
 }
 
+/// No key is down for the next session.
+#[cfg(all(target_os = "linux", any(feature = "flutter", test)))]
+fn forget_modifiers() {
+    for is_down in MODIFIERS_STATE.lock().unwrap().values_mut() {
+        *is_down = false;
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 pub fn event_to_key_events(
     peer: String,
     event: &Event,
@@ -948,6 +822,7 @@ fn event_to_key_events_result(
 
     if track_grab {
         update_modifiers_state(event);
+        #[cfg(not(target_os = "linux"))]
         match event.event_type {
         EventType::KeyPress(key) => {
             TO_RELEASE.lock().unwrap().insert(key, event.clone());
@@ -1547,10 +1422,15 @@ pub mod input_source {
             return;
         }
         let cur_input_source = get_cur_session_input_source();
-        if cur_input_source == CONFIG_INPUT_SOURCE_1 {
-            super::IS_RDEV_ENABLED.store(true, super::Ordering::SeqCst);
+        #[cfg(target_os = "linux")]
+        super::grab::select(cur_input_source == CONFIG_INPUT_SOURCE_1);
+        #[cfg(not(target_os = "linux"))]
+        {
+            if cur_input_source == CONFIG_INPUT_SOURCE_1 {
+                super::IS_RDEV_ENABLED.store(true, super::Ordering::SeqCst);
+            }
+            super::client::start_grab_loop();
         }
-        super::client::start_grab_loop();
     }
 
     pub fn change_input_source(
@@ -1572,6 +1452,13 @@ pub mod input_source {
         }
         set_local_option(CONFIG_OPTION_INPUT_SOURCE.to_string(), input_source)?;
         let input_source = get_cur_session_input_source();
+        // The page knows whether the pointer is in its picture (`InputModel.inputSourceChanged`).
+        #[cfg(target_os = "linux")]
+        {
+            let _ = session_id;
+            super::grab::select(input_source == CONFIG_INPUT_SOURCE_1);
+        }
+        #[cfg(not(target_os = "linux"))]
         if input_source == CONFIG_INPUT_SOURCE_1 {
             // It is ok to start grab loop multiple times.
             super::client::start_grab_loop();

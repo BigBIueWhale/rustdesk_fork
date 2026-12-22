@@ -2333,6 +2333,7 @@ class _KeyboardMenu extends StatelessWidget {
                   try {
                     if (!await stateGlobal.setInputSource(sessionId, v) ||
                         !ffi.isCurrentSessionOwner(sessionId, clientOwnerId)) return;
+                    ffi.inputModel.inputSourceChanged();
                     await ffi.inputModel.updateKeyboardMode();
                   } finally {
                     if (ffi.isCurrentSessionOwner(sessionId, clientOwnerId)) {

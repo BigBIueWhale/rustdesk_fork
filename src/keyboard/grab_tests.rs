@@ -1,0 +1,579 @@
+use super::*;
+use hbb_common::bail;
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    os::unix::net::UnixStream,
+    sync::{mpsc, Arc},
+    time::SystemTime,
+};
+use x11rb_listener::{
+    protocol::xproto::{Screen, Setup},
+    rust_connection::DefaultStream,
+    x11_utils::Serialize,
+};
+
+const A: u8 = 0;
+const B: u8 = 1;
+
+fn id(session: u8) -> SessionID {
+    SessionID::from_u128(session as u128 + 1)
+}
+
+fn key_event(key: Key, is_press: bool) -> Event {
+    Event {
+        time: SystemTime::UNIX_EPOCH,
+        unicode: None,
+        event_type: if is_press {
+            EventType::KeyPress(key)
+        } else {
+            EventType::KeyRelease(key)
+        },
+        platform_code: 0,
+        position_code: 0,
+        usb_hid: 0,
+    }
+}
+
+fn parts(event: &Event) -> (Key, bool) {
+    match event.event_type {
+        EventType::KeyPress(key) => (key, true),
+        EventType::KeyRelease(key) => (key, false),
+        _ => unreachable!(),
+    }
+}
+
+/// What people and windows do, in the order in which it happens.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    Enter(u8),
+    Leave(u8),
+    /// The session ends, and its window says that it left.
+    Close(u8),
+    /// The session ends without another word.
+    Vanish(u8),
+    Down(Key),
+    Up(Key),
+}
+use Step::*;
+
+/// One run of a script. `choices` says at each point where another thread could act whether the
+/// next step of the script happens there.
+struct World<'a> {
+    route: &'a Route,
+    script: Vec<Step>,
+    next: usize,
+    choices: Vec<bool>,
+    depth: usize,
+    now: Instant,
+    refusals: usize,
+    grabbed: bool,
+    alive: [bool; 2],
+    /// Typed while grabbed and not read yet, with the step that typed it.
+    typed: VecDeque<(Event, usize)>,
+    /// The step that typed the key that the thread read last.
+    read: usize,
+    /// Session, key, press, and for a press the step that typed the key.
+    sent: Vec<(u8, Key, bool, usize)>,
+}
+
+impl World<'_> {
+    fn act(&mut self) {
+        let step = self.script[self.next];
+        match step {
+            Enter(session) => self.route.enter(id(session)),
+            Leave(session) => self.route.leave(id(session)),
+            Close(session) => {
+                self.alive[session as usize] = false;
+                self.route.leave(id(session));
+            }
+            Vanish(session) => self.alive[session as usize] = false,
+            Down(key) | Up(key) => {
+                // Otherwise the local desktop gets the key.
+                if self.grabbed {
+                    let event = key_event(key, matches!(step, Down(_)));
+                    self.typed.push_back((event, self.next));
+                }
+            }
+        }
+        self.next += 1;
+    }
+
+    /// A point where the thread can be overtaken.
+    fn race(&mut self) {
+        while self.next < self.script.len() {
+            if self.depth == self.choices.len() {
+                self.choices.push(false);
+            }
+            let act = self.choices[self.depth];
+            self.depth += 1;
+            if !act {
+                return;
+            }
+            self.act();
+        }
+    }
+}
+
+type Shared<'a> = RefCell<World<'a>>;
+
+impl Keyboard for &Shared<'_> {
+    fn grab(&mut self) -> ResultType<bool> {
+        let mut world = self.borrow_mut();
+        world.race();
+        assert!(!world.grabbed);
+        if world.refusals > 0 {
+            world.refusals -= 1;
+            return Ok(false);
+        }
+        world.grabbed = true;
+        Ok(true)
+    }
+
+    fn ungrab(&mut self) -> ResultType<()> {
+        let mut world = self.borrow_mut();
+        world.race();
+        assert!(world.grabbed);
+        world.grabbed = false;
+        world.typed.clear();
+        Ok(())
+    }
+
+    fn next_key(&mut self) -> ResultType<Option<Event>> {
+        let mut world = self.borrow_mut();
+        world.race();
+        let Some((event, step)) = world.typed.pop_front() else {
+            return Ok(None);
+        };
+        world.read = step;
+        Ok(Some(event))
+    }
+
+    fn wait(&mut self, timeout: Option<Duration>) -> ResultType<()> {
+        let mut world = self.borrow_mut();
+        world.race();
+        loop {
+            if world.route.take_change()? || !world.typed.is_empty() {
+                return Ok(());
+            }
+            if let Some(timeout) = timeout {
+                world.now += timeout;
+                return Ok(());
+            }
+            // The thread sleeps. It must have done everything that was asked of it.
+            let (owner, _) = world.route.wanted();
+            assert_eq!(world.grabbed, owner.is_some(), "{:?}", world.script);
+            if world.next == world.script.len() {
+                bail!("nothing is left to do");
+            }
+            world.act();
+        }
+    }
+
+    fn now(&self) -> Instant {
+        self.borrow().now
+    }
+}
+
+impl Sessions for &Shared<'_> {
+    type Session = u8;
+    type Message = (Key, bool, usize);
+
+    fn find(&self, session: SessionID) -> Option<u8> {
+        [A, B]
+            .into_iter()
+            .find(|other| id(*other) == session)
+            .filter(|other| self.borrow().alive[*other as usize])
+    }
+
+    fn intercept(&self, _: SessionID, _: Key, _: bool) -> bool {
+        false
+    }
+
+    fn encode(&self, _: &u8, event: &Event) -> ResultType<Vec<Self::Message>> {
+        let mut world = self.borrow_mut();
+        world.race();
+        let (key, is_press) = parts(event);
+        Ok(vec![(key, is_press, world.read)])
+    }
+
+    fn send(&self, session: &u8, (key, is_press, step): Self::Message) {
+        self.borrow_mut().sent.push((*session, key, is_press, step));
+    }
+}
+
+/// The owner after each step, as the user sees it. The first entry is the start.
+fn owners(script: &[Step]) -> Vec<Option<u8>> {
+    let mut alive = [true; 2];
+    let mut owner = None;
+    let mut owners = vec![owner];
+    for step in script {
+        match *step {
+            Enter(session) if alive[session as usize] => owner = Some(session),
+            Leave(session) if owner == Some(session) => owner = None,
+            Close(session) => {
+                alive[session as usize] = false;
+                if owner == Some(session) {
+                    owner = None;
+                }
+            }
+            Vanish(session) => alive[session as usize] = false,
+            _ => {}
+        }
+        owners.push(owner);
+    }
+    owners
+}
+
+fn check(world: &World) {
+    let owners = owners(&world.script);
+    let mut down: Vec<(u8, Key)> = Vec::new();
+    for (session, key, is_press, step) in &world.sent {
+        let entry = (*session, *key);
+        let position = down.iter().position(|other| *other == entry);
+        if *is_press {
+            down.push(entry);
+            // Whoever gets the key has the keyboard when it is typed or later, so nobody gets
+            // one that was typed after the pointer left for good.
+            assert!(
+                owners[*step..].contains(&Some(*session)),
+                "{session} got {key:?} of step {step} in {:?}: {:?}",
+                world.script,
+                world.sent
+            );
+        } else {
+            down.remove(position.unwrap_or_else(|| {
+                panic!("stray release in {:?}: {:?}", world.script, world.sent)
+            }));
+        }
+    }
+    // Only the session that still has the keyboard may have a key down.
+    let owner = world.route.wanted().0;
+    for (session, key) in &down {
+        assert_eq!(
+            Some(id(*session)),
+            owner,
+            "{key:?} stays down in {:?}: {:?}",
+            world.script,
+            world.sent
+        );
+    }
+}
+
+/// Runs a script with every order of its steps and the steps of the thread.
+fn explore(script: &[Step], refusals: usize) -> usize {
+    let mut choices = Vec::new();
+    let mut runs = 0;
+    loop {
+        let route = Route::new().unwrap();
+        route.select(true);
+        let world = RefCell::new(World {
+            route: &route,
+            script: script.to_vec(),
+            next: 0,
+            choices,
+            depth: 0,
+            now: Instant::now(),
+            refusals,
+            grabbed: false,
+            alive: [true; 2],
+            typed: VecDeque::new(),
+            read: 0,
+            sent: Vec::new(),
+        });
+        let mut grabber = Grabber::new(&route, &world, &world);
+        while grabber.turn().is_ok() {}
+        check(&world.borrow());
+
+        // The keyboard still works for whoever has it now.
+        let owner = route.wanted().0;
+        let expected = match owner.filter(|id| Sessions::find(&&world, *id).is_some()) {
+            Some(owner) => vec![(owner, true), (owner, false)],
+            None => Vec::new(),
+        };
+        choices = world.borrow().choices.clone();
+        world
+            .borrow_mut()
+            .script
+            .extend([Down(Key::F9), Up(Key::F9)]);
+        while grabber.turn().is_ok() {}
+        let world = world.borrow();
+        check(&world);
+        let got: Vec<_> = world
+            .sent
+            .iter()
+            .filter(|(_, key, _, _)| *key == Key::F9)
+            .map(|(session, _, is_press, _)| (id(*session), *is_press))
+            .collect();
+        assert_eq!(got, expected, "{:?}: {:?}", world.script, world.sent);
+
+        runs += 1;
+        // The next path: the last step that did not happen at its point happens there.
+        loop {
+            match choices.pop() {
+                Some(true) => {}
+                Some(false) => {
+                    choices.push(true);
+                    break;
+                }
+                None => {
+                    println!("{script:?}: {runs} orders");
+                    return runs;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_key_never_reaches_a_session_that_was_left() {
+    use Key::{ControlLeft, KeyX, KeyY};
+    for script in [
+        // The windows hand the pointer over in order, while a key is down.
+        &[Enter(A), Down(KeyX), Leave(A), Enter(B), Up(KeyX), Leave(B)][..],
+        // The new window is faster than the old one.
+        &[Enter(A), Down(ControlLeft), Enter(B), Leave(A), Down(KeyY), Leave(B)],
+        // The pointer crosses an edge back and forth.
+        &[Enter(A), Leave(A), Enter(A), Down(KeyX), Leave(A), Down(KeyY)],
+        &[Enter(A), Enter(B), Enter(A), Leave(B), Down(KeyX), Up(KeyX)],
+        // A session ends while it has the keyboard.
+        &[Enter(A), Down(KeyX), Close(A), Up(KeyX), Enter(B), Down(KeyY)],
+        &[Enter(A), Down(KeyX), Vanish(A), Down(KeyY), Leave(A)],
+        &[Vanish(A), Enter(A), Down(KeyX), Leave(A)],
+    ] {
+        assert!(explore(script, 0) > 1);
+    }
+}
+
+#[test]
+fn a_refused_grab_is_tried_again() {
+    explore(&[Enter(A), Down(Key::KeyX), Up(Key::KeyX)], 3);
+    explore(&[Enter(A), Leave(A), Enter(B), Down(Key::KeyX)], 1);
+}
+
+#[test]
+fn an_unselected_input_source_takes_nothing() {
+    let route = Route::new().unwrap();
+    route.enter(id(A));
+    assert_eq!(route.wanted(), (None, 0));
+    route.select(true);
+    route.enter(id(A));
+    route.select(false);
+    assert_eq!(route.wanted(), (None, 2));
+    route.enter(id(A));
+    assert_eq!(route.wanted(), (None, 2));
+}
+
+#[test]
+fn a_left_alt_key_is_pressed_once_more_and_released() {
+    let events: Vec<_> = key_release_events(Key::Alt, key_event(Key::Alt, true))
+        .iter()
+        .map(parts)
+        .collect();
+    assert_eq!(events, [(Key::Alt, false), (Key::Alt, true), (Key::Alt, false)]);
+    assert_eq!(key_release_events(Key::KeyX, key_event(Key::KeyX, true)).len(), 1);
+}
+
+const GRAB: u8 = 31;
+const UNGRAB: u8 = 32;
+const GET_INPUT_FOCUS: u8 = 43;
+const ROOT: u32 = 0x123;
+
+/// An X11 server that knows only what the grab asks for.
+struct Server {
+    stream: UnixStream,
+    sequence: u16,
+}
+
+impl Server {
+    fn accept(mut stream: UnixStream) -> Self {
+        stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut head = [0; 12];
+        stream.read_exact(&mut head).unwrap();
+        let length = |at: usize| (u16::from_ne_bytes([head[at], head[at + 1]]) as usize + 3) / 4 * 4;
+        stream.read_exact(&mut vec![0; length(6) + length(8)]).unwrap();
+        let mut setup = Setup {
+            status: 1,
+            protocol_major_version: 11,
+            resource_id_base: 0x0040_0000,
+            resource_id_mask: 0x001f_ffff,
+            maximum_request_length: u16::MAX,
+            roots: vec![Screen {
+                root: ROOT,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+        .serialize();
+        let words = ((setup.len() - 8) / 4) as u16;
+        setup[6..8].copy_from_slice(&words.to_ne_bytes());
+        stream.write_all(&setup).unwrap();
+        Self {
+            stream,
+            sequence: 0,
+        }
+    }
+
+    fn request(&mut self) -> u8 {
+        let mut head = [0; 4];
+        self.stream.read_exact(&mut head).unwrap();
+        let words = u16::from_ne_bytes([head[2], head[3]]) as usize;
+        self.stream.read_exact(&mut vec![0; words * 4 - 4]).unwrap();
+        self.sequence += 1;
+        head[0]
+    }
+
+    fn packet(&mut self, kind: u8, detail: u8) {
+        let mut packet = [0; 32];
+        packet[0] = kind;
+        packet[1] = detail;
+        packet[2..4].copy_from_slice(&self.sequence.to_ne_bytes());
+        self.stream.write_all(&packet).unwrap();
+    }
+
+    fn reply(&mut self, detail: u8) {
+        self.packet(1, detail);
+    }
+
+    fn key(&mut self, code: u8, is_press: bool) {
+        self.packet(if is_press { 2 } else { 3 }, code);
+    }
+
+    fn ungrab(&mut self) {
+        assert_eq!(self.request(), UNGRAB);
+        assert_eq!(self.request(), GET_INPUT_FOCUS);
+        self.reply(0);
+    }
+}
+
+struct Peers(mpsc::Sender<(SessionID, Key, bool)>);
+
+impl Sessions for Peers {
+    type Session = SessionID;
+    type Message = (Key, bool);
+
+    fn find(&self, id: SessionID) -> Option<SessionID> {
+        Some(id)
+    }
+
+    fn intercept(&self, _: SessionID, _: Key, _: bool) -> bool {
+        false
+    }
+
+    fn encode(&self, _: &SessionID, event: &Event) -> ResultType<Vec<(Key, bool)>> {
+        Ok(vec![parts(event)])
+    }
+
+    fn send(&self, id: &SessionID, (key, is_press): (Key, bool)) {
+        self.0.send((*id, key, is_press)).unwrap();
+    }
+}
+
+struct Running {
+    route: Arc<Route>,
+    server: Server,
+    peers: mpsc::Receiver<(SessionID, Key, bool)>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl Running {
+    /// The real thread with the real X11 client, on a socket instead of a display.
+    fn start() -> Self {
+        let route = Arc::new(Route::new().unwrap());
+        route.select(true);
+        let (client, server) = UnixStream::pair().unwrap();
+        let (sender, peers) = mpsc::channel();
+        let thread = std::thread::spawn({
+            let route = route.clone();
+            move || {
+                let (stream, _) = DefaultStream::from_unix_stream(client).unwrap();
+                let connection = RustConnection::connect_to_stream(stream, 0).unwrap();
+                let keyboard = X11Keyboard::new(&route, connection, 0, |code, is_press| {
+                    key_event(rdev::linux_key_from_code(code.into()), is_press)
+                })
+                .unwrap();
+                let mut grabber = Grabber::new(&route, keyboard, Peers(sender));
+                while grabber.turn().is_ok() {}
+            }
+        });
+        Self {
+            route,
+            server: Server::accept(server),
+            peers,
+            thread,
+        }
+    }
+
+    fn expect(&self, session: u8, key: Key, is_press: bool) {
+        let got = self.peers.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(got, (id(session), key, is_press));
+    }
+
+    /// The connection ends, and the thread notices it.
+    fn stop(self) {
+        drop(self.server);
+        self.thread.join().unwrap();
+        assert!(self.peers.recv().is_err());
+    }
+}
+
+#[test]
+fn keys_follow_the_pointer_over_an_x11_connection() {
+    const KEY_A: u8 = 38;
+    const KEY_S: u8 = 39;
+    let mut running = Running::start();
+    running.route.enter(id(A));
+    assert_eq!(running.server.request(), GRAB);
+    // Another program has the keyboard at first.
+    running.server.reply(1);
+    assert_eq!(running.server.request(), GRAB);
+    running.server.reply(0);
+    running.server.key(KEY_A, true);
+    running.expect(A, Key::KeyA, true);
+
+    // The key is still down when the pointer moves to the other session.
+    running.route.enter(id(B));
+    running.route.leave(id(A));
+    running.expect(A, Key::KeyA, false);
+    running.server.key(KEY_A, false);
+    running.server.key(KEY_S, true);
+    running.expect(B, Key::KeyS, true);
+    running.server.key(KEY_S, false);
+    running.expect(B, Key::KeyS, false);
+
+    running.route.leave(id(B));
+    // This key arrives after the leave and before the end of the grab.
+    running.server.key(KEY_A, true);
+    running.server.ungrab();
+    running.stop();
+}
+
+#[test]
+fn an_x11_server_that_hangs_delays_no_window() {
+    let mut running = Running::start();
+    running.route.enter(id(A));
+    // From here on the thread waits for an answer.
+    assert_eq!(running.server.request(), GRAB);
+    let mut longest = Duration::ZERO;
+    let started = Instant::now();
+    for round in 0..10_000u32 {
+        let session = id((round % 2) as u8);
+        let call = Instant::now();
+        if round % 3 == 0 {
+            running.route.leave(session);
+        } else {
+            running.route.enter(session);
+        }
+        longest = longest.max(call.elapsed());
+    }
+    let all = started.elapsed();
+    println!("10000 calls took {all:?}, the longest {longest:?}");
+    // One call used to take 50 ms.
+    assert!(all < Duration::from_secs(2), "{all:?}");
+    running.route.enter(id(B));
+    running.route.leave(id(B));
+    running.server.reply(0);
+    running.server.key(38, true);
+    running.server.ungrab();
+    running.stop();
+}

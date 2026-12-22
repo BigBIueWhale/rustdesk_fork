@@ -1,0 +1,572 @@
+//! The keyboard grab of the Linux viewer.
+//!
+//! While the pointer is in a remote picture, all keys belong to that session, also those that the
+//! window manager would take. A window only writes down which session that is and never waits.
+//! One thread does everything else: it owns the X11 connection that holds the grab, reads the
+//! keys and sends them, so none of these steps can overtake another.
+//!
+//! Every change has its own generation. The thread compares it again right before it sends a
+//! key, so a key that is typed after the pointer left never reaches the session that it left.
+//! Whatever is still down there is released first.
+
+use super::{forget_modifiers, key_release_events};
+use hbb_common::{anyhow::anyhow, libc, log, ResultType, SessionID};
+use rdev::{Event, EventType, Key};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::{self, Read, Write},
+    os::fd::{AsRawFd, FromRawFd, RawFd},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+use x11rb_listener::{
+    connection::Connection,
+    protocol::{
+        xproto::{ConnectionExt, GrabMode, GrabStatus, Window},
+        Event as X11Event,
+    },
+    rust_connection::RustConnection,
+    CURRENT_TIME,
+};
+
+#[cfg(test)]
+#[path = "grab_tests.rs"]
+mod tests;
+
+/// The focused window loses its focus with every grab and gets it back afterwards. This limits
+/// how often a pointer that only crosses a picture does that. Nobody gets the keys that are typed
+/// between leaving and the end of this time.
+const MIN_GRAB: Duration = Duration::from_millis(100);
+/// The pause between two attempts while another program, such as an open menu, has the keyboard.
+const GRAB_RETRY: Duration = Duration::from_millis(200);
+
+#[derive(Default)]
+struct Wanted {
+    /// Whether this input source is selected.
+    enabled: bool,
+    session: Option<SessionID>,
+    generation: u64,
+}
+
+/// Which session should have the keyboard. Only the latest wish counts. Both sides hold the lock
+/// for a few assignments, never while they wait for X11, for a peer or for another lock.
+struct Route {
+    wanted: Mutex<Wanted>,
+    /// An eventfd. It is readable from every change until the thread is about to look at it.
+    changed: File,
+}
+
+impl Route {
+    fn new() -> io::Result<Self> {
+        let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            wanted: Mutex::default(),
+            changed: unsafe { File::from_raw_fd(fd) },
+        })
+    }
+
+    fn update(&self, change: impl FnOnce(&mut Wanted)) {
+        {
+            let mut wanted = self.wanted.lock().unwrap();
+            let before = wanted.session;
+            change(&mut wanted);
+            if wanted.session == before {
+                return;
+            }
+            wanted.generation += 1;
+        }
+        if let Err(error) = (&self.changed).write_all(&1u64.to_ne_bytes()) {
+            // A full counter is readable already.
+            if error.kind() != io::ErrorKind::WouldBlock {
+                log::error!("The keyboard grab thread could not be woken: {error}");
+            }
+        }
+    }
+
+    fn select(&self, enabled: bool) {
+        self.update(|wanted| {
+            wanted.enabled = enabled;
+            if !enabled {
+                wanted.session = None;
+            }
+        });
+    }
+
+    fn enter(&self, session: SessionID) {
+        self.update(|wanted| {
+            if wanted.enabled {
+                wanted.session = Some(session);
+            }
+        });
+    }
+
+    /// The leave of a session that has already lost the keyboard to another one changes nothing.
+    fn leave(&self, session: SessionID) {
+        self.update(|wanted| {
+            if wanted.session == Some(session) {
+                wanted.session = None;
+            }
+        });
+    }
+
+    /// Takes the keyboard from a session that turned out to have no use for it.
+    fn revoke(&self, generation: u64) {
+        self.update(|wanted| {
+            if wanted.generation == generation {
+                wanted.session = None;
+            }
+        });
+    }
+
+    fn wanted(&self) -> (Option<SessionID>, u64) {
+        let wanted = self.wanted.lock().unwrap();
+        (wanted.session, wanted.generation)
+    }
+
+    /// Waits until the wish has changed, X11 has something to read or the time is over.
+    fn wait(&self, x11: Option<RawFd>, timeout: Option<Duration>) -> io::Result<()> {
+        let watch = |fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // The kernel skips a negative descriptor.
+        let mut fds = [watch(self.changed.as_raw_fd()), watch(x11.unwrap_or(-1))];
+        let timeout = timeout.map_or(-1, |timeout| {
+            // Rounded up, so that the time is over afterwards.
+            let millis = (timeout.as_nanos() + 999_999) / 1_000_000;
+            libc::c_int::try_from(millis).unwrap_or(libc::c_int::MAX)
+        });
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) } < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+        self.take_change()?;
+        Ok(())
+    }
+
+    /// The caller looks at the wish afterwards, so a change that comes later wakes it again.
+    fn take_change(&self) -> io::Result<bool> {
+        match (&self.changed).read(&mut [0; 8]) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// The local keyboard.
+trait Keyboard {
+    /// Whether the keyboard is ours now. Another program can have it.
+    fn grab(&mut self) -> ResultType<bool>;
+    /// Gives the keyboard back and forgets the keys that were typed before that.
+    fn ungrab(&mut self) -> ResultType<()>;
+    /// The next key that was typed, if there is one.
+    fn next_key(&mut self) -> ResultType<Option<Event>>;
+    /// Waits for a key, a new wish or the end of the time.
+    fn wait(&mut self, timeout: Option<Duration>) -> ResultType<()>;
+    fn now(&self) -> Instant;
+}
+
+/// The remote side of the open windows.
+trait Sessions {
+    type Session;
+    type Message;
+    /// The session of a window, if it still exists and takes keys.
+    fn find(&self, id: SessionID) -> Option<Self::Session>;
+    /// Whether the viewer itself uses this key.
+    fn intercept(&self, id: SessionID, key: Key, is_press: bool) -> bool;
+    /// What to send for a key. This may ask the X11 server.
+    fn encode(&self, session: &Self::Session, event: &Event) -> ResultType<Vec<Self::Message>>;
+    fn send(&self, session: &Self::Session, message: Self::Message);
+}
+
+struct Grabber<'a, K, S: Sessions> {
+    route: &'a Route,
+    keyboard: K,
+    sessions: S,
+    /// The wish that this thread follows at the moment.
+    owner: Option<SessionID>,
+    generation: u64,
+    /// The keys that are down on the peer of `held_by`.
+    held: HashMap<Key, Event>,
+    held_by: Option<S::Session>,
+    grabbed_at: Option<Instant>,
+    refused: bool,
+}
+
+impl<'a, K: Keyboard, S: Sessions> Grabber<'a, K, S> {
+    fn new(route: &'a Route, keyboard: K, sessions: S) -> Self {
+        Self {
+            route,
+            keyboard,
+            sessions,
+            owner: None,
+            generation: 0,
+            held: HashMap::new(),
+            held_by: None,
+            grabbed_at: None,
+            refused: false,
+        }
+    }
+
+    /// Follows the wish, then takes one key or waits.
+    fn turn(&mut self) -> ResultType<()> {
+        self.follow_route();
+        let timeout = self.follow_grab()?;
+        match self.keyboard.next_key()? {
+            Some(event) => {
+                self.deliver(event);
+                Ok(())
+            }
+            None => self.keyboard.wait(timeout),
+        }
+    }
+
+    fn follow_route(&mut self) {
+        loop {
+            let (session, generation) = self.route.wanted();
+            if generation == self.generation {
+                return;
+            }
+            self.release_held();
+            self.owner = session;
+            self.generation = generation;
+            if session.is_some_and(|id| self.sessions.find(id).is_none()) {
+                self.route.revoke(generation);
+            }
+        }
+    }
+
+    /// Makes the grab match the owner. Returns when to look again without a new wish.
+    fn follow_grab(&mut self) -> ResultType<Option<Duration>> {
+        match (self.owner, self.grabbed_at) {
+            (Some(owner), None) => {
+                if self.keyboard.grab()? {
+                    log::debug!("[grab] taken for {owner}");
+                    self.grabbed_at = Some(self.keyboard.now());
+                    self.refused = false;
+                    return Ok(None);
+                }
+                if !self.refused {
+                    log::warn!("Another program has the keyboard. The session gets it afterwards.");
+                    self.refused = true;
+                }
+                Ok(Some(GRAB_RETRY))
+            }
+            (None, Some(grabbed_at)) => {
+                let grabbed_for = self.keyboard.now().duration_since(grabbed_at);
+                if grabbed_for < MIN_GRAB {
+                    return Ok(Some(MIN_GRAB - grabbed_for));
+                }
+                self.keyboard.ungrab()?;
+                log::debug!("[grab] released");
+                self.grabbed_at = None;
+                Ok(None)
+            }
+            (Some(_), Some(_)) | (None, None) => Ok(None),
+        }
+    }
+
+    /// Sends a key to the session that has the keyboard at this moment, or to nobody.
+    fn deliver(&mut self, event: Event) {
+        let (key, is_press) = match event.event_type {
+            EventType::KeyPress(key) => (key, true),
+            EventType::KeyRelease(key) => (key, false),
+            _ => return,
+        };
+        if let Key::Unknown(_) = key {
+            log::error!("Unsupported key from keyboard capture");
+            return;
+        }
+        loop {
+            self.follow_route();
+            let Some(owner) = self.owner else {
+                return;
+            };
+            let Some(session) = self.sessions.find(owner) else {
+                self.route.revoke(self.generation);
+                continue;
+            };
+            if self.sessions.intercept(owner, key, is_press) {
+                return;
+            }
+            // The key went down somewhere else.
+            if !is_press && !self.held.contains_key(&key) {
+                return;
+            }
+            let messages = match self.sessions.encode(&session, &event) {
+                Ok(messages) => messages,
+                Err(error) => {
+                    log::error!("Could not construct keyboard event: {error}");
+                    return;
+                }
+            };
+            if self.route.wanted().1 != self.generation {
+                continue;
+            }
+            for message in messages {
+                self.sessions.send(&session, message);
+            }
+            if is_press {
+                self.held.insert(key, event);
+                self.held_by = Some(session);
+            } else {
+                self.held.remove(&key);
+            }
+            return;
+        }
+    }
+
+    /// Releases what is down on the peer that is being left.
+    fn release_held(&mut self) {
+        let held = std::mem::take(&mut self.held);
+        if let Some(session) = self.held_by.take() {
+            for (key, event) in held {
+                for event in key_release_events(key, event) {
+                    match self.sessions.encode(&session, &event) {
+                        Ok(messages) => {
+                            for message in messages {
+                                self.sessions.send(&session, message);
+                            }
+                        }
+                        Err(error) => log::error!("Could not release a remote key: {error}"),
+                    }
+                }
+            }
+        }
+        forget_modifiers();
+    }
+}
+
+/// The keyboard of an X11 display.
+struct X11Keyboard<'a, T> {
+    route: &'a Route,
+    connection: RustConnection,
+    root: Window,
+    /// Turns a key code into a key and its text.
+    translate: T,
+}
+
+impl<'a, T: FnMut(u8, bool) -> Event> X11Keyboard<'a, T> {
+    fn new(
+        route: &'a Route,
+        connection: RustConnection,
+        screen: usize,
+        translate: T,
+    ) -> ResultType<Self> {
+        let root = connection
+            .setup()
+            .roots
+            .get(screen)
+            .ok_or_else(|| anyhow!("X11 screen {screen} does not exist"))?
+            .root;
+        Ok(Self {
+            route,
+            connection,
+            root,
+            translate,
+        })
+    }
+}
+
+impl<T: FnMut(u8, bool) -> Event> Keyboard for X11Keyboard<'_, T> {
+    fn grab(&mut self) -> ResultType<bool> {
+        // The connection selects no events, so it gets keys only while it has the grab.
+        let reply = self
+            .connection
+            .grab_keyboard(
+                false,
+                self.root,
+                CURRENT_TIME,
+                GrabMode::ASYNC,
+                GrabMode::ASYNC,
+            )?
+            .reply()?;
+        Ok(reply.status == GrabStatus::SUCCESS)
+    }
+
+    fn ungrab(&mut self) -> ResultType<()> {
+        self.connection.ungrab_keyboard(CURRENT_TIME)?;
+        // Everything from before the release has arrived when the answer to a later request has.
+        self.connection.get_input_focus()?.reply()?;
+        while self.connection.poll_for_event()?.is_some() {}
+        Ok(())
+    }
+
+    fn next_key(&mut self) -> ResultType<Option<Event>> {
+        while let Some(event) = self.connection.poll_for_event()? {
+            match event {
+                X11Event::KeyPress(key) => return Ok(Some((self.translate)(key.detail, true))),
+                X11Event::KeyRelease(key) => return Ok(Some((self.translate)(key.detail, false))),
+                X11Event::Error(error) => log::error!("X11 refused a keyboard request: {error:?}"),
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+
+    fn wait(&mut self, timeout: Option<Duration>) -> ResultType<()> {
+        let x11 = self.connection.stream().as_raw_fd();
+        Ok(self.route.wait(Some(x11), timeout)?)
+    }
+
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+#[cfg(feature = "flutter")]
+pub(crate) use viewer::{enter_or_leave, select};
+
+#[cfg(feature = "flutter")]
+mod viewer {
+    use super::super::*;
+    use super::*;
+    use crate::client::{Data, Interface};
+    use crate::flutter::{sessions, FlutterSession};
+    use hbb_common::platform::x11_display::unix_display_name;
+    use rdev::KeyboardState as _;
+    use std::{sync::OnceLock, time::SystemTime};
+
+    static ROUTE: OnceLock<Route> = OnceLock::new();
+
+    /// The pointer entered or left the picture of this window. Returns at once.
+    pub(crate) fn enter_or_leave(session: SessionID, enter: bool) {
+        let Some(route) = ROUTE.get() else {
+            return;
+        };
+        if enter {
+            route.enter(session);
+        } else {
+            route.leave(session);
+        }
+    }
+
+    /// Turns this input source on or off. The first time, it opens the X11 connection that
+    /// translates keys. That also sets the locale of the process, so it is done here, when the
+    /// first window opens, and not at some later moment of the new thread.
+    pub(crate) fn select(enabled: bool) {
+        if enabled {
+            if let Err(error) = start() {
+                log::error!("The keyboard cannot be grabbed: {error}");
+            }
+        }
+        if let Some(route) = ROUTE.get() {
+            route.select(enabled);
+        }
+    }
+
+    fn start() -> ResultType<()> {
+        static STARTED: Mutex<bool> = Mutex::new(false);
+        let mut started = STARTED.lock().unwrap();
+        if *started {
+            return Ok(());
+        }
+        let translator = rdev::Keyboard::new()
+            .ok_or_else(|| anyhow!("the X11 keyboard layout is unavailable"))?;
+        let route = Route::new()?;
+        let route = ROUTE.get_or_init(|| route);
+        std::thread::Builder::new()
+            .name("keyboard-grab".to_owned())
+            .spawn(move || run(route, translator))?;
+        *started = true;
+        Ok(())
+    }
+
+    fn run(route: &'static Route, mut translator: rdev::Keyboard) {
+        loop {
+            if let Err(error) = serve(route, &mut translator) {
+                log::error!("The keyboard grab ended: {error}");
+            }
+            // X11 ends a grab together with its connection. Try again with the next wish.
+            if let Err(error) = route.wait(None, None) {
+                log::error!("The keyboard grab cannot start again: {error}");
+                return;
+            }
+        }
+    }
+
+    fn serve(route: &Route, translator: &mut rdev::Keyboard) -> ResultType<()> {
+        let display = unix_display_name()?;
+        let (connection, screen) = x11rb_listener::connect(Some(display.to_str()?))?;
+        let keyboard = X11Keyboard::new(route, connection, screen, |code, is_press| {
+            translate(translator, code, is_press)
+        })?;
+        let mut grabber = Grabber::new(route, keyboard, Viewer);
+        loop {
+            if let Err(error) = grabber.turn() {
+                grabber.release_held();
+                return Err(error);
+            }
+        }
+    }
+
+    fn translate(translator: &mut rdev::Keyboard, code: u8, is_press: bool) -> Event {
+        let key = rdev::linux_key_from_code(code.into());
+        let event_type = if is_press {
+            EventType::KeyPress(key)
+        } else {
+            EventType::KeyRelease(key)
+        };
+        // A control character is no text. Delete, for example, would be "\u{7f}".
+        let unicode = translator.add(&event_type).filter(|unicode| {
+            !unicode
+                .name
+                .as_ref()
+                .is_some_and(|name| name.chars().any(char::is_control))
+        });
+        Event {
+            event_type,
+            time: SystemTime::now(),
+            unicode,
+            platform_code: translator.keysym(),
+            position_code: code.into(),
+            usb_hid: 0,
+        }
+    }
+
+    struct Viewer;
+
+    impl Sessions for Viewer {
+        type Session = FlutterSession;
+        type Message = Message;
+
+        fn find(&self, id: SessionID) -> Option<FlutterSession> {
+            // A camera takes no keys.
+            sessions::get_session_by_session_id(&id).filter(|session| session.is_default())
+        }
+
+        fn intercept(&self, id: SessionID, key: Key, is_press: bool) -> bool {
+            should_block_relative_mouse_shortcut(&id, key, is_press)
+        }
+
+        fn encode(&self, session: &FlutterSession, event: &Event) -> ResultType<Vec<Message>> {
+            if is_long_press(event) {
+                return Ok(Vec::new());
+            }
+            let mode = get_keyboard_mode_enum(&session.get_keyboard_mode());
+            let peer = session.peer_platform().to_lowercase();
+            let events = event_to_key_events_result(peer, event, mode, None, true)?;
+            Ok(events
+                .into_iter()
+                .map(|mut event| {
+                    session.swap_modifier_key(&mut event);
+                    let mut message = Message::new();
+                    message.set_key_event(event);
+                    message
+                })
+                .collect())
+        }
+
+        fn send(&self, session: &FlutterSession, message: Message) {
+            session.send(Data::Message(message));
+        }
+    }
+}

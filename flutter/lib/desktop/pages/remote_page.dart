@@ -372,7 +372,9 @@ class _RemotePageState extends State<RemotePage>
     // The framework does not await State.dispose(), so keep the ordering inside
     // this continuation: exact textures retire before the native UI session.
     final textureDisposal = _ffi.textureModel.dispose();
-    if (closeSession) {
+    // On Linux also when the page only moves to another window: a picture that is removed
+    // reports no pointer exit, and the session would keep the grabbed keyboard.
+    if (closeSession || isLinux) {
       // ensure we leave this session, this is a double check
       _ffi.inputModel.enterOrLeave(false);
     }

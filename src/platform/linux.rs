@@ -1,6 +1,7 @@
 use super::{CursorData, ResultType};
 mod native_context;
 mod service_child;
+mod gnome_displays;
 mod monitor;
 mod service_child_account;
 mod screen;
@@ -2482,6 +2483,12 @@ fn xrandr_query() -> ResultType<String> {
 }
 
 pub fn resolutions(name: &str) -> Vec<Resolution> {
+    if !is_x11() {
+        return gnome_displays::resolutions(name).unwrap_or_else(|err| {
+            log::warn!("The resolutions of {name} are unknown: {err}");
+            Vec::new()
+        });
+    }
     let resolutions_pat = r"(?P<resolutions>(\s*\d+x\d+\s+\d+.*\n)+)";
     let connected_pat = xrandr_query::connected_output_pattern(name);
     let mut v = vec![];
@@ -2550,6 +2557,9 @@ pub fn resolutions(name: &str) -> Vec<Resolution> {
 }
 
 pub fn current_resolution(name: &str) -> ResultType<Resolution> {
+    if !is_x11() {
+        return gnome_displays::current_resolution(name);
+    }
     let xrandr_output = xrandr_query()?;
     let re = Regex::new(&xrandr_query::connected_output_pattern(name))?;
     if let Some(caps) = re.captures(&xrandr_output) {
@@ -2565,6 +2575,9 @@ pub fn current_resolution(name: &str) -> ResultType<Resolution> {
 }
 
 pub fn change_resolution_directly(name: &str, width: usize, height: usize) -> ResultType<()> {
+    if !is_x11() {
+        return gnome_displays::change_resolution(name, width, height);
+    }
     let xrandr_output = xrandr_query()?;
     let re = Regex::new(&xrandr_query::connected_output_pattern(name))?;
     let Some(output) = re.captures(&xrandr_output) else {

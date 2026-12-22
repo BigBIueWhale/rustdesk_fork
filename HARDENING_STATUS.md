@@ -439,7 +439,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - Another local account can neither stop logins nor the start of the server, nor read the password. The server process cannot
   be inspected by programs of the desktop's account. (tested; logins also while another account floods an installed service)
   The local sockets lie where only root can create something, and not in `/tmp`, where another account could take the name first
-  and keep the server from starting. Those of the service belong to the user of the desktop, so no other account can connect to
+  and keep the server from starting. (used: with a program of another account that takes these names all the time, also at the
+  start of the computer) Those of the service belong to the user of the desktop, so no other account can connect to
   them. While sixteen of his
   own processes send connections that take an hour to close, root still changes the password within a second or two. (used on
   Linux 6.1)

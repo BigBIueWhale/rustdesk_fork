@@ -36,6 +36,10 @@ elif [ "${MODE:-}" = authority-smoke ] || [ "${MODE:-}" = dependency-inventory ]
     readonly VM_STORAGE_PROFILE=authority-smoke
 elif [ "${MODE:-}:${REQUEST:-}" = transaction:--maintenance-stage-xrandr-runtime-candidate ]; then
     readonly VM_STORAGE_PROFILE=xrandr-acquisition
+elif [ "${MODE:-}:${REQUEST:-}" = transaction:--maintenance-discover-gradle-dependencies ]; then
+    readonly VM_STORAGE_PROFILE=gradle-discovery
+elif [ "${MODE:-}:${REQUEST:-}" = transaction:--maintenance-stage-next-engine-sources ]; then
+    readonly VM_STORAGE_PROFILE=engine-sources
 elif [ "${MODE:-}" = cpace-recovery-tests ]; then
     readonly VM_STORAGE_PROFILE=cpace-recovery-tests
 elif [ "${MODE:-}" = linux-service-uid-tests ] || [ "${MODE:-}" = linux-ipc-parent-tests ]; then
@@ -273,7 +277,7 @@ vm_storage_preflight() {
     /usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" preflight --memory-mib "$VM_MEMORY" \
         --storage-profile "$VM_STORAGE_PROFILE" --ticket "$VM_TICKET" --ticket-fd "$VM_TICKET_FD" \
         --slot-fd "$VM_HEAVY_SLOT_FD" --parent "$$" "${writer[@]}" \
-        --label "${REQUEST:-$MODE}/$VM_STORAGE_PROFILE" --checkout "$REPO_ROOT" &
+        --label="${REQUEST:-$MODE}/$VM_STORAGE_PROFILE" --checkout="$REPO_ROOT" &
     wait "$!" || status=$?
     [ "$status" -eq 0 ] || vm_refuse "$status" 'VM admission failed'
 }

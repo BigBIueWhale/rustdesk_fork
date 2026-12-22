@@ -41,11 +41,14 @@ A run starts when all of these hold:
   the active runs reserved but have not used yet, while 6 GiB stay free for the
   machine's other workloads.
 - Its disk limits fit on the SSD beside those of the active run and 64 GiB of headroom.
-- No earlier run could start instead. A later run may pass the first one in the queue
-  for 15 minutes; then the queue lets the active runs finish. A run that would not fit
-  even alone does not hold up the others.
-- It is alone, if it changes what the others read: every acquisition, and the run in
-  the main checkout that publishes the boot cache.
+- No earlier run could start instead. Later runs may pass an earlier one for 15 minutes;
+  then no later run starts, and the active ones finish. This protects one run at a time:
+  the first that would fit if nothing else ran, or did so within the last minute. A run
+  that would not fit even alone holds up no other run, nor does one whose launcher is
+  stopped (Ctrl-Z). A stopped run can still keep an exclusive job (see below) waiting.
+- It is alone, if it changes what the others read (every acquisition, and the run in the
+  main checkout that publishes the boot cache) or if the noise of a second guest could
+  hide what it looks for (the PAKE timing comparisons).
 
 If memory or disk falls below the headroom, the younger run stops first. The older one
 gives it ten seconds to return its memory, unless half of the headroom is gone.
@@ -59,9 +62,36 @@ hold that lock around a launcher**: it would wait for its own caller, so it refu
 once with status 2, as for other wrong usage; do not retry that. Do not take the lock
 to wait for a turn either, because that stops new runs until the active ones finish.
 
-Status 75 means that there was no turn in time, or that RAM or disk ran short before or
-during the run. Its results do not count, and a retry may succeed. Any other failure
-is a real one.
+#### Large runs
+
+A run needs its guest's memory and 7 GiB more: 27 GiB for a rebuild of the native
+libraries or `--android-emulator-app`, 23 GiB for the Flutter engine or `--apple-conform`.
+Other projects often use so much of this machine that this is not there, and the queue can
+only wait for them.
+
+- While the memory would not be enough even with no run active, small runs keep passing.
+  `--queue` says "it would not fit alone either". If that lasts for six hours, the run ends
+  with status 75.
+- Once it would fit alone, and earlier runs that also would have had their turn, small runs
+  may pass it for 15 more minutes. Then no run that came later starts, and it starts when
+  the active runs are over. That usually takes minutes, but a long build may still have hours
+  to go. If its memory is gone for a minute, small runs pass again until it is back.
+- If other projects take the memory back before its guest starts, it ends with status 75 and
+  loses its place. If they do so later, the monitor stops it, and its work is lost.
+- While it runs, hardly anything else fits beside it, and nothing starts beside the rebuild
+  of the native libraries, because that is an acquisition. The time limits are twelve hours
+  for that rebuild, six hours for `--android-emulator-app`, 130 minutes for the engine and
+  one hour for `--apple-conform`. Runs that wait behind it for six hours end with status 75.
+
+So look at `--queue` first: `available`, plus what the active runs use, must be above the
+number. If it is not, choose a quiet time or ask the owner of the machine for memory. Start the
+run detached, and do not withdraw it because small runs pass: a new launch goes to the end.
+
+#### Results
+
+Status 75 means that there was no turn in time, that RAM or disk ran short before or during
+the run, or that a stopped process blocked the queue. Its results do not count, and a retry
+may succeed. Any other failure is a real one.
 
 Run anything that may queue detached. The source is checked before the wait and
 again as soon as the run is admitted, and the run refuses if it changed in between.
@@ -167,6 +197,19 @@ Digest provenance is recorded alongside the pins; missing, pending or mismatched
 inputs fail closed. Independent cold builds must satisfy R-B2's artifact equality
 and source-manifest binding before release acceptance.
 
+Gradle refuses every plugin, library and metadata file that
+[verification-metadata.xml](../flutter/android/gradle/verification-metadata.xml) does not
+list with its SHA-256. Never let Gradle write that file: it would record whatever it
+downloaded. Regenerate it from an acquired Gradle cache with
+[authenticate-gradle-dependencies.py](./authenticate-gradle-dependencies.py), which checks
+each file against its publisher and a second, independent source and records both. It refuses a
+signing key that [signing-keys.tsv](../flutter/android/gradle/signing-keys.tsv) does not list for
+the group of the file; check a new key before you add it. Review the diff.
+
+`settings.gradle` refuses to build when verification is off or lenient, or when the file trusts
+anything without a SHA-256. Gradle does not verify what it derived from its downloads in an earlier
+run, such as transformed libraries. Warm the cache of a release build from an empty Gradle home.
+
 Recover the existing Android signing identity using
 [ANDROID-SIGNING-RECOVERY.md](../docs/ANDROID-SIGNING-RECOVERY.md).
 `gen-android-keystore.sh` creates a new identity; it cannot recover or replace
@@ -191,6 +234,7 @@ the key required by the committed certificate pin. Verify artifacts using
 | [test-android-owner-state.sh](./test-android-owner-state.sh) | Focused production Kotlin state tests used by `--android-owner-tests`; framework and device acceptance remain separate. |
 | [smoke-flutter-peer-presentation.sh](./smoke-flutter-peer-presentation.sh) | Source-bound Linux/X11 production-peer and viewer presentation scenarios inside the verifier VM. |
 | [apple-conform-check.sh](./apple-conform-check.sh) | macOS/iOS source conformance and target compilation; signed artifacts and native Apple execution require their own acceptance. |
+| [authenticate-gradle-dependencies.py](./authenticate-gradle-dependencies.py) | Authenticates an acquired Gradle cache from two independent sources per file and writes Gradle's verification metadata. |
 | [vm-run-sockets.py](./vm-run-sockets.py) | Refuses an acquisition run when one of its own processes has a network listener. |
 | [gen-android-keystore.sh](./gen-android-keystore.sh) | Guest-only creation of a new signing identity, subject to the signing-recovery restriction above. |
 | [windows-helper-runtime.sh](./windows-helper-runtime.sh), [provision-windows-vm.sh](./provision-windows-vm.sh) | Windows helper authority and golden-VM preparation, subject to the storage restriction above. |

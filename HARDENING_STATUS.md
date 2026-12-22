@@ -456,7 +456,8 @@ The candidate lock requires Dart >=3.11.0-0, so this needs coherent Android/Wind
 input migration as well. Candidate Android first-pin provenance now passes at
 `8ebb6205`, TUF `YlFxrmrMzM`: all six embedding/ARM64/x86_64 JAR/POM objects match
 the exact Google object generations, publisher metadata size/MD5, and SHA-256 of
-the separately operated CFUG mirror. Metadata remains stable, POM coordinates,
+CFUG's server. (2026-12-22: that server passes on Google's own objects, so it was not a
+second source.) Metadata remains stable, POM coordinates,
 eleven embedding dependencies, archive CRC/inventory and ELF architecture pass.
 The hashes also equal the earlier direct Google discovery at `2fad6b89`.
 The publisher's SHA-1 sidecars are absent; the accepted provenance uses object
@@ -505,8 +506,9 @@ Screenshot saving and recording-directory selection use the new API; Windows/mac
 secondary windows register the selector, and macOS imports sqflite_darwin.
 Resolution/API evidence is in `flutter-plugin-migration-2aa4157d.json`;
 `flutter-plugin-archives-ba16484a.json` binds all fourteen changed archives to
-publisher metadata, exact pub.dev bytes, independently served CFUG bytes and the
-lock (767,477 bytes). Both new Android plugins use `flutter.compileSdkVersion`
+publisher metadata, exact pub.dev bytes, the bytes that CFUG serves and the
+lock (767,477 bytes). CFUG passes on the storage objects of pub.dev, so a second source
+for these archives is still OPEN. Both new Android plugins use `flutter.compileSdkVersion`
 (36 in the candidate SDK) and declare AGP 8.13.1; the selector declares Kotlin
 2.3.0. The earlier Gradle fixture does not resolve this new plugin closure.
 The separately published 272-package cache has pinned digest
@@ -8308,9 +8310,14 @@ At most two runs overlap. Each owns a ticket that all of its processes keep lock
 then its memory and disk reservation, and the name of its workspace, diagnostics and marker. A run starts when
 MemAvailable, less what the active runs reserved but their QEMU processes have not used yet, covers its own
 reservation and 6 GiB. QEMU's use is read before MemAvailable, so a guest that grows in between can only cause
-a refusal. Later runs may pass the first waiting one for 15 minutes, unless it would not fit even alone. The
+a refusal. Later runs may pass an earlier one for 15 minutes; this protects the first waiting run that would fit
+alone, so a run that cannot fit starves nobody behind it. The protection outlasts a lack of memory of up to a
+minute. A run whose launcher is stopped holds up no other run: later runs ignore an exclusive job that is stuck
+behind it, and it releases the slot if its helper still runs. A start step waits 30 seconds for the queue lock
+and then ends with 75. The
 acquisition launcher and a run that publishes the boot cache stay alone, because nearly every workload reads
-what they write. When memory or disk runs short the younger run stops first, with status 75. Every run holds
+what they write, and so do the PAKE timing comparisons, where the noise of a second guest could hide a leak.
+QEMU runs with `mem-merge=off`, because splitting merged pages would take memory that no run reserved. When memory or disk runs short the younger run stops first, with status 75. Every run holds
 the machine-wide slot in shared mode, so an exclusive job outside the queue, including a launcher from before
 the queue, overlaps with no run.
 
@@ -8354,6 +8361,10 @@ Evidence for the queue, from groups of real launchers with 2 GiB guests, in `evi
   subtracts a pretended shortage from MemAvailable, a second run waited until the memory for both was there.
   When both guests had grown and the value fell below the headroom, the younger guest was gone after 0.1 s and
   its launcher ended with 75; the older one passed.
+- `round-4/` (lane commit `62529eb2`): the fixture run passed with the cases for a run that cannot fit in front
+  of one that can, a stopped launcher, a PAKE timing profile and a queue lock that is never released. Its QEMU
+  had no mergeable mapping while KSM was active on the host. These rules were not tried with several real
+  launchers.
 - Overlapping runs took as long as single ones (44 s). One run in each group failed because of a race in the
   test fixture itself; both races are corrected.
 
@@ -12338,16 +12349,24 @@ sandbox implementation and checker-repair history remain in Git.
 
 ## Open residuals (tracked, not regressions)
 
-- **Rust test profiles that generate the Flutter bridge — BROKEN on master, OPEN.** `--option-ack-tests`
-  at `cba90831` stops before it compiles anything: `generate_focused_rust_flutter_bridge` resolves
-  `flutter/pubspec.lock` with Flutter 3.24.5 and `online/inputs/pub-cache`, but since `d8d31d75` that lock
-  needs Flutter 3.47 and sqflite 2.4.6. The same function serves `--linux-file-receive-caller-tests`,
-  `--remote-restart-tests`, `--viewer-credential-tests`, `--viewer-resume-tests`,
-  `--local-file-listing-tests`, `--android-client-drain-tests`, `--cm-read-tick-tests`,
-  `--cm-file-log-tests`, `--cm-duration-tests`, `--idle-timeout-tests` and
-  `--android-rust-lifecycle-tests` without a shard. It must use the candidate SDK and the migrated
-  cache (`online/candidates/flutter-plugin-migration`, staged again on 2026-12-22), as
-  `--flutter-model-tests` does. Until then, `src/flutter*.rs` is not compiled by any Rust test profile.
+- **Rust test profiles that generate the Flutter bridge — repaired; one of twelve has run, OPEN.**
+  Since `d8d31d75`, `flutter/pubspec.lock` needs Flutter 3.47 and sqflite 2.4.6, but
+  `generate_focused_rust_flutter_bridge` still resolved it with Flutter 3.24.5 and
+  `online/inputs/pub-cache`. `--option-ack-tests` at `cba90831` therefore stopped before it compiled
+  anything. The function now uses the SDK and the migrated cache of `--flutter-model-tests`, with a private
+  writable Pub root over the read-only package trees. It serves twelve profiles: `--option-ack-tests`,
+  `--linux-file-receive-caller-tests`, `--remote-restart-tests`, `--viewer-credential-tests`,
+  `--viewer-resume-tests`, `--local-file-listing-tests`, `--android-client-drain-tests`,
+  `--cm-read-tick-tests`, `--cm-file-log-tests`, `--cm-duration-tests`, `--idle-timeout-tests` and
+  `--android-rust-lifecycle-tests` without a shard. All of them need the staged cache
+  `online/candidates/flutter-plugin-migration`.
+  - *What has run.* `--option-ack-tests` passes all 14 tests at `03bf63c0`. That proves the generator, the option-ack Dart
+    client and that profile's tests. The unsharded profile, the file-listing Dart client and the tests of the
+    other ten profiles have not compiled since `d8d31d75`.
+  - *Builders that still select Flutter 3.24.5.* `build-debian.sh` and `build-android.sh` do not get as far
+    as resolving packages: they refuse first at the staged native libraries, which do not come from the pinned
+    recipe (`require_current_vcpkg_natives`). `--android-rust-target-check` and `--android-emulator-app` also
+    select 3.24.5 and the older cache, which cannot resolve the current lock.
 
 - **Focused tests that rebuild extracted source — OPEN.** `--control-egress-tests`, `--audio-mailbox-tests`,
   `--android-key-modifier-tests` and `--apple-conform --cursor-compile` cut fragments out of the source by
@@ -12365,6 +12384,69 @@ sandbox implementation and checker-repair history remain in Git.
   macOS compiles stays outside until it is moved into platform-neutral functions. Move them group by
   group, and delete the extracted copy each time.
 
+- **Android dependencies — every download is checked; not yet executed by Gradle, OPEN.**
+  `flutter/android/gradle/verification-metadata.xml` makes Gradle refuse every plugin, library and metadata
+  file that it does not list, also for Flutter's included build and the plugins' own build classpaths.
+  `scripts/authenticate-gradle-dependencies.py` wrote its 1,785 entries from the staged `online/inputs/gradle-home`,
+  which until now had been trusted on first use. For 1,218 files a signature by a listed key verifies; for 565 the
+  publisher's digest matches and a mirror of another operator serves the same bytes; two are vendored crate files
+  that `Cargo.lock` authenticates. No staged file differed. Fifteen altered files were all refused. On 2026-12-22
+  a mirror also served the same bytes for each of the 1,218 signed files, so the first list of keys rests on both.
+  - `flutter/android/gradle/signing-keys.tsv` lists the 80 keys and the groups that each may sign. The tool refuses
+    any other key, and a new one counts only with a mirror. The list was learned from these files, so it does
+    not prove who owns a key.
+  - *Weak records.* 434 of the signatures were made by keys that have expired since, and 209 sign a SHA-1. Of the
+    files that a mirror confirms, 49 have only a SHA-1 from the publisher. Bintray signed 9 with one key for all its users, so
+    those files rely on a mirror instead. The owner of key `5FA41C40…`, which signs `org.json`, could not be confirmed.
+    `XXPermissions` is built by JitPack, not by its author.
+  - `flutter/android/settings.gradle` refuses to build when verification is off, lenient or replaced by one of
+    Gradle's writing options, when the file trusts
+    anything without a SHA-256, or when `FLUTTER_STORAGE_BASE_URL` redirects the engine. The Flutter tool setup
+    and the Windows builder refuse that variable too.
+  - `flutter/android/build.gradle` uses Maven Central instead of `jcenter()`. JitPack may serve only
+    `com.github.getActivity:XXPermissions`, and Flutter's own repository only the group `io.flutter`. No locked plugin
+    declares either `jcenter()` or JitPack. The unused `androidsvg-aar` and three unreferenced Flutter patches are gone.
+  - *Open.* No mode reaches Gradle today, so none of these Gradle files has run. The entries belong to
+    Gradle 8.7, AGP 8.5.2 and Kotlin 2.0.21. The change to the current Flutter SDK brings other versions, must
+    regenerate the file, and must add Flutter's own engine artifacts, which it leaves out. The staged Gradle home
+    was filled without verification and holds 2.2 GB of derived files that Gradle does not check. It must be
+    warmed again from empty with this file in place before a release build uses it.
+
+- **One Flutter version for every platform — 3.47.9; acquisition prepared, switch OPEN.** Debian, Android,
+  Windows, `dart-verify.sh`, `frb-codegen.sh` and the Android Rust check still select 3.24.5, which cannot resolve
+  `flutter/pubspec.lock`; model tests, bridge profiles and the Linux app use 3.47.5. 3.47.9 adds the Windows
+  timer-thread hang fix and newer BoringSSL. Its tools lock equals that of 3.47.5, no `pubspec` changed, and
+  nothing that `res/flutter/linux-accessibility-retirement.patch` touches changed.
+  - *Acquisition, not run yet* (`NEXT_FLUTTER_*` pins). All three run from the main checkout, which must not move
+    meanwhile: `--maintenance-stage-next-flutter` (both SDKs, 3.5 GB; 9 GiB of host memory; under
+    `online/candidates/flutter-sdk`, because the builders accept only one Flutter archive in `online/inputs`),
+    `--maintenance-discover-gradle-dependencies` (needs the first and `online/candidates/flutter-plugin-migration`;
+    13 GiB) and `--maintenance-stage-next-engine-sources` (needs the first; 8 GB, 11 GiB).
+  - The first and the third keep files on the root disk and refuse to start unless 30 GiB stay free there. The
+    second keeps only two lists. Its build container has 5 GiB, which is an estimate. If that is too little, the kernel stops the build, the run fails and
+    publishes nothing; the next size is an 8 GiB guest with a 7 GiB container, which needs 15 GiB of host memory.
+  - *Engine files for Gradle.* Google Storage gives only an MD5, and CFUG's server passes on the same objects. The second
+    source is the pinned SDK archive: its `flutter.jar` files hold every class and library, and its generator writes the
+    same POM files. This held for the six files of 3.47.9 on 2026-12-22, and an added class and a changed POM were
+    refused. The SDK archive itself still has only Google as its source.
+  - The engine run compares each CIPD package whose version is unchanged with the package of the present engine.
+  - Firewall rules in the acquisition guest deny the host's loopback, the addresses that the host has at the
+    start, and private networks. `scripts/online-fetch.sh --self-test-vm-authority` lets a container try the host and
+    requires that a rule counts it. It has not run yet and comes before any other acquisition.
+  - *Engine.* `--linux-flutter-engine-build` runs from any landed commit. The 3.47.5 build took 724 seconds on
+    another machine with a 16 GiB guest and four jobs, which needs 23 GiB of free host memory and up to 16 GiB of
+    scratch on the SSD. A build with less memory has not been tried.
+  - *Android.* Gradle 8.14.7, AGP 8.11.1, Kotlin 2.2.21, Build Tools 35.0.0. The application keeps compile SDK 34:
+    no library of the new embedding needs more. Each
+    plugin keeps the level it declares; `sqflite_android` and `file_selector_android` need platform 36. Target
+    SDK 33 stays, which AGP 8.11.1's lint accepts, so no runtime behaviour changes with it. The pinned NDK must
+    appear inside the SDK directory, or Flutter configures a CMake build to download one.
+  - *Same landing as the switch.* Delete the 3.24.5 and 3.47.5 pins and modes and the stock-Flutter peer mode;
+    regenerate `verification-metadata.xml`; give every builder the private writable Pub root; turn off Flutter's
+    own deep linking, which is on by default since 3.27, in the Android manifest and the iOS `Info.plist`.
+  - *`XXPermissions`.* The app makes three calls to it for four permissions. From API 30 the platform offers all of
+    them directly, so replacing it removes JitPack instead of trusting it.
+
 - **Android entry from other apps (R-X6) — OPEN; corrected in source; not compiled, no device evidence yet.**
   `MainActivity` was exported and handed the caller's Intent to Flutter. An unknown `cached_engine_id`, a
   wrong `background_mode` or a refused engine flag in its extras ended the process, and the unattended
@@ -12380,7 +12462,12 @@ sandbox implementation and checker-repair history remain in Git.
     task, whatever its launch mode is. Its own task affinity keeps Recents at one card.
   - Should Android start a second instance nevertheless, it closes without running Dart and brings the running
     one to the front. Nothing binds to `MainService` any more, so no instance can keep it alive after Stop.
-  - A recreated `MainActivity`, or one opened from Recents, no longer offers its first link again.
+  - A recreated `MainActivity`, or one opened from Recents, no longer offers its first link again. A link that
+    arrives while a dialog is open is refused with a message, instead of replacing that dialog.
+  - From Android 12 `MainActivity` hides the overlays of other apps while it shows. Setting the permanent password,
+    accepting a voice call, connecting by a link, and switching auto-disconnect off or to a longer time refuse a tap
+    that passed through a foreign window, on Android 11 also one while such a window covers another part of the app,
+    and say so. Every other control works as before, above all Stop, Disconnect and removing the password.
   - Refusing or dismissing the capture prompt changes nothing. It used to stop the service, and was the only
     way to stop one without capture. The Share page now has a Stop button whenever the service runs.
   - `MainService.onTaskRemoved` ends viewer sessions only when the task of the running instance is gone. The
@@ -12389,15 +12476,18 @@ sandbox implementation and checker-repair history remain in Git.
   Supported by reasoning over the code, the Flutter embedding 3.24.5 and 3.47.9 and AOSP 11 to 16; see the
   2026-12-22 entry of the deep audit. Known limits: two quick crashes of `:launch` put the app into Android's
   restricted standby bucket, unless it has the battery exemption; after the update, an old Recents card that a
-  third-party launcher or a link had made may refuse to open, because it starts `MainActivity` with their uid; and
-  a service that keeps running with a closed port, only because its cleanup failed, is not reported as running, so
-  it has no Stop button.
+  third-party launcher or a link had made may refuse to open, because it starts `MainActivity` with their uid.
   Still open: independent review, the Android compile, and these checks in an emulator: the launcher icon, a link
   and the notification each reach the one `MainActivity`, with the app closed, open, and holding a viewer
   session; the former crash extras, malformed extras and an `android.bluetooth.` Intent inside the clip data,
   all sent to `LaunchActivity`, leave the main process and the service unchanged; `am start -n` on
   `MainActivity` is refused; a link is offered once across recreation and Recents; open by link, Back, open by
-  icon leaves one Recents card; a second instance, forced on Android 11 or 12, closes and leaves the sessions
+  icon leaves one Recents card; a link leaves an open dialog alone; an overlay with a hole over "Accept" of a
+  voice call, "OK" of a link or "OK" of the password dialog gets no tap through on Android 11 and disappears on
+  12; on Android 11 the volume panel, a toast, the preview of a screenshot and a chat head leave a viewer
+  session, Stop and Disconnect usable;
+  a second instance, forced on Android 11 or 12, closes and leaves
+  the sessions
   and Stop intact; leaving or refusing the capture prompt keeps service, listener and viewer
   sessions; Stop works without capture; and a cold start through the second process is fast enough.
 
@@ -12434,7 +12524,9 @@ sandbox implementation and checker-repair history remain in Git.
   without a person and that a hostile input would be offered again.
   `ServiceEndNotice` keeps a durable mark while the service runs and removes it on Stop. If the mark is still
   there when the process starts, it notifies. It stays silent if Android's record for that process says that a
-  person ended it, and after a reboot if the boot start brings the service back. Other apps can push that record
+  person ended it, and after a reboot if the boot start brings the service back. Before Android 14 the record of an
+  update looks like a person's stop; only an end more than a minute before the update counts as one. A service that
+  has to end itself, because it cannot listen, notifies at once. Other apps can push that record
   out of the short list by crashing `:launch`; the notice then appears.
   Limits: with input control enabled Android restarts the process at once, otherwise the notice waits until
   something starts it, also after an update. It needs the notification permission, reaches only a person at the
@@ -12442,6 +12534,40 @@ sandbox implementation and checker-repair history remain in Git.
   Open in an emulator: a crash with and without input control, Force Stop, Stop in Android's list of active
   apps, a reboot with and without the battery exemption, an update, and twenty crashes of `:launch` before the
   main process ends.
+
+- **Android service status, Stop and restart (R-D7a, R-S11hq) — OPEN; corrected in source; not compiled, no device
+  evidence.** The page said "the service is not running" whenever the port was closed. A quick Stop and Start failed
+  silently, because the old listener still owned the native side. A service whose cleanup failed, or whose listener
+  had died, stayed in the foreground without a Stop button.
+  - The page shows the state of the socket and the cause while it is closed: no service, no or an unreadable
+    password, another app on the port, the error of the system, or earlier connections that are still ending.
+  - A start that finds an older listener which has accepted its stop request waits for exactly its end and then runs.
+    Stop cancels it. Any other obstacle ends the start at once with a notice, because nothing would continue it. The
+    JVM test `startsWaitOnlyForAnEndingListener` covers the wait. A process that ends during it leaves a notice.
+  - An outgoing voice call without microphone access no longer keeps the service from starting or ending.
+  - When a peer leaves, the capture is reconciled first, and a failure while its input, voice call or notification
+    ends no longer keeps the other steps from running. The message about failed voice-call audio is sent on the main
+    thread; from a Rust thread Flutter throws, which also lost the notification of an incoming call.
+  - A service that cannot listen ends itself and says so, on the page and in a notification. That covers the health
+    check, whose failure only closed the capture prompt.
+  - After Stop the page waits up to ten seconds for the listener. It then names what is left, the open port or the
+    connections, and offers Stop again, which repeats the exact cleanup on the same generation.
+  - A destroyed service no longer counts as running, so the page cannot start it again by asking for its health.
+
+  Known limits: a further Stop finishes a cleanup that lost the report of its listener or failed for a passing
+  reason. It cannot end a connection that hangs in the system, for example on a dead storage device. R-S11hq forbids
+  the app to end its own process, so the page then names Android's force stop, which also turns off input control.
+  Open in an emulator: each cause of a closed port, with another app on port 21118 and with the network permission
+  withdrawn where the system allows it; port 21118 held by another app at boot and released with the screen off; Stop
+  and an immediate Start during a long file transfer; Stop during that wait; the process killed during that wait; Start
+  and Stop during an outgoing call without microphone access; a listener that ends by itself; and an injected failure
+  of `deactivateServer` followed by a second Stop.
+
+- **Android storage access refused (R-X6) — OPEN; the viewer side is corrected in source, the controlled side is not.**
+  A phone without all-files access that opens a file transfer now explains why it did not start and offers the setting
+  again; it used to return silently. A phone that is controlled still accepts a file transfer without that access.
+  The peer then sees folders with only the files of the app itself, and no reason. The login should refuse it with
+  the reason, and the phone should offer the setting; that needs `connection.rs` and the JNI layer.
 
 - **Linux wallpaper restoration — OPEN; corrected in source; unit tests pass on Linux; no native evidence yet.**
   The pinned wallpaper.rs saved the first Xfce `last-image` and wrote it to every monitor and
@@ -13557,7 +13683,8 @@ sandbox implementation and checker-repair history remain in Git.
   owns each acquisition container and only its typed cache outputs. Host Docker, root, a live-source mount,
   host forwarding/TAP/bridge, a published port, and a non-loopback management listener are absent.
 
-  Listener refusal decides by ownership (`scripts/vm-run-sockets.py`); its guest test is OPEN. Until
+  Listener refusal decides by ownership (`scripts/vm-run-sockets.py`); its cases passed in the guest at
+  `93cde5cc` on 2026-12-22 (`--host-network-tests`). Until
   2026-12-22 the launcher compared the whole host's listeners, so another project's port 127.0.0.1:38085 failed
   an acquisition. It now refuses a run only when one of the run's own processes has a listening TCP or a bound
   UDP socket on any address, or cannot be read: before QEMU starts, about every two seconds while it runs, and

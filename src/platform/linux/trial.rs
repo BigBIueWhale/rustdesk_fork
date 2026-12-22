@@ -1,5 +1,5 @@
-//! The first minutes of a version after an update. Nobody sits in front of this computer, so a version
-//! that does not serve gives its place back to the former one, which `res/way-back` has kept.
+//! The first start of a version after an update. Nobody sits in front of this computer, so a version that
+//! does not serve gives its place back to the former one, which `res/way-back` has kept.
 
 use super::{connections::Channel, service_child::ServiceChild, stop_server};
 use crate::ipc::SensitivePassword;
@@ -30,8 +30,6 @@ pub(super) const LIMIT: Duration = Duration::from_secs(5 * 60);
 /// After this time, a server child that nobody can log in to gives way to another one.
 const PATIENCE: Duration = Duration::from_secs(60);
 const ANSWER_LIMIT: Duration = Duration::from_secs(10);
-/// As in `res/way-back`: after a crash within this time, the former version is still there.
-const PROBATION: Duration = Duration::from_secs(10 * 60);
 
 pub(super) fn is_due() -> bool {
     Path::new("/usr/share/rustdesk-former").exists() && Path::new(STATE).exists()
@@ -175,49 +173,16 @@ pub(super) fn go_back(why: &hbb_common::anyhow::Error) {
     call(&["back", &why.to_string()]);
 }
 
-/// What the loop of the service does in each round.
-pub(super) struct Probation {
-    next_look: Instant,
-}
-
-impl Probation {
-    pub(super) fn new() -> Self {
-        Self {
-            next_look: Instant::now() + PROBATION,
-        }
-    }
-
-    pub(super) fn look_after(&mut self) {
-        if Instant::now() < self.next_look {
-            return;
-        }
-        self.next_look = Instant::now() + Duration::from_secs(60);
-        if is_due() {
-            std::thread::spawn(|| call(&["passed"]));
-        }
-    }
+/// From here on nothing leads back: whoever can crash the service must not bring an older version back, with
+/// the holes that this one closes.
+pub(super) fn passed() {
+    call(&["passed"]);
 }
 
 fn call(step: &[&str]) {
     match Command::new("/usr/lib/rustdesk-fork/way-back").args(step).status() {
         Ok(status) if status.success() => {}
         result => log::error!("The step {step:?} after the update has failed: {result:?}"),
-    }
-}
-
-/// The way back takes the settings of the former version along, but nothing that an administrator has
-/// replaced since. This comes before the change.
-pub(crate) fn forget_former_settings() -> io::Result<()> {
-    if !crate::platform::is_root() {
-        // These are the settings of an account that runs its own server.
-        return Ok(());
-    }
-    let state = Path::new(STATE);
-    let forgotten = state.join("replaced");
-    match std::fs::rename(state.join("settings"), &forgotten) {
-        Ok(()) => std::fs::remove_dir_all(&forgotten),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err),
     }
 }
 

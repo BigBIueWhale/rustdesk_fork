@@ -2,13 +2,13 @@
 
 # The way back after an update. Nobody sits in front of this computer, so a version that does not serve must not stay.
 #
-# The preinst script keeps the former version beside the new one: its files as hard links in $former, and in $state its unit,
-# the settings of that moment and the number of the new version. While they are there, the new version is on trial:
-#   back    The supervisor first starts a server child of its own. If nobody could log in there, this is called with the reason.
-#   ended   The unit calls this whenever the service has ended. Three failures, spread over ten minutes, lead back.
-#   passed  The supervisor calls this when it has run for ten minutes.
-#   start   The unit calls this before each start. It goes on with what a power cut has interrupted.
-# This goes in one direction only. The former version then stays, however long it needs, until the owner installs another.
+# The preinst script keeps the former version beside the new one: its files as hard links in $former, and in $state its unit and
+# the number of the new version. While they are there, the new version is on trial, and nobody else reaches it:
+#   start   The unit calls this before each start. It keeps the settings of the former version, and goes on with what a power
+#           cut has interrupted. A version that has not come up for five minutes gives its place back.
+#   back    The service first logs in to itself. If that does not work, it calls this with the reason.
+#   passed  It has worked. From then on nothing leads back: whoever can crash the service must not bring old holes back.
+# This goes in one direction only. A former version that is back stays, until the owner installs another.
 
 set -e
 
@@ -18,7 +18,7 @@ state=/var/lib/rustdesk-former
 unit=/usr/lib/systemd/system/rustdesk.service
 # The folder can be a link to another disk.
 settings=$(readlink -m /root/.config/rustdesk)
-failures=/run/rustdesk/failures-after-update
+began=/run/rustdesk/trial-began
 
 [ -e "$state" ] || exit 0
 # If systemd gives up a call that takes too long, that one goes on beside the next one. No other account can enter this folder
@@ -68,7 +68,7 @@ go_back() {
             rm -rf "$settings"
             mv "$settings.new" "$settings"
             sync -f "$settings"
-            # Only once: if a later step fails, what the owner changes from now on stays.
+            # Only once: if a later step fails, what the owner has changed since then stays.
             mv "$state/settings" "$state/restored"
         else
             rm -rf "$settings.new"
@@ -81,42 +81,50 @@ go_back() {
     mv "$unit.new" "$unit"
     sync -f "$unit"
     systemctl daemon-reload
-    rm -rf "$program.failed" "$failures"
+    rm -rf "$program.failed" "$began"
     delete "$state"
 }
 
 case "$1" in
     start)
-        # Halfway through the new files, some are missing or belong to the former version, even if it seems to run.
-        if [ -e "$state/back" ] || [ ! -e "$program/rustdesk" ] || { [ "$(state_of_package)" = half-installed ] && ! dpkg_is_at_work; }; then
+        if [ -e "$state/back" ] || [ ! -e "$program/rustdesk" ]; then
             go_back 'it was interrupted'
+            exit 0
         fi
+        # Halfway through the new files, some are missing or belong to the former version, even if it seems to run.
+        if [ "$(state_of_package)" = half-installed ]; then
+            if dpkg_is_at_work; then exit 0; fi
+            go_back 'it was interrupted'
+            exit 0
+        fi
+        [ -d "$former" ] || exit 0
+        # Nothing runs that could change them now, and the new version may store them in another form.
+        if [ -d "$settings" ] && [ ! -e "$state/settings" ]; then
+            rm -rf "$state/settings.new"
+            if cp -a "$settings/." "$state/settings.new" && sync -f "$state"; then mv "$state/settings.new" "$state/settings"; fi
+        fi
+        # A supervisor under another manager is no fault of this version.
+        lease=/run/rustdesk/service-supervisor.lock
+        if [ -e "$lease" ] && ! flock -n "$lease" true; then exit 0; fi
+        # The service can end or hang before it has tried itself. systemd counts how often it had to start it again.
+        now=$(cut -d. -f1 /proc/uptime)
+        if [ ! -e "$began" ] || [ "$(systemctl show --property=NRestarts --value rustdesk.service)" = 0 ]; then echo "$now" >"$began"; fi
+        if [ "$((now - $(cat "$began")))" -ge 300 ]; then go_back 'its service has not come up for five minutes'; fi
         ;;
     back) go_back "$2" ;;
-    ended)
-        case "$SERVICE_RESULT/$EXIT_STATUS" in
-            success/* | oom-kill/* | resources/* | signal/KILL | signal/TERM | signal/INT | signal/HUP) exit 0 ;;
-        esac
-        # A supervisor under another manager is no fault of this version.
-        flock -n /run/rustdesk/service-supervisor.lock true || exit 0
-        now=$(cut -d. -f1 /proc/uptime)
-        echo "$now" >>"$failures"
-        if [ "$(wc -l <"$failures")" -ge 3 ] && [ "$((now - $(head -n 1 "$failures")))" -ge 600 ]; then go_back "the service has ended again and again, now with $SERVICE_RESULT/$EXIT_STATUS"; fi
-        ;;
     passed)
-        # During an update, the one that still runs is the former version.
-        [ "/proc/$PPID/exe" -ef "$program/rustdesk" ] || exit 0
+        # Another update can be at work already, and then this is not the version that has worked.
+        if ! [ "/proc/$PPID/exe" -ef "$program/rustdesk" ] || [ "$(state_of_package)" = half-installed ]; then exit 0; fi
+        delete "$state"
+        delete "$former"
+        rm -f "$began"
+        # A power cut can have kept dpkg from finishing the package, and then apt refuses to work.
         case "$(state_of_package)" in
-            installed)
-                delete "$former"
-                delete "$state"
-                rm -f "$failures"
-                ;;
             half-configured | unpacked | triggers-*)
                 if ! dpkg_is_at_work; then
                     # The scripts of the package may start the service, which calls this script and would wait for the lock.
                     exec 9>&-
-                    DEBIAN_FRONTEND=noninteractive dpkg --force-confdef --force-confold --configure rustdesk
+                    DEBIAN_FRONTEND=noninteractive dpkg --force-confdef --force-confold --configure rustdesk &
                 fi
                 ;;
         esac

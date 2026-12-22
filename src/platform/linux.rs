@@ -29,7 +29,6 @@ pub(crate) use descriptors::{block_on_without_waits, refuse_descriptors};
 pub use screen::{inherited_links, take_links};
 pub use systemd::stored_port;
 pub use trial::failed_update;
-pub(crate) use trial::forget_former_settings;
 pub use wishes::{ask_restart, forget_restart, is_updating, LIMIT_OF_UPDATE};
 pub use service_child::take_supervisor_link;
 pub(crate) use service_child::{follow_supervisor, is_current_child, update_service_child, ServiceChildState};
@@ -1174,6 +1173,42 @@ pub fn start_os_service() -> ResultType<()> {
         None
     });
 
+    let mut public_port = PublicPort::new(stored_port)
+        .map_err(|err| anyhow!("Failed to start the reception: {err}"))?;
+    let nobody = Desktop::default();
+    let is_on_trial = trial::is_due();
+    if is_on_trial && running.load(Ordering::SeqCst) {
+        public_port.open_first(&mut notification);
+        // When the computer starts, the logins wait for this service.
+        notification.ready()
+            .map_err(|err| anyhow!("Failed to notify systemd of service readiness: {err}"))?;
+        let is_ready = || {
+            if let Err(err) = notification.alive() {
+                log::debug!("systemd took no sign of life: {err}");
+            }
+            public_port.look_after(None, &mut notification);
+            if trial::has_lost_password() {
+                bail!("it does not find the password that the former version had");
+            }
+            if let Some(err) = public_port.door.failure() {
+                bail!("it cannot open its port: {err}");
+            }
+            Ok(())
+        };
+        let start = |password: &SensitivePassword| {
+            try_start_server_(&nobody, ServiceChildPrincipal::RootService, Visitors::Trial(password))
+        };
+        if let Err(err) = trial::serves(trial::LIMIT, &running, is_ready, start, trial::lets_owner_in) {
+            trial::go_back(&err);
+            bail!("Nobody can log in to this version: {err}");
+        }
+        if !running.load(Ordering::SeqCst) {
+            return Ok(notification.stopping()?);
+        }
+    }
+
+    // Until here nobody has reached this service, not even root. So no other account could make the trial
+    // fail, and no setting has changed that the former version would not know.
     let (ipc_startup_tx, ipc_startup_rx) = mpsc::sync_channel(1);
     let mut ipc_thread = Some(
         std::thread::Builder::new()
@@ -1202,6 +1237,9 @@ pub fn start_os_service() -> ResultType<()> {
         }
         return result;
     }
+    if is_on_trial {
+        trial::passed();
+    }
 
     let mut desktop = Desktop::default();
     let mut sid = "".to_owned();
@@ -1211,13 +1249,11 @@ pub fn start_os_service() -> ResultType<()> {
     let mut root_server_desktop = ServiceChildDesktopIdentity::default();
     let mut user_server_desktop = ServiceChildDesktopIdentity::default();
     let mut monitor = monitor::Monitor::new();
-    let mut public_port = PublicPort::new(stored_port)
-        .map_err(|err| anyhow!("Failed to start the reception: {err}"))?;
-    let nobody = Desktop::default();
     let mut without_desktop = None;
     let mut service_user = None;
     let mut crashes = crashes::Crashes::default();
     let mut crashes_of = String::new();
+    let mut service_crashes = crashes::ServiceCrashes::begin();
     let mut next_sign_of_life = Instant::now();
     let mut result = (|| -> ResultType<()> {
         if running.load(Ordering::SeqCst) {
@@ -1225,29 +1261,6 @@ pub fn start_os_service() -> ResultType<()> {
             notification.ready()
                 .map_err(|err| anyhow!("Failed to notify systemd of service readiness: {err}"))?;
         }
-        if trial::is_due() {
-            let is_ready = || {
-                if let Err(err) = notification.alive() {
-                    log::debug!("systemd took no sign of life: {err}");
-                }
-                public_port.look_after(None, &mut notification);
-                if trial::has_lost_password() {
-                    bail!("it does not find the password that the former version had");
-                }
-                if let Some(err) = public_port.door.failure() {
-                    bail!("it cannot open its port: {err}");
-                }
-                Ok(())
-            };
-            let start = |password: &SensitivePassword| {
-                try_start_server_(&nobody, ServiceChildPrincipal::RootService, Visitors::Trial(password))
-            };
-            if let Err(err) = trial::serves(trial::LIMIT, &running, is_ready, start, trial::lets_owner_in) {
-                trial::go_back(&err);
-                bail!("Nobody can log in to this version: {err}");
-            }
-        }
-        let mut probation = trial::Probation::new();
         while running.load(Ordering::SeqCst) {
             observe_linux_service_ipc_thread(&mut ipc_thread, &running)?;
             if !running.load(Ordering::SeqCst) {
@@ -1260,7 +1273,12 @@ pub fn start_os_service() -> ResultType<()> {
                 }
                 service_child::stuck_children(0);
             }
-            desktop.refresh();
+            service_crashes.look_after();
+            if service_crashes.leave_no_desktop() {
+                desktop.refresh_account();
+            } else {
+                desktop.refresh();
+            }
             update_active_user_lookup_cache(&desktop);
             let user = desktop.uid.parse().unwrap_or(0);
             if service_user != Some(user) {
@@ -1344,7 +1362,6 @@ pub fn start_os_service() -> ResultType<()> {
                 }
             }
 
-            probation.look_after();
             screen::keep();
             monitor.keep_one(desktop.is_wayland() && wishes::is_watched());
             if wishes::takes_restart() {
@@ -1363,6 +1380,7 @@ pub fn start_os_service() -> ResultType<()> {
                 sid = desktop.sid.clone();
             }
         }
+        service_crashes.end();
         Ok(())
     })();
 
@@ -3398,6 +3416,15 @@ mod desktop {
                     *self = Self::default();
                 }
                 Err(err) => log::warn!("The desktop stays as it was, it cannot be observed: {err}"),
+            }
+        }
+
+        /// Only whose session is on the screen, for a server child that does without its desktop.
+        pub fn refresh_account(&mut self) {
+            if self.sid.is_empty() || !is_active_and_seat0(&self.sid) {
+                let account = <[String; 3]>::try_from(get_values_of_seat0(&[0, 1, 2]));
+                let [sid, uid, username] = account.unwrap_or_default();
+                *self = Self { sid, uid, username, ..Self::default() };
             }
         }
 

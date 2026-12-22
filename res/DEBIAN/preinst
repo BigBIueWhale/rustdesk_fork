@@ -104,6 +104,12 @@ case "$(state)" in
         ;;
     *) exit 0 ;;
 esac
+if [ -n "$from_old" ]; then
+    # See the config script. After a power cut, this may be what runs the old version.
+    guard=rustdesk-update-guard.service
+    rm -f "/etc/systemd/system/multi-user.target.wants/$guard" "/etc/systemd/system/$guard"
+    /bin/systemctl --system kill --signal=KILL "$guard" 2>/dev/null
+fi
 if [ -z "$sysv" ]; then /bin/systemctl --system daemon-reload; fi
 # Of a package that is installed only by half, some files are new and others are not. The new start leads back.
 if is_old || { [ "$(state)" = half-installed ] && ! at_work; }; then
@@ -126,14 +132,9 @@ refuse_other_manager() {
     fi
 }
 
-# Whether each file is still the one that was kept, as after an update that dpkg has taken back itself.
-is_kept_version() {
-    find "$former" -type f | while IFS= read -r file; do [ "$file" -ef "$program${file#"$former"}" ] || exit 1; done
-}
-
 # See /usr/lib/rustdesk-fork/way-back. An update that is still on trial leaves the version before it in its place.
 keep_former() {
-    program=/usr/share/rustdesk former=/usr/share/rustdesk-former state=/var/lib/rustdesk-former settings=/root/.config/rustdesk
+    program=/usr/share/rustdesk former=/usr/share/rustdesk-former state=/var/lib/rustdesk-former
     # A way back that was interrupted ends first: until then, not everything here belongs to one version.
     if [ -e "$state/back" ]; then /usr/lib/rustdesk-fork/way-back start || return 1; fi
     # This names an update that did not serve, and goes with the version that came back.
@@ -141,17 +142,15 @@ keep_former() {
     mkdir -p -m 700 /run/rustdesk
     (
         flock -w 60 9 || exit 1
-        rm -f /run/rustdesk/failures-after-update
-        if [ -x "$former/rustdesk" ] && [ -e "$state/unit" ] && ! is_kept_version; then
+        rm -f /run/rustdesk/trial-began
+        if [ -x "$former/rustdesk" ] && [ -e "$state/unit" ]; then
             echo "$1" >"$state/version" || true
             exit 0
         fi
         rm -rf "$former" "$former.new" "$former.deleted" "$state" "$state.deleted" "$program.failed"
-        # A link stands for what it leads to.
         mkdir -m 700 "$state" &&
             echo "$1" >"$state/version" &&
             cp -p /usr/lib/systemd/system/rustdesk.service "$state/unit" &&
-            { ! [ -d "$settings" ] || cp -a "$settings/." "$state/settings"; } &&
             cp -al "$program/." "$former.new" && sync -f "$former.new" "$state" && mv "$former.new" "$former" && exit 0
         rm -rf "$former.new" "$state"
         exit 1

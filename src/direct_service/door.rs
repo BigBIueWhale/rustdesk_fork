@@ -152,12 +152,7 @@ impl Door {
         self.follow(has_password, ports, now, &mut open);
         let asked = ASKED.lock().unwrap().take();
         if let Some((port, answer)) = asked {
-            let store = |ports: &[u16]| {
-                #[cfg(target_os = "linux")]
-                crate::platform::linux::forget_former_settings()?;
-                Config::set_public_ports(ports)
-            };
-            answer.send(self.change(port, &mut open, store)).ok();
+            answer.send(self.change(port, &mut open, Config::set_public_ports)).ok();
         }
         let after = self.open_ports();
         let has_changed = before != after;

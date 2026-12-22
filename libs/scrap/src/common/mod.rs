@@ -13,13 +13,8 @@ cfg_if! {
         mod quartz;
         pub use self::quartz::*;
     } else if #[cfg(x11)] {
-        // R-X12 (§8): the Wayland/pipewire capture path is COMPILED OUT — the scrap `wayland` feature
-        // + `mod wayland` (wayland/pipewire.rs, the xdg-portal ScreenCast / restore-token persistence)
-        // are removed. The linux::Display/Capturer enum stays (X11-only — its WAYLAND variant is cfg'd
-        // out in linux.rs) so the capture call sites are unchanged, and linux::set_map_err is a no-op
-        // (the pipewire error-mapper it installed is gone). X11 is the sole, compile-pinned capture
-        // backend (is_x11() == true, R-X12).
         mod linux;
+        pub mod wayland;
         mod x11;
         pub use self::linux::*;
         pub use self::x11::PixelBuffer;
@@ -41,6 +36,7 @@ mod frame_compare;
 pub mod hwcodec;
 #[cfg(feature = "mediacodec")]
 pub mod mediacodec;
+pub mod picture_memory;
 pub mod vpxcodec;
 #[cfg(feature = "vram")]
 pub mod vram;
@@ -66,13 +62,13 @@ pub enum ImageFormat {
 }
 
 #[repr(C)]
-#[derive(Clone)]
 pub struct ImageRgb {
     pub raw: Vec<u8>,
     pub w: usize,
     pub h: usize,
     pub fmt: ImageFormat,
     pub align: usize,
+    held: picture_memory::Held,
 }
 
 impl ImageRgb {
@@ -83,7 +79,14 @@ impl ImageRgb {
             h: 0,
             fmt,
             align,
+            held: Default::default(),
         }
+    }
+
+    /// Frees the picture. The next one makes room for itself.
+    pub fn clear(&mut self) {
+        self.raw = Vec::new();
+        self.held = Default::default();
     }
 
     #[inline]
@@ -259,22 +262,18 @@ pub struct EncodeYuvFormat {
     pub buffer_len: usize,
 }
 
-// R-X12 (§8): the scrap capture backend is pinned to X11 — is_x11() is a compile-time `true`
-// (matches platform::linux::is_x11; the Wayland/pipewire path is compiled out).
+/// The service starts the server process of a Wayland desktop with a link to `rustdesk-screen`, and
+/// that of an X11 desktop without one.
 #[cfg(x11)]
 #[inline]
 pub fn is_x11() -> bool {
-    true
+    !rustdesk_screen::client::is_connected()
 }
 
 #[cfg(x11)]
 #[inline]
 pub fn is_cursor_embedded() -> bool {
-    if is_x11() {
-        x11::IS_CURSOR_EMBEDDED
-    } else {
-        false
-    }
+    x11::IS_CURSOR_EMBEDDED
 }
 
 #[cfg(not(x11))]
@@ -363,6 +362,8 @@ pub enum Error {
     /// The peer declared a frame larger than this fork decodes. Asking for another key frame does not
     /// help: the next one has the same size until the peer's display changes.
     FrameTooLarge,
+    /// The pictures of all sessions together would take so many bytes more than they may (`picture_memory`).
+    NoMemory { missing: usize },
 }
 
 impl std::fmt::Display for Error {
@@ -457,7 +458,14 @@ pub trait GoogleImage {
         if decoded_len > MAX_NATIVE_VIDEO_DECODED_BYTES {
             return Err(Error::FrameTooLarge.into());
         }
-        rgb.raw.try_reserve_exact(decoded_len.saturating_sub(rgb.raw.len()))?;
+        rgb.held.resize(decoded_len)?;
+        if rgb.raw.capacity() > decoded_len {
+            // It is from a larger picture and would keep that memory.
+            rgb.raw = Vec::new();
+        }
+        rgb.raw
+            .try_reserve_exact(decoded_len.saturating_sub(rgb.raw.len()))
+            .map_err(|_| Error::NoMemory { missing: decoded_len })?;
         rgb.raw.resize(decoded_len, 0);
         let stride = self.stride();
         let planes = self.planes();

@@ -797,6 +797,8 @@ class RustdeskImpl {
       required bool isDrag,
       dynamic hint}) {}
 
+  void sessionAskForPhoneClip({required UuidValue sessionId, dynamic hint}) {}
+
   void sessionInputKey(
       {required UuidValue sessionId,
       required UuidValue clientOwnerId,
@@ -1600,10 +1602,6 @@ class RustdeskImpl {
   }
 
   bool mainCurrentIsWayland({dynamic hint}) {
-    return false;
-  }
-
-  bool mainIsLoginWayland({dynamic hint}) {
     return false;
   }
 

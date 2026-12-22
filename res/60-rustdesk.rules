@@ -1,0 +1,3 @@
+# When no monitor is connected, the service of RustDesk switches a connector on. Not every graphics driver tells
+# that to the desktop, so the service does it, and GNOME looks for this property.
+ACTION=="change", SUBSYSTEM=="drm", ENV{SYNTH_ARG_RUSTDESK}=="1", ENV{HOTPLUG}="1"

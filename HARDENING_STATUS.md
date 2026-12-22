@@ -22,7 +22,7 @@ yet, and nobody has tried a current one on macOS or iOS.
 | System | Being controlled | As viewer | What exists |
 | --- | --- | --- | --- |
 | Linux, x86_64, Xorg | used | used | A Debian package. Two builds from the same source are equal. |
-| Linux, Wayland | does not work | read | No capture and no input of a Wayland desktop. |
+| Linux, Wayland | used with GNOME 48 in a virtual machine | read | In the same package. Never tried with a real graphics card. See "Linux". |
 | Windows, x86_64 | compiled (type check of the Rust code) | the same | No linked program, no installer. A Windows for tests is installed. |
 | Android, arm64 | used in an emulator (x86_64) | the same | An app with a test signature. Two builds from the same source are equal. Not yet on a real phone. |
 | macOS | read | read | The source is kept in step. No computer to build it on. |
@@ -53,6 +53,9 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
 - copies of 4,000 small files and a large one in both directions at once: with 50 seconds without a network, a closed window, a killed
   viewer and a killed server process in the middle; a file that is edited and a copy that is cancelled meanwhile; a stick that fills up
 - a video while every processor of the remote computer is busy: 0.2 seconds behind, 0.7 at worst
+- typing with US, German, Hebrew and Russian layouts on either side, with AltGr, dead keys, the lock keys, held modifiers and
+  shortcuts, in all three keyboard modes, and Ctrl+C in the terminal with each layout
+- the viewer's own pointer on the remote screen
 - five wrong passwords, the pause after them, and a viewer that knows the password during that pause
 - a second and a third monitor, plugged in and out
 
@@ -101,8 +104,6 @@ directions.
 
 **Open.**
 
-- On Linux, a server process that does not confirm a changed password can accept the former one for up to ten minutes, and
-  the change is reported as not finished meanwhile. The limit has to be a few seconds.
 - On macOS, any local account can occupy two sockets of the service (`run_service_ipc` in `src/ipc.rs`) and so delay a
   change of the password. The account has to be checked before a place is taken, as on Linux.
 - If the disk is full when the second copy of a new password is written, there is none until the next start.
@@ -110,13 +111,9 @@ directions.
 - No installed service has met a flood of thousands of strangers. The test (`src/direct_service/flood_tests.rs`) floods the
   listener inside of one test process and does not show the limits of a service: its descriptors (`LimitNOFILE`,
   `resource_limits.rs`) and `net.core.somaxconn`, which cuts the queue of 4,096.
-- On Linux every server process opens port 21118 itself (`direct_server` in `src/direct_service.rs`). While one follows
-  another, as at the change from the login screen to the desktop, viewers are refused and any local account can take the
-  port. The service should hold the socket and hand it over. The server process closes every descriptor except its program
-  and the socket to the service, its standard input (`src/platform/linux/service_child.rs`); that socket can carry the
-  listener. Without a password nothing may listen, so the service has to open and close the port with the
-  password. The counts of wrong passwords (`GUESSES`) also end with the process, and each address gets its five free ones
-  again.
+- The counts of wrong passwords (`GUESSES`) end with the server process, and each address gets its five free ones again. On
+  Linux a program of the desktop's user can end that process as often as it likes, and so guess from the same computer much
+  faster than the limit allows. The service has to keep the counts, for example in memory that it shares with each process.
 - A dead tunnel keeps its place for a minute or longer. `TCP_USER_TIMEOUT` on the accepted socket would bound that.
 - The viewer looks up a host name without a time limit and without a way to cancel it
   (`libs/hbb_common/src/socket_client.rs`). The system's resolver may use UDP for it.
@@ -155,6 +152,9 @@ while input still worked is corrected: it needed a slow viewer without texture r
 (tested; not yet seen on a phone)
 
 - The viewer decodes only the displays that its windows show.
+- The pictures of all sessions and windows together take at most two fifths of the memory of the computer. A 4K display needs
+  about 200 MiB, on a phone 330. A display that finds no room, or whose resolution is too high, says so instead of its picture
+  and appears by itself as soon as it can; the others go on. (tested with the real decoders, not yet used)
 - How many processor cores the video uses depends on the size of the picture and the computer. Being busy at the moment of
   connecting no longer slows down the whole session. (measured on a PC)
 - The picture goes on when the remote screen gets another resolution or a phone is turned. (tested with the real encoder and
@@ -192,11 +192,15 @@ while input still worked is corrected: it needed a slow viewer without texture r
 focus. What is typed into another window stays there. Touch screens and viewers inside of a virtual machine work. View-only
 sessions take no keys.
 
+- Mode "map", the default, presses the same keys there: what appears depends on the layout of the remote computer. "Translate" and
+  "legacy" send the characters, for computers with different layouts. In "map", the remote Caps Lock follows the viewer's.
+
 **Open.**
 
 - On Windows and macOS the same rule is written but only type-checked or read. If the new window reports first, keys that are
   held down are released on the wrong session.
 - A modifier that is held while the pointer changes between two sessions has to be pressed again.
+- In "legacy", dead keys and AltGr of a layout that the remote computer does not have give wrong characters, as in the original.
 - Once, a test that created several input contexts at the same moment with Debian's `libxdo` ended with a double free. It was not
   explained and did not come back in later runs.
 - On the MATE desktop the grab itself may cause a loop of leave and enter events, as reported upstream. A brake limits it to
@@ -206,8 +210,11 @@ sessions take no keys.
 
 **Works** (tested on Linux; type-checked for Windows and Android; used on Linux for text, pictures and files):
 
-- Text, formatted text, pictures, files and folders in both directions, also when copied before connecting, and from
-  password managers.
+- Text, formatted text, pictures, files and folders in both directions, and from password managers. What the viewer has
+  copied before connecting can be pasted too.
+- A controlled phone sends the text that was copied on it when the user of the viewer leaves the picture. Only then the phone
+  looks at its clipboard, because Android shows it only to the app that has the focus. A person at the phone reads "RustDesk
+  pasted from your clipboard" then. (used from Linux with Android 14 and 16 in an emulator: 0.2 seconds)
 - Several computers: what was copied on one is there to paste on the next one that the user enters. Files are the exception.
 - A clip can have 256 MiB, on Windows 90 MiB for the list of files, which are about 159,000 files. Large ones travel in parts
   beside input and picture. A clip never ends a session.
@@ -223,8 +230,10 @@ sessions take no keys.
 - Pictures above 32 MiB, large texts and thousands of files between Windows and Linux: never used.
 - A path of more than 259 characters inside of a copied folder cannot be pasted; it is left out and named. The format of the
   list is that of Windows and has no more room. The file transfer has no such limit.
-- **First: a controlled phone does not send its own clipboard.** Android shows it only to the app in front. A way that needs
-  nobody at the phone: when the peer asks, the accessibility service opens an invisible Activity for a moment and reads it.
+- What was copied on a controlled computer or phone before the login does not come to the viewer. The host only reports
+  what is copied from then on, and the clip that the viewer brings replaces the older one.
+- A controlled phone sends its clipboard only while Input Control is on and the screen is unlocked. Pictures stay on it.
+  Never used: a phone, Windows or macOS as the viewer of a phone from which something is copied.
 - The iOS viewer gets text only.
 - On Linux the listener for changes follows `WAYLAND_DISPLAY`, although a controlled computer is served through X11. In a
   server process both `libs/arboard/src/platform/linux/mod.rs` and `src/clipboard.rs` should choose X11, by one switch. Do not
@@ -338,6 +347,19 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   found through its X server. (tested; used with LightDM)
 - A changed password is in use within 4 seconds, also when an intruder with the old one stops the server process or removes its
   sockets: a server process that does not confirm the change is replaced. (tested with an installed service)
+- The service holds the public port open while a password is set. It accepts the connections, reads nothing from them and
+  passes each one to the server process. Whoever connects while that one is being replaced, as at the login or after a crash,
+  waits for the next. Systemd keeps the port while the service itself starts again, and at boot the service starts before the
+  programs of other accounts. So nobody else gets the port or a connection, not even an intruder who had taken over a
+  server process before, and he cannot make the service wait either. (used on Debian 12 with LightDM: login, logout, killed
+  processes, `pkill`, a restart of the service and of the computer, with another account that tried to take the port all the
+  time; the flood and the waiting are tested without an installed service)
+- A server process that has taken no connection for a minute is replaced. One that is stuck in the kernel, for example by a
+  network folder, stays behind, and the next one starts beside it. (used) If another program had the port before, the
+  service tries again every five seconds (used), and the main window says so. (read)
+- Without a desktop and a login screen, for example when an update of a driver leaves only a text prompt, root serves after
+  30 seconds. The terminal is one of root then (used), and files can be reached too. (type check only)
+- A server that the user has started by hand does not keep the one of the service from starting. (used)
 - When the login manager answers late, everything stays as it was. Without somebody at the screen, the desktop that is
   controlled stays when another account logs in through xrdp or VNC, and only its user can change the password and the
   recording in the program. (tested) It also stays when somebody uses or logs in on the text console. (only the rule is
@@ -350,6 +372,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - A user without a home folder can be controlled; his settings are not kept. (type check only)
 - The kernel ends the server process when the service ends, however that happens. After a crash, the next one starts and
   lets its owner in. (tested with an installed service)
+- systemd starts the service again whatever ended it, also after `pkill rustdesk` by root (used), and when its loop has not
+  turned for five minutes. (read) Only `systemctl stop` ends it for longer.
 - The settings are found and saved when the home folder or `~/.config` is a link to another disk. A folder that cannot be
   synchronized gives an entry in the log; the settings count as saved. (tested)
 - Neither the unit nor the service takes rights from the owner's programs: `sudo`, mounts, network tools and services work in
@@ -358,18 +382,34 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   be inspected by programs of the desktop's account. (tested; logins also while another account floods an installed service)
 - An update does not interrupt itself, also when it is started in the RustDesk terminal and the connection breaks. A service
   that was running runs again afterwards. (tested with the real `dpkg`, `apt` and systemd; used)
+- Wayland: picture, pointer, keys and text at the login screen, on the desktop and at the lock screen, and text through the clipboard.
+  A dark monitor lights up when somebody connects. Without any monitor, one connector of the graphics card pretends to have one while a
+  viewer is there. Two small processes read the picture from the kernel and type through it, each with one right of root and a short
+  list of system calls, and only while their session is on display. A key brings the desktop back from an empty text console. (used with
+  GNOME 48 on Debian 13 in a virtual machine)
+- The package can be removed and installed again, and the service runs as before. (used)
 - An administrator's own unit, a mask or another service manager (SysV, OpenRC, runit) stays untouched. The templates for
   these managers are in the package. (OpenRC ran in an earlier build, the others not)
 
 **Open.**
 
 - A settings *file* that is itself a link is still refused; a linked folder on the way to it is followed.
+- **First, Wayland:** real graphics cards. Their buffers have layouts of their own, which the card itself has to turn into a picture
+  (`libs/screen/src/gpu.rs`), in a process of its own. That has only been tried with a driver that computes on the processor. If it fails,
+  the viewer and the log say which card, driver and format it was.
+- Wayland, not tried yet: several monitors, a turned or scaled one, changing the resolution, pulling a monitor out during a session, files
+  through the clipboard, GNOME 46 and 50, KDE.
+- Wayland: letters that the keyboard layout of the desktop lacks are left out.
+- Wayland: a monitor that is switched on while a viewer is connected, at the socket that pretends to have one, shows 1920x1080 until half a
+  minute after the viewer has left.
+- At a login screen, on X11 and on Wayland, a terminal has only the rights of the account of the login screen, and files wait until somebody
+  has logged in. As root, the server would read data of the programs of that account with large libraries.
 - Hiding the wallpaper works by tests only, on GNOME and Xfce. After a crash it stays hidden until the next session.
-- A program of the desktop's own account that acts as the server holds a socket which the real server process needs. As long
-  as it runs, that process cannot start again. (read in the code, not tried)
 - A program of the desktop's own account can occupy the places of the settings sockets. That does not affect a login.
 - When a desktop ends, another account can take the number of its X display. Until the service notices, within a second or
   two, the server process could connect there and show that account's desktop.
+- With OpenRC and SysV nobody starts the service again after a crash, because their templates have no supervisor for it. OpenRC
+  brings one (`supervise-daemon`); for SysV the init script would have to start a loop.
 - SysV, runit and the manual supervisor have no test that a command can start.
 - Without a graphics driver, Mesa before 23.2 can crash a viewer with two windows. That is a fault of Mesa and is not worked
   around.
@@ -430,6 +470,14 @@ Everything here is read only. A legitimate Apple computer is needed.
 - The service, its helper and the server process check each other by signature and process before a password or an action
   crosses. The password belongs to the root service. The server process has a copy that it loses after five seconds without
   renewal.
+- launchd starts the service and the server process again whatever ended them. A server process that does not finish within 30
+  seconds after it was told to end stops by itself.
+- Open: each server process opens the public port itself. While the login screen and the desktop change places, viewers are
+  refused, and a local program can take the port. The service would have to hold the socket and pass it, as on Linux, but the
+  server process is started by launchd and not by the service.
+- Open: when the check of one local program takes too long, the service ends itself (`MacosSecurityProofWorker` in
+  `src/ipc.rs`), and the server process loses the password five seconds later. A local account that can make its own check
+  slow keeps the owner out like that. The check has to be given up instead. (read)
 - The source of all commits is kept compatible. The type check of the Apple code on Linux stops at the first missing Apple
   header; the capture code has not even been checked so far.
 - The projects ask for macOS 12 and iOS 15. Their Pod lock files are outdated and can only be renewed on a Mac.
@@ -450,8 +498,10 @@ paste in both directions, and receiving a folder and a file. Installing it over 
   a restart and an update. While Android gives no screen capture, Input Control shows the screen,
   about three pictures per second (one on Android 11) and without sound. Connecting turns the screen on; without input it gets dim. So the owner can
   unlock the phone and answer Android's question about the capture from afar. (used on Android 14 in an emulator, controlled
-  from Linux: restart, crashes, update, a locked phone with a PIN; changes were visible after 0.2 to 0.8 seconds. A kill for
-  memory, the dimming and that Stop holds are only read.)
+  from Linux: restart, update, a locked phone with a PIN, Stop over an update and a restart, the dimming, and a consent that was
+  used after 8 minutes, although Android lets an unused one expire after five; changes were visible after 0.2 to 0.8 seconds.
+  The service was back 2 seconds after a kill or a first crash, and up to 3.5 minutes after a second one in a row.)
+- *Shortcuts.* Ctrl with A, C, X and V work in the text fields of a controlled phone. (used on Android 14 and 16; on 11 and 12 read)
 - *A peer is the owner.* Whoever has proved the password may tap whatever he sees. A peer writes only to shared storage, not to
   the private files of the app.
 - *Private.* Recordings and logs are in the app's own folder, with "Save all to a folder" for the recordings. Typed text and tap
@@ -471,16 +521,19 @@ app over a dangerous button, and twenty crashes of the entry in a row.
 
 - **First.** After a restart, a phone with a PIN cannot be reached until somebody has unlocked it once. Android allows a program
   to run before that (direct boot). The stored value of the password would then have to lie where the PIN does not protect it.
-- From Android 16 on, only a person at the phone can allow the fast capture: Android ignores the tap of an accessibility
-  service on that button. A notice on the phone offers it. From Android 15 on, locking the screen ends the capture. Without a screen lock it goes on. (read)
-- From Android 13 on, the field for the PIN is black in every picture, and typed digits probably do not reach it. The owner has to
-  tap the digits without seeing them. (read; the emulator shows the field, because it is a test version of Android)
+- From version 36.1 on, the second release of Android 16, only a person at the phone can allow the fast capture: Android
+  ignores the tap of an accessibility service on that button. A notice on the phone offers it. (read; an image of the first
+  release took the tap) From Android 15 on, locking the screen ends the capture, and Input Control goes on. (used on 16)
+  Without a screen lock it does not end. (read)
+- The field for the PIN is black in every picture on Android 16, and by reading from 13 on. The owner has to tap the digits
+  without seeing them, which works. (used on 16) Whether typed digits reach it is not known. The viewer could draw the field.
 - Android's Advanced Protection on Android 17 switches Input Control off. (read)
 - Without the exemption from battery saving, the service comes back only after a restart or an update. Without Input Control,
   Android turns the app off when nobody has opened it for some months, unless a person allows otherwise. The page asks for both.
   Some makers end apps in ways of their own. (read)
-- Not tried yet: a consent that is used only hours later (Android 14 and later let it expire after five minutes, unless the app
-  prepares for it, which it now does), two crashes of a library in a row, and whether Stop holds.
+- When the screen got dim and bright again twice within five minutes, Android itself keeps it on for up to ten minutes, also
+  after the session. (seen on 14, and read)
+- Not tried yet: a consent that is used only hours later, and a restart, crashes and Stop on another version than Android 14.
 - A call from an app in the background records silence, because the service lacks the type `microphone`.
 - The service holds the processor awake all the time, also without a connection.
 - An app with hostile controls can hold the main thread for about 12 seconds for one key on Android 11 and 12.
@@ -521,7 +574,7 @@ This is where a mistake is most likely. In order of who can reach them:
 | --- | --- | --- | --- |
 | A stranger | our copy of protobuf, libsodium | 4 KiB per message, only the CPace messages, 10 seconds in all | No hole found. |
 | A hostile host | protobuf | 32 MiB per message, 128 MiB for what it becomes in memory, unknown fields skipped | tested |
-| A hostile host | libvpx (VP8, VP9) | 42 million pixels per frame, only displays that were asked for, no picture predicted from one of another size | Built from source with later upstream fixes and our limits. 180,000 damaged sessions led to no memory error (tested). See below. |
+| A hostile host | libvpx (VP8, VP9) | 42 million pixels per frame, only displays that were asked for, one limit for the memory of all pictures, no picture predicted from one of another size | Built from source with later upstream fixes and our limits. 180,000 damaged sessions led to no memory error (tested). See below. |
 | A hostile host | libyuv | the sizes of the decoded frame | Unused code deleted, overflows corrected. |
 | A hostile host | opus | one or two channels, fixed rates, 4 KiB per packet | No hole found. |
 | A peer, any side | zstd | size of the result and of the window | The decoders for old formats are not compiled. |
@@ -533,11 +586,6 @@ No byte of a peer reaches the picture decoders of Flutter.
 
 **Open.**
 
-- Sixteen displays of 40 million pixels each still take many gigabytes if the user chooses the view of all displays of a hostile
-  computer. All decoders together need one budget, counted in bytes that they hold. Details are in
-  [the codec watch](docs/NATIVE-CODEC-WATCH.md).
-- A frame that is too large makes the viewer ask for a new one forever. It should say that this resolution is not supported and
-  go on when the size changes.
 - zstd 1.5.6 can put up to 64 KiB of old memory into its output. The new version is chosen and not yet taken over.
 - `wf_cliprdr.c` trusts the list of files that another Windows program puts on the clipboard. Use `DragQueryFileW`.
 - Nobody has fed damaged input to protobuf, xterm and the picture decoders on purpose.
@@ -595,7 +643,6 @@ if it does not make the program much larger or easier to attack.
 
 | Function | Decision |
 | --- | --- |
-| Controlling a Linux computer with Wayland | Back, through the portal of the desktop. Large. |
 | A Windows computer without a monitor shows nothing | Back: ship the signed driver and use it only when there is no display. |
 | IPv6, for host and viewer | Back |
 | A port of one's own, set by an administrator | Back. Today a program that takes 21118 first locks the owner out. |

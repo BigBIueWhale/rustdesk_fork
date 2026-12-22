@@ -1,7 +1,12 @@
 use super::{CursorData, ResultType};
+pub(crate) mod connections;
+mod descriptors;
 mod native_context;
+mod public_port;
 mod service_child;
+mod monitor;
 mod service_child_account;
+mod screen;
 mod systemd;
 mod wallpaper;
 mod xrandr_query;
@@ -9,8 +14,13 @@ mod xrandr_command;
 mod window_focus;
 mod x11_context;
 mod x11_cursor;
+pub(crate) mod wayland;
 use desktop::Desktop;
+use public_port::PublicPort;
 use service_child::ServiceChild;
+pub(crate) use connections::Passed;
+pub use screen::{inherited_screen_links, take_screen_links};
+pub use systemd::stored_port;
 pub use service_child::take_supervisor_link;
 pub(crate) use service_child::{follow_supervisor, update_service_child, ServiceChildState};
 pub use wallpaper::WallPaperRemover;
@@ -59,6 +69,10 @@ struct ActiveUserLookupCache {
     username: String,
 }
 
+/// Far shorter than `WatchdogSec` in the unit.
+const SERVICE_SIGN_OF_LIFE_INTERVAL: Duration = Duration::from_secs(30);
+/// So long there may be no desktop and no login screen before root serves without one.
+const WITHOUT_DESKTOP_LIMIT: Duration = Duration::from_secs(30);
 const SERVICE_CHILD_GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(8);
 const SERVICE_CHILD_FORCED_STOP_TIMEOUT: Duration = Duration::from_secs(8);
 const SERVICE_IPC_STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -98,7 +112,6 @@ const SERVICE_XTERM_256COLOR_PATHS: [&str; 6] = [
 ];
 
 lazy_static::lazy_static! {
-    // R-X12: IS_X11 removed — is_x11() is compile-pinned `true` (no runtime detection cache).
     static ref ACTIVE_USER_LOOKUP_CACHE: std::sync::Mutex<Option<ActiveUserLookupCache>> =
         std::sync::Mutex::new(None);
 }
@@ -135,17 +148,14 @@ pub fn is_headless_allowed() -> bool {
 }
 
 #[inline]
-pub fn is_login_screen_wayland() -> bool {
-    let values = get_values_of_seat0_with_gdm_wayland(&[0, 2]);
-    is_gdm_user(&values[1]) && get_display_server_of_session(&values[0]) == DISPLAY_SERVER_WAYLAND
-}
-
-#[inline]
 fn sleep_millis(millis: u64) {
     std::thread::sleep(Duration::from_millis(millis));
 }
 
 pub fn get_cursor_pos() -> Option<(i32, i32)> {
+    if !is_x11() {
+        return wayland::cursor_position();
+    }
     match x11_context::with_xdo(|xdo| {
         let mut x: c_int = 0;
         let mut y: c_int = 0;
@@ -172,6 +182,9 @@ pub fn get_cursor_pos() -> Option<(i32, i32)> {
 }
 
 pub fn set_cursor_pos(x: i32, y: i32) -> bool {
+    if !is_x11() {
+        return false;
+    }
     match x11_context::with_xdo(|xdo| unsafe {
         let ret = libxdo_sys::xdo_move_mouse(xdo.as_ptr() as *const _, x, y);
         if ret != 0 {
@@ -244,10 +257,16 @@ pub fn get_focused_display(displays: Vec<DisplayInfo>) -> Option<usize> {
 }
 
 pub fn get_cursor() -> ResultType<Option<u64>> {
+    if !is_x11() {
+        return wayland::cursor_serial();
+    }
     Ok(x11_cursor::capture_serial()?)
 }
 
 pub fn get_cursor_data(hcursor: u64) -> ResultType<CursorData> {
+    if !is_x11() {
+        return wayland::take_cursor(hcursor);
+    }
     let image = x11_cursor::take_data(hcursor)?;
     Ok(CursorData {
         id: image.id,
@@ -318,7 +337,7 @@ fn selected_service_child_principal(
     if uid.to_string() != desktop.uid {
         bail!("Selected desktop uid is not canonical decimal");
     }
-    if uid == 0 || desktop.is_login_wayland() {
+    if uid == 0 {
         Ok(Some(ServiceChildPrincipal::RootService))
     } else {
         Ok(Some(ServiceChildPrincipal::ActiveDesktopUser))
@@ -599,7 +618,9 @@ fn linux_service_descriptor_upper_bound() -> ResultType<c_int> {
     Ok(last_fd)
 }
 
-fn constrain_service_owned_nonstdio_descriptors(
+fn constrain_service_owned_descriptors(
+    first_fd: c_int,
+    end_fd: c_int,
     last_fd: c_int,
     disposition: ServiceDescriptorDisposition,
 ) -> std::io::Result<()> {
@@ -610,15 +631,15 @@ fn constrain_service_owned_nonstdio_descriptors(
     unsafe {
         if hbb_common::libc::syscall(
             hbb_common::libc::SYS_close_range,
-            (hbb_common::libc::STDERR_FILENO + 1) as c_uint,
-            c_uint::MAX,
+            first_fd as c_uint,
+            end_fd as c_uint,
             close_range_flags,
         ) == 0
         {
             return Ok(());
         }
 
-        for fd in (hbb_common::libc::STDERR_FILENO + 1)..=last_fd {
+        for fd in first_fd..=end_fd.min(last_fd) {
             match disposition {
                 ServiceDescriptorDisposition::Close => {
                     if hbb_common::libc::syscall(hbb_common::libc::SYS_close, fd) == -1 {
@@ -665,10 +686,19 @@ fn constrain_service_owned_nonstdio_descriptors(
     Ok(())
 }
 
-pub fn close_service_owned_nonstdio_descriptors() -> ResultType<()> {
+pub fn close_service_owned_nonstdio_descriptors(kept: &[c_int]) -> ResultType<()> {
     let last_fd = linux_service_descriptor_upper_bound()?;
-    constrain_service_owned_nonstdio_descriptors(last_fd, ServiceDescriptorDisposition::Close)
-        .map_err(|err| anyhow!("Failed to close inherited non-stdio descriptors: {err}"))
+    let mut kept = kept.to_vec();
+    kept.sort_unstable();
+    let mut first = hbb_common::libc::STDERR_FILENO + 1;
+    for end in kept.into_iter().chain([c_int::MAX]) {
+        if first < end {
+            constrain_service_owned_descriptors(first, end - 1, last_fd, ServiceDescriptorDisposition::Close)
+                .map_err(|err| anyhow!("Failed to close inherited non-stdio descriptors: {err}"))?;
+        }
+        first = end + 1;
+    }
+    Ok(())
 }
 
 fn arm_linux_child_parent_death(expected_parent: hbb_common::libc::pid_t) -> std::io::Result<()> {
@@ -721,7 +751,9 @@ fn configure_service_child_pre_exec(
             // Whoever started this service in a terminal must not share it with the programs of
             // the desktop: they could type into it.
             syscall_succeeded(hbb_common::libc::syscall(hbb_common::libc::SYS_setsid))?;
-            constrain_service_owned_nonstdio_descriptors(
+            constrain_service_owned_descriptors(
+                hbb_common::libc::STDERR_FILENO + 1,
+                c_int::MAX,
                 descriptor_upper_bound,
                 ServiceDescriptorDisposition::CloseOnExec,
             )?;
@@ -741,9 +773,11 @@ fn is_system_environment(key: &OsStr) -> bool {
     })
 }
 
-fn try_start_server_(desktop: &Desktop) -> ResultType<Arc<ServiceChild>> {
-    let principal = selected_service_child_principal(desktop)?
-        .ok_or_else(|| anyhow!("Cannot start a service child without a selected desktop"))?;
+fn try_start_server_(
+    desktop: &Desktop,
+    principal: ServiceChildPrincipal,
+    public_port: &PublicPort,
+) -> ResultType<Arc<ServiceChild>> {
     let parent_pid = hbb_common::libc::pid_t::try_from(std::process::id())
         .map_err(|_| anyhow!("Service supervisor pid does not fit pid_t"))?;
     let credentials = match principal {
@@ -789,12 +823,34 @@ fn try_start_server_(desktop: &Desktop) -> ResultType<Arc<ServiceChild>> {
         .env("TERM", service_child_terminal_type());
     service_child_account::pass(&mut command, parent_pid, credentials.as_ref(), &of_the_user);
     configure_service_child_pre_exec(&mut command, parent_pid)?;
+    let screen = if desktop.is_wayland() {
+        let links = screen::begin(&desktop.sid)?;
+        links.pass(&mut command);
+        Some(links)
+    } else {
+        None
+    };
     // The kernel kills the child when the thread that starts it ends. This is the main thread.
-    ServiceChild::launch(
+    let child = ServiceChild::launch(
         &mut command,
         crate::direct_service::guesses::server_secret(),
+        public_port.door.state(),
         crate::ipc::read_linux_service_child_state,
-    )
+    );
+    drop(screen);
+    match &child {
+        Ok(child) => public_port.serve_with(child),
+        Err(_) => screen::end(),
+    }
+    child
+}
+
+/// Whether this is the child that the service starts when there is no desktop.
+pub fn serves_without_desktop() -> bool {
+    let is_empty = |name| std::env::var_os(name).map_or(true, |value| value.is_empty());
+    crate::common::is_service_owned_server_process()
+        && is_empty("DISPLAY")
+        && is_empty("WAYLAND_DISPLAY")
 }
 
 /// The first step of a server child, while it is still root: give root up, close itself to the other
@@ -807,8 +863,16 @@ pub fn become_server_child() -> ResultType<()> {
     Ok(())
 }
 
-fn start_server(desktop: &Desktop, server: &mut Option<Arc<ServiceChild>>) {
-    match try_start_server_(desktop) {
+fn start_server(
+    desktop: &Desktop,
+    principal: ServiceChildPrincipal,
+    server: &mut Option<Arc<ServiceChild>>,
+    public_port: &PublicPort,
+) {
+    if service_child::stuck_children() >= service_child::MOST_STUCK {
+        return;
+    }
+    match try_start_server_(desktop, principal, public_port) {
         Ok(child) => *server = Some(child),
         Err(err) => {
             log::error!("Failed to start server: {}", err);
@@ -834,8 +898,10 @@ fn stop_server(server: &mut Option<Arc<ServiceChild>>) -> ResultType<()> {
     stop_server_within(server, SERVICE_CHILD_GRACEFUL_STOP_TIMEOUT)
 }
 
-/// End the child and wait for its exit. Without that exit it stays in `server`, and no other child
-/// is started beside it.
+/// End the child and wait for its exit. While it ends, connections wait for the next one.
+///
+/// Not even SIGKILL ends a child that waits inside of the kernel, for example for a network folder
+/// or a graphics driver. It never runs again, so the next one starts beside it.
 fn stop_server_within(
     server: &mut Option<Arc<ServiceChild>>,
     graceful: Duration,
@@ -843,15 +909,17 @@ fn stop_server_within(
     let Some(child) = server.as_ref() else {
         return Ok(());
     };
+    child.connections.close();
     child.signal(hbb_common::libc::SIGTERM)?;
     if !wait_child_exit(child, graceful)? {
         log::warn!("--server child {} did not exit after SIGTERM", child.id());
         child.signal(hbb_common::libc::SIGKILL)?;
         if !wait_child_exit(child, SERVICE_CHILD_FORCED_STOP_TIMEOUT)? {
-            bail!("--server child {} did not exit after SIGKILL", child.id());
+            service_child::leave_stuck(child);
         }
     }
     *server = None;
+    screen::end();
     Ok(())
 }
 
@@ -930,6 +998,7 @@ fn should_start_server(
         };
         log::info!("--server child {} exited with {status}", child.id());
         *server = None;
+        screen::end();
     }
     Ok(true)
 }
@@ -1029,10 +1098,11 @@ pub fn start_os_service() -> ResultType<()> {
     .map_err(|err| anyhow!("Failed to install Linux service shutdown handlers: {err}"))?;
 
     let _lease = acquire_service_lease()?;
-    // R-X13: the dormant uinput IPC listener is NOT stood up — on the pinned-X11
-    // fork XTEST/enigo is the sole injection backend, so the world-mode _uinput_*
-    // cross-uid sockets the X11 --server never connects to are absent (shrinking
-    // the R-S11a cross-uid socket surface to _service alone).
+    // Before any program is started, which would inherit it.
+    let stored_port = systemd::take_stored_port().unwrap_or_else(|err| {
+        log::warn!("The public port that systemd has kept is of no use: {err}");
+        None
+    });
 
     let (ipc_startup_tx, ipc_startup_rx) = mpsc::sync_channel(1);
     let mut ipc_thread = Some(
@@ -1070,8 +1140,15 @@ pub fn start_os_service() -> ResultType<()> {
     let mut user_server: Option<Arc<ServiceChild>> = None;
     let mut root_server_desktop = ServiceChildDesktopIdentity::default();
     let mut user_server_desktop = ServiceChildDesktopIdentity::default();
+    let mut monitor = monitor::Monitor::new();
+    let mut public_port = PublicPort::new(stored_port)
+        .map_err(|err| anyhow!("Failed to start the reception: {err}"))?;
+    let mut without_desktop = None;
+    let mut next_sign_of_life = Instant::now();
     let mut result = (|| -> ResultType<()> {
         if running.load(Ordering::SeqCst) {
+            // The programs of other accounts start only after this, and cannot take the port.
+            public_port.look_after(None, &mut notification);
             notification.ready()
                 .map_err(|err| anyhow!("Failed to notify systemd of service readiness: {err}"))?;
         }
@@ -1080,12 +1157,37 @@ pub fn start_os_service() -> ResultType<()> {
             if !running.load(Ordering::SeqCst) {
                 break;
             }
+            if Instant::now() >= next_sign_of_life {
+                next_sign_of_life = Instant::now() + SERVICE_SIGN_OF_LIFE_INTERVAL;
+                if let Err(err) = notification.alive() {
+                    log::debug!("systemd took no sign of life: {err}");
+                }
+                service_child::stuck_children();
+            }
             desktop.refresh();
             update_active_user_lookup_cache(&desktop);
+            let child = user_server.as_deref().or(server.as_deref());
+            if public_port.look_after(child, &mut notification) {
+                stop_server(&mut user_server)?;
+                stop_server(&mut server)?;
+            }
 
-            match selected_service_child_principal(&desktop)? {
-                // Login wayland will try to start a headless root --server.
-                Some(ServiceChildPrincipal::RootService) => {
+            // A login screen that fails after an update of a driver leaves only a text prompt. Then
+            // the owner needs the terminal and his files, and these work without a desktop.
+            let principal = match selected_service_child_principal(&desktop)? {
+                None if without_desktop.get_or_insert_with(Instant::now).elapsed()
+                    >= WITHOUT_DESKTOP_LIMIT =>
+                {
+                    Some(ServiceChildPrincipal::RootService)
+                }
+                None => None,
+                principal => {
+                    without_desktop = None;
+                    principal
+                }
+            };
+            match principal {
+                Some(principal @ ServiceChildPrincipal::RootService) => {
                     // try kill subprocess "--server"
                     stop_server(&mut user_server)?;
                     // try start subprocess "--server"
@@ -1097,10 +1199,10 @@ pub fn start_os_service() -> ResultType<()> {
                         &desktop,
                         &mut server,
                     )? {
-                        start_server(&desktop, &mut server);
+                        start_server(&desktop, principal, &mut server, &public_port);
                     }
                 }
-                Some(ServiceChildPrincipal::ActiveDesktopUser) => {
+                Some(principal @ ServiceChildPrincipal::ActiveDesktopUser) => {
                     // try kill subprocess "--server"
                     stop_server(&mut server)?;
 
@@ -1114,7 +1216,7 @@ pub fn start_os_service() -> ResultType<()> {
                         &desktop,
                         &mut user_server,
                     )? {
-                        start_server(&desktop, &mut user_server);
+                        start_server(&desktop, principal, &mut user_server, &public_port);
                     }
                 }
                 None => {
@@ -1122,6 +1224,9 @@ pub fn start_os_service() -> ResultType<()> {
                     stop_server(&mut server)?;
                 }
             }
+
+            screen::keep();
+            monitor.keep_one(desktop.is_wayland() && screen::is_watched());
 
             let keeps_headless = sid.is_empty() && desktop.is_headless();
             let keeps_session = sid == desktop.sid;
@@ -1138,6 +1243,7 @@ pub fn start_os_service() -> ResultType<()> {
         Ok(())
     })();
 
+    monitor.end();
     crate::server::request_graceful_shutdown();
     merge_linux_service_result(
         &mut result,
@@ -1213,7 +1319,7 @@ pub fn get_active_userid_fresh(
         Err(_) => None,
     };
     lookup
-        .active_session_values_after(&[1], true, &controlled.unwrap_or_default())?
+        .active_session_values_after(&[1], &controlled.unwrap_or_default())?
         .into_iter()
         .next()
         .ok_or_else(|| {
@@ -1222,24 +1328,6 @@ pub fn get_active_userid_fresh(
                 "active session UID is missing",
             )
         })
-}
-
-pub fn is_login_wayland() -> bool {
-    let files = ["/etc/gdm3/custom.conf", "/etc/gdm/custom.conf"];
-    match (
-        Regex::new(r"# *WaylandEnable *= *false"),
-        Regex::new(r"WaylandEnable *= *true"),
-    ) {
-        (Ok(pat1), Ok(pat2)) => {
-            for file in files {
-                if let Ok(contents) = std::fs::read_to_string(file) {
-                    return pat1.is_match(&contents) || pat2.is_match(&contents);
-                }
-            }
-        }
-        _ => {}
-    }
-    false
 }
 
 #[inline]
@@ -2113,7 +2201,7 @@ mod process_cleanup_tests {
         };
         assert_eq!(
             selected_service_child_principal(&login_wayland).unwrap(),
-            Some(ServiceChildPrincipal::RootService)
+            Some(ServiceChildPrincipal::ActiveDesktopUser)
         );
 
         assert_eq!(
@@ -2947,11 +3035,6 @@ mod desktop {
         }
 
         #[inline]
-        pub fn is_login_wayland(&self) -> bool {
-            super::is_gdm_user(&self.username) && self.protocol == DISPLAY_SERVER_WAYLAND
-        }
-
-        #[inline]
         pub fn is_headless(&self) -> bool {
             self.sid.is_empty()
         }
@@ -3033,18 +3116,7 @@ mod desktop {
                 .unwrap_or_default();
         }
 
-        fn clear_session_environment(&mut self) {
-            self.display.clear();
-            self.xauth.clear();
-            self.wl_display.clear();
-            self.dbus.clear();
-        }
-
         fn refresh_selected_environment(&mut self) -> ResultType<()> {
-            if self.is_login_wayland() {
-                self.clear_session_environment();
-                return Ok(());
-            }
             let is_wayland = self.is_wayland();
             if !is_wayland {
                 self.get_display_x11()?;
@@ -3599,12 +3671,11 @@ pub fn check_autostart_config() -> ResultType<()> {
     Ok(())
 }
 
-// R-X12 (§8): the capture+input backend is pinned to X11. is_x11() is a compile-time `true` — the §17
-// box is Xorg; the Wayland/pipewire scrap path + the RUSTDESK_FORCED_DISPLAY_SERVER override are
-// removed, so there is no runtime selector. Asserted at startup (direct_service, R-A4).
+/// Whether this process controls an X11 desktop. All others have no Wayland desktop to control, and
+/// their windows use X11.
 #[inline]
 pub fn is_x11() -> bool {
-    true
+    scrap::is_x11()
 }
 
 const SELINUX_ENFORCE_PATHS: [&str; 2] = ["/sys/fs/selinux/enforce", "/selinux/enforce"];

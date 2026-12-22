@@ -6787,6 +6787,10 @@ impl Connection {
                                     continue;
                                 }
                                 let msg_in = if conn.is_authed_remote_conn() {
+                                    #[cfg(target_os = "android")]
+                                    if wire::tells_of_copy(&msg_in) && conn.can_sub_clipboard_service() {
+                                        crate::clipboard::android_host::viewer_copied();
+                                    }
                                     // Parts of a clip or a list of files. Together they are a message
                                     // like every other.
                                     match conn.clips_in.receive(msg_in) {
@@ -7882,30 +7886,6 @@ impl Connection {
             pi.platform_additions = serde_json::to_string(&platform_additions).unwrap_or("".into());
         }
 
-        #[cfg(target_os = "linux")]
-        if self.is_remote() {
-            let mut msg = "".to_string();
-            if crate::platform::linux::is_login_screen_wayland() {
-                msg = crate::client::LOGIN_SCREEN_WAYLAND.to_owned()
-            } else {
-                let dtype = crate::platform::linux::get_display_server();
-                if dtype != crate::platform::linux::DISPLAY_SERVER_X11
-                    && dtype != crate::platform::linux::DISPLAY_SERVER_WAYLAND
-                {
-                    msg = format!(
-                        "Unsupported display server type \"{}\", x11 or wayland expected",
-                        dtype
-                    );
-                }
-            }
-            if !msg.is_empty() {
-                res.set_error(msg);
-                let mut msg_out = Message::new();
-                msg_out.set_login_response(res);
-                self.send(msg_out).await;
-                return Some(CmLoginFollowup::NoAction);
-            }
-        }
         #[allow(unused_mut)]
         let mut sas_enabled = false;
         #[cfg(windows)]
@@ -8000,9 +7980,6 @@ impl Connection {
             self.last_supported_encoding = Some(supported_encoding.clone());
             log::info!("peer info supported_encoding: {:?}", supported_encoding);
             pi.encoding = Some(supported_encoding).into();
-            if let Some(msg_out) = super::display_service::is_inited_msg() {
-                self.send(msg_out).await;
-            }
 
             #[cfg(target_os = "windows")]
             if let Err(err) = try_enqueue_input(&self.tx_input, MessageInput::WakeScreen) {
@@ -9496,6 +9473,14 @@ impl Connection {
                         }
                     }
                     self.update_auto_disconnect_timer();
+                }
+                #[cfg(target_os = "android")]
+                Some(message::Union::ClipboardNews(news))
+                    if news.kind.enum_value() == Ok(clipboard_news::Kind::Wanted) =>
+                {
+                    if self.is_authed_remote_conn() && self.can_sub_clipboard_service() {
+                        crate::clipboard::android_host::look();
+                    }
                 }
                 Some(message::Union::Clipboard(cb)) => {
                     // R-S19: the host clipboard is Remote-only. Only a Remote session keeps
@@ -13987,6 +13972,10 @@ async fn start_ipc(
             }
             let uid = uid_for_username(&username).await?;
             user = Some((uid, username));
+            args = vec!["--cm-no-ui"];
+        } else if headless_service_user && crate::platform::linux::serves_without_desktop() {
+            // Its window needs a screen, but the owner's files do not.
+            user = Some((current_euid().to_string(), String::new()));
             args = vec!["--cm-no-ui"];
         }
         #[cfg(target_os = "linux")]

@@ -1,7 +1,5 @@
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::keyboard::input_source::{change_input_source, get_cur_session_input_source};
-#[cfg(target_os = "linux")]
-use crate::platform::linux::is_x11;
 use crate::{
     client::file_trait::FileManager,
     common::{make_fd_to_json, make_vec_fd_to_json},
@@ -865,6 +863,14 @@ pub fn session_pointer_in_picture(_session_id: SessionID, _time_us: i64, _is_dra
     SyncReturn(())
 }
 
+/// The user leaves the picture of a session, or its window. On Linux the keyboard grab also tells it.
+pub fn session_ask_for_phone_clip(session_id: SessionID) -> SyncReturn<()> {
+    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        session.ask_for_phone_clip();
+    }
+    SyncReturn(())
+}
+
 pub fn session_input_key(
     session_id: SessionID,
     client_owner_id: SessionID,
@@ -1090,7 +1096,8 @@ pub fn session_read_local_empty_dirs_recursive_sync(
     path: String,
     include_hidden: bool,
 ) -> Result<String> {
-    let fds = fs::get_empty_dirs_recursive(&path, include_hidden)?;
+    let fds = fs::get_empty_dirs_recursive(&path, include_hidden)
+        .map_err(|error| anyhow!(fs::explain(&error, fs::Task::Read)))?;
     Ok(make_vec_fd_to_json(&fds))
 }
 
@@ -1630,27 +1637,16 @@ pub fn main_get_main_display() -> SyncReturn<String> {
     let mut display_info = "".to_owned();
     #[cfg(not(target_os = "ios"))]
     {
-        #[cfg(not(target_os = "linux"))]
-        let is_linux_wayland = false;
-        #[cfg(target_os = "linux")]
-        let is_linux_wayland = !is_x11();
-
-        if !is_linux_wayland {
-            if let Ok(displays) = crate::display_service::try_get_displays() {
-                // to-do: Need to detect current display index.
-                if let Some(display) = displays.iter().next() {
-                    display_info = serde_json::to_string(&HashMap::from([
-                        ("w", display.width()),
-                        ("h", display.height()),
-                    ]))
-                    .unwrap_or_default();
-                }
+        if let Ok(displays) = crate::display_service::try_get_displays() {
+            // to-do: Need to detect current display index.
+            if let Some(display) = displays.iter().next() {
+                display_info = serde_json::to_string(&HashMap::from([
+                    ("w", display.width()),
+                    ("h", display.height()),
+                ]))
+                .unwrap_or_default();
             }
         }
-
-        // R-X12: the Wayland logical-display-size branch (scrap::wayland::display::get_displays) is
-        // removed — Wayland capture is compiled out (X11-pinned, is_x11()==true), so is_linux_wayland
-        // is always false; display_info comes from the X11 path above (the `if !is_linux_wayland`).
     }
     SyncReturn(display_info)
 }
@@ -2258,10 +2254,6 @@ pub fn main_on_main_window_close() {
 
 pub fn main_current_is_wayland() -> SyncReturn<bool> {
     SyncReturn(current_is_wayland())
-}
-
-pub fn main_is_login_wayland() -> SyncReturn<bool> {
-    SyncReturn(is_login_wayland())
 }
 
 pub fn main_hide_dock() -> SyncReturn<bool> {

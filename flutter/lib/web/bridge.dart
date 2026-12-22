@@ -1404,6 +1404,18 @@ class RustdeskImpl {
         () => js.context.callMethod('setByName', ['remove_peer', id]));
   }
 
+  Future<bool> mainNeedsAdministratorWindow({dynamic hint}) {
+    return Future.value(false);
+  }
+
+  Future<void> mainCopySecret({required String text, dynamic hint}) {
+    throw UnimplementedError("mainCopySecret");
+  }
+
+  Future<bool> mainOpenAdministratorWindow({dynamic hint}) {
+    throw UnimplementedError("mainOpenAdministratorWindow");
+  }
+
   Future<bool> mainCanRequestShareRdpChange({dynamic hint}) {
     throw UnimplementedError("mainCanRequestShareRdpChange");
   }

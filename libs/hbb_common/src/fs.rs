@@ -676,6 +676,10 @@ fn unix_mutation_entry_name(path: &Path) -> std::io::Result<(std::ffi::CString, 
     Ok((name, bytes.last() == Some(&b'/')))
 }
 
+/// Opens a directory that can be passed but not read. macOS 11 and iOS 14 have it, the libc crate does not.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+const APPLE_O_SEARCH: i32 = 0x4000_0000;
+
 /// Opens the directory `below` in `selected`, and creates what is missing.
 ///
 /// `selected` is the path that the user chose. Links in it are followed if nobody else can have put them
@@ -692,13 +696,21 @@ fn open_folder(selected: &Path, below: &Path, create_missing: bool) -> std::io::
     const SEARCH: i32 = crate::libc::O_PATH;
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     const SEARCH: i32 = crate::libc::O_RDONLY;
-    let open = |parent: i32, name: &std::ffi::CStr, access: i32| {
+    let open_as = |parent: i32, name: &std::ffi::CStr, access: i32| {
         let fd = unsafe {
             crate::libc::openat(parent, name.as_ptr(), access | crate::libc::O_DIRECTORY
                 | crate::libc::O_NOFOLLOW | crate::libc::O_CLOEXEC)
         };
         if fd < 0 { return Err(std::io::Error::last_os_error()); }
         Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+    };
+    let open = |parent: i32, name: &std::ffi::CStr, access: i32| {
+        let opened = open_as(parent, name, access);
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if opened.as_ref().err().map_or(false, |error| error.kind() == std::io::ErrorKind::PermissionDenied) {
+            return open_as(parent, name, APPLE_O_SEARCH);
+        }
+        opened
     };
     // The next step is the last one. The flag tells whether it may be a link.
     let steps = |path: &Path, selected: bool| -> std::io::Result<Vec<(std::ffi::CString, bool)>> {
@@ -1354,13 +1366,16 @@ fn sync_file(file: &std::fs::File) -> std::io::Result<()> {
 /// read the directory.
 #[cfg(unix)]
 fn sync_folder(folder: &std::fs::File) -> std::io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    let flags = unsafe { crate::libc::fcntl(folder.as_raw_fd(), crate::libc::F_GETFL) };
+    if flags < 0 { return Err(std::io::Error::last_os_error()); }
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        use std::os::unix::io::AsRawFd;
-        let flags = unsafe { crate::libc::fcntl(folder.as_raw_fd(), crate::libc::F_GETFL) };
-        if flags < 0 { return Err(std::io::Error::last_os_error()); }
-        if flags & crate::libc::O_PATH != 0 { return Ok(()); }
-    }
+    let search_only = flags & crate::libc::O_PATH != 0;
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    let search_only = flags & APPLE_O_SEARCH != 0;
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios")))]
+    let search_only = false;
+    if search_only { return Ok(()); }
     unless_unsupported(folder.sync_all())
 }
 

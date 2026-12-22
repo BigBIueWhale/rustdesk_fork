@@ -1841,7 +1841,8 @@ def admin_change(value, record, phase="apply", actor=None):
 
 def direct_listener(record, supervisor=None, uid=4001):
     if child_record(supervisor, uid) != record:
-        raise RuntimeError("serving child changed before listener proof")
+        journal = run(["/usr/bin/journalctl", "--unit=rustdesk.service", "--no-pager", "-n", "60"]).stdout
+        raise RuntimeError(f"serving child changed before listener proof\n{journal}")
     proc = Path("/proc") / str(record["pid"])
     listeners = []
     for line in (proc / "net/tcp").read_text().splitlines()[1:]:

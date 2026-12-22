@@ -122,8 +122,6 @@ arboard = { path = "libs/arboard", features = ["wayland-data-control"] }
 clipboard-master = { git = "https://github.com/rustdesk-org/clipboard-master" }
 portable-pty = { path = "libs/portable_pty" }
 
-system_shutdown = "4.0"
-
 [target.'cfg(target_os = "windows")'.dependencies]
 winapi = { version = "0.3", features = [
     "winuser",
@@ -160,6 +158,7 @@ windows = { version = "0.61", features = [
     "Win32_System_IO",
     "Win32_System_Memory",
     "Win32_System_Pipes",
+    "Win32_System_Shutdown",
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
@@ -188,12 +187,11 @@ plist = "1.6.1"
 
 [target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dependencies]
 tray-icon = { git = "https://github.com/tauri-apps/tray-icon", version = "0.21.3", default-features = false }
-tao = { git = "https://github.com/rustdesk-org/tao", branch = "dev" }
 # For the tray icon: our own PNG and ICO files.
 image = { version = "0.25", default-features = false, features = ["ico", "png"] }
 
-[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
-keepawake = { git = "https://github.com/rustdesk-org/keepawake-rs" }
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+tao = { git = "https://github.com/rustdesk-org/tao", branch = "dev" }
 
 [target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
 tiny-skia = "0.11"

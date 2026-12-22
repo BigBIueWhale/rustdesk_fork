@@ -107,8 +107,6 @@ use std::{
         Condvar, Mutex as StdMutex, OnceLock,
     },
 };
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-use system_shutdown;
 // R-F1/R-D6/R-S5/R-A9: port-forward/RDP relay tuning. The R-T3 writer-task refactor removed the old
 // SEND_TIMEOUT_*/H1 consts, so the sealed tunnel loop carries its own. SEND bounds a write to the
 // LOCAL target socket (a stuck local service must not stall the relay); IDLE tears down a silent
@@ -10311,17 +10309,7 @@ impl Connection {
                     Some(misc::Union::RestartRemoteDevice(_)) => {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         if self.restart {
-                            // force_reboot, not work on linux vm and macos 14
-                            #[cfg(any(target_os = "linux", target_os = "windows"))]
-                            match system_shutdown::force_reboot() {
-                                Ok(_) => log::info!("Restart by the peer"),
-                                Err(e) => log::error!("Failed to restart: {}", e),
-                            }
-                            #[cfg(any(target_os = "linux", target_os = "macos"))]
-                            match system_shutdown::reboot() {
-                                Ok(_) => log::info!("Restart by the peer"),
-                                Err(e) => log::error!("Failed to restart: {}", e),
-                            }
+                            crate::platform::restart_computer();
                         }
                     }
                     Some(misc::Union::AudioFormat(format)) => {

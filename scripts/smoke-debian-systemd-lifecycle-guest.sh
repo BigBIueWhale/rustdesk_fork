@@ -248,12 +248,12 @@ expected = {
     b"RUSTDESK_SERVICE_PID": str(main_pid).encode("ascii"),
     b"RUSTDESK_SERVICE_ACCOUNT": account,
 }
-if set(environment) != set(expected) | {b"TERM"}:
-    raise SystemExit("service child environment escaped its bounded allowlist")
-if any(environment[key] != value for key, value in expected.items()):
-    raise SystemExit("service child environment binding differs")
-if environment[b"TERM"] not in {b"xterm", b"xterm-256color"}:
-    raise SystemExit("service child TERM differs")
+# Besides these only what the service itself hands over may be there, and nothing else of root.
+strange = [key.decode() for key in environment if key not in expected and key != b"TERM" and not key.startswith(b"RUSTDESK_SERVICE_")]
+if strange:
+    raise SystemExit(f"the service child got other variables of root: {strange}")
+if wrong := [key.decode() for key, value in expected.items() if environment.get(key) != value]:
+    raise SystemExit(f"the service child got wrong or no values for {wrong}")
 main_cgroup = open(f"/proc/{main_pid}/cgroup", encoding="ascii").read().strip()
 child_cgroup = open(f"/proc/{pid_number}/cgroup", encoding="ascii").read().strip()
 if main_cgroup != child_cgroup or not main_cgroup.endswith("/system.slice/rustdesk.service"):

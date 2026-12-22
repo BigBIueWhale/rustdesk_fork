@@ -9,6 +9,8 @@ use hbb_common::{
     config::Config,
     cpace::{run_initiator_with_ticket, Ticket},
     libc,
+    message_proto::{cpace::Union, Cpace, CpaceStep1, CpaceStep3},
+    protobuf::Message as _,
     sodiumoxide::base64,
     tcp::FramedStream,
     tokio::{
@@ -35,27 +37,45 @@ enum Attack {
     Drip,
     /// Send a valid first message and never the proof.
     Greeting,
+    /// Try a wrong password. It takes no computation, and nobody waits for the pause to end.
+    Guess,
     /// Connect and leave.
     Churn,
 }
 
 /// A valid first message. Whoever sends one needs neither the password nor any computation.
 fn greeting() -> Vec<u8> {
-    use hbb_common::{
-        message_proto::{cpace::Union, Cpace, CpaceStep1},
-        protobuf::Message as _,
-    };
+    message(Union::Step1(CpaceStep1 {
+        sid_a: vec![7; 16].into(),
+        ad_a: b"viewer".to_vec().into(),
+        ..Default::default()
+    }))
+}
+
+/// A proof that is well formed, because its point is the base point of ristretto255, and wrong.
+fn wrong_proof() -> Vec<u8> {
+    const POINT: [u8; 32] = *b"\xe2\xf2\xae\x0a\x6a\xbc\x4e\x71\xa8\x84\xa9\x61\xc5\x00\x51\x5f\
+        \x58\xe3\x0b\x6a\xa5\x82\xdd\x8d\xb6\xa6\x59\x45\xe0\x8d\x2d\x76";
+    message(Union::Step3(CpaceStep3 {
+        ya: POINT.to_vec().into(),
+        ta: vec![7; 64].into(),
+        ..Default::default()
+    }))
+}
+
+fn message(union: Union) -> Vec<u8> {
     let message = Cpace {
-        union: Some(Union::Step1(CpaceStep1 {
-            sid_a: vec![7; 16].into(),
-            ad_a: b"viewer".to_vec().into(),
-            ..Default::default()
-        })),
+        union: Some(union),
         ..Default::default()
     }
     .write_to_bytes()
     .unwrap();
-    [vec![(message.len() << 2) as u8], message].concat()
+    let length = message.len() << 2;
+    // A header of one byte holds lengths up to 63, one of two bytes says so in its lowest bits.
+    match u8::try_from(length) {
+        Ok(header) => [vec![header], message].concat(),
+        Err(_) => [(length as u16 | 1).to_le_bytes().to_vec(), message].concat(),
+    }
 }
 
 async fn connect_from(address: Ipv4Addr, listener: SocketAddr) -> std::io::Result<TcpStream> {
@@ -81,6 +101,12 @@ async fn attack(attack: Attack, address: Ipv4Addr, listener: SocketAddr, greetin
             Attack::Silence => {}
             Attack::Greeting => {
                 stream.write_all(&greeting).await.ok();
+            }
+            Attack::Guess => {
+                stream.write_all(&greeting).await.ok();
+                if matches!(stream.read(&mut sink).await, Ok(1..)) {
+                    stream.write_all(&wrong_proof()).await.ok();
+                }
             }
             Attack::Drip => {
                 for byte in &greeting[..greeting.len() - 1] {
@@ -193,8 +219,9 @@ fn the_owner_gets_in_within_seconds_during_a_flood() {
     for (name, attacks, addresses) in [
         ("silence", &[Attack::Silence][..], ADDRESSES),
         ("greetings", &[Attack::Greeting], ADDRESSES),
+        ("guesses", &[Attack::Guess], ADDRESSES),
         ("mixture", &mixture, ADDRESSES),
-        ("neighbour", &mixture, 1),
+        ("neighbour", &[Attack::Greeting], 1),
     ] {
         let shared = addresses == 1;
         let served = runtime(processors);

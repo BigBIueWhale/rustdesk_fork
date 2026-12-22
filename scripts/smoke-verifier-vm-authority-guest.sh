@@ -1342,7 +1342,7 @@ for profile, memory, scratch, overlay in (
         ('control-egress', 2048, 6, 4),
         ('debian-package-tests', 2048, 6, 4),
         ('xrandr-acquisition', 4096, 6, 4),
-        ('gradle-discovery', 6144, 18, 16),
+        ('gradle-discovery', 8192, 18, 16),
         ('engine-sources', 4096, 16, 14),
         ('authority-smoke', 2048, 4, 1),
         ('fixed-archive-tests', 2048, 4, 1),
@@ -1373,7 +1373,7 @@ for profile, memory in (('ledger-token-count', 2049), ('ledger-token-count', 409
                         ('android-replay', 18431), ('android-replay', 24576),
                         ('linux-resolution-lifetime', 2047), ('linux-resolution-lifetime', 4096),
                         ('xrandr-acquisition', 2048), ('xrandr-acquisition', 8192),
-                        ('gradle-discovery', 4096), ('gradle-discovery', 8192),
+                        ('gradle-discovery', 4096), ('gradle-discovery', 6144),
                         ('engine-sources', 2048), ('engine-sources', 6144),
                         ('linux-service-receiver', 4095), ('linux-service-receiver', 8192),
                         ('authority-smoke', 2047), ('authority-smoke', 4096),
@@ -1437,7 +1437,7 @@ print('VM_TRANSIENT_STORAGE_ADMISSION=pass free_space=native insufficient_storag
 mount = module['STORAGE_MOUNT']
 if mount.exists():
     raise SystemExit('the guest has the host SSD path')
-operations = ('locate', 'preflight', 'reserve', 'check', 'reconcile', 'queue')
+operations = ('locate', 'preflight', 'reserve', 'check', 'reconcile', 'queue', 'inputs')
 for operation in operations:
     cli = subprocess.run([sys.executable, '-B', '-I', '-S', sys.argv[1], operation,
                           '--memory-mib', '2048', '--storage-profile', 'ledger-token-count',
@@ -1585,7 +1585,7 @@ if controls + refusals != len(cases):
     raise SystemExit('VM workload resource admission cases failed')
 print('VM_TRANSIENT_WORKLOAD_ADMISSION=pass allocation=not-entered')
 PY
-    for operation in locate preflight reserve check watch run bound joined reconcile queue; do
+    for operation in locate preflight reserve check watch run bound joined reconcile queue inputs; do
         root_status=0
         /usr/bin/python3 -B -I -S "$storage_helper" "$operation" --memory-mib 2048 \
             --storage-profile ledger-token-count \
@@ -1595,7 +1595,7 @@ PY
             && grep -Fxq 'ValueError: host root is forbidden' "$ROOT/storage-root-$operation.out" \
             || fail "VM storage helper did not refuse root for $operation"
     done
-    printf 'VM_TRANSIENT_ROOT_REFUSAL=pass operations=10 principal=root qemu=not-started\n'
+    printf 'VM_TRANSIENT_ROOT_REFUSAL=pass operations=11 principal=root qemu=not-started\n'
     local wait_status=0
     setpriv --reuid=4000 --regid=4000 --clear-groups \
         /usr/bin/python3 -B -I -S -c '

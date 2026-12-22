@@ -12,8 +12,8 @@ and conditions of the chosen license apply to this file.
 mod common;
 #[cfg(any(windows, test))]
 mod dib;
-#[cfg(any(windows, test))]
 mod item;
+mod pixels;
 use std::borrow::Cow;
 
 pub use common::{ClipboardData, ClipboardFormat, Error};
@@ -184,6 +184,21 @@ impl Clipboard {
 		self.get().formats(formats)
 	}
 
+	/// Fetches `formats`, unless the clipboard has the special format `mark` with a value that
+	/// `is_ours` accepts. Nothing else is read then, and the result is `None`.
+	///
+	/// # Errors
+	///
+	/// Also returns an error if the clipboard's owner does not say in time whether it has the mark.
+	pub fn get_formats_unless_ours(
+		&mut self,
+		mark: &str,
+		is_ours: &dyn Fn(&[u8]) -> bool,
+		formats: &[ClipboardFormat],
+	) -> Result<Option<Vec<ClipboardData>>, Error> {
+		self.get().platform.formats(Some(item::Mark { name: mark, is_ours }), formats)
+	}
+
 	pub fn set_formats(&mut self, data: &[ClipboardData]) -> Result<(), Error> {
 		self.set().formats(data)
 	}
@@ -251,7 +266,7 @@ impl Get<'_> {
 	}
 
 	pub fn formats(self, formats: &[ClipboardFormat]) -> Result<Vec<ClipboardData>, Error> {
-		self.platform.formats(formats)
+		self.platform.formats(None, formats).map(Option::unwrap_or_default)
 	}
 }
 

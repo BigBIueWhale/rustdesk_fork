@@ -53,16 +53,8 @@ acquire_verifier_vm_inputs() {
         [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$tool")" = "0:0:755:1" ] \
             || die "verifier-VM acquisition tool metadata changed: $tool"
     done
-    state_root="$REPO_ROOT/.harness-state"
+    state_root="$PROJECT_STORAGE/.harness-state"
     vm_root="$state_root/verifier-vm"
-    if [ -e "$state_root" ] || [ -L "$state_root" ]; then
-        [ -d "$state_root" ] && [ ! -L "$state_root" ] \
-            || die "harness-state root is not one real directory"
-        [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$state_root")" = "$uid:$gid:700" ] \
-            || die "harness-state root is not current-user/current-group mode 0700"
-    else
-        /usr/bin/install -d -m 0700 -- "$state_root"
-    fi
     if [ -e "$vm_root" ] || [ -L "$vm_root" ]; then
         [ -d "$vm_root" ] && [ ! -L "$vm_root" ] \
             || die "verifier-VM input root is not one real directory"
@@ -3117,7 +3109,7 @@ maintenance_discover_gradle_dependencies() {
     online_docker run --rm --pull=never --network=bridge --read-only \
         --user "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID" \
         --cap-drop=ALL --security-opt=no-new-privileges \
-        --pids-limit=2048 --memory=5g --memory-swap=5g --cpus=4 \
+        --pids-limit=2048 --memory=7g --memory-swap=7g --cpus=4 \
         --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=512m \
         --mount "type=bind,source=$ONLINE_DIR,target=/online,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$pub,target=/online/pub-cache,bind-recursive=disabled" \

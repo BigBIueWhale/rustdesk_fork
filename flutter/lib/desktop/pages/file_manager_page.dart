@@ -1280,24 +1280,30 @@ class _FileManagerViewState extends State<FileManagerView> {
                                       waitDuration: Duration(milliseconds: 500),
                                       message: entry.name,
                                       child: Row(children: [
-                                        entry.isDrive
-                                            ? Image(
-                                                    image: iconHardDrive,
-                                                    fit: BoxFit.scaleDown,
-                                                    color: Theme.of(context)
-                                                        .iconTheme
-                                                        .color
-                                                        ?.withOpacity(0.7))
-                                                .paddingAll(4)
-                                            : SvgPicture.asset(
-                                                entry.isFile
-                                                    ? "assets/file.svg"
-                                                    : "assets/folder.svg",
-                                                colorFilter: svgColor(
-                                                    Theme.of(context)
-                                                        .tabBarTheme
-                                                        .labelColor),
-                                              ),
+                                        // A narrow window allows columns that
+                                        // are narrower than these icons.
+                                        ConstrainedBox(
+                                          constraints: BoxConstraints(
+                                              maxWidth: _nameColWidth.value),
+                                          child: entry.isDrive
+                                              ? Image(
+                                                      image: iconHardDrive,
+                                                      fit: BoxFit.scaleDown,
+                                                      color: Theme.of(context)
+                                                          .iconTheme
+                                                          .color
+                                                          ?.withOpacity(0.7))
+                                                  .paddingAll(4)
+                                              : SvgPicture.asset(
+                                                  entry.isFile
+                                                      ? "assets/file.svg"
+                                                      : "assets/folder.svg",
+                                                  colorFilter: svgColor(
+                                                      Theme.of(context)
+                                                          .tabBarTheme
+                                                          .labelColor),
+                                                ),
+                                        ),
                                         Expanded(
                                             child: Text(entry.name.nonBreaking,
                                                 style: TextStyle(
@@ -1541,43 +1547,53 @@ class _FileManagerViewState extends State<FileManagerView> {
   Widget headerItemFunc(double? width, SortBy sortBy, String name) {
     final headerTextStyle =
         Theme.of(context).dataTableTheme.headingTextStyle ?? TextStyle();
-    return ObxValue<Rx<bool?>>(
-        (ascending) => InkWell(
-              onTap: () {
-                if (!isCurrentSession) return;
-                if (ascending.value == null) {
-                  ascending.value = true;
-                } else {
-                  ascending.value = !ascending.value!;
-                }
-                controller.changeSortStyle(sortBy,
-                    isLocal: isLocal,
-                    ascending: ascending.value!,
-                    expectedSessionId: expectedSessionId);
-              },
-              child: SizedBox(
-                width: width,
-                height: kDesktopFileTransferHeaderHeight,
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        name,
-                        style: headerTextStyle,
-                        overflow: TextOverflow.ellipsis,
-                      ).marginOnly(left: 4),
-                    ),
-                    ascending.value != null
-                        ? Icon(
-                            ascending.value!
-                                ? Icons.keyboard_arrow_up_rounded
-                                : Icons.keyboard_arrow_down_rounded,
-                          )
-                        : SizedBox()
-                  ],
+    return ObxValue<Rx<bool?>>((ascending) {
+      // Read it here to observe it. The layout below runs after this builder.
+      final isAscending = ascending.value;
+      return InkWell(
+        onTap: () {
+          if (!isCurrentSession) return;
+          if (ascending.value == null) {
+            ascending.value = true;
+          } else {
+            ascending.value = !ascending.value!;
+          }
+          controller.changeSortStyle(sortBy,
+              isLocal: isLocal,
+              ascending: ascending.value!,
+              expectedSessionId: expectedSessionId);
+        },
+        child: SizedBox(
+          width: width,
+          height: kDesktopFileTransferHeaderHeight,
+          child: LayoutBuilder(
+            builder: (context, constraints) => Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    name,
+                    style: headerTextStyle,
+                    overflow: TextOverflow.ellipsis,
+                  ).marginOnly(left: 4),
                 ),
-              ),
-            ), () {
+                if (isAscending != null)
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: constraints.maxWidth),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Icon(
+                        isAscending
+                            ? Icons.keyboard_arrow_up_rounded
+                            : Icons.keyboard_arrow_down_rounded,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }, () {
       if (controller.sortBy.value == sortBy) {
         return controller.sortAscending.obs;
       } else {

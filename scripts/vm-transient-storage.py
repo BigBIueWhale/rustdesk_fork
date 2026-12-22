@@ -182,7 +182,7 @@ def storage_limits(profile, memory_mib):
         require(memory_mib == 4096, f'{profile} requires its 4 GiB guest')
         return 6 * GIB, 4 * GIB
     if profile == 'gradle-discovery':
-        require(memory_mib == 6144, 'Gradle discovery requires its 6 GiB guest')
+        require(memory_mib == 8192, 'Gradle discovery requires its 8 GiB guest')
         # Builder image 2, SDK copies 2, toolchains 4, Gradle home 4 and build outputs 1 GiB.
         return 18 * GIB, 16 * GIB
     if profile == 'engine-sources':
@@ -395,6 +395,18 @@ def locate():
         os.close(private_root(root, device))
         print(root)
     print(HEAVY_SLOT)
+
+
+def inputs():
+    """Print the directory whose online/ and .harness-state/ every checkout uses.
+
+    They are bulk data, so they are on the SSD like the workspaces. Both are proven to be real
+    private directories there. They are only created on the mounted SSD.
+    """
+    device = storage_device()
+    for name in ('online', '.harness-state'):
+        os.close(private_root(STORAGE_PROJECT / name, device))
+    print(STORAGE_PROJECT)
 
 
 # The queue. A launcher owns one ticket: a record in a file that it keeps locked and that every
@@ -1289,7 +1301,7 @@ def main():
     require(os.geteuid() != 0 and os.getegid() != 0, 'host root is forbidden')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('operation', choices=('locate', 'preflight', 'reserve', 'check', 'watch',
-                                              'run', 'bound', 'joined', 'reconcile', 'queue'))
+                                              'run', 'bound', 'joined', 'reconcile', 'queue', 'inputs'))
     parser.add_argument('--memory-mib', type=int)
     parser.add_argument('--storage-profile',
                         choices=('standard', 'hbb-common-fs', 'linux-logind', 'cpace-recovery-tests', 'libyuv-port',
@@ -1324,6 +1336,8 @@ def main():
     args = parser.parse_args()
     if args.operation == 'locate':
         return locate()
+    if args.operation == 'inputs':
+        return inputs()
     if args.operation == 'reconcile':
         return reconcile()
     if args.operation == 'queue':

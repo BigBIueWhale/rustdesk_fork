@@ -256,6 +256,8 @@ every file that is in place against its pin.
 | [smoke-verifier-vm-authority.sh](./smoke-verifier-vm-authority.sh) and its [guest part](./smoke-verifier-vm-authority-guest.sh) | starts the test VMs and runs a mode in them |
 | [vm-transient-storage.py](./vm-transient-storage.py) | the place of all large files, the queue, memory and disk |
 | [native-tests.py](./native-tests.py), [x11_native_tests.py](./x11_native_tests.py) | the tests that need a display, a sound server or a second account |
+| [licences.py](./licences.py) | collects the licences of all libraries for the package; `build.py` and `build` call it |
+| [windows-imports.py](./windows-imports.py) | refuses Windows programs that need more than Windows has; `build.py` calls it |
 | [windows-check.py](./windows-check.py) | the type check for Windows, for `scripts/fast check windows` |
 | [apple-check.sh](./apple-check.sh) | the type check for macOS and iOS, for `scripts/fast check macos ios` |
 | [known-holes](./known-holes) | compares the Rust and Dart packages with the holes that are publicly known today, and says how far the origins of our own copies and of Git packages have moved on; needs the network |

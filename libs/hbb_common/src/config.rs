@@ -7597,7 +7597,8 @@ unrelated = "preserved"
         let case = std::env::var("RUSTDESK_NATIVE_SERVICE_CONFIG_CASE").unwrap();
         // scripts/native-tests.py has started this process as the account of the case.
         let home = std::env::var("RUSTDESK_NATIVE_SERVICE_CONFIG_HOME").unwrap();
-        let home = matches!(case.as_str(), "root" | "user-service").then_some(home.as_str());
+        // The service does not look whether the folder is there: on a drive that hangs that would hold it up.
+        let home = matches!(case.as_str(), "root" | "user-service" | "missing-home").then_some(home.as_str());
         let status = std::fs::read_to_string("/proc/self/status").unwrap();
         for field in ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"] {
             assert!(status.lines().any(|line| {

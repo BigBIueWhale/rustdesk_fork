@@ -12297,21 +12297,31 @@ sandbox implementation and checker-repair history remain in Git.
     recipe (`require_current_vcpkg_natives`). `--android-rust-target-check` and `--android-emulator-app` also
     select 3.24.5 and the older cache, which cannot resolve the current lock.
 
-- **Android dependencies — first use is no longer trusted; not yet executed by Gradle, OPEN.**
+- **Android dependencies — every download is checked; not yet executed by Gradle, OPEN.**
   `flutter/android/gradle/verification-metadata.xml` makes Gradle refuse every plugin, library and metadata
   file that it does not list, also for Flutter's included build and the plugins' own build classpaths.
-  `scripts/authenticate-gradle-dependencies.py` wrote its 1,784 entries from the staged `online/inputs/gradle-home`,
-  which until now had been trusted on first use. For 1,227 files the publisher's signature verifies (81 keys, first
-  pinned here); for 556 the publisher's digest matches and a mirror of another operator serves the same bytes; one
-  is a vendored crate file that `Cargo.lock` authenticates. No staged file differed. Fifteen altered files were
-  all refused. Weakest records: 40 files have only a SHA-1 from their publisher, and `XXPermissions` is built by
-  JitPack, not by its author.
-  - `flutter/android/build.gradle` uses Maven Central instead of `jcenter()`, and JitPack may serve only
-    `com.github.getActivity:XXPermissions`. No locked plugin declares either repository. The unused
-    `androidsvg-aar` and three unreferenced Flutter patches are gone.
-  - *Open.* No mode reaches Gradle today, so neither the file nor the repository filter has run. The entries
-    belong to Gradle 8.7, AGP 8.5.2 and Kotlin 2.0.21. The change to the current Flutter SDK brings other
-    versions, must regenerate the file, and must add Flutter's own engine artifacts, which it leaves out.
+  `scripts/authenticate-gradle-dependencies.py` wrote its 1,785 entries from the staged `online/inputs/gradle-home`,
+  which until now had been trusted on first use. For 1,218 files a signature by a listed key verifies; for 565 the
+  publisher's digest matches and a mirror of another operator serves the same bytes; two are vendored crate files
+  that `Cargo.lock` authenticates. No staged file differed. Fifteen altered files were all refused.
+  - `flutter/android/gradle/signing-keys.tsv` lists the 80 keys and the groups that each may sign. The tool refuses
+    any other key. The list was itself learned from these files: it stops a later change of signer, but it does
+    not prove who owns a key.
+  - *Weak records.* 434 of the signatures were made by keys that have expired since, and 209 sign a SHA-1. Of the
+    files that a mirror confirms, 49 have only a SHA-1 from the publisher. Bintray signed 9 with one key for all its users, so
+    those files rely on a mirror instead. The owner of key `5FA41C40…`, which signs `org.json`, could not be confirmed.
+    `XXPermissions` is built by JitPack, not by its author.
+  - `flutter/android/settings.gradle` refuses to build when verification is off or lenient, when the file trusts
+    anything without a SHA-256, or when `FLUTTER_STORAGE_BASE_URL` redirects the engine. The Flutter tool setup
+    and the Windows builder refuse that variable too.
+  - `flutter/android/build.gradle` uses Maven Central instead of `jcenter()`. JitPack may serve only
+    `com.github.getActivity:XXPermissions`, and Flutter's own repository only the group `io.flutter`. No locked plugin
+    declares either `jcenter()` or JitPack. The unused `androidsvg-aar` and three unreferenced Flutter patches are gone.
+  - *Open.* No mode reaches Gradle today, so none of these Gradle files has run. The entries belong to
+    Gradle 8.7, AGP 8.5.2 and Kotlin 2.0.21. The change to the current Flutter SDK brings other versions, must
+    regenerate the file, and must add Flutter's own engine artifacts, which it leaves out. The staged Gradle home
+    was filled without verification and holds 2.2 GB of derived files that Gradle does not check. It must be
+    warmed again from empty with this file in place before a release build uses it.
 
 - **Linux wallpaper restoration — OPEN; corrected in source; unit tests pass on Linux; no native evidence yet.**
   The pinned wallpaper.rs saved the first Xfce `last-image` and wrote it to every monitor and

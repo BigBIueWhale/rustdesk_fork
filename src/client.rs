@@ -90,6 +90,7 @@ pub mod io_loop;
 pub mod recording;
 pub mod screenshot;
 pub(crate) mod network_return;
+pub(crate) mod wake;
 mod silence;
 pub(crate) use silence::is_new_input;
 #[cfg(test)]
@@ -132,6 +133,8 @@ pub const LOGIN_MSG_DESKTOP_SESSION_NOT_READY_PASSWORD_WRONG: &str =
     "Desktop session not ready, password wrong";
 pub const LOGIN_MSG_PASSWORD_WRONG: &str = "Wrong Password";
 pub const LOGIN_MSG_OFFLINE: &str = "Offline";
+pub(crate) const LOGIN_MSG_OTHER_VIDEO_PROTOCOL: &str =
+    "Incompatible remote video protocol. Upgrade both RustDesk peers.";
 pub const LOGIN_SCREEN_WAYLAND: &str = "Wayland login screen is not supported";
 pub const SCRAP_X11_REQUIRED: &str = "x11 expected";
 pub const SCRAP_X11_REF_URL: &str = "";
@@ -1603,6 +1606,10 @@ pub(crate) struct LostProofs {
 }
 
 impl LostProofs {
+    pub(crate) const NONE: Self = Self {
+        full: None,
+        filled: None,
+    };
     /// On a train the network goes away in the middle of the exchange, again and again.
     const STORE: u32 = 20;
     const ONE_MORE_AFTER: Duration = Duration::from_secs(30);
@@ -1901,6 +1908,14 @@ impl LoginConfigHandler {
             saved.store(&self.id)?;
         }
         Ok(())
+    }
+
+    /// How to wake this computer once it sleeps.
+    pub(crate) fn remember_network_cards(&mut self, named: &NetworkCards) {
+        let cards = hbb_common::wake::remember(&self.config.network_cards, named);
+        if cards != self.config.network_cards {
+            self.update_config_or_log(|config| config.network_cards = cards.clone());
+        }
     }
 
     fn update_config_or_log(&mut self, change: impl Fn(&mut PeerConfig)) {

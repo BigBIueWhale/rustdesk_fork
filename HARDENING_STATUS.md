@@ -3279,12 +3279,50 @@ the last monitor. **Open defects of this area:**
 - A viewer's refresh, switch or capture request for a display that has just vanished closes its connection
   (`validate_peer_display_index` and `validate_peer_display_indexes`), although the viewer could not know yet.
   R-F5.
-- During an accepted voice call every `Remote` session with audio enabled receives the microphone, because
-  all of them share one input. The specification does not say who may hear it.
-- A `Remote` session that joined before another one turned privacy mode on is told to leave. A fork viewer
-  does, but the server neither ends the session nor stops its video.
-- At the macOS login window an agent runs as root (Apple TN2083) and Terminal is not refused, so it would be
-  a root shell. Windows refuses Terminal before logon. R-X8 decides this only for Linux.
+
+**Sessions that the host ends, voice calls and the macOS login window — source corrected; Linux unit tests
+pass; other compiles and native acceptance OPEN (R-S9, R-S19(d), R-S11bq, R-X8).**
+
+- *Password change.* `src/server/connection/host_end.rs` compares the credential that a session authenticated
+  with against the one in force in the serving process, which `Config` publishes. Another one, or none, ends
+  the session: every type, tunnels during their relay, and sessions that are still logging in. The same
+  password stored again, a lease renewal, a silent root service and a Windows change that is not stored end
+  nothing. The credential reaches the serving process as before, so this does not depend on how the Linux
+  child receives it. The session loses its authority first; then the viewer gets the reason, which also stops
+  its automatic reconnect. A persistent terminal keeps running and needs the new password to be reached.
+- *Privacy mode.* The host ends every other `Remote` session and waits until each has stopped, for at most
+  5 seconds, before it reports privacy mode as on. If one does not stop, privacy mode is turned off again and
+  reported as failed. A login in progress looks at privacy mode again after it has entered the registry.
+- *Voice call.* The microphone has its own recording. Only the lease of an accepted call adds a listener. The
+  system sound no longer follows the call's device, and the default input no longer replaces a system sound
+  that cannot be recorded; on macOS without ScreenCaptureKit every session used to get the microphone that way.
+- *macOS.* Terminal is refused while nobody is logged in and whenever the receiver runs as root.
+
+At `f7faec96` the library compiled for Linux with the file clipboard and without Flutter, and 51 tests of
+this area passed in the verifier VM, ten of them new. Those run the session loop and a tunnel's relay over
+loopback sockets with changed, repeated and removed passwords, a peer that never leaves, privacy mode with
+every session type next to it, and the subscriptions of a call. Another run at the same commit passed four
+`config_it` tests, one of them new: a lease that ends and returns, and a repeated, replaced or removed
+password. The tests do not log in through the connection manager, turn on a real privacy mode, record sound,
+or run a terminal.
+
+**Still required:** Windows, macOS, Android and Flutter compiles; a password change from another session, from
+the same session and from a terminal, in the user-owned and service-owned mode of each platform; privacy mode
+with a second viewer on Windows and macOS; a call next to a second session on every platform; and Terminal at
+the macOS login window. **Open defects of this area:**
+
+- On Linux and Android the other sessions hear nothing during a call. `start_pa` (`src/ipc/pulse_audio.rs`)
+  serves one capture at a time, and `AudioRecordHandle.kt` has one recorder. Both have to record twice at once
+  before R-S11bq is met there; `Recording::is_paused` then goes away.
+- On Android the recorder leaves the microphone only when the connection manager has handled the end of the
+  call. The system sound therefore stays paused for one second after a call, which is a guess and not a proof.
+  The Kotlin side has to label its samples.
+- While the macOS replica cannot be renewed, the server cannot learn of a new password, and its sessions
+  continue. Ending them would cut off the owner whenever the root service fails.
+- Persistent terminals that an intruder left behind keep their processes, and their places among the
+  `MAX_SERVICES` terminals, until the service restarts. Ending them with the password would also end the
+  owner's own work, for example the `rustdesk --password` that made the change, and an intruder with a shell
+  can leave processes behind without them. The owner has no list of these terminals to end them by hand.
 
 Focused source gates in `scripts/verify.sh` bind derivation-before-options, dispatcher and sink allowlists,
 exact screenshot ownership, viewer/mobile confinement, voice-call ownership, and the Linux response router;

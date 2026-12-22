@@ -154595,3 +154595,72 @@ Rust 1.75, and 13 tests of this slice, 14 codec tests of `scrap` and the lane's 
 runner patch are in `evidence/connection-authority/` on the SSD. Not compiled: Windows, macOS, Android and
 the Flutter feature. The Windows branch around the GDI decision and the Windows clipboard sink are therefore
 unproved beyond reasoning. No test logs in through the connection manager or uses a real capturer.
+
+## 2026-12-22 — sessions that the host ends, the microphone, and the macOS login window
+
+Source audit and correction, from base `968d9e74`. Line numbers refer to the base commit. The support is
+reasoning over the source and the Linux unit tests listed at the end.
+
+**1. A password change left the intruder connected (HIGH for the owner who changes it to end an intrusion;
+confirmed).** `with_current_permanent_password_generation` guards only the authorization
+(`connection.rs:7929`), and `config.rs:874-877` called the rest deliberate. Tunnels leave the main loop
+(`:7127`), so a check there alone would not have reached them.
+
+The generation cannot decide this. It also advances when the macOS replica is withdrawn and returns
+(`credential_replica.rs:118-128`), and twice for every change on Windows, which empties the replica first
+and restores it if the change is not stored (`server.rs:166-173`, `:250-262`). Sessions therefore compare
+credentials. `Config` publishes a digest of the one in force, keyed with a random value of the process,
+under the lock that orders the changes. A session keeps the digest of the generation that keyed it.
+
+| Event | In force | Session of the former credential |
+| --- | --- | --- |
+| Another password stored, or its replica installed | another digest | ends |
+| Password removed | empty | ends |
+| Same password stored again, lease renewed | unchanged | continues |
+| macOS replica withdrawn, or its lease ended | unknown | continues until its owner answers |
+| Windows change being stored | empty, with the transition flag set | continues; then as above |
+
+On Windows the flag is set before the replica is emptied and cleared after it is filled, and the session
+reads the flag while its read of the published value holds back the next publication. An empty value without
+the flag is therefore a removed password. The end of a transition to an empty credential is not published,
+so sessions look again every second.
+
+The session takes no further message from its peer. Its terminal, input, files and call are released before
+the host writes the reason, so a peer that stops reading delays its own socket only, for at most 5 seconds.
+The change is always stored first, because only a stored credential reaches the serving process. The local
+program that asked for it gets its own answer; if it ran in a terminal of the ending session it may not
+survive to print it, and the reason in the viewer is then the report.
+
+**2. The microphone reached every session (MEDIUM for the person at the computer, confirmed).** All
+subscribers shared one input, and an accepted call replaced it (`audio_service.rs:341-348`). In addition, on
+macOS without ScreenCaptureKit the default source of the system sound was the default input, which is the
+microphone (`:536`, `:572-575`), and on Windows and macOS a selected input that had disappeared was replaced
+by it (`:603-606`). So a session could hear the room without any call.
+
+Now two recordings exist. `Server::add_connection` subscribes a new session to every service that is not
+excluded by name (`server.rs:1011-1028`), so the microphone is not among them; only a call's lease can add
+the peer, and its drop removes it. The viewer's own calls still use the `audio` service of `CLIENT_SERVER`,
+which recognizes them because their subscriber is no session of this host.
+
+**3. Privacy mode relied on the other viewers (MEDIUM, confirmed).** The capture loop sent them a notice
+(`video_service.rs:1834-1842`), only to subscribers whose video had started (`service.rs:254-262`), and only
+after it had noticed the change itself. Now the viewer that turned privacy mode on, before it reports success,
+marks every other `Remote` in the registry and waits until each has stopped.
+
+*Why none slips through.* The mode's owner is set before the registry is read. A login enters the registry
+before it looks at the mode. Both are ordered by their locks, so either the login is found or it finds the
+mode. *Why nothing follows the report.* A session gives up its receiver when it closes, after its loop has
+taken the last message from its queues, and the reporting session waits for that. What was handed to the
+socket before cannot be recalled. *Why this ends.* A session answers after its current message; if one takes
+longer than 5 seconds, privacy mode is turned off and reported as failed.
+
+**4. Terminal at the macOS login window (HIGH, reasoned from Apple's TN2083, not reproduced).** The agent
+loads there as root (`agent.plist:10-15`) and a terminal got the process owner's shell
+(`connection.rs:10727-10731`). It is refused at login and again where the launch authority is chosen.
+
+**Tests.** `--named-tests` ran at `f7faec96` in the verifier VM: the library compiled with Rust 1.75 and
+`linux-pkg-config,unix-file-copy-paste`, and 51 tests passed, ten of them new (`host_end_tests`,
+`voice_call_tests`, and two in `audio_service`). A second run passed four `config_it` tests, among them the new
+`credential_in_force`. The logs are in `evidence/session-policy/` on the SSD. Not compiled: Windows, macOS, Android and the Flutter feature. The Windows and macOS recorder, the
+macOS terminal refusal, and the reading of the Windows transition flag outside a test are therefore supported
+by reasoning only, and so is privacy mode itself, which Linux does not have.

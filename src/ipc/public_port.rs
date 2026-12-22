@@ -164,9 +164,17 @@ fn own_server() -> ResultType<Report> {
     }
 }
 
+fn belongs_to_own_server() -> bool {
+    #[cfg(target_os = "linux")]
+    if super::own_server::stands_in_now() {
+        return true;
+    }
+    !crate::platform::is_installed()
+}
+
 /// Asks the service about the port, or this user's own server.
 pub fn current() -> ResultType<Report> {
-    if !crate::platform::is_installed() {
+    if belongs_to_own_server() {
         return own_server();
     }
     match ask_service(ServiceIpcRequest::PublicPort {}, SERVICE_IPC_REQUEST_TIMEOUT_MS)? {
@@ -177,7 +185,7 @@ pub fn current() -> ResultType<Report> {
 
 /// Changes the port and returns once the change has taken effect.
 pub fn change(port: u16) -> ResultType<PublicPortChange> {
-    if !crate::platform::is_installed() {
+    if belongs_to_own_server() {
         own_server()?;
         return change_own_server(port);
     }

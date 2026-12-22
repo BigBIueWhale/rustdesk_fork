@@ -3865,16 +3865,7 @@ fn read_config_record_at<'a>(path: &'a Path, _parent: Option<&fs::File>) -> io::
         let parent_metadata = parent.metadata()?;
         #[cfg(not(target_os = "linux"))]
         let parent_metadata = fs::metadata(path.parent().unwrap_or_else(|| Path::new(".")))?;
-        let metadata = file.metadata()?;
-        verify_metadata(&metadata, &parent_metadata)?;
-        // A copy, an editor or an earlier release may have left it open to other accounts.
-        if metadata.mode() & 0o077 != 0 {
-            use std::os::unix::fs::PermissionsExt;
-            let private = fs::Permissions::from_mode(metadata.mode() & 0o700);
-            if let Err(err) = file.set_permissions(private) {
-                log::warn!("'{}' stays open to other accounts: {err}", path.display());
-            }
-        }
+        verify_metadata(&file.metadata()?, &parent_metadata)?;
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
         Ok(ConfigFileRead {

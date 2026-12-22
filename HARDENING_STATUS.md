@@ -18041,8 +18041,8 @@ Following the host's current display and the terminal-tab limit are separate wor
   why. It stays in the file until it is replaced or forgotten.
 - *Protection of the files.* A profile file on Windows without the exact ACL, as earlier releases, the
   original RustDesk and a restored backup leave it, gets that ACL when it is first read, through its
-  handle, if it is no link and belongs to the user. On Linux a file in a private directory is read
-  whatever its mode, and closed to other accounts.
+  handle, if it is no link and belongs to the user. On Linux the configuration directory is closed to
+  other accounts at start, and a file in such a directory is read whatever its mode.
 
 Open: opening an older profile and a restored one on a real Windows; the log level stays `debug`,
 because the log is bounded and private now and is what a fault on an unattended computer is found with.

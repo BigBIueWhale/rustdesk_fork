@@ -600,10 +600,10 @@ fn config_read_shared_write_modes_refuse_without_recovery() {
 }
 
 #[test]
-fn config_read_in_a_private_directory_closes_the_file_to_others() {
+fn config_read_in_a_private_directory_accepts_any_mode() {
     use std::os::unix::fs::MetadataExt;
-    in_private_process("config::option_tests::config_read_in_a_private_directory_closes_the_file_to_others", |root| {
-        for (mode, repaired) in [(0o600, 0o600), (0o400, 0o400), (0o444, 0o400), (0o644, 0o600), (0o664, 0o600), (0o666, 0o600)] {
+    in_private_process("config::option_tests::config_read_in_a_private_directory_accepts_any_mode", |root| {
+        for mode in [0o400, 0o600, 0o644, 0o664, 0o666] {
             let base = root.join(format!("private-{mode:o}"));
             fs::create_dir(&base).unwrap();
             fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
@@ -613,7 +613,7 @@ fn config_read_in_a_private_directory_closes_the_file_to_others() {
             let loaded: ConfigLoad<Config2> = load_path_with_status(path.clone());
             assert_eq!(loaded.status, ConfigLoadStatus::Loaded, "{:o}", mode);
             assert_eq!(loaded.value.options.get("k").map(String::as_str), Some("kept"));
-            assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, repaired);
+            assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, mode);
         }
     });
 }
@@ -651,6 +651,8 @@ fn peer_read_shared_write_acl_refuses_mutation_and_retries() {
         peer.options.insert("unrelated".into(), "preserved".into());
         peer.store(id).unwrap();
         let path = PeerConfig::path(id);
+        // Nobody else could reach it in a private directory.
+        fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o755)).unwrap();
         let acl = config_parent_acl(&path, 7);
         let original = fs::read(&path).unwrap();
         let before = fs::metadata(&path).unwrap();

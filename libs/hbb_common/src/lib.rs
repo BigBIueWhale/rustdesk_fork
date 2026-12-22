@@ -425,14 +425,13 @@ fn file_logger(
         ))
 }
 
-/// The log names addresses, accounts and files. The logger creates its files with the default mode,
-/// so the directory keeps other accounts out of them.
+/// Keeps other accounts out of a directory of this account, whatever the modes of the files in it.
 #[cfg(all(
     unix,
     not(any(target_os = "android", target_os = "ios")),
     any(test, not(debug_assertions))
 ))]
-fn make_log_directory_private(path: &std::path::Path) -> std::io::Result<()> {
+fn make_directory_private(path: &std::path::Path) -> std::io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 
     std::fs::DirBuilder::new()
@@ -447,6 +446,25 @@ fn make_log_directory_private(path: &std::path::Path) -> std::io::Result<()> {
         return Ok(());
     }
     directory.set_permissions(std::fs::Permissions::from_mode(0o700))
+}
+
+/// The logger creates its files with the default mode, and they name addresses, accounts and files.
+/// Earlier releases left saved passwords readable in the configuration directory.
+#[cfg(all(
+    unix,
+    not(any(target_os = "android", target_os = "ios")),
+    any(test, not(debug_assertions))
+))]
+fn close_directories_to_others(logs: &std::path::Path) {
+    let mut directories = vec![logs.to_owned()];
+    if cfg!(target_os = "linux") {
+        directories.extend(config::Config::file().parent().map(|path| path.to_owned()));
+    }
+    for directory in directories {
+        if let Err(err) = make_directory_private(&directory) {
+            eprintln!("{directory:?} may be open to other accounts: {err}");
+        }
+    }
 }
 
 pub fn init_log(_is_async: bool, _name: &str) -> Option<flexi_logger::LoggerHandle> {
@@ -469,9 +487,7 @@ pub fn init_log(_is_async: bool, _name: &str) -> Option<flexi_logger::LoggerHand
             }
             let mut path = config::Config::log_path();
             #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
-            if let Err(err) = make_log_directory_private(&path) {
-                eprintln!("The log directory {path:?} may be open to other accounts: {err}");
-            }
+            close_directories_to_others(&path);
             if !_name.is_empty() {
                 path.push(_name);
             }
@@ -526,23 +542,23 @@ mod test {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn other_accounts_cannot_enter_the_log_directory() {
+    fn other_accounts_cannot_enter_a_private_directory() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
         let parent = LogDirectory::new();
         let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().mode() & 0o777;
         let logs = parent.0.join("logs").join("app");
-        make_log_directory_private(&logs).unwrap();
+        make_directory_private(&logs).unwrap();
         assert_eq!(mode(&logs), 0o700);
         std::fs::set_permissions(&logs, std::fs::Permissions::from_mode(0o755)).unwrap();
-        make_log_directory_private(&logs).unwrap();
+        make_directory_private(&logs).unwrap();
         assert_eq!(mode(&logs), 0o700);
 
         // A link leads to a directory that may serve something else too.
         let link = parent.0.join("link");
         std::fs::set_permissions(&logs, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::os::unix::fs::symlink(&logs, &link).unwrap();
-        assert!(make_log_directory_private(&link).is_err());
+        assert!(make_directory_private(&link).is_err());
         assert_eq!(mode(&logs), 0o755);
     }
 

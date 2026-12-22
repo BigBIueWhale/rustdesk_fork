@@ -534,7 +534,6 @@ pub struct Client {
     pub port_forward: String,
     pub conn_type: ipc::CmAuthConnType,
     pub name: String,
-    pub avatar: String,
     pub peer_id: String,
     pub keyboard: bool,
     pub clipboard: bool,
@@ -1239,7 +1238,6 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
         conn_type: ipc::CmAuthConnType,
         peer_id: String,
         name: String,
-        avatar: String,
         authorized: bool,
         connected_at: Option<hbb_common::connection_time::BootTime>,
         keyboard: bool,
@@ -1262,7 +1260,6 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
             port_forward,
             conn_type,
             name,
-            avatar,
             peer_id,
             keyboard,
             clipboard,
@@ -1577,7 +1574,7 @@ where
                                 break;
                             }
                             match data {
-                                Data::Login{id, is_file_transfer, is_view_camera, is_terminal, port_forward, conn_type, peer_id, name, avatar, authorized, connected_at, keyboard, clipboard, audio, file, file_transfer_enabled: _file_transfer_enabled, privacy_mode, cm_auth_token} => {
+                                Data::Login{id, is_file_transfer, is_view_camera, is_terminal, port_forward, conn_type, peer_id, name, authorized, connected_at, keyboard, clipboard, audio, file, file_transfer_enabled: _file_transfer_enabled, privacy_mode, cm_auth_token} => {
                                     log::debug!("conn_id: {}", id);
                                     if self.client_owner.is_some() {
                                         log::warn!(
@@ -1659,7 +1656,6 @@ where
                                         conn_type,
                                         peer_id,
                                         name,
-                                        avatar,
                                         authorized,
                                         connected_at,
                                         keyboard,
@@ -2430,7 +2426,6 @@ pub async fn start_listen<T: InvokeUiCM>(
                 conn_type,
                 peer_id,
                 name,
-                avatar,
                 authorized,
                 connected_at,
                 keyboard,
@@ -2480,7 +2475,6 @@ pub async fn start_listen<T: InvokeUiCM>(
                     conn_type,
                     peer_id,
                     name,
-                    avatar,
                     authorized,
                     connected_at,
                     keyboard,
@@ -3918,7 +3912,6 @@ mod tests {
             conn_type,
             peer_id: format!("peer-{id}"),
             name: "name".to_owned(),
-            avatar: String::new(),
             authorized: true,
             connected_at: Some(hbb_common::connection_time::BootTime::now().unwrap()),
             keyboard: true,
@@ -5987,7 +5980,6 @@ mod tests {
                 ipc::CmAuthConnType::Remote,
                 "peer".to_owned(),
                 "owner".to_owned(),
-                String::new(),
                 true,
                 Some(hbb_common::connection_time::BootTime::now().unwrap()),
                 true,
@@ -7585,7 +7577,6 @@ mod tests {
             is_terminal: false,
             peer_id: "peer".to_owned(),
             name: "owner".to_owned(),
-            avatar: String::new(),
             authorized: true,
             connected_at: Some(hbb_common::connection_time::BootTime::now().unwrap()),
             port_forward: String::new(),
@@ -7630,7 +7621,6 @@ mod tests {
             port_forward: String::new(),
             conn_type: ipc::CmAuthConnType::Remote,
             name: "owner".to_owned(),
-            avatar: String::new(),
             peer_id: "peer".to_owned(),
             keyboard: true,
             clipboard: true,
@@ -7685,7 +7675,6 @@ mod tests {
             port_forward: String::new(),
             conn_type: ipc::CmAuthConnType::Remote,
             name: "owner".to_owned(),
-            avatar: String::new(),
             peer_id: peer_id.to_owned(),
             keyboard: true,
             clipboard: true,

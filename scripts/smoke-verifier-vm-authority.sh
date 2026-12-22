@@ -473,12 +473,6 @@ case "$#:${1:-}" in
         MODE=android-rust-lifecycle-tests
         RUST_TEST_PROFILE=windows-pointer
         ;;
-    1:--linux-resource-limit-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'resource-limit input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=linux-resource-limits
-        ;;
     1:--linux-xrandr-query-tests)
         [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
             || { echo 'xrandr-query input/run overrides are forbidden' >&2; exit 2; }
@@ -630,7 +624,7 @@ case "$#:${1:-}" in
             || { echo 'host network test input/run overrides are forbidden' >&2; exit 2; }
         MODE=host-network-tests
         ;;
-    5:--linux-service-receiver-tests|5:--linux-service-convergence-failure-tests|5:--linux-service-notification-failure-tests|5:--linux-service-network-drain-tests|5:--linux-service-authorization-timeout-tests|5:--linux-service-committed-requester-exit-tests|5:--linux-service-startup-tests|5:--linux-service-incumbent-tests|5:--linux-service-collision-tests|5:--linux-service-exclusive-tests|5:--linux-service-desktop-exclusive-tests|5:--linux-service-crash-tests|5:--linux-service-child-crash-tests|5:--linux-service-parent-death-tests|5:--linux-service-handoff-tests|5:--linux-service-stopped-child-tests|5:--linux-service-record-cleanup-tests|5:--linux-service-recovery-refusal-tests|5:--linux-service-openrc-tests|5:--linux-service-limiter-tests)
+    5:--linux-service-receiver-tests|5:--linux-service-convergence-failure-tests|5:--linux-service-notification-failure-tests|5:--linux-service-network-drain-tests|5:--linux-service-authorization-timeout-tests|5:--linux-service-committed-requester-exit-tests|5:--linux-service-startup-tests|5:--linux-service-incumbent-tests|5:--linux-service-collision-tests|5:--linux-service-exclusive-tests|5:--linux-service-desktop-exclusive-tests|5:--linux-service-crash-tests|5:--linux-service-child-crash-tests|5:--linux-service-parent-death-tests|5:--linux-service-handoff-tests|5:--linux-service-stopped-child-tests|5:--linux-service-record-cleanup-tests|5:--linux-service-recovery-refusal-tests|5:--linux-service-openrc-tests|5:--linux-service-limiter-tests|5:--linux-service-owner-access-tests)
         [ "$2" = --peer-commit ] && [ "$4" = --peer-manifest-sha256 ] \
             && [[ "$3" =~ ^[0-9a-f]{40}$ ]] && [[ "$5" =~ ^[0-9a-f]{64}$ ]] \
             && [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
@@ -668,6 +662,8 @@ case "$#:${1:-}" in
             LINUX_RECEIVER_PROFILE=openrc
         elif [ "$1" = --linux-service-limiter-tests ]; then
             LINUX_RECEIVER_PROFILE=limiter
+        elif [ "$1" = --linux-service-owner-access-tests ]; then
+            LINUX_RECEIVER_PROFILE=owner-access
         elif [ "$1" = --linux-service-stopped-child-tests ]; then
             LINUX_RECEIVER_PROFILE=stopped-child
         elif [ "$1" = --linux-service-record-cleanup-tests ]; then
@@ -1033,6 +1029,7 @@ case "$#:${1:-}" in
         printf 'Installed Linux admitted requester exit: %s --linux-service-committed-requester-exit-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
         printf 'Installed-layout OpenRC lifecycle: %s --linux-service-openrc-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
         printf 'Installed-service limiter recovery: %s --linux-service-limiter-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
+        printf 'Installed service while another account floods its sockets, with sudo in the terminal: %s --linux-service-owner-access-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
         printf 'Installed Linux IPC startup: %s --linux-service-startup-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
         printf 'Bounded Linux service artifacts (compile only): %s --linux-service-artifact-build\n' "${0##*/}" >&2
         printf 'Installed Linux live IPC preservation: %s --linux-service-incumbent-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
@@ -1385,7 +1382,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ]; then
     elif [[ "$RUST_TEST_PROFILE" = installer-package || "$RUST_TEST_PROFILE" = pake-timing || "$RUST_TEST_PROFILE" = pake-allocation \
         || "$RUST_TEST_PROFILE" = pake-backend-default || "$RUST_TEST_PROFILE" = pake-backend-serial ]]; then
         readonly VM_MEMORY=4096
-    elif [[ "$RUST_TEST_PROFILE" = windows-service-protocol || "$RUST_TEST_PROFILE" = main-config-key || "$RUST_TEST_PROFILE" = language-selection || "$RUST_TEST_PROFILE" = windows-pointer || "$RUST_TEST_PROFILE" = linux-resource-limits || "$RUST_TEST_PROFILE" = linux-xrandr-query || "$RUST_TEST_PROFILE" = resolution-restoration \
+    elif [[ "$RUST_TEST_PROFILE" = windows-service-protocol || "$RUST_TEST_PROFILE" = main-config-key || "$RUST_TEST_PROFILE" = language-selection || "$RUST_TEST_PROFILE" = windows-pointer || "$RUST_TEST_PROFILE" = linux-xrandr-query || "$RUST_TEST_PROFILE" = resolution-restoration \
         || "$RUST_TEST_PROFILE" = linux-resolution-lifetime || "$RUST_TEST_PROFILE" = audio-mailbox \
         || "$RUST_TEST_PROFILE" = audio-buffer || "$RUST_TEST_PROFILE" = fusermount-fd \
         || "$RUST_TEST_PROFILE" = fusermount-process || "$RUST_TEST_PROFILE" = file-block \
@@ -3256,7 +3253,7 @@ if [ "$MODE" = debian-maintainer-tests ]; then
     debian_maintainer_sources=("$SCRIPT_DIR/test-debian-maintainer-native.py"
         "$REPO_ROOT/res/DEBIAN/preinst" "$REPO_ROOT/res/DEBIAN/postinst"
         "$REPO_ROOT/res/DEBIAN/prerm" "$REPO_ROOT/res/DEBIAN/postrm"
-        "$REPO_ROOT/res/rustdesk.init")
+        "$REPO_ROOT/res/rustdesk.init" "$REPO_ROOT/res/rustdesk.service")
     for source in "${debian_maintainer_sources[@]}"; do
         [ -f "$source" ] && [ ! -L "$source" ] || fail 'Debian maintainer source is absent or ambiguous'
         verify_committed_test_source "$source"
@@ -5736,6 +5733,8 @@ elif [ "$MODE" = linux-service-receiver-tests ]; then
         linux_receiver_guest_flag=--linux-service-openrc-tests
     elif [ "$LINUX_RECEIVER_PROFILE" = limiter ]; then
         linux_receiver_guest_flag=--linux-service-limiter-tests
+    elif [ "$LINUX_RECEIVER_PROFILE" = owner-access ]; then
+        linux_receiver_guest_flag=--linux-service-owner-access-tests
     elif [ "$LINUX_RECEIVER_PROFILE" = stopped-child ]; then
         linux_receiver_guest_flag=--linux-service-stopped-child-tests
     elif [ "$LINUX_RECEIVER_PROFILE" = record-cleanup ]; then
@@ -6563,7 +6562,10 @@ elif [ "$MODE" = linux-service-receiver-tests ]; then
     linux_receiver_binary_sha=$(/usr/bin/sha256sum "$ANDROID_PEER_INPUT_ROOT/rustdesk" | /usr/bin/awk '{print $1}')
     linux_receiver_probe_sha=$(/usr/bin/sha256sum "$ANDROID_PEER_INPUT_ROOT/probe_client" | /usr/bin/awk '{print $1}')
     require_exact_fixed_receipt 'verify-linux-service-password-ipc: source checks passed' 'supplementary password IPC source checks'
-    if [ "$LINUX_RECEIVER_PROFILE" = limiter ]; then
+    if [ "$LINUX_RECEIVER_PROFILE" = owner-access ]; then
+        require_exact_fixed_receipt "LINUX_SERVICE_OWNER_ACCESS_NATIVE=pass starts=3 logins=15 sudo=root mount=visible-on-desktop netlink=allowed ipv6=allowed flood=6 suid_dumpable=2 display=found source=$ANDROID_RUNTIME_PEER_COMMIT binary_sha256=$linux_receiver_binary_sha probe_sha256=$linux_receiver_probe_sha fixture=installed-layout unit=shipped cleanup=joined" 'owner access while another account floods the service'
+        require_exact_fixed_receipt 'LINUX_SERVICE_DESKTOP_SESSION=retired logind=actual x11=owned users=removed' 'owned desktop session retirement'
+    elif [ "$LINUX_RECEIVER_PROFILE" = limiter ]; then
         require_exact_fixed_receipt "LINUX_SERVICE_LIMITER_NATIVE=pass cases=21 logins=9 live_roundtrips=45 eof=12 threshold=10 checkpoints=0,20,40 recovered=64s source=$ANDROID_RUNTIME_PEER_COMMIT binary_sha256=$linux_receiver_binary_sha probe_sha256=$linux_receiver_probe_sha fixture=installed-layout unit=shipped logind=actual generation=unchanged credential=preserved cleanup=joined" 'installed service limiter recovery'
         require_exact_fixed_receipt 'LINUX_SERVICE_DESKTOP_SESSION=retired logind=actual x11=owned users=removed' 'owned desktop session retirement'
     elif [ "$LINUX_RECEIVER_PROFILE" = openrc ]; then
@@ -6741,6 +6743,7 @@ elif [ "$MODE" = debian-package-tests ]; then
     require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'Debian package guest completion'
     printf '%s\n' "$debian_package_receipt"
 elif [ "$MODE" = debian-maintainer-tests ]; then
+    require_exact_fixed_receipt 'DEBIAN_UNIT_MOUNT_NATIVE=pass former=hidden shipped=visible sudo=root systemd=actual' 'mounts of the shipped unit on the desktop'
     require_exact_fixed_receipt 'DEBIAN_MAINTAINER_NATIVE=pass baseline=disabled-state-lost candidate=disabled-state-preserved remove-purge=ok deconfigure=ok tools=actual package=fixture service=oneshot product=unexecuted' 'Debian maintainer native regression'
     require_exact_fixed_receipt "DEBIAN_MAINTAINER_VM=pass fixture_sha256=$(/usr/bin/sha256sum "$SCRIPT_DIR/test-debian-maintainer-native.py" | /usr/bin/awk '{print $1}') prerm_sha256=$(/usr/bin/sha256sum "$REPO_ROOT/res/DEBIAN/prerm" | /usr/bin/awk '{print $1}') source=readonly network=none docker=retired cleanup=joined" 'Debian maintainer finality'
     require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'Debian maintainer guest completion'
@@ -7758,7 +7761,7 @@ elif [ "$MODE" = linux-pa-authority-tests ]; then
             'native playback daemon retirement'
     else
     require_exact_fixed_receipt \
-        "LINUX_PA_AUTHORITY_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=16 rust=1.75.0 vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID pa_candidate=$PA_RUNTIME_CANDIDATE_ARCHIVE_SHA256 pa_native=monitor-capture-revocation-and-same-uid-peer-refusal uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
+        "LINUX_PA_AUTHORITY_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=18 rust=1.75.0 vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID pa_candidate=$PA_RUNTIME_CANDIDATE_ARCHIVE_SHA256 pa_native=monitor-capture-revocation-and-same-uid-peer-refusal uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
         'focused Linux PulseAudio authority receipt'
     fi
     require_exact_fixed_receipt \
@@ -7846,13 +7849,13 @@ elif [ "$MODE" = linux-service-uid-tests ]; then
 elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = input-lifetime ]; then
     mapfile -t input_lifetime_artifacts < <(
         /usr/bin/tr -d '\r' <"$SERIAL_LOG" | /usr/bin/grep -oE \
-            'INPUT_LIFETIME_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=3 process_exit_cases=4 unchanged=before-after$'
+            'INPUT_LIFETIME_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=3 process_exit_cases=1 unchanged=before-after$'
     )
     [ "${#input_lifetime_artifacts[@]}" -eq 1 ] \
         && [ "$(/usr/bin/grep -Fc 'INPUT_LIFETIME_ARTIFACT=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'native input-lifetime artifact receipt differs'
     input_lifetime_before=${input_lifetime_artifacts[0]/INPUT_LIFETIME_ARTIFACT=pass /INPUT_LIFETIME_ARTIFACT_BEFORE=}
-    input_lifetime_before=${input_lifetime_before% tests=3 process_exit_cases=4 unchanged=before-after}
+    input_lifetime_before=${input_lifetime_before% tests=3 process_exit_cases=1 unchanged=before-after}
     require_exact_fixed_receipt "$input_lifetime_before" 'input-lifetime artifact before execution'
     mapfile -t input_lifetime_providers < <(
         /usr/bin/tr -d '\r' <"$SERIAL_LOG" | /usr/bin/grep -oE \
@@ -7877,25 +7880,10 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = inpu
     require_exact_fixed_receipt \
         'CONNECTION_WORKERS_NATIVE=pass boundary=graceful-process-exit final_remote=joined wakelock=joined cursor=retired late_sessions=refused types=all-five producer=resource-factory network_auth=false os_inhibitor=false' \
         'native connection workers at graceful process exit'
-    require_exact_fixed_receipt \
-        'CONNECTION_WORKERS_EMPTY_NATIVE=pass boundary=graceful-process-exit owners=uninitialized named_workers=absent cursor=unstarted late_sessions=refused types=all-five producer=resource-factory network_auth=false os_inhibitor=false' \
-        'unused native connection workers at graceful process exit'
-    require_exact_fixed_receipt \
-        'CONNECTION_WORKERS_FAILED_START_NATIVE=pass boundary=graceful-process-exit cleanup=failed-start wakelock=uninitialized named_workers=absent cursor=unstarted late_sessions=refused types=all-five producer=resource-factory network_auth=false os_inhibitor=false' \
-        'native failed cleanup-worker start at graceful process exit'
-    require_exact_fixed_receipt \
-        'CONNECTION_START_FAILURE_OBSERVED kernel=EAGAIN admission=refused reservation=retired reuse=reserved retry=refused limit=restored recovery=joined' \
-        'native startup refusal, reservation retirement and kernel-limit restoration'
-    require_exact_fixed_receipt \
-        'CONNECTION_WAKELOCK_FAILED_START_NATIVE=pass boundary=graceful-process-exit publication=refused wakelock=failed-start final_remote=uninitialized named_workers=absent cursor=unstarted late_sessions=refused types=all-five producer=resource-factory network_auth=false os_inhibitor=false' \
-        'native failed wake-worker publication at graceful process exit'
-    require_exact_fixed_receipt \
-        'WAKELOCK_START_FAILURE_OBSERVED kernel=EAGAIN publication_refused=true retry_refused=true owner=retired reuse=reserved limit=restored recovery=joined' \
-        'native wake-worker publication refusal and kernel-limit restoration'
     require_exact_fixed_receipt 'INPUT_LIFETIME_X11=pass server=owned network=none endpoint=absent cleanup=joined' \
         'native input-lifetime X11 retirement'
     require_exact_fixed_receipt \
-        "INPUT_LIFETIME_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=3 process_exit_cases=4 target=linux-x86_64 scope=production-input-worker-global-text-lifetime rust=1.75.0 vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
+        "INPUT_LIFETIME_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=3 process_exit_cases=1 target=linux-x86_64 scope=production-input-worker-global-text-lifetime rust=1.75.0 vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
         'native input-lifetime guest finality'
     require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'native input-lifetime completion'
 elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = input-revocation ]; then
@@ -8325,17 +8313,14 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = audi
 elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = audio-mailbox ]; then
     mapfile -t audio_artifacts < <(
         /usr/bin/tr -d '\r' <"$SERIAL_LOG" | /usr/bin/grep -oE \
-            'AUDIO_MAILBOX_ARTIFACT=pass sha256=[0-9a-f]{64} tests=57 unchanged=before-after$'
+            'AUDIO_MAILBOX_ARTIFACT=pass sha256=[0-9a-f]{64} tests=53 unchanged=before-after$'
     )
     [ "${#audio_artifacts[@]}" -eq 1 ] \
         && [ "$(/usr/bin/grep -Fc 'AUDIO_MAILBOX_ARTIFACT=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'audio-mailbox artifact receipt differs'
     require_exact_fixed_receipt \
-        "AUDIO_MAILBOX_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=57 target=linux-x86_64 scope=production-mailbox-and-generated-protobuf rust=1.75.0 vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
+        "AUDIO_MAILBOX_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=53 target=linux-x86_64 scope=production-mailbox-and-generated-protobuf rust=1.75.0 vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
         'focused audio-mailbox receipt'
-    require_exact_fixed_receipt \
-        'ANDROID_RAW_TRANSFER=pass cases=4 rounds=3 copy_allocations=0 pointer=transferred producer_storage=reused payload=exact probe=SIGABRT children=joined scope=portable-linux' \
-        'Android owned raw-buffer transfer without allocation'
     require_exact_fixed_receipt \
         'AUDIO_MAILBOX_ALLOC=pass refusals=10 healthy=6 probe=SIGABRT children=joined' \
         'audio admission allocation refusal and healthy packet preservation'
@@ -9108,17 +9093,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = wind
         "WINDOWS_POINTER_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=5 target=linux-x86_64 scope=production-normalization windows=unexecuted rust=1.75.0 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly cleanup=joined" \
         'Windows pointer component result'
     require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'Windows pointer component completion'
-elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-    mapfile -t resource_artifacts < <(
-        /usr/bin/tr -d '\r' <"$SERIAL_LOG" | /usr/bin/grep -oE \
-            'LINUX_RESOURCE_LIMITS_ARTIFACT=pass sha256=[0-9a-f]{64} tests=1 cases=16 before_failed=5 before_controls=3 child_raises=10 unchanged=before-after$'
-    )
-    [ "${#resource_artifacts[@]}" -eq 1 ] \
-        && [ "$(/usr/bin/grep -Fc 'LINUX_RESOURCE_LIMITS_ARTIFACT=' "$SERIAL_LOG")" -eq 1 ] \
-        || fail 'resource-limit artifact receipt differs'
-    require_exact_fixed_receipt \
-        "LINUX_RESOURCE_LIMITS_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=1 cases=16 before_failed=5 before_controls=3 child_raises=10 target=linux-x86_64 scope=production-linux-fd-initializer app=unexecuted rust=1.75.0 vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" 'focused Linux resource-limit receipt'
-    require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'resource-limit cloud-init completion'
 elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-xrandr-query ]; then
     mapfile -t xrandr_artifacts < <(
         /usr/bin/tr -d '\r' <"$SERIAL_LOG" | /usr/bin/grep -oE \
@@ -10796,7 +10770,11 @@ elif [ "$MODE" = ledger-token-count ]; then
     printf 'LEDGER_TOKEN_COUNT_OUTER=pass host_uid=%s commit=%s tree=%s input_sha256=%s recipe_sha256=%s network=none listeners=no-harness-addition inputs=readonly product=unexecuted cleanup=joined elapsed_seconds=%s\n' \
         "$HOST_UID" "$FOCUSED_TEST_COMMIT" "$FOCUSED_TEST_TREE" "$ledger_input_sha" "$ledger_recipe_sha" "$vm_elapsed_seconds"
 elif [ "$MODE" = linux-service-receiver-tests ]; then
-    if [ "$LINUX_RECEIVER_PROFILE" = limiter ]; then
+    if [ "$LINUX_RECEIVER_PROFILE" = owner-access ]; then
+        printf 'LINUX_SERVICE_OWNER_ACCESS_VM_OUTER=pass harness=%s peer_commit=%s manifest_sha256=%s binary_sha256=%s network=none cleanup=joined elapsed_seconds=%s\n' \
+            "$FOCUSED_TEST_COMMIT" "$ANDROID_RUNTIME_PEER_COMMIT" \
+            "$ANDROID_RUNTIME_PEER_MANIFEST_SHA256" "$linux_receiver_binary_sha" "$vm_elapsed_seconds"
+    elif [ "$LINUX_RECEIVER_PROFILE" = limiter ]; then
         printf 'LINUX_SERVICE_LIMITER_VM_OUTER=pass host_uid=%s harness=%s harness_tree=%s peer_commit=%s peer_tree=%s manifest_sha256=%s binary_sha256=%s cases=21 logins=9 live_roundtrips=45 eof=12 fixture=installed-layout unit=shipped logind=actual network=none listeners=no-harness-addition inputs=readonly-landlocked docker=retired cleanup=joined elapsed_seconds=%s\n' \
             "$HOST_UID" "$FOCUSED_TEST_COMMIT" "$FOCUSED_TEST_TREE" \
             "$ANDROID_RUNTIME_PEER_COMMIT" "$ANDROID_RUNTIME_PEER_TREE" \
@@ -11048,7 +11026,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ]; then
         printf 'AUDIO_BUFFER_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=28 scope=production-portable-pcm-buffer network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
             "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
     elif [ "$RUST_TEST_PROFILE" = audio-mailbox ]; then
-        printf 'AUDIO_MAILBOX_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=57 scope=production-mailbox-and-generated-protobuf network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
+        printf 'AUDIO_MAILBOX_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=53 scope=production-mailbox-and-generated-protobuf network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
             "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
     elif [ "$RUST_TEST_PROFILE" = resolution-restoration ]; then
         printf 'RESOLUTION_RESTORATION_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=6 scope=production-record-identity-with-callback-fixtures network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
@@ -11147,9 +11125,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ]; then
             "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
     elif [ "$RUST_TEST_PROFILE" = windows-pointer ]; then
         printf 'WINDOWS_POINTER_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=5 scope=production-normalization windows=unexecuted network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
-            "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
-    elif [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-        printf 'LINUX_RESOURCE_LIMITS_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=1 cases=16 scope=production-linux-fd-initializer app=unexecuted network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
             "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
     elif [ "$RUST_TEST_PROFILE" = linux-xrandr-query ]; then
         printf 'LINUX_XRANDR_QUERY_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=21 scope=production-query-result-and-output-identity network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \

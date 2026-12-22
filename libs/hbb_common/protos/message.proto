@@ -74,7 +74,8 @@ message LoginRequest {
   // parsed), so the LoginRequest carries NO second password credential on the wire. The viewer always sent
   // it empty and the responder's non-empty branch was dead code; tag 2 is reserved (not reused), with
   // os_login's 12 and hwid's 14 — so neither side can speak a second credential (R-A6 greps it absent).
-  reserved 2, 9, 12, 14;
+  // Tag 17 was the sender's picture; the receiver's image decoders are no place for a peer's bytes.
+  reserved 2, 9, 12, 14, 17;
   string my_id = 4;
   string my_name = 5;
   OptionMessage option = 6;
@@ -94,7 +95,6 @@ message LoginRequest {
   // R-S18 / Appendix C #22: the stable device-fingerprint `hwid` (field 14) is deleted — the viewer
   // no longer auto-sends it (a credential-harvest vector for a malicious/substituted peer) and
   // nothing reads it. Field number 14 is left retired (not reused) to avoid wire-tag confusion.
-  string avatar = 17;
   // Version 1 acknowledges an exact {display, generation} after keyed parse and before decode.
   // The retired displayless acknowledgement tag 9 remains reserved above.
   uint32 video_frame_receipt_version = 18;

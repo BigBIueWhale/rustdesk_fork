@@ -199,6 +199,8 @@ impl std::fmt::Display for ViewerKeyingError {
             Self::Handshake(hbb_common::cpace::HandshakeError::Pake) => {
                 "The secure connection could not be established. Please try again."
             }
+            // `check_if_retry` lets the viewer try again after this. A weak link can cause it, and a
+            // flood of strangers at the other computer.
             Self::Handshake(hbb_common::cpace::HandshakeError::Io) => {
                 "The connection was lost while it was being established. Please try again."
             }
@@ -1322,6 +1324,8 @@ impl VideoHandler {
         self.rgb.set_align(crate::get_dst_align_rgba());
         let format = format.unwrap_or(self.decoder.format());
         self.decoder = Decoder::new(format, None);
+        // The next picture makes it anew. The display may have been left for good.
+        self.rgb.raw = Vec::new();
     }
 
 }
@@ -2370,7 +2374,6 @@ impl LoginConfigHandler {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let my_id = Config::get_id();
         let pure_id = self.id.clone();
-        let avatar = get_builtin_option(keys::OPTION_AVATAR).trim().to_owned();
         let mut display_name = get_builtin_option(keys::OPTION_DISPLAY_NAME)
             .trim()
             .to_owned();
@@ -2415,7 +2418,6 @@ impl LoginConfigHandler {
             // are gone; and the OSLogin field (12) + hwid (14) are now DELETED from LoginRequest
             // (message.proto) entirely, so neither can be encoded on the wire. R-S18's symmetric
             // removal is complete.
-            avatar,
             video_frame_receipt_version: if matches!(
                 self.conn_type,
                 ConnType::DEFAULT_CONN | ConnType::VIEW_CAMERA
@@ -4759,8 +4761,17 @@ pub fn check_if_retry(
     text: &str,
     before_first_peer_message: bool,
 ) -> bool {
+    use hbb_common::cpace::HandshakeError;
+    // These do not pass by themselves.
+    let lasting = [
+        ViewerKeyingError::CredentialDerivation,
+        ViewerKeyingError::UnsupportedTransport,
+        ViewerKeyingError::Handshake(HandshakeError::Protocol),
+        ViewerKeyingError::Handshake(HandshakeError::Pake),
+    ];
     msgtype == "error"
         && title == "Connection Error"
+        && lasting.iter().all(|error| text != error.to_string())
         && ((text.contains("10054") || text.contains("104")) && before_first_peer_message
             || (!text.to_lowercase().contains("offline")
                 && !text.to_lowercase().contains("not exist")
@@ -4983,6 +4994,11 @@ mod tests {
         ] {
             let erased = erase_type(error).expect_err("the keying failure must remain terminal");
             assert_eq!(classify_connection_error(&erased), expected, "{error:?}");
+            if expected == ConnectionErrorPresentation::Error {
+                let lost = ViewerKeyingError::Handshake(hbb_common::cpace::HandshakeError::Io);
+                let retries = check_if_retry("error", "Connection Error", &error.to_string(), true);
+                assert_eq!(retries, error == lost, "{error:?}");
+            }
         }
 
         let attacker_text = hbb_common::anyhow::anyhow!(

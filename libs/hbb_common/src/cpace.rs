@@ -6,7 +6,10 @@
 //! (responder) and `client.rs` (initiator) call [`run_responder`] /
 //! [`run_initiator`].
 //!
-//! The pre-key reader parses ONLY `Cpace` (`parse_from_bytes::<Cpace>`), never
+//! The responder works on the bare socket and reads into a buffer of 128 bytes, so a stranger costs
+//! next to nothing until it has said something.
+//!
+//! The pre-key readers parse ONLY `Cpace` (`parse_from_bytes::<Cpace>`), never
 //! the `Message` union (R-P14/R-S7), under a small frame cap (R-S7/R-P14b) and a
 //! finite per-step timeout (R-P14b). Strict per-role step ordering and
 //! no-duplicate handling come from the [`pake`] type-state machine plus the
@@ -14,6 +17,7 @@
 //! confirmation failure is reported as an online password guess (R-P14c).
 
 use crate::{
+    bytes_codec::BytesCodec,
     message_proto::{
         cpace::Union as CpaceUnion, Cpace, CpaceStep1, CpaceStep2, CpaceStep3, CpaceStep4,
     },
@@ -21,9 +25,12 @@ use crate::{
 };
 use bytes::Bytes;
 pub use pake::DirectionalKeys;
-use pake::{Initiator, PakeError, Responder, Step1, Step2, Step3, Step4, CI_PORT};
+use pake::{
+    Initiator, PakeError, Responder, ResponderAwaitConfirm, Step1, Step2, Step3, Step4, CI_PORT,
+};
 use protobuf::Message as _;
 use sodiumoxide::crypto::secretbox::{self, Key, Nonce};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Per-step bounded I/O deadline (R-P14b). Matches the inherited
 /// CONNECT_TIMEOUT/READ_TIMEOUT of 18 s. It bounds each send and the initiator's wait for
@@ -35,20 +42,22 @@ const HANDSHAKE_STEP_TIMEOUT_MS: u64 = 18_000;
 /// retransmission, not computation.
 const HANDSHAKE_FIRST_STEP_TIMEOUT_MS: u64 = 5_000;
 /// One absolute deadline for the whole responder handshake (R-P14b), and therefore the longest
-/// time one unauthenticated connection can hold its R-T1 pre-key slot.
+/// time a stranger's connection can stay.
 ///
 /// Both responder waits are driven by an unauthenticated peer: step ① needs no password, so
 /// anyone can send a valid one and then withhold step ③. A per-step deadline alone would let
-/// such a peer hold the slot for the sum of the steps.
+/// such a peer stay for the sum of the steps.
 ///
 /// An honest viewer needs one round trip plus two scalar multiplications between step ① and
 /// step ③; its Argon2id derivation finished before it connected. With RFC 6298's first
 /// retransmission timeout of three round-trip times, losing one segment in each direction costs
 /// about seven round trips, so 10 s carries a 1 s mobile round trip with margin.
 pub const RESPONDER_HANDSHAKE_TIMEOUT_MS: u64 = 10_000;
-/// The pre-key frame cap (R-S7 / R-P14b). Each CPace step is ≤ ~120 B; this bounds
-/// the only attacker-reachable parser before keying.
+/// The viewer's pre-key frame cap (R-S7 / R-P14b). Each CPace step is ≤ ~120 B.
 const MAX_CPACE_PACKET: usize = 4096;
+/// The most that the responder reads from a stranger at a time. Step ③, the longest message of a
+/// viewer, has 104 bytes with its header.
+const MAX_STRANGER_FRAME: usize = 128;
 /// The post-key session frame ceiling (R-S7). Once the PAKE completes the cap is
 /// raised from the pre-auth 4 KiB to this sane ceiling — far below the variable-
 /// length header's 1 GiB max, well above the 128 KiB file block (`fs.rs`) and any
@@ -239,64 +248,148 @@ async fn recv_cpace(stream: &mut FramedStream, timeout_ms: u64) -> HResult<Cpace
 
 // ── the two drivers ──────────────────────────────────────────────────────────
 
+/// Read one message from a peer that has not proved the password, without any buffer but this small
+/// one. A viewer has nothing more to say before it gets an answer, so anything after the message
+/// ends the handshake. The caller sets the deadline.
+async fn read_stranger(stream: &mut (impl AsyncRead + Unpin)) -> HResult<Cpace> {
+    let mut buffer = [0u8; MAX_STRANGER_FRAME];
+    let mut filled = 0;
+    loop {
+        if let Some(message) = whole_message(&buffer[..filled])? {
+            return Cpace::parse_from_bytes(message).map_err(|_| HandshakeError::Protocol);
+        }
+        match stream.read(&mut buffer[filled..]).await {
+            Ok(received) if received > 0 => filled += received,
+            _ => return Err(HandshakeError::Io),
+        }
+    }
+}
+
+/// The payload of the one frame in `received`, or `None` while a part of it is missing.
+fn whole_message(received: &[u8]) -> HResult<Option<&[u8]>> {
+    let Some(first) = received.first() else {
+        return Ok(None);
+    };
+    let width = usize::from(first & 0x3) + 1;
+    let Some(header) = received.get(..width) else {
+        return Ok(None);
+    };
+    let length = header
+        .iter()
+        .rev()
+        .fold(0usize, |length, byte| length << 8 | usize::from(*byte))
+        >> 2;
+    let end = width + length;
+    if end > MAX_STRANGER_FRAME {
+        return Err(HandshakeError::Io);
+    }
+    match received.len() {
+        available if available < end => Ok(None),
+        available if available == end => Ok(Some(&received[width..])),
+        _ => Err(HandshakeError::Protocol),
+    }
+}
+
+async fn write_stranger(stream: &mut (impl AsyncWrite + Unpin), message: Cpace) -> HResult<()> {
+    let payload = message.write_to_bytes().map_err(|_| HandshakeError::Protocol)?;
+    let (header, width) =
+        BytesCodec::encode_header(payload.len()).map_err(|_| HandshakeError::Protocol)?;
+    let frame = [&header[..width], &payload[..]].concat();
+    stream.write_all(&frame).await.map_err(|_| HandshakeError::Io)
+}
+
+/// A viewer's step ①. It proves nothing, and answering it costs a scalar multiplication.
+pub struct Greeting(Step1);
+
+/// Wait for step ① of a connection that was just accepted.
+pub async fn receive_greeting(stream: &mut (impl AsyncRead + Unpin)) -> HResult<Greeting> {
+    let first = crate::timeout(HANDSHAKE_FIRST_STEP_TIMEOUT_MS, read_stranger(stream))
+        .await
+        .unwrap_or(Err(HandshakeError::Io))?;
+    match first.union {
+        Some(CpaceUnion::Step1(step1)) => to_step1(&step1).map(Greeting),
+        _ => Err(HandshakeError::Protocol),
+    }
+}
+
+/// The responder after its step ②.
+pub struct Challenge {
+    responder: ResponderAwaitConfirm,
+    step1: Step1,
+    step2: Step2,
+}
+
+/// A viewer's step ③, not checked yet.
+pub struct Proof(Step3);
+
+/// Answer a greeting with step ②.
+pub async fn answer_greeting(
+    stream: &mut (impl AsyncWrite + Unpin),
+    password: &str,
+    Greeting(step1): Greeting,
+) -> HResult<Challenge> {
+    let (responder, step2) = Responder::new(password, CI_PORT)?.recv_step1(&step1)?;
+    write_stranger(stream, from_step2(&step2)).await?;
+    Ok(Challenge {
+        responder,
+        step1,
+        step2,
+    })
+}
+
+impl Challenge {
+    pub async fn receive_proof(&self, stream: &mut (impl AsyncRead + Unpin)) -> HResult<Proof> {
+        match read_stranger(stream).await?.union {
+            Some(CpaceUnion::Step3(step3)) => to_step3(&step3).map(Proof),
+            _ => Err(HandshakeError::Protocol),
+        }
+    }
+
+    /// Verify the viewer's tag (R-P3) before producing step ④, and return the two role-oriented keys
+    /// (the controlled side seals with `k_s2c` and opens with `k_c2s`) and the transcript that binds
+    /// this PAKE session. The caller passes any failure to [`record_handshake_failure`], which alone
+    /// owns the R-P14c limiter taxonomy.
+    pub async fn check(
+        self,
+        stream: &mut (impl AsyncWrite + Unpin),
+        Proof(step3): Proof,
+    ) -> HResult<(DirectionalKeys, Transcript)> {
+        let (keys, step4) = self.responder.recv_step3(&step3)?;
+        write_stranger(stream, from_step4(&step4)).await?;
+        let transcript = Transcript::from_steps(&self.step1, &self.step2, &step3);
+        Ok((keys, transcript))
+    }
+}
+
 /// Drive the responder handshake and return only the keys — a convenience over
 /// [`run_responder_with_transcript`] for callers that need no transcript.
-pub async fn run_responder(stream: &mut FramedStream, password: &str) -> HResult<DirectionalKeys> {
+pub async fn run_responder(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    password: &str,
+) -> HResult<DirectionalKeys> {
     run_responder_with_transcript(stream, password)
         .await
         .map(|(keys, _)| keys)
 }
 
-/// Drive the responder (controlled side) handshake to completion and return the
-/// two role-oriented keys (controlled seals with `k_s2c`, opens with `k_c2s`)
-/// PLUS the [`Transcript`] (`sid`/`Ya`/`Yb`) that binds this PAKE session. Caller
-/// installs the keys and passes any failure to [`record_handshake_failure`],
-/// which alone owns the R-P14c limiter taxonomy.
+/// Drive the responder (controlled side) handshake to completion, for a caller that admits a single
+/// peer. The listener takes the same steps one by one.
 ///
 /// The complete exchange, sends included, ends within [`RESPONDER_HANDSHAKE_TIMEOUT_MS`].
 /// Expiry drops the pake state, whose secrets are wiped by their owners, and is an
 /// [`HandshakeError::Io`] abort that never feeds the limiter.
 pub async fn run_responder_with_transcript(
-    stream: &mut FramedStream,
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
     password: &str,
 ) -> HResult<(DirectionalKeys, Transcript)> {
-    crate::timeout(
-        RESPONDER_HANDSHAKE_TIMEOUT_MS,
-        drive_responder(stream, password),
-    )
+    crate::timeout(RESPONDER_HANDSHAKE_TIMEOUT_MS, async {
+        let greeting = receive_greeting(stream).await?;
+        let challenge = answer_greeting(stream, password, greeting).await?;
+        let proof = challenge.receive_proof(stream).await?;
+        challenge.check(stream, proof).await
+    })
     .await
     .unwrap_or(Err(HandshakeError::Io))
-}
-
-async fn drive_responder(
-    stream: &mut FramedStream,
-    password: &str,
-) -> HResult<(DirectionalKeys, Transcript)> {
-    stream.set_max_packet_length(MAX_CPACE_PACKET); // R-S7, before the first byte
-    let responder = Responder::new(password, CI_PORT)?;
-
-    // WAIT_1: accept ONLY step ① (R-P14a). A real viewer's step ① is immediate.
-    let step1 = match recv_cpace(stream, HANDSHAKE_FIRST_STEP_TIMEOUT_MS).await?.union {
-        Some(CpaceUnion::Step1(s)) => to_step1(&s)?,
-        _ => return Err(HandshakeError::Protocol),
-    };
-    let (responder, step2) = responder.recv_step1(&step1)?;
-    send_cpace(stream, from_step2(&step2)).await?;
-
-    // WAIT_3: accept ONLY step ③. The peer is still unauthenticated here; the whole-handshake
-    // deadline is what bounds this wait.
-    let step3 = match recv_cpace(stream, HANDSHAKE_STEP_TIMEOUT_MS).await?.union {
-        Some(CpaceUnion::Step3(s)) => to_step3(&s)?,
-        _ => return Err(HandshakeError::Protocol),
-    };
-    // recv_step3 verifies the initiator's tag (R-P3) before producing step ④.
-    let (keys, step4) = responder.recv_step3(&step3)?;
-    send_cpace(stream, from_step4(&step4)).await?;
-    // R-S7: keying done — raise the frame cap from the pre-auth 4 KiB to the
-    // session ceiling so legit large frames (file blocks, keyframes) flow.
-    stream.set_max_packet_length(MAX_SESSION_PACKET);
-    let transcript = Transcript::from_steps(&step1, &step2, &step3);
-    Ok((keys, transcript))
 }
 
 /// Drive the initiator handshake and return only the keys — a convenience over
@@ -353,8 +446,8 @@ pub async fn run_initiator_with_transcript(
         _ => return Err(HandshakeError::Protocol),
     };
     let keys = initiator.recv_step4(&step4)?;
-    // R-S7: keying done — raise the frame cap to the session ceiling (see
-    // run_responder); both peers must agree, so the initiator raises too.
+    // R-S7: keying done — raise the frame cap to the session ceiling, as `FramedStream::keyed` does
+    // for the controlled side.
     stream.set_max_packet_length(MAX_SESSION_PACKET);
     let transcript = Transcript::from_steps(&step1, &step2, &step3);
     Ok((keys, transcript))
@@ -766,7 +859,7 @@ lazy_static::lazy_static! {
 
 /// True if `source` may attempt a handshake; false if it has exceeded the online-
 /// guess rate within the current window (R-S10). The accept loop asks before it
-/// claims a pre-key slot or spawns a task, so a blocked source costs one lookup.
+/// admits the connection or spawns a task, so a blocked source costs one lookup.
 pub fn guess_limiter_allows(source: IpAddr) -> bool {
     let source = source.to_canonical();
     let map = GUESS_FAILURES.lock().unwrap();

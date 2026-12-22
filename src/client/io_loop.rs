@@ -724,6 +724,8 @@ pub struct Remote<T: InvokeUiSession> {
     video_format: CodecFormat,
     peer_info: ParsedPeerInfo,
     video_threads: HashMap<usize, VideoThread>,
+    /// The displays that this connection wants to see. The pictures of others are not decoded.
+    wanted_displays: HashSet<usize>,
     video_frame_receipts_negotiated: bool,
     video_frame_receipt_tracker: VideoFrameReceiptTracker,
     chroma: Arc<RwLock<Option<Chroma>>>,
@@ -1148,6 +1150,7 @@ impl<T: InvokeUiSession> Remote<T> {
             voice_call_request_timestamp: None,
             peer_info: Default::default(),
             video_threads: Default::default(),
+            wanted_displays: Default::default(),
             video_frame_receipts_negotiated: false,
             video_frame_receipt_tracker: Default::default(),
             chroma: Default::default(),
@@ -2197,6 +2200,7 @@ impl<T: InvokeUiSession> Remote<T> {
             }
             Data::DisplaySelection(command) => {
                 let (switch_display, capture_set, refresh) = command.into_parts();
+                self.want_displays(&capture_set);
                 if let Some(switch_display) = switch_display {
                     let message = super::DisplaySelectionCommand::switch_message(switch_display);
                     if let Err(err) = peer.send(&message).await {
@@ -3279,6 +3283,10 @@ impl<T: InvokeUiSession> Remote<T> {
                         self.send_toggle_virtual_display_msg(peer).await;
                         self.send_toggle_privacy_mode_msg(peer).await;
                     }
+                    if !self.wanted_displays.contains(&display) {
+                        // It was on its way when the user left that display, or nobody asked for it.
+                        return true;
+                    }
                     self.video_format = CodecFormat::from(&vf);
                     if !self.video_threads.contains_key(&display) && !self.new_video_thread(display, peer).await
                     {
@@ -3357,6 +3365,10 @@ impl<T: InvokeUiSession> Remote<T> {
                             log::error!("{message}");
                             self.handler.on_error(&message);
                             return false;
+                        }
+                        if !self.video_frame_receipts_negotiated {
+                            // The host begins with this one by itself, once.
+                            self.wanted_displays.extend(usize::try_from(initial_display));
                         }
                         self.video_frame_receipts_negotiated =
                             self.handler.is_default() || self.handler.is_view_camera();
@@ -4703,6 +4715,21 @@ impl<T: InvokeUiSession> Remote<T> {
                     "video decoder mailbox closed while admitting reset for display {display}"
                 );
                 false
+            }
+        }
+    }
+
+    /// Decode these displays from now on, and free what the decoders of the others hold. Coming back to a display
+    /// takes no longer for that, because the refresh that goes with a selection starts its decoder anew anyway.
+    fn want_displays(&mut self, displays: &[i32]) {
+        self.wanted_displays = displays
+            .iter()
+            .filter_map(|display| usize::try_from(*display).ok())
+            .collect();
+        for (display, thread) in &self.video_threads {
+            if !self.wanted_displays.contains(display) {
+                // False means that the decoder has ended, so there is nothing to free.
+                thread.media_thread.begin_refresh();
             }
         }
     }

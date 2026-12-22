@@ -110,4 +110,13 @@ impl Stream {
     pub fn from(stream: TcpStream, stream_addr: SocketAddr) -> Self {
         Self::Tcp(tcp::FramedStream::from(stream, stream_addr))
     }
+
+    /// The stream of a session whose handshake ran on the bare socket.
+    pub fn keyed(
+        stream: TcpStream,
+        stream_addr: SocketAddr,
+        keys: crate::cpace::DirectionalKeys,
+    ) -> Self {
+        Self::Tcp(tcp::FramedStream::keyed(stream, stream_addr, keys))
+    }
 }

@@ -3,6 +3,9 @@ pluginManagement {
     def verification = new File(settingsDir, 'gradle/verification-metadata.xml').text
     if (gradle.startParameter.dependencyVerificationMode
             != org.gradle.api.artifacts.verification.DependencyVerificationMode.STRICT
+            // With either of these options Gradle writes the file or the keys instead of verifying.
+            || !gradle.startParameter.writeDependencyVerifications.empty
+            || gradle.startParameter.exportKeys
             || !verification.contains('<verify-metadata>true</verify-metadata>')
             || verification =~ /<(trust|ignored-|also-trust|pgp|md5|sha1|sha512)/) {
         throw new GradleException('Gradle must verify every dependency against gradle/verification-metadata.xml')

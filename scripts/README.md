@@ -195,6 +195,23 @@ and, for the verifier launcher, an empty marker of the same name in
    marker of the same name with `rmdir`. Leave the entries of an active run alone.
    If the run was a build, also move its unfinished `vm/artifacts/<kind>/<commit>/`.
 
+### Interrupted downloads
+
+A download that is interrupted starts again from the beginning, also the 8 GB Windows medium. What it had written
+stays in a private directory `online/inputs/.rustdesk-*.XXXXXXXXXX`, and the next run of the same request removes it.
+That run refuses instead if the pins or `online-fixed-archive-output.py` have changed in the meantime, because it
+cannot judge a directory that another version left. Then remove the directory by hand, from the main checkout and
+with no run active or queued:
+
+```
+directory=online/inputs/.rustdesk-NAME.XXXXXXXXXX
+python3 -I -S scripts/verify-private-tree-closure.py --remove-private-root "$PWD/$directory" \
+    --expected-identity "$(stat -c '%d:%i' "$directory")"
+```
+
+Nothing is lost but the download. A finished file leaves that directory in one step, and the next run checks
+every file in `online/inputs` against its pin.
+
 ## Inputs and run order
 
 Run the following entrypoints from the repository root:

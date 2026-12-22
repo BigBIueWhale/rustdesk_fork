@@ -191,6 +191,13 @@ else
     readonly VM_TIMEOUT_SECONDS=43200
     readonly OVERLAY_SIZE=64G
     readonly VM_MEMORY=20480
+    if [ "$REQUEST" = __full__ ]; then
+        # All inputs together stay below 34 GiB. Count what is not there yet.
+        online_present_gib="$(/usr/bin/du -s --block-size=1G -- "$REPO_ROOT/online/inputs" | /usr/bin/awk '{ print $1 }')"
+        [[ "$online_present_gib" =~ ^[0-9]+$ ]] \
+            || { echo 'online-fetch VM: cannot measure online/inputs' >&2; exit 1; }
+        ONLINE_GROWTH_GIB=$((online_present_gib < 33 ? 34 - online_present_gib : 1))
+    fi
 fi
 readonly ONLINE_GROWTH_GIB
 

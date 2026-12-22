@@ -2375,8 +2375,8 @@ compiler or runtime result. **OPEN:** exact Windows crate/app compilation and
 isolated native no-insertion/partial-click behavior, numeric-code retention
 across later formatting, zero/unknown-code refusal, thread-local error identity,
 real UIPI/desktop failures and installed/resource/release acceptance.
-`.harness-state/win11-golden.qcow2`, `online/inputs/win11.iso`,
-`online/inputs/win/vs_BuildTools.exe` and `online/inputs/win/rustup-init.exe`
+`.harness-state/win11-golden.qcow2`, `online/inputs/win11.iso` and
+`online/inputs/vs-buildtools.layout.tar`
 are absent; native execution and the full verification gate were not run.
 No Linux component result is Windows acceptance.
 
@@ -12338,6 +12338,16 @@ signature of the Build Tools catalog must be verified before the image is built,
 The evaluation copy is for compile checks and tests. Release builds stay out of that image until its licence
 terms have been read; they may need a licensed Windows. Its clock and activation are never touched.
 
+OPEN: how long a golden image stays usable. Microsoft says that the copy shuts down every hour when it is not
+activated or its 90 days are over, and our guest has no network to activate it. So 90 days after its installation
+is the upper limit, and the hourly shutdown may start much earlier or at once. Therefore:
+
+- The first installation records the licence state, the remaining grace period and the time of the first forced
+  shutdown. Every later run reads the first two when it starts and refuses if the rest is shorter than its stage.
+- Every stage in this guest gets at most 40 minutes and saves its result. `build-windows-vm.sh` allows one build
+  two hours, so it does not fit this image as it is.
+- The image is made again from its pinned inputs when it runs out.
+
 The Windows VM will run on QEMU directly, without libvirt, and the golden image will be on the SSD. Neither
 is implemented, and `requirements.html` §12.2 still describes libvirt.
 
@@ -14905,7 +14915,7 @@ sandbox implementation and checker-repair history remain in Git.
   source hashes and the final ledger count. Earlier `88fcbcef` receipts remain historical
   in Git/audit; string-mutation counts are not native acceptance.
   **OPEN:** current cold all-fourteen response/redirect coverage, the complete canonical input closure,
-  moving operator-captured rustup-init, Cargo/dependency producers, Windows Flutter engine/Pub/WiX,
+  Cargo/dependency producers, Windows Flutter engine/Pub/WiX,
   maintenance publication, signing/golden/operator assets, exact cold R-B2/R-B10 artifacts,
   native/device/product behavior, independent reproduction and R-V3 review remain open.
   This acquisition is not a product correction, display-delay fix, installed-service proof

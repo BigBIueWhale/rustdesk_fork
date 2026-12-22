@@ -223,6 +223,10 @@ def main():
         sys.exit("build: commit your changes first; a package has to come from a commit")
     commit = git("rev-parse", "HEAD", stdout=subprocess.PIPE, text=True).stdout.strip()
     version = git("show", f"{commit}:FORK_VERSION", stdout=subprocess.PIPE, text=True).stdout.strip()
+    base = re.search(r'^version = "([^"]+)"', git("show", f"{commit}:Cargo.toml", stdout=subprocess.PIPE, text=True).stdout,
+                     re.MULTILINE)[1]
+    if not version.startswith(f"{base}-hardened."):
+        sys.exit("build: FORK_VERSION does not belong to the version in Cargo.toml")
     began = time.monotonic()
     inputs = checked_inputs()
     image = prepare_image(inputs)

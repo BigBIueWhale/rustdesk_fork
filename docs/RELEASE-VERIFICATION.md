@@ -1,7 +1,6 @@
 # Release Artifact Verification
 
-RustDesk fork artifacts are authenticated by the exact `dist/SHA256SUMS` manifest produced by
-`scripts/build-release.sh`. Downloading that manifest beside the artifacts is not authentication:
+RustDesk fork artifacts are authenticated by the `SHA256SUMS` manifest of the release. Downloading that manifest beside the artifacts is not authentication:
 the expected manifest SHA-256, full source commit, and fork version must arrive through a channel
 independent of the artifact host, or be reproduced from a trusted clean build of that commit.
 

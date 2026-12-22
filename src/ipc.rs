@@ -1551,6 +1551,23 @@ pub struct CmFileListPiece {
     pub empty_dirs: Vec<String>,
     /// How many names were changed, and one of them before and after that.
     pub changed_names: Option<(i32, String, String)>,
+    pub windows_names: Option<CmWindowsNames>,
+}
+
+/// The same as `WindowsNames` in the session protocol.
+#[derive(Debug, Serialize, Deserialize, Clone, Eq, PartialEq)]
+pub struct CmWindowsNames {
+    pub names: Vec<String>,
+    pub stored: Vec<String>,
+    pub changed_names: Option<(i32, String, String)>,
+}
+
+fn cm_changed_names(names: Option<hbb_common::message_proto::ChangedNames>) -> Option<(i32, String, String)> {
+    names.map(|names| (names.count, names.name, names.stored))
+}
+
+pub fn changed_names_message((count, name, stored): (i32, String, String)) -> hbb_common::message_proto::ChangedNames {
+    hbb_common::message_proto::ChangedNames { count, name, stored, ..Default::default() }
 }
 
 /// How a viewer wants the list of a download, see `FileTransferSendRequest`.
@@ -1567,7 +1584,12 @@ impl From<hbb_common::message_proto::FileListPiece> for CmFileListPiece {
             size_before: piece.size_before,
             more: piece.more,
             empty_dirs: piece.empty_dirs,
-            changed_names: piece.changed_names.into_option().map(|names| (names.count, names.name, names.stored)),
+            changed_names: cm_changed_names(piece.changed_names.into_option()),
+            windows_names: piece.windows_names.into_option().map(|names| CmWindowsNames {
+                names: names.names,
+                stored: names.stored,
+                changed_names: cm_changed_names(names.changed_names.into_option()),
+            }),
         }
     }
 }
@@ -1579,8 +1601,12 @@ impl From<CmFileListPiece> for hbb_common::message_proto::FileListPiece {
             size_before: piece.size_before,
             more: piece.more,
             empty_dirs: piece.empty_dirs,
-            changed_names: piece.changed_names.map(|(count, name, stored)| hbb_common::message_proto::ChangedNames {
-                count, name, stored, ..Default::default()
+            changed_names: piece.changed_names.map(changed_names_message).into(),
+            windows_names: piece.windows_names.map(|names| hbb_common::message_proto::WindowsNames {
+                names: names.names,
+                stored: names.stored,
+                changed_names: names.changed_names.map(changed_names_message).into(),
+                ..Default::default()
             }).into(),
             ..Default::default()
         }
@@ -1727,6 +1753,12 @@ pub enum CmFileResponseKind {
         generation: u64,
         file_num: i32,
         reason: String,
+    },
+    /// The drive refuses some names, and the files have got others. How many, and one of them.
+    WriteRenamed {
+        id: i32,
+        generation: u64,
+        names: (i32, String, String),
     },
     WriteCancelled {
         id: i32,
@@ -6208,12 +6240,9 @@ fn user_main_ipc_server_uid() -> ResultType<u32> {
     select_server_uid_for_user_main_ipc(&server_uids, active_uid(), false)
 }
 
-/// The server child belongs to the account of the desktop, or to root at a login screen on Wayland.
+/// The server child belongs to the account of the desktop.
 #[cfg(target_os = "linux")]
 fn user_main_ipc_server_uid() -> ResultType<u32> {
-    if crate::platform::linux::is_login_screen_wayland() {
-        return Ok(0);
-    }
     crate::platform::linux::get_active_userid()
         .parse()
         .map_err(|_| anyhow::anyhow!("Nobody uses a desktop on this computer"))

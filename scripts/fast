@@ -96,7 +96,9 @@ done
 """
 CHECK = "check --offline --locked --color never --lib --features"
 CHECKS = {
-    "linux": f"cargo {CHECK} linux-pkg-config",
+    # The examples are the programs of the native tests, which otherwise only the VM compiles.
+    "linux": f"cargo {CHECK} linux-pkg-config && cargo check --offline --locked --color never"
+             " --package enigo --package libxdo-sys --examples",
     "flutter": f"cargo {CHECK} flutter,linux-pkg-config",
     "windows": "exec python3 -I -S scripts/windows-check.py",
     "macos": "exec scripts/macos-check.sh",

@@ -1,62 +1,72 @@
-use super::xdo::EnigoXdo;
+use super::{screen::EnigoScreen, xdo::EnigoXdo};
 use crate::{KeyboardState, KeyboardControllable, MouseButton, MouseControllable};
 
-/// Linux input through the owned XDO backend.
-#[derive(Default)]
-pub struct Enigo {
-    xdo: EnigoXdo,
+/// Linux input: through the owned XDO backend on X11, through the kernel on Wayland.
+pub enum Enigo {
+    /// A desktop of X11.
+    X11(EnigoXdo),
+    /// A desktop of Wayland.
+    Wayland(EnigoScreen),
+}
+
+macro_rules! backend {
+    ($self:ident, $backend:ident => $action:expr) => {
+        match $self {
+            Enigo::X11($backend) => $action,
+            Enigo::Wayland($backend) => $action,
+        }
+    };
+}
+
+impl Default for Enigo {
+    fn default() -> Self {
+        if rustdesk_screen::client::is_connected() {
+            Self::Wayland(Default::default())
+        } else {
+            Self::X11(Default::default())
+        }
+    }
 }
 
 impl Enigo {
     /// Checks ordinary input admission without submitting native requests.
     /// Pending text cleanup refuses admission; release-only mouse cleanup remains available.
     pub fn ensure_input_ready(&self) -> crate::ResultType {
-        self.xdo.ensure_input_ready()
+        backend!(self, backend => backend.ensure_input_ready())
     }
 
-    /// Get delay of xdo implementation.
-    pub fn delay(&self) -> u64 {
-        self.xdo.delay()
-    }
-    /// Set delay of xdo implementation.
-    pub fn set_delay(&mut self, delay: u64) {
-        self.xdo.set_delay(delay)
+    /// Types text and returns the injector's synchronous submission status.
+    pub fn key_sequence_result(&mut self, sequence: &str) -> crate::ResultType {
+        backend!(self, backend => backend.key_sequence_result(sequence))
     }
 }
 
 impl MouseControllable for Enigo {
     fn mouse_move_to(&mut self, x: i32, y: i32) -> crate::ResultType {
-        self.xdo.mouse_move_to(x, y)
+        backend!(self, backend => backend.mouse_move_to(x, y))
     }
     fn mouse_move_relative(&mut self, x: i32, y: i32) -> crate::ResultType {
-        self.xdo.mouse_move_relative(x, y)
+        backend!(self, backend => backend.mouse_move_relative(x, y))
     }
     fn mouse_down(&mut self, button: MouseButton) -> crate::ResultType {
-        self.xdo.mouse_down(button)
+        backend!(self, backend => backend.mouse_down(button))
     }
     fn mouse_up(&mut self, button: MouseButton) -> crate::ResultType {
-        self.xdo.mouse_up(button)
+        backend!(self, backend => backend.mouse_up(button))
     }
     fn mouse_click(&mut self, button: MouseButton) -> crate::ResultType {
-        self.xdo.mouse_click(button)
+        backend!(self, backend => backend.mouse_click(button))
     }
     fn mouse_scroll_x(&mut self, length: i32) -> crate::ResultType {
-        self.xdo.mouse_scroll_x(length)
+        backend!(self, backend => backend.mouse_scroll_x(length))
     }
     fn mouse_scroll_y(&mut self, length: i32) -> crate::ResultType {
-        self.xdo.mouse_scroll_y(length)
-    }
-}
-
-impl Enigo {
-    /// Types text and returns the X11 injector's synchronous submission status.
-    pub fn key_sequence_result(&mut self, sequence: &str) -> crate::ResultType {
-        self.xdo.key_sequence_result(sequence)
+        backend!(self, backend => backend.mouse_scroll_y(length))
     }
 }
 
 impl KeyboardControllable for Enigo {
     fn keyboard_state(&mut self) -> Result<KeyboardState, Box<dyn std::error::Error>> {
-        self.xdo.keyboard_state()
+        backend!(self, backend => backend.keyboard_state())
     }
 }

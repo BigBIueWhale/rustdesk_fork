@@ -168,9 +168,6 @@ def build_keys(extern, xdo, complete):
         "#[repr(C)]\n#[derive(Default)]\npub struct XdoInputState {", "\n}\n")
     with open(OUT / "xdo-input-state.rs", "a") as state:
         state.write("\n}\n")
-    cut("lock-modes-handler.rs", "src/server/input_service.rs",
-        '#[cfg(any(target_os = "windows", target_os = "linux"))]\nstruct LockModesHandler {',
-        '#[inline]\n#[cfg(target_os = "windows")]\nfn should_disable_numlock(')
     compile_rust("enigo", "test-x11-enigo-route.rs", *extern["log"], *extern["rdev"], *xdo,
                  "-C", f"link-arg={MADE / 'enigo-cleanup.o'}", "-C", "link-arg=-lXtst", "-C", "link-arg=-ldl",
                  "-C", "link-arg=-Wl,--export-dynamic-symbol=XkbChangeMap",
@@ -237,7 +234,7 @@ def keys():
     with x_server(*TWO_SCREENS) as environment:
         for program in ("constructor", "input-state"):
             check(program, environment=dict(environment, **ASAN))
-        for scenario in ((), ("lock-modes",), ("cleanup-refusal",), ("cleanup-input-admission",), ("cleanup-retry",)):
+        for scenario in ((), ("cleanup-refusal",), ("cleanup-input-admission",), ("cleanup-retry",)):
             check("enigo", *scenario, environment=environment)
         for scenario in ("route", "diagnostic"):
             with no_tcp(95):

@@ -45,7 +45,6 @@
 #define WF_CLIPRDR_MAX_LOCAL_FILES                                                                 \
 	((WF_CLIPRDR_MAX_FORMAT_DATA_BYTES - offsetof(FILEGROUPDESCRIPTORW, fgd)) /                    \
 	 sizeof(FILEDESCRIPTORW))
-#define WF_CLIPRDR_MAX_DIRECTORY_DEPTH 32
 
 /* Validates the remote descriptor array size after cItems has been read safely. */
 static BOOL wf_cliprdr_file_group_descriptor_size_valid(SIZE_T size, UINT count)
@@ -2273,7 +2272,9 @@ static BOOL wf_cliprdr_get_file_contents(WCHAR *file_name, BYTE *buffer, LONG po
 		return FALSE;
 	}
 
-	hFile = CreateFileW(file_name, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+	/* A log can be read while its program has it open. */
+	hFile = CreateFileW(file_name, GENERIC_READ,
+						FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
 						FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS, NULL);
 
 	if (hFile == INVALID_HANDLE_VALUE)
@@ -2302,56 +2303,6 @@ error:
 		*puSize = nGet;
 
 	return res;
-}
-
-/* path_name has a '\' at the end. e.g. c:\newfolder\, file_name is c:\newfolder\new.txt */
-static FILEDESCRIPTORW *wf_cliprdr_get_file_descriptor(WCHAR *file_name, size_t pathLen)
-{
-	HANDLE hFile = NULL;
-	FILEDESCRIPTORW *fd = NULL;
-	fd = (FILEDESCRIPTORW *)calloc(1, sizeof(FILEDESCRIPTORW));
-
-	if (!fd)
-		return NULL;
-
-	hFile = CreateFileW(file_name, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
-						FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS, NULL);
-
-	if (hFile == INVALID_HANDLE_VALUE)
-	{
-		free(fd);
-		return NULL;
-	}
-
-	// to-do: use `fd->dwFlags = FD_ATTRIBUTES | FD_FILESIZE | FD_WRITESTIME | FD_PROGRESSUI`.
-	// We keep `fd->dwFlags = FD_ATTRIBUTES | FD_WRITESTIME | FD_PROGRESSUI` for compatibility.
-	// fd->dwFlags = FD_ATTRIBUTES | FD_FILESIZE | FD_WRITESTIME | FD_PROGRESSUI;
-	fd->dwFlags = FD_ATTRIBUTES | FD_WRITESTIME | FD_PROGRESSUI;
-	fd->dwFileAttributes = GetFileAttributesW(file_name);
-	if (fd->dwFileAttributes == INVALID_FILE_ATTRIBUTES)
-	{
-		// TODO: debug handle some errors
-	}
-
-	if (!GetFileTime(hFile, NULL, NULL, &fd->ftLastWriteTime))
-	{
-		fd->dwFlags &= ~FD_WRITESTIME;
-	}
-
-	fd->nFileSizeLow = GetFileSize(hFile, &fd->nFileSizeHigh);
-	if ((wcslen(file_name + pathLen) + 1) > sizeof(fd->cFileName) / sizeof(fd->cFileName[0]))
-	{
-		// The file name is too long, which is not a normal case.
-		// So we just return NULL.
-		CloseHandle(hFile);
-		free(fd);
-		return NULL;
-	}
-
-	wcsncpy_s(fd->cFileName, sizeof(fd->cFileName) / sizeof(fd->cFileName[0]), file_name + pathLen, wcslen(file_name + pathLen) + 1);
-	CloseHandle(hFile);
-
-	return fd;
 }
 
 static BOOL wf_cliprdr_array_ensure_capacity(wfFileList *list)
@@ -2398,120 +2349,76 @@ static BOOL wf_cliprdr_array_ensure_capacity(wfFileList *list)
 	return TRUE;
 }
 
-static BOOL wf_cliprdr_add_to_file_arrays(wfFileList *list, WCHAR *full_file_name,
-										  size_t pathLen)
+/* See pcAddCopiedFile. */
+static BOOL wf_cliprdr_add_file(void *context, const WCHAR *file, const WCHAR *name, DWORD attributes,
+								UINT64 size, UINT64 written)
 {
+	wfFileList *list = (wfFileList *)context;
+	FILEDESCRIPTORW *fd;
+	WCHAR *place;
+
+	if (wcslen(name) >= sizeof(fd->cFileName) / sizeof(fd->cFileName[0]))
+		return FALSE;
+
 	if (!wf_cliprdr_array_ensure_capacity(list))
 		return FALSE;
 
-	/* add to name array */
-	// `MAX_PATH` is long enough for the file name.
-	// So we just return FALSE if the file name is too long, which is not a normal case.
-	if ((wcslen(full_file_name) + 1) > MAX_PATH)
-		return FALSE;
+	fd = (FILEDESCRIPTORW *)calloc(1, sizeof(FILEDESCRIPTORW));
+	place = _wcsdup(file);
 
-	list->file_names[list->nFiles] = (LPWSTR)calloc(MAX_PATH, sizeof(WCHAR));
-
-	if (!list->file_names[list->nFiles])
-		return FALSE;
-
-	wcsncpy_s(list->file_names[list->nFiles], MAX_PATH, full_file_name, wcslen(full_file_name) + 1);
-	/* add to descriptor array */
-	list->fileDescriptor[list->nFiles] =
-		wf_cliprdr_get_file_descriptor(full_file_name, pathLen);
-
-	if (!list->fileDescriptor[list->nFiles])
+	if (!fd || !place)
 	{
-		free(list->file_names[list->nFiles]);
-		list->file_names[list->nFiles] = NULL;
+		free(fd);
+		free(place);
 		return FALSE;
 	}
 
+	// to-do: use `fd->dwFlags = FD_ATTRIBUTES | FD_FILESIZE | FD_WRITESTIME | FD_PROGRESSUI`.
+	// We keep `fd->dwFlags = FD_ATTRIBUTES | FD_WRITESTIME | FD_PROGRESSUI` for compatibility.
+	fd->dwFlags = FD_ATTRIBUTES | FD_WRITESTIME | FD_PROGRESSUI;
+	fd->dwFileAttributes = attributes;
+	fd->ftLastWriteTime.dwLowDateTime = (DWORD)(written & 0xFFFFFFFFu);
+	fd->ftLastWriteTime.dwHighDateTime = (DWORD)(written >> 32);
+	fd->nFileSizeLow = (DWORD)(size & 0xFFFFFFFFu);
+	fd->nFileSizeHigh = (DWORD)(size >> 32);
+	wcscpy_s(fd->cFileName, sizeof(fd->cFileName) / sizeof(fd->cFileName[0]), name);
+
+	list->file_names[list->nFiles] = place;
+	list->fileDescriptor[list->nFiles] = fd;
 	list->nFiles++;
 	return TRUE;
 }
 
-static BOOL wf_cliprdr_traverse_directory(wfFileList *list, WCHAR *Dir, size_t pathLen,
-										  size_t depth)
+/* Lists what DROPFILES names. */
+static BOOL wf_cliprdr_list_dropped_files(wfClipboard *clipboard, wfFileList *list, DROPFILES *dropFiles)
 {
-	HANDLE hFind;
-	WCHAR DirSpec[MAX_PATH];
-	WIN32_FIND_DATA FindFileData;
+	char *paths = (char *)dropFiles + dropFiles->pFiles;
+	char *end = paths;
+	WCHAR *wide;
+	int length;
+	BOOL listed;
 
-	if (!list || !Dir)
+	if (dropFiles->fWide)
+		return clipboard->context->ListCopiedFiles(list->connID, (const WCHAR *)paths, list,
+												   wf_cliprdr_add_file);
+
+	/* All paths with their zeros, and the one after the last of them. */
+	while (*end)
+		end += strlen(end) + 1;
+	end++;
+
+	length = MultiByteToWideChar(CP_ACP, MB_PRECOMPOSED, paths, (int)(end - paths), NULL, 0);
+	if (length <= 0)
 		return FALSE;
 
-	if (depth >= WF_CLIPRDR_MAX_DIRECTORY_DEPTH)
+	wide = (WCHAR *)calloc((size_t)length + 1, sizeof(WCHAR));
+	if (!wide)
 		return FALSE;
 
-	if (wcslen(Dir) + 3 > MAX_PATH)
-		return FALSE;
-	StringCchCopyW(DirSpec, MAX_PATH, Dir);
-	StringCchCatW(DirSpec, MAX_PATH, L"\\*");
-
-	// hFind = FindFirstFile(DirSpec, &FindFileData);
-	hFind = FindFirstFileW(DirSpec, &FindFileData);
-
-	if (hFind == INVALID_HANDLE_VALUE)
-	{
-		// printf("FindFirstFile failed with 0x%x.\n", GetLastError());
-		DEBUG_CLIPRDR("FindFirstFile failed with 0x%x.", GetLastError());
-		return FALSE;
-	}
-
-	while (FindNextFileW(hFind, &FindFileData))
-	{
-		// if ((FindFileData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
-		//         wcscmp(FindFileData.cFileName, _T(".")) == 0 ||
-		//     wcscmp(FindFileData.cFileName, _T("..")) == 0)
-		if ((FindFileData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
-				wcscmp(FindFileData.cFileName, L".") == 0 ||
-			wcscmp(FindFileData.cFileName, L"..") == 0)
-		{
-			continue;
-		}
-
-		if ((FindFileData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
-		{
-			WCHAR DirAdd[MAX_PATH];
-			if (wcslen(Dir) + wcslen(FindFileData.cFileName) + 2 > MAX_PATH) {
-				FindClose(hFind);
-				return FALSE;
-			}
-			StringCchCopyW(DirAdd, MAX_PATH, Dir);
-			StringCchCatW(DirAdd, MAX_PATH, L"\\");
-			StringCchCatW(DirAdd, MAX_PATH, FindFileData.cFileName);
-
-			if (!wf_cliprdr_add_to_file_arrays(list, DirAdd, pathLen)) {
-				FindClose(hFind);
-				return FALSE;
-			}
-
-			if (!wf_cliprdr_traverse_directory(list, DirAdd, pathLen, depth + 1)) {
-				FindClose(hFind);
-				return FALSE;
-			}
-		}
-		else
-		{
-			WCHAR fileName[MAX_PATH];
-			if (wcslen(Dir) + wcslen(FindFileData.cFileName) + 2 > MAX_PATH) {
-				FindClose(hFind);
-				return FALSE;
-			}
-			StringCchCopyW(fileName, MAX_PATH, Dir);
-			StringCchCatW(fileName, MAX_PATH, L"\\");
-			StringCchCatW(fileName, MAX_PATH, FindFileData.cFileName);
-
-			if (!wf_cliprdr_add_to_file_arrays(list, fileName, pathLen)) {
-				FindClose(hFind);
-				return FALSE;
-			}
-		}
-	}
-
-	FindClose(hFind);
-	return TRUE;
+	MultiByteToWideChar(CP_ACP, MB_PRECOMPOSED, paths, (int)(end - paths), wide, length);
+	listed = clipboard->context->ListCopiedFiles(list->connID, wide, list, wf_cliprdr_add_file);
+	free(wide);
+	return listed;
 }
 
 static UINT wf_cliprdr_send_client_capabilities(wfClipboard *clipboard)
@@ -2774,39 +2681,6 @@ wf_cliprdr_server_unlock_clipboard_data(CliprdrClientContext *context,
 	return CHANNEL_RC_OK;
 }
 
-static BOOL wf_cliprdr_process_filename(wfFileList *list, WCHAR *wFileName, size_t str_len)
-{
-	size_t pathLen;
-	size_t offset = str_len;
-
-	if (!list || !wFileName)
-		return FALSE;
-
-	/* find the last '\' in full file name */
-	while (offset > 0)
-	{
-		if (wFileName[offset] == L'\\')
-			break;
-		else
-			offset--;
-	}
-
-	pathLen = offset + 1;
-
-	if (!wf_cliprdr_add_to_file_arrays(list, wFileName, pathLen))
-		return FALSE;
-
-	if ((list->fileDescriptor[list->nFiles - 1]->dwFileAttributes &
-		 FILE_ATTRIBUTE_DIRECTORY) != 0)
-	{
-		/* this is a directory */
-		if (!wf_cliprdr_traverse_directory(list, wFileName, pathLen, 0))
-			return FALSE;
-	}
-
-	return TRUE;
-}
-
 /**
  * Function description
  *
@@ -2844,9 +2718,8 @@ wf_cliprdr_server_format_data_request(CliprdrClientContext *context,
 
 	if (requestedFormatId == RegisterClipboardFormat(CFSTR_FILEDESCRIPTORW))
 	{
-		size_t len;
 		size_t i;
-		WCHAR *wFileName;
+		BOOL listed;
 		HRESULT result;
 		LPDATAOBJECT dataObj = NULL;
 		FORMATETC format_etc;
@@ -2898,68 +2771,11 @@ wf_cliprdr_server_format_data_request(CliprdrClientContext *context,
 		}
 		list->connID = formatDataRequest->connID;
 
-		if (dropFiles->fWide)
-		{
-			/* dropFiles contains file names */
-			for (wFileName = (WCHAR *)((char *)dropFiles + dropFiles->pFiles);
-				 (len = wcslen(wFileName)) > 0; wFileName += len + 1)
-			{
-				if (!wf_cliprdr_process_filename(list, wFileName, wcslen(wFileName)))
-				{
-					rc = ERROR_INTERNAL_ERROR;
-					GlobalUnlock(stg_medium.hGlobal);
-					ReleaseStgMedium(&stg_medium);
-					IDataObject_Release(dataObj);
-					goto exit;
-				}
-			}
-		}
-		else
-		{
-			char *p;
-			for (p = (char *)((char *)dropFiles + dropFiles->pFiles); (len = strlen(p)) > 0;
-				 p += len + 1)
-			{
-				int cchWideChar;
-				cchWideChar = MultiByteToWideChar(CP_ACP, MB_COMPOSITE, p, len, NULL, 0);
-				if (cchWideChar <= 0)
-				{
-					rc = ERROR_INTERNAL_ERROR;
-					GlobalUnlock(stg_medium.hGlobal);
-					ReleaseStgMedium(&stg_medium);
-					IDataObject_Release(dataObj);
-					goto exit;
-				}
-				wFileName = (LPWSTR)calloc((size_t)cchWideChar + 1, sizeof(WCHAR));
-				if (wFileName)
-				{
-					MultiByteToWideChar(CP_ACP, MB_COMPOSITE, p, len, wFileName, cchWideChar);
-					wFileName[cchWideChar] = L'\0';
-					if (!wf_cliprdr_process_filename(list, wFileName, wcslen(wFileName)))
-					{
-						free(wFileName);
-						rc = ERROR_INTERNAL_ERROR;
-						GlobalUnlock(stg_medium.hGlobal);
-						ReleaseStgMedium(&stg_medium);
-						IDataObject_Release(dataObj);
-						goto exit;
-					}
-					free(wFileName);
-				}
-				else
-				{
-					rc = ERROR_INTERNAL_ERROR;
-					GlobalUnlock(stg_medium.hGlobal);
-					ReleaseStgMedium(&stg_medium);
-					IDataObject_Release(dataObj);
-					goto exit;
-				}
-			}
-		}
+		listed = wf_cliprdr_list_dropped_files(clipboard, list, dropFiles);
 
 		GlobalUnlock(stg_medium.hGlobal);
 		ReleaseStgMedium(&stg_medium);
-		if (!wf_cliprdr_file_group_descriptor_response_size(list->nFiles, &size))
+		if (!listed || !wf_cliprdr_file_group_descriptor_response_size(list->nFiles, &size))
 		{
 			rc = ERROR_INTERNAL_ERROR;
 			IDataObject_Release(dataObj);

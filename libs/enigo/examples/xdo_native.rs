@@ -120,7 +120,6 @@ fn main() {
         XSync(display.0, 0);
         for index in 0..8 {
             let mut enigo = Enigo::new();
-            enigo.set_delay(0);
             assert_eq!(descriptors(), connected + 1, "one Enigo-owned display must exist");
             enigo.mouse_move_to(71 + index, 93).unwrap();
             observe(display.0, |(x, y, _)| (x, y) == (71 + index, 93));

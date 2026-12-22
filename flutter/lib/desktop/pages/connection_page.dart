@@ -159,7 +159,7 @@ class _DirectListenerStatusWidgetState
       final failedUpdate = await bind.mainGetCommon(key: 'failed-update');
       if (failedUpdate.isNotEmpty) {
         status +=
-            '. ${translate('The update to {} did not work, so the version before it is back.').replaceAll('{}', failedUpdate)}';
+            '. ${aboutPort(translate, 'The update to {} did not work, so the version before it is back.', failedUpdate)}';
       }
     } catch (error) {
       debugPrint('The state of the service cannot be read: $error');

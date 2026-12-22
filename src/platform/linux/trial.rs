@@ -13,13 +13,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+const STATE: &str = "/var/lib/rustdesk-former";
 /// It counts from the start of the service, when a slow computer is busy with everything else.
 pub(super) const LIMIT: Duration = Duration::from_secs(5 * 60);
 /// As in `res/way-back`: after a crash within this time, the former version is still there.
 const PROBATION: Duration = Duration::from_secs(10 * 60);
 
 pub(super) fn is_due() -> bool {
-    Path::new("/usr/share/rustdesk-former").exists()
+    Path::new("/usr/share/rustdesk-former").exists() && Path::new(STATE).exists()
 }
 
 /// Whether a server child runs and takes connections. `start` starts one that belongs to root, so no
@@ -103,7 +104,7 @@ fn call(what: &str) {
 /// The way back takes the settings of the former version along, but no password and no port that an
 /// administrator has replaced since. This comes before the change.
 pub(crate) fn forget_former_settings() -> std::io::Result<()> {
-    let state = Path::new("/var/lib/rustdesk-former");
+    let state = Path::new(STATE);
     let forgotten = state.join("replaced");
     match std::fs::rename(state.join("settings"), &forgotten) {
         Ok(()) => std::fs::remove_dir_all(&forgotten),
@@ -116,7 +117,9 @@ pub(crate) fn forget_former_settings() -> std::io::Result<()> {
 pub fn failed_update() -> Option<String> {
     let program = std::env::current_exe().ok()?;
     let version = std::fs::read_to_string(program.with_file_name("failed-update")).ok()?;
-    Some(version.trim().to_owned()).filter(|version| !version.is_empty())
+    // A power cut can end an update before the package counts as the new one.
+    Some(version.trim().to_owned())
+        .filter(|version| !version.is_empty() && version != env!("RUSTDESK_FORK_VERSION"))
 }
 
 #[cfg(test)]

@@ -44,6 +44,8 @@ go_back() {
         package Version >"$state/version"
         sync "$state/version"
         mv "$state/version" "$state/back"
+        # /usr can be another file system, and keep the next step without this one.
+        sync "$state"
         echo "The version $(cat "$state/back") does not serve. The former one takes its place."
     fi
     if [ -d "$former" ]; then
@@ -74,7 +76,7 @@ go_back() {
 case "$1" in
     start)
         # Halfway through the new files, some are missing or belong to the former version, even if it seems to run.
-        if [ -e "$state/back" ] || { [ "$(package db:Status-Status)" = half-installed ] && ! dpkg_is_at_work; }; then
+        if [ -e "$state/back" ] || [ ! -e "$program/rustdesk" ] || { [ "$(package db:Status-Status)" = half-installed ] && ! dpkg_is_at_work; }; then
             go_back
         fi
         ;;

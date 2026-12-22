@@ -35,10 +35,6 @@ pub const PERM_RWX: u16 = 0o755;
 #[allow(dead_code)]
 /// max length of file name
 pub const MAX_NAME_LEN: usize = 255;
-/// max number of file descriptors in one FILEDESCRIPTOR PDU — an R-S7/R-T0 bound
-/// on the peer-controlled count before the bounded allocation below (keeps
-/// `592 * count` and `Vec::with_capacity(count)` from overflowing/OOMing).
-pub const MAX_FILE_DESCRIPTORS: usize = 4096;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileDescription {
@@ -177,16 +173,8 @@ impl FileDescription {
             return Ok(Vec::new());
         }
 
-        if count > MAX_FILE_DESCRIPTORS {
-            return Err(CliprdrError::InvalidRequest {
-                description: format!(
-                    "file descriptor request with too many descriptors: {} > {}",
-                    count, MAX_FILE_DESCRIPTORS
-                ),
-            });
-        }
-
-        if data.remaining() != 592 * count {
+        // The count is the peer's. What has arrived limits it, and so the allocation below.
+        if count.checked_mul(592) != Some(data.remaining()) {
             return Err(CliprdrError::InvalidRequest {
                 description: "file descriptor request with invalid length".to_string(),
             });

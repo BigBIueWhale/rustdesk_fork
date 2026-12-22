@@ -51,6 +51,7 @@ pub(super) const CHANGED: &str = "there is a file with this name that was change
 const LONG_NAME: &str = "the file name is too long for this drive";
 const NOT_EMPTY: &str = "the folder is not empty";
 const IN_USE: &str = "another program is using it";
+pub(super) const DEVICE: &str = "it is a device, a pipe or a socket";
 const DRIVE: &str = "the drive was removed or is damaged";
 const NETWORK: &str = "the network drive does not answer";
 

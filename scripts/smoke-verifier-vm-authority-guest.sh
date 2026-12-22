@@ -4009,7 +4009,10 @@ run_focused_rust_tests() {
                 fs::tests::receive_goes_on_and_keeps_what_was_changed_meanwhile
                 fs::tests::receive_says_that_an_empty_folder_is_missing
                 fs::tests::receive_says_that_the_rest_of_a_folder_is_missing
+                fs::tests::receive_names_each_failure_of_the_sender_once
+                fs::tests::receive_onto_a_drive_that_refuses_names
                 fs::tests::receive_the_same_file_twice_at_once
+                fs::tests::receive_what_links_lead_to
                 fs::tests::receive_goes_on_in_the_piece_in_which_it_stopped
                 fs::tests::receive_list_refuses_what_leaves_the_folder
                 fs::tests::receive_blocks_refuse_oversized_input_and_decoded_output

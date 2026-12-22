@@ -6622,8 +6622,9 @@ executable. The process is the cover: it is started to blank the screens and end
 The Linux compile (`--linux-service-artifact-build`) covers almost none of this slice: only the shared parts
 of `privacy_mode.rs`, `ipc.rs`, `ui_cm_interface.rs`, `connection.rs`, `client.rs` and `io_loop.rs`. The cover,
 `win_topmost_window.rs`, `win_mag.rs`, the Windows parts of the shared files and the packaging still need the
-Windows build. Nothing has been run, and installed Windows evidence for all of the above is OPEN; the audit
-lists what only a native run can settle. Known limits: a new screen is bare for up to 100 ms, Ctrl+P needs the
+Windows build. The shared code compiles and its 17 matching tests pass on Linux at `e5f761d6`; the cover has
+not been compiled or run. Installed Windows evidence for all of the above is OPEN; the audit lists what only
+a native run can settle. Known limits: a new screen is bare for up to 100 ms, Ctrl+P needs the
 user's desktop, screen readers still speak, Keyboard Filter on some Windows editions can suppress
 Ctrl+Alt+Del, and a Ctrl+P typed by the remote user is expected to end privacy mode too, as before. Older
 viewers of this fork ignore the answer that a request came too early: they show the dialog "Turned off" and

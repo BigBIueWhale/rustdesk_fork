@@ -154751,7 +154751,8 @@ no control was shown, and showed the saved choice as the state. This entry descr
 
 **Support.** Source reasoning, the cited sources and the `winapi` 0.3.9 signatures. `rustfmt --check` parses the new and
 rewritten Rust files. A Linux compile of this slice covers only the shared files; the cover and `win_topmost_window.rs`
-need the Windows build. No test has run, and there is no Windows evidence.
+need the Windows build. The 17 tests that match `privacy_mode` and `desktop_block_input` pass on Linux at `e5f761d6`;
+those of `privacy_cover` have not run. There is no Windows evidence.
 
 ## 2026-12-22 — Android entry from other apps: engine, instances and tasks (R-X6)
 

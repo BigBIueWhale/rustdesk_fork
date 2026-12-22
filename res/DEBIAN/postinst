@@ -47,6 +47,7 @@ else
 fi
 
 if [ "$1" = configure ]; then
+	rm -f /usr/share/rustdesk/failed-update
 	settings=/root/.config/rustdesk
 	if [ -e "$settings/former_passwords" ]; then
 		echo 'rustdesk: The passwords of the old version go on, each only for the desktop of its account.'

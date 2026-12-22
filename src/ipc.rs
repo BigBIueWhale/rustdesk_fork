@@ -5041,6 +5041,7 @@ async fn commit_service_owned_unattended_password_change(
     value: SensitivePassword,
 ) -> ResultType<IpcMutationResult> {
     let durable_result = tokio::task::spawn_blocking(move || {
+        crate::platform::linux::forget_former_settings()?;
         Config::set_permanent_password_persisted(value.as_str())
     })
     .await

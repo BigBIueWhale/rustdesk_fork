@@ -14,6 +14,9 @@ StartLimitIntervalSec=0
 [Service]
 Type=notify
 NotifyAccess=main
+# After an update that does not serve, they bring the former version back.
+ExecStartPre=-/usr/lib/rustdesk-fork/way-back start
+ExecStopPost=-/usr/lib/rustdesk-fork/way-back ended
 ExecStart=/usr/bin/rustdesk --service
 # A stop ends the supervisor, which drains admitted IPC and retires its server child;
 # the child and its helpers also die with their parent. What the owner has started in

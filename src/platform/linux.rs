@@ -9,6 +9,7 @@ mod monitor;
 mod service_child_account;
 mod screen;
 mod systemd;
+mod trial;
 mod wallpaper;
 mod xrandr_query;
 #[cfg(test)]
@@ -26,11 +27,14 @@ pub(crate) use connections::Passed;
 pub(crate) use descriptors::{block_on_without_waits, refuse_descriptors};
 pub use screen::{inherited_links, take_links};
 pub use systemd::stored_port;
+pub use trial::failed_update;
+pub(crate) use trial::forget_former_settings;
 pub use wishes::{ask_restart, forget_restart, is_updating, LIMIT_OF_UPDATE};
 pub use service_child::take_supervisor_link;
 pub(crate) use service_child::{follow_supervisor, update_service_child, ServiceChildState};
 pub use wallpaper::WallPaperRemover;
 pub use hbb_common::platform::linux::*;
+use crate::direct_service::door::DoorState;
 use hbb_common::{
     anyhow::anyhow,
     bail,
@@ -782,10 +786,11 @@ fn is_system_environment(key: &OsStr) -> bool {
     })
 }
 
+/// Without a port, the child serves nobody. See `trial`.
 fn try_start_server_(
     desktop: &Desktop,
     principal: ServiceChildPrincipal,
-    public_port: &PublicPort,
+    public_port: Option<&PublicPort>,
 ) -> ResultType<Arc<ServiceChild>> {
     let parent_pid = hbb_common::libc::pid_t::try_from(std::process::id())
         .map_err(|_| anyhow!("Service supervisor pid does not fit pid_t"))?;
@@ -852,12 +857,19 @@ fn try_start_server_(
         uid,
         desktop.is_wayland() && matches!(desktop.username.as_str(), "gdm" | "sddm"),
         crate::direct_service::guesses::server_secret(),
-        public_port.door.state(),
-        crate::ipc::read_linux_service_child_state,
+        public_port.map_or(DoorState::NoPassword, |port| port.door.state()),
+        |was_of_root| match public_port {
+            Some(_) => crate::ipc::read_linux_service_child_state(was_of_root),
+            None => Ok(ServiceChildState::of_nobody()),
+        },
     );
     drop((own_ends, screen));
     match &child {
-        Ok(child) => public_port.serve_with(child),
+        Ok(child) => {
+            if let Some(public_port) = public_port {
+                public_port.serve_with(child);
+            }
+        }
         Err(_) => {
             wishes::end();
             screen::end();
@@ -897,7 +909,7 @@ fn start_server(
     if !service_child::may_start(account) {
         return;
     }
-    match try_start_server_(desktop, principal, public_port) {
+    match try_start_server_(desktop, principal, Some(public_port)) {
         Ok(child) => *server = Some(child),
         Err(err) => {
             log::error!("Failed to start server: {}", err);
@@ -1190,6 +1202,15 @@ pub fn start_os_service() -> ResultType<()> {
             notification.ready()
                 .map_err(|err| anyhow!("Failed to notify systemd of service readiness: {err}"))?;
         }
+        if trial::is_due()
+            && !trial::serves(trial::LIMIT, &running, &mut notification, || {
+                try_start_server_(&nobody, ServiceChildPrincipal::RootService, None)
+            })
+        {
+            trial::go_back();
+            bail!("This version serves nobody");
+        }
+        let mut probation = trial::Probation::new();
         while running.load(Ordering::SeqCst) {
             observe_linux_service_ipc_thread(&mut ipc_thread, &running)?;
             if !running.load(Ordering::SeqCst) {
@@ -1275,6 +1296,7 @@ pub fn start_os_service() -> ResultType<()> {
                 }
             }
 
+            probation.look_after();
             screen::keep();
             monitor.keep_one(desktop.is_wayland() && wishes::is_watched());
             if wishes::takes_restart() {

@@ -1,0 +1,102 @@
+#!/bin/sh
+
+# The way back after an update. Nobody sits in front of this computer, so a version that does not serve must not stay.
+#
+# The preinst script keeps the former version beside the new one: its files as hard links in $former, and its unit and the
+# settings of that moment in $state. While they are there, the new version is on trial:
+#   back    The supervisor first starts a server child that serves nobody. If it does not answer, this is called.
+#   ended   The unit calls this whenever the service has ended. Three failures, ten minutes apart, lead back.
+#   passed  The supervisor calls this when it has run for ten minutes.
+#   start   The unit calls this before each start. It goes on with what a power cut has interrupted.
+# This goes in one direction only. The former version then stays, however long it needs, until the owner installs another.
+
+set -e
+
+program=/usr/share/rustdesk
+former=/usr/share/rustdesk-former
+state=/var/lib/rustdesk-former
+unit=/usr/lib/systemd/system/rustdesk.service
+settings=/root/.config/rustdesk
+failures=/run/rustdesk/failures-after-update
+
+[ -e "$state" ] || exit 0
+
+dpkg_is_at_work() {
+    for lock in /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock; do
+        inode=$(stat -c %i "$lock" 2>/dev/null) || continue
+        if grep -q ":$inode 0 EOF" /proc/locks; then return 0; fi
+    done
+    return 1
+}
+package() { dpkg-query -W -f="\${$1}" rustdesk; }
+
+# Every step can be the last one before a power cut, and "start" begins at the first one again.
+go_back() {
+    if [ ! -e "$state/back" ]; then
+        [ -d "$former" ] || exit 0
+        if dpkg_is_at_work; then exit 1; fi
+        package Version >"$state/version"
+        sync "$state/version"
+        mv "$state/version" "$state/back"
+        echo "The version $(cat "$state/back") does not serve. The former one takes its place."
+    fi
+    if [ -d "$former" ]; then
+        if [ -e "$program" ]; then
+            rm -rf "$program.failed"
+            mv "$program" "$program.failed"
+        fi
+        mv "$former" "$program"
+    fi
+    cp "$state/back" "$program/failed-update"
+    cp -p "$state/unit" "$unit.new"
+    mv "$unit.new" "$unit"
+    if [ -d "$state/settings" ]; then
+        rm -rf "$settings.new"
+        if cp -a "$state/settings" "$settings.new"; then
+            rm -rf "$settings"
+            mv "$settings.new" "$settings"
+        fi
+    fi
+    sync
+    systemctl daemon-reload
+    mv "$state" "$state.old"
+    rm -rf "$state.old" "$program.failed" "$failures"
+}
+
+case "$1" in
+    start)
+        # Halfway through the new files, some are missing or belong to the former version, even if it seems to run.
+        if [ -e "$state/back" ] || { [ "$(package db:Status-Status)" = half-installed ] && ! dpkg_is_at_work; }; then
+            go_back
+        fi
+        ;;
+    back) go_back ;;
+    ended)
+        case "$SERVICE_RESULT/$EXIT_STATUS" in
+            success/* | oom-kill/* | resources/* | signal/KILL | signal/TERM | signal/INT | signal/HUP) exit 0 ;;
+        esac
+        # A supervisor under another manager is no fault of this version, nor is a full disk.
+        flock -n /run/rustdesk/service-supervisor.lock true || exit 0
+        head -c 1000000 /dev/zero >"$state/room" || exit 0
+        rm "$state/room"
+        now=$(cut -d. -f1 /proc/uptime)
+        echo "$now" >>"$failures"
+        if [ "$(wc -l <"$failures")" -ge 3 ] && [ "$((now - $(head -n 1 "$failures")))" -ge 600 ]; then go_back; fi
+        ;;
+    passed)
+        # During an update, the one that still runs is the former version.
+        [ "/proc/$PPID/exe" -ef "$program/rustdesk" ] || exit 0
+        case "$(package db:Status-Status)" in
+            installed)
+                [ ! -e "$former" ] || mv "$former" "$former.new"
+                mv "$state" "$state.old"
+                rm -rf "$former.new" "$state.old" "$failures"
+                ;;
+            half-configured | unpacked | triggers-*)
+                if ! dpkg_is_at_work; then
+                    DEBIAN_FRONTEND=noninteractive dpkg --force-confdef --force-confold --configure rustdesk
+                fi
+                ;;
+        esac
+        ;;
+esac

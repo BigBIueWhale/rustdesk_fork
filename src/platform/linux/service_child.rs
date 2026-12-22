@@ -50,6 +50,16 @@ pub(crate) struct ServiceChildState {
     pub(crate) is_former: bool,
 }
 
+impl ServiceChildState {
+    pub(super) fn of_nobody() -> Self {
+        Self {
+            prs: SensitivePassword::new(String::new()),
+            record_incoming: false,
+            is_former: false,
+        }
+    }
+}
+
 struct StateBytes([u8; STATE_BYTES]);
 
 impl Drop for StateBytes {

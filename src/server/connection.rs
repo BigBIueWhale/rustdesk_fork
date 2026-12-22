@@ -8188,6 +8188,8 @@ impl Connection {
                 return None;
             }
         }
+        #[cfg(target_os = "linux")]
+        self.explain_failed_update().await;
         if let Some(o) = self.options_in_login.take() {
             if let Err(err) = self.update_options(&o).await {
                 log::error!("Failed to apply login options: {}", err);
@@ -10880,6 +10882,28 @@ impl Connection {
             msgtype: "nook-nocancel-hasclose".to_owned(),
             title: title.to_owned(),
             text: crate::before_unlock::NO_CALLS.to_owned(),
+            ..Default::default()
+        });
+        self.send(msg_out).await;
+    }
+
+    /// Whoever has updated this computer from afar has to know. Once for each start of the server.
+    #[cfg(target_os = "linux")]
+    async fn explain_failed_update(&mut self) {
+        static IS_SAID: std::sync::Once = std::sync::Once::new();
+        let mut failed = None;
+        IS_SAID.call_once(|| failed = crate::platform::linux::failed_update());
+        let Some(failed) = failed else {
+            return;
+        };
+        let mut msg_out = Message::new();
+        msg_out.set_message_box(MessageBox {
+            msgtype: "nook-nocancel-hasclose".to_owned(),
+            title: "The update did not work".to_owned(),
+            text: format!(
+                "RustDesk {failed} did not serve on this computer, so the version before it is back. \
+                 The log says more: sudo journalctl -u rustdesk"
+            ),
             ..Default::default()
         });
         self.send(msg_out).await;

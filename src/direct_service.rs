@@ -1231,11 +1231,12 @@ const PORT_LOOK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6
 
 /// Closes whatever connects while there is no password. A service that does not know whether the account
 /// has one of an older version holds the port open, and it replaces a child that takes no connections.
+/// After an update, it asks this process before there is any password at all.
 async fn turn_away() {
     #[cfg(target_os = "linux")]
-    if FORMER_PASSWORD.load(Ordering::Relaxed) {
-        if let Ok(Some(port)) = PublicPort::from_service().await {
-            while port.accept().await.is_ok() {}
+    if gets_port_from_service() {
+        if let Ok(passed) = crate::platform::linux::Passed::whatever_comes() {
+            while passed.accept().await.is_ok() {}
         }
     }
     std::future::pending().await

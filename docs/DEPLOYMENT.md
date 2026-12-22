@@ -107,6 +107,11 @@ sudo rustdesk --password
 It opens the whole computer, with the login screen and also when no desktop runs, and ends the former ones. All programs of an account can read the old value in its
 settings, and only a new password makes that useless.
 
+**If the new version does not serve,** the former one comes back by itself, on systems with systemd. The new one first has to start a server
+process that answers; without an answer for five minutes, it gives its place back. After three crashes spread over ten minutes or more,
+it does so too. The window, `rustdesk --fork-version` and a message in the viewer then name the version that failed. It is not tried again
+until you install one. After ten good minutes the former version is deleted.
+
 There are no automatic updates. An older version does not install over a newer one; [VERSIONING.md](VERSIONING.md#going-back) says how to
 go back.
 

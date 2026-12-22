@@ -268,16 +268,18 @@ impl Passed {
             let text = "the service cannot open the port";
             return Err(io::Error::new(io::ErrorKind::AddrInUse, text));
         }
-        match CHANNEL.get() {
-            Some(channel) if is(DoorState::Open) => {
-                let channel = Arc::clone(channel);
-                Ok(Self(AsyncFd::with_interest(channel, Interest::READABLE)?))
-            }
-            _ => {
-                let text = "the service has not opened the port";
-                Err(io::Error::new(io::ErrorKind::NotFound, text))
-            }
+        if !is(DoorState::Open) {
+            let text = "the service has not opened the port";
+            return Err(io::Error::new(io::ErrorKind::NotFound, text));
         }
+        Self::whatever_comes()
+    }
+
+    /// Also without a port, the service asks whether this process takes connections.
+    pub(crate) fn whatever_comes() -> io::Result<Self> {
+        let channel = CHANNEL.get().ok_or(io::ErrorKind::NotConnected)?;
+        let channel = AsyncFd::with_interest(Arc::clone(channel), Interest::READABLE)?;
+        Ok(Self(channel))
     }
 
     pub(crate) async fn accept(&self) -> io::Result<(tokio::net::TcpStream, SocketAddr)> {

@@ -125,6 +125,11 @@ directions.
   opening only the desktop of its account, until a new password is set. Without a desktop, and mostly at the login screen,
   nobody is served until then, as before. The window, the log and the update say so. (used on Debian 12 with LightDM and the
   published `hardened.5`; GDM only read)
+- An update on Linux that does not serve gives its place back to the version before it: if a server process of root does not
+  answer for five minutes, after three crashes spread over ten minutes, or if a power cut has left half of the new files. It never
+  tries the update again. A password or port that was set meanwhile stays. The desktop's programs cannot cause that, except
+  by taking all memory or processor time. Without systemd there is no way back. A version that serves, but fails with the first
+  desktop or the first picture, is not noticed. (compiled)
 - The old version ends everything in its RustDesk terminal when it is updated. If `apt` runs there, the new package starts the
   same command once more outside of it before anything has changed. `dpkg -i` cannot do that, nor can `apt` without `apt-utils`:
   then nobody can connect until a restart. The viewer says so in every terminal that it opens on such a computer. (used on

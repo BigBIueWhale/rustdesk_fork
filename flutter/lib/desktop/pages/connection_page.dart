@@ -156,6 +156,11 @@ class _DirectListenerStatusWidgetState
               'Not reachable — set a permanent password to open the port');
         }
       }
+      final failedUpdate = await bind.mainGetCommon(key: 'failed-update');
+      if (failedUpdate.isNotEmpty) {
+        status +=
+            '. ${translate('The update to {} did not work, so the version before it is back.').replaceAll('{}', failedUpdate)}';
+      }
     } catch (error) {
       debugPrint('The state of the service cannot be read: $error');
     } finally {

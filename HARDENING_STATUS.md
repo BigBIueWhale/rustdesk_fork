@@ -5864,10 +5864,12 @@ requirement and verifier traceability; it does not upgrade source evidence into 
   also when it runs outside of the session's own cgroup. Before, Debian 12 and Ubuntu 22.04 showed no picture.
 - Without its own mount namespace the service also accepts the processes of the desktop again (R-S11ht) and learns the
   X11 cookie file of SDDM and of LightDM from their environment.
+- `--debian-maintainer-tests` starts the shipped unit and one with the former settings under a real systemd, and
+  looks from outside for files that their processes mount.
 - Open: `--linux-service-owner-access-tests` on an installed service (logins under a flood by another account, `sudo`,
-  a mount that the desktop sees); a real paste into a desktop; the package does not ask for `fuse3`, without which
-  files cannot be pasted; a program that runs as the desktop's own account can still occupy the places of the
-  settings sockets, which no longer affects a login.
+  a mount that the desktop sees); a real paste that a file manager shows; the package does not ask for `fuse3`,
+  without which files cannot be pasted; a program that runs as the desktop's own account can still occupy the places
+  of the settings sockets, which no longer affects a login.
 
 ### Credential action authority — R-S11ia through R-S11io
 

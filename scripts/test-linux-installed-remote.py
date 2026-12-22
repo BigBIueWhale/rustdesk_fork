@@ -880,7 +880,7 @@ def observe_cm_startup(receiver, record, actor):
                                            'status': {key: status[key].strip() for key in
                                                       ('Uid', 'Gid', 'NoNewPrivs', 'Seccomp', 'CapEff')},
                                            'exit_observed': False, 'reaped': False}
-                            entries = dict(entry.split(b'=', 1) for entry in
+                            entries = dict(entry.removeprefix(b'RUSTDESK_SERVICE_USER_').split(b'=', 1) for entry in
                                            read_at(directory, 'environ').split(b'\0') if b'=' in entry)
                             observation['audio_environment'] = {
                                 key: entries[key.encode()].decode() if key.encode() in entries else None

@@ -109,6 +109,7 @@ control only. (tested on Linux; read elsewhere)
 
 - Sixteen sessions at a time, four of them kept for remote control. Tunnels count separately, 256 connections.
 - A viewer that lost its network gets its place back at once: its silent former session ends when it logs in again.
+- A request for a display that has just been unplugged waits for it and does not end the session.
 - A failed clean-up after a session, such as a resolution that cannot be restored, refuses nobody. It is logged and tried
   again.
 - Everything that a logged-in owner can do is switched on and cannot be switched off by a program on the computer.
@@ -116,7 +117,6 @@ control only. (tested on Linux; read elsewhere)
 **Open.**
 
 - A viewer that was restarted does not take over its dead sessions. They stay until 30 seconds have passed.
-- If the host loses a display while the viewer asks for it, the host ends the connection.
 - For ten minutes after a change of the password, 100 terminals of the former one can keep a new terminal out.
 
 ## Picture
@@ -151,6 +151,8 @@ while input still worked is corrected: it needed a slow viewer without texture r
   `session_take_latest_rgba` (copies 8 MB for each software frame; phones draw all frames this way),
   `session_set_connect_password` (waits for the former connection without a limit), and settings that are written with
   `fsync` (`main_set_peer_flutter_option_sync`, `session_add_sync`).
+- When the way through the network becomes longer for good, the host takes half of the difference for congestion and keeps the frame
+  rate lower than necessary (`RttCalculator` in `src/server/video_qos.rs`). The picture stays fresh.
 - No measurement of the time from capture to the visible picture exists for Windows, macOS, Android or iOS.
 - Only software VP8 and VP9 are used. See "Functions that are missing".
 
@@ -165,6 +167,8 @@ sessions take no keys.
 - On Windows and macOS the same rule is written but only type-checked or read. If the new window reports first, keys that are
   held down are released on the wrong session.
 - A modifier that is held while the pointer changes between two sessions has to be pressed again.
+- Once, a test that created several input contexts at the same moment with Debian's `libxdo` ended with a double free. It was not
+  explained and did not come back in later runs.
 - On the MATE desktop the grab itself may cause a loop of leave and enter events, as reported upstream. A brake limits it to
   ten rounds per second. Not tried there.
 
@@ -217,6 +221,9 @@ sessions take no keys.
 - A Windows host refuses a fifth folder listing at the same time (`src/ui_cm_interface.rs`).
 - Sorting a folder by size or date searches the whole list for each comparison, so a large folder freezes the window, and
   descending order is lost on refresh. Five tests in `flutter/test/file_navigation_sort_test.dart` fail for this reason.
+- File names from the other computer are shown as they are. Characters that turn the direction of writing can disguise the ending of
+  a name.
+- When the cancellation of a transfer fails, the button does nothing visible.
 - Never run: NTFS and shares on Windows, SMB and NFS, shared storage on Android, macOS.
 - *Still refused, on purpose:* on Windows, a process with administrator rights does not follow a link that other accounts can
   change, if it leads to a directory that they cannot change. On Unix, root does not follow another user's link to a directory
@@ -242,8 +249,30 @@ sessions take no keys.
 
 - A terminal size of zero or above 65,535 is cut without a check (`src/server/terminal_service.rs`).
 - An older viewer cannot tell a new host how far its window is, so a slow network can still end its terminal connection.
+- **First, viewer on Linux:** when the sound server of the viewer's computer hangs, ending or reconnecting a session hangs with it,
+  because it waits for the thread that plays the sound (`shutdown_workers` in `src/client/io_loop.rs`). The thread writes and connects
+  without a time limit.
+- A tunnel ends as soon as the local program has finished sending, although the other side may still answer. Programs that close one
+  direction first lose the answer (`run_forward` in `src/port_forward.rs`).
 - On Linux a microphone that is unplugged leaves a call silent until it returns or another one is chosen.
 - Privacy mode on Windows is new and has never run, see "Windows".
+
+## Windows of the program
+
+**Works on Linux** (used; many parts tested with rendered windows): start page, sessions in tabs and windows, file manager, settings
+with errors that are shown and can be repeated, all languages, right to left as well, large texts.
+
+**Open.**
+
+- The start page says for a moment, or when it cannot ask the service, that no password is set. It should say that it does not know
+  yet (`DirectListenerStatusWidget` in `flutter/lib/desktop/pages/connection_page.dart`).
+- With the stock Flutter engine on Linux:
+  - A screen reader can wait for a second for the place of an element and then get a wrong one, can act on elements that are gone, and
+    inserts text with letters outside of ASCII incorrectly.
+  - The memory of a viewer grows by up to 150 MB while the network is gone, and is not given back.
+  - Closed textures have to be kept for ten seconds.
+  `res/flutter/linux-accessibility-retirement.patch` corrects all three. It was tested with the former Flutter version.
+- When several windows of the program run for a long time, the start of more than 31 others deletes their log files.
 
 ## Linux
 
@@ -300,7 +329,9 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 3. Update from `hardened.6` with an existing password; an update from the RustDesk terminal; a refused older version; removal.
 4. A standard user tries: the pipes, the folder in `ProgramData` (planted folder, link, open handles), a planted `msi.dll`
    beside the setup, a change of the password.
-5. Privacy mode with one and two screens.
+5. Privacy mode with one and several screens. Only a real run can tell whether the cover lies above the question for administrator
+   rights and the login screen, whether Windows lets it stay out of the captured picture there, and what the On-Screen Keyboard, the
+   Magnifier and full-screen programs do to it.
 
 Known limits:
 
@@ -308,8 +339,8 @@ Known limits:
 - A listener that hangs while the rest of its process answers is not noticed.
 - A user who creates the folder in `ProgramData` before the first installation and keeps it open can make that installation
   fail. He gains nothing else.
-- In privacy mode a new screen is bare for up to 0.1 seconds, screen readers still speak, and a Ctrl+P that the remote user
-  types ends it too.
+- In privacy mode a new screen is bare for up to 0.1 seconds, the mouse pointer stays visible, screen readers still speak, a program of
+  the logged-in user can record the session, and a Ctrl+P that the remote user types ends it too.
 
 ## macOS and iOS
 
@@ -339,7 +370,8 @@ Everything here is read only. A legitimate Apple computer is needed.
 
 **Open: a complete app, and then in an emulator and on a phone** connecting in both directions, swiping the app away, changing
 the network, restarting, Stop during a transfer, a call beside a second session, saving recordings, typing on Android 11 to 16,
-and files without the permission for all files.
+and files without the permission for all files. And the attacks: a peer that taps while Android's question is shown, broken data
+sent to the exported entry, a window of another app over a dangerous button, and twenty crashes of the entry in a row.
 
 **Open, missing for an unattended phone:**
 
@@ -435,8 +467,10 @@ measured.
 **Open.**
 
 - **First.** The Android build stops in Gradle. The Windows build has not been started.
-- The patched Flutter engine for Linux is not built with the present Flutter version, so the package uses the stock one and keeps
-  closed textures for ten seconds.
+- The patched Flutter engine for Linux is not built with the present Flutter version, so the package uses the stock one. Its faults
+  are listed under "Windows of the program".
+- The programs can be built on one computer only, because the scripts expect their files at a fixed place
+  (`STORAGE_MOUNT` in `scripts/vm-transient-storage.py`).
 - The older downloads have no record of where their pin comes from.
 - The Android app has an old target SDK (33).
 - The first Android release needs a new signing key, so phones have to uninstall the old app once. The key must then be kept in two

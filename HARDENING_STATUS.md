@@ -217,7 +217,11 @@ control only. (tested on Linux; read elsewhere)
 - When the sound device of either computer goes away or another one takes its place, the sound goes on there within a few
   seconds. (compiled; the rule is tested)
 - While nobody is logged in there is no connection manager, and a session goes on without one. It learns the rest when somebody
-  has logged in. (tested; on Windows the version before ended every session at the login screen of a viewer that had copied files)
+  has logged in. (used on Windows: a login after two minutes at the login screen, then a paste of what was copied before connecting)
+- If the connection manager does not start, control, camera, terminal and tunnels go on without it. The viewer is told once, and every
+  half minute the server tries again. Meanwhile there are no chat, no calls and, on Windows, no clipboard from there, and
+  somebody at the computer sees the number of connections only at the tray icon and can end none. A file transfer needs the manager,
+  which reads and writes with the rights of the user, and ends. (tested)
 - A request for a display that has just been unplugged waits for it and does not end the session.
 - A failed clean-up after a session, such as a resolution that cannot be restored, refuses nobody. It is logged and tried
   again.
@@ -483,6 +487,12 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   controlled stays when another account logs in through xrdp or VNC, and only its user can change the password and the
   recording in the program. (tested) It also stays when somebody uses or logs in on the text console. (only the rule is
   tested)
+- Another account cannot become the desktop with an SSH login that it calls one. Nor can it hide the desktop with thousands of
+  short logins, or with files where X servers have theirs. A second X server in the session, Xephyr for example, changes
+  nothing. A desktop that has ended is given up even while the others cannot be looked at. (tested without an installed service)
+- Root sets the password and the port also where polkit does not run, in a container for example. (tested) Only the server
+  process itself can say that somebody has logged in on a new port, which closes the former one. (tested; on macOS every program
+  of the user can)
 - The server process starts as root and gives root up as its first step. Programs of the desktop's user cannot stop it before
   that, which would have held up the service for good. Stopped later, it goes on after ten seconds. (tested as root with a
   second account; installed services start it this way)
@@ -547,6 +557,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - Before Linux 6.16, such a program can also stop changes of the password, and the end of the service, for as long as it runs: it
   sends the service a file of a file system that it serves itself, and does not answer when the service closes it. Newer kernels
   refuse such a message. (read)
+- While nobody uses the screen of a computer with xrdp or VNC sessions, the desktop of whoever logs in there first is served, whichever
+  account that is. The owner then sees that desktop. (read)
 - When a desktop ends, another account can take the number of its X display. Until the service notices, within a second or
   two, the server process could connect there and show that account's desktop.
 - With OpenRC and SysV nobody starts the service again after a crash, because their templates have no supervisor for it. OpenRC

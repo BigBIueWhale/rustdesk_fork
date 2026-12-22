@@ -250,7 +250,7 @@ async fn a_far_viewer_gets_every_picture_of_two_displays() {
     // 80 ms there and back. One picture per round trip would be six per second for each display. The computer that runs this
     // may be busy, so the exact limits are those of the simulated line (`frame_pacer`).
     for (id, viewer) in [(5_500_002, Viewer::Present), (5_500_005, Viewer::Old)] {
-        for (rate, age) in watch(id, viewer, 10_020, 2, Duration::from_millis(40), 12_500_000.0, 10_000).await {
+        for (rate, age) in watch(id, viewer, 240, 2, Duration::from_millis(40), 12_500_000.0, 10_000).await {
             assert!(rate >= 15.0 && age <= 80 + 150, "{}: {} pictures per second, {} ms old", id, rate, age);
         }
     }
@@ -260,7 +260,7 @@ async fn a_far_viewer_gets_every_picture_of_two_displays() {
 async fn a_slow_line_does_not_make_the_picture_old() {
     let _turn = SHARED_VIDEO_TEST.lock().unwrap();
     // The line needs 80 ms for a picture, so it carries twelve of the thirty that the encoder could make.
-    let seen = watch(5_500_003, Viewer::Present, 10_030, 1, Duration::from_millis(40), 125_000.0, 10_000).await;
+    let seen = watch(5_500_003, Viewer::Present, 250, 1, Duration::from_millis(40), 125_000.0, 10_000).await;
     let (rate, age) = seen[0];
     assert!(rate >= 8.0 && age <= 40 + 80 + 150, "{} pictures per second, {} ms old", rate, age);
 }

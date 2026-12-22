@@ -3382,7 +3382,6 @@ On Android also a screen capture that ends and returns during a call, and anothe
 - An app that is not visible gets silence from its microphone since Android 11, unless input control is on. `MainService`
   has only the type `mediaProjection` (`AndroidManifest.xml`); it needs `microphone` too, from the moment a call is
   accepted. That belongs to the Android service, not to the recorders.
-- If a phone's recorder fails although the permission is there, only the log says so.
 - On Linux an unplugged microphone leaves a call silent until it returns or another one is chosen. Windows and macOS
   take the default input.
 - `src/ui_session_interface.rs` still calls `start_pa` in a viewer, where it returns at once. The call and the check in

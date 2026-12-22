@@ -5,6 +5,8 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjection
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.Keep
 import ffi.FFI
 
@@ -24,6 +26,7 @@ internal object VoiceCallAudioCoordinator {
     private var systemSound: Pair<AudioRecordHandle, MediaProjection>? = null
     private var acceptedCalls: AudioRecordHandle? = null
     private var ownCalls: AudioRecordHandle? = null
+    private var microphoneFailureShown = false
 
     @Synchronized
     fun initialize(context: Context): Boolean {
@@ -52,7 +55,7 @@ internal object VoiceCallAudioCoordinator {
         if (!owners.hasControlledVoiceCall || !mayRecord()) {
             return null
         }
-        return AudioRecordHandle.microphone().also { acceptedCalls = it }
+        return openMicrophone().also { acceptedCalls = it }
     }
 
     @Keep
@@ -61,8 +64,26 @@ internal object VoiceCallAudioCoordinator {
         if (!owners.hasOutgoingVoiceCall || !mayRecord()) {
             return null
         }
-        return AudioRecordHandle.microphone().also { ownCalls = it }
+        return openMicrophone().also { ownCalls = it }
     }
+
+    /** Rust tries again as long as the call lasts, but the person at the phone is told only once. */
+    private fun openMicrophone(): AudioRecordHandle =
+        try {
+            AudioRecordHandle.microphone()
+        } catch (e: RuntimeException) {
+            if (!microphoneFailureShown) {
+                microphoneFailureShown = true
+                // Flutter throws if it is called on the thread of Rust.
+                Handler(Looper.getMainLooper()).post {
+                    MainActivity.flutterMethodChannel?.invokeMethod("msgbox", mapOf(
+                        "type" to "custom-nook-nocancel-hasclose-error",
+                        "title" to "Voice call",
+                        "text" to "Failed to update voice-call audio."))
+                }
+            }
+            throw e
+        }
 
     private fun mayRecord(): Boolean =
         applicationContext?.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
@@ -82,6 +103,9 @@ internal object VoiceCallAudioCoordinator {
         if (!owners.hasOutgoingVoiceCall) {
             ownCalls?.stop()
             ownCalls = null
+        }
+        if (!owners.hasControlledVoiceCall && !owners.hasOutgoingVoiceCall) {
+            microphoneFailureShown = false
         }
     }
 

@@ -74,4 +74,9 @@ fn decoders_stay_inside_of_one_budget_and_give_it_back() {
     }
     assert!(Held::default().resize(usize::MAX).is_err());
     assert_eq!(taken(), 0);
+    // Nobody can give back what a picture lacks that is too large even alone.
+    assert_eq!(next_try_below(1), 0);
+    let mut other = Held::default();
+    other.resize(5).unwrap();
+    assert_eq!([4, 5, 6].map(next_try_below), [2, 1, 0]);
 }

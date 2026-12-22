@@ -34,6 +34,9 @@ mod main_config;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub use main_config::MainConfigKey;
 #[cfg(target_os = "linux")]
+#[path = "ipc/own_server.rs"]
+pub(crate) mod own_server;
+#[cfg(target_os = "linux")]
 #[path = "ipc/recording_policy.rs"]
 pub(crate) mod recording_policy;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -70,6 +73,8 @@ use ipc_auth::active_uid;
 pub(crate) use ipc_auth::authenticate_macos_cm_endpoint;
 #[cfg(target_os = "windows")]
 pub(crate) use ipc_auth::authenticate_windows_cm_endpoint;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) use ipc_auth::cm_launch_parent_has_ended;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use ipc_auth::authorize_service_scoped_ipc_connection;
 #[cfg(windows)]
@@ -2201,6 +2206,8 @@ pub enum Data {
     VoiceCallCommand(CmVoiceCallCommand),
     FileTransferLog((String, String)),
     CmErr(String),
+    /// The connection manager is gone, and the session waits for another one.
+    CmLost,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -7459,7 +7466,7 @@ fn set_user_owned_permanent_password_sensitive(
 
 #[cfg(target_os = "linux")]
 pub fn can_request_service_owned_unattended_password_change() -> bool {
-    crate::platform::is_installed()
+    crate::platform::is_installed() && !own_server::stands_in_now()
 }
 
 #[cfg(target_os = "windows")]

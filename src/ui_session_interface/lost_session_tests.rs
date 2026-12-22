@@ -48,7 +48,7 @@ async fn a_viewer_stays_with_a_computer_that_was_away_for_long() {
     session.keep_entered_password(PASSWORD.to_owned(), false);
     let (_, lost_round) = session.connection_round_owner.begin().unwrap();
     session.connection_round_owner.finish(lost_round);
-    session.go_on_after(lost_round, Some(address));
+    session.go_on_after(lost_round, Some(address), Instant::now());
     // Longer than a viewer waits for the next message.
     sleep(SEC30 + Duration::from_secs(1)).await;
     let joined = timeout(SEC30, joined_by_a_viewer(address)).await;

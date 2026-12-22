@@ -23,7 +23,7 @@ computers and in an emulator. Nobody has used it on real devices yet. macOS and 
 | Linux, x86_64, Xorg | used | used | A Debian package. Two builds from the same source are equal. |
 | Linux, Wayland | used with GNOME 48 | read | In the same package. Never tried with a real graphics card. See "Linux". |
 | Windows 11, x86_64 | used | used | A setup program and an MSI, without a signature. Not built twice yet to compare. Windows 10 not tried. |
-| Android, arm64 | used in an emulator (x86_64) | the same | An app with a test signature. Two builds from the same source are equal. Not yet on a real phone. |
+| Android, arm64 | used in emulators with Android 11, 14 and 16; the arm64 code itself on 11 and 14, translated | the same, arm64 on 14 | An app with a test signature. Two builds from the same source are equal. Not yet on a real phone. |
 | macOS | read | read | The source is kept in step. No computer to build it on. |
 | iOS | not offered | read | As macOS. |
 
@@ -241,10 +241,19 @@ control only. (tested on Linux; read elsewhere)
   seconds. (compiled; the rule is tested)
 - While nobody is logged in there is no connection manager, and a session goes on without one. It learns the rest when somebody
   has logged in. (used on Windows: a login after two minutes at the login screen, then a paste of what was copied before connecting)
-- If the connection manager does not start, control, camera, terminal and tunnels go on without it. The viewer is told once, and every
-  half minute the server tries again. Meanwhile there are no chat, no calls and, on Windows, no clipboard from there, and
-  somebody at the computer sees the number of connections only at the tray icon and can end none. A file transfer needs the manager,
-  which reads and writes with the rights of the user, and ends. (tested)
+- If the connection manager does not start or is lost, control, camera, terminal and tunnels go on without it, and a running call ends.
+  The viewer is told once, and the server tries again after half a minute, or after a second if the manager had worked for longer.
+  Meanwhile there are no chat, no calls and, on Windows, no clipboard from there and no pasting of files into it, and somebody at the
+  computer sees the number of connections only at the tray icon and can end none. A file transfer needs the manager, which reads and
+  writes with the rights of the user, and ends. (tested)
+- A manager that cannot be reached for 45 seconds is ended before the next one starts, also under other sessions. (tested) One that hangs
+  after its start still seems to be reached, because the system takes the connection for it: on Linux each time, on Windows for the first
+  session, and the next one replaces it. Until then a file transfer waits without an answer, and only the viewer can end a running call.
+- After another manager has taken the place of a lost one, files that the viewer had copied can still be pasted into Windows, unless
+  something else was copied since. (tested) What somebody copies in Windows itself just while there is none, they replace.
+- The connection manager stays with a server that answers late, as on a computer that swaps, and ends only after ten missing answers in a
+  row or when the server has ended. A running call and file transfers would end with it. (tested; the end of the server on Windows only
+  compiled)
 - A request for a display that has just been unplugged waits for it and does not end the session.
 - When the main monitor is unplugged or switched off, the next session begins with the one that is left. With a host up to `hardened.6`,
   which goes on naming the former one, the viewer asks for the first. (tested on Linux with displays that do not exist; not with real
@@ -279,6 +288,8 @@ control only. (tested on Linux; read elsewhere)
   connection has broken.
 - What waits for a new connection stays readable in the memory of the program for up to 5 minutes.
 - For ten minutes after a change of the password, 100 terminals of the former one can keep a new terminal out.
+- A host that lists no display at all, as Windows can for a moment, ends the login of a viewer with "Failed to establish the initial
+  display owner" instead of "No displays" (`bind_initial_display_owner` in `src/flutter.rs`). (read)
 
 ## Picture
 
@@ -291,8 +302,9 @@ while input still worked is corrected: it needed a slow viewer without texture r
 
 - The viewer decodes only the displays that its windows show.
 - The pictures of all sessions and windows together take at most two fifths of the memory of the computer. A 4K display needs
-  about 200 MiB, on a phone 330. A display that finds no room, or whose resolution is too high, says so instead of its picture
-  and appears by itself as soon as it can; the others go on. (tested with the real decoders, not yet used)
+  about 200 MiB, on a phone 330. A display that finds no room, or whose resolution is too high, says so instead of its picture,
+  and the others go on. It appears by itself when other pictures have given back what it lacks, or when its resolution changes, but
+  not when another program ends. (tested with the real decoders; used with four 4K displays and 2 GB)
 - How many processor cores the video uses depends on the size of the picture and the computer. Being busy at the moment of
   connecting no longer slows down the whole session. (measured on a PC)
 - The picture goes on when the remote screen gets another resolution or a phone is turned. (tested with the real encoder and
@@ -451,6 +463,8 @@ sessions take no keys.
 - A terminal as the user of the desktop, or as root at a login screen without a user, with the `PATH` and the language of the
   system and all rights of that user. It survives a lost connection and the end of the viewer.
 - Tunnels to any address that the host reaches, encrypted, several mappings per computer. Remote Desktop through a tunnel.
+- A connection that the system cannot hand over, as on Windows when a program resets it early, or without free descriptors, does not end
+  the tunnel and its other connections. A tunnel that can accept nothing for good ends after some seconds and says so. (tested on Linux)
 - Camera, recording on both sides, chat, voice calls, screenshots, whiteboard, blocking of local input, changing the
   resolution on X11. All of them ran in component tests or older builds on Linux; none has been used in the current program.
 - Whatever a program prints, the window of the terminal stays usable, and everyday programs look right. The program on the host
@@ -500,6 +514,9 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 - Ordinary desktops of Debian and Ubuntu with GDM, LightDM or SDDM and Xorg. A session for which the system names no display is
   found through its X server. (tested; used with LightDM)
+- What the server process needs to know of a desktop is read from other programs of it, such as `xdg-desktop-portal`. When one of these
+  starts again or names nothing for a moment, the former values stay, and sessions go on. Another value, another login or the end of the
+  desktop still replace the server process. (tested without a desktop)
 - A changed password is in use within 4 seconds, also when an intruder with the old one stops the server process or removes its
   sockets: a server process that does not confirm the change is replaced. (tested with an installed service)
 - The service holds the public port open while a password is set. It accepts the connections, reads nothing from them and
@@ -526,6 +543,10 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - Root sets the password and the port also where polkit does not run, in a container for example. (tested) Only the server
   process itself can say that somebody has logged in on a new port, which closes the former one. (tested; on macOS every program
   of the user can)
+- In a container without a service, where an account runs `rustdesk --server` itself, the password, the port and the settings can be
+  changed as this account and as root, and in the window. (used, with the home folder of `hardened.1` in an imitation of Docker on Debian
+  12) If the container hides the real addresses, one stranger who keeps guessing keeps every viewer out that has not been connected
+  since the last change of the password. (used)
 - The server process starts as root and gives root up as its first step. Programs of the desktop's user cannot stop it before
   that, which would have held up the service for good. Stopped later, it goes on after ten seconds. (tested as root with a
   second account; installed services start it this way)
@@ -590,6 +611,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - Before Linux 6.16, such a program can also stop changes of the password, and the end of the service, for as long as it runs: it
   sends the service a file of a file system that it serves itself, and does not answer when the service closes it. Newer kernels
   refuse such a message. (read)
+- Wayland: when the user of the desktop has a second one, over xrdp for example, the programs of that one can name its display to the
+  service. The server process is replaced then and gets the wrong values. (read: `observe_desktop_processes` in `src/platform/linux.rs`)
 - While nobody uses the screen of a computer with xrdp or VNC sessions, the desktop of whoever logs in there first is served, whichever
   account that is. The owner then sees that desktop. (read)
 - When a desktop ends, another account can take the number of its X display. Until the service notices, within a second or
@@ -644,6 +667,11 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 3. A folder in `ProgramData` that somebody has planted before the installation, with links or open handles, and a planted `msi.dll` beside the
    setup.
 4. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
+5. A Ctrl+P that the remote user types, for example to print, ends privacy mode. The screen of the computer is then
+   visible to everybody there, and the program does not get the keys.
+6. If the server process is killed while the wallpaper is hidden, the desktop stays black.
+7. A connection manager counts as reached only when it has answered the login. The 45 seconds double after each
+   replacement, so that a slow computer does not lose its manager every time.
 
 Known limits:
 
@@ -655,8 +683,8 @@ Known limits:
 - A package that is given to `msiexec` by hand in the RustDesk terminal depends on the terminal, which ends with the service.
 - A user who creates the folder in `ProgramData` before the first installation and keeps it open can make that installation
   fail. He gains nothing else.
-- In privacy mode a new screen is bare for up to 0.1 seconds, the mouse pointer stays visible, screen readers still speak, a program of
-  the logged-in user can record the session, and a Ctrl+P that the remote user types ends it too.
+- In privacy mode a new screen is bare for up to 0.1 seconds, the mouse pointer stays visible, screen readers still speak, and a program of
+  the logged-in user can record the session.
 
 ## macOS and iOS
 
@@ -683,6 +711,15 @@ Everything here is read only. A legitimate Apple computer is needed.
 typing with the keyboard on the screen and with a connected one, tap, double tap, long press and two fingers, text by copy and
 paste in both directions, and receiving a folder and a file. Installing it over an older test version keeps the settings.
 
+**The arm64 app itself** ran in Google's images of Android 11 and 14, which translate its code for the processor of the emulator (used,
+with the test signature). On 14 all of it: the pages, setting a password, both roles, 1 GB of files as viewer, a call, an update from
+`.6` while it was controlled, and a restart with the PIN typed from afar. On 11 everything that needs no page: a viewer, the capture, wheel, typing, text by
+copy and paste both ways, 1 GB of files both ways with a cut, the key store, and a restart before the PIN. The pages do not start there: Flutter's engine
+uses an instruction of every arm64 processor (`fcvtzu d0, d0`) that this older translator lacks. This says nothing about speed, about a real
+processor, or about what a maker does with apps in the background.
+
+**Android 11** with the x86_64 app: the pages, a refused capture, a call, and the phone as viewer over gaps of 5, 18 and 75 seconds. (used)
+
 **Works by reading, with the code compiled, except where it says "used":**
 
 - *Safe against other apps.* Only one small entry is exported. It takes a link of at most 512 characters, runs in its own
@@ -703,14 +740,17 @@ paste in both directions, and receiving a folder and a file. Installing it over 
   stayed stopped, and a started one stayed reachable)
 - *A key store that fails.* The app asks it for about three seconds, then starts anew after growing pauses, and after six times stays
   open for a person and looks every ten minutes. Only settings that say that there is no password delete the value for the time
-  before the PIN. (used on Android 14 with the key store stopped for 2 seconds to 3 minutes, also before the PIN)
-- *Networks.* The port stays the same open socket when the phone changes between Wi-Fi and mobile data. A folder with 1 GB went on
-  after 0 to 60 seconds without any network, and at the new address, if the viewer uses an address that leads to it, as with a VPN.
-  (used on Android 14 as host)
+  before the PIN. (used on Android 14 with the key store stopped for 2 seconds to 3 minutes, also before the PIN, and on 16)
+- *Networks.* The port stays the same open socket when the phone changes between Wi-Fi and mobile data. In both roles a folder with
+  1 GB went on after up to 75 seconds without any network and at the new address, and remote control had the present picture again about
+  a second after the network, or four if the change came at once. What was clicked meanwhile was not carried out. As the viewer the phone
+  also came back after 210 seconds. A phone that is controlled needs an address that goes on leading to it, as with a VPN. (used on 14)
+- *Files with the phone as viewer.* Sending and receiving a folder with 1 GB gave equal checksums, at about 50 MB per second. This needs
+  the permission for all files, and the app asks for it. (used on Android 14 with Linux)
 - *Mouse wheel.* One step moves a list by about a fifth of the shorter side. Android gets a swipe, because Input Control can only touch.
-  (used on Android 14 from Linux; to the side only tested)
+  (used on Android 14 and 16 from Linux; to the side only tested)
 - *The question about the screen capture* comes for each viewer, also after somebody has closed it with Home. Without Input Control a
-  notice says that a viewer sees nothing. Who refuses the capture at the start gets the service if Input Control is on. (used on 14)
+  notice says that a viewer sees nothing. Who refuses the capture at the start gets the service if Input Control is on. (used on 14 and 16)
 - *Shortcuts.* Ctrl with A, C, X and V work in the text fields of a controlled phone. (used on Android 14 and 16; on 11 and 12 read)
 - *A peer is the owner.* Whoever has proved the password may tap whatever he sees. A peer writes only to shared storage, not to
   the private files of the app.
@@ -728,8 +768,7 @@ paste in both directions, and receiving a folder and a file. Installing it over 
   a phone is with them has not been measured.
 - *As viewer.* The clip of the phone goes to every open session, whenever it was copied.
 
-**Open: in an emulator and on a phone** sending files from a phone as the viewer, swiping the app away, changing
-from one network to another as the viewer or during remote control, Stop during a transfer, a call beside a second session, saving recordings, and typing on Android 11 to 16. And the attacks: broken data sent to the exported entry, a window of another
+**Open: in an emulator and on a phone** swiping the app away, Stop during a transfer, a call beside a second session, saving recordings, and typing on Android 12, 13 and 15. And the attacks: broken data sent to the exported entry, a window of another
 app over a dangerous button, and twenty crashes of the entry in a row.
 
 **Open, seen in the emulator:**

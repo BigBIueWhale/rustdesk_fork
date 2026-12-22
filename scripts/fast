@@ -238,8 +238,9 @@ def start(command, need, limit, seconds):
         if not (SLICE / f"{old.name}.scope").exists():
             remove(old)
     name = f"fast-{time.time_ns()}-{need // GIB}"
-    limits = [f"MemoryMax={limit}", "MemorySwapMax=0", "TasksMax=4096", "CPUWeight=50", "OOMPolicy=kill",
-              f"RuntimeMaxSec={seconds}"]
+    limits = [f"MemoryMax={limit}", "MemorySwapMax=0", "TasksMax=4096", "OOMPolicy=kill", f"RuntimeMaxSec={seconds}"]
+    # The VMs measure and use the program at the same time, so they come first. The weight of a scope counts only inside of its slice.
+    subprocess.run(["systemctl", "--user", "set-property", "--runtime", SLICE.name, "CPUWeight=10"], check=True)
     process = subprocess.Popen(
         ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit={name}", "--slice=fast.slice",
          *(word for limit in limits for word in ("-p", limit)), "setpriv", "--pdeathsig", "KILL",

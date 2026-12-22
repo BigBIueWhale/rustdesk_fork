@@ -59,9 +59,10 @@ pub fn taken() -> usize {
 }
 
 /// When a picture that lacked `missing` bytes is worth another try: as soon as `taken` is below this. The memory that is free
-/// at the moment is no sign, because it rises and falls with everything else on this computer.
+/// at the moment is no sign, because it rises and falls with everything else on this computer. Zero, so never, if all others
+/// together do not hold as much as it lacks: a single picture that is too large would be tried without end.
 pub fn next_try_below(missing: usize) -> usize {
-    taken().saturating_sub(missing) + 1
+    taken().checked_sub(missing).map_or(0, |left| left + 1)
 }
 
 /// How many bytes are left at the moment.

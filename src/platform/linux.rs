@@ -750,27 +750,35 @@ pub(crate) fn configure_command_kill_on_parent_death(command: &mut Command) -> s
     Ok(())
 }
 
-fn configure_service_child_pre_exec(
-    command: &mut Command,
-    expected_parent: hbb_common::libc::pid_t,
-) -> ResultType<()> {
+/// Whoever has started this program of root in a terminal must not share it with the programs of
+/// another account: they could type into it. The command gets a session of its own, and nothing that is
+/// open here except its standard streams.
+pub(crate) fn separate_from_terminal(command: &mut Command) -> ResultType<()> {
     let descriptor_upper_bound = linux_service_descriptor_upper_bound()?;
     // The closure performs only raw Linux syscalls and reads already-owned memory.
     unsafe {
         command.pre_exec(move || {
-            // Whoever started this service in a terminal must not share it with the programs of
-            // the desktop: they could type into it.
             syscall_succeeded(hbb_common::libc::syscall(hbb_common::libc::SYS_setsid))?;
             constrain_service_owned_descriptors(
                 hbb_common::libc::STDERR_FILENO + 1,
                 c_int::MAX,
                 descriptor_upper_bound,
                 ServiceDescriptorDisposition::CloseOnExec,
-            )?;
-            // No PR_SET_NO_NEW_PRIVS (R-D3a): the owner's terminal and the file clipboard are
-            // children of this process, and it would break `sudo` and `fusermount3` for good.
-            arm_linux_child_parent_death(expected_parent)
+            )
         });
+    }
+    Ok(())
+}
+
+fn configure_service_child_pre_exec(
+    command: &mut Command,
+    expected_parent: hbb_common::libc::pid_t,
+) -> ResultType<()> {
+    separate_from_terminal(command)?;
+    // No PR_SET_NO_NEW_PRIVS (R-D3a): the owner's terminal and the file clipboard are children of this
+    // process, and it would break `sudo` and `fusermount3` for good.
+    unsafe {
+        command.pre_exec(move || arm_linux_child_parent_death(expected_parent));
     }
     Ok(())
 }
@@ -1883,6 +1891,23 @@ impl DesktopSessionEnvironment {
             dbus: proc_session_selector_value(environ, "DBUS_SESSION_BUS_ADDRESS")
                 .unwrap_or_default(),
         })
+    }
+
+    /// The values come from other programs of the desktop. These start again now and then, and for a
+    /// moment none of them names a value. Within a session it stays then, because a server that is
+    /// replaced ends every connection. Another display can belong to another desktop of the same user, so
+    /// nothing of the former one fits it.
+    fn or_former(self, former: Self) -> Self {
+        if !self.display.is_empty() && !former.display.is_empty() && self.display != former.display {
+            return self;
+        }
+        let either = |found: String, former| if found.is_empty() { former } else { found };
+        Self {
+            display: either(self.display, former.display),
+            xauth: either(self.xauth, former.xauth),
+            wl_display: either(self.wl_display, former.wl_display),
+            dbus: either(self.dbus, former.dbus),
+        }
     }
 
     fn value(&self, key: DesktopEnvironmentKey) -> &str {
@@ -3176,6 +3201,12 @@ mod desktop {
         }
 
         fn apply_environment(&mut self, environment: DesktopSessionEnvironment) {
+            let environment = environment.or_former(DesktopSessionEnvironment {
+                display: std::mem::take(&mut self.display),
+                xauth: std::mem::take(&mut self.xauth),
+                wl_display: std::mem::take(&mut self.wl_display),
+                dbus: std::mem::take(&mut self.dbus),
+            });
             self.display = environment.display;
             self.xauth = environment.xauth;
             self.wl_display = environment.wl_display;
@@ -3213,7 +3244,7 @@ mod desktop {
 
         fn get_display_x11(&mut self) -> ResultType<()> {
             let authority = get_x11_session_authority(&self.sid)?;
-            self.display = match authority {
+            let display = match authority {
                 None => String::new(),
                 Some(X11SessionAuthority { display: Some(display), .. }) => display,
                 Some(X11SessionAuthority { scope, .. }) => {
@@ -3221,6 +3252,10 @@ mod desktop {
                         .unwrap_or_default()
                 }
             };
+            if display != self.display {
+                self.xauth.clear();
+            }
+            self.display = display;
             self.wl_display.clear();
             self.dbus.clear();
             Ok(())
@@ -3232,11 +3267,8 @@ mod desktop {
                 .unwrap_or_else(|| format!("/home/{}", &self.username));
         }
 
+        /// `self.xauth` is the former one of this display. It stays when no program names one that exists.
         fn get_xauth_x11(&mut self, snapshot: &DesktopProcessSnapshot) {
-            self.xauth.clear();
-            if self.display.is_empty() {
-                return;
-            }
             // A process in a container of the user can name a file that exists only there.
             let exists = |path: &String| Path::new(path).is_file();
             let named: Vec<String> = X11_XAUTHORITY_KINDS
@@ -3248,6 +3280,7 @@ mod desktop {
                 .iter()
                 .chain([&gdm])
                 .find(|path| exists(path))
+                .or(Some(&self.xauth).filter(|former| !former.is_empty()))
                 .or(named.first())
                 .cloned()
                 .unwrap_or_default();
@@ -3304,7 +3337,7 @@ mod desktop {
                     return Ok(Self::default());
                 }
                 if desktop.sid != sid {
-                    desktop.display.clear();
+                    desktop = Self::default();
                 }
                 desktop.sid = sid;
                 desktop.uid = uid;
@@ -3458,6 +3491,75 @@ mod desktop {
                     "accepted {invalid:?}"
                 );
             }
+        }
+
+        fn program(kind: DesktopProcessKind, environ: &str) -> DesktopProcessEnvironment {
+            DesktopProcessEnvironment { pid: 10, kind, environ: environ.as_bytes().to_vec() }
+        }
+
+        #[test]
+        fn a_helper_of_the_desktop_that_starts_again_does_not_replace_the_server() {
+            const BUS: &str = "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus\0";
+            let portal = format!("WAYLAND_DISPLAY=wayland-0\0{BUS}");
+            let mut desktop = Desktop {
+                sid: "2".to_owned(),
+                uid: "1000".to_owned(),
+                protocol: DISPLAY_SERVER_WAYLAND.to_owned(),
+                ..Default::default()
+            };
+            let mut served = ServiceChildDesktopIdentity::default();
+            let mut look = |environs: &[(DesktopProcessKind, &str)], is_xwayland_there: bool| {
+                let environments = environs.iter().map(|(kind, environ)| program(*kind, environ)).collect();
+                let snapshot = DesktopProcessSnapshot { environments, ..Default::default() };
+                if is_xwayland_there {
+                    desktop.get_display_xauth_xwayland(&snapshot);
+                } else {
+                    desktop.get_display_xauth_wayland(&snapshot);
+                }
+                let is_replaced = update_service_child_desktop_identity(&mut served, &desktop);
+                (is_replaced, desktop.display.clone(), desktop.wl_display.clone(), desktop.dbus.clone())
+            };
+            let bus = "unix:path=/run/user/1000/bus".to_owned();
+            let without_x = |is_replaced| (is_replaced, String::new(), "wayland-0".to_owned(), bus.clone());
+            assert_eq!(look(&[(DesktopProcessKind::Portal, &portal)], false), without_x(true));
+            assert_eq!(look(&[], false), without_x(false), "the portal is gone");
+            assert_eq!(look(&[(DesktopProcessKind::Portal, "LANG=C\0")], false), without_x(false));
+            assert_eq!(look(&[(DesktopProcessKind::Portal, &portal)], false), without_x(false));
+
+            // Xwayland starts only when a program needs it, and ends without one.
+            let with_x = |is_replaced| (is_replaced, ":0".to_owned(), "wayland-0".to_owned(), bus.clone());
+            let ibus = "DISPLAY=:0\0XAUTHORITY=/run/user/1000/xauth\0";
+            assert_eq!(look(&[(DesktopProcessKind::Ibus, ibus)], true), with_x(true));
+            assert_eq!(look(&[(DesktopProcessKind::Portal, &portal)], false), with_x(false));
+            assert_eq!(look(&[], true), with_x(false));
+
+            // Another value is a change, and nothing of the former display is taken over to the next.
+            let portal = "WAYLAND_DISPLAY=wayland-1\0";
+            let expected = (true, ":0".to_owned(), "wayland-1".to_owned(), bus.clone());
+            assert_eq!(look(&[(DesktopProcessKind::Portal, portal)], false), expected);
+            let ibus = "DISPLAY=:7\0XAUTHORITY=/run/user/1000/other\0";
+            let expected = (true, ":7".to_owned(), String::new(), String::new());
+            assert_eq!(look(&[(DesktopProcessKind::Ibus, ibus)], true), expected);
+        }
+
+        #[test]
+        fn the_cookie_of_an_x_display_stays_while_no_program_names_one() {
+            let file = std::env::temp_dir().join(format!("xauth-{}", hbb_common::uuid::Uuid::new_v4()));
+            fs::write(&file, "").unwrap();
+            let file = file.to_str().unwrap();
+            let mut desktop = Desktop { uid: "none".to_owned(), display: ":0".to_owned(), ..Default::default() };
+            let mut look = |xauth: Option<&str>| {
+                let environ = xauth.map(|xauth| format!("DISPLAY=:0\0XAUTHORITY={xauth}\0"));
+                let environments =
+                    environ.iter().map(|environ| program(DesktopProcessKind::XfcePanel, environ)).collect();
+                desktop.get_xauth_x11(&DesktopProcessSnapshot { environments, ..Default::default() });
+                desktop.xauth.clone()
+            };
+            assert_eq!(look(Some("/only/in/a/container")), "/only/in/a/container");
+            assert_eq!(look(Some(file)), file);
+            assert_eq!(look(None), file);
+            assert_eq!(look(Some("/only/in/a/container")), file);
+            fs::remove_file(file).unwrap();
         }
 
         #[test]

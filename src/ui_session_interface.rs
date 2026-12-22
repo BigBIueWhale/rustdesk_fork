@@ -1000,6 +1000,11 @@ impl<T: InvokeUiSession> Session<T> {
         )?)
     }
 
+    /// The systems from which and to which files are transferred.
+    pub fn path_styles(&self, is_remote: bool) -> (PathStyle, PathStyle) {
+        (self.path_style(is_remote), self.path_style(!is_remote))
+    }
+
     /// What `transfer_destination` changed in the name of the item.
     pub fn changed_destination(
         &self,
@@ -2181,8 +2186,11 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
         entries: &Vec<FileEntry>,
         path: String,
         is_local: bool,
-        only_count: bool,
+        // There are more files than these.
+        more: bool,
     );
+    /// The number and the size of the files of a transfer, as far as they are `complete`.
+    fn update_job_totals(&self, id: i32, files: usize, size: u64, complete: bool);
     fn confirm_delete_files(&self, id: i32, i: i32, name: String);
     fn override_file_confirm(
         &self,

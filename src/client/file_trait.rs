@@ -19,7 +19,10 @@ pub trait FileManager: Interface {
     // uses its own directory-listing path (flutter_ffi), not this trait method.
 
     fn cancel_job(&self, id: i32) -> ResultType<()> {
-        self.try_send(Data::CancelJob(id))
+        // A connection that is about to end takes the message and does nothing with it any more. The job must
+        // not go on after the next one.
+        let forgotten = self.get_lch().write().unwrap().forget_transfer(id);
+        self.try_send(Data::CancelJob(id)).or(forgotten)
     }
 
     fn read_empty_dirs(&self, path: String, include_hidden: bool) -> ResultType<()> {

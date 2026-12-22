@@ -24,7 +24,7 @@ pub(super) struct NewTransfer {
 }
 
 impl NewTransfer {
-    fn meta(&self) -> TransferJobMeta {
+    pub fn meta(&self) -> TransferJobMeta {
         let (remote, to) = if self.is_download {
             (&self.path, &self.to)
         } else {
@@ -37,6 +37,7 @@ impl NewTransfer {
             show_hidden: self.include_hidden,
             file_num: self.file_num,
             is_remote: self.is_download,
+            ..Default::default()
         }
     }
 }

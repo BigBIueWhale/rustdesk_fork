@@ -20,7 +20,7 @@ Widget _harness({
         writePassword: writePassword,
         mutationCoordinator: mutationCoordinator,
         close: close,
-        weakness: weakness,
+        weakness: weakness ?? (_) => '',
         suggestPassword: suggestPassword,
         translateText: (text) => text,
       ),
@@ -139,12 +139,12 @@ void main() {
     await tester.enterText(fields.at(0), 'Password1');
     await tester.enterText(fields.at(1), 'Password1');
     await tester.tap(find.text('OK'));
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(find.textContaining('It is common.'), findsOneWidget);
     expect(writes, isEmpty);
 
     await tester.tap(find.byKey(const ValueKey('permanent-password-suggest')));
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(find.textContaining('It is common.'), findsNothing);
     expect(find.widgetWithText(SelectableText, 'k7Hq-2mXz-Rw9b-Tn4c'),
         findsOneWidget);
@@ -153,6 +153,25 @@ void main() {
     expect(writes, ['k7Hq-2mXz-Rw9b-Tn4c']);
     expect(closes, 1);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a good password needs no capital letter, digit or length of its own',
+      (tester) async {
+    final writes = <String>[];
+    await tester.pumpWidget(_harness(
+      writePassword: (password) async {
+        writes.add(password);
+        return PasswordMutationOutcome.Applied;
+      },
+      mutationCoordinator: PermanentPasswordMutationCoordinator(),
+      close: () {},
+    ));
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'violet anchor tulip');
+    await tester.enterText(fields.at(1), 'violet anchor tulip');
+    await tester.tap(find.text('OK'));
+    await tester.pump();
+    expect(writes, ['violet anchor tulip']);
   });
 
   testWidgets('retired dialog ignores its outstanding completion',

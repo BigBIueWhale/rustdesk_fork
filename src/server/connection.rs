@@ -5309,6 +5309,8 @@ pub struct Connection {
     options_in_login: Option<OptionMessage>,
     #[cfg(target_os = "android")]
     pressed_modifiers: HashSet<ControlKey>,
+    #[cfg(target_os = "android")]
+    peer_pointer: scrap::android::PeerPointer,
     #[cfg(target_os = "linux")]
     linux_headless_handle: LinuxHeadlessHandle,
     closed: bool,
@@ -6800,6 +6802,8 @@ impl Connection {
             options_in_login: None,
             #[cfg(target_os = "android")]
             pressed_modifiers: Default::default(),
+            #[cfg(target_os = "android")]
+            peer_pointer: Default::default(),
             #[cfg(target_os = "linux")]
             linux_headless_handle,
             closed: false,
@@ -9403,6 +9407,7 @@ impl Connection {
                         match call_main_service_pointer_input_for_generation(
                             self.android_server_generation,
                             self.inner.id(),
+                            &mut self.peer_pointer,
                             "mouse",
                             me.mask,
                             me.x,
@@ -9486,6 +9491,7 @@ impl Connection {
                                         call_main_service_pointer_input_for_generation(
                                             self.android_server_generation,
                                             self.inner.id(),
+                                            &mut self.peer_pointer,
                                             "touch",
                                             4,
                                             pan_start.x,
@@ -9496,6 +9502,7 @@ impl Connection {
                                         call_main_service_pointer_input_for_generation(
                                             self.android_server_generation,
                                             self.inner.id(),
+                                            &mut self.peer_pointer,
                                             "touch",
                                             5,
                                             pan_update.x,
@@ -9506,6 +9513,7 @@ impl Connection {
                                         call_main_service_pointer_input_for_generation(
                                             self.android_server_generation,
                                             self.inner.id(),
+                                            &mut self.peer_pointer,
                                             "touch",
                                             6,
                                             pan_end.x,

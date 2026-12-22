@@ -2,12 +2,45 @@
 
 /// The touch event whose coordinates are a movement instead of a position (`InputService.kt`).
 const TOUCH_PAN_UPDATE: i32 = 5;
+/// The bits of a mouse mask that hold the kind of event, and the kind that names a position
+/// (`src/common.rs`).
+const MOUSE_KIND_MASK: i32 = 0x7;
+const MOUSE_MOVE: i32 = 0;
+
+/// Where one peer has put its pointer.
+///
+/// Viewers send a position only with a movement or a touch. A button or wheel event acts where the
+/// pointer is, and the phone may have dropped the movement that brought it there. So the newest
+/// position is kept here, whether or not it was injected, and goes along with every event.
+#[derive(Default)]
+pub struct PeerPointer {
+    position: (i32, i32),
+}
+
+impl PeerPointer {
+    /// The coordinates to inject for an event of this peer.
+    pub(crate) fn admit(
+        &mut self,
+        is_touch: bool,
+        mask: i32,
+        coordinates: (i32, i32),
+        screen: Option<(u16, u16)>,
+    ) -> (i32, i32) {
+        if is_touch && mask == TOUCH_PAN_UPDATE {
+            return admit_pointer_coordinates(true, mask, coordinates, screen);
+        }
+        if is_touch || mask & MOUSE_KIND_MASK == MOUSE_MOVE {
+            self.position = coordinates;
+        }
+        admit_pointer_coordinates(is_touch, mask, self.position, screen)
+    }
+}
 
 /// The coordinates to inject: a position on the screen, or a movement no larger than the screen.
 ///
 /// `screen` is the size that viewers see. While it is unknown the largest possible size applies, so
 /// the input service can always scale the result without an overflow.
-pub(crate) fn admit_pointer_coordinates(
+fn admit_pointer_coordinates(
     is_touch: bool,
     mask: i32,
     (x, y): (i32, i32),
@@ -28,7 +61,7 @@ pub(crate) fn admit_pointer_coordinates(
 
 #[cfg(test)]
 mod tests {
-    use super::admit_pointer_coordinates;
+    use super::{admit_pointer_coordinates, PeerPointer};
 
     const SCREEN: Option<(u16, u16)> = Some((1080, 2400));
     const EXTREMES: [i32; 5] = [i32::MIN, -1, 0, 1, i32::MAX];
@@ -53,6 +86,50 @@ mod tests {
         let admit = |x, y| admit_pointer_coordinates(true, 5, (x, y), SCREEN);
         assert_eq!(admit(-12, 34), (-12, 34));
         assert_eq!(admit(i32::MIN, i32::MAX), (-1080, 2400));
+    }
+
+    #[test]
+    fn a_button_acts_at_the_newest_position() {
+        let mut pointer = PeerPointer::default();
+        assert_eq!(pointer.admit(false, 0, (100, 200), SCREEN), (100, 200));
+        // Left down and up, right up, back, wheel button and wheel. Viewers send zeros with a button
+        // and distances with a wheel.
+        for mask in [9, 10, 18, 66, 33, 34] {
+            assert_eq!(pointer.admit(false, mask, (0, 0), SCREEN), (100, 200));
+        }
+        for mask in [963, 523331, 4, 5] {
+            assert_eq!(pointer.admit(false, mask, (-3, 7), SCREEN), (100, 200));
+        }
+        // The caller may drop this movement. The press after it still belongs to the new place.
+        let _dropped = pointer.admit(false, 0, (300, 400), SCREEN);
+        assert_eq!(pointer.admit(false, 9, (0, 0), SCREEN), (300, 400));
+        // A movement with the left button held is a movement.
+        assert_eq!(pointer.admit(false, 8, (310, 410), SCREEN), (310, 410));
+        assert_eq!(pointer.admit(false, 10, (0, 0), SCREEN), (310, 410));
+    }
+
+    #[test]
+    fn a_touch_leaves_the_pointer_where_it_began_or_ended() {
+        let mut pointer = PeerPointer::default();
+        assert_eq!(pointer.admit(true, 4, (50, 60), SCREEN), (50, 60));
+        assert_eq!(pointer.admit(true, 5, (-7, 8), SCREEN), (-7, 8));
+        assert_eq!(pointer.admit(false, 9, (0, 0), SCREEN), (50, 60));
+        assert_eq!(pointer.admit(true, 6, (70, 80), SCREEN), (70, 80));
+        assert_eq!(pointer.admit(false, 9, (0, 0), SCREEN), (70, 80));
+    }
+
+    #[test]
+    fn a_kept_position_is_clamped_to_the_screen_of_the_event() {
+        let mut pointer = PeerPointer::default();
+        assert_eq!(
+            pointer.admit(false, 0, (i32::MAX, 2399), SCREEN),
+            (1079, 2399)
+        );
+        // The phone was turned before the press.
+        assert_eq!(
+            pointer.admit(false, 9, (0, 0), Some((2400, 1080))),
+            (2399, 1079)
+        );
     }
 
     #[test]

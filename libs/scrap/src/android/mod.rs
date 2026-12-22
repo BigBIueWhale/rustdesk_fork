@@ -5,3 +5,4 @@ mod main_service_generation;
 mod pointer_input;
 
 pub use ffi::*;
+pub use pointer_input::PeerPointer;

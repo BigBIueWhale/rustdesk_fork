@@ -184,16 +184,15 @@ class InputService : AccessibilityService() {
                 return false
             }
         }
-        if (mask == 0 || mask == LEFT_MOVE) {
-            val oldX = mouseX
-            val oldY = mouseY
-            movePointerTo(_x * SCREEN_INFO.scale, _y * SCREEN_INFO.scale)
-            if (isWaitingLongPress) {
-                val delta = abs(oldX - mouseX) + abs(oldY - mouseY)
-                Log.d(logTag,"delta:$delta")
-                if (delta > 8) {
-                    isWaitingLongPress = false
-                }
+        // Rust sends the position of the peer's pointer with every event, also with a button.
+        val oldX = mouseX
+        val oldY = mouseY
+        movePointerTo(_x * SCREEN_INFO.scale, _y * SCREEN_INFO.scale)
+        if (isWaitingLongPress) {
+            val delta = abs(oldX - mouseX) + abs(oldY - mouseY)
+            Log.d(logTag,"delta:$delta")
+            if (delta > 8) {
+                isWaitingLongPress = false
             }
         }
 

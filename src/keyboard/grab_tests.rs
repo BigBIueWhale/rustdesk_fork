@@ -484,8 +484,9 @@ fn a_press_outside_the_picture_ends_the_visit() {
         (&[Pointer(A, 5), Enter(A), Down(x), Press(20)], None),
         // A drag ends outside the picture.
         (&[Press(10), Pointer(A, 10), Drag(A, 12), Leave(A), Drag(A, 14), Down(x)], None),
-        // The right button goes down while the left one is held: Flutter calls that a movement.
-        (&[Press(10), Pointer(A, 10), Press(20), Drag(A, 20), Down(x)], Some(A)),
+        // The right button goes down while the left one is held: Flutter calls that a movement. If
+        // even that comes too late, the next movement without a button enters again.
+        (&[Press(10), Pointer(A, 10), Press(20), Drag(A, 20), Pointer(A, 22), Down(x)], Some(A)),
         // The clock of the X11 server starts again at zero.
         (&[Press(end), Pointer(A, end), Press(5), Pointer(A, 5)], Some(A)),
         (&[Press(end), Pointer(A, end), Press(5), Pointer(A, 3)], None),

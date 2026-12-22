@@ -813,13 +813,7 @@ mod viewer {
         type Message = Message;
 
         fn find(&self, id: SessionID) -> Option<FlutterSession> {
-            // A camera takes no keys. In the other cases the peer would drop them, and what the
-            // user types should then not leave this computer.
-            sessions::get_session_by_session_id(&id).filter(|session| {
-                session.is_default()
-                    && *session.server_keyboard_enabled.read().unwrap()
-                    && !session.lc.read().unwrap().view_only.v
-            })
+            sessions::get_session_by_session_id(&id).filter(takes_keys)
         }
 
         fn intercept(&self, id: SessionID, key: Key, is_press: bool) -> bool {

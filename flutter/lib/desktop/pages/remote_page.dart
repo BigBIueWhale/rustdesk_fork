@@ -219,6 +219,12 @@ class _RemotePageState extends State<RemotePage>
       // and let OS to handle events instead.
       _rawKeyFocusNode.unfocus();
     }
+    // The pointer may stay in the picture while the user types into another window.
+    // On Linux the grab thread asks X11 for the focus.
+    if (isMacOS) {
+      _isWindowBlur = true;
+      _ffi.inputModel.enterOrLeave(false);
+    }
     stateGlobal.isFocused.value = false;
 
     // When window loses focus, temporarily release relative mouse mode constraints
@@ -237,6 +243,7 @@ class _RemotePageState extends State<RemotePage>
     if (isWindows) {
       _isWindowBlur = false;
     }
+    if (isMacOS) _takeKeyboardAfterBlur();
     stateGlobal.isFocused.value = true;
 
     // Restore relative mouse mode constraints when window regains focus.
@@ -244,6 +251,12 @@ class _RemotePageState extends State<RemotePage>
       _rawKeyFocusNode.requestFocus();
       _ffi.inputModel.onWindowFocus();
     }
+  }
+
+  void _takeKeyboardAfterBlur() {
+    if (!_isWindowBlur) return;
+    _isWindowBlur = false;
+    if (_cursorOverImage.value) _ffi.inputModel.enterOrLeave(true);
   }
 
   @override
@@ -606,7 +619,7 @@ class _RemotePageState extends State<RemotePage>
         _rawKeyFocusNode.requestFocus();
       }
       _ffi.inputModel.pointerInPicture(evt);
-      _ffi.inputModel.enterOrLeave(true);
+      if (!_isWindowBlur) _ffi.inputModel.enterOrLeave(true);
     }
   }
 
@@ -662,6 +675,7 @@ class _RemotePageState extends State<RemotePage>
         if (_isWindowBlur) {
           debugPrint(
               "Unexpected status: onPointerDown is triggered while the remote window is in blur status");
+          if (isMacOS) _takeKeyboardAfterBlur();
           _isWindowBlur = false;
         }
         // The presentation owner may also be suspended by minimize even when the separate

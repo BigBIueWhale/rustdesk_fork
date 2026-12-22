@@ -369,6 +369,39 @@ fn is_exit_relative_mouse_shortcut(key: Key) -> bool {
     }
 }
 
+/// Whether a session takes the keys of this computer. A camera does not. In the other cases the peer
+/// would drop them, and what the user types should then not leave this computer.
+#[cfg(feature = "flutter")]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+fn takes_keys(session: &flutter::FlutterSession) -> bool {
+    session.is_default()
+        && *session.server_keyboard_enabled.read().unwrap()
+        && !session.lc.read().unwrap().view_only.v
+}
+
+/// Whether the key that the hook has just got is for the session that has the keyboard.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn is_key_for_session() -> bool {
+    if !KEYBOARD_HOOKED.load(Ordering::SeqCst) {
+        return false;
+    }
+    // The page reports that its window has lost the focus. Until then the user may be typing into
+    // another program already.
+    #[cfg(target_os = "windows")]
+    {
+        use winapi::um::winuser::{GetForegroundWindow, GetWindowThreadProcessId};
+        let mut process = 0;
+        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut process) };
+        if process != std::process::id() {
+            return false;
+        }
+    }
+    #[cfg(feature = "flutter")]
+    return flutter::get_cur_session().is_some_and(|session| takes_keys(&session));
+    #[cfg(not(feature = "flutter"))]
+    true
+}
+
 /// Notify Flutter to exit relative mouse mode.
 /// Note: This is Flutter-only. Sciter client does not support relative mouse mode.
 #[cfg(feature = "flutter")]
@@ -462,8 +495,9 @@ fn start_grab_loop() {
             let _scan_code = event.position_code;
             let _code = event.platform_code as KeyCode;
 
+            let is_for_session = is_key_for_session();
             #[cfg(feature = "flutter")]
-            if KEYBOARD_HOOKED.load(Ordering::SeqCst)
+            if is_for_session
                 && should_block_relative_mouse_shortcut(
                     &flutter::get_cur_session_id(),
                     key,
@@ -473,7 +507,7 @@ fn start_grab_loop() {
                 return None;
             }
 
-            let res = if KEYBOARD_HOOKED.load(Ordering::SeqCst) {
+            let res = if is_for_session {
                 client::process_event(&get_keyboard_mode(), &event, None);
                 if is_press {
                     None

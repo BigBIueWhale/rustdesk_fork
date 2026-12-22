@@ -2050,7 +2050,8 @@ where
                             break;
                         }
                     };
-                    let log = serialize_cm_transfer_jobs(&owner.read_jobs);
+                    let log = logged_at.map_or(true, |at| at.elapsed() >= LOG_INTERVAL)
+                        .then(|| serialize_cm_transfer_jobs(&owner.read_jobs));
                     self.client_owner = Some(owner);
                     let job_log = match result {
                         Ok(job_log) => job_log,
@@ -2064,7 +2065,7 @@ where
                             break;
                         }
                     }
-                    if logged_at.map_or(true, |at| at.elapsed() >= LOG_INTERVAL) {
+                    if let Some(log) = log {
                         logged_at = Some(Instant::now());
                         if !self.cm.file_transfer_log(owner_key, "transfer", &log) {
                             break;
@@ -3394,7 +3395,7 @@ async fn handle_read_jobs_tick(
         }
         Ok(None) => {
             // It says that it can go on, but does not.
-            let error = "the file cannot be read on".to_owned();
+            let error = fs::NOT_READ_ON.to_owned();
             let log = serialize_transfer_job(job, false, false, &error);
             let (id, file_num) = (job.id, job.file_num());
             (ipc::CmFileResponseKind::ReadError { id, generation, file_num, error, continues: false }, Some(log))

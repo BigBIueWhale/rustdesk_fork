@@ -1749,7 +1749,6 @@ impl<T: InvokeUiSession> Remote<T> {
                 let mut status_timer =
                     crate::rustdesk_interval(time::interval(Duration::new(1, 0)));
                 let mut fps_instant = Instant::now();
-                let mut file_step_was_empty = false;
 
                 loop {
                     if self.is_connected && connected_at.is_none() {
@@ -1774,8 +1773,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         log::error!("Failed to refuse a list of files to the peer: {err}");
                         break;
                     }
-                    let file_goes_on = !file_step_was_empty
-                        && self.read_jobs.iter().any(|job| job.is_read_step_ready());
+                    let file_goes_on = self.read_jobs.iter().any(|job| job.is_read_step_ready());
                     let handler = &self.handler;
                     let last = peer.remote_addr();
                     let find = || Client::find_again(handler.clone(), last).boxed();
@@ -2052,7 +2050,6 @@ impl<T: InvokeUiSession> Remote<T> {
                                         break;
                                     }
                                 }
-                                file_step_was_empty = file_goes_on && !self.file_writes.has_transfer_data();
                                 let mut changed_names = Vec::new();
                                 for job in &mut self.read_jobs {
                                     if job.take_new_totals() {

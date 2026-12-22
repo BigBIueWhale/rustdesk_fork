@@ -1,3 +1,4 @@
+use super::host_end_tests::{put_in_force, renew_lease, CREDENTIAL_TEST};
 use super::*;
 use hbb_common::{cpace::DirectionalKeys, tcp::FramedStream, tokio::net::TcpListener};
 use scrap::{codec::Encoder, CodecFormat};
@@ -250,13 +251,47 @@ async fn a_viewer_without_a_codec_is_told_once() {
 /// A file session that serves. Its messages can be as long as a block of a file.
 async fn file_session(id: i32) -> (Connection, ConnectionMailboxes, FramedStream) {
     let (peer, stream) = keyed_pair(1024 * 1024).await;
+    let (conn, mailboxes) = file_session_over(stream, id);
+    (conn, mailboxes, peer)
+}
+
+/// Like those of all present viewers: the session outlives its connection. So a message counts as written when it is
+/// kept for the next one. Somebody has to hold `CREDENTIAL_TEST`.
+async fn moving_file_session(id: i32) -> (Connection, ConnectionMailboxes, FramedStream) {
+    use crate::common::moving_kind::FILES;
+    put_in_force(7);
+    renew_lease();
+    let (mut peer, mut stream) = keyed_pair(1024 * 1024).await;
+    let generation = Config::read_permanent_password_credential_snapshot().generation();
+    stream.move_as_host(FILES, Config::permanent_password_in_force_at(generation).unwrap()).unwrap();
+    peer.move_as_viewer(FILES).unwrap();
+    let (mut conn, mailboxes) = file_session_over(stream, id);
+    conn.moving = Some((FILES, conn.stream.signals()));
+    (conn, mailboxes, peer)
+}
+
+fn file_session_over(stream: FramedStream, id: i32) -> (Connection, ConnectionMailboxes) {
     let (mut conn, mailboxes) = connection_over(stream, id);
     conn.lr.version = "1.4.7".to_owned();
     conn.authorized = true;
     conn.file = true;
     conn.file_transfer = Some((String::new(), false));
     conn.enter_registry(raii::AuthedConnID::published_for_test(id, AuthConnType::FileTransfer));
-    (conn, mailboxes, peer)
+    (conn, mailboxes)
+}
+
+/// The connection manager reads one file for job 17.
+fn let_manager_read(conn: &mut Connection) -> mpsc::Receiver<ipc::Data> {
+    conn.cm_file_login_published = true;
+    conn.cm_read_jobs.insert(17, CmReadAuthority {
+        generation: 4,
+        path: String::new(),
+        phase: CmReadPhase::Reading { file_num: 0 },
+        first_file_num: 0,
+        file_count: Some(1),
+        list_goes_on: false,
+    });
+    conn.start_cm_ipc_para.take().unwrap().rx_to_cm
 }
 
 fn serve_files(conn: Connection, mailboxes: ConnectionMailboxes) -> tokio::task::JoinHandle<()> {
@@ -338,40 +373,78 @@ async fn is_reported(commands: &mut mpsc::Receiver<ipc::Data>, patience: Duratio
 /// On a Windows host the connection manager reads the files, and it cannot see how fast the line is.
 #[tokio::test]
 async fn the_manager_hears_what_the_line_has_taken() {
-    let id = 5_000_061;
-    let (mut conn, mailboxes, mut peer) = file_session(id).await;
-    conn.cm_file_login_published = true;
-    conn.cm_read_jobs.insert(17, CmReadAuthority {
-        generation: 4,
-        path: String::new(),
-        phase: CmReadPhase::Reading { file_num: 0 },
-        first_file_num: 0,
-        file_count: Some(1),
-        list_goes_on: false,
-    });
-    let mut commands = conn.start_cm_ipc_para.take().unwrap().rx_to_cm;
-    let (manager, token) = (mailboxes.tx_from_cm_holder.clone(), conn.cm_auth_token.clone());
-    let session = serve_files(conn, mailboxes);
-    let read = |length| manager.send(ipc::Data::CmFileResponse(ipc::CmFileResponse {
-        conn_id: id,
-        cm_auth_token: token.clone(),
-        response: Box::new(ipc::CmFileResponseKind::ReadBlock {
-            id: 17, generation: 4, file_num: 0, data: vec![7; length].into(), compressed: false }),
-    })).unwrap();
-    // More than the connection may keep pass by, because each one is reported.
-    for round in 0..300 {
-        read(1024);
-        assert!(is_reported(&mut commands, Duration::from_secs(5)).await, "round {round}");
-        assert!(matches!(next_file_response(&mut peer).await, Some(file_response::Union::Block(_))));
+    let _turn = CREDENTIAL_TEST.lock().unwrap();
+    for (moves, id) in [(false, 5_000_061), (true, 5_000_062)] {
+        let (mut conn, mailboxes, mut peer) =
+            if moves { moving_file_session(id).await } else { file_session(id).await };
+        let mut commands = let_manager_read(&mut conn);
+        let (manager, token) = (mailboxes.tx_from_cm_holder.clone(), conn.cm_auth_token.clone());
+        let session = serve_files(conn, mailboxes);
+        let read = |length| manager.send(ipc::Data::CmFileResponse(ipc::CmFileResponse {
+            conn_id: id,
+            cm_auth_token: token.clone(),
+            response: Box::new(ipc::CmFileResponseKind::ReadBlock {
+                id: 17, generation: 4, file_num: 0, data: vec![7; length].into(), compressed: false }),
+        })).unwrap();
+        // More than the connection may keep pass by, because each one is reported.
+        for round in 0..300 {
+            read(1024);
+            assert!(is_reported(&mut commands, Duration::from_secs(5)).await, "round {round}, moves: {moves}");
+            assert!(matches!(next_file_response(&mut peer).await, Some(file_response::Union::Block(_))));
+        }
+        // The viewer takes nothing any more. The reports end before the connection has too much.
+        let mut taken = 0;
+        loop {
+            read(100_000);
+            if !is_reported(&mut commands, Duration::from_millis(500)).await { break; }
+            taken += 1;
+            assert!(taken < 250, "no brake, moves: {moves}");
+        }
+        assert!(!session.is_finished(), "moves: {moves}");
+        // It goes on when the viewer does.
+        for _ in 0..taken {
+            assert!(matches!(next_file_response(&mut peer).await, Some(file_response::Union::Block(_))));
+        }
+        assert!(is_reported(&mut commands, Duration::from_secs(5)).await, "moves: {moves}");
+        session.abort();
     }
-    // The viewer takes nothing any more. The reports end before the connection has too much.
-    let mut taken = 0;
-    loop {
-        read(100_000);
-        if !is_reported(&mut commands, Duration::from_millis(500)).await { break; }
-        taken += 1;
-        assert!(taken < 250, "no brake");
+}
+
+/// What a refused job has on the way would keep the places of the others, and they would stand still.
+#[tokio::test]
+async fn the_manager_hears_that_a_job_is_refused() {
+    use ipc::CmFileResponseKind::*;
+    let list = |id| Ok(ipc::CmFileDirectory { id, path: "/".to_owned(), entries: Vec::new(), piece: None });
+    let block = |file_num, length| ReadBlock {
+        id: 17, generation: 4, file_num, data: vec![7; length].into(), compressed: false };
+    for (offset, response) in [
+        ReadJobInit { id: 17, generation: 4, result: list(18) },
+        ReadList { id: 17, generation: 4, result: list(18) },
+        ReadList { id: 17, generation: 4, result: Err("no".to_owned()) },
+        block(0, ipc::CM_FILE_BLOCK_MAX_FRAME_BYTES + 1),
+        block(1, 5),
+        ReadDigest { id: 17, generation: 4, file_num: 1, last_modified: 1, file_size: 1, is_resume: true },
+        ReadError { id: 17, generation: 4, file_num: 1, error: "no".to_owned(), continues: true },
+    ].into_iter().enumerate() {
+        let (mut conn, _mailboxes, mut peer) = file_session(5_000_063 + offset as i32).await;
+        let mut commands = let_manager_read(&mut conn);
+        if matches!(response, ReadJobInit { .. }) {
+            conn.cm_read_jobs.get_mut(&17).unwrap().phase = CmReadPhase::Initializing;
+        }
+        let name = format!("{response:.60?}");
+        let (conn_id, cm_auth_token) = (conn.inner.id(), conn.cm_auth_token.clone());
+        conn.handle_cm_file_response(ipc::CmFileResponse { conn_id, cm_auth_token, response: Box::new(response) }).await;
+        assert!(conn.cm_read_jobs.is_empty(), "{name}");
+        let command = commands.try_recv();
+        assert!(matches!(command, Ok(ipc::Data::AuthorizedFS {
+            fs: ipc::FS::CancelRead { id: 17, generation: 4, .. }, .. })), "{name}: {}", command.is_ok());
+        assert!(matches!(next_file_response(&mut peer).await, Some(file_response::Union::Error(_))), "{name}");
     }
-    assert!(!session.is_finished());
-    session.abort();
+    // A message of a job that has ended is late, and there is nothing to say.
+    let (mut conn, _mailboxes, mut peer) = file_session(5_000_079).await;
+    let mut commands = let_manager_read(&mut conn);
+    conn.cm_read_jobs.clear();
+    let (conn_id, cm_auth_token) = (conn.inner.id(), conn.cm_auth_token.clone());
+    conn.handle_cm_file_response(ipc::CmFileResponse { conn_id, cm_auth_token, response: Box::new(block(0, 5)) }).await;
+    assert!(commands.try_recv().is_err() && next_file_response(&mut peer).await.is_none());
 }

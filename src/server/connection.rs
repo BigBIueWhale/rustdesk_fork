@@ -6777,7 +6777,6 @@ impl Connection {
                 return;
             }
         };
-        let mut file_step_was_empty = false;
         let mut file_logged_at = None;
         loop {
             if let Some((_, moving)) = conn.moving.as_ref() {
@@ -6822,8 +6821,7 @@ impl Connection {
                 not(any(target_os = "windows", target_os = "android", target_os = "ios"))
             )))]
             let file_clipboard_egress = std::future::pending::<Option<()>>();
-            let file_goes_on = !file_step_was_empty
-                && conn.read_jobs.iter().any(|job| job.is_read_step_ready());
+            let file_goes_on = conn.read_jobs.iter().any(|job| job.is_read_step_ready());
             let restart_due = conn.video_peer().and_then(VideoPeer::restart_due);
             // Whatever was switched off was handled in an earlier round.
             if let Err(err) = conn.recheck_clips().await {
@@ -7160,7 +7158,6 @@ impl Connection {
                                 break;
                             }
                         }
-                        file_step_was_empty = file_goes_on && !conn.file_writes.has_transfer_data();
                     } else {
                         conn.file_timer = crate::rustdesk_interval(time::interval_at(Instant::now() + SEC30, SEC30));
                     }
@@ -10342,21 +10339,7 @@ impl Connection {
                                         );
                                     }
                                 }
-                                if let Some(authority) = self.cm_read_jobs.remove(&c.id) {
-                                    if let Err(error) = self.send_fs(ipc::FS::CancelRead {
-                                        id: c.id,
-                                        conn_id: self.inner.id(),
-                                        generation: authority.generation,
-                                    })
-                                    .await
-                                    {
-                                        log::warn!(
-                                            "Failed to cancel CM read job {}: {}",
-                                            c.id,
-                                            error
-                                        );
-                                    }
-                                }
+                                self.cancel_manager_read(c.id).await;
                                 if let Some(job) = fs::remove_job(c.id, &mut self.read_jobs) {
                                     self.send_to_cm(ipc::Data::FileTransferLog((
                                         "transfer".to_string(),
@@ -12772,18 +12755,11 @@ impl Connection {
                         self.file_transferred = true;
                     }
                     Ok(_) => {
-                        self.cm_read_jobs.remove(&id);
-                        self.send(fs::new_error(
-                            id,
-                            "connection manager read job metadata mismatch",
-                            0,
-                        ))
-                        .await;
+                        let error = "connection manager read job metadata mismatch";
+                        self.refuse_manager_read(id, 0, error).await;
                     }
                     Err(error) => {
-                        self.cm_read_jobs.remove(&id);
-                        self.send(fs::new_error(id, Self::valid_cm_file_error(error), 0))
-                            .await;
+                        self.refuse_manager_read(id, 0, Self::valid_cm_file_error(error)).await;
                     }
                 }
             }
@@ -12798,8 +12774,7 @@ impl Connection {
                 match admitted {
                     Ok(list) => self.send_manager_read(fs::new_list(list), generation).await,
                     Err(error) => {
-                        self.cm_read_jobs.remove(&id);
-                        self.send(fs::new_error(id, Self::valid_cm_file_error(error), 0)).await;
+                        self.refuse_manager_read(id, 0, Self::valid_cm_file_error(error)).await;
                     }
                 }
             }
@@ -12811,17 +12786,11 @@ impl Connection {
                 compressed,
             } => {
                 if !self.advance_cm_read(id, generation, file_num) {
-                    return;
+                    return self.refuse_read_out_of_turn(id, generation, file_num).await;
                 }
                 if data.len() > ipc::CM_FILE_BLOCK_MAX_FRAME_BYTES {
-                    self.cm_read_jobs.remove(&id);
-                    self.send(fs::new_error(
-                        id,
-                        "connection manager file block exceeded limit",
-                        file_num,
-                    ))
-                    .await;
-                    return;
+                    let error = "connection manager file block exceeded limit";
+                    return self.refuse_manager_read(id, file_num, error).await;
                 }
                 let mut block = FileTransferBlock::new();
                 block.id = id;
@@ -12857,6 +12826,8 @@ impl Connection {
                     if known {
                         let message = fs::new_file_error(id, Self::valid_cm_file_error(error), file_num);
                         self.send_manager_read(message, generation).await;
+                    } else {
+                        self.refuse_read_out_of_turn(id, generation, file_num).await;
                     }
                     return;
                 }
@@ -12879,7 +12850,7 @@ impl Connection {
                 is_resume,
             } => {
                 if !self.begin_cm_read_confirmation(id, generation, file_num) {
-                    return;
+                    return self.refuse_read_out_of_turn(id, generation, file_num).await;
                 }
                 let digest = FileTransferDigest {
                     id,
@@ -13365,6 +13336,28 @@ impl Connection {
                 self.cm_read_jobs.remove(&id);
                 self.send(fs::new_error(id, error, -1)).await;
             }
+        }
+    }
+
+    /// Ends a read job of the connection manager. The manager has to hear of it, because what such a job has on the
+    /// way keeps the places of the others.
+    async fn cancel_manager_read(&mut self, id: i32) {
+        let Some(authority) = self.cm_read_jobs.remove(&id) else { return };
+        let cancel = ipc::FS::CancelRead { id, conn_id: self.inner.id(), generation: authority.generation };
+        if let Err(error) = self.send_fs(cancel).await {
+            log::warn!("Failed to cancel CM read job {id}: {error}");
+        }
+    }
+
+    async fn refuse_manager_read(&mut self, id: i32, file_num: i32, error: impl std::string::ToString) {
+        self.cancel_manager_read(id).await;
+        self.send(fs::new_error(id, error, file_num)).await;
+    }
+
+    /// A job that was cancelled can still have messages on the way. Every other one that does not fit ends its job.
+    async fn refuse_read_out_of_turn(&mut self, id: i32, generation: u64, file_num: i32) {
+        if self.cm_read_jobs.get(&id).map_or(false, |job| job.generation == generation) {
+            self.refuse_manager_read(id, file_num, "connection manager read a file out of turn").await;
         }
     }
 

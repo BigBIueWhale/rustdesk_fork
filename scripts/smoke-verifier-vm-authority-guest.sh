@@ -120,12 +120,10 @@ case "$#:${8:-}" in
     8:--host-network-tests)
         MODE=host-network-tests
         ;;
-    12:--linux-service-receiver-tests|12:--linux-service-convergence-failure-tests|12:--linux-service-notification-failure-tests|12:--linux-service-network-drain-tests|12:--linux-service-authorization-timeout-tests|12:--linux-service-committed-requester-exit-tests|12:--linux-service-startup-tests|12:--linux-service-incumbent-tests|12:--linux-service-collision-tests|12:--linux-service-exclusive-tests|12:--linux-service-desktop-exclusive-tests|12:--linux-service-crash-tests|12:--linux-service-child-crash-tests|12:--linux-service-parent-death-tests|12:--linux-service-handoff-tests|12:--linux-service-stopped-child-tests|12:--linux-service-record-cleanup-tests|12:--linux-service-recovery-refusal-tests|12:--linux-service-openrc-tests|12:--linux-service-owner-access-tests)
+    12:--linux-service-receiver-tests|12:--linux-service-superseded-child-tests|12:--linux-service-network-drain-tests|12:--linux-service-authorization-timeout-tests|12:--linux-service-committed-requester-exit-tests|12:--linux-service-startup-tests|12:--linux-service-incumbent-tests|12:--linux-service-collision-tests|12:--linux-service-exclusive-tests|12:--linux-service-desktop-exclusive-tests|12:--linux-service-crash-tests|12:--linux-service-child-crash-tests|12:--linux-service-parent-death-tests|12:--linux-service-handoff-tests|12:--linux-service-stopped-child-tests|12:--linux-service-openrc-tests|12:--linux-service-owner-access-tests)
         MODE=linux-service-receiver-tests
-        if [ "${8}" = --linux-service-convergence-failure-tests ]; then
-            LINUX_RECEIVER_PROFILE=convergence-failure
-        elif [ "${8}" = --linux-service-notification-failure-tests ]; then
-            LINUX_RECEIVER_PROFILE=notification-failure
+        if [ "${8}" = --linux-service-superseded-child-tests ]; then
+            LINUX_RECEIVER_PROFILE=superseded-child
         elif [ "${8}" = --linux-service-network-drain-tests ]; then
             LINUX_RECEIVER_PROFILE=network-drain
         elif [ "${8}" = --linux-service-authorization-timeout-tests ]; then
@@ -156,10 +154,6 @@ case "$#:${8:-}" in
             LINUX_RECEIVER_PROFILE=owner-access
         elif [ "${8}" = --linux-service-stopped-child-tests ]; then
             LINUX_RECEIVER_PROFILE=stopped-child
-        elif [ "${8}" = --linux-service-record-cleanup-tests ]; then
-            LINUX_RECEIVER_PROFILE=record-cleanup
-        elif [ "${8}" = --linux-service-recovery-refusal-tests ]; then
-            LINUX_RECEIVER_PROFILE=recovery-refusal
         fi
         [[ "${9}" =~ ^[0-9a-f]{40}$ ]] && [[ "${10}" =~ ^[0-9a-f]{40}$ ]] \
             && [[ "${11}" =~ ^[0-9a-f]{64}$ ]] && [[ "${12}" =~ ^[0-9a-f]{40}$ ]] || exit 2
@@ -339,7 +333,7 @@ case "$#:${8:-}" in
         if [ "$#" -eq 19 ]; then
             case "${19}" in
                 --installed-settings) FLUTTER_INSTALLED_SETTINGS=1 ;;
-                --installed-settings-uncertain) FLUTTER_INSTALLED_SETTINGS=2 ;;
+                --installed-settings-superseded) FLUTTER_INSTALLED_SETTINGS=2 ;;
                 --installed-settings-admin-failure) FLUTTER_INSTALLED_SETTINGS=3 ;;
                 --installed-settings-graphical) FLUTTER_INSTALLED_SETTINGS=4 ;;
                 --installed-settings-concurrent-stop) FLUTTER_INSTALLED_SETTINGS=5 ;;
@@ -1037,7 +1031,6 @@ run_linux_service_receiver_tests() {
     CONTAINER_ID=
     install -d -m 0755 /usr/share/rustdesk /usr/lib/rustdesk-fork "$runtime"
     install -m 0755 /mnt/rustdesk-verifier-inputs/receiver/rustdesk /usr/share/rustdesk/rustdesk
-    install -m 0711 /mnt/rustdesk-verifier-inputs/receiver/rustdesk /usr/share/rustdesk/rustdesk-service-child
     install -m 0755 /mnt/rustdesk-verifier-inputs/receiver/probe_client "$work/probe_client"
     ln -s ../share/rustdesk/rustdesk /usr/bin/rustdesk
     install -m 0644 "$work/prepared/libxdo.so.3" /usr/lib/rustdesk-fork/libxdo.so.3
@@ -1071,10 +1064,8 @@ run_linux_service_receiver_tests() {
     chown -R root:root "$work/xkb"
     printf '%s\n' "$runtime" > /etc/ld.so.conf.d/rustdesk-receiver-fixture.conf
     /usr/sbin/ldconfig
-    if [ "$LINUX_RECEIVER_PROFILE" = convergence-failure ]; then
-        native_args+=(--convergence-failure)
-    elif [ "$LINUX_RECEIVER_PROFILE" = notification-failure ]; then
-        native_args+=(--notification-failure)
+    if [ "$LINUX_RECEIVER_PROFILE" = superseded-child ]; then
+        native_args+=(--superseded-child)
     elif [ "$LINUX_RECEIVER_PROFILE" = network-drain ]; then
         native_args+=(--network-drain)
     elif [ "$LINUX_RECEIVER_PROFILE" = authorization-timeout ]; then
@@ -1105,10 +1096,6 @@ run_linux_service_receiver_tests() {
         native_args+=(--owner-access)
     elif [ "$LINUX_RECEIVER_PROFILE" = stopped-child ]; then
         native_args+=(--stopped-child)
-    elif [ "$LINUX_RECEIVER_PROFILE" = record-cleanup ]; then
-        native_args+=(--record-cleanup)
-    elif [ "$LINUX_RECEIVER_PROFILE" = recovery-refusal ]; then
-        native_args+=(--recovery-refusal)
     fi
     /usr/bin/python3 -B -I -S "$helper" "$LINUX_RECEIVER_COMMIT" "$LINUX_RECEIVER_TREE" \
         "$LINUX_RECEIVER_MANIFEST_SHA256" "$POLKIT_RUNTIME_CANDIDATE_ARCHIVE_SHA256" \
@@ -3924,6 +3911,7 @@ run_focused_rust_tests() {
                 platform::linux::tests::r_s11e40_loginctl_property_parser_requires_exact_requested_rows
                 platform::linux::tests::r_s11e40_session_display_fallback_is_binary_owned
                 platform::linux::tests::r_s11e40_loginctl_child_excludes_inherited_environment
+                platform::linux::tests::another_login_does_not_take_the_place_of_the_controlled_desktop
             )
             source_fingerprints+=(scripts/test-linux-logind-session-selection.py)
         fi
@@ -4613,6 +4601,7 @@ run_focused_rust_tests() {
         bridge_mounts=(--mount "type=bind,source=$vendor/libc-0.2.171,target=/ipc-libc,readonly,bind-recursive=disabled")
         source_fingerprints=(Cargo.lock src/core_main.rs src/ipc/fs.rs src/ipc.rs src/ipc/auth.rs src/ipc/framed.rs src/ipc/main_config.rs libs/hbb_common/src/config.rs
             libs/hbb_common/src/bytes_codec.rs src/incoming_recording_status.rs src/ipc/recording_policy.rs
+            src/platform/linux/service_child_account.rs libs/hbb_common/src/platform/trusted_executable.rs
             scripts/verify-linux-service-password-ipc.py scripts/run-linux-ipc-parent-tests.py
             scripts/test-linux-ipc-parent.rs scripts/run-linux-ipc-listener-tests.py
             scripts/test-linux-ipc-listener.rs scripts/test-cli-option-read.rs scripts/test-linux-ipc-listener-barrier.c)
@@ -4652,7 +4641,6 @@ run_focused_rust_tests() {
             src/ipc/auth.rs
             src/ipc/uid_policy.rs
             scripts/test-linux-service-uid-policy.rs
-            src/platform/linux/service_child_process.rs
             scripts/test-linux-process-identity.rs
             scripts/test-linux-process-peer.c
             src/common.rs
@@ -4664,10 +4652,6 @@ run_focused_rust_tests() {
         )
         required_tests=(
             uid_policy::tests::test_service_peer_uid_policy
-            service_child_process::tests::live_and_signalled_children_require_a_join
-            service_child_process::tests::failed_exec_and_pre_exec_preserve_absence
-            service_child_process::tests::launch_is_counted_before_the_child_can_exec
-            service_child_process::tests::lost_wait_ownership_cannot_establish_absence
             uid_policy::tests::r_s11e60_linux_service_root_skips_both_uid_lookups
             uid_policy::tests::r_s11e60_linux_service_cached_negative_skips_fresh_uid_lookup
             uid_policy::tests::r_s11e60_linux_service_cache_match_requires_fresh_uid_authority
@@ -4684,7 +4668,6 @@ run_focused_rust_tests() {
             linux_process_identity_tests::kernel_role_argv_bounds_refuse_before_argument_allocation
             linux_process_identity_tests::kernel_process_identity_preserves_non_utf8_argv_bytes
             linux_process_identity_tests::kernel_role_environment_rejects_invalid_utf8_without_rewriting_values
-            linux_process_identity_tests::kernel_service_child_role_preserves_exact_argument_positions
             linux_process_identity_tests::kernel_role_environment_rejects_duplicate_keys
             linux_process_identity_tests::kernel_task_name_bytes_do_not_change_process_identity
         )
@@ -6976,6 +6959,7 @@ run_focused_rust_tests() {
                         [ "$(sha256sum "$test_executable" | cut -d " " -f 1)" = "$artifact_sha" ]
                         if [ "$HBB_LOGIND_NATIVE" -eq 1 ]; then
                             "$test_executable" platform::linux::tests::r_s11e40_ \
+                                platform::linux::tests::another_login_ \
                                 --color never --test-threads=1
                             [ "$(sha256sum "$test_executable" | cut -d " " -f 1)" = "$artifact_sha" ]
                         else
@@ -7831,8 +7815,8 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
             >"$native_output" 2>&1 \
             || { tail -c 65536 "$native_output" >&2; fail 'IPC parent native cases failed'; }
         [ "$(stat -c '%s' "$native_output")" -le 65536 ] \
-            && [ "$(grep -Fc 'LINUX_IPC_PARENT_CASE=pass ' "$native_output")" -eq 14 ] \
-            && [ "$(grep -Fxc "LINUX_IPC_PARENT_NATIVE=pass cases=14 artifact_sha256=$ipc_parent_sha receiver_uid=0 actors=4001,4002 source=production-functions installed=unexecuted cleanup=joined" "$native_output")" -eq 1 ] \
+            && [ "$(grep -Fc 'LINUX_IPC_PARENT_CASE=pass ' "$native_output")" -eq 15 ] \
+            && [ "$(grep -Fxc "LINUX_IPC_PARENT_NATIVE=pass cases=15 artifact_sha256=$ipc_parent_sha receiver_uid=0 actors=4001,4002 source=production-functions installed=unexecuted cleanup=joined" "$native_output")" -eq 1 ] \
             || fail 'IPC parent native inventory or cleanup differs'
         [ "$source_before" = "$source_archive_sha:$(cd "$source_root" && sha256sum "${source_fingerprints[@]}")" ] \
             || fail 'IPC parent production or fixture source changed'
@@ -7842,14 +7826,14 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
             >"$native_output" 2>&1 \
             || { tail -c 65536 "$native_output" >&2; fail 'IPC listener native cases failed'; }
         [ "$(stat -c '%s' "$native_output")" -le 65536 ] \
-            && [ "$(grep -Fc 'LINUX_IPC_LISTENER_CASE=pass ' "$native_output")" -eq 264 ] \
-            && [ "$(grep -Fxc "LINUX_IPC_LISTENER_NATIVE=pass cases=264 failures=0 artifact_sha256=$ipc_listener_sha cleanup=joined" "$native_output")" -eq 1 ] \
+            && [ "$(grep -Fc 'LINUX_IPC_LISTENER_CASE=pass ' "$native_output")" -eq 262 ] \
+            && [ "$(grep -Fxc "LINUX_IPC_LISTENER_NATIVE=pass cases=262 failures=0 artifact_sha256=$ipc_listener_sha cleanup=joined" "$native_output")" -eq 1 ] \
             || fail 'IPC listener native inventory or cleanup differs'
         cat "$native_output"
         stop_docker_authority
         umount "$sealed_root" || fail 'cannot retire IPC parent sealed inputs'
         SEALED_INPUTS_MOUNTED=0
-        printf 'LINUX_IPC_PARENT_VM=pass commit=%s tree=%s artifact_sha256=%s cases=14 vm_network=none source=readonly cleanup=joined\n' \
+        printf 'LINUX_IPC_PARENT_VM=pass commit=%s tree=%s artifact_sha256=%s cases=15 vm_network=none source=readonly cleanup=joined\n' \
             "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$ipc_parent_sha"
         return
     fi
@@ -8027,9 +8011,7 @@ PY
             || fail 'Linux kernel identity behavior differs'
         grep -Fxq 'LINUX_KERNEL_ENV=pass invalid_reads=2 snapshots_refused=2 controls=5 children=6 mutation=kernel-observed children_state=joined' "$output" \
             || fail 'Linux role environment validation differs'
-        grep -Fxq 'LINUX_KERNEL_CHILD_ROLE=pass cases=8 ordinary=1 empty_name=1 extra_empty=4 wrong_role=2 children=joined' "$output" \
-            || fail 'Linux supervisor child role argument positions differ'
-        grep -Fxq 'LINUX_KERNEL_ENV_DUP=pass duplicate_cases=10 healthy=2 children=12 entries=kernel-observed selected_only=true children_state=joined' "$output" \
+        grep -Fxq 'LINUX_KERNEL_ENV_DUP=pass duplicate_cases=5 healthy=1 children=6 entries=kernel-observed selected_only=true children_state=joined' "$output" \
             || fail 'Linux duplicate authority environment validation differs'
         grep -Fxq 'LINUX_KERNEL_COMM=pass cases=8 healthy=4 invalid_utf8=4 unicode_truncation=observed identity=preserved parent=preserved children=joined' "$output" \
             || fail 'Linux task-name encoding changed numeric process identity'
@@ -9019,7 +9001,7 @@ PY
         fi
         printf '%s\n' "${hbb_artifact_receipts[@]}"
         if [ "$HBB_LOGIND_NATIVE" -eq 1 ]; then
-            grep -E '^test platform::linux::tests::r_s11e40_.* \.\.\. ok$' "$output"
+            grep -E '^test platform::linux::tests::(r_s11e40|another_login)_.* \.\.\. ok$' "$output"
             cat "$native_output"
         fi
         if [ "$HBB_CONFIG_NATIVE" -eq 1 ]; then
@@ -9116,7 +9098,7 @@ PY
     elif [ "$MODE" = linux-service-uid-tests ]; then
         [ "$tests_passed" -eq "${#required_tests[@]}" ] \
             || fail "Linux UID-policy test count differs: $tests_passed"
-        printf 'LINUX_SERVICE_UID_VM=pass commit=%s tree=%s tests=%s artifact_sha256=%s target=linux-x86_64 scope=production-uid-policy-and-extracted-helper-selectors-and-kernel-identity-and-service-child-lifetime rust=1.75.0 edition=2021 devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
+        printf 'LINUX_SERVICE_UID_VM=pass commit=%s tree=%s tests=%s artifact_sha256=%s target=linux-x86_64 scope=production-uid-policy-and-extracted-helper-selectors-and-kernel-identity rust=1.75.0 edition=2021 devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
             "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
             "$uid_test_artifact_sha" "$image_index" "$image_config"
     else
@@ -14576,7 +14558,7 @@ run_flutter_peer_presentation() {
 
     if [ "$FLUTTER_INSTALLED_SETTINGS" -ne 0 ]; then
         settings_mode=--run
-        [ "$FLUTTER_INSTALLED_SETTINGS" -ne 2 ] || settings_mode=--run-uncertain
+        [ "$FLUTTER_INSTALLED_SETTINGS" -ne 2 ] || settings_mode=--run-superseded
         [ "$FLUTTER_INSTALLED_SETTINGS" -ne 3 ] || settings_mode=--run-admin-failure
         [ "$FLUTTER_INSTALLED_SETTINGS" -ne 5 ] || settings_mode=--run-concurrent-stop
         [ "$FLUTTER_INSTALLED_SETTINGS" -ne 6 ] || settings_mode=--run-package

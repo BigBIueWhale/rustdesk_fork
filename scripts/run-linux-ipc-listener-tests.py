@@ -117,7 +117,8 @@ def build():
         admission = ipc.item('enum', name)
         start = ipc.all().require(('enum', name), 'admission result', unique=True)
         transport += ipc.text[ipc.tokens[start].offset:ipc.tokens[admission.end].offset + 1] + '\n'
-    transport += function(ipc, 'next_service_ipc_connection')
+    # Linux definitions come first. The macOS ones differ in their listeners.
+    transport += function(ipc, 'next_service_ipc_connection', index=0)
     transport += function(ipc, 'next_main_ipc_event')
     transport += function(ipc, 'next_sensitive_main_listener_event', index=0)
     transport += function(ipc, 'next_windows_service_main_ipc_event')
@@ -453,8 +454,7 @@ def native(expected_sha, barrier_sha):
                 record(f'{action}-{uid}', result.returncode == 0
                        and result.stdout == f'OK {action} uid={uid} cleanup=joined\n', result)
                 postfixes = ('_password', '') if prefix else (
-                    ('_service_credential', '_service_password', '_service')
-                    if uid == 0 else ('_password', '', '_url'))
+                    ('_service_password', '_service') if uid == 0 else ('_password', ''))
                 for postfix in postfixes:
                     path(postfix, uid).unlink(missing_ok=True)
         for scenario in ('backlog', 'sparse', 'cancel', 'completion', 'shutdown'):
@@ -465,7 +465,7 @@ def native(expected_sha, barrier_sha):
             for postfix in ('', '_password'):
                 path(postfix, uid).unlink(missing_ok=True)
 
-    for postfix in ('_password', '_service_password', '_service_credential', ''):
+    for postfix in ('_password', '_service_password', ''):
         uid = 4001 if postfix == '_password' else 0
         endpoint = path(postfix, uid)
         child = subprocess.Popen(**command('listen', postfix, uid), stdin=subprocess.PIPE,
@@ -493,7 +493,7 @@ def native(expected_sha, barrier_sha):
 
     # Same executable, different UID: observe real accepted connections and EOF,
     # so refusal cannot pass merely because the foreign listener never started.
-    for postfix in ('_service', '_service_password', '_service_credential'):
+    for postfix in ('_service', '_service_password'):
         endpoint = path(postfix)
         parents[0].chmod(0o733)
         child = subprocess.Popen(**command('listen-wrong-uid', postfix, 4001),
@@ -703,7 +703,7 @@ def native(expected_sha, barrier_sha):
     for schedule, postfix, uid in schedules:
         endpoint = path(postfix, uid)
         label = postfix if schedule == 'unlink' else schedule + '-' + postfix
-        other_postfix = '_service_credential' if uid == 0 else ''
+        other_postfix = '_service' if uid == 0 else ''
         other_endpoint = path(other_postfix, uid)
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stale:
             stale.bind(str(endpoint))
@@ -1053,9 +1053,13 @@ def native(expected_sha, barrier_sha):
             passed = True
             for action in ('probe', 'try-start'):
                 result = check('_password', 4001, action)
-                expected = ('Failed to canonicalize peer executable path' if kind == 'deleted'
-                            else 'Failed to read peer executable link')
-                passed = passed and result.returncode == 3 and expected in result.stderr
+                # Its path no longer names our program, so it is a stranger's listener that stays.
+                if kind == 'deleted':
+                    passed = passed and (result.returncode == 4 if action == 'probe' else
+                                         result.returncode == 3 and 'ipc listener is active' in result.stderr)
+                else:
+                    passed = passed and (result.returncode == 3
+                                         and 'Failed to read peer executable link' in result.stderr)
                 passed = passed and endpoint.exists() and endpoint.lstat().st_ino == before.st_ino
             record('identity-unavailable-' + kind, passed, result)
         finally:
@@ -1174,8 +1178,8 @@ def native(expected_sha, barrier_sha):
     require(sha(probe) == expected_sha and sha(artifact) == expected_sha, 'artifact changed')
     require(sha(barrier) == barrier_sha, 'barrier changed')
     probe.unlink(); barrier.unlink(); work.rmdir()
-    require(len(cases) == 264, 'case inventory differs')
-    print(f'LINUX_IPC_LISTENER_NATIVE={"fail" if failures else "pass"} cases=264 failures={len(failures)} '
+    require(len(cases) == 262, 'case inventory differs')
+    print(f'LINUX_IPC_LISTENER_NATIVE={"fail" if failures else "pass"} cases=262 failures={len(failures)} '
           f'artifact_sha256={expected_sha} cleanup=joined', flush=True)
     require(not failures, 'listener failures: ' + ','.join(failures))
 

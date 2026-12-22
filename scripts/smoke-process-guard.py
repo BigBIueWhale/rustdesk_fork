@@ -142,93 +142,6 @@ def wait_server(pid, expected_start, executable_path):
     fail("server did not reach the exact executable and neutral-argv role identity")
 
 
-def service_server_authority_matches(
-    pid, expected_start, expected_metadata, expected_parent, expected_generation
-):
-    if not server_identity_matches(
-        pid,
-        expected_start,
-        expected_metadata,
-        True,
-    ):
-        return False
-    try:
-        with open("/proc/{}/status".format(pid), "r", encoding="ascii") as stream:
-            status = {
-                line.split(":", 1)[0]: line.split(":", 1)[1].strip()
-                for line in stream
-                if ":" in line
-            }
-        with open("/proc/{}/environ".format(pid), "rb") as stream:
-            raw_environment = stream.read(MAX_CMDLINE_BYTES + 1)
-    except OSError as error:
-        if process_entry_vanished(error):
-            return False
-        fail("cannot inspect service-owned smoke server authority: {}".format(error))
-    if len(raw_environment) > MAX_CMDLINE_BYTES:
-        fail("service-owned smoke server environment exceeds the proof bound")
-    environment = [entry for entry in raw_environment.split(b"\0") if entry]
-    if status.get("PPid") != str(expected_parent):
-        return False
-    if status.get("Uid", "").split() != ["0"] * 4 or status.get("NoNewPrivs") != "1":
-        return False
-    for capability_set in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"):
-        if int(status.get(capability_set, "1"), 16) != 0:
-            return False
-    expected_entries = {
-        "RUSTDESK_SERVICE_OWNED_SERVER_LAUNCH_PARENT={}".format(expected_parent).encode("ascii"),
-        b"RUSTDESK_SERVICE_OWNED_SERVER_GENERATION=" + expected_generation,
-    }
-    if not expected_entries.issubset(set(environment)):
-        return False
-    matching_generations = [
-        entry
-        for entry in environment
-        if entry.startswith(b"RUSTDESK_SERVICE_OWNED_SERVER_GENERATION=")
-    ]
-    if matching_generations != [
-        b"RUSTDESK_SERVICE_OWNED_SERVER_GENERATION=" + expected_generation
-    ]:
-        return False
-    final_identity = read_process_identity(pid)
-    return final_identity is not None and final_identity[1] == expected_start
-
-
-def wait_service_server(pid, expected_start, executable_path, expected_parent, generation):
-    try:
-        canonical_generation = str(uuid.UUID(generation))
-    except (ValueError, AttributeError):
-        fail("service-owned smoke generation is not a UUID")
-    if canonical_generation != generation:
-        fail("service-owned smoke generation is not canonical")
-    expected = expected_executable_metadata(executable_path)
-    generation_bytes = generation.encode("ascii")
-    deadline = time.monotonic() + READY_WAIT_SECONDS
-    while time.monotonic() < deadline:
-        if service_server_authority_matches(
-            pid,
-            expected_start,
-            expected,
-            expected_parent,
-            generation_bytes,
-        ):
-            print(
-                "SMOKE_SERVICE_SERVER_IDENTITY_OK pid={} exe_dev={} exe_ino={} "
-                "argv0={} role={} marker={} generation={}".format(
-                    pid,
-                    expected.st_dev,
-                    expected.st_ino,
-                    NEUTRAL_ARGV0.decode("ascii"),
-                    SERVER_ROLE.decode("ascii"),
-                    SERVICE_OWNED_ROLE.decode("ascii"),
-                    generation,
-                )
-            )
-            return
-        time.sleep(IDENTITY_POLL_INTERVAL_SECONDS)
-    fail("service-owned server did not reach its exact executable, role, and launch authority")
-
-
 def self_test():
     ordinary = [NEUTRAL_ARGV0, SERVER_ROLE]
     service_owned = ordinary + [SERVICE_OWNED_ROLE]
@@ -260,12 +173,6 @@ def parse_args(argv):
     server.add_argument("pid")
     server.add_argument("start")
     server.add_argument("executable")
-    service_server = commands.add_parser("wait-service-server")
-    service_server.add_argument("pid")
-    service_server.add_argument("start")
-    service_server.add_argument("executable")
-    service_server.add_argument("parent")
-    service_server.add_argument("generation")
     commands.add_parser("self-test")
     return parser.parse_args(argv)
 
@@ -277,14 +184,6 @@ def main(argv):
             parse_positive_integer(args.pid, "pid"),
             parse_positive_integer(args.start, "start identity"),
             args.executable,
-        )
-    elif args.command == "wait-service-server":
-        wait_service_server(
-            parse_positive_integer(args.pid, "pid"),
-            parse_positive_integer(args.start, "start identity"),
-            args.executable,
-            parse_positive_integer(args.parent, "launch parent"),
-            args.generation,
         )
     elif args.command == "self-test":
         self_test()

@@ -1,9 +1,9 @@
 use super::{
-    ipc_auth, Config, Connection, LinuxServiceAction, MainIpcRequest, MainIpcResponse,
-    ServiceIpcRequest, ServiceIpcResponse, SERVICE_IPC_REQUEST_TIMEOUT_MS,
+    ipc_auth, Config, Connection, LinuxServiceAction, ServiceIpcRequest, ServiceIpcResponse,
+    SERVICE_IPC_REQUEST_TIMEOUT_MS,
 };
 use crate::incoming_recording_status::{IncomingRecordingSetting, RecordingSettingChange, RecordingSettingOutcome};
-use hbb_common::{anyhow::anyhow, bail, config, log, tokio, uuid::Uuid, ResultType};
+use hbb_common::{bail, config, log, tokio, uuid::Uuid, ResultType};
 use std::{
     collections::VecDeque,
     os::fd::{AsRawFd, BorrowedFd, OwnedFd},
@@ -15,8 +15,7 @@ use tokio::sync::Semaphore;
 
 static WRITER: OnceLock<Arc<Semaphore>> = OnceLock::new();
 static OPERATIONS: Mutex<VecDeque<Operation>> = Mutex::new(VecDeque::new());
-static REFRESH: Semaphore = Semaphore::const_new(1);
-// A service child obtains the policy from its exact root parent.
+// A service child takes the policy from its supervisor's channel before capture.
 // Zero is unavailable, one is disabled, and two is enabled.
 static RUNTIME_POLICY: AtomicU8 = AtomicU8::new(0);
 
@@ -131,32 +130,14 @@ pub(super) async fn read_service_setting() -> ServiceIpcResponse {
     ServiceIpcResponse::IncomingRecordingSetting(IncomingRecordingSetting { enabled, pending: false })
 }
 
-fn require_supervisor() -> ResultType<()> {
+pub(super) fn require_supervisor() -> ResultType<()> {
     if unsafe { hbb_common::libc::geteuid() } != 0
         || crate::common::current_service_supervisor_role()
             != crate::common::ServiceSupervisorRole::Exact
     {
-        bail!("Incoming recording policy requires the root service supervisor");
+        bail!("Service-owned state requires the root service supervisor");
     }
     Ok(())
-}
-
-pub(super) async fn read_service_policy() -> ServiceIpcResponse {
-    let enabled = match tokio::task::spawn_blocking(|| {
-        require_supervisor()?;
-        Config::read_incoming_recording_enabled()
-    }).await {
-        Ok(Ok(enabled)) => Some(enabled),
-        Ok(Err(err)) => {
-            log::warn!("Incoming recording policy is unavailable: {err}");
-            None
-        }
-        Err(err) => {
-            log::error!("Incoming recording policy reader failed: {err}");
-            None
-        }
-    };
-    ServiceIpcResponse::IncomingRecordingPolicy { enabled }
 }
 
 fn commit_policy(
@@ -252,25 +233,31 @@ pub(super) async fn set_service_policy(
     // The transaction owns both persistence and child convergence. Other writers
     // remain excluded until both finish, including after the requester disconnects.
     let _permit = permit;
-    let outcome = match tokio::task::spawn_blocking(move || commit_policy(peer, requester, enabled)).await {
-        Ok(Ok(RecordingPolicyOutcome::Applied { enabled })) => {
-            match converge_service_policy(enabled).await {
-                Ok(()) => RecordingPolicyOutcome::Applied { enabled },
+    let committed =
+        match tokio::task::spawn_blocking(move || commit_policy(peer, requester, enabled)).await {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(err)) => {
+                log::warn!("Incoming recording policy change failed: {err}");
+                RecordingPolicyOutcome::Failed
+            }
+            Err(err) => {
+                log::error!("Incoming recording policy writer failed: {err}");
+                RecordingPolicyOutcome::Uncertain
+            }
+        };
+    let outcome = match committed {
+        // An uncertain result may still have changed the stored policy, so the child is
+        // brought in line with whatever is stored.
+        outcome @ (RecordingPolicyOutcome::Applied { .. } | RecordingPolicyOutcome::Uncertain) => {
+            match super::update_linux_service_child().await {
+                Ok(()) => outcome,
                 Err(err) => {
                     log::error!("Incoming recording was saved but child convergence is uncertain: {err}");
                     RecordingPolicyOutcome::Uncertain
                 }
             }
         }
-        Ok(Ok(outcome)) => outcome,
-        Ok(Err(err)) => {
-            log::warn!("Incoming recording policy change failed: {err}");
-            RecordingPolicyOutcome::Failed
-        }
-        Err(err) => {
-            log::error!("Incoming recording policy writer failed: {err}");
-            RecordingPolicyOutcome::Uncertain
-        }
+        refused => refused,
     };
     let status = RecordingOperationStatus::Complete(outcome);
     if let Some(operation) = OPERATIONS.lock().unwrap().iter_mut().find(|operation| operation.id == id) {
@@ -282,93 +269,10 @@ pub(super) async fn set_service_policy(
     change_response(status)
 }
 
-pub(crate) async fn refresh_for_server() -> ResultType<()> {
-    if !crate::common::is_service_owned_server_process() {
-        bail!("Recording policy replication requires a service-owned server");
-    }
-    // Serialize the entire read/publication, so an older reply cannot replace a
-    // newer policy. Waiting for the slot shares the same bounded read deadline.
-    tokio::time::timeout(Duration::from_millis(SERVICE_IPC_REQUEST_TIMEOUT_MS), async {
-        let _permit = REFRESH.acquire().await?;
-        refresh_from_parent().await
-    }).await?
-}
-
-/// Learns the setting when a service child starts. Neither the login nor the picture waits for it:
-/// if the root service does not answer at once, nothing is recorded until it does.
-pub(crate) async fn obtain_for_server() {
-    let Err(err) = refresh_for_server().await else {
-        return;
-    };
-    log::error!("The recording setting is not available, nothing is recorded until it is: {err}");
-    tokio::spawn(async {
-        let shutdown = crate::server::shutdown_token();
-        let mut pause = Duration::from_secs(1);
-        loop {
-            tokio::select! {
-                _ = shutdown.cancelled() => return,
-                _ = tokio::time::sleep(pause) => {}
-            }
-            match refresh_for_server().await {
-                Ok(()) => {
-                    log::info!("The recording setting is available");
-                    return;
-                }
-                Err(err) => log::debug!("The recording setting is still not available: {err}"),
-            }
-            pause = (pause * 2).min(Duration::from_secs(60));
-        }
-    });
-}
-
-async fn refresh_from_parent() -> ResultType<()> {
-    let mut stream = super::connect_service(SERVICE_IPC_REQUEST_TIMEOUT_MS).await?;
-    let parent = super::authenticate_linux_service_owned_password_parent(
-        stream.inner.get_ref(), crate::POSTFIX_SERVICE,
-    )?;
-    stream.send_service_request_timeout(
-        &ServiceIpcRequest::IncomingRecordingPolicy {}, SERVICE_IPC_REQUEST_TIMEOUT_MS,
-    ).await?;
-    let response = stream.next_service_response_timeout(SERVICE_IPC_REQUEST_TIMEOUT_MS).await?;
-    let current_parent = super::authenticate_linux_service_owned_password_parent(
-        stream.inner.get_ref(), crate::POSTFIX_SERVICE,
-    )?;
-    if parent != current_parent {
-        bail!("Recording policy parent changed during replication");
-    }
-    let Some(ServiceIpcResponse::IncomingRecordingPolicy { enabled: Some(enabled) }) = response else {
-        return Err(anyhow!("The service did not provide an incoming recording policy"));
-    };
+/// Put the supervisor's policy in use in this service child. The supervisor sends it with the first
+/// state and after every change, so the child never asks for it.
+pub(super) fn install_for_server(enabled: bool) {
     RUNTIME_POLICY.store(if enabled { 2 } else { 1 }, Ordering::Release);
-    Ok(())
-}
-
-async fn converge_service_policy(enabled: bool) -> ResultType<()> {
-    require_supervisor()?;
-    if crate::platform::linux::service_owned_children_are_absent()? {
-        // Every later child must bootstrap the already committed service value.
-        return Ok(());
-    }
-    let uid = tokio::task::spawn_blocking(super::user_main_ipc_server_uid).await??;
-    let mut stream = super::connect_for_uid(SERVICE_IPC_REQUEST_TIMEOUT_MS, uid, "").await?;
-    let child = super::authenticate_linux_service_owned_main_server(&stream)?;
-    stream.send_main_request_timeout(
-        &MainIpcRequest::StatusSnapshot, SERVICE_IPC_REQUEST_TIMEOUT_MS,
-    ).await?;
-    let response = stream.next_main_response_timeout(SERVICE_IPC_REQUEST_TIMEOUT_MS).await?;
-    if super::authenticate_linux_service_owned_main_server(&stream)? != child {
-        bail!("Recording policy child changed during convergence");
-    }
-    let Some(MainIpcResponse::StatusSnapshot(snapshot)) = response else {
-        bail!("Recording policy child did not confirm its effective state");
-    };
-    let options = snapshot.options.into_map()?;
-    let value = options.get(config::keys::OPTION_ALLOW_AUTO_RECORD_INCOMING)
-        .ok_or_else(|| anyhow!("Recording policy is missing from child status"))?;
-    if config::option2bool(config::keys::OPTION_ALLOW_AUTO_RECORD_INCOMING, value) != enabled {
-        bail!("Recording policy child has not adopted the committed state");
-    }
-    Ok(())
 }
 
 pub(crate) fn enabled_for_server() -> ResultType<bool> {
@@ -469,6 +373,7 @@ where
 mod tests {
     use super::*;
     use super::super::ConnectionTmpl;
+    use hbb_common::anyhow::anyhow;
 
     #[tokio::test]
     async fn policy_wire_accepts_only_the_closed_operation_and_outcome() {
@@ -487,7 +392,7 @@ mod tests {
         for invalid in [
             serde_json::json!({"t": "SetIncomingRecordingPolicy", "enabled": "Y"}),
             serde_json::json!({"t": "SetIncomingRecordingPolicy", "enabled": true, "key": "password"}),
-            serde_json::json!({"t": "IncomingRecordingPolicy", "enabled": true}),
+            serde_json::json!({"t": "IncomingRecordingPolicy"}),
             serde_json::json!({"t": "SetOption", "key": "allow-auto-record-incoming", "value": "Y"}),
         ] {
             sender.send_json_timeout(&invalid, 1000).await.unwrap();
@@ -647,14 +552,11 @@ mod tests {
     async fn ordinary_process_cannot_act_as_policy_supervisor_or_replica() {
         assert_ne!(unsafe { hbb_common::libc::geteuid() }, 0);
         assert!(require_supervisor().is_err());
-        assert!(matches!(read_service_policy().await,
-            ServiceIpcResponse::IncomingRecordingPolicy { enabled: None }));
         let (peer, _other) = std::os::unix::net::UnixStream::pair().unwrap();
         let peer = OwnedFd::from(peer);
         assert!(authenticate_requester(&peer).is_err());
         assert!(matches!(read_service_setting().await,
             ServiceIpcResponse::IncomingRecordingSetting(IncomingRecordingSetting { enabled: None, pending: false })));
-        assert!(refresh_for_server().await.is_err());
     }
 
     #[test]

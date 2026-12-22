@@ -107,8 +107,8 @@ directions.
 - On Linux every server process opens port 21118 itself (`direct_server` in `src/direct_service.rs`). While one follows
   another, as at the change from the login screen to the desktop, viewers are refused and any local account can take the
   port. The service should hold the socket and hand it over. The server process closes every descriptor except its program
-  and the socket pair over which it reports to the service (`ServiceChildBootstrap` in `src/platform/linux.rs`); that pair can
-  carry the listener. Without a password nothing may listen, so the service has to open and close the port with the
+  and the socket to the service, its standard input (`src/platform/linux/service_child.rs`); that socket can carry the
+  listener. Without a password nothing may listen, so the service has to open and close the port with the
   password. The counts of wrong passwords (`GUESSES`) also end with the process, and each address gets its five free ones
   again.
 - A dead tunnel keeps its place for a minute or longer. `TCP_USER_TIMEOUT` on the accepted socket would bound that.
@@ -328,6 +328,19 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 - Ordinary desktops of Debian and Ubuntu with GDM, LightDM or SDDM and Xorg. A session for which the system names no display is
   found through its X server. (tested; used with LightDM)
+- A changed password is in use within 4 seconds, also when an intruder with the old one stops the server process or removes its
+  sockets: a server process that does not confirm the change is replaced. (tested with real processes of one account; an
+  installed service has not run with this)
+- When the login manager answers late, everything stays as it was. Without somebody at the screen, the desktop that is
+  controlled stays when another account logs in through xrdp or VNC, and only its user can change the password and the
+  recording in the program. It also stays behind a text console where nobody has logged in. (tested)
+- The server process starts as root and gives root up as its first step. Programs of the desktop's user cannot stop it before
+  that, which would have held up the service for good. Stopped later, it goes on after ten seconds. (tested as root with a
+  second account; an installed service has not run with this)
+- Root can always change the password, also while somebody holds every other place with prompts that he does not answer.
+  (tested for the places, not with real prompts)
+- A user without a home folder can be controlled; his settings are not kept. (type check only)
+- The kernel ends the server process when the service ends, however that happens. (tested)
 - The settings are found and saved when the home folder or `~/.config` is a link to another disk. A folder that cannot be
   synchronized gives an entry in the log; the settings count as saved. (tested)
 - Neither the unit nor the service takes rights from the owner's programs: `sudo`, mounts, network tools and services work in
@@ -341,14 +354,14 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 **Open.**
 
-- The service leaves a record of its child in `/run/rustdesk/service-child.record`. If another process gets the same number in
-  the same boot, the service refuses to start until a restart or until the file is deleted.
 - A settings *file* that is itself a link is still refused; a linked folder on the way to it is followed.
-- When a slow computer does not answer `loginctl` within a second, the server process and with it the connection end.
 - Hiding the wallpaper works by tests only, on GNOME and Xfce. After a crash it stays hidden until the next session.
 - Services that are installed and flooded by another account: the test exists (`--linux-service-owner-access-tests`) and has
   not run.
 - A program of the desktop's own account can occupy the places of the settings sockets. That does not affect a login.
+- When a desktop ends, another account can take the number of its X display. Until the service notices, within a second or
+  two, the server process could connect there and show that account's desktop.
+- SysV, runit and the manual supervisor have no test that a command can start.
 - Without a graphics driver, Mesa before 23.2 can crash a viewer with two windows. That is a fault of Mesa and is not worked
   around.
 

@@ -16,6 +16,11 @@ readonly FLUTTER_ROOT=$1
 readonly EXPECTED_VERSION=$2
 readonly EXPECTED_LOCK_SHA256=$3
 
+# Every builder comes through here. Flutter takes its engine from the server that this variable names.
+case "${FLUTTER_STORAGE_BASE_URL-unset}" in
+    unset|file:///flutter-storage) ;;
+    *) fail 'FLUTTER_STORAGE_BASE_URL must not redirect the Flutter engine' ;;
+esac
 case "$FLUTTER_ROOT" in
     /*) ;;
     *) fail 'Flutter root must be absolute' ;;

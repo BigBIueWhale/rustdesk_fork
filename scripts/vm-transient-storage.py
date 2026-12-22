@@ -170,6 +170,14 @@ def storage_limits(profile, memory_mib):
     if profile in ('xrandr-acquisition', 'pake-timing', 'pake-allocation'):
         require(memory_mib == 4096, f'{profile} requires its 4 GiB guest')
         return 6 * GIB, 4 * GIB
+    if profile == 'gradle-discovery':
+        require(memory_mib == 6144, 'Gradle discovery requires its 6 GiB guest')
+        # Builder image 2, SDK copies 2, toolchains 4, Gradle home 4 and build outputs 1 GiB.
+        return 18 * GIB, 16 * GIB
+    if profile == 'engine-sources':
+        require(memory_mib == 4096, 'engine source acquisition requires its 4 GiB guest')
+        # Five stages leave their data in one overlay; the graph alone unpacks about 4 GiB.
+        return 16 * GIB, 14 * GIB
     require(profile == 'standard', 'unknown VM storage profile')
     return SCRATCH_LIMIT, 8 * GIB
 
@@ -1210,7 +1218,8 @@ def main():
                                  'linux-service-receiver', 'linux-flutter-build', 'linux-flutter-replay', 'installer-package',
                                  'linux-flutter-engine-prepare', 'linux-flutter-engine-build',
                                  'android-storage-key', 'android-app', 'android-replay', 'linux-flutter-suspend', 'media-kernel-tests', 'media-nokhwa',
-                                 'debian-package-tests', 'protobuf-parser', 'tcp-key-transition'),
+                                 'debian-package-tests', 'protobuf-parser', 'tcp-key-transition',
+                                 'gradle-discovery', 'engine-sources'),
                         default='standard')
     parser.add_argument('--ticket')
     parser.add_argument('--ticket-fd', type=int)

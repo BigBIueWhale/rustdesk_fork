@@ -1176,7 +1176,7 @@ if [ "$FLUTTER_PEER_CANDIDATE" -eq 1 ]; then
     FLUTTER_PEER_FLUTTER_SIZE=$SIZE_FLUTTER_PRESENTATION_CANDIDATE
     FLUTTER_PEER_PUB_CACHE_ROOT=$FLUTTER_PEER_CANDIDATE_PUB_CACHE
 fi
-if [ "$MODE" = flutter-model-tests ]; then
+if [ "$MODE" = flutter-model-tests ] || [ "$MODE" = android-rust-lifecycle-tests ]; then
     SEALED_INPUT_ROOT=$INPUT_CHECKOUT/online
 elif [ "$MODE" = android-peer-build ]; then
     SEALED_INPUT_ROOT=$ONLINE_INPUTS
@@ -3650,16 +3650,16 @@ elif [ "$MODE" = android-rust-lifecycle-tests ]; then
         "$DEV_CHECK_IMAGE_ARCHIVE:$SIZE_DEV_CHECK_IMAGE_ARCHIVE:$SHA256_DEV_CHECK_IMAGE_ARCHIVE"
         "$VIRTIOFSD_PACKAGE:$SIZE_VERIFIER_VM_VIRTIOFSD_PACKAGE:$SHA256_VERIFIER_VM_VIRTIOFSD_PACKAGE"
     )
-    rust_lifecycle_dirs=("$ONLINE_INPUTS" "$CARGO_VENDOR_ROOT")
+    rust_lifecycle_dirs=("$SEALED_INPUT_ROOT" "$ONLINE_INPUTS" "$CARGO_VENDOR_ROOT")
     rust_lifecycle_files=()
     if [[ "$RUST_TEST_PROFILE" = integration || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack ]]; then
         rust_lifecycle_inputs+=(
             "$RUST_TEST_ARCHIVE:$SIZE_RUST_1_75:$SHA256_RUST_1_75"
-            "$FLUTTER_TEST_ARCHIVE:$SIZE_FLUTTER_3_24_5:$SHA256_FLUTTER_3_24_5"
+            "$FLUTTER_MODEL_ARCHIVE:$SIZE_FLUTTER_PRESENTATION_CANDIDATE:$SHA256_FLUTTER_PRESENTATION_CANDIDATE"
             "$LLVM_TEST_ARCHIVE:$SIZE_LLVM_15_0_6:$SHA256_LLVM_15_0_6"
             "$DEB_BUILDER_ARCHIVE:$DEB_BUILDER_IMAGE_ARCHIVE_SIZE:$SHA256_DEB_BUILDER_IMAGE_ARCHIVE"
         )
-        rust_lifecycle_dirs+=("$PUB_CACHE_ROOT")
+        rust_lifecycle_dirs+=("$FLUTTER_PEER_CANDIDATE_ROOT" "$FLUTTER_MODEL_PUB_ROOT" "$FLUTTER_MODEL_PUB_CACHE")
     fi
     for input in "${rust_lifecycle_inputs[@]}"; do
         path=${input%%:*}
@@ -3693,10 +3693,10 @@ elif [ "$MODE" = android-rust-lifecycle-tests ]; then
              "$HOST_UID:$HOST_GID:500" ] \
         || fail 'sealed Cargo vendor root metadata differs'
     if [[ "$RUST_TEST_PROFILE" = integration || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack ]]; then
-        [ -d "$PUB_CACHE_ROOT" ] && [ ! -L "$PUB_CACHE_ROOT" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$PUB_CACHE_ROOT")" = \
+        [ -d "$FLUTTER_MODEL_PUB_CACHE" ] && [ ! -L "$FLUTTER_MODEL_PUB_CACHE" ] \
+            && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$FLUTTER_MODEL_PUB_CACHE")" = \
                  "$HOST_UID:$HOST_GID:500" ] \
-            || fail 'sealed Pub-cache root metadata differs'
+            || fail "sealed Pub cache is absent or its metadata differs: $FLUTTER_MODEL_PUB_CACHE"
     fi
 elif [ "$MODE" = android-rust-target-check ]; then
     [ -d "$ONLINE_INPUTS" ] && [ ! -L "$ONLINE_INPUTS" ] \
@@ -8362,7 +8362,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = file
         && [ "$(/usr/bin/grep -Fc 'FILE_RECEIVE_PARENT_BRIDGE=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'file-receive generated Rust bridge binding differs'
     require_exact_fixed_receipt \
-        "ANDROID_RUST_FRB=pass flutter=3.24.5 rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
+        "ANDROID_RUST_FRB=pass flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
         'file-receive fresh bridge generation'
     require_exact_fixed_receipt \
         "FILE_RECEIVE_PARENT_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=44 target=linux-x86_64 scope=complete-parent-file-receive-callers rust=1.75.0 features=linux-pkg-config,flutter vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
@@ -8389,7 +8389,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = cm-d
         && [ "$(/usr/bin/grep -Fc 'CM_DURATION_BRIDGE=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'CM duration generated bridge binding differs'
     require_exact_fixed_receipt \
-        "ANDROID_RUST_FRB=pass flutter=3.24.5 rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
+        "ANDROID_RUST_FRB=pass flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
         'CM duration fresh bridge generation'
     require_exact_fixed_receipt \
         'CM_DURATION_BRIDGE_STORAGE=pass tools=retired builder_image=absent trim=guest-root-only' \
@@ -8413,7 +8413,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = cm-f
         && [ "$(/usr/bin/grep -Fc 'CM_FILE_LOG_BRIDGE=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'CM file log generated bridge binding differs'
     require_exact_fixed_receipt \
-        "ANDROID_RUST_FRB=pass flutter=3.24.5 rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
+        "ANDROID_RUST_FRB=pass flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
         'CM file log fresh bridge generation'
     require_exact_fixed_receipt \
         'CM_FILE_LOG_BRIDGE_STORAGE=pass tools=retired builder_image=absent trim=guest-root-only' \
@@ -8437,7 +8437,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = idle
         && [ "$(/usr/bin/grep -Fc 'IDLE_TIMEOUT_BRIDGE=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'Idle timeout generated bridge binding differs'
     require_exact_fixed_receipt \
-        "ANDROID_RUST_FRB=pass flutter=3.24.5 rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
+        "ANDROID_RUST_FRB=pass flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
         'Idle timeout fresh bridge generation'
     require_exact_fixed_receipt \
         'IDLE_TIMEOUT_BRIDGE_STORAGE=pass tools=retired builder_image=absent trim=guest-root-only' \
@@ -8461,7 +8461,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = cm-r
         && [ "$(/usr/bin/grep -Fc 'CM_READ_TICK_BRIDGE=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'CM read tick generated bridge binding differs'
     require_exact_fixed_receipt \
-        "ANDROID_RUST_FRB=pass flutter=3.24.5 rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
+        "ANDROID_RUST_FRB=pass flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
         'CM read tick fresh bridge generation'
     require_exact_fixed_receipt \
         'CM_READ_TICK_BRIDGE_STORAGE=pass tools=retired builder_image=absent trim=guest-root-only' \
@@ -8485,7 +8485,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = andr
         && [ "$(/usr/bin/grep -Fc 'ANDROID_CLIENT_DRAIN_BRIDGE=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'Android client drain generated bridge binding differs'
     require_exact_fixed_receipt \
-        "ANDROID_RUST_FRB=pass flutter=3.24.5 rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
+        "ANDROID_RUST_FRB=pass flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
         'Android client drain fresh bridge generation'
     require_exact_fixed_receipt \
         'ANDROID_CLIENT_DRAIN_BRIDGE_STORAGE=pass tools=retired builder_image=absent trim=guest-root-only' \
@@ -8506,7 +8506,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = loca
         "LOCAL_FILE_LISTING_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=5 target=linux-x86_64 scope=generated-dart-api-to-complete-rust-cdylib rust=1.75.0 features=linux-pkg-config,flutter vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
         'local file-listing complete library and generated Dart API result'
     require_exact_fixed_receipt \
-        'LOCAL_FILE_LISTING_DART_BUILD=pass compiler=flutter-3.24.5 format=aot-executable generated_api=exact source=exact-pushed' \
+        "LOCAL_FILE_LISTING_DART_BUILD=pass compiler=flutter-$FLUTTER_PRESENTATION_CANDIDATE_VERSION format=aot-executable generated_api=exact source=exact-pushed" \
         'local file-listing generated Dart consumer compilation'
     require_exact_fixed_receipt \
         'LOCAL_FILE_LISTING_DART=pass cases=5 exports=2 native_errors=8 recovery=pass fixtures=retired' \
@@ -8519,7 +8519,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = loca
         && [ "$(/usr/bin/grep -Fc 'LOCAL_FILE_LISTING_BRIDGE=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'local file-listing generated bridge binding differs'
     require_exact_fixed_receipt \
-        "ANDROID_RUST_FRB=pass flutter=3.24.5 rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
+        "ANDROID_RUST_FRB=pass flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
         'local file-listing fresh bridge generation'
     require_exact_fixed_receipt \
         'LOCAL_FILE_LISTING_BRIDGE_STORAGE=pass tools=retired builder_image=absent trim=guest-root-only' \
@@ -8546,7 +8546,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = view
         && [ "$(/usr/bin/grep -Fc 'VIEWER_RESUME_BRIDGE=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'viewer resume generated bridge binding differs'
     require_exact_fixed_receipt \
-        "ANDROID_RUST_FRB=pass flutter=3.24.5 rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
+        "ANDROID_RUST_FRB=pass flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
         'viewer resume fresh bridge generation'
     require_exact_fixed_receipt \
         'VIEWER_RESUME_BRIDGE_STORAGE=pass tools=retired builder_image=absent trim=guest-root-only' \
@@ -8570,7 +8570,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = remo
         && [ "$(/usr/bin/grep -Fc 'REMOTE_RESTART_BRIDGE=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'remote restart generated bridge binding differs'
     require_exact_fixed_receipt \
-        "ANDROID_RUST_FRB=pass flutter=3.24.5 rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
+        "ANDROID_RUST_FRB=pass flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
         'remote restart fresh bridge generation'
     require_exact_fixed_receipt \
         'REMOTE_RESTART_BRIDGE_STORAGE=pass tools=retired builder_image=absent trim=guest-root-only' \
@@ -8594,7 +8594,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = view
         && [ "$(/usr/bin/grep -Fc 'VIEWER_CREDENTIAL_BRIDGE=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'viewer credential generated bridge binding differs'
     require_exact_fixed_receipt \
-        "ANDROID_RUST_FRB=pass flutter=3.24.5 rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
+        "ANDROID_RUST_FRB=pass flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
         'viewer credential fresh bridge generation'
     require_exact_fixed_receipt \
         'VIEWER_CREDENTIAL_BRIDGE_STORAGE=pass tools=retired builder_image=absent trim=guest-root-only' \
@@ -8675,7 +8675,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = opti
         && [ "$(/usr/bin/grep -Fc 'OPTION_WIRE_ARTIFACT=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'option bridge artifact receipt differs'
     require_exact_fixed_receipt \
-        'OPTION_WIRE_DART_BUILD=pass compiler=flutter-3.24.5 format=aot-executable generated_api=exact source=exact-pushed' \
+        "OPTION_WIRE_DART_BUILD=pass compiler=flutter-$FLUTTER_PRESENTATION_CANDIDATE_VERSION format=aot-executable generated_api=exact source=exact-pushed" \
         'option bridge Dart client compilation'
     require_exact_fixed_receipt \
         'OPTION_WIRE_DART=pass cases=4 native_errors=11 error=RESULT_ERROR cache=preserved config=preserved reads=sync-and-async' \
@@ -9180,7 +9180,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ]; then
             require_exact_fixed_receipt "$decode_before" 'compressed-data artifact before execution'
         done
         require_exact_fixed_receipt \
-            "ANDROID_RUST_LIFECYCLE_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=102 target=linux-x86_64 scope=listener-generation-child-convergence-exact-resource-owners-typed-viewer-keying-software-rgba-mailbox-cm-file-framing-and-admission-linux-service-uid-selection-terminal-cursor-decode rust=1.75.0 flutter=3.24.5 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 pub_cache=$SHA256_PUB_CACHE_CLOSURE_V1 bridge_builder=$DEB_BUILDER_CONFIG_ID devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
+            "ANDROID_RUST_LIFECYCLE_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=102 target=linux-x86_64 scope=listener-generation-child-convergence-exact-resource-owners-typed-viewer-keying-software-rgba-mailbox-cm-file-framing-and-admission-linux-service-uid-selection-terminal-cursor-decode rust=1.75.0 flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 pub_cache=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE bridge_builder=$DEB_BUILDER_CONFIG_ID devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
             'focused Android Rust-lifecycle receipt'
     fi
     require_exact_fixed_receipt \

@@ -1486,7 +1486,8 @@ vendor_cargo() {
             export GIT_ATTR_NOSYSTEM=1 GIT_OPTIONAL_LOCKS=0
             export PATH=/tmp/rust/bin:/usr/bin:/bin
             cargo vendor --locked --versioned-dirs \
-                --manifest-path /source/Cargo.toml /outputs/vendor \
+                --manifest-path /source/Cargo.toml \
+                --sync /source/scripts/camera-native-probe/Cargo.toml /outputs/vendor \
                 > /outputs/raw-config.toml
         ' || producer_status=$?
     verify_sha256 \
@@ -1526,6 +1527,8 @@ vendor_cargo() {
                 export GIT_ATTR_NOSYSTEM=1 GIT_OPTIONAL_LOCKS=0
                 export PATH=/tmp/rust/bin:/usr/bin:/bin
                 cargo fetch --offline --locked --manifest-path /source/Cargo.toml
+                cargo fetch --offline --locked \
+                    --manifest-path /source/scripts/camera-native-probe/Cargo.toml
             ' || semantic_status=$?
     fi
     verify_sha256 \

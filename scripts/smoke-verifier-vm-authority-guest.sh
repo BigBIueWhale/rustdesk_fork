@@ -8108,7 +8108,7 @@ PY
         [ "$(grep -Fxc 'COMPRESS_CONTEXT=pass cases=3 refusals=6 probes=3 retries=exact context=reused threads=joined' "$output")" -eq 1 ] \
             && [ "$(grep -Ec '^COMPRESS_CONTEXT_CASE=observed bytes=(0|1|131072) panics=0 refused=2 attempts=3 exact=true correct=true$' "$output")" -eq 3 ] \
             || fail 'native compressor context refusal or retry differs'
-        [ "$(grep -Ec '^COMPRESS_WORKSPACE=pass sizes=3 refusals=[1-9][0-9]* native=zstd-1.5.6 retry=exact context=same allocations=retired workers=joined$' "$output")" -eq 1 ] \
+        [ "$(grep -Ec '^COMPRESS_WORKSPACE=pass sizes=3 refusals=[1-9][0-9]* native=zstd-1.6.0 retry=exact context=same allocations=retired workers=joined$' "$output")" -eq 1 ] \
             || fail 'native compressor workspace refusal, retry or cleanup differs'
         [ "$(grep -Fxc 'DECODE_CONTEXT=pass paths=3 sizes=3 refusals=18 probes=9 raw=borrowed retries=exact contexts=freed' "$output")" -eq 1 ] \
             && [ "$(grep -Ec '^DECODE_CONTEXT_CASE=observed path=(default|limited|file) bytes=(0|1|131072) panics=0 refused=2 attempts=4 freed=2 exact=true correct=true$' "$output")" -eq 9 ] \

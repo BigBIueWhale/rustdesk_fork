@@ -539,12 +539,13 @@ No byte of a peer reaches the picture decoders of Flutter.
   [the codec watch](docs/NATIVE-CODEC-WATCH.md).
 - A frame that is too large makes the viewer ask for a new one forever. It should say that this resolution is not supported and
   go on when the size changes.
-- zstd 1.5.6 can put up to 64 KiB of old memory into its output. The new version is chosen and not yet taken over.
 - Nobody has fed damaged input to protobuf, xterm and the picture decoders on purpose.
 - `libs/scrap/src/common/mediacodec.rs`, `hwcodec.rs` and `vram.rs` are in no build. Delete or replace them.
-- The databases for known holes in Rust and Dart packages have expired and must be fetched again. Neither scanner looks at Git
-  dependencies or at our own copies (`arboard`, `enigo`, `libsodium-sys`, `nokhwa-bindings-linux`, `portable_pty`, `protobuf`,
-  `xterm`). Their upstreams have to be watched by hand. The reasons for each accepted advisory are in `deny.toml`.
+- `scripts/known-holes` finds no known hole in a Rust or Dart package that is not accepted with a reason in `deny.toml`. Nobody runs
+  it regularly. For Git packages and our own copies it only says how far their origin has moved on; somebody has to read
+  what changed there. The former scanners (`audit.sh`, `dart-audit.sh`, their images and modes) can be deleted.
+- Rust 1.75 is three years old. The present versions of `curve25519-dalek`, `rpassword`, `time`, `fuser` and `zbus` need a newer
+  one, so a hole that is found in one of them could not be closed quickly.
 
 **Accepted.** The decoders for video, sound and compression run inside of the viewer's process. A hole in one of them would give a
 hostile host the rights of the viewer. A process of its own for them existed and was removed because of its cost and complexity.

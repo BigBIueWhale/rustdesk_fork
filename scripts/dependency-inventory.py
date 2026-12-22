@@ -45,7 +45,7 @@ EXPECTED = {
         "git_source_identities_sha256": "9dfec328e514835ba7044dce5eed35ece314b5c302acbc95181e46224143549b",
         "git_sourced_records": 22,
         "package_records": 714,
-        "package_records_sha256": "406ec51a82d8e7c4b59946545f1d031fc4e3342772fcfb88caa79ce90b72b1af",
+        "package_records_sha256": "f132ce2330bf8abb166769299f900593d90ac0ef8a3ce7af86b78b0c32d80f18",
         "rustdesk_org_git_records": 19,
         "unique_git_source_urls": 17,
     },

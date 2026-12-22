@@ -484,6 +484,9 @@ paste in both directions, and receiving a folder and a file. Installing it over 
   from Linux: restart, update, a locked phone with a PIN, Stop over an update and a restart, the dimming, and a consent that was
   used after 8 minutes, although Android lets an unused one expire after five; changes were visible after 0.2 to 0.8 seconds.
   The service was back 2 seconds after a kill or a first crash, and up to 3.5 minutes after a second one in a row.)
+- *Before the PIN.* After a restart the owner can control a phone that nobody has unlocked yet, and enter the PIN from afar.
+  Until then there is only remote control: no files, no clipboard, no sound and no calls. With the unlocking the program starts
+  anew, and the viewer connects again. (compiled, not used yet)
 - *Shortcuts.* Ctrl with A, C, X and V work in the text fields of a controlled phone. (used on Android 14 and 16; on 11 and 12 read)
 - *A peer is the owner.* Whoever has proved the password may tap whatever he sees. A peer writes only to shared storage, not to
   the private files of the app.
@@ -502,8 +505,6 @@ app over a dangerous button, and twenty crashes of the entry in a row.
 
 **Open, missing for an unattended phone:**
 
-- **First.** After a restart, a phone with a PIN cannot be reached until somebody has unlocked it once. Android allows a program
-  to run before that (direct boot). The stored value of the password would then have to lie where the PIN does not protect it.
 - From version 36.1 on, the second release of Android 16, only a person at the phone can allow the fast capture: Android
   ignores the tap of an accessibility service on that button. A notice on the phone offers it. (read; an image of the first
   release took the tap) From Android 15 on, locking the screen ends the capture, and Input Control goes on. (used on 16)
@@ -541,6 +542,10 @@ only by the service. (read, tested on Linux)
 
 **Accepted.** Whoever reads that value can log in to this computer and to every other one with the same password. A symmetric
 password proof needs that. Use a different password for each computer.
+
+A phone keeps a second copy of that value where its PIN does not protect it, wrapped with a key of the Android key store, so that
+it can be reached before anybody has unlocked it. It is deleted with Stop and is in no backup. Whoever can run programs of his
+own with the rights of the app or of the system on a stolen phone gets it without the PIN. The page asks for a password of its own.
 
 **Open.**
 

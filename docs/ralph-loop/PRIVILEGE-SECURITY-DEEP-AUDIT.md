@@ -155016,3 +155016,97 @@ before the notice is posted, so one end causes one notice. A crash within the fe
 reaches the disk is missed.
 
 **Limits.** Reasoning over the code and AOSP 11 and 14. Nothing was compiled or run on a device.
+
+## Installer integrity, package versions and removal (2026-12-21)
+
+Scope: the Windows setup, the versions of the MSI, Debian and Android packages, and the Debian maintainer
+scripts, at `4fd83dfa`. Method: reasoning over the source and vendor documentation, plus tests of the version
+arithmetic. Nothing was built or installed.
+
+**1. Windows setup loaded `msi.dll` from its own folder (HIGH, confirmed in source).** Principal: anyone who can
+put a file beside the downloaded setup, for example a web page that triggers a download, or a process of the same
+user. `windows` 0.61.1 declares `MsiInstallProductW` with `windows_link::link!("msi.dll" ...)`, a `raw-dylib`
+import, so `msi.dll` is in the import table. It is not a KnownDLL, and Windows searches the folder of the
+application before System32. `ShellExecuteExW` with `runas` starts the same file in the same folder
+(`libs/portable/src/main.rs`, `relaunch_self_for_protected_install`), so the planted DLL runs as administrator
+before `main`. It also ran in the first, unelevated process. `6b7dcc50` introduced the import when it replaced a
+System32 `msiexec` child.
+
+The imports the source can produce, before link-time elimination:
+
+| DLL | From | KnownDLL |
+| --- | --- | --- |
+| kernel32, advapi32, shell32, ole32, oleaut32, user32, ws2_32 | setup, `windows` crates, Rust std | yes |
+| ntdll | Rust std | always mapped |
+| api-ms-win-core-winrt-* | `windows-core`, `windows-result` | API set, resolved before any folder |
+| msi | setup | no |
+| bcrypt, userenv | Rust std 1.75 | no |
+
+Correction, the same as rustup's installer uses: `/DEPENDENTLOADFLAG:0x800`, `/DELAYLOAD` for the last three, and
+`SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` as the first statement of `main`. Microsoft documents
+that the linker flag is ignored before Windows 10 1607; the delay load covers those versions. The C runtime is
+static and the Rust runtime loads none of the three before `main`. The embedded manifest makes Windows ignore a
+`.local` redirection file. The installed application was checked as well and needs no change; the ledger item
+R-S11bu lists what protects it.
+
+**2. Package versions did not change between releases (HIGH for updates, confirmed).** The MSI ProductCode was a
+UUID of `RustDesk-1.4.7.28333333`, where the fourth field is the pinned build epoch in minutes. It was the same for
+all six releases, as were `Version: 1.4.7` and versionCode 2065 (65 from `pubspec.yaml` plus Flutter's 2000 for
+arm64; an earlier entry here records 2065 from a built APK). The effect is error 1638 on Windows, a package that
+`apt` may treat as already installed on Debian, and no protection from an older signed APK on Android. The new
+scheme and its limits are in `docs/VERSIONING.md`. Three traps shaped it. Windows Installer ignores a fourth
+version field, so the release counter must be in the third. Flutter adds `ABI * 1000` to the versionCode, so that
+digit stays free. The Windows runner takes its file version from `pubspec.yaml`, and lowering the build number
+there would make Windows Installer keep the old key file, so it stays at 65.
+
+**3. Debian removal left another manager's supervisor running (MEDIUM, confirmed).** `prerm` ran
+`invoke-rc.d rustdesk stop`, and `do_stop` returns success without a pidfile. An administrator who runs the shipped
+runit or manual template then removed the package while root's supervisor kept serving remote access from the
+deleted binary. The scripts now try the lease that every supervisor holds, and refuse while it is held. Two
+neighbouring defects: a failed upgrade left the service stopped, because `postinst` ignored the `abort-*` calls, and
+an upgrade under runit left the old binary running after `dpkg` reported success.
+
+**4. Smaller points.** Setup turned 3010 into 0 and suppressed the restart prompt, so nobody learned that a restart
+was needed. It now returns 3010 and tells an interactive user. The Print button in the WiX license dialog runs
+`uica.dll` through an immediate action in the installer's client, which is elevated here; the button is gone, and with
+it the only DLL action of the user interface. Uninstalling on Windows keeps the password, like `apt remove`. This is
+now documented with the command that deletes it. A `RemoveFile` row on uninstall would also run when an upgrade
+removes the old product, and would delete the password then.
+
+### Follow-up after the independent review of the installer slice (2026-12-22)
+
+**The new MSI version could break an installation of the original RustDesk (HIGH, confirmed by reasoning).** The
+fork had the UpgradeCode and 15 component codes of the original (`uuid5(OID, "RustDesk.exe")`; `App.exe` is
+`620F0F69-...` in both, compared with the original's 1.4.7 to 1.4.9 sources). Encoded as `1.4.7007`, the fork is newer
+than the original's `1.4.8`. Windows Installer costs components before `RemoveExistingProducts`, and it does not
+install a component whose key file is already present in a higher version. So it would skip our `RustDesk.exe`
+(1.4.7.65), then remove the original's (1.4.8.66), and report success without an application or service.
+
+Microsoft says that an UpgradeCode represents a related set of products, that a component must be a new one if it is
+incompatible, and that two components may share a target only if they are never installed together. Three designs:
+
+| Design | Problem |
+| --- | --- |
+| Launch condition on the installed file version | Decides by a symptom. The original at 1.4.7 or older is still replaced silently, with shared component codes. |
+| Own UpgradeCode and own component codes | The products cannot see each other. The original's MSI of any version, and `hardened.1` to `.6`, install into our folder and service unnoticed, and we lose the refusal of those downgrades. |
+| Shared UpgradeCode, own component codes, replace only our own releases (chosen) | The original's MSI from 1.5.0 on still replaces fork releases based on 1.4.x, but as a clean removal and installation. |
+
+A fork release is recognized by its ProductCode: each one records it in the registry, and `WIX_UPGRADE_DETECTED` must
+equal that value. A stale value cannot match another product. `hardened.1` to `.6` recorded nothing, but all six
+have the same code, because the version, the pinned epoch and the formula did not change between their commits.
+The version numbers alone cannot decide this: `1.5.0-hardened.1` becomes `1.5.1`, which the original also used.
+
+**Silent installation over a self-installed release (MEDIUM, confirmed).** Only a dialog checked for it, and a
+silent installation shows none. The old `RustDesk.exe` has the same file version, so it stayed, without the DLL
+restrictions of the current one. Both checks are launch conditions now. Their properties are marked secure, because
+an interactive installation searches the registry only in the user interface sequence.
+
+**systemd could delete the lease first (MEDIUM, confirmed).** `RuntimeDirectory=rustdesk` belongs to the unit, but
+the lease in it can belong to a supervisor of another manager. If the unit keeps failing on that lease, stopping it
+deletes the folder, and the check then found no file. Opening the lease before the stop was not enough: the refused
+removal started the unit again with a new lease, and the second `apt remove` tested only that one. The unit now has
+`RuntimeDirectoryPreserve=yes`.
+
+**Side-by-side redirection (LOW, not reproduced).** The review reports that `<exe>.local` can redirect the
+Common-Controls assembly although setup has a manifest. Setup no longer names that assembly and refuses to run beside
+such a folder. Windows Installer's dialogs use the older controls as a result.

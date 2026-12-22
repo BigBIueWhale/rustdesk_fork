@@ -26,6 +26,10 @@ fn parse_installer_invocation(args: &[std::ffi::OsString]) -> Result<(bool, bool
     }
 }
 
+/// ERROR_SUCCESS_REBOOT_REQUIRED: installed, but Windows must restart to finish replacing files.
+#[cfg(any(windows, test))]
+const RESTART_REQUIRED: u32 = 3010;
+
 #[cfg(any(windows, test))]
 fn is_accepted_msi_exit_code(code: u32) -> bool {
     matches!(code, 0 | 3010)
@@ -40,6 +44,11 @@ fn has_reparse_point(metadata: &std::fs::Metadata) -> bool {
 
 #[cfg(windows)]
 fn main() {
+    // First, because build.rs delay-loads the DLLs that Windows would otherwise look for beside setup.
+    if let Err(err) = win::search_system32_only() {
+        eprintln!("{err}");
+        std::process::exit(1);
+    }
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     let (silent, protected) = match parse_installer_invocation(&args) {
         Ok(invocation) => invocation,
@@ -48,6 +57,13 @@ fn main() {
             std::process::exit(1);
         }
     };
+    if let Err(err) = win::refuse_dll_redirection() {
+        eprintln!("{err}");
+        if !silent {
+            win::show_error(&err);
+        }
+        std::process::exit(1);
+    }
     let package = match InstallerPackage::embedded() {
         Ok(package) => package,
         Err(err) => {
@@ -55,9 +71,18 @@ fn main() {
             std::process::exit(1);
         }
     };
-    if let Err(err) = win::run_protected_installer(package, silent, protected) {
-        eprintln!("{err}");
-        std::process::exit(1);
+    match win::run_protected_installer(package, silent, protected) {
+        Ok(code) => {
+            // An elevated child leaves the message to the setup process that started it.
+            if code == RESTART_REQUIRED && !silent && !protected {
+                win::tell_user_to_restart();
+            }
+            std::process::exit(code as i32);
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
     }
 }
 
@@ -78,7 +103,7 @@ mod win {
     };
 
     use windows::{
-        core::{PCWSTR, PWSTR},
+        core::{w, PCWSTR, PWSTR},
         Win32::{
             Foundation::{CloseHandle, HANDLE, WAIT_FAILED, WAIT_OBJECT_0},
             Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY},
@@ -88,6 +113,7 @@ mod win {
                     INSTALLUILEVEL_NONE,
                 },
                 Com::CoTaskMemFree,
+                LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32},
                 Threading::{
                     GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, WaitForSingleObject,
                     INFINITE,
@@ -98,7 +124,10 @@ mod win {
                     FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, SHGetKnownFolderPath,
                     ShellExecuteExW, KF_FLAG_DEFAULT, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
                 },
-                WindowsAndMessaging::SW_SHOWNORMAL,
+                WindowsAndMessaging::{
+                    MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MESSAGEBOX_STYLE,
+                    SW_SHOWNORMAL,
+                },
             },
         },
     };
@@ -110,6 +139,50 @@ mod win {
 
     const APP_INSTALL_DIR_NAME: &str = "RustDesk";
     const INSTALL_STAGING_PREFIX: &str = "RustDesk-staging";
+
+    pub(super) fn search_system32_only() -> Result<(), String> {
+        unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) }
+            .map_err(|err| format!("SetDefaultDllDirectories failed: {err}"))
+    }
+
+    /// Windows can take a DLL of a side-by-side assembly, such as comctl32.dll, from "<setup>.local".
+    pub(super) fn refuse_dll_redirection() -> Result<(), String> {
+        let mut redirection = std::env::current_exe()
+            .map_err(|err| format!("failed to resolve current installer executable: {err}"))?
+            .into_os_string();
+        redirection.push(".local");
+        match fs::symlink_metadata(&redirection) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            _ => Err(format!(
+                "Setup cannot run beside \"{}\", because Windows could load changed system files from it. \
+                 Delete it or move the setup file, then run setup again.",
+                redirection.to_string_lossy()
+            )),
+        }
+    }
+
+    fn show_message(text: &str, icon: MESSAGEBOX_STYLE) {
+        let text = wide_text(text);
+        unsafe {
+            MessageBoxW(
+                None,
+                PCWSTR(text.as_ptr()),
+                w!("RustDesk Setup"),
+                MB_OK | icon,
+            );
+        }
+    }
+
+    pub(super) fn show_error(text: &str) {
+        show_message(text, MB_ICONERROR);
+    }
+
+    pub(super) fn tell_user_to_restart() {
+        show_message(
+            "RustDesk is installed. Restart Windows to finish the installation.",
+            MB_ICONINFORMATION,
+        );
+    }
 
     struct HandleGuard(HANDLE);
 
@@ -270,7 +343,7 @@ mod win {
         Ok(elevation.TokenIsElevated != 0)
     }
 
-    fn relaunch_self_for_protected_install(silent: bool) -> Result<(), String> {
+    fn relaunch_self_for_protected_install(silent: bool) -> Result<u32, String> {
         let exe = std::env::current_exe()
             .map_err(|err| format!("failed to resolve current installer executable: {err}"))?;
         let operation = wide_text("runas");
@@ -316,12 +389,12 @@ mod win {
                 format!("failed to read protected installer relaunch exit code: {err}")
             })?;
         }
-        if exit_code != 0 {
+        if !is_accepted_msi_exit_code(exit_code) {
             return Err(format!(
                 "protected installer relaunch exited with code {exit_code}"
             ));
         }
-        Ok(())
+        Ok(exit_code)
     }
 
     fn ensure_non_reparse_dir(path: &Path) -> Result<(), String> {
@@ -378,13 +451,12 @@ mod win {
 
     fn finish_with_payload_cleanup(
         staging: &StagingDir,
-        result: Result<(), String>,
-    ) -> Result<(), String> {
+        result: Result<u32, String>,
+    ) -> Result<u32, String> {
         let cleanup = remove_payload_file(&staging.path, &staging.path.join(INSTALLER_MSI_NAME));
         match (result, cleanup) {
-            (Ok(()), Ok(())) => Ok(()),
-            (Err(err), Ok(())) => Err(err),
-            (Ok(()), Err(cleanup_err)) => Err(cleanup_err),
+            (result, Ok(())) => result,
+            (Ok(_), Err(cleanup_err)) => Err(cleanup_err),
             (Err(err), Err(cleanup_err)) => Err(format!("{err}; cleanup failed: {cleanup_err}")),
         }
     }
@@ -415,7 +487,7 @@ mod win {
         }
     }
 
-    fn run_staged_msi(msi: &Path, silent: bool) -> Result<(), String> {
+    fn run_staged_msi(msi: &Path, silent: bool) -> Result<u32, String> {
         let package_path = wide(msi.as_os_str());
         let properties = wide_text("REBOOT=ReallySuppress");
         let requested_ui = if silent {
@@ -429,7 +501,7 @@ mod win {
             MsiInstallProductW(PCWSTR(package_path.as_ptr()), PCWSTR(properties.as_ptr()))
         };
         if is_accepted_msi_exit_code(code) {
-            Ok(())
+            Ok(code)
         } else {
             Err(format!("Windows Installer failed with code {code}"))
         }
@@ -439,7 +511,7 @@ mod win {
         package: InstallerPackage<'_>,
         silent: bool,
         protected: bool,
-    ) -> Result<(), String> {
+    ) -> Result<u32, String> {
         if !current_process_is_elevated()? {
             if protected {
                 return Err(
@@ -461,13 +533,13 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_accepted_msi_exit_code, parse_installer_invocation,
-        ELEVATED_INSTALL_ARG, ELEVATED_SILENT_INSTALL_ARG,
+        is_accepted_msi_exit_code, parse_installer_invocation, ELEVATED_INSTALL_ARG,
+        ELEVATED_SILENT_INSTALL_ARG, RESTART_REQUIRED,
     };
 
     #[test]
     fn accepts_only_windows_installer_success_statuses() {
-        for code in [0, 3010] {
+        for code in [0, RESTART_REQUIRED] {
             assert!(is_accepted_msi_exit_code(code), "rejected {code}");
         }
         for code in [1, 1603, 1641, 3011, u32::MAX] {

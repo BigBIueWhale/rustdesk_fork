@@ -9,6 +9,7 @@ import shutil
 import hashlib
 import argparse
 import re
+import runpy
 import subprocess
 import stat
 import sys
@@ -144,11 +145,10 @@ def system2(cmd):
 
 
 def get_version():
-    with open("Cargo.toml", encoding="utf-8") as fh:
-        for line in fh:
-            if line.startswith("version"):
-                return line.replace("version", "").replace("=", "").replace('"', '').strip()
-    return ''
+    """Return the package version, which comes from FORK_VERSION (docs/VERSIONING.md)."""
+    root = Path(__file__).resolve().parent
+    identity = runpy.run_path(str(root / 'scripts/package-identity.py'))
+    return identity['load'](root)['debian_version']
 
 
 def parse_rc_features(feature):

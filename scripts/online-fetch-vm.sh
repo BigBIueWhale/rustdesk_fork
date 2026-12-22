@@ -180,6 +180,22 @@ fail() {
     exit 1
 }
 
+# Say what went wrong inside the VM, without control characters. Only if nothing there names a cause, show how the VM ended.
+fail_in_vm() {
+    local cause
+    cause=$({
+        /usr/bin/grep -a 'online-fetch acquisition VM: ' "$SERIAL_LOG" | /usr/bin/tail -n 5
+        [ ! -f "$RESULT_EXPORT/transaction.stderr" ] || [ -L "$RESULT_EXPORT/transaction.stderr" ] \
+            || /usr/bin/tail -c 8192 -- "$RESULT_EXPORT/transaction.stderr" | /usr/bin/tail -n 30
+    } 2>/dev/null | /usr/bin/sed 's/\x1b\[[0-9;]*m//g' | LC_ALL=C /usr/bin/tr -cd '\n\t -~') || :
+    if [ -n "$cause" ]; then
+        printf 'online-fetch VM: what the VM said about it:\n%s\n' "$cause" >&2
+    else
+        /usr/bin/tail -n 240 "$SERIAL_LOG" >&2
+    fi
+    fail "$1"
+}
+
 source "$SCRIPT_DIR/vm-transient-storage.sh"
 
 reserve_verifier_run() {
@@ -945,7 +961,7 @@ CAPTURE_START=
 # The supervisor gave up before it let the guest run.
 [ "$vm_status" -ne 75 ] || vm_refuse 75
 [ "$vm_status" -eq 0 ] \
-    || { /usr/bin/tail -n 240 "$SERIAL_LOG" >&2; fail "acquisition VM exited with status $vm_status"; }
+    || fail_in_vm "acquisition VM exited with status $vm_status"
 [ "$capture_status" -eq 0 ] || fail "bounded serial capture exited with status $capture_status"
 for index in "${!VIRTIOFSD_PIDS[@]}"; do
     virtiofsd_pid=${VIRTIOFSD_PIDS[index]}
@@ -1020,9 +1036,9 @@ if [ "$MODE" = authority-smoke ]; then
 fi
 /usr/bin/grep -Fq \
     "ONLINE_FETCH_VM_GUEST=pass uid=$HOST_UID gid=$HOST_GID source=$SOURCE_COMMIT network=qemu-user-only hostfwd=absent udp=denied docker=guest-unix image_store=containerd buildkit=guest-unix git=pinned-deb cache=virtiofs-atomic nofile=524544 result=16MiB cleanup=joined" \
-    "$SERIAL_LOG" || { /usr/bin/tail -n 240 "$SERIAL_LOG" >&2; fail 'guest completion receipt is absent'; }
+    "$SERIAL_LOG" || fail_in_vm 'guest completion receipt is absent'
 /usr/bin/grep -Fq 'ONLINE_FETCH_VM_CLOUD_INIT=pass' "$SERIAL_LOG" \
-    || { /usr/bin/tail -n 240 "$SERIAL_LOG" >&2; fail 'cloud-init completion receipt is absent'; }
+    || fail_in_vm 'cloud-init completion receipt is absent'
 [ -f "$RESULT_EXPORT/transaction.stdout" ] && [ ! -L "$RESULT_EXPORT/transaction.stdout" ] \
     && [ "$(/usr/bin/stat -c '%u:%g:%h' -- "$RESULT_EXPORT/transaction.stdout")" = "$HOST_UID:$HOST_GID:1" ] \
     && [ "$(/usr/bin/stat -c '%s' -- "$RESULT_EXPORT/transaction.stdout")" -le 16777216 ] \

@@ -1949,14 +1949,19 @@ where
                                         });
                                     match contents {
                                         Ok((main_data, raw_contents)) => {
+                                            // A clip may be larger than any other message here.
+                                            self.stream.set_max_packet_length(
+                                                ipc::CM_IPC_MAX_FRAME_BYTES.max(raw_contents.len()),
+                                            );
                                             let raw = (!raw_contents.is_empty()).then_some(raw_contents);
-                                            if let Err(error) = self
+                                            let sent = self
                                                 .send_response(Data::ClipboardNonFile(Some((
                                                     "".to_owned(),
                                                     main_data,
                                                 ))), raw)
-                                                .await
-                                            {
+                                                .await;
+                                            self.stream.set_max_packet_length(ipc::CM_IPC_MAX_FRAME_BYTES);
+                                            if let Err(error) = sent {
                                                 log::error!(
                                                     "failed to publish CM non-file clipboard response: {error}"
                                                 );

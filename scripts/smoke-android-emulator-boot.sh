@@ -676,7 +676,7 @@ print_android_connection_diagnostic() {
         timeout --signal=TERM --kill-after=2s 20s \
             "$ADB" -s "$SERIAL" logcat -d -v brief 2>/dev/null \
             | grep -Ei \
-                'No remembered password|CPace handshake failed|R-S9|connect-password-prompt|session_set_connect_password|viewer owner|outgoing viewer|connection round|Connection closed|keying|RUSTDESK_PRESENTATION_(STAGE|PROGRESS)' \
+                'Connection closed: (MissingCredential|Handshake)|connect-password-prompt|session_set_connect_password|viewer owner|outgoing viewer|connection round|Connection closed|keying|RUSTDESK_PRESENTATION_(STAGE|PROGRESS)' \
             | tail -n 160 \
             | tail -c 98304 \
             || true
@@ -761,8 +761,8 @@ print_connect_password_prompt_diagnostic() {
         || return 0
     sleep 0.5
     capture_ui_hierarchy complete || return 0
-    if ! grep -Eq \
-        'No remembered password|CPace handshake failed|R-S9' "$UI_XML"; then
+    if ! grep -Fq \
+        "Enter the password of the remote computer" "$UI_XML"; then
         timeout --signal=TERM --kill-after=2s 10s \
             "$ADB" -s "$SERIAL" shell input swipe 240 600 240 120 500 \
             >/dev/null || return 0
@@ -1517,8 +1517,8 @@ if [ "$WORKLOAD" = app-peer-lifecycle ] \
     readonly PEER_READY=$SCRIPT_DIR/smoke-ready.sh
     readonly PEER_PASSWORD=RuntimePeer1x
     readonly PEER_WRONG_PASSWORD=RuntimeWrong1x
-    readonly PEER_MISSING_CREDENTIAL_REASON="No remembered password for this peer — cannot run the CPace handshake (R-S9, fail-closed). Enter the box's password and reconnect."
-    readonly PEER_CONFIRMATION_UNAVAILABLE_REASON="The peer did not provide CPace key confirmation after this viewer sent its confirmation. The peer may have rejected a stale or wrong password, or the connection may have ended. Re-enter the box's password if it changed; otherwise retry the connection. No session was authorized."
+    readonly PEER_MISSING_CREDENTIAL_REASON="Enter the password of the remote computer."
+    readonly PEER_CONFIRMATION_UNAVAILABLE_REASON="The remote computer ended the connection. The password may be wrong or may have been changed."
     readonly PEER_SEED_LOG=$WORK_ROOT/peer-seed.log
     readonly PEER_SOURCE_LOG=$WORK_ROOT/peer-source.log
     readonly PEER_FRAME_SOURCE=/inputs/frame-source

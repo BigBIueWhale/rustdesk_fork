@@ -4156,6 +4156,17 @@ pub fn recover_resolutions() {
     plasma::recover_resolutions();
 }
 
+/// The resolution that a monitor has without viewers, if that can be another one than now: only KWin keeps the one of a session
+/// that was cut off.
+pub fn own_resolution(name: &str) -> Option<Resolution> {
+    if is_x11() || !plasma::is_plasma() {
+        return None;
+    }
+    plasma::own_resolution(name)
+        .map_err(|err| log::error!("The own resolution of {name} is not known, so the present one counts: {err}"))
+        .ok()
+}
+
 /// Plasma closes every window before it ends the desktop. Other desktops leave them alone.
 pub fn is_desktop_ending() -> bool {
     plasma::is_ending()

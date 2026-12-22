@@ -1,123 +1,215 @@
-//! Decides which clip on this phone may go to which viewer session.
+//! Decides which viewer sessions get the clip that is on this phone.
 //!
-//! Android shows an app the clipboard only while the app has the focus. The viewer therefore looks
-//! when the user returns to it, and what it finds may be older than the session: a password that was
-//! copied to log in, for example. A clip belongs to a session only if the user copied it after that
-//! session had logged in with its clipboard on. It is then kept for that session alone.
+//! What is on the phone goes to every logged-in session whose clipboard is on, whenever it was
+//! copied: when the session opens and when the user returns to the app. Android shows an app the
+//! clipboard only while the app has the focus, so these are the moments at which it can be read.
 //!
 //! A clip is identified by the time at which it was copied, which Android records for every clip, so
-//! deciding needs no copy of its content. That time also tells an older clip from a newer one. Being
-//! another clip than the last one is not enough, because since Android 14 a phone can have a second
-//! clipboard, for another screen, that still holds an old clip.
+//! deciding needs no copy of its content.
 
-/// `S` is one connection round with the permissions it had when it was opened. `C` is a clip.
-pub(crate) struct ViewerClip<S, C> {
-    /// Oldest first. The user looks at the newest one.
-    open: Vec<OpenSession<S>>,
-    /// The clip that waits to be sent, and the session it was read for.
-    waiting: Option<(u64, C)>,
-    /// When the clip was copied that was last visible, whether or not a session was open. It is
-    /// older than the next session or already handled, also if the clock was set back since.
-    last_visible: Option<i64>,
+use std::time::{Duration, Instant};
+
+/// A clip that was handed to a connection this long before the connection ended has arrived. The
+/// viewer gives up a silent connection after 30 seconds (`io_loop.rs`), so whatever it handed over in
+/// that time may be lost.
+const ARRIVED_AFTER: Duration = Duration::from_secs(45);
+/// Viewers whose last clip is remembered. A phone shows one at a time.
+const REMEMBERED_VIEWERS: usize = 8;
+
+/// One logged-in connection round of a viewer.
+pub(crate) trait Round: PartialEq {
+    /// The viewer that the round belongs to. It stays the same when the viewer reconnects.
+    fn viewer(&self) -> u64;
+    fn peer(&self) -> &str;
+}
+
+/// `C` is the content of a clip.
+pub(crate) struct ViewerClip<R, C> {
+    open: Vec<OpenRound<R>>,
+    /// The rounds that the clip is for that is being read now.
+    reading: Vec<u64>,
+    waiting: Option<Waiting<C>>,
+    handed: Vec<Handed>,
+    peer_clip: Option<PeerClip>,
     last_id: u64,
 }
 
-struct OpenSession<S> {
+struct OpenRound<R> {
     id: u64,
-    session: S,
-    /// Only a clip that was copied later is new to this session. This is when the session opened,
-    /// or when the newest clip was copied that was seen since, for whichever session.
-    after: i64,
+    round: R,
+    /// When the clip was copied that this round got last.
+    had: Option<i64>,
 }
 
-impl<S, C> ViewerClip<S, C> {
+struct Waiting<C> {
+    copied_at: i64,
+    rounds: Vec<u64>,
+    content: C,
+}
+
+/// The last clip that a peer put on this phone, and who was connected then.
+struct PeerClip {
+    number: i64,
+    rounds: Vec<u64>,
+    peers: Vec<String>,
+}
+
+/// The last clip that a viewer got.
+struct Handed {
+    viewer: u64,
+    copied_at: i64,
+    at: Instant,
+    round_ended: Option<Instant>,
+}
+
+impl Handed {
+    fn has_arrived(&self) -> bool {
+        self.round_ended.map_or(true, |end| {
+            end.saturating_duration_since(self.at) > ARRIVED_AFTER
+        })
+    }
+}
+
+impl<R, C> ViewerClip<R, C> {
     pub(crate) const fn new() -> Self {
         Self {
             open: Vec::new(),
+            reading: Vec::new(),
             waiting: None,
-            last_visible: None,
+            handed: Vec::new(),
+            peer_clip: None,
             last_id: 0,
         }
     }
 }
 
-impl<S: PartialEq, C> ViewerClip<S, C> {
-    /// Remembers that a clip copied at `copied_at` was visible.
-    pub(crate) fn note(&mut self, copied_at: i64) {
-        self.last_visible = Some(copied_at);
-    }
-
-    /// Whether the open sessions are exactly those in `allowed`.
-    pub(crate) fn follows(&self, allowed: &[S]) -> bool {
-        self.open.len() == allowed.len()
-            && self.open.iter().all(|open| allowed.contains(&open.session))
-    }
-
-    /// Closes every session that is not in `allowed`, and forgets a clip that waits for one of them.
-    pub(crate) fn keep_only(&mut self, allowed: &[S]) {
-        self.open.retain(|open| allowed.contains(&open.session));
-        let owner = self.waiting.as_ref().map(|(id, _)| *id);
-        if !self.open.iter().any(|open| Some(open.id) == owner) {
+impl<R: Round, C> ViewerClip<R, C> {
+    /// Makes `allowed` the open rounds. Returns whether one of them is new, so that the clip on the
+    /// phone should be offered to it.
+    pub(crate) fn follow(&mut self, allowed: Vec<R>, now: Instant) -> bool {
+        let handed = &mut self.handed;
+        self.open.retain(|open| {
+            let stays = allowed.contains(&open.round);
+            if !stays {
+                for handed in handed.iter_mut() {
+                    if handed.viewer == open.round.viewer() {
+                        handed.round_ended.get_or_insert(now);
+                    }
+                }
+            }
+            stays
+        });
+        let open = &self.open;
+        if self
+            .waiting
+            .as_ref()
+            .is_some_and(|waiting| !open.iter().any(|open| waiting.rounds.contains(&open.id)))
+        {
             self.waiting = None;
         }
-    }
-
-    /// Opens `session` at the time `now`, unless it is open already.
-    ///
-    /// `clip_on_phone` is when the clip that the app can see now was copied. `None` means that the
-    /// clipboard is empty or hidden from the app.
-    pub(crate) fn open(&mut self, session: S, clip_on_phone: Option<i64>, now: i64) {
-        if self.open.iter().any(|open| open.session == session) {
-            return;
-        }
-        self.last_id += 1;
-        self.open.push(OpenSession {
-            id: self.last_id,
-            session,
-            after: now,
-        });
-        self.last_visible = clip_on_phone.or(self.last_visible);
-    }
-
-    /// The session to read the clip for that was copied at `copied_at`, if it belongs to one.
-    pub(crate) fn admit(&mut self, copied_at: i64, now: i64) -> Option<u64> {
-        let newest = self.open.last().filter(|newest| {
-            // A time in the future shows that the clock was set back since the clip was copied.
-            Some(copied_at) != self.last_visible && copied_at > newest.after && copied_at <= now
-        });
-        let id = newest.map(|newest| newest.id);
-        if id.is_none() {
-            self.note(copied_at);
-            if copied_at <= now {
-                self.settle(copied_at);
+        let before = self.last_id;
+        for round in allowed {
+            if !self.open.iter().any(|open| open.round == round) {
+                self.last_id += 1;
+                self.open.push(OpenRound {
+                    id: self.last_id,
+                    round,
+                    had: None,
+                });
             }
         }
-        id
+        self.last_id != before
     }
 
-    /// Makes the clip that was copied at `copied_at`, and every older one, old for all sessions.
-    fn settle(&mut self, copied_at: i64) {
+    /// Whether to read the clip that was copied at `copied_at`, because a round should get it.
+    ///
+    /// `peer_clip` is the number of a clip that a peer put on this phone, or 0. `returned` says that
+    /// the user has returned to the app. Otherwise a round has just opened.
+    pub(crate) fn admit(&mut self, copied_at: i64, peer_clip: i64, returned: bool) -> bool {
+        let peer_clip = self
+            .peer_clip
+            .as_ref()
+            .filter(|last| last.number == peer_clip);
+        self.reading = self
+            .open
+            .iter()
+            .filter(|open| {
+                let came_from_there = peer_clip.is_some_and(|clip| clip.rounds.contains(&open.id));
+                if open.had == Some(copied_at) || came_from_there {
+                    return false;
+                }
+                // After a reconnect the peer may hold something newer. So a clip that it already has
+                // goes there again only when the user returns to the app.
+                let peer_has_it = peer_clip
+                    .is_some_and(|clip| clip.peers.iter().any(|peer| peer == open.round.peer()))
+                    || self.handed.iter().any(|handed| {
+                        handed.viewer == open.round.viewer()
+                            && handed.copied_at == copied_at
+                            && handed.has_arrived()
+                    });
+                returned || !peer_has_it
+            })
+            .map(|open| open.id)
+            .collect();
+        !self.reading.is_empty()
+    }
+
+    /// Takes the clip that was read, or `None` if it holds nothing that can be sent.
+    pub(crate) fn store(&mut self, copied_at: i64, content: Option<C>) {
+        let rounds = std::mem::take(&mut self.reading);
+        match content {
+            Some(content) => {
+                self.waiting = Some(Waiting {
+                    copied_at,
+                    rounds,
+                    content,
+                })
+            }
+            None => {
+                for open in &mut self.open {
+                    if rounds.contains(&open.id) {
+                        open.had = Some(copied_at);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The waiting clip and the rounds to hand it to now.
+    pub(crate) fn take(&mut self, now: Instant) -> Option<(Vec<&R>, C)> {
+        let waiting = self.waiting.take()?;
+        let mut rounds = Vec::new();
         for open in &mut self.open {
-            open.after = open.after.max(copied_at);
+            if waiting.rounds.contains(&open.id) {
+                open.had = Some(waiting.copied_at);
+                let viewer = open.round.viewer();
+                self.handed.retain(|handed| handed.viewer != viewer);
+                self.handed.push(Handed {
+                    viewer,
+                    copied_at: waiting.copied_at,
+                    at: now,
+                    round_ended: None,
+                });
+                rounds.push(&open.round);
+            }
         }
+        let surplus = self.handed.len().saturating_sub(REMEMBERED_VIEWERS);
+        self.handed.drain(..surplus);
+        (!rounds.is_empty()).then_some((rounds, waiting.content))
     }
 
-    /// Keeps `clip` until [`Self::take`], if the session it was read for is still open.
-    pub(crate) fn store(&mut self, id: u64, copied_at: i64, clip: C) -> bool {
-        if !self.open.iter().any(|open| open.id == id) {
-            return false;
-        }
-        self.note(copied_at);
-        self.settle(copied_at);
-        self.waiting = Some((id, clip));
-        true
-    }
-
-    /// The waiting clip and the one session that may get it.
-    pub(crate) fn take(&mut self) -> Option<(&S, C)> {
-        let (id, clip) = self.waiting.take()?;
-        let open = self.open.iter().find(|open| open.id == id)?;
-        Some((&open.session, clip))
+    /// A peer puts a clip on this phone. It does not go back through the connections that are open
+    /// now. `clock` makes its number differ from those of earlier processes.
+    pub(crate) fn number_peer_clip(&mut self, clock: i64) -> i64 {
+        let last = self.peer_clip.as_ref().map_or(0, |clip| clip.number);
+        let number = clock.max(last.saturating_add(1));
+        let peers = self.open.iter().map(|open| open.round.peer().to_owned());
+        self.peer_clip = Some(PeerClip {
+            number,
+            rounds: self.open.iter().map(|open| open.id).collect(),
+            peers: peers.collect(),
+        });
+        number
     }
 }
 
@@ -125,186 +217,229 @@ impl<S: PartialEq, C> ViewerClip<S, C> {
 mod tests {
     use super::*;
 
-    /// A session is a host and the number of its connection round.
-    type Session = (&'static str, u32);
-    const A: Session = ("host A", 1);
-    const B: Session = ("host B", 1);
+    /// A viewer, its peer and the number of its connection round.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct TestRound(u64, &'static str, u32);
 
-    /// What the phone does when the user returns to the app: `clip` was copied at `copied_at`.
-    fn look(
-        state: &mut ViewerClip<Session, &'static str>,
-        clip: &'static str,
-        copied_at: i64,
-        now: i64,
-    ) -> Option<(Session, &'static str)> {
-        let id = state.admit(copied_at, now)?;
-        assert!(state.store(id, copied_at, clip));
-        state.take().map(|(session, clip)| (*session, clip))
+    impl Round for TestRound {
+        fn viewer(&self) -> u64 {
+            self.0
+        }
+        fn peer(&self) -> &str {
+            self.1
+        }
     }
 
-    #[test]
-    fn a_password_copied_for_a_failed_login_reaches_nobody() {
-        let mut state = ViewerClip::new();
-        // Host A refuses the login, so no session opens while the password is on the phone.
-        assert_eq!(look(&mut state, "password of A", 100, 110), None);
-        // Host B lets the user in, first with the app in front and then with it out of sight.
-        state.open(B, Some(100), 200);
-        assert_eq!(look(&mut state, "password of A", 100, 210), None);
-        state.keep_only(&[]);
-        state.open(B, None, 300);
-        assert_eq!(look(&mut state, "password of A", 100, 310), None);
-        assert_eq!(look(&mut state, "password of A", 100, 320), None);
-        // What the user copies during the session is sent, once.
-        assert_eq!(look(&mut state, "text", 400, 410), Some((B, "text")));
-        assert_eq!(look(&mut state, "text", 400, 420), None);
-        // Copying the same text again is a new clip.
-        assert_eq!(look(&mut state, "text", 500, 510), Some((B, "text")));
+    const A: TestRound = TestRound(1, "host A", 1);
+    const A_AGAIN: TestRound = TestRound(1, "host A", 2);
+    const B: TestRound = TestRound(2, "host B", 1);
+
+    struct Phone {
+        state: ViewerClip<TestRound, &'static str>,
+        /// The copy time, the number of a peer's clip and the content.
+        clip: Option<(i64, i64, Option<&'static str>)>,
+        in_front: bool,
+        now: Instant,
     }
 
-    #[test]
-    fn a_first_clip_is_sent_when_the_clipboard_was_empty_at_login() {
-        let mut state = ViewerClip::new();
-        state.open(A, None, 100);
-        assert_eq!(look(&mut state, "text", 101, 110), Some((A, "text")));
-    }
+    type Sent = Vec<(TestRound, &'static str)>;
 
-    #[test]
-    fn an_old_clip_on_another_screen_is_not_sent() {
-        let mut state = ViewerClip::new();
-        // The password is on the clipboard of a second screen. The app sees another clip at login.
-        state.open(A, Some(90), 100);
-        assert_eq!(look(&mut state, "password", 80, 110), None);
-        // The same holds after a newer clip was sent.
-        assert_eq!(look(&mut state, "text", 120, 121), Some((A, "text")));
-        assert_eq!(look(&mut state, "password", 80, 130), None);
-        // Going back and forth sends nothing twice.
-        assert_eq!(look(&mut state, "text", 120, 131), None);
-        assert_eq!(look(&mut state, "more", 140, 141), Some((A, "more")));
-        assert_eq!(look(&mut state, "text", 120, 142), None);
-    }
-
-    #[test]
-    fn a_clip_of_uncertain_age_is_not_sent() {
-        for on_phone in [None, Some(90)] {
-            for (copied_at, now) in [(99, 110), (100, 110), (150, 110)] {
-                let mut state = ViewerClip::new();
-                state.open(A, on_phone, 100);
-                assert_eq!(look(&mut state, "old", copied_at, now), None);
-                // Not later either, when the clock has passed the time of the clip.
-                assert_eq!(look(&mut state, "old", copied_at, 200), None);
-                assert_eq!(look(&mut state, "new", 201, 202), Some((A, "new")));
+    impl Phone {
+        fn new() -> Self {
+            Self {
+                state: ViewerClip::new(),
+                clip: None,
+                in_front: true,
+                now: Instant::now(),
             }
         }
-    }
 
-    #[test]
-    fn a_clip_seen_before_the_login_is_known_even_when_the_clock_was_set_back() {
-        let mut state = ViewerClip::new();
-        // The user returns with a password before the login. Then the clock is set back.
-        assert_eq!(look(&mut state, "password", 500, 501), None);
-        state.open(A, None, 100);
-        assert_eq!(look(&mut state, "password", 500, 600), None);
-        assert_eq!(look(&mut state, "text", 610, 611), Some((A, "text")));
+        fn copy(&mut self, copied_at: i64, content: &'static str) {
+            self.clip = Some((copied_at, 0, Some(content)));
+        }
 
-        let mut state = ViewerClip::new();
-        state.note(500);
-        state.open(A, None, 100);
-        assert_eq!(look(&mut state, "password", 500, 600), None);
-    }
+        /// A connected peer puts `content` on the phone.
+        fn receive(&mut self, copied_at: i64, content: &'static str) {
+            let number = self.state.number_peer_clip(1000);
+            self.clip = Some((copied_at, number, Some(content)));
+        }
 
-    #[test]
-    fn a_waiting_clip_ends_with_its_connection() {
-        let mut state = ViewerClip::new();
-        state.open(A, None, 100);
-        let first = state.admit(110, 111).unwrap();
-        assert!(state.store(first, 110, "text"));
-        // The connection drops and is made again before the clip was sent.
-        let again = ("host A", 2);
-        state.keep_only(&[again]);
-        assert!(state.take().is_none());
-        state.open(again, Some(110), 200);
-        assert_eq!(look(&mut state, "text", 110, 210), None);
-        // A clip that was being read for the first connection does not reach the second.
-        assert!(!state.store(first, 220, "late"));
-        assert!(state.take().is_none());
-    }
+        fn wait(&mut self, seconds: u64) {
+            self.now += Duration::from_secs(seconds);
+        }
 
-    #[test]
-    fn turning_the_clipboard_off_forgets_what_was_copied_until_it_is_on_again() {
-        let mut state = ViewerClip::new();
-        state.open(A, None, 100);
-        let id = state.admit(110, 111).unwrap();
-        assert!(state.store(id, 110, "waiting"));
-        state.keep_only(&[]);
-        assert!(state.take().is_none());
-        assert_eq!(state.admit(120, 121), None);
-        state.open(A, Some(120), 130);
-        assert_eq!(look(&mut state, "copied while off", 120, 131), None);
-        assert_eq!(look(&mut state, "text", 140, 141), Some((A, "text")));
-    }
+        fn look(&mut self, returned: bool) -> Sent {
+            if let (true, Some((copied_at, number, content))) = (self.in_front, self.clip) {
+                if self.state.admit(copied_at, number, returned) {
+                    self.state.store(copied_at, content);
+                }
+            }
+            self.deliver()
+        }
 
-    #[test]
-    fn repeated_notices_about_an_open_session_change_nothing() {
-        let mut state = ViewerClip::new();
-        state.open(A, Some(100), 101);
-        // The user has copied something that was not looked at yet.
-        assert!(state.follows(&[A]));
-        state.keep_only(&[A]);
-        state.open(A, Some(110), 111);
-        assert_eq!(look(&mut state, "text", 110, 112), Some((A, "text")));
-        for others in [&[][..], &[B], &[A, B]] {
-            assert!(!state.follows(others));
+        fn deliver(&mut self) -> Sent {
+            self.state
+                .take(self.now)
+                .map_or(Vec::new(), |(rounds, clip)| {
+                    rounds.into_iter().map(|round| (*round, clip)).collect()
+                })
+        }
+
+        /// The logged-in rounds are now `rounds`.
+        fn sessions(&mut self, rounds: &[TestRound]) -> Sent {
+            if self.state.follow(rounds.to_vec(), self.now) {
+                return self.look(false);
+            }
+            Vec::new()
+        }
+
+        fn return_to_app(&mut self) -> Sent {
+            self.in_front = true;
+            self.look(true)
         }
     }
 
     #[test]
-    fn a_clip_goes_to_one_of_two_sessions_and_never_to_the_other() {
-        let mut state = ViewerClip::new();
-        state.open(A, Some(90), 100);
-        state.open(B, Some(90), 200);
-        assert_eq!(look(&mut state, "for B", 210, 211), Some((B, "for B")));
-        // B ends with a clip that was not sent yet. The user is back at A.
-        let id = state.admit(220, 221).unwrap();
-        assert!(state.store(id, 220, "waiting for B"));
-        state.keep_only(&[A]);
-        assert!(state.take().is_none());
-        assert_eq!(look(&mut state, "waiting for B", 220, 222), None);
-        // Nor when the clip before it shows up again on another screen.
-        assert_eq!(look(&mut state, "for B", 210, 223), None);
-        assert_eq!(look(&mut state, "for A", 230, 231), Some((A, "for A")));
+    fn copy_then_connect_then_paste() {
+        let mut phone = Phone::new();
+        phone.copy(100, "text");
+        // Nothing leaves the phone before the login, also when the user returns to the app.
+        assert_eq!(phone.return_to_app(), []);
+        assert_eq!(phone.sessions(&[]), []);
+        assert_eq!(phone.sessions(&[A]), [(A, "text")]);
+        // Once is enough.
+        assert_eq!(phone.return_to_app(), []);
+        assert_eq!(phone.sessions(&[A]), []);
     }
 
     #[test]
-    fn a_clip_refused_for_one_session_is_refused_for_all() {
-        let mut state = ViewerClip::new();
-        state.open(A, None, 100);
-        state.open(B, None, 200);
-        // It is newer than A, but older than B, which the user looks at.
-        assert_eq!(look(&mut state, "text", 150, 210), None);
-        // An old clip of another screen in between changes nothing.
-        assert_eq!(look(&mut state, "old", 80, 215), None);
-        state.keep_only(&[A]);
-        assert_eq!(look(&mut state, "text", 150, 220), None);
-        assert_eq!(look(&mut state, "for A", 230, 231), Some((A, "for A")));
+    fn a_login_out_of_sight_gets_the_clip_when_the_user_returns() {
+        let mut phone = Phone::new();
+        phone.copy(100, "text");
+        phone.in_front = false;
+        assert_eq!(phone.sessions(&[A]), []);
+        assert_eq!(phone.return_to_app(), [(A, "text")]);
     }
 
     #[test]
-    fn a_clip_whose_reading_failed_can_be_read_again() {
-        let mut state = ViewerClip::<Session, &str>::new();
-        state.open(A, None, 100);
-        assert!(state.admit(110, 111).is_some());
-        assert_eq!(look(&mut state, "text", 110, 120), Some((A, "text")));
-    }
-
-    #[test]
-    fn a_newer_clip_replaces_the_one_that_waits() {
-        let mut state = ViewerClip::new();
-        state.open(A, None, 100);
-        for (clip, copied_at) in [("first", 110), ("second", 120)] {
-            let id = state.admit(copied_at, copied_at).unwrap();
-            assert!(state.store(id, copied_at, clip));
+    fn every_copy_during_a_session_is_sent_on_return() {
+        let mut phone = Phone::new();
+        assert_eq!(phone.sessions(&[A]), []);
+        for (copied_at, text) in [
+            (100, "one"),
+            (200, "two"),
+            (300, "two"),
+            (250, "clock set back"),
+        ] {
+            phone.copy(copied_at, text);
+            assert_eq!(phone.return_to_app(), [(A, text)]);
+            assert_eq!(phone.return_to_app(), []);
         }
-        assert_eq!(state.take().map(|(_, clip)| clip), Some("second"));
-        assert!(state.take().is_none());
+    }
+
+    #[test]
+    fn every_open_session_gets_the_clip() {
+        let mut phone = Phone::new();
+        phone.copy(100, "text");
+        assert_eq!(phone.sessions(&[A]), [(A, "text")]);
+        // The second one gets it when it opens, and the first one not again.
+        assert_eq!(phone.sessions(&[A, B]), [(B, "text")]);
+        phone.copy(200, "more");
+        assert_eq!(phone.return_to_app(), [(A, "more"), (B, "more")]);
+    }
+
+    #[test]
+    fn a_clip_copied_around_a_lost_connection_arrives_after_the_reconnect() {
+        // Copied while the connection was already dead but not yet given up.
+        let mut phone = Phone::new();
+        phone.sessions(&[A]);
+        phone.copy(100, "text");
+        assert_eq!(phone.return_to_app(), [(A, "text")]);
+        phone.wait(30);
+        assert_eq!(phone.sessions(&[]), []);
+        assert_eq!(phone.sessions(&[A_AGAIN]), [(A_AGAIN, "text")]);
+
+        // Copied while there was no connection.
+        let mut phone = Phone::new();
+        phone.sessions(&[A]);
+        phone.sessions(&[]);
+        phone.copy(100, "text");
+        assert_eq!(phone.return_to_app(), []);
+        assert_eq!(phone.sessions(&[A_AGAIN]), [(A_AGAIN, "text")]);
+
+        // Read, but not handed over when the connection ended.
+        let mut phone = Phone::new();
+        phone.sessions(&[A]);
+        assert!(phone.state.admit(100, 0, true));
+        phone.state.store(100, Some("text"));
+        phone.copy(100, "text");
+        assert_eq!(phone.sessions(&[A_AGAIN]), [(A_AGAIN, "text")]);
+    }
+
+    #[test]
+    fn a_reconnect_does_not_replace_what_was_copied_on_the_peer_since() {
+        let mut phone = Phone::new();
+        phone.copy(100, "text");
+        assert_eq!(phone.sessions(&[A]), [(A, "text")]);
+        phone.wait(600);
+        assert_eq!(phone.sessions(&[]), []);
+        assert_eq!(phone.sessions(&[A_AGAIN]), []);
+        // The user asks for it again by returning to the app, or with a new viewer.
+        assert_eq!(phone.return_to_app(), [(A_AGAIN, "text")]);
+        let new_viewer = TestRound(3, "host A", 1);
+        assert_eq!(phone.sessions(&[new_viewer]), [(new_viewer, "text")]);
+    }
+
+    #[test]
+    fn a_peers_clip_goes_to_other_peers_and_not_back() {
+        let mut phone = Phone::new();
+        phone.sessions(&[A]);
+        phone.receive(100, "from A");
+        assert_eq!(phone.return_to_app(), []);
+        // After a reconnect it goes there only when the user returns to the app: the peer may have
+        // been restarted and have lost it, or hold something newer.
+        assert_eq!(phone.sessions(&[A_AGAIN]), []);
+        assert_eq!(phone.return_to_app(), [(A_AGAIN, "from A")]);
+        assert_eq!(phone.return_to_app(), []);
+        assert_eq!(phone.sessions(&[B]), [(B, "from A")]);
+        // The user copies the same text on the phone, which makes it a clip of the phone.
+        phone.copy(200, "from A");
+        assert_eq!(phone.return_to_app(), [(B, "from A")]);
+        // A peer that controls this phone is no viewer's peer.
+        let mut phone = Phone::new();
+        phone.receive(100, "from a controlling peer");
+        assert_eq!(phone.sessions(&[A]), [(A, "from a controlling peer")]);
+    }
+
+    #[test]
+    fn a_peers_clip_of_an_earlier_process_is_an_ordinary_clip() {
+        let mut phone = Phone::new();
+        phone.clip = Some((100, 7, Some("old")));
+        assert_eq!(phone.sessions(&[A]), [(A, "old")]);
+        assert!(phone.state.number_peer_clip(5) < phone.state.number_peer_clip(5));
+    }
+
+    #[test]
+    fn nothing_leaves_while_the_clipboard_is_off() {
+        let mut phone = Phone::new();
+        phone.sessions(&[A]);
+        assert!(phone.state.admit(100, 0, true));
+        phone.state.store(100, Some("waiting"));
+        assert_eq!(phone.sessions(&[]), []);
+        assert_eq!(phone.deliver(), []);
+        phone.copy(200, "text");
+        assert_eq!(phone.return_to_app(), []);
+        // It goes out when the clipboard is on again.
+        assert_eq!(phone.sessions(&[A]), [(A, "text")]);
+    }
+
+    #[test]
+    fn a_clip_without_text_is_read_once() {
+        let mut phone = Phone::new();
+        phone.clip = Some((100, 0, None));
+        assert_eq!(phone.sessions(&[A]), []);
+        assert!(!phone.state.admit(100, 0, true));
+        phone.copy(200, "text");
+        assert_eq!(phone.return_to_app(), [(A, "text")]);
     }
 }

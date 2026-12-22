@@ -39,10 +39,14 @@ fn port_cli_input(args: &[String]) -> Result<Option<u16>, &'static str> {
 
 /// Why the service or the server gave no answer.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn port_problem(err: &hbb_common::anyhow::Error) -> String {
-    match err.downcast_ref::<std::io::Error>() {
-        Some(err) if err.kind() == std::io::ErrorKind::PermissionDenied && cfg!(unix) => {
+fn no_answer(err: &hbb_common::anyhow::Error) -> String {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound, PermissionDenied};
+    match err.downcast_ref::<std::io::Error>().map(|err| err.kind()) {
+        Some(PermissionDenied) if cfg!(unix) => {
             "only the user of the desktop and root can ask for it. Use sudo.".to_owned()
+        }
+        Some(NotFound | ConnectionRefused) if cfg!(target_os = "linux") => {
+            "neither the service runs, nor a `rustdesk --server` of this account.".to_owned()
         }
         _ => err.to_string(),
     }
@@ -99,7 +103,7 @@ fn run_port_cli(args: &[String]) -> i32 {
                 0
             }
             Err(err) => {
-                eprintln!("The port is not known: {}", port_problem(&err));
+                eprintln!("The port is not known: {}", no_answer(&err));
                 1
             }
         };
@@ -110,7 +114,7 @@ fn run_port_cli(args: &[String]) -> i32 {
     }
     let show = || match public_port::current() {
         Ok(report) => println!("{}", describe_ports(&report)),
-        Err(err) => eprintln!("How it stands now is not known: {}", port_problem(&err)),
+        Err(err) => eprintln!("How it stands now is not known: {}", no_answer(&err)),
     };
     let refused = match public_port::change(port) {
         Ok(PublicPortChange::Open) => {
@@ -139,7 +143,7 @@ fn run_port_cli(args: &[String]) -> i32 {
         Ok(PublicPortChange::Denied) => "only an administrator can do this. Use sudo.".to_owned(),
         Ok(PublicPortChange::Failed) => "it could not be stored. The log says why.".to_owned(),
         Err(err) => {
-            eprintln!("No answer came: {}", port_problem(&err));
+            eprintln!("No answer came: {}", no_answer(&err));
             return 1;
         }
     };
@@ -508,6 +512,18 @@ pub fn core_main() -> Option<Vec<String>> {
         #[cfg(windows)]
         hbb_common::platform::windows::start_cpu_performance_monitor();
     } else {
+        #[cfg(target_os = "linux")]
+        if matches!(args[0].as_str(), "--password" | "--password-stdin" | "--port" | "--option") {
+            if let Err(err) = crate::ipc::own_server::continue_as_its_account() {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        let asks_own_server =
+            is_user_main_ipc_scope_cli_command(&args) && crate::ipc::own_server::stands_in_now();
+        #[cfg(not(target_os = "linux"))]
+        let asks_own_server = false;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         // Root CLI management commands that remain user-owned talk to the user `--server` main IPC.
         // Example: `sudo rustdesk --option custom-rendezvous-server` should query the
@@ -516,6 +532,7 @@ pub fn core_main() -> Option<Vec<String>> {
         let _user_main_ipc_scope = if crate::platform::is_installed()
             && is_root()
             && is_user_main_ipc_scope_cli_command(&args)
+            && !asks_own_server
         {
             Some(crate::ipc::UserMainIpcScope::new())
         } else {
@@ -661,7 +678,7 @@ pub fn core_main() -> Option<Vec<String>> {
                 }
             };
             if let Err(err) = set_cli_permanent_password(password) {
-                eprintln!("{err}");
+                eprintln!("Not changed: {}", no_answer(&err));
                 std::process::exit(1);
             }
             println!("Done!");
@@ -683,7 +700,7 @@ pub fn core_main() -> Option<Vec<String>> {
                 eprintln!("Settings are disabled!");
                 std::process::exit(1);
             }
-            if crate::platform::is_installed() && is_root() {
+            if crate::platform::is_installed() && (is_root() || asks_own_server) {
                 if args.len() == 2 {
                     let options = match crate::ipc::get_options() {
                         Ok(options) => options,
@@ -1007,9 +1024,9 @@ mod tests {
         }
 
         let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-        assert_eq!(port_problem(&denied.into()).ends_with("Use sudo."), cfg!(unix));
+        assert_eq!(no_answer(&denied.into()).ends_with("Use sudo."), cfg!(unix));
         let other = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
-        assert!(!port_problem(&other.into()).contains("sudo"));
+        assert!(!no_answer(&other.into()).contains("sudo"));
     }
 
     #[test]

@@ -90,7 +90,7 @@ mod display_list_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod file_resume_tests;
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, target_os = "linux", feature = "flutter"))]
 mod frame_rate_tests;
 
 #[cfg(all(test, target_os = "linux"))]

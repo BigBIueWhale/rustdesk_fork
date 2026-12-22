@@ -197,7 +197,7 @@ pub fn core_main() -> Option<Vec<String>> {
     }
     #[cfg(target_os = "linux")]
     if linux_service_owned_config_role {
-        let kept = crate::platform::linux::inherited_screen_links();
+        let kept = crate::platform::linux::inherited_links();
         if let Err(err) = crate::platform::close_service_owned_nonstdio_descriptors(&kept) {
             eprintln!(
                 "Linux service-owned inherited file-descriptor authority failed closed: {err}"
@@ -215,8 +215,8 @@ pub fn core_main() -> Option<Vec<String>> {
             eprintln!("The server child cannot take over the link to its service: {err}");
             std::process::exit(1);
         }
-        if let Err(err) = crate::platform::linux::take_screen_links() {
-            eprintln!("The server child cannot take over the links to its screen: {err}");
+        if let Err(err) = crate::platform::linux::take_links() {
+            eprintln!("The server child cannot take over its links: {err}");
             std::process::exit(1);
         }
     }

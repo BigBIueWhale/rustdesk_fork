@@ -10284,13 +10284,15 @@ impl Connection {
                     Some(misc::Union::RestartRemoteDevice(_)) => {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         if self.restart {
-                            // force_reboot, not work on linux vm and macos 14
-                            #[cfg(any(target_os = "linux", target_os = "windows"))]
+                            #[cfg(target_os = "linux")]
+                            self.restart_computer();
+                            // It does not work on macOS 14.
+                            #[cfg(target_os = "windows")]
                             match system_shutdown::force_reboot() {
                                 Ok(_) => log::info!("Restart by the peer"),
                                 Err(e) => log::error!("Failed to restart: {}", e),
                             }
-                            #[cfg(any(target_os = "linux", target_os = "macos"))]
+                            #[cfg(target_os = "macos")]
                             match system_shutdown::reboot() {
                                 Ok(_) => log::info!("Restart by the peer"),
                                 Err(e) => log::error!("Failed to restart: {}", e),
@@ -11723,6 +11725,30 @@ impl Connection {
                 );
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn restart_computer(&self) {
+        const LIMIT: Duration = Duration::from_secs(90);
+        let result = crate::platform::linux::ask_restart();
+        if let Err(err) = &result {
+            log::error!("Failed to restart: {err}");
+        }
+        let mut inner = self.inner.clone();
+        tokio::spawn(async move {
+            if result.is_ok() {
+                // After a restart, nobody is here any more.
+                time::sleep(LIMIT).await;
+            }
+            let mut msg_out = Message::new();
+            msg_out.set_message_box(MessageBox {
+                msgtype: "nook-nocancel-hasclose".to_owned(),
+                title: "Restart remote device".to_owned(),
+                text: "The remote computer has not restarted.".to_owned(),
+                ..Default::default()
+            });
+            inner.send(Arc::new(msg_out));
+        });
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

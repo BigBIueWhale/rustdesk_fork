@@ -12,9 +12,11 @@ mod window_focus;
 mod x11_context;
 mod x11_cursor;
 pub(crate) mod wayland;
+mod wishes;
 use desktop::Desktop;
 use service_child::ServiceChild;
-pub use screen::{inherited_screen_links, take_screen_links};
+pub use screen::{inherited_links, take_links};
+pub use wishes::ask_restart;
 pub use service_child::take_supervisor_link;
 pub(crate) use service_child::{follow_supervisor, update_service_child, ServiceChildState};
 pub use wallpaper::WallPaperRemover;
@@ -811,6 +813,8 @@ fn try_start_server_(desktop: &Desktop) -> ResultType<Arc<ServiceChild>> {
         .env("TERM", service_child_terminal_type());
     service_child_account::pass(&mut command, parent_pid, credentials.as_ref(), &of_the_user);
     configure_service_child_pre_exec(&mut command, parent_pid)?;
+    let own_end = wishes::begin()?;
+    wishes::pass_own_end(&mut command, &own_end);
     let screen = if desktop.is_wayland() {
         let links = screen::begin(&desktop.sid)?;
         links.pass(&mut command);
@@ -824,7 +828,7 @@ fn try_start_server_(desktop: &Desktop) -> ResultType<Arc<ServiceChild>> {
         crate::direct_service::guesses::server_secret(),
         crate::ipc::read_linux_service_child_state,
     );
-    drop(screen);
+    drop((own_end, screen));
     if child.is_err() {
         screen::end();
     }
@@ -1156,7 +1160,11 @@ pub fn start_os_service() -> ResultType<()> {
             }
 
             screen::keep();
-            monitor.keep_one(desktop.is_wayland() && screen::is_watched());
+            wishes::read();
+            monitor.keep_one(desktop.is_wayland() && wishes::is_watched());
+            if wishes::takes_restart() {
+                std::thread::spawn(wishes::restart);
+            }
 
             let keeps_headless = sid.is_empty() && desktop.is_headless();
             let keeps_session = sid == desktop.sid;

@@ -97,7 +97,8 @@ definition you added as well.
 
 The package recognizes a running supervisor by the lock on `/run/rustdesk/service-supervisor.lock`. It cannot
 recognize two cases, so stop the supervisor yourself in both: releases up to `hardened.6` hold no such lock, and
-systemd deletes the file when you stop the systemd unit while another manager runs the service.
+if you replaced the systemd unit without `RuntimeDirectoryPreserve=yes`, systemd deletes the file when that unit
+stops.
 
 ---
 
@@ -217,7 +218,8 @@ runs after cold A==B comparison. Deployment checks do not supply that release ev
   the unit on package removal, and stops the removal while a supervisor still runs under another manager.
 - **Uninstall and the host password:** removing the application does not remove the password, so a later
   installation accepts the old one. This lets you reinstall without setting it again.
-  - Debian: `sudo apt remove rustdesk` keeps it. `sudo apt purge rustdesk` deletes it with the configuration.
+  - Debian: `sudo apt remove rustdesk` keeps it. `sudo apt purge rustdesk` deletes it with the configuration
+    and `/run/rustdesk`.
   - Windows: uninstalling keeps it in `%ProgramData%\RustDesk`. To delete it, uninstall first, then run
     `Remove-Item -Recurse -Force "$env:ProgramData\RustDesk"` in PowerShell as administrator. This also
     deletes everything else the service keeps there, such as recordings.

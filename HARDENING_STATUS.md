@@ -12815,28 +12815,35 @@ sandbox implementation and checker-repair history remain in Git.
     which also apply to a silent installation, refuse every other RustDesk, including the installations that
     `rustdesk-setup.exe` up to `hardened.5` made without Windows Installer. The UpgradeCode stays the original's,
     because Windows Installer finds another product only by that code.
-  - *Outside our control:* `rustdesk-setup.exe` up to `hardened.5`, and the original's `.exe`, overwrite an
-    installed fork release without asking.
+  - *Outside our control:* `rustdesk-setup.exe` up to `hardened.5`, and the original's `.exe` before 1.5.0,
+    overwrite an installed fork release without asking. From 1.5.0 on, the original's `.exe` refuses, because
+    our package writes `WindowsInstaller=1`; keep that value.
   - *Open:* Debian, Android and Windows builds; upgrade from the released `hardened.6` packages, and a refused
     downgrade, on each platform; on Windows also the refusals over the original's MSI (1.4.8 and 1.5.x) and over a
-    self-installed `hardened.5`, interactive and silent.
+    self-installed `hardened.5`, interactive and silent; and which entries Windows lists under installed apps.
+    The package writes one under the key `RustDesk`, and Windows Installer adds one under the ProductCode. No
+    documentation says that Windows shows the first, which is why the second is not hidden.
 
 - **Debian removal and upgrade under another service manager (R-R2/R-S11by) — source corrected; native
   acceptance OPEN.** `prerm` stopped only the supervisor of systemd or the init script, and the init script
   reports success without a pidfile. Under runit or a manual manager, removal succeeded while remote access kept
   running. `prerm` and `preinst` now open the supervisor's own lease, `/run/rustdesk/service-supervisor.lock`,
-  before that stop, try it afterwards, and refuse while it is held. Stopping the systemd unit deletes the file, so
-  they do not stop a unit that has no process while another supervisor holds the lease. The scripts do not kill the other supervisor: runit would restart
+  before that stop, try it afterwards, and refuse while it is held. `RuntimeDirectoryPreserve=yes` in the unit
+  keeps systemd from deleting the lease at a stop; otherwise a second attempt found only the new lease of the unit
+  that the first refusal had started again. Purging removes `/run/rustdesk`. The scripts do not kill the other supervisor: runit would restart
   it, and it is not theirs. The kernel kills the service child when its supervisor dies, so a free lease means
   that remote access has ended. `preinst` also refuses a downgrade, and `postinst` starts the service again after
   a failed upgrade or removal, which used to leave it stopped.
   - *Not recognized:* a supervisor from a release up to `hardened.6`, which holds no lease, and one whose lease
-    file systemd deleted earlier, when an administrator stopped the unit. `RuntimeDirectoryPreserve=yes` in
-    `res/rustdesk.service` would close the second case; the lifecycle tests expect the folder to be gone.
-  - *Tested* at `62c60807` with real dpkg and systemd (`--debian-maintainer-tests`, a fixture package with these
-    scripts and a harmless unit): removal and upgrade are refused while another process holds the lease, also
-    when systemd deletes the lease during the stop; a downgrade is refused; each refusal leaves the package
-    installed and its service running; upgrade, removal and purge then work.
+    file was deleted because an administrator replaced the unit without `RuntimeDirectoryPreserve=yes`.
+  - *Leftover child record:* the record now also survives a stop, for example after a forced kill. It names the
+    PID, start time and boot ID of the child, so a record from an earlier boot is discarded. If another process has
+    the PID in the same boot, the service refuses to start ("identity mismatch") until a reboot or until
+    `/run/rustdesk/service-child.record` is deleted. The `linux-service-child` slice removes this: it discards
+    a record whose start time differs.
+  - *Tested* with real dpkg and systemd (`--debian-maintainer-tests`, a fixture package with these scripts and a
+    harmless unit): removal, also a second attempt, and upgrade are refused while another process holds the
+    lease; so is a downgrade; the package stays installed; upgrade, removal and purge then work.
   - *Open:* the same with the real package and supervisor, and under SysV, OpenRC and runit.
 
 - **R-S11bv/R-S11e-88 — Windows uninstall never deletes unowned certificate state — SOURCE

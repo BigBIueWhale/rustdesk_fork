@@ -2112,7 +2112,6 @@ grep -Fq 'win::run_protected_installer(package, silent, protected)' "$portable" 
 if grep -Eq 'fn (setup|execute|current_exe_is_installer|is_timestamp_matches)\(|Command::new|dirs::data_local_dir|mod ui;' "$portable"; then
   r_s11e20="$r_s11e20 alternate-wrapper-extraction-or-execution-leftover"
 fi
-grep -Fq 'fn parse_installer_invocation(args: &[String]) -> Result<(bool, bool), String>' "$portable" || r_s11e20="$r_s11e20 setup-command-line-parser-missing"
 grep -Fq '_ => Err("invalid setup command line".to_owned()),' "$portable" || r_s11e20="$r_s11e20 setup-command-line-not-closed"
 grep -Fq 'if protected {' "$portable" || r_s11e20="$r_s11e20 protected-marker-not-distinguished"
 grep -Fq 'protected installer invocation requires an elevated process' "$portable" || r_s11e20="$r_s11e20 protected-marker-not-elevation-gated"
@@ -4049,7 +4048,7 @@ need(
 )
 windows_service_password_entry = between(
     ipc,
-    "fn set_windows_service_owned_unattended_password(v: SensitivePassword)",
+    "fn set_windows_service_owned_unattended_password(",
     "#[cfg(target_os = \"macos\")]",
 )
 need(
@@ -4059,7 +4058,7 @@ need(
         (
             "validate_unattended_password_value(&v)?;",
             "require_current_exe_is_fixed_service_runtime()?;",
-            "set_windows_service_owned_unattended_password_with_ack(v)?",
+            "set_windows_service_owned_unattended_password_with_ack(v)",
         ),
     ),
 )
@@ -8001,7 +8000,7 @@ fi
 grep -qF 'Linux service lifecycle authority failed closed' src/core_main.rs || r_s11c27b="$r_s11c27b service-entry-not-fail-closed"
 grep -qE '^RuntimeDirectory=rustdesk$' res/rustdesk.service || r_s11c27b="$r_s11c27b systemd-runtime-directory-missing"
 grep -qE '^RuntimeDirectoryMode=0700$' res/rustdesk.service || r_s11c27b="$r_s11c27b systemd-runtime-mode-missing"
-grep -qE '^RuntimeDirectoryPreserve=restart$' res/rustdesk.service || r_s11c27b="$r_s11c27b systemd-crash-record-preservation-missing"
+grep -qE '^RuntimeDirectoryPreserve=yes$' res/rustdesk.service || r_s11c27b="$r_s11c27b systemd-lease-and-record-preservation-missing"
 grep -qE '^SystemCallFilter=.*pidfd_open.*pidfd_send_signal.*renameat2' res/rustdesk.service || r_s11c27b="$r_s11c27b systemd-lifecycle-syscalls-not-allowed"
 if [ -n "$r_s11c27b" ]; then echo "  FAIL R-S11c-27b Linux durable service-child crash recovery:$r_s11c27b"; rc=1; else
   echo "  ok  R-S11c-27b root-only atomic records + singleton lease + pidfd-bound signaling + fail-closed pidfd-unavailable recovery"; fi

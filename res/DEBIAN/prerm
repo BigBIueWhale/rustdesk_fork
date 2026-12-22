@@ -7,7 +7,7 @@ service=rustdesk
 
 # Every running supervisor holds a lock on this file. This script stops only the one that systemd or the init
 # script started, so one that runs under runit or another manager must be stopped there first. Descriptor 9
-# keeps the file reachable, because systemd deletes its folder when the unit stops.
+# keeps the file reachable if an administrator's unit lets systemd delete its folder at the stop.
 lease=/run/rustdesk/service-supervisor.lock
 if [ -e "$lease" ]; then
     exec 9<"$lease"
@@ -27,7 +27,7 @@ require_supervisor_stopped() {
 case "$1" in
     remove|upgrade|failed-upgrade|deconfigure)
         if [ -d /run/systemd/system ]; then
-            # Stopping a unit without a process would only delete the lease of another manager's supervisor.
+            # A unit without a process has nothing to stop, and such a unit would only delete the file.
             if [ "$(/bin/systemctl --system show --property=MainPID --value "$unit")" = 0 ]; then
                 require_supervisor_stopped
             fi

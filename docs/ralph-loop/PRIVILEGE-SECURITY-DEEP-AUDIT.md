@@ -154682,7 +154682,9 @@ an interactive installation searches the registry only in the user interface seq
 
 **systemd could delete the lease first (MEDIUM, confirmed).** `RuntimeDirectory=rustdesk` belongs to the unit, but
 the lease in it can belong to a supervisor of another manager. If the unit keeps failing on that lease, stopping it
-deletes the folder, and the check then found no file.
+deletes the folder, and the check then found no file. Opening the lease before the stop was not enough: the refused
+removal started the unit again with a new lease, and the second `apt remove` tested only that one. The unit now has
+`RuntimeDirectoryPreserve=yes`.
 
 **Side-by-side redirection (LOW, not reproduced).** The review reports that `<exe>.local` can redirect the
 Common-Controls assembly although setup has a manifest. Setup no longer names that assembly and refuses to run beside

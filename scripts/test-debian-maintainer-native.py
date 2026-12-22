@@ -91,7 +91,7 @@ def package(work, version, sources, prerm):
     write(stage / 'usr/lib/systemd/system/rustdesk.service',
           b'[Unit]\nDescription=Disposable maintainer fixture\n'
           b'[Service]\nType=oneshot\nExecStart=/bin/true\nRemainAfterExit=yes\n'
-          b'RuntimeDirectory=rustdesk\nRuntimeDirectoryMode=0700\n'
+          b'RuntimeDirectory=rustdesk\nRuntimeDirectoryMode=0700\nRuntimeDirectoryPreserve=yes\n'
           b'[Install]\nWantedBy=multi-user.target\n')
     for directory in [stage, *(p for p in stage.rglob('*') if p.is_dir())]:
         directory.chmod(0o755)
@@ -106,12 +106,24 @@ def refusals(work, sources, candidate):
     def version():
         return run(['dpkg-query', '-W', '-f=${Version}', PACKAGE]).strip()
 
-    def refuse(arguments, message, expected_version, case):
+    def refuse(arguments, message, expected_version, case, service='active'):
         output = run(arguments, expected=1)
         require(message in output, f'{case}: refusal does not explain itself')
-        require(status() == 'installed' and version() == expected_version and service_state() == 'active',
-                f'{case}: refusal did not leave the package installed with its service running')
+        require(status() == 'installed' and version() == expected_version and service_state() == service,
+                f'{case}: refusal did not leave the package installed and its unit {service}')
         cases.append(case)
+
+    def process_unit(preserve):
+        write(drop, b'[Service]\nType=simple\nRemainAfterExit=no\nExecStart=\n'
+                    b'ExecStart=/bin/sleep infinity\nRuntimeDirectoryPreserve=' + preserve + b'\n')
+        run(['systemctl', 'daemon-reload'])
+        run(['systemctl', 'restart', UNIT])
+
+    def original_unit():
+        drop.unlink()
+        drop.parent.rmdir()
+        run(['systemctl', 'daemon-reload'])
+        run(['systemctl', 'restart', UNIT])
 
     cases = []
     newer = package(work, '3.0', sources, sources['prerm'])
@@ -129,26 +141,34 @@ def refusals(work, sources, candidate):
         refuse(['dpkg', '--install', str(newer)], 'service is still running', '2.0', 'upgrade-while-held')
         require(lease.exists(), 'package scripts deleted the lease of another supervisor')
 
-    # A unit with a process is stopped, and systemd then deletes the lease before the scripts test it.
-    write(drop, b'[Service]\nType=simple\nRemainAfterExit=no\nExecStart=\nExecStart=/bin/sleep infinity\n')
-    run(['systemctl', 'daemon-reload'])
-    run(['systemctl', 'restart', UNIT])
+    # A unit with a process is stopped before the test. The lease must survive that, or a second attempt
+    # would find only the lease of the unit that the first one started again.
+    process_unit(b'yes')
+    with lease.open('r+b') as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        identity = lease.stat().st_ino
+        for attempt in ('first', 'second'):
+            refuse(remove, 'service is still running', '2.0', f'remove-after-stop-{attempt}', 'inactive')
+            require(lease.stat().st_ino == identity, 'stopping the unit replaced the lease')
+    original_unit()
+
+    # An administrator's unit may still let systemd delete the folder. The open descriptor covers the stop.
+    process_unit(b'no')
     with lease.open('xb') as held:
         fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
         refuse(remove, 'service is still running', '2.0', 'remove-while-held-and-deleted')
         require(not lease.exists(), 'fixture did not make systemd delete the lease')
-    drop.unlink()
-    drop.parent.rmdir()
-    run(['systemctl', 'daemon-reload'])
-    run(['systemctl', 'restart', UNIT])
+    original_unit()
 
     run(['dpkg', '--install', str(newer)])
     require(version() == '3.0' and service_state() == 'active', 'upgrade without a held lease failed')
     refuse(['dpkg', '--install', str(candidate)], 'refusing to downgrade 3.0 to 2.0', '3.0', 'downgrade')
     run(remove)
     require(status() == 'config-files' and service_state() == 'inactive', 'removal without a held lease failed')
+    require(lease.parent.is_dir(), 'removal deleted the runtime directory')
     run(['dpkg', '--purge', PACKAGE])
-    require(not INIT.exists() and not links(), 'purge after the refusals left package state')
+    require(not INIT.exists() and not links() and not lease.parent.exists(),
+            'purge after the refusals left package state')
     print('DEBIAN_MAINTAINER_REFUSALS=' + json.dumps({'refused': cases, 'then': [
         'upgrade', 'remove', 'purge']}), flush=True)
 

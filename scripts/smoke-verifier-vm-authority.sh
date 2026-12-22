@@ -77,9 +77,6 @@ case "$#:${1:-}" in
         RUST_TEST_COMMAND=(pake "--${1#--pake-}")
         RUST_TEST_COMMAND[1]=${RUST_TEST_COMMAND[1]%-tests}
         ;;
-    1:--android-owner-tests)
-        MODE=android-owner-tests
-        ;;
     1:--debian-maintainer-tests)
         MODE=debian-maintainer-tests
         ;;
@@ -255,10 +252,6 @@ elif [ "$MODE" = rust-tests ]; then
         *) VM_TIMEOUT_SECONDS=300; OVERLAY_SIZE=8G; VM_MEMORY=2048 ;;
     esac
     readonly VM_TIMEOUT_SECONDS OVERLAY_SIZE VM_MEMORY
-elif [ "$MODE" = android-owner-tests ]; then
-    readonly VM_TIMEOUT_SECONDS=300
-    readonly OVERLAY_SIZE=8G
-    readonly VM_MEMORY=2048
 elif [ "$MODE" = debian-maintainer-tests ]; then
     readonly VM_TIMEOUT_SECONDS=420
     readonly OVERLAY_SIZE=6G
@@ -566,29 +559,6 @@ linux_receiver_input_inventory() {
     engine_xvfb_input_inventory
 }
 
-ANDROID_OWNER_KOTLIN_JARS=()
-append_android_owner_kotlin_jar() {
-    local group=$1 artifact=$2 version=$3 extension=${4:-jar} root
-    local -a matches=()
-    root="$ONLINE_INPUTS/gradle-home/caches/modules-2/files-2.1/$group/$artifact/$version"
-    [ -d "$root" ] && [ ! -L "$root" ] \
-        || fail "focused Android owner-state artifact root is absent: $group:$artifact:$version"
-    mapfile -t matches < <(/usr/bin/find "$root" -mindepth 2 -maxdepth 2 -type f \
-        -name "$artifact-$version.$extension" -print | LC_ALL=C /usr/bin/sort)
-    [ "${#matches[@]}" -eq 1 ] \
-        || fail "expected one focused Android owner-state artifact: $group:$artifact:$version"
-    ANDROID_OWNER_KOTLIN_JARS+=("${matches[0]}")
-}
-if [ "$MODE" = android-owner-tests ]; then
-    append_android_owner_kotlin_jar org.jetbrains.kotlin kotlin-compiler-embeddable "$ANDROID_KOTLIN_VERSION"
-    append_android_owner_kotlin_jar org.jetbrains.kotlin kotlin-stdlib "$ANDROID_KOTLIN_STDLIB_VERSION"
-    append_android_owner_kotlin_jar org.jetbrains.kotlin kotlin-script-runtime "$ANDROID_KOTLIN_VERSION"
-    append_android_owner_kotlin_jar org.jetbrains.kotlin kotlin-reflect "$ANDROID_KOTLIN_COMPILER_REFLECT_VERSION"
-    append_android_owner_kotlin_jar org.jetbrains.kotlin kotlin-daemon-embeddable "$ANDROID_KOTLIN_VERSION"
-    append_android_owner_kotlin_jar org.jetbrains.kotlinx kotlinx-coroutines-core-jvm "$ANDROID_KOTLIN_COMPILER_COROUTINES_VERSION"
-    append_android_owner_kotlin_jar org.jetbrains annotations "$ANDROID_KOTLIN_COMPILER_ANNOTATIONS_VERSION"
-fi
-readonly -a ANDROID_OWNER_KOTLIN_JARS
 
 process_stat_fields() {
     local pid record suffix
@@ -1348,37 +1318,6 @@ if [ "$MODE" = rust-tests ]; then
         verify_sha256 "$PA_RUNTIME_CANDIDATE" "$PA_RUNTIME_CANDIDATE_ARCHIVE_SHA256"
         engine_xvfb_input_inventory >/dev/null || fail 'the X server is not prepared'
     fi
-elif [ "$MODE" = android-owner-tests ]; then
-    [ -d "$ONLINE_INPUTS" ] && [ ! -L "$ONLINE_INPUTS" ] \
-        && [ "$(/usr/bin/readlink -f -- "$ONLINE_INPUTS")" = "$ONLINE_INPUTS" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ONLINE_INPUTS")" = \
-             "$HOST_UID:$HOST_GID:700" ] \
-        || fail 'sealed Android owner-state input root metadata differs'
-    [ -d "$ONLINE_INPUTS/gradle-home" ] && [ ! -L "$ONLINE_INPUTS/gradle-home" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ONLINE_INPUTS/gradle-home")" = \
-             "$HOST_UID:$HOST_GID:500" ] \
-        || fail 'sealed Android owner-state Gradle root metadata differs'
-    for input in \
-        "$ANDROID_BUILDER_ARCHIVE:$ANDROID_BUILDER_IMAGE_ARCHIVE_SIZE:$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE" \
-        "$VIRTIOFSD_PACKAGE:$SIZE_VERIFIER_VM_VIRTIOFSD_PACKAGE:$SHA256_VERIFIER_VM_VIRTIOFSD_PACKAGE"; do
-        path=${input%%:*}
-        remainder=${input#*:}
-        size=${remainder%%:*}
-        digest=${remainder#*:}
-        [ -f "$path" ] && [ ! -L "$path" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$path")" = \
-                 "$HOST_UID:$HOST_GID:400:1:$size" ] \
-            || fail "sealed Android owner-state input metadata differs: $path"
-        verify_sha256 "$path" "$digest"
-    done
-    verify_sha512 "$VIRTIOFSD_PACKAGE" "$SHA512_VERIFIER_VM_VIRTIOFSD_PACKAGE"
-    [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Package)" = virtiofsd ] \
-        && [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Version)" = \
-             "$VERIFIER_VM_VIRTIOFSD_PACKAGE_VERSION" ] \
-        && [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Architecture)" = amd64 ] \
-        || fail 'authenticated virtiofsd package identity differs'
-    [ "${#ANDROID_OWNER_KOTLIN_JARS[@]}" -eq 7 ] \
-        || fail 'focused Android owner-state Kotlin compiler closure differs'
 elif [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ]; then
     [ -d "$ONLINE_INPUTS" ] && [ ! -L "$ONLINE_INPUTS" ] \
         && [ "$(/usr/bin/readlink -f -- "$ONLINE_INPUTS")" = "$ONLINE_INPUTS" ] \
@@ -1544,9 +1483,6 @@ verify_sha256 "$INITRD" "$SHA256_VERIFIER_VM_INITRD"
 RUST_TEST_SOURCE_COMMIT=$FOCUSED_TEST_COMMIT
 RUST_TEST_SOURCE_TREE=$FOCUSED_TEST_TREE
 RUST_TEST_SOURCE_ARCHIVE_SHA256=
-ANDROID_OWNER_SOURCE_COMMIT=$FOCUSED_TEST_COMMIT
-ANDROID_OWNER_SOURCE_TREE=$FOCUSED_TEST_TREE
-ANDROID_OWNER_SOURCE_ARCHIVE_SHA256=
 
 DART_SOURCE_COMMIT=
 DART_SOURCE_TREE=
@@ -1665,7 +1601,6 @@ readonly NEW_DURING=$RUN/listeners.new-during
 readonly NEW_AFTER=$RUN/listeners.new-after
 LISTENER_OBSERVATION_NUMBER=0
 readonly RUST_TEST_SOURCE_ARCHIVE=$VM_TRANSIENT/source.tar
-readonly ANDROID_OWNER_SOURCE_ARCHIVE=$VM_TRANSIENT/android-owner-source.tar
 readonly ANDROID_EMULATOR_SOURCE_ARCHIVE=$VM_TRANSIENT/android-emulator-source.tar
 readonly DART_SOURCE_ARCHIVE=$VM_TRANSIENT/dart-source.tar
 readonly RUST_AUDIT_SOURCE_ARCHIVE=$VM_TRANSIENT/rust-audit-source.tar
@@ -1746,27 +1681,6 @@ elif [ "$MODE" = rust-tests ]; then
         || fail 'focused Rust-workload source archive metadata differs'
     RUST_TEST_SOURCE_ARCHIVE_SHA256="$(
         /usr/bin/sha256sum "$RUST_TEST_SOURCE_ARCHIVE" | /usr/bin/awk '{ print $1 }'
-    )"
-    /usr/bin/install -d -m 0700 -- "$RUN/virtiofsd-package"
-    /usr/bin/dpkg-deb --extract "$VIRTIOFSD_PACKAGE" "$RUN/virtiofsd-package" \
-        || fail 'cannot extract the authenticated virtiofsd package privately'
-    VIRTIOFSD_BINARY="$RUN/virtiofsd-package/usr/libexec/virtiofsd"
-    [ -f "$VIRTIOFSD_BINARY" ] && [ ! -L "$VIRTIOFSD_BINARY" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%h:%s' -- "$VIRTIOFSD_BINARY")" = \
-             "$HOST_UID:$HOST_GID:1:$SIZE_VERIFIER_VM_VIRTIOFSD_BINARY" ] \
-        || fail 'extracted virtiofsd binary is absent or ambiguous'
-    /usr/bin/chmod 0500 "$VIRTIOFSD_BINARY"
-    verify_sha256 "$VIRTIOFSD_BINARY" "$SHA256_VERIFIER_VM_VIRTIOFSD_BINARY"
-elif [ "$MODE" = android-owner-tests ]; then
-    vm_source_command git_closed -C "$REPO_ROOT" archive --format=tar "$ANDROID_OWNER_SOURCE_COMMIT" \
-        >"$ANDROID_OWNER_SOURCE_ARCHIVE" \
-        || fail 'cannot create the exact focused Android owner-state source archive'
-    /usr/bin/chmod 0400 "$ANDROID_OWNER_SOURCE_ARCHIVE"
-    [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$ANDROID_OWNER_SOURCE_ARCHIVE")" = \
-      "$HOST_UID:$HOST_GID:400:1" ] \
-        || fail 'focused Android owner-state source archive metadata differs'
-    ANDROID_OWNER_SOURCE_ARCHIVE_SHA256="$(
-        /usr/bin/sha256sum "$ANDROID_OWNER_SOURCE_ARCHIVE" | /usr/bin/awk '{ print $1 }'
     )"
     /usr/bin/install -d -m 0700 -- "$RUN/virtiofsd-package"
     /usr/bin/dpkg-deb --extract "$VIRTIOFSD_PACKAGE" "$RUN/virtiofsd-package" \
@@ -1862,9 +1776,6 @@ elif [ "$MODE" = rust-tests ]; then
     if [ "${RUST_TEST_COMMAND[0]}" = native ]; then
         lifecycle_payload_grafts+=("pa-runtime-candidate.tar.gz=$PA_RUNTIME_CANDIDATE")
     fi
-elif [ "$MODE" = android-owner-tests ]; then
-    payload_identity=(-uid 4000 -gid 4000)
-    lifecycle_payload_grafts=("source.tar=$ANDROID_OWNER_SOURCE_ARCHIVE")
 elif [ "$MODE" = debian-maintainer-tests ]; then
     payload_identity=(-uid 0 -gid 0)
     debian_prerm_baseline=$VM_TRANSIENT/debian-prerm-before
@@ -2062,8 +1973,6 @@ elif [ "$MODE" = linux-service-receiver-tests ]; then
     guest_invocation+=" $linux_receiver_guest_flag $ANDROID_RUNTIME_PEER_COMMIT $ANDROID_RUNTIME_PEER_TREE $ANDROID_RUNTIME_PEER_MANIFEST_SHA256 $FOCUSED_TEST_COMMIT"
 elif [ "$MODE" = rust-tests ]; then
     guest_invocation+=" --rust-tests /mnt/rustdesk-verifier-inputs/source.tar $RUST_TEST_SOURCE_COMMIT $RUST_TEST_SOURCE_TREE $RUST_TEST_SOURCE_ARCHIVE_SHA256 ${RUST_TEST_COMMAND[*]}"
-elif [ "$MODE" = android-owner-tests ]; then
-    guest_invocation+=" --android-owner-tests /mnt/rustdesk-verifier-inputs/source.tar $ANDROID_OWNER_SOURCE_COMMIT $ANDROID_OWNER_SOURCE_TREE $ANDROID_OWNER_SOURCE_ARCHIVE_SHA256"
 elif [ "$MODE" = android-peer-build ]; then
     guest_invocation+=" --android-peer-build /mnt/rustdesk-verifier-inputs/source.tar $ANDROID_EMULATOR_SOURCE_COMMIT $ANDROID_EMULATOR_SOURCE_TREE $ANDROID_EMULATOR_SOURCE_ARCHIVE_SHA256"
     if [ "$SERVICE_ARTIFACT_ONLY" -eq 1 ]; then
@@ -2173,7 +2082,7 @@ if [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engin
     /usr/bin/comm -13 "$LISTENERS_BEFORE" "$LISTENERS_DURING" >"$NEW_DURING"
     report_listener_delta during "$NEW_DURING"
 fi
-if [ "$MODE" = rust-tests ] || [ "$MODE" = android-owner-tests ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ] || [ "$MODE" = android-emulator-boot ] || [ "$MODE" = rust-audit ]; then
+if [ "$MODE" = rust-tests ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ] || [ "$MODE" = android-emulator-boot ] || [ "$MODE" = rust-audit ]; then
     start_virtiofsd sealed-input "$SEALED_INPUT_ROOT" \
         "$(/usr/bin/stat -c '%d:%i' -- "$SEALED_INPUT_ROOT")" \
         "$VIRTIOFS_SOCKET" "$VIRTIOFSD_LOG"

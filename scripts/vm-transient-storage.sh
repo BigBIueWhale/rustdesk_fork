@@ -47,7 +47,7 @@ elif [ "${MODE:-}:${ANDROID_STORAGE_TESTS:-0}" = android-emulator-boot:1 ]; then
     readonly VM_STORAGE_PROFILE=android-storage-key
 else
     case "${MODE:-}" in
-        android-emulator-boot|android-owner-tests|cm-file-replay|dart-audit|\
+        android-emulator-boot|cm-file-replay|dart-audit|\
         debian-systemd-lifecycle|harness-tests|\
         linux-service-receiver-tests|rust-audit|rust-tests|transaction)
             readonly VM_STORAGE_PROFILE=standard

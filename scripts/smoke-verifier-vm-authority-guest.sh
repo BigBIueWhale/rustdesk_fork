@@ -71,9 +71,6 @@ case "$#:${8:-}" in
         MODE=rust-tests
         RUST_TEST_COMMAND=("${@:13}")
         ;;
-    12:--android-owner-tests)
-        MODE=android-owner-tests
-        ;;
     13:--android-peer-build)
         case "${13}" in
             --linux-service-build) ;;
@@ -126,8 +123,6 @@ readonly LINUX_RECEIVER_COMMIT=${9:-} LINUX_RECEIVER_TREE=${10:-} \
     LINUX_RECEIVER_MANIFEST_SHA256=${11:-} LINUX_RECEIVER_HARNESS_COMMIT=${12:-}
 readonly RUST_TEST_SOURCE_ARCHIVE=${9:-}
 readonly RUST_TEST_SOURCE_ARCHIVE_SHA256=${12:-}
-readonly ANDROID_OWNER_SOURCE_ARCHIVE=${9:-}
-readonly ANDROID_OWNER_SOURCE_ARCHIVE_SHA256=${12:-}
 readonly ANDROID_EMULATOR_SOURCE_ARCHIVE=${9:-}
 readonly ANDROID_EMULATOR_SOURCE_COMMIT=${10:-}
 readonly ANDROID_EMULATOR_SOURCE_TREE=${11:-}
@@ -1202,130 +1197,6 @@ run_rust_tests() {
     [ "$status" -eq 0 ] || fail 'Rust tests failed; their output is above'
 }
 
-stage_android_owner_kotlin_jar() {
-    local source_home=$1 staged_home=$2 group=$3 artifact=$4 version=$5
-    local size=$6 digest=$7 extension=${8:-jar} source_root relative destination
-    local -a matches=()
-
-    source_root="$source_home/caches/modules-2/files-2.1/$group/$artifact/$version"
-    [ -d "$source_root" ] && [ ! -L "$source_root" ] \
-        || fail "sealed Android owner-state artifact root is absent: $group:$artifact:$version"
-    mapfile -t matches < <(find "$source_root" -mindepth 2 -maxdepth 2 -type f \
-        -name "$artifact-$version.$extension" -print | LC_ALL=C sort)
-    [ "${#matches[@]}" -eq 1 ] \
-        || fail "expected one sealed Android owner-state artifact: $group:$artifact:$version"
-    [ ! -L "${matches[0]}" ] \
-        && [ "$(stat -c '%u:%g:%a:%h:%s' -- "${matches[0]}")" = \
-             "1000:1000:400:1:$size" ] \
-        && [ "$(sha256sum "${matches[0]}" | awk '{ print $1 }')" = "$digest" ] \
-        || fail "sealed Android owner-state artifact differs: $group:$artifact:$version"
-    relative=${matches[0]#"$source_home"/}
-    [ "$relative" != "${matches[0]}" ] && [ -n "$relative" ] \
-        || fail "sealed Android owner-state artifact escaped its root: $group:$artifact:$version"
-    destination="$staged_home/$relative"
-    install -D -o 1000 -g 1000 -m 0400 -- "${matches[0]}" "$destination"
-    [ "$(stat -c '%u:%g:%a:%h:%s' -- "$destination")" = \
-      "1000:1000:400:1:$size" ] \
-        && [ "$(sha256sum "$destination" | awk '{ print $1 }')" = "$digest" ] \
-        || fail "staged Android owner-state artifact differs: $group:$artifact:$version"
-}
-
-run_android_owner_tests() {
-    local inputs=/mnt/rustdesk-sealed-inputs
-    local source_root=$ROOT/android-owner-source
-    local builder_archive=$inputs/build-images/android-builder.docker.tar.gz
-    local gradle_home=$inputs/gradle-home
-    local staged_gradle_home=$ROOT/android-owner-gradle-home
-
-    [ "$(sha256sum <"$ANDROID_OWNER_SOURCE_ARCHIVE")" = "$ANDROID_OWNER_SOURCE_ARCHIVE_SHA256  -" ] \
-        || fail 'the source for the Android owner tests differs'
-    mkdir "$source_root"
-    tar -xf "$ANDROID_OWNER_SOURCE_ARCHIVE" --no-same-owner --no-same-permissions \
-        -C "$source_root" \
-        || fail 'cannot extract the exact Android owner-state source archive'
-    chown -R 1000:1000 "$source_root"
-    mkdir "$inputs"
-    mount -t virtiofs -o ro,nodev,nosuid,noexec rustdesk-sealed-inputs "$inputs" \
-        || fail 'cannot mount the sealed Android owner-state input authority'
-    SEALED_INPUTS_MOUNTED=1
-    [ -d "$gradle_home" ] && [ ! -L "$gradle_home" ] \
-        && [ "$(stat -c '%u:%g:%a' -- "$gradle_home")" = 1000:1000:500 ] \
-        || fail 'sealed Android owner-state Gradle seed metadata differs'
-    [ "$(stat -c '%u:%g:%a:%h:%s' -- "$builder_archive")" = \
-      "1000:1000:400:1:$ANDROID_BUILDER_IMAGE_ARCHIVE_SIZE" ] \
-        && [ "$(sha256sum "$builder_archive" | awk '{ print $1 }')" = \
-             "$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE" ] \
-        || fail 'sealed Android-builder image archive differs'
-
-    [ ! -e "$staged_gradle_home" ] && [ ! -L "$staged_gradle_home" ] \
-        || fail 'private Android owner-state compiler staging root is occupied'
-    mkdir "$staged_gradle_home"
-    stage_android_owner_kotlin_jar "$gradle_home" "$staged_gradle_home" \
-        org.jetbrains.kotlin kotlin-compiler-embeddable "$ANDROID_KOTLIN_VERSION" \
-        "$SIZE_ANDROID_KOTLIN_COMPILER_EMBEDDABLE" "$SHA256_ANDROID_KOTLIN_COMPILER_EMBEDDABLE"
-    stage_android_owner_kotlin_jar "$gradle_home" "$staged_gradle_home" \
-        org.jetbrains.kotlin kotlin-stdlib "$ANDROID_KOTLIN_STDLIB_VERSION" \
-        "$SIZE_ANDROID_KOTLIN_STDLIB" "$SHA256_ANDROID_KOTLIN_STDLIB"
-    stage_android_owner_kotlin_jar "$gradle_home" "$staged_gradle_home" \
-        org.jetbrains.kotlin kotlin-script-runtime "$ANDROID_KOTLIN_VERSION" \
-        "$SIZE_ANDROID_KOTLIN_SCRIPT_RUNTIME" "$SHA256_ANDROID_KOTLIN_SCRIPT_RUNTIME"
-    stage_android_owner_kotlin_jar "$gradle_home" "$staged_gradle_home" \
-        org.jetbrains.kotlin kotlin-reflect "$ANDROID_KOTLIN_COMPILER_REFLECT_VERSION" \
-        "$SIZE_ANDROID_KOTLIN_REFLECT" "$SHA256_ANDROID_KOTLIN_REFLECT"
-    stage_android_owner_kotlin_jar "$gradle_home" "$staged_gradle_home" \
-        org.jetbrains.kotlin kotlin-daemon-embeddable "$ANDROID_KOTLIN_VERSION" \
-        "$SIZE_ANDROID_KOTLIN_DAEMON_EMBEDDABLE" "$SHA256_ANDROID_KOTLIN_DAEMON_EMBEDDABLE"
-    stage_android_owner_kotlin_jar "$gradle_home" "$staged_gradle_home" \
-        org.jetbrains.kotlinx kotlinx-coroutines-core-jvm "$ANDROID_KOTLIN_COMPILER_COROUTINES_VERSION" \
-        "$SIZE_ANDROID_KOTLIN_COMPILER_COROUTINES" "$SHA256_ANDROID_KOTLIN_COMPILER_COROUTINES"
-    stage_android_owner_kotlin_jar "$gradle_home" "$staged_gradle_home" \
-        org.jetbrains annotations "$ANDROID_KOTLIN_COMPILER_ANNOTATIONS_VERSION" \
-        "$SIZE_ANDROID_KOTLIN_COMPILER_ANNOTATIONS" "$SHA256_ANDROID_KOTLIN_COMPILER_ANNOTATIONS"
-    find "$staged_gradle_home" -type d -exec chmod 0555 {} +
-    [ -z "$(find "$staged_gradle_home" -xdev \
-        \( \( ! -type d -a ! -type f \) \
-           -o \( -type d -a \( ! -uid 0 -o ! -gid 0 -o ! -perm 0555 \) \) \
-           -o \( -type f -a \( ! -uid 1000 -o ! -gid 1000 -o ! -perm 0400 -o -links +1 \) \) \) \
-        -print -quit)" ] \
-        || fail 'private Android owner-state compiler staging closure is ambiguous'
-
-    load_image 1000 "$builder_archive" "$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE" "$ANDROID_BUILDER_CONFIG_ID"
-
-    CONTAINER_ID="$(
-        "$CLIENT" --host "unix://$SOCK" create \
-            --name rustdesk-android-owner-tests \
-            --pull=never \
-            --network=none \
-            --read-only \
-            --pids-limit=128 \
-            --memory=1g \
-            --memory-swap=1g \
-            --cpus=2 \
-            --ulimit nofile=512:512 \
-            --ulimit core=0:0 \
-            --cap-drop=ALL \
-            --security-opt=no-new-privileges \
-            --security-opt=apparmor=docker-default \
-            --user 1000:1000 \
-            --mount "type=bind,source=$source_root,target=/source,readonly" \
-            --mount "type=bind,source=$staged_gradle_home,target=/online/gradle-home,readonly" \
-            --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g,mode=700,uid=1000,gid=1000 \
-            --workdir /source \
-            "$ANDROID_BUILDER_CONFIG_ID" \
-            /bin/bash --noprofile --norc \
-                /source/scripts/test-android-owner-state.sh \
-                /online/gradle-home /tmp/android-owner-state-test
-    )"
-    [[ "$CONTAINER_ID" =~ ^[0-9a-f]{64}$ ]] \
-        || fail 'focused Android owner-state container ID is malformed'
-    "$CLIENT" --host "unix://$SOCK" start --attach "$CONTAINER_ID" 2>&1 || fail 'the Android owner tests failed'
-    "$CLIENT" --host "unix://$SOCK" rm "$CONTAINER_ID" >/dev/null
-    CONTAINER_ID=
-    stop_docker_authority
-    umount "$inputs"
-    SEALED_INPUTS_MOUNTED=0
-}
-
 run_cm_file_replay() {
     local inputs=/mnt/rustdesk-sealed-inputs
     local source_root=$ROOT/cm-file-replay-source
@@ -2370,7 +2241,7 @@ done
 [ "$server_version" = "$EXPECTED_VERSION" ] || fail 'Docker server version differs'
 [ "$(<"$PIDFILE")" = "$DAEMON_PID" ] || fail 'Docker daemon PID file differs'
 docker_socket_gid=4000
-if [ "$MODE" = rust-tests ] || [ "$MODE" = android-owner-tests ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ] || [ "$MODE" = android-emulator-boot ] || [ "$MODE" = rust-audit ] || [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engine-build ] || [ "$MODE" = linux-service-receiver-tests ]; then
+if [ "$MODE" = rust-tests ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ] || [ "$MODE" = android-emulator-boot ] || [ "$MODE" = rust-audit ] || [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engine-build ] || [ "$MODE" = linux-service-receiver-tests ]; then
     docker_socket_gid=1000
 fi
 chown "0:$docker_socket_gid" "$SOCK"
@@ -2457,10 +2328,6 @@ if [ "$MODE" = linux-service-receiver-tests ]; then
     exit 0
 fi
 
-if [ "$MODE" = android-owner-tests ]; then
-    run_android_owner_tests
-    exit 0
-fi
 
 if [ "$MODE" = android-emulator-boot ]; then
     provision_android_kvm

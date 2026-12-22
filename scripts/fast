@@ -10,6 +10,7 @@
     scripts/fast [-C WORKTREE] bridge                                         run the Flutter bridge generator
     scripts/fast [-C WORKTREE] flutter [ARGUMENT...]                          flutter test; without a file also the
         part of the window plugin that is in C++
+    scripts/fast [-C WORKTREE] kotlin                                         the parts of the Android app that need no phone
 
 It takes the worktree as it is, committed or not; without -C the one that this file belongs to. What runs inside has no
 network and no privileges, sees only the worktree and the pinned inputs, both read-only, and writes only to the build
@@ -22,6 +23,7 @@ server, a sound server, logind - are marked #[ignore] and run in the VM: smoke-v
 
 import fcntl
 import hashlib
+import importlib.machinery
 import importlib.util
 import os
 from pathlib import Path
@@ -316,6 +318,20 @@ def inside(image, pub):
             "--ro-bind", ONLINE / "inputs/vcpkg/installed/x64-linux/include", "/inputs/native-headers"]
 
 
+# The compiler and the libraries are those of the app. What imports nothing of Android runs here too.
+KOTLIN = r"""jar() { echo "/maven/org/jetbrains/$1/$2/${1##*/}-$2.jar"; }
+library=$(jar kotlin/kotlin-stdlib "$1"):$(jar annotations "$4")
+compiler=$library:$(jar kotlin/kotlin-reflect "$2"):$(jar kotlinx/kotlinx-coroutines-core-jvm "$3")
+for part in compiler-embeddable script-runtime daemon-embeddable; do compiler+=:$(jar "kotlin/kotlin-$part" "$1"); done
+cd /src/flutter/android/app/src; mkdir /tmp/classes
+mapfile -t sources < <(grep -rLE '^import (android|io\.flutter|com\.hjq|ffi)' main/kotlin test/kotlin)
+java -Xmx512m -cp "$compiler" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -Werror -jvm-target 1.8 \
+    -Xjdk-release=8 -classpath "$library" -d /tmp/classes "${sources[@]}"
+for test in $(cd test/kotlin; find . -name '*Test.kt' -printf '%P\n' | sort); do
+    test=${test%.kt}Kt; echo "kotlin: ${test##*/}"; java -ea -cp "/tmp/classes:$library" "${test//\//.}"
+done
+"""
+
 # Messages between two windows of the program: every answer and every refusal, and that nothing of them stays in memory.
 WINDOW_CHANNEL = r"""plugin=flutter/third_party/desktop_multi_window/linux
 engine=/opt/flutter/bin/cache/artifacts/engine/linux-x64
@@ -392,6 +408,20 @@ def prepare_image(pins, tree):
     return image, pub
 
 
+def test_kotlin(tree, show):
+    loader = importlib.machinery.SourceFileLoader("build", str(SCRIPTS / "build"))
+    build = importlib.util.module_from_spec(importlib.util.spec_from_loader("build", loader))
+    loader.exec_module(build)
+    image = build.prepare_image("apk", build.checked_inputs())
+    versions = [build.PINS[f"ANDROID_KOTLIN_{name}"] for name in (
+        "VERSION", "COMPILER_REFLECT_VERSION", "COMPILER_COROUTINES_VERSION", "COMPILER_ANNOTATIONS_VERSION")]
+    for name, (_, digest) in build.fetch.wanted(build.PINS).items():
+        if name.startswith("maven/org/jetbrains/") and not build.fetch.matches(build.DOWNLOADS / name, digest):
+            sys.exit(f"fast: {name} is missing or damaged; run scripts/fetch-android-inputs")
+    return sandbox("", [*build.inside(image), "--ro-bind", build.DOWNLOADS / "maven", "/maven", "--ro-bind", tree, "/src"],
+                   KOTLIN, *versions, show=show)
+
+
 def features_of(tree):
     """The names of all features in the worktree, to tell them from the name of a test."""
     text = "".join(path.read_text() for path in (tree / "Cargo.toml", *tree.glob("libs/*/Cargo.toml")))
@@ -404,11 +434,11 @@ def main():
         tree, arguments = Path(arguments[1]).resolve(), arguments[2:]
     kind, rest = (arguments or ["-"])[0], arguments[1:]
     checks = (rest or list(CHECKS)) if kind == "check" else []
-    testing = kind not in ("check", "bridge", "flutter", "test")
+    testing = kind not in ("check", "bridge", "flutter", "test", "kotlin")
     if testing and rest and not (rest[1:] and re.fullmatch(r"-|[a-z_-]+(,[a-z_-]+)*", rest[1])
                                  and set(rest[1].split(",")) <= {"-", *features_of(tree)}):
         rest.insert(1, FEATURES.get(kind, "-"))
-    if kind.startswith("-") or set(checks) - set(CHECKS) or testing and not rest or kind == "test" and rest \
+    if kind.startswith("-") or set(checks) - set(CHECKS) or testing and not rest or kind in ("test", "kotlin") and rest \
             or not re.fullmatch(r"[\w./-]+", str(tree)):
         sys.exit(__doc__)
     os.umask(0o022)
@@ -479,6 +509,10 @@ def main():
         print(f"fast: test {name}", flush=True)
         if sandbox(setup, mounts, "cd /source; " + script, *words, show=show, need=NEED):
             failed.append(name)
+    if kind in ("test", "kotlin"):
+        print("fast: test the app in Kotlin", flush=True)
+        if test_kotlin(tree, show):
+            failed.append("the app in Kotlin")
     if failed:
         sys.exit(f"fast: failed: {', '.join(failed)}")
     if kind == "flutter":

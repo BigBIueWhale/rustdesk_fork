@@ -4,7 +4,7 @@ Everything runs on one Linux computer (x86-64) as an ordinary user, never as roo
 
 ```sh
 scripts/fast check                               # does it compile? Linux, Flutter, Windows, macOS, iOS, Android, Dart
-scripts/fast test                                # all tests of the program, of its packages and of the windows
+scripts/fast test                                # all tests of the program, of its packages, of the windows and of the Android app
 scripts/fast rustdesk lib                        # only those of the program; add a word to choose some
 scripts/fast hbb_common lib                      # the tests of the shared library
 scripts/fast flutter test/NAME_test.dart         # the tests of the windows

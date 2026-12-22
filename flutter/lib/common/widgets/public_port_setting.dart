@@ -6,17 +6,22 @@ import 'package:flutter_hbb/generated_bridge.dart';
 
 /// The public ports of this computer.
 class PublicPort {
-  const PublicPort(this.chosen, {this.former, this.open});
+  const PublicPort(this.chosen,
+      {this.former, this.open, this.missing = const []});
 
   /// The number that an administrator has chosen.
   final int chosen;
 
-  /// The one before it. It stays until somebody has logged in on the chosen one from another computer,
+  /// The one before it. It stays until somebody has logged in on the chosen one from the internet,
   /// because a firewall may block that.
   final int? former;
 
   /// Null if nobody has said it.
   final List<int>? open;
+
+  /// While there is a former port: IPv4, IPv6 or both, with which nobody has reached the chosen one from
+  /// the internet yet.
+  final List<String> missing;
 
   bool get isOpen => open?.contains(chosen) ?? true;
 
@@ -28,14 +33,28 @@ class PublicPort {
     final open = value['open'];
     return PublicPort(ports.first,
         former: ports.length > 1 ? ports[1] : null,
-        open: open == null ? null : List<int>.from(open));
+        open: open == null ? null : List<int>.from(open),
+        missing: List<String>.from(value['missing'] ?? const []));
   }
+
+  /// Why the former port is still open. Empty if there is none.
+  String explain(String Function(String) translate) => former == null
+      ? ''
+      : [
+          aboutPort(
+              translate,
+              'Port {} stays open too until somebody has logged in on the new one from the internet, because a firewall may block that.',
+              former),
+          if (missing.isNotEmpty)
+            aboutPort(translate, 'Still missing is a login over {}.',
+                missing.join(', ')),
+        ].join(' ');
 }
 
-/// Puts `port` into the braces of `text`. The translation takes it from there: it looks for the text with
+/// Puts `value` into the braces of `text`. The translation takes it from there: it looks for the text with
 /// empty braces, and would leave nothing of braces that are empty already.
-String aboutPort(String Function(String) translate, String text, int? port) =>
-    translate(text.replaceFirst('{}', '{${port ?? ''}}'));
+String aboutPort(String Function(String) translate, String text, Object? value) =>
+    translate(text.replaceFirst('{}', '{${value ?? ''}}'));
 
 int? parsePort(String text) {
   final port = int.tryParse(text);
@@ -196,7 +215,7 @@ class _PublicPortSettingState extends State<PublicPortSetting> {
               'The service does not answer. If RustDesk was updated, close this window and open it again.')),
         if (former != null)
           Text(
-              '${_about('Port {} stays open too until somebody has logged in on the new one from another computer, because a firewall may block that.', former)} '
+              '${current!.explain(widget.translate)} '
               '${_about('To close port {} now, apply the new one once more.', former)}'),
         if (_message.isNotEmpty)
           Text(

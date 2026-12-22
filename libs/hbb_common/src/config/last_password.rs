@@ -165,6 +165,15 @@ impl Config {
         Ok(())
     }
 
+    /// Whether the files say that there is no password. Settings that are missing, damaged or cannot be
+    /// read do not say so.
+    pub fn stores_no_password() -> bool {
+        let settings = Self::file();
+        settings.exists()
+            && !file().exists()
+            && read_config_view::<Config>(&settings).map_or(false, |stored| stored.password_prs.is_empty())
+    }
+
     /// Reads the files again if this process has no password that can be read. They may not have
     /// been readable for a moment when it started, for example because another program had them
     /// open. A process that found damaged ones goes on, so that a new password can be set.
@@ -323,10 +332,28 @@ pub(super) mod tests {
             }
             // Another password changes nothing about the port, and the other way round.
             let generation = Config::read_permanent_password_credential_snapshot().generation();
-            Config::confirm_public_port(443).unwrap();
-            assert_eq!(Config::public_ports(), [4443, 443], "only the chosen one counts");
-            Config::confirm_public_port(4443).unwrap();
+            let both = &Family::BOTH[..];
+            Config::confirm_public_port(443, Family::Ipv4, both).unwrap();
+            assert_eq!(Config::public_port_waits_for(both), both, "only the chosen one counts");
+            // The router may let the new port in for IPv6 only.
+            Config::confirm_public_port(4443, Family::Ipv6, both).unwrap();
+            assert_eq!(after_restart(), prs("password"));
+            assert_eq!(Config::public_ports(), [4443, 443]);
+            assert_eq!(Config::public_port_waits_for(both), [Family::Ipv4]);
+            Config::confirm_public_port(4443, Family::Ipv4, both).unwrap();
             assert_eq!(Config::public_ports(), [4443]);
+            assert!(Config::public_port_waits_for(both).is_empty());
+            // A computer that has only one of them waits for no other.
+            Config::set_public_ports(&[80, 4443]).unwrap();
+            assert_eq!(Config::public_port_waits_for(&both[..1]), both[..1]);
+            Config::confirm_public_port(80, Family::Ipv4, &both[..1]).unwrap();
+            assert_eq!(Config::public_ports(), [80]);
+            // What was known about another port says nothing about the next one.
+            Config::set_public_ports(&[443, 80]).unwrap();
+            Config::confirm_public_port(443, Family::Ipv6, both).unwrap();
+            Config::set_public_ports(&[4443, 80]).unwrap();
+            assert_eq!(Config::public_port_waits_for(both), both);
+            Config::set_public_ports(&[4443]).unwrap();
             let now = Config::read_permanent_password_credential_snapshot().generation();
             assert_eq!(now, generation, "sessions go on");
             set("another password");
@@ -380,6 +407,23 @@ pub(super) mod tests {
             assert!(Config::has_permanent_password());
             let found = Config::read_permanent_password_credential_snapshot().generation();
             assert_ne!(found, generation);
+        });
+    }
+
+    #[test]
+    fn no_password_is_not_the_same_as_one_that_cannot_be_read() {
+        with_empty_settings(|settings| {
+            assert!(!Config::stores_no_password(), "nothing says anything yet");
+            set("password");
+            assert!(!Config::stores_no_password());
+            let whole = fs::read_to_string(settings).unwrap();
+            for damaged in ["damaged", ""] {
+                store_path_bytes(settings, damaged);
+                assert!(!Config::stores_no_password(), "settings: '{damaged}'");
+            }
+            store_path_bytes(settings, &whole);
+            set("");
+            assert!(Config::stores_no_password());
         });
     }
 

@@ -244,10 +244,10 @@ class ChatModel with ChangeNotifier {
     }
   }
 
-  showChatWindowOverlay({Offset? chatInitPos}) {
+  showChatWindowOverlay({Offset? chatInitPos, bool takeFocus = true}) {
     if (chatWindowOverlayEntry != null) return;
-    isWindowFocus.value = true;
-    _blockableOverlayState.setMiddleBlocked(true);
+    isWindowFocus.value = takeFocus;
+    if (takeFocus) _blockableOverlayState.setMiddleBlocked(true);
 
     final overlayState = _blockableOverlayState.state;
     if (overlayState == null) return;
@@ -273,7 +273,7 @@ class ChatModel with ChangeNotifier {
     });
     overlayState.insert(overlay);
     chatWindowOverlayEntry = overlay;
-    requestChatInputFocus();
+    if (takeFocus) requestChatInputFocus();
   }
 
   hideChatWindowOverlay() {
@@ -290,13 +290,13 @@ class ChatModel with ChangeNotifier {
       ((!(isDesktop || isWebDesktop) && chatIconOverlayEntry == null) ||
           chatWindowOverlayEntry == null);
 
-  toggleChatOverlay({Offset? chatInitPos}) {
+  toggleChatOverlay({Offset? chatInitPos, bool takeFocus = true}) {
     if (_isChatOverlayHide()) {
       gFFI.invokeMethod("enable_soft_keyboard", true);
       if (!(isDesktop || isWebDesktop)) {
         showChatIconOverlay();
       }
-      showChatWindowOverlay(chatInitPos: chatInitPos);
+      showChatWindowOverlay(chatInitPos: chatInitPos, takeFocus: takeFocus);
     } else {
       hideChatIconOverlay();
       hideChatWindowOverlay();
@@ -311,7 +311,7 @@ class ChatModel with ChangeNotifier {
     }
   }
 
-  showChatPage(MessageKey key) async {
+  showChatPage(MessageKey key, {bool takeFocus = true}) async {
     if (isDesktop) {
       if (isConnManager) {
         if (!_isShowCMSidePage) {
@@ -319,7 +319,7 @@ class ChatModel with ChangeNotifier {
         }
       } else {
         if (_isChatOverlayHide()) {
-          await toggleChatOverlay();
+          await toggleChatOverlay(takeFocus: takeFocus);
         }
       }
     } else {
@@ -440,8 +440,10 @@ class ChatModel with ChangeNotifier {
     if (!isDesktop && chatIconOverlayEntry == null) {
       showChatIconOverlay();
     }
-    // show chat page
-    await showChatPage(messagekey);
+    // The user may be typing into another tab or program. A host must not draw these keys to itself, so its
+    // message opens the chat in its own tab only, and neither the window nor the tab nor the focus changes.
+    await showChatPage(messagekey,
+        takeFocus: !isDesktop || id != clientModeID);
     if (!isCurrent()) return;
     late final ChatUser chatUser;
     if (id == clientModeID) {
@@ -457,21 +459,8 @@ class ChatModel with ChangeNotifier {
               .indexWhere((e) => e.key == session.id);
           final notSelected =
               index >= 0 && tabController.state.value.selected != index;
-          // minisized: top and switch tab
-          // not minisized: add count
-          final minimized =
-              await WindowController.fromWindowId(stateGlobal.windowId)
-                  .isMinimized();
-          if (!isCurrent()) return;
-          if (minimized) {
-            windowOnTop(stateGlobal.windowId);
-            if (notSelected) {
-              tabController.jumpTo(index);
-            }
-          } else {
-            if (notSelected) {
-              UnreadChatCountState.find(peerId).value += 1;
-            }
+          if (notSelected) {
+            UnreadChatCountState.find(peerId).value += 1;
           }
         }
       }

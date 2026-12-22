@@ -7,18 +7,11 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Process
 import android.os.UserManager
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
 import android.util.Log
 import ffi.FFI
 import java.io.File
-import java.io.RandomAccessFile
-import java.security.KeyStore
 import java.security.SecureRandom
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
+import kotlin.concurrent.thread
 
 /**
  * After a restart Android keeps the data of the apps closed until somebody enters the PIN. The owner
@@ -36,15 +29,7 @@ import javax.crypto.spec.GCMParameterSpec
 internal object BeforeUnlock {
     private const val TAG = "BeforeUnlock"
     private const val FILE = "before_unlock"
-    private const val KEY_STORE = "AndroidKeyStore"
-    private const val KEY_ALIAS = "rustdesk_before_unlock_v1"
-    private const val CIPHER = "AES/GCM/NoPadding"
-    private const val IV_BYTES = 12
-    private const val TAG_BITS = 128
     private const val STORAGE_KEY_BYTES = 32
-
-    /** In place of the value: a person has stopped the service. */
-    private val STOPPED = byteArrayOf(0)
 
     /** Whether this process started before the first unlocking. */
     @Volatile
@@ -57,14 +42,17 @@ internal object BeforeUnlock {
         !context.getSystemService(UserManager::class.java).isUserUnlocked
 
     /** Whether the phone shall be reachable now. */
-    fun isPrepared(context: Context): Boolean = file(context).length() > STOPPED.size
+    fun isPrepared(context: Context): Boolean = entry(context).exists
 
     /** Whether the service was started and not stopped since. A value without its key does not count. */
     @Synchronized
-    fun hasValue(context: Context): Boolean = load(context)?.also { it.fill(0) } != null
+    fun hasValue(context: Context): Boolean = entry(context).load().let {
+        it.value?.fill(0)
+        it.value != null || !it.isKnown
+    }
 
     /** When that was decided last. */
-    fun changedAt(context: Context): Long = file(context).lastModified()
+    fun changedAt(context: Context): Long = entry(context).changedAt
 
     fun start(application: Application) {
         isActive = true
@@ -78,7 +66,13 @@ internal object BeforeUnlock {
         // Rust gets an empty directory and a key that nobody stores.
         deleteDirectory(application)
         val key = ByteArray(STORAGE_KEY_BYTES).also { SecureRandom().nextBytes(it) }
-        val value = load(application) ?: ByteArray(0)
+        val stored = entry(application).load()
+        if (stored.isKnown) {
+            ServiceKeeper.keyStoreWorks(application)
+        } else {
+            ServiceKeeper.keyStoreFails(application) { entry(application).load().isKnown }
+        }
+        val value = stored.value ?: ByteArray(0)
         if (!FFI.setMobileAtRestStorageKey(key) || !FFI.onAppStart(unprotected(application)) ||
             !FFI.startBeforeUnlock(value)
         ) {
@@ -103,16 +97,16 @@ internal object BeforeUnlock {
     /** A person has stopped the service. That holds until a person starts it again. */
     @Synchronized
     fun serviceStopped(context: Context) {
-        revoke(context)
-        attempt("note that the service was stopped") { write(context, STOPPED) }
+        entry(context).revoke()
+        entry(context).noteStop()
     }
 
-    fun wasStopped(context: Context): Boolean = file(context).length() == STOPPED.size.toLong()
+    fun wasStopped(context: Context): Boolean = entry(context).isStopped
 
     @Synchronized
     fun serviceRuns(context: Context) {
         if (wasStopped(context)) {
-            attempt("note that the service was started") { write(context, ByteArray(0)) }
+            entry(context).noteStart()
         }
         update(context)
     }
@@ -124,13 +118,20 @@ internal object BeforeUnlock {
     @Synchronized
     fun passwordChanges(context: Context): Boolean {
         passwordChanges += 1
-        return revoke(context)
+        return entry(context).revoke()
     }
 
     @Synchronized
     fun passwordChanged(context: Context) {
         passwordChanges -= 1
         update(context)
+    }
+
+    /** The service goes on running. If the key store failed when the password was changed, it may work now. */
+    fun serviceStillRuns(context: Context) {
+        if (!isActive) {
+            thread(name = "before unlock") { update(context) }
+        }
     }
 
     /** Makes the value match the password and the wish to be reachable. */
@@ -140,95 +141,12 @@ internal object BeforeUnlock {
             // The password that could be read now may be the former one in a moment.
             return
         }
-        val value = if (ServiceKeeper.wasStarted(context)) FFI.passwordValue() else null
-        val stored = load(context)
-        if (value == null) {
-            revoke(context)
-        } else if (!value.contentEquals(stored) && revoke(context)) {
-            store(context, value)
-        }
+        val value = if (ServiceKeeper.wasStarted(context)) FFI.passwordValue() else ByteArray(0)
+        entry(context).match(value)
         value?.fill(0)
-        stored?.fill(0)
     }
 
-    /** Afterwards nobody can use the stored value any more. Each of the two steps is enough for that. */
-    private fun revoke(context: Context): Boolean {
-        val isKeyGone = attempt("delete the key") {
-            val keyStore = keyStore()
-            if (keyStore.containsAlias(KEY_ALIAS)) {
-                keyStore.deleteEntry(KEY_ALIAS)
-            }
-        }
-        val isFileEmpty = attempt("empty the file") {
-            if (isPrepared(context)) {
-                write(context, ByteArray(0))
-            }
-        }
-        return isKeyGone || isFileEmpty
-    }
-
-    private fun store(context: Context, value: ByteArray) = attempt("store the value") {
-        val cipher = Cipher.getInstance(CIPHER)
-        cipher.init(Cipher.ENCRYPT_MODE, createKey())
-        val wrapped = cipher.doFinal(value)
-        check(cipher.iv.size == IV_BYTES)
-        write(context, cipher.iv + wrapped)
-    }
-
-    private fun load(context: Context): ByteArray? {
-        var value: ByteArray? = null
-        if (isPrepared(context)) {
-            attempt("read the value") {
-                val content = file(context).readBytes()
-                val cipher = Cipher.getInstance(CIPHER)
-                val key = keyStore().getKey(KEY_ALIAS, null) as? SecretKey
-                cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, content, 0, IV_BYTES))
-                value = cipher.doFinal(content, IV_BYTES, content.size - IV_BYTES)
-            }
-        }
-        return value
-    }
-
-    private fun attempt(what: String, action: () -> Unit): Boolean =
-        try {
-            action()
-            true
-        } catch (e: Exception) {
-            Log.e(TAG, "For the time before the first unlocking: could not $what", e)
-            false
-        }
-
-    /**
-     * Overwrites the file in place and waits for the disk. A file that is deleted or replaced can come
-     * back when the power fails, and SharedPreferences may not wait for the disk from Android 16 on.
-     */
-    private fun write(context: Context, content: ByteArray) {
-        RandomAccessFile(file(context), "rw").use {
-            it.setLength(0)
-            it.write(content)
-            it.fd.sync()
-        }
-    }
-
-    private fun keyStore() = KeyStore.getInstance(KEY_STORE).apply { load(null) }
-
-    /** A new key for each value. It takes the place of the former one. */
-    private fun createKey(): SecretKey {
-        val purposes = KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-        val spec = KeyGenParameterSpec.Builder(KEY_ALIAS, purposes)
-            .setKeySize(256)
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            // It has to work before anybody has unlocked the phone.
-            .setUserAuthenticationRequired(false)
-            .setUnlockedDeviceRequired(false)
-            .build()
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEY_STORE)
-        generator.init(spec)
-        return generator.generateKey()
-    }
-
-    private fun file(context: Context) = File(unprotected(context).filesDir, FILE)
+    private fun entry(context: Context) = BeforeUnlockValue(File(unprotected(context).filesDir, FILE))
 
     /** The storage that Android opens before anybody has entered the PIN. */
     private fun unprotected(context: Context): Context =

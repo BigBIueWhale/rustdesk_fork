@@ -116,7 +116,10 @@ directions.
   address and 720,000 from 5,000 addresses. An IPv6 network of the size /48 counts as one address, and
   so does the rest of a whole provider when 200 of its networks guess. A household (/56) keeps two guesses a day when its
   neighbours use up all others. A viewer that has proved the password once has a ticket: it comes first in
-  line, and only its own mistakes count against it. The ticket opens nothing, and it ends with the password. (tested)
+  line, and the wrong passwords of others at its address do not count against it. The ticket opens nothing, and it ends with the
+  password. It crosses the network in the clear. Whoever has seen it can use up its guesses, and the viewer counts for its address
+  then. A flood with it does not keep the owner out: a ticket goes ahead of the others 16 times at once and then once in 64 turns,
+  and otherwise its connections wait like those without one. (tested)
 - A new password that strangers try first is refused, with the reason and an offer of a random one: common words with a
   year or a few digits, rows of keys, the name of the computer or its user (`src/password_rules.rs`). Nothing but the
   dialog, `--password` and `--password-stdin` applies this, so a weak password in use keeps working. The desktop
@@ -136,8 +139,9 @@ directions.
 - An administrator chooses another port with `--port` or on the page "Security" of the settings; polkit asks for his password
   and names the port. It is opened first and stored then, so a port that another program has changes nothing. It takes a second,
   no restart, and sessions go on. The former port stays open too, by the same rules, until somebody has proved the password on
-  the new one from another computer, also over a restart: a firewall that blocks the new port locks nobody out. The window and `--port` say so, and
-  the same number once more closes the former one. There is no time limit, because an owner who comes back after a week would
+  the new one from the internet, also over a restart: a firewall that blocks the new port locks nobody out. A login from the same
+  network, a VPN or a container does not count, and a host with IPv4 and IPv6 waits for one over each of them, because a router
+  can let in only one. The window and `--port` say so, and the same number once more closes the former one. There is no time limit, because an owner who comes back after a week would
   stand before a closed door. The number lies beside the password in both files of the settings, so damage does not bring
   21118 back. (used between two Debian computers with the finished package: over IPv4 and IPv6, with a packet filter that dropped the
   new port, over a restart of the service and of the computer, with damaged settings, a taken port, open sessions, updates with
@@ -147,9 +151,13 @@ directions.
   families is tried in turns, ten of them at most, so a network without IPv6 costs a quarter of a second. Looking up a
   name counts against the 18 seconds of a connection and ends with the session. A saved computer is found again however its
   address is written. (tested without a real name server)
-- A false computer learns no more from a forgotten window than a stranger from a host: some 2,900 guesses a day. A window has
-  a store of 20 proofs of the password that may lead to nothing, and gets one more every 30 seconds. On a train, where the
-  network often goes away in the middle of the exchange, it does not stand still. (tested)
+- A false computer learns no more from a forgotten window than a stranger from a host: some 2,900 guesses a day, and some
+  5,800 if it sits on the line and lets the right computer answer now and then. A window has a store of 20 proofs of the
+  password that may lead to nothing, and gets one more every 30 seconds. A right proof gives back only itself, and fills the
+  store every ten minutes at most. On a train, where the network often goes away in the middle of the exchange, it does not
+  stand still, and the hundred connections of a tunnel wait for each other for up to three seconds. On a line with a round trip
+  of more than half a second, or when a bad line has emptied the store, the last of them try again a little later. (tested, but not
+  such a line)
 - The viewer says in plain words why a connection failed and how long to wait, and tries again by itself when the reason
   was the network.
 - A changed password ends every session of the former one, tunnels included. Its terminals stop after ten minutes. (tested
@@ -160,6 +168,10 @@ directions.
 - On macOS, any local account can occupy two sockets of the service (`run_service_ipc` in `src/ipc.rs`) and so delay a
   change of the password. The account has to be checked before a place is taken, as on Linux.
 - If the disk is full when the second copy of a new password is written, there is none until the next start.
+- Somebody who has seen the ticket of a viewer and floods from the same address, behind the same router for example, can still
+  keep it waiting.
+- Two computers with the same password can be exchanged by somebody on the line: the viewer proves the password to the
+  other one and cannot notice it. Each needs a password of its own.
 - A new viewer, or any after a change of the password, shares the pause with somebody who guesses from the same address.
 - No installed service has met a flood of thousands of strangers. The test (`src/direct_service/flood_tests.rs`) floods the
   listener inside of one test process and does not show the limits of a service: its descriptors (`LimitNOFILE`,
@@ -223,13 +235,24 @@ control only. (tested on Linux; read elsewhere)
   somebody at the computer sees the number of connections only at the tray icon and can end none. A file transfer needs the manager,
   which reads and writes with the rights of the user, and ends. (tested)
 - A request for a display that has just been unplugged waits for it and does not end the session.
+- When the main monitor is unplugged or switched off, the next session begins with the one that is left. With a host up to `hardened.6`,
+  which goes on naming the former one, the viewer asks for the first. (tested on Linux with displays that do not exist; not with real
+  monitors)
 - A failed clean-up after a session, such as a resolution that cannot be restored, refuses nobody. It is logged and tried
   again.
 - The window that shows the incoming sessions opens in the taskbar. It covers nothing and does not take the keyboard; a message
   or a call brings it to the front.
 - While the network is away, the viewer tries to connect twice in a second, and more and more seldom after a minute, down to
-  every 15 seconds after half an hour. (read) All connections of a tunnel together make one mistake if the password was
-  changed, or two or three if a round trip takes longer than half a second. (one: tested)
+  every 15 seconds after half an hour. (read) All connections of a tunnel together make three mistakes if the password was
+  changed, or some more if a round trip takes longer than half a second. (three: tested) So do all programs that use a tunnel at
+  once, also from several windows; within 30 seconds of a right proof, each of those that connect at the same moment makes the first
+  mistake for itself. (tested) Two computers behind one router make three each, and the host lets their address wait 30 seconds
+  after the fifth. (read)
+- A refusal cannot be proved, so a session whose password was right believes only the third one, some 4 seconds after the first. One
+  or two that somebody forges on the way, or a forged pause, end nothing. (used) If he stays longer, the window asks for the password.
+  A right proof clears the refusals before it, and after 20 minutes they are forgotten. (tested)
+- A program at either end of a tunnel gets a reset if its connection was cut, and the regular end only when the other end has said that
+  this was all. (tested) With hardened.6 or older on the other side it cannot tell.
 - Everything that a logged-in owner can do is switched on and cannot be switched off by a program on the computer.
 
 **Open.**
@@ -334,6 +357,8 @@ sessions take no keys.
 - Pasted names stay as they are between Linux computers, also `a\b`. On Windows, what it cannot store is changed, for files and
   folders: `a\b` becomes `a_b`, and `README` beside `readme` is numbered. The viewer says how many names it is, with an example.
   (tested on Linux; the notice has not been seen on Windows)
+- A paste that the other computer does not serve ends at once. A Windows program can read any length of a pasted file at once.
+  (tested on Linux; the part in C is only type-checked)
 - On Linux, copied files are found under any name, also with `%`, `#` or `?` in it, and in all forms in which programs write
   their list. (tested with an emulated X server, not with the file managers themselves)
 
@@ -388,6 +413,8 @@ sessions take no keys.
   Windows would get, and `README` beside `readme` is numbered there. (tested, not yet used)
 - A link inside of a folder brings the file or the folder that it leads to, wherever that is. A folder is copied once: a link to
   one that is copied anyway, or that leads back up or nowhere, is named at the end. (tested, not yet used)
+- A host can only list the folders that the viewer has asked for, and a list of deep paths, of files without names or of more
+  than a million files does not fill the viewer's memory. (tested)
 - Large folders are sorted by name, date, type or size without a pause. The newest and the largest come first. (tested)
 
 **Open.**
@@ -420,6 +447,11 @@ sessions take no keys.
   less, git, htop, tmux and others)
 - Every letter arrives once in the terminal, however fast it is typed, with input methods and with keyboards on a screen.
   (tested)
+- A pasted text cannot end the paste by itself and run as a command. A program that does not know pastes, such as the
+  command prompt of Windows, gets a line break only after a question that shows the text and says how many lines it has. The
+  same holds for a clipboard that a keyboard on the screen inserts. (tested, not yet used)
+- A chat message of the host opens the chat in its own tab and is counted there. The window, the tab and the keyboard stay
+  where they are. (tested, not yet used)
 - During a voice call the other sessions keep the sound of the computer. The microphone goes only to the callers.
 - Whether incoming sessions are recorded is decided by an administrator.
 
@@ -656,6 +688,16 @@ paste in both directions, and receiving a folder and a file. Installing it over 
   after about four seconds. (used on Android 14 and 16 in an emulator, from Linux, also with a loss of power right after Stop,
   right after a start, and in the middle of a change of the password: the former password was never valid again, a stopped phone
   stayed stopped, and a started one stayed reachable)
+- *A key store that fails.* The app asks it for about three seconds, then starts anew after growing pauses, and after six times stays
+  open for a person and looks every ten minutes. Only settings that say that there is no password delete the value for the time
+  before the PIN. (used on Android 14 with the key store stopped for 2 seconds to 3 minutes, also before the PIN)
+- *Networks.* The port stays the same open socket when the phone changes between Wi-Fi and mobile data. A folder with 1 GB went on
+  after 0 to 60 seconds without any network, and at the new address, if the viewer uses an address that leads to it, as with a VPN.
+  (used on Android 14 as host)
+- *Mouse wheel.* One step moves a list by about a fifth of the shorter side. Android gets a swipe, because Input Control can only touch.
+  (used on Android 14 from Linux; to the side only tested)
+- *The question about the screen capture* comes for each viewer, also after somebody has closed it with Home. Without Input Control a
+  notice says that a viewer sees nothing. Who refuses the capture at the start gets the service if Input Control is on. (used on 14)
 - *Shortcuts.* Ctrl with A, C, X and V work in the text fields of a controlled phone. (used on Android 14 and 16; on 11 and 12 read)
 - *A peer is the owner.* Whoever has proved the password may tap whatever he sees. A peer writes only to shared storage, not to
   the private files of the app.
@@ -674,12 +716,14 @@ paste in both directions, and receiving a folder and a file. Installing it over 
 - *As viewer.* The clip of the phone goes to every open session, whenever it was copied.
 
 **Open: in an emulator and on a phone** sending files from a phone as the viewer, swiping the app away, changing
-from one network to another, Stop during a transfer, a call beside a second session, saving recordings, and typing on Android 11 to 16. And the attacks: broken data sent to the exported entry, a window of another
+from one network to another as the viewer or during remote control, Stop during a transfer, a call beside a second session, saving recordings, and typing on Android 11 to 16. And the attacks: broken data sent to the exported entry, a window of another
 app over a dangerous button, and twenty crashes of the entry in a row.
 
 **Open, seen in the emulator:**
 
-- A tap on the notification of a call opens the page "Connection". The question whether to accept is on "Share screen".
+- The picture of a phone is higher than the window of a viewer on a small screen, and moves with the pointer. Whoever points at a button
+  and does not look again presses beside it. A click beside Android's question about the capture closes it.
+- If a phone loses the key of its key store for good, no new password can be set before the data of the app is deleted. (read)
 - Android shows private content on the lock screen unless its owner turned that off. Then the permanent notification shows the
   name and the address there, too.
 

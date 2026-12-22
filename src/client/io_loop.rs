@@ -17,6 +17,7 @@ use crate::{
     },
     clipboard::wire,
     common::get_default_sound_input,
+    peer_text::bound_peer_notification_details,
     ui_session_interface::{Again, InvokeUiSession, Session},
 };
 #[cfg(feature = "unix-file-copy-paste")]
@@ -795,6 +796,9 @@ pub struct Remote<T: InvokeUiSession> {
     read_confirmation_checkpoint: Vec<fs::TransferJobMeta>,
     write_confirmation_checkpoint: Vec<fs::TransferJobMeta>,
     remove_jobs: HashMap<i32, RemoveJob>,
+    /// How many folders the host may list, because this computer has asked for them.
+    awaited_folders: usize,
+    awaited_empty_dirs: usize,
     transfers: TransferQueue,
     /// What the user is told about the names of a transfer when it ends.
     changed_names: HashMap<i32, ChangedNames>,
@@ -1052,6 +1056,16 @@ impl ParsedPeerInfo {
     }
 }
 
+/// How many files of one list go to the window. The list of a computer with this version ends before that, and the
+/// window shows only about a third of it.
+const MAX_SHOWN_FILES: usize = 1_000_000;
+
+fn take_one(awaited: &mut usize) -> bool {
+    let is_awaited = *awaited > 0;
+    *awaited = awaited.saturating_sub(1);
+    is_awaited
+}
+
 fn bound_peer_info(mut pi: PeerInfo) -> PeerInfo {
     pi.username = config::bound_peer_config_string(&pi.username);
     pi.hostname = config::bound_peer_config_string(&pi.hostname);
@@ -1074,25 +1088,7 @@ fn bound_peer_info(mut pi: PeerInfo) -> PeerInfo {
         pi.current_display = 0;
     }
     if let Some(resolutions) = pi.resolutions.as_mut() {
-        if resolutions.resolutions.len() > MAX_PEER_INFO_RESOLUTIONS {
-            log::warn!(
-                "peer advertised {} resolutions; truncating to {}",
-                resolutions.resolutions.len(),
-                MAX_PEER_INFO_RESOLUTIONS
-            );
-            resolutions.resolutions.truncate(MAX_PEER_INFO_RESOLUTIONS);
-        }
-        let before = resolutions.resolutions.len();
-        resolutions.resolutions.retain(|resolution| {
-            is_peer_display_dimension(resolution.width)
-                && is_peer_display_dimension(resolution.height)
-        });
-        if resolutions.resolutions.len() != before {
-            log::warn!(
-                "peer advertised {} invalid resolutions; dropping them",
-                before - resolutions.resolutions.len()
-            );
-        }
+        bound_resolutions(resolutions);
     }
     if let Some(windows_sessions) = pi.windows_sessions.as_mut() {
         if windows_sessions.sessions.len() > MAX_PEER_WINDOWS_SESSIONS {
@@ -1112,6 +1108,28 @@ fn bound_peer_info(mut pi: PeerInfo) -> PeerInfo {
     pi
 }
 
+fn bound_resolutions(resolutions: &mut SupportedResolutions) {
+    if resolutions.resolutions.len() > MAX_PEER_INFO_RESOLUTIONS {
+        log::warn!(
+            "peer advertised {} resolutions; truncating to {}",
+            resolutions.resolutions.len(),
+            MAX_PEER_INFO_RESOLUTIONS
+        );
+        resolutions.resolutions.truncate(MAX_PEER_INFO_RESOLUTIONS);
+    }
+    let before = resolutions.resolutions.len();
+    resolutions.resolutions.retain(|resolution| {
+        is_peer_display_dimension(resolution.width)
+            && is_peer_display_dimension(resolution.height)
+    });
+    if resolutions.resolutions.len() != before {
+        log::warn!(
+            "peer advertised {} invalid resolutions; dropping them",
+            before - resolutions.resolutions.len()
+        );
+    }
+}
+
 fn sanitize_peer_display_info(display: &mut DisplayInfo) {
     display.name = config::bound_peer_config_string(&display.name);
     display.x = display
@@ -1122,8 +1140,16 @@ fn sanitize_peer_display_info(display: &mut DisplayInfo) {
         .clamp(-MAX_PEER_DISPLAY_ORIGIN_ABS, MAX_PEER_DISPLAY_ORIGIN_ABS);
     display.width = sanitize_peer_display_dimension(display.width);
     display.height = sanitize_peer_display_dimension(display.height);
+    bound_original_resolution(&mut display.original_resolution);
+    if !display.scale.is_finite() || display.scale <= 0.0 || display.scale > MAX_PEER_DISPLAY_SCALE
+    {
+        display.scale = 1.0;
+    }
+}
+
+fn bound_original_resolution(original: &mut hbb_common::protobuf::MessageField<Resolution>) {
     let mut clear_original_resolution = false;
-    if let Some(original_resolution) = display.original_resolution.as_mut() {
+    if let Some(original_resolution) = original.as_mut() {
         if original_resolution.width == 0 && original_resolution.height == 0 {
             // RustDesk uses 0x0 as the virtual-display marker in Flutter.
         } else if is_peer_display_dimension(original_resolution.width)
@@ -1137,12 +1163,25 @@ fn sanitize_peer_display_info(display: &mut DisplayInfo) {
         }
     }
     if clear_original_resolution {
-        display.original_resolution = Default::default();
+        *original = Default::default();
     }
-    if !display.scale.is_finite() || display.scale <= 0.0 || display.scale > MAX_PEER_DISPLAY_SCALE
-    {
-        display.scale = 1.0;
+}
+
+fn bound_switch_display(mut display: SwitchDisplay) -> SwitchDisplay {
+    display.x = display
+        .x
+        .clamp(-MAX_PEER_DISPLAY_ORIGIN_ABS, MAX_PEER_DISPLAY_ORIGIN_ABS);
+    display.y = display
+        .y
+        .clamp(-MAX_PEER_DISPLAY_ORIGIN_ABS, MAX_PEER_DISPLAY_ORIGIN_ABS);
+    // Zero says that the size is not known.
+    display.width = display.width.clamp(0, MAX_PEER_DISPLAY_DIMENSION);
+    display.height = display.height.clamp(0, MAX_PEER_DISPLAY_DIMENSION);
+    bound_original_resolution(&mut display.original_resolution);
+    if let Some(resolutions) = display.resolutions.as_mut() {
+        bound_resolutions(resolutions);
     }
+    display
 }
 
 fn is_peer_display_dimension(value: i32) -> bool {
@@ -1307,6 +1346,9 @@ impl<T: InvokeUiSession> Remote<T> {
         video_refresh: ViewerVideoRefreshReceiver,
     ) -> Self {
         Self {
+            // The host of a file session lists its home folder by itself.
+            awaited_folders: usize::from(handler.is_file_transfer()),
+            awaited_empty_dirs: 0,
             handler,
             audio_thread: crate::client::start_audio_thread(),
             receiver,
@@ -1458,6 +1500,20 @@ impl<T: InvokeUiSession> Remote<T> {
         })
     }
 
+    /// Whether this computer has asked for the list of files with this number. A host could stop the window
+    /// with lists that nobody wants to see.
+    fn is_awaited_list(&mut self, id: i32) -> bool {
+        if id == 0 {
+            return take_one(&mut self.awaited_folders);
+        }
+        match self.remove_jobs.get_mut(&id) {
+            // This computer lists the files of a local deletion itself. The host must not choose what is
+            // deleted here.
+            Some(job) => std::mem::take(&mut job.awaits_list),
+            None => self.write_jobs.iter().any(|job| job.id() == id),
+        }
+    }
+
     async fn send_tracked_file_action(&mut self, peer: &mut Stream, message: &Message) -> bool {
         let Some(context) = Self::file_message_context(message) else {
             let context = ViewerFileWriteContext::control(None, -1, "typed file command");
@@ -1466,6 +1522,13 @@ impl<T: InvokeUiSession> Remote<T> {
                 "tracked file command did not contain a recognized FileAction",
             );
         };
+        if self.handler.is_file_transfer() {
+            match message.file_action().union {
+                Some(file_action::Union::ReadDir(_)) => self.awaited_folders += 1,
+                Some(file_action::Union::ReadEmptyDirs(_)) => self.awaited_empty_dirs += 1,
+                _ => {}
+            }
+        }
         match Self::enqueue_file_message(&mut self.file_writes, peer, message, context.clone())
             .await
         {
@@ -2467,6 +2530,38 @@ impl<T: InvokeUiSession> Remote<T> {
         self.sent_close_reason = true;
     }
 
+    async fn select_displays(&mut self, command: super::DisplaySelectionCommand, peer: &mut Stream) -> bool {
+        let (switch_display, capture_set, refresh) = command.into_parts();
+        self.want_displays(&capture_set);
+        if let Some(switch_display) = switch_display {
+            let message = super::DisplaySelectionCommand::switch_message(switch_display);
+            if let Err(err) = peer.send(&message).await {
+                log::error!("failed to send ordered display switch to peer: {err}");
+                return false;
+            }
+        }
+        let message = super::DisplaySelectionCommand::capture_message(&capture_set);
+        if let Err(err) = peer.send(&message).await {
+            log::error!("failed to send ordered display capture set to peer: {err}");
+            return false;
+        }
+        match refresh {
+            Some(super::DisplaySelectionRefresh::All) => {
+                self.handle_video_refresh(ViewerVideoRefreshRequest::All, peer).await
+            }
+            Some(super::DisplaySelectionRefresh::Displays(displays)) => {
+                for display in displays.iter().copied() {
+                    let request = ViewerVideoRefreshRequest::Display(display);
+                    if !self.handle_video_refresh(request, peer).await {
+                        return false;
+                    }
+                }
+                true
+            }
+            None => true,
+        }
+    }
+
     async fn handle_video_refresh(
         &mut self,
         request: ViewerVideoRefreshRequest,
@@ -2710,46 +2805,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     return false;
                 }
             }
-            Data::DisplaySelection(command) => {
-                let (switch_display, capture_set, refresh) = command.into_parts();
-                self.want_displays(&capture_set);
-                if let Some(switch_display) = switch_display {
-                    let message = super::DisplaySelectionCommand::switch_message(switch_display);
-                    if let Err(err) = peer.send(&message).await {
-                        log::error!("failed to send ordered display switch to peer: {err}");
-                        return false;
-                    }
-                }
-                let message = super::DisplaySelectionCommand::capture_message(&capture_set);
-                if let Err(err) = peer.send(&message).await {
-                    log::error!("failed to send ordered display capture set to peer: {err}");
-                    return false;
-                }
-                match refresh {
-                    Some(super::DisplaySelectionRefresh::All) => {
-                        if !self
-                            .handle_video_refresh(ViewerVideoRefreshRequest::All, peer)
-                            .await
-                        {
-                            return false;
-                        }
-                    }
-                    Some(super::DisplaySelectionRefresh::Displays(displays)) => {
-                        for display in displays.iter().copied() {
-                            if !self
-                                .handle_video_refresh(
-                                    ViewerVideoRefreshRequest::Display(display),
-                                    peer,
-                                )
-                                .await
-                            {
-                                return false;
-                            }
-                        }
-                    }
-                    None => {}
-                }
-            }
+            Data::DisplaySelection(command) => return self.select_displays(command, peer).await,
             Data::FileMessage(msg) => {
                 if !self.send_tracked_file_action(peer, &msg).await {
                     return false;
@@ -4021,8 +4077,9 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                     }
                     Some(login_response::Union::PeerInfo(pi)) => {
-                        let initial_display = pi.current_display;
+                        let named_display = pi.current_display;
                         let pi = bound_peer_info(pi);
+                        let initial_display = pi.current_display;
                         self.clip_peer =
                             wire::Peer::new(pi.clipboard_parts_version, &pi.platform);
                         let shows_pictures =
@@ -4051,9 +4108,13 @@ impl<T: InvokeUiSession> Remote<T> {
                             self.handler.on_error(&message);
                             return false;
                         }
+                        let mut shows_nothing = false;
                         if self.video_receipts.is_none() {
                             // The host begins with this one by itself, once.
                             self.wanted_displays.extend(usize::try_from(initial_display));
+                            // Up to hardened.6, a host goes on naming the display that was the main one when its
+                            // server process began. If that one is gone, the host tries to show it and nothing else.
+                            shows_nothing = shows_pictures && named_display != initial_display;
                         }
                         self.video_receipts = receipts;
                         let peer_version = pi.version.clone();
@@ -4072,6 +4133,17 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         self.handler.handle_peer_info(pi);
+                        if shows_nothing {
+                            log::info!("The host begins with display {named_display}, which is gone");
+                            match super::DisplaySelectionCommand::only(initial_display) {
+                                Ok(command) => {
+                                    if !self.select_displays(command, peer).await {
+                                        return false;
+                                    }
+                                }
+                                Err(error) => log::error!("No other display can be asked for: {error}"),
+                            }
+                        }
                         #[cfg(all(target_os = "windows", not(feature = "flutter")))]
                         self.check_clipboard_file_context();
                         if self.handler.is_default() {
@@ -4183,7 +4255,14 @@ impl<T: InvokeUiSession> Remote<T> {
                 Some(message::Union::FileResponse(fr)) => {
                     match fr.union {
                         Some(file_response::Union::EmptyDirs(res)) => {
-                            self.handler.update_empty_dirs(res);
+                            if !take_one(&mut self.awaited_empty_dirs) {
+                                log::warn!("dropping empty folders that nobody asked for");
+                            } else if res.empty_dirs.len() > MAX_SHOWN_FILES
+                                || res.empty_dirs.len() > 1 && res.empty_dirs.iter().any(|dir| dir.path.is_empty()) {
+                                log::warn!("dropping empty folders that have no names or are too many");
+                            } else {
+                                self.handler.update_empty_dirs(res);
+                            }
                         }
                         Some(file_response::Union::Dir(fd)) => {
                             if self.write_confirmations.contains(fd.id) {
@@ -4193,7 +4272,31 @@ impl<T: InvokeUiSession> Remote<T> {
                                     "file list arrived during pending confirmation",
                                 );
                             }
+                            if !self.is_awaited_list(fd.id) {
+                                log::warn!("dropping a file list that nobody asked for, job {}", fd.id);
+                                return true;
+                            }
                             let (mut entries, piece) = (fd.entries, fd.piece.into_option());
+                            // The list of a transfer has more checks, see `take_list`.
+                            let is_shown = !self.write_jobs.iter().any(|job| job.id() == fd.id);
+                            let fault = if !is_shown {
+                                None
+                            } else if entries.len() > MAX_SHOWN_FILES {
+                                Some("This folder has too many files to show them.")
+                            } else if entries.len() > 1 && entries.iter().any(|file| file.name.is_empty()) {
+                                Some("The remote computer sent a list with nameless files.")
+                            } else {
+                                None
+                            };
+                            if let Some(error) = fault {
+                                let error = error.to_owned();
+                                if fd.id == 0 {
+                                    self.handler.folder_error(&fd.path, &error);
+                                } else {
+                                    self.handle_job_status(fd.id, -1, Some(error));
+                                }
+                                return true;
+                            }
                             #[cfg(not(windows))]
                             {
                                 if self.handler.peer_platform() == "Windows" {
@@ -4231,15 +4334,6 @@ impl<T: InvokeUiSession> Remote<T> {
                                     }
                                 }
                             } else if let Some(job) = self.remove_jobs.get_mut(&fd.id) {
-                                if !job.is_remote {
-                                    // This computer listed the files of a local deletion itself. A
-                                    // peer must not choose what is deleted here.
-                                    log::warn!(
-                                        "dropping a peer listing for local delete job {}",
-                                        fd.id
-                                    );
-                                    return true;
-                                }
                                 // The peer performs these deletions, so its names stay as sent.
                                 job.files = entries;
                                 self.handler
@@ -4401,11 +4495,14 @@ impl<T: InvokeUiSession> Remote<T> {
                             folder: Some(folder),
                             error,
                             ..
-                        })) => self.handler.folder_error(&folder, &error),
+                        })) => self.handler.folder_error(&folder, &bound_peer_notification_details(error)),
                         Some(file_response::Union::Error(FileTransferError { id, changed_names: protobuf::MessageField(Some(names)), .. })) => {
-                            self.note_changed_names(id, ChangedNames::from_message(&names));
+                            let is_known = self.transfers.contains(id) || self.file_confirmation_pending(id)
+                                || self.read_jobs.iter().chain(&self.write_jobs).any(|job| job.id() == id);
+                            if is_known { self.note_changed_names(id, ChangedNames::from_message(&names)); }
                         }
-                        Some(file_response::Union::Error(e)) if e.transfer_continues => {
+                        Some(file_response::Union::Error(mut e)) if e.transfer_continues => {
+                            e.error = bound_peer_notification_details(e.error);
                             if self.write_confirmations.contains(e.id) {
                                 self.write_confirmations.cancel(e.id);
                                 return self.record_file_flow_failure(
@@ -4431,7 +4528,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             self.transfers.ended(e.id);
                             self.read_confirmations.cancel(e.id);
                             self.write_confirmations.cancel(e.id);
-                            let mut error = e.error;
+                            let mut error = bound_peer_notification_details(e.error);
                             if let Some(mut job) = fs::remove_job(e.id, &mut self.write_jobs) {
                                 if append_receive_cleanup_failure(&mut error, &mut job) {
                                     return self.record_file_flow_failure(
@@ -4564,6 +4661,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                     }
                     Some(misc::Union::SwitchDisplay(s)) => {
+                        let s = bound_switch_display(s);
                         self.handler.handle_peer_switch_display(&s);
                         if !self.admit_decoder_reset(s.display as usize) {
                             return false;
@@ -4963,7 +5061,7 @@ impl<T: InvokeUiSession> Remote<T> {
 
     async fn handle_back_notification(&mut self, mut notification: BackNotification) -> bool {
         notification.details =
-            crate::peer_text::bound_peer_notification_details(notification.details);
+            bound_peer_notification_details(notification.details);
         match notification.union {
             Some(back_notification::Union::BlockInputState(state)) => {
                 self.handle_back_msg_block_input(
@@ -5229,9 +5327,15 @@ impl<T: InvokeUiSession> Remote<T> {
         peer: &mut Stream,
     ) {
         log::debug!("handling cliprdr msg from server peer");
-        let Some(clip) = crate::clipboard_file::msg_2_clip(clip) else {
-            log::warn!("failed to decode cliprdr msg from server peer");
-            return;
+        let clip = match crate::clipboard_file::msg_2_clip(clip) {
+            Ok(clip) => clip,
+            Err(refusal) => {
+                log::warn!("a clipboard message of the host is not handled");
+                if let Some(refusal) = refusal.filter(|_| self.handler.is_default()) {
+                    allow_err!(peer.send(&refusal).await);
+                }
+                return;
+            }
         };
 
         // Every message is subject to the live session: the kinds that answer or read are as
@@ -5385,8 +5489,8 @@ impl<T: InvokeUiSession> Remote<T> {
     /// Asks for a picture of each display that had no memory, as soon as others have given enough back.
     fn show_what_fits_again(&self) {
         for (display, video) in &self.video_threads {
-            let wanted = video.wanted_memory.load(Ordering::Relaxed);
-            if wanted != 0 && scrap::picture_memory::room() >= wanted {
+            let wanted = video.next_try.load(Ordering::Relaxed);
+            if wanted != 0 && scrap::picture_memory::taken() < wanted {
                 if let Err(err) = self.handler.refresh_video(*display as _) {
                     log::error!("failed to ask for display {display} again: {err}");
                 }
@@ -5400,14 +5504,14 @@ impl<T: InvokeUiSession> Remote<T> {
         let frame_count = Arc::new(RwLock::new(0));
         let handler = self.handler.ui_handler.clone();
         let decoder_frame_count = frame_count.clone();
-        let wanted_memory = Arc::new(AtomicUsize::new(0));
+        let next_try = Arc::new(AtomicUsize::new(0));
         let thread = crate::client::start_video_thread(
             self.handler.clone(),
             display,
             video_receiver,
             decode_fps.clone(),
             self.chroma.clone(),
-            wanted_memory.clone(),
+            next_try.clone(),
             move |display: usize,
                   data: &mut scrap::ImageRgb,
                   _texture: *mut c_void,
@@ -5424,7 +5528,7 @@ impl<T: InvokeUiSession> Remote<T> {
             decode_fps,
             frame_count,
             fps_control: Default::default(),
-            wanted_memory,
+            next_try,
         };
         self.video_threads.insert(display, video_thread);
         if let Some(attempt) = &self.recording {
@@ -6596,6 +6700,8 @@ struct RemoveJob {
     path: String,
     sep: &'static str,
     is_remote: bool,
+    /// Until the host has listed what is to be deleted.
+    awaits_list: bool,
     no_confirm: bool,
     last_update_job_status: Instant,
 }
@@ -6607,6 +6713,7 @@ impl RemoveJob {
             path,
             sep,
             is_remote,
+            awaits_list: is_remote,
             no_confirm: false,
             last_update_job_status: Instant::now(),
         }
@@ -6633,5 +6740,5 @@ struct VideoThread {
     frame_count: Arc<RwLock<usize>>,
     fps_control: FpsControl,
     // Bytes that must be free before the display can be shown, or zero (`client::NoPicture`).
-    wanted_memory: Arc<AtomicUsize>,
+    next_try: Arc<AtomicUsize>,
 }

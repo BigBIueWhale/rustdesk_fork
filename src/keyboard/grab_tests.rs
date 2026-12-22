@@ -78,6 +78,8 @@ struct World<'a> {
     grabbed: bool,
     /// `None` as long as the focus follows the pointer.
     focus: Option<Option<u8>>,
+    /// The number of steps before the thread last asked for the focus.
+    asked: usize,
     alive: [bool; 2],
     /// Typed while grabbed and not read yet, with the step that typed it.
     typed: VecDeque<(Input, usize)>,
@@ -151,6 +153,11 @@ impl Keyboard for &Shared<'_> {
             return Ok(false);
         }
         world.grabbed = true;
+        // Reports from before the last look at the focus are no news.
+        let asked = world.asked;
+        world
+            .typed
+            .retain(|(input, step)| !matches!(input, Input::Focus) || *step >= asked);
         Ok(true)
     }
 
@@ -170,6 +177,7 @@ impl Keyboard for &Shared<'_> {
     fn has_focus(&mut self) -> ResultType<bool> {
         let mut world = self.borrow_mut();
         world.race();
+        world.asked = world.next;
         Ok(world.is_focused())
     }
 
@@ -344,6 +352,7 @@ fn explore(script: &[Step], refusals: usize, end: Option<Option<u8>>) -> usize {
             refusals,
             grabbed: false,
             focus: None,
+            asked: 0,
             alive: [true; 2],
             typed: VecDeque::new(),
             read: 0,
@@ -443,6 +452,7 @@ fn a_short_visit_ends_at_once_but_a_loop_is_slowed_down() {
         refusals: 0,
         grabbed: false,
         focus: None,
+        asked: 0,
         alive: [true; 2],
         typed: VecDeque::new(),
         read: 0,
@@ -863,7 +873,8 @@ fn an_editor_that_gets_the_focus_gets_the_keys() {
     running.server.focus(WINDOW, EDITOR, 39);
     running.expect(A, Key::KeyA, false);
     running.server.expect(UNGRAB);
-    // The editor closes.
+    // The editor closes. Its report can still wait in the queue when the grab begins, and must not
+    // end that grab: the server would hang now, because it has only one answer.
     running.server.answers.send(0).unwrap();
     running.server.focus(EDITOR, WINDOW, 0);
     running.server.expect(GRAB);

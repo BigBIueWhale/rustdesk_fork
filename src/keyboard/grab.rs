@@ -391,9 +391,12 @@ impl<'a, K: Keyboard, S: Sessions> Grabber<'a, K, S> {
     /// Makes the grab match the owner. Returns when to look again without a new wish.
     fn follow_grab(&mut self) -> ResultType<Option<Duration>> {
         if self.owner.is_some() && self.focus == Some(false) {
-            self.release_held();
-            self.release_grab()?;
-            return Ok(None);
+            if self.grabbed_at.is_none() {
+                return Ok(None);
+            }
+            // This also forgets what was reported until now, perhaps that the focus is back.
+            self.focus_moved()?;
+            return Ok(Some(Duration::ZERO));
         }
         match (self.owner, self.grabbed_at) {
             (Some(owner), None) => {
@@ -519,6 +522,10 @@ struct X11Keyboard<'a, T> {
     visited: Option<Window>,
     /// The focused window, if it is known to be in there.
     confirmed: Option<Window>,
+    /// The number of the last request that asked for the focus.
+    asked: u16,
+    /// The same for the last one before the grab. What was reported earlier is no news.
+    asked_before_grab: Option<u16>,
     pid_atom: Atom,
 }
 
@@ -553,6 +560,8 @@ impl<'a, T: FnMut(u8, bool) -> Event> X11Keyboard<'a, T> {
             focus: root,
             visited: None,
             confirmed: None,
+            asked: 0,
+            asked_before_grab: None,
             pid_atom,
         })
     }
@@ -560,7 +569,9 @@ impl<'a, T: FnMut(u8, bool) -> Event> X11Keyboard<'a, T> {
     /// The focused window. From now on it reports when it loses the focus.
     fn focused_window(&mut self) -> ResultType<Window> {
         loop {
-            let focus = self.connection.get_input_focus()?.reply()?.focus;
+            let reply = self.connection.get_input_focus()?.reply()?;
+            self.asked = reply.sequence;
+            let focus = reply.focus;
             // The focus can move before the window is watched, so ask again afterwards.
             if focus == self.focus {
                 return Ok(focus);
@@ -630,7 +641,13 @@ impl<'a, T: FnMut(u8, bool) -> Event> X11Keyboard<'a, T> {
                 X11Event::FocusIn(event) | X11Event::FocusOut(event)
                     if ![NotifyMode::GRAB, NotifyMode::UNGRAB].contains(&event.mode) =>
                 {
-                    return Ok(Some(Input::Focus))
+                    // An event carries the number of the last request before it.
+                    let is_old = self
+                        .asked_before_grab
+                        .is_some_and(|asked| (event.sequence.wrapping_sub(asked) as i16) < 0);
+                    if !is_old {
+                        return Ok(Some(Input::Focus));
+                    }
                 }
                 X11Event::Error(error) => log::error!("X11 refused a keyboard request: {error:?}"),
                 _ => {}
@@ -688,10 +705,13 @@ impl<T: FnMut(u8, bool) -> Event> Keyboard for X11Keyboard<'_, T> {
                 GrabMode::ASYNC,
             )?
             .reply()?;
-        Ok(reply.status == GrabStatus::SUCCESS)
+        let is_taken = reply.status == GrabStatus::SUCCESS;
+        self.asked_before_grab = is_taken.then_some(self.asked);
+        Ok(is_taken)
     }
 
     fn ungrab(&mut self) -> ResultType<()> {
+        self.asked_before_grab = None;
         self.connection.ungrab_keyboard(CURRENT_TIME)?;
         // Everything from before the release has arrived when the answer to a later request has.
         self.connection.get_input_focus()?.reply()?;

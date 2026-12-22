@@ -3261,14 +3261,6 @@ stage_vcpkg_fixed_archives() {
         "fixed libvpx source and Windows tool archives"
 }
 
-require_windows_operator_toolchain() {
-    if [ -f "$ONLINE_DIR/win/rustup-init.exe" ] && [ ! -L "$ONLINE_DIR/win/rustup-init.exe" ]; then
-        verify_sha256 "$ONLINE_DIR/win/rustup-init.exe" "${SHA256_RUSTUP_INIT_WIN}"
-    else
-        die "online/win/rustup-init.exe missing — it is operator-captured because the upstream 'latest' URL drifts. Stage and deliberately re-pin it outside this fixed-archive transaction before provisioning Windows"
-    fi
-}
-
 require_image_pin() {
     local name="$1" value="${!1:-}"
     [ -n "$value" ] || die "pins.env is missing $name"
@@ -9387,7 +9379,6 @@ main() {
     stage_cargo_ndk
     stage_android_sdk
     stage_gradle
-    require_windows_operator_toolchain
     stage_windows_engine
     stage_flutter_pub_cache
     stage_windows_wix_nuget

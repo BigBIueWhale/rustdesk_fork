@@ -174,13 +174,6 @@ impl ClipFiles {
         };
 
         log::debug!("file contents sent to conn: {}", conn_id);
-        // hot reload next file
-        for next_file in self.file_list.iter_mut().skip(file_idx + 1) {
-            if !next_file.is_dir {
-                next_file.load_handle()?;
-                break;
-            }
-        }
         Ok(file_contents_resp)
     }
 }
@@ -277,6 +270,28 @@ mod tests {
         };
         assert!(files.build_file_list_pdu().is_err());
         assert_eq!(files.files_pdu, b"previous complete PDU");
+    }
+
+    #[test]
+    fn no_file_stays_open_and_none_spoils_another() {
+        let root = std::env::temp_dir().join(format!("clipboard-open-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir(&root).unwrap();
+        let names = ["1 text", "2 empty", "3 gone", "4 shorter", "5 text"];
+        for name in names {
+            std::fs::write(root.join(name), if name == "2 empty" { "" } else { "content" }).unwrap();
+        }
+        let paths = names.map(|name| root.join(name).to_string_lossy().into_owned());
+        let mut files = super::ClipFiles::new(&paths).unwrap();
+        std::fs::remove_file(root.join("3 gone")).unwrap();
+        std::fs::write(root.join("4 shorter"), "con").unwrap();
+        let mut read = |file_idx| {
+            let request = super::FileContentsRequest::Range { stream_id: 1, file_idx, offset: 0, length: 100 };
+            files.serve_file_contents(1, request).is_ok()
+        };
+        // Nobody asks for the content of an empty file.
+        assert_eq!([0, 2, 3, 4].map(&mut read), [true, false, false, true]);
+        assert!(files.file_list.iter().all(|file| file.handle.is_none()));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

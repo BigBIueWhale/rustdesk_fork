@@ -471,7 +471,7 @@ pub async fn run_responder_with_transcript(
 /// Drive the initiator handshake and return only the keys — a convenience over
 /// [`run_initiator_with_transcript`] for callers that need no transcript.
 pub async fn run_initiator(stream: &mut FramedStream, password: &str) -> HResult<DirectionalKeys> {
-    initiate(stream, password, None)
+    initiate(stream, password, None, &mut || true)
         .await
         .map(|(keys, ..)| keys)
 }
@@ -483,7 +483,18 @@ pub async fn run_initiator_with_ticket(
     password: &str,
     ticket: Option<Ticket>,
 ) -> HResult<(DirectionalKeys, Option<Ticket>)> {
-    initiate(stream, password, ticket)
+    run_viewer(stream, password, ticket, &mut || true).await
+}
+
+/// The same, but asks `may_prove` before the other side gets a proof of the password. Each of them lets
+/// it try one password, also if it answers nothing afterwards.
+pub async fn run_viewer(
+    stream: &mut FramedStream,
+    password: &str,
+    ticket: Option<Ticket>,
+    may_prove: &mut (dyn FnMut() -> bool + Send),
+) -> HResult<(DirectionalKeys, Option<Ticket>)> {
+    initiate(stream, password, ticket, may_prove)
         .await
         .map(|(keys, _, ticket)| (keys, ticket))
 }
@@ -495,7 +506,7 @@ pub async fn run_initiator_with_transcript(
     stream: &mut FramedStream,
     password: &str,
 ) -> HResult<(DirectionalKeys, Transcript)> {
-    initiate(stream, password, None)
+    initiate(stream, password, None, &mut || true)
         .await
         .map(|(keys, transcript, _)| (keys, transcript))
 }
@@ -504,6 +515,7 @@ async fn initiate(
     stream: &mut FramedStream,
     password: &str,
     ticket: Option<Ticket>,
+    may_prove: &mut (dyn FnMut() -> bool + Send),
 ) -> HResult<(DirectionalKeys, Transcript, Option<Ticket>)> {
     stream.set_max_packet_length(MAX_CPACE_PACKET);
     // The responder starts its deadline when it accepts, and its close takes a flight to reach us.
@@ -520,6 +532,9 @@ async fn initiate(
         _ => return Err(HandshakeError::Protocol),
     };
     let (initiator, step3) = initiator.recv_step2(&step2)?;
+    if !may_prove() {
+        return Err(HandshakeError::Io);
+    }
     send_cpace(stream, from_step3(&step3)).await?;
 
     // WAIT_4: accept ONLY step ④; verify the responder's tag (R-P3). The responder answers or

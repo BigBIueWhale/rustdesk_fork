@@ -42,9 +42,9 @@ pub const TUNNEL_MESSAGE: usize = 1 << 20;
 
 /// How much the connections of this process keep. Each may always keep `SMALL`, so one that is
 /// stuck does not stop the others, and up to `LARGE` as long as all of them together have more than
-/// `SMALL` by no more than `SHARED`. While they wait for the network there is a sealed copy too.
-/// With 16 sessions and 256 tunnels that is some 125 MB, and on a phone 25. What waits in a tunnel for its
-/// program to take it can be as much again: the peer keeps no more either.
+/// `SMALL` by no more than `SHARED`. With 16 sessions and 256 tunnels that is some 125 MB, and on a phone
+/// 25. While they wait for the network there is a sealed copy too. What waits in a tunnel for its program to
+/// take it can be as much again: the peer keeps no more either.
 const MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 const SMALL: usize = if MOBILE { 64 * 1024 } else { 256 * 1024 };
 const LARGE: usize = if MOBILE { 2 << 20 } else { LARGE_ON_A_COMPUTER };

@@ -2,6 +2,7 @@ use crate::client::translate;
 #[cfg(any(windows, test))]
 use hbb_common::tokio;
 use hbb_common::{allow_err, log};
+#[cfg(not(target_os = "linux"))]
 use std::sync::{Arc, Mutex};
 #[cfg(windows)]
 use std::time::Duration;
@@ -62,11 +63,14 @@ pub fn start_tray() {
 fn make_tray() -> hbb_common::ResultType<()> {
     // https://github.com/tauri-apps/tray-icon/blob/dev/examples/tao.rs
     use hbb_common::anyhow::Context;
+    #[cfg(not(target_os = "linux"))]
     use tao::event_loop::{ControlFlow, EventLoopBuilder};
     use tray_icon::{
         menu::{Menu, MenuEvent, MenuItem},
-        TrayIcon, TrayIconBuilder, TrayIconEvent as TrayEvent,
+        TrayIconBuilder,
     };
+    #[cfg(not(target_os = "linux"))]
+    use tray_icon::{TrayIcon, TrayIconEvent as TrayEvent};
     let icon;
     #[cfg(target_os = "macos")]
     {
@@ -88,6 +92,10 @@ fn make_tray() -> hbb_common::ResultType<()> {
     let icon = tray_icon::Icon::from_rgba(icon_rgba, icon_width, icon_height)
         .context("Failed to open icon")?;
 
+    // Menus on Linux are GTK's, which has to be ready before the first of them.
+    #[cfg(target_os = "linux")]
+    gtk::init().context("GTK does not start")?;
+    #[cfg(not(target_os = "linux"))]
     let mut event_loop = EventLoopBuilder::new().build();
 
     let tray_menu = Menu::new();
@@ -101,8 +109,8 @@ fn make_tray() -> hbb_common::ResultType<()> {
     let open_i = MenuItem::new(translate("Open".to_owned()), true, None);
     // The replacement NON-destructive "Exit" is offered ONLY where the tray is its OWN process, so
     // closing it cannot touch the listener:
-    //   * Linux/Windows — the tray is a SEPARATE `--tray` process (core_main.rs), so tao's
-    //     ControlFlow::Exit → process::exit closes ONLY the tray; the installed service (SCM/systemd)
+    //   * Linux/Windows — the tray is a SEPARATE `--tray` process (core_main.rs), so its
+    //     exit closes ONLY the tray; the installed service (SCM/systemd)
     //     keeps serving :21118, and the tray re-appears on the next service/session (re)launch.
     //   * macOS — the tray runs IN the `--server` process (core_main.rs: start_server() on a
     //     thread + start_tray() on the main thread), so an "Exit" would end the server and every
@@ -129,9 +137,12 @@ fn make_tray() -> hbb_common::ResultType<()> {
             )
         }
     };
+    #[cfg(not(target_os = "linux"))]
     let mut _tray_icon: Arc<Mutex<Option<TrayIcon>>> = Default::default();
 
+    #[cfg(not(target_os = "linux"))]
     let menu_channel = MenuEvent::receiver();
+    #[cfg(not(target_os = "linux"))]
     let tray_channel = TrayEvent::receiver();
     #[cfg(windows)]
     let (ipc_sender, ipc_receiver) = tray_session_count_channel();
@@ -163,6 +174,35 @@ fn make_tray() -> hbb_common::ResultType<()> {
         }
     };
 
+    #[cfg(target_os = "linux")]
+    {
+        // The library writes the icon to a file, by default below /tmp when there is no XDG_RUNTIME_DIR, where
+        // another account could have put a link in its place.
+        let directory = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(std::path::PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| hbb_common::config::Config::path(""))
+            .join("tray-icon");
+        let (open, quit) = (open_i.id().clone(), quit_i.id().clone());
+        // GTK calls this on the thread of gtk::main().
+        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+            if event.id == open {
+                open_func();
+            } else if event.id == quit {
+                gtk::main_quit();
+            }
+        }));
+        let _tray_icon = TrayIconBuilder::new()
+            .with_menu(Box::new(tray_menu))
+            .with_tooltip(tooltip(0))
+            .with_icon(icon)
+            .with_temp_dir_path(directory)
+            .build()
+            .context("Failed to create tray icon")?;
+        gtk::main();
+        return Ok(());
+    }
+
     #[cfg(windows)]
     std::thread::spawn(move || {
         start_query_session_count(ipc_sender);
@@ -174,6 +214,7 @@ fn make_tray() -> hbb_common::ResultType<()> {
         use tao::platform::macos::EventLoopExtMacOS;
         event_loop.set_activation_policy(tao::platform::macos::ActivationPolicy::Accessory);
     }
+    #[cfg(not(target_os = "linux"))]
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::WaitUntil(
             std::time::Instant::now() + std::time::Duration::from_millis(100),
@@ -218,8 +259,8 @@ fn make_tray() -> hbb_common::ResultType<()> {
                 open_func();
             }
             // T1 / R-X9 / R-X10: NON-destructive quit — close ONLY the separate `--tray` process
-            // (Linux/Windows). tao's ControlFlow::Exit → process::exit ends just the tray; the
-            // installed service keeps running and accepting on :21118, and the tray re-appears on the
+            // (Windows; Linux has its own loop above). tao's ControlFlow::Exit → process::exit ends just
+            // the tray; the installed service keeps running and accepting on :21118, and the tray re-appears on the
             // next service/session (re)launch. NOT built on macOS (see the menu comment): there the
             // tray shares the `--server` process, so a code-0 process::exit would self-DoS the
             // listener with no launchd recovery.

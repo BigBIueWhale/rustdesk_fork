@@ -30,7 +30,6 @@ use std::{
 use uuid::Uuid;
 
 use crate::{
-    check_port,
     common::input::{MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_TYPE_DOWN, MOUSE_TYPE_UP},
     ui_interface::{get_builtin_option, use_texture_render},
     ui_session_interface::{InvokeUiSession, Session},
@@ -159,6 +158,8 @@ enum ViewerKeyingError {
     CredentialDerivation,
     UnsupportedTransport,
     Handshake(hbb_common::cpace::HandshakeError),
+    /// The session waits so long before it proves the password again (`LostProofs`).
+    Silent(Duration),
 }
 
 const WRONG: ViewerKeyingError =
@@ -202,6 +203,14 @@ impl std::fmt::Display for ViewerKeyingError {
             // flood of strangers at the other computer.
             Self::Handshake(hbb_common::cpace::HandshakeError::Io) => {
                 "The connection was lost while it was being established. Please try again."
+            }
+            // Here too.
+            Self::Silent(pause) => {
+                return write!(
+                    formatter,
+                    "The remote computer gave no answer after the password was proved to it, several times. Each proof lets a false computer try one password, so this window waits. It tries again in {} minutes. To try now, open a new connection.",
+                    pause.as_secs() / 60 + 1
+                );
             }
             // The viewer tries again by itself here too.
             Self::Handshake(hbb_common::cpace::HandshakeError::Paused(seconds)) => {
@@ -483,10 +492,9 @@ impl Client {
         // accept(2) completes, so every local prerequisite for CPace step 1 must be ready first.
         if !hbb_common::is_direct_address(peer) {
             let reason =
-                format!("Direct-IP only: '{peer}' is not a direct address (use IPv4 or domain:port)");
+                format!("'{peer}' is not an address. Use an IPv4 or IPv6 address or a host name, with or without a port");
             return Err(NotPossible(reason).into());
         }
-        let target = check_port(peer, DIRECT_PORT);
         interface.get_lch().write().unwrap().retry_unread_settings();
 
         // R-S13 / R-P14 (initiator): completely prepare the single CPace credential BEFORE TCP
@@ -546,17 +554,21 @@ impl Client {
             }
         }
 
-        // to-do: remember the port for each peer, so that we can retry easier
+        if let Some(pause) = lch.read().unwrap().lost_proofs.pause(std::time::Instant::now()) {
+            return Err(ViewerKeyingError::Silent(pause).into());
+        }
+
         let ticket = LocalConfig::get_ticket(&id);
         let prs = &derived_prs;
+        let session = &lch;
         let key = |mut stream| async move {
-            let keyed = Self::key_initiator(prs, ticket, &mut stream).await;
+            let keyed = Self::key_initiator(prs, ticket, session, &mut stream).await;
             (stream, keyed)
         };
         let keyed = match again {
-            Some(last) => network_return::find(&target, prs, last, key).await,
+            Some(last) => network_return::find(peer, prs, last, key).await,
             None => {
-                let stream = connect_tcp_local(target, None, CONNECT_TIMEOUT)
+                let stream = connect_tcp_local(peer, None, CONNECT_TIMEOUT)
                     .await
                     .context(Unreachable)?;
                 let (stream, keyed) = key(stream).await;
@@ -645,19 +657,27 @@ impl Client {
     async fn key_initiator(
         prs: &str,
         ticket: Option<hbb_common::cpace::Ticket>,
+        session: &RwLock<LoginConfigHandler>,
         conn: &mut Stream,
     ) -> Result<Option<hbb_common::cpace::Ticket>, ViewerKeyingError> {
         if prs.is_empty() {
             return Err(ViewerKeyingError::MissingCredential);
         }
-        let (keys, next_ticket) = {
-            let Some(fs) = conn.as_framed_tcp_mut() else {
-                return Err(ViewerKeyingError::UnsupportedTransport);
-            };
-            hbb_common::cpace::run_initiator_with_ticket(fs, prs, ticket)
-                .await
-                .map_err(ViewerKeyingError::Handshake)?
+        use hbb_common::cpace::{run_viewer, HandshakeError};
+        let now = std::time::Instant::now;
+        let Some(fs) = conn.as_framed_tcp_mut() else {
+            return Err(ViewerKeyingError::UnsupportedTransport);
         };
+        let mut may_prove = || session.write().unwrap().lost_proofs.may_go(now());
+        let result = run_viewer(fs, prs, ticket, &mut may_prove).await;
+        let lost_proofs = &mut session.write().unwrap().lost_proofs;
+        if result.is_ok() {
+            lost_proofs.one_was_right(now());
+        }
+        let (keys, next_ticket) = result.map_err(|error| match lost_proofs.pause(now()) {
+            Some(pause) if error == HandshakeError::Io => ViewerKeyingError::Silent(pause),
+            _ => ViewerKeyingError::Handshake(error),
+        })?;
         conn.set_session_keys(keys);
         Ok(next_ticket)
     }
@@ -1530,6 +1550,51 @@ pub(crate) enum ViewModeChange {
     ShowMyCursor(bool),
 }
 
+/// The proofs of the password that led to no connection, one after the other.
+///
+/// Each of them lets the other side try one password. A false computer that says nothing afterwards, or
+/// asks to come back later, would be asked again by a forgotten window all day.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct LostProofs {
+    count: u32,
+    last: Option<std::time::Instant>,
+    right: Option<std::time::Instant>,
+}
+
+impl LostProofs {
+    /// So many are what a bad network can cause.
+    const FEW: u32 = 5;
+    const PAUSE: Duration = Duration::from_secs(300);
+    /// The other side has just shown that it knows the password. So the connections of a tunnel, which all
+    /// return together, do not wait for each other.
+    const TRUSTED: Duration = Duration::from_secs(5);
+
+    /// Whether a proof may go out now. It counts as lost from then on, so those that are under way at the
+    /// same time and those that nobody waits for any more count too.
+    fn may_go(&mut self, now: std::time::Instant) -> bool {
+        let may_go = self.pause(now).is_none();
+        if may_go {
+            self.count = self.count.saturating_add(1);
+            self.last = Some(now);
+        }
+        may_go
+    }
+
+    fn one_was_right(&mut self, now: std::time::Instant) {
+        *self = Self { right: Some(now), ..Self::default() };
+    }
+
+    /// How long this session still waits before it proves the password again.
+    fn pause(&self, now: std::time::Instant) -> Option<Duration> {
+        if self.right.map_or(false, |right| now.duration_since(right) < Self::TRUSTED) {
+            return None;
+        }
+        let last = self.last.filter(|_| self.count >= Self::FEW)?;
+        let rest = Self::PAUSE.checked_sub(now.duration_since(last))?;
+        (!rest.is_zero()).then_some(rest)
+    }
+}
+
 /// Login config handler for [`Client`].
 #[derive(Default)]
 pub struct LoginConfigHandler {
@@ -1556,6 +1621,7 @@ pub struct LoginConfigHandler {
     /// of its address. The saved one stays on the disk, because anybody on the way can forge such an
     /// answer, and a good password may be stored nowhere else.
     pub(crate) refused_prs: String,
+    pub(crate) lost_proofs: LostProofs,
     pub remember: bool,
     config: PeerConfig,
     /// Why the saved settings of this host could not be read. The session then starts with the
@@ -5119,6 +5185,7 @@ fn connection_error_passes(error: &hbb_common::anyhow::Error) -> bool {
     use hbb_common::cpace::HandshakeError;
     match error.downcast_ref::<ViewerKeyingError>() {
         Some(ViewerKeyingError::Handshake(HandshakeError::Io | HandshakeError::Paused(_))) => true,
+        Some(ViewerKeyingError::Silent(_)) => true,
         Some(_) => false,
         None => !error.is::<NotPossible>(),
     }
@@ -5348,6 +5415,10 @@ mod tests {
                 ConnectionErrorPresentation::Error,
             ),
             (
+                ViewerKeyingError::Silent(Duration::from_secs(300)),
+                ConnectionErrorPresentation::Error,
+            ),
+            (
                 ViewerKeyingError::UnsupportedTransport,
                 ConnectionErrorPresentation::Error,
             ),
@@ -5359,6 +5430,7 @@ mod tests {
                 let passes = matches!(
                     error,
                     ViewerKeyingError::Handshake(HandshakeError::Io | HandshakeError::Paused(_))
+                        | ViewerKeyingError::Silent(_)
                 );
                 assert_eq!(connection_error_passes(&erased), passes, "{error:?}");
             }
@@ -5907,6 +5979,45 @@ mod tests {
                 "unexpected Windows CPU-usage seed policy for {conn_type:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_saved_computer_is_found_however_its_address_is_written() {
+        isolate();
+        // Nothing is saved, so the address gets its usual form.
+        assert_eq!(PeerConfig::id_of("[2001:DB8::51]:21118"), "2001:db8::51");
+        // This is how an earlier version saved it.
+        let saved = "192.0.2.51:21118";
+        PeerConfig::default().store(saved).unwrap();
+        for address in ["192.0.2.51", saved, "::ffff:192.0.2.51"] {
+            assert_eq!(PeerConfig::id_of(address), saved);
+        }
+        assert_eq!(PeerConfig::id_of("192.0.2.51:443"), "192.0.2.51:443");
+        // Whoever has saved both keeps both.
+        PeerConfig::default().store("192.0.2.51").unwrap();
+        for id in ["192.0.2.51", saved] {
+            assert_eq!(PeerConfig::id_of(id), id);
+        }
+        assert_eq!(PeerConfig::id_of("no address"), "no address");
+    }
+
+    #[test]
+    fn a_computer_that_stays_silent_gets_a_few_proofs_and_then_one_at_a_time() {
+        let start = std::time::Instant::now();
+        let mut lost = LostProofs::default();
+        let mut proofs = 0;
+        // The window tries again every 30 seconds, all day.
+        for round in 0..24 * 120 {
+            let now = start + Duration::from_secs(30) * round;
+            // Two attempts side by side.
+            proofs += u32::from(lost.may_go(now)) + u32::from(lost.may_go(now));
+        }
+        assert!((280..=295).contains(&proofs), "{proofs}");
+        lost.one_was_right(start);
+        assert!((0..100).all(|_| lost.may_go(start)));
+        assert!(!lost.may_go(start + LostProofs::TRUSTED));
+        lost.one_was_right(start);
+        assert!(lost.may_go(start + LostProofs::TRUSTED));
     }
 
     #[test]

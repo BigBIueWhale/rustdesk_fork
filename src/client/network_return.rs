@@ -14,6 +14,7 @@ use hbb_common::{
     log,
     moving_session::is_answer,
     rendezvous_proto::ConnType,
+    socket_client::addresses_of,
     sodiumoxide::crypto::hash::sha256,
     tcp::{
         moving::{Answer, Kind, SIGN_OF_LIFE},
@@ -21,7 +22,6 @@ use hbb_common::{
     },
     tokio::{
         self,
-        net::lookup_host,
         sync::{Notify, Semaphore},
         time::{interval, sleep, timeout, Duration, Instant, Interval, MissedTickBehavior},
     },
@@ -39,7 +39,7 @@ use std::{
 
 /// A connection gets so long, for a slow network. So several of them are on their way at once.
 const CONNECT_LIMIT: Duration = Duration::from_secs(3);
-const MOST_CONNECTING: usize = 6;
+const MOST_CONNECTING: usize = 12;
 /// The password needs two round trips. If the network goes away again meanwhile, nothing says so.
 const KEY_LIMIT: Duration = Duration::from_secs(4);
 /// One attempt of each search waits longer, for a host that is flooded by strangers or a network that is
@@ -50,7 +50,8 @@ const PATIENT_KEY_LIMIT: Duration = Duration::from_secs(30);
 const FIRST_PROOF: Duration = Duration::from_secs(1);
 /// The answer of the host to the question whether the session goes on. It needs one round trip.
 const ANSWER_LIMIT: Duration = Duration::from_secs(4);
-/// Between two attempts to look up a name. The system asks for several seconds itself.
+/// Between two attempts to look up a name. The system asks for several seconds itself, and one thread at a
+/// time waits for it.
 const BETWEEN_LOOKUPS: Duration = Duration::from_secs(2);
 
 /// Between two attempts of `others` and this one, when the computer has been away for so long. It may be
@@ -162,10 +163,11 @@ where
     let searching = Searching::begin(target, password);
     let searchers = &*searching.0;
     let started = Instant::now();
-    let mut addresses: Vec<SocketAddr> = last.into_iter().collect();
+    // Where else the computer could be now.
+    let mut others = Vec::new();
     let look_up = |pause| async move {
         sleep(pause).await;
-        lookup_host(target).await.map(|found| found.collect::<Vec<_>>())
+        addresses_of(target).await
     };
     let lookup = look_up(Duration::ZERO);
     tokio::pin!(lookup);
@@ -212,15 +214,19 @@ where
         }
         let begins = tokio::select! {
             found = attempts.next(), if !attempts.is_empty() => match found {
-                Some(Some((stream, keyed))) => return keyed.map(|ticket| (stream, ticket)),
+                Some(Some(found)) => {
+                    let (stream, keyed): (Stream, Keyed) = found;
+                    return keyed.map(|ticket| (stream, ticket));
+                }
                 _ => false,
             },
             found = &mut lookup => {
-                if let Ok(found) = found {
-                    addresses = found;
+                if let Ok(mut found) = found {
+                    found.retain(|address| Some(*address) != last);
+                    others = found;
                 }
                 lookup.set(look_up(BETWEEN_LOOKUPS.max(searching.pause(started))));
-                false
+                attempts.is_empty()
             }
             _ = &mut next => true,
             // The news may be from an attempt of this search.
@@ -229,8 +235,10 @@ where
         if begins {
             // One that waits for an answer to the password does not keep others from connecting.
             let connecting = attempts.len().saturating_sub(connected.load(Ordering::Relaxed));
-            if connecting < MOST_CONNECTING && !addresses.is_empty() {
-                attempts.push(attempt(addresses[turn % addresses.len()]));
+            if connecting < MOST_CONNECTING {
+                // A name can have ten addresses. The computer is most likely where it was.
+                attempts.extend(last.map(&attempt));
+                attempts.extend(others.get(turn % others.len().max(1)).copied().map(&attempt));
                 turn += 1;
             }
             next.as_mut().reset(Instant::now() + searching.pause(started));

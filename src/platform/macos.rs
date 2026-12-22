@@ -1334,25 +1334,3 @@ pub fn verify_service_owned_unattended_password_authorization(authorization: &[u
         ) == YES
     }
 }
-
-pub struct WakeLock(Option<keepawake::AwakeHandle>);
-
-impl WakeLock {
-    pub fn new(display: bool, idle: bool, sleep: bool) -> Self {
-        WakeLock(
-            keepawake::Builder::new()
-                .display(display)
-                .idle(idle)
-                .sleep(sleep)
-                .create()
-                .ok(),
-        )
-    }
-
-    pub fn set_display(&mut self, display: bool) -> ResultType<()> {
-        self.0
-            .as_mut()
-            .map(|h| h.set_display(display))
-            .ok_or(anyhow!("no AwakeHandle"))?
-    }
-}

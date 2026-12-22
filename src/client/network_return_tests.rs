@@ -536,7 +536,7 @@ async fn attempts_that_hang_do_not_keep_others_back() {
     let key = |stream| {
         let number = proofs.fetch_add(1, Ordering::Relaxed);
         async move {
-            if number < 2 * MOST_CONNECTING {
+            if number < 8 {
                 std::future::pending::<()>().await;
             }
             (stream, Ok(None))

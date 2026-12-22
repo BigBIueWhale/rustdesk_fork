@@ -3825,7 +3825,6 @@ run_focused_rust_tests() {
             test::direct_address_hostname_port
             test::direct_address_hostname_bounds
             test::direct_address_shared_vectors
-            socket_client::tests::test_check_port
             socket_client::tests::single_address_connect_owns_the_literal_socket
             socket_client::tests::bind_collision_preserves_the_native_error
             fs::tests::file_job_id_allocator_never_reuses_or_wraps
@@ -4395,7 +4394,6 @@ run_focused_rust_tests() {
             required_tests=(
                 test::test_get_version_number
                 test::test_try_into_v4
-                socket_client::tests::test_check_port
                 socket_client::tests::single_address_connect_owns_the_literal_socket
                 socket_client::tests::bind_collision_preserves_the_native_error
                 tcp::writer_receipt_tests::protobuf_send_refuses_before_encoding
@@ -4920,7 +4918,7 @@ run_focused_rust_tests() {
                 libs/clipboard/src/platform/windows.rs
                 src/ui_cm_interface.rs src/ipc.rs libs/enigo/src/lib.rs
                 libs/hbb_common/src/bytes_codec.rs libs/hbb_common/src/connection_time.rs libs/hbb_common/src/fs.rs
-                libs/hbb_common/src/config.rs libs/hbb_common/src/lib.rs src/common.rs
+                libs/hbb_common/src/config.rs libs/hbb_common/src/direct_address.rs libs/hbb_common/src/lib.rs src/common.rs
                 src/ui_session_interface.rs
                 src/server/input_service.rs scripts/test-cursor-echo.rs
                 src/flutter_ffi.rs scripts/test-cm-chat.rs scripts/test-cm-disconnect.rs

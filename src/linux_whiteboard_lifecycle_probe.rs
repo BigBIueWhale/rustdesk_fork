@@ -3,6 +3,12 @@ use crate::ipc::{self, WhiteboardIpcCommand};
 use hbb_common::{anyhow::{bail, ensure}, tokio, ResultType};
 use std::{io::{Read, Write}, process::{Child, Command, Stdio}, time::Duration};
 
+mod hex {
+    pub fn encode(bytes: impl AsRef<[u8]>) -> String {
+        bytes.as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+}
+
 lazy_static::lazy_static! {
     static ref IPC_WORKER_PANIC: tokio::sync::Notify = tokio::sync::Notify::new();
 }

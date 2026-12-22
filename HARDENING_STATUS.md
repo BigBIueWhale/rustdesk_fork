@@ -158,6 +158,9 @@ while input still worked is corrected: it needed a slow viewer without texture r
 (tested; not yet seen on a phone)
 
 - The viewer decodes only the displays that its windows show.
+- The pictures of all sessions and windows together take at most two fifths of the memory of the computer. A 4K display needs
+  about 200 MiB, on a phone 330. A display that finds no room, or whose resolution is too high, says so instead of its picture
+  and appears by itself as soon as it can; the others go on. (tested with the real decoders, not yet used)
 - How many processor cores the video uses depends on the size of the picture and the computer. Being busy at the moment of
   connecting no longer slows down the whole session. (measured on a PC)
 - The picture goes on when the remote screen gets another resolution or a phone is turned. (tested with the real encoder and
@@ -554,7 +557,7 @@ This is where a mistake is most likely. In order of who can reach them:
 | --- | --- | --- | --- |
 | A stranger | our copy of protobuf, libsodium | 4 KiB per message, only the CPace messages, 10 seconds in all | No hole found. |
 | A hostile host | protobuf | 32 MiB per message, 128 MiB for what it becomes in memory, unknown fields skipped | tested |
-| A hostile host | libvpx (VP8, VP9) | 42 million pixels per frame, only displays that were asked for, no picture predicted from one of another size | Built from source with later upstream fixes and our limits. 180,000 damaged sessions led to no memory error (tested). See below. |
+| A hostile host | libvpx (VP8, VP9) | 42 million pixels per frame, only displays that were asked for, one limit for the memory of all pictures, no picture predicted from one of another size | Built from source with later upstream fixes and our limits. 180,000 damaged sessions led to no memory error (tested). See below. |
 | A hostile host | libyuv | the sizes of the decoded frame | Unused code deleted, overflows corrected. |
 | A hostile host | opus | one or two channels, fixed rates, 4 KiB per packet | No hole found. |
 | A peer, any side | zstd | size of the result and of the window | The decoders for old formats are not compiled. |
@@ -566,11 +569,6 @@ No byte of a peer reaches the picture decoders of Flutter.
 
 **Open.**
 
-- Sixteen displays of 40 million pixels each still take many gigabytes if the user chooses the view of all displays of a hostile
-  computer. All decoders together need one budget, counted in bytes that they hold. Details are in
-  [the codec watch](docs/NATIVE-CODEC-WATCH.md).
-- A frame that is too large makes the viewer ask for a new one forever. It should say that this resolution is not supported and
-  go on when the size changes.
 - zstd 1.5.6 can put up to 64 KiB of old memory into its output. The new version is chosen and not yet taken over.
 - `wf_cliprdr.c` trusts the list of files that another Windows program puts on the clipboard. Use `DragQueryFileW`.
 - Nobody has fed damaged input to protobuf, xterm and the picture decoders on purpose.

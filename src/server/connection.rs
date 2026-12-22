@@ -273,6 +273,8 @@ enum CmFileRequestAuthority {
 enum ControlledFileWriteKind {
     Response,
     TransferData,
+    /// A step of a file that the connection manager reads. It hears when the line has taken it.
+    ManagerRead { generation: u64 },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -4974,6 +4976,8 @@ pub struct Connection {
     cm_file_requests: HashMap<u64, CmFileRequestAuthority>,
     file_writes: ControlledFileWriteTracker,
     file_flow_failure: Option<(ControlledFileWriteContext, String)>,
+    // Steps of the connection manager that the line has taken, by job and generation. It has not heard of it yet.
+    taken_reads: Vec<(i32, u64)>,
     peer_text_gate: crate::peer_text::PeerTextGate,
     terminal_service_id: String,
     terminal_persistent: bool,
@@ -6393,7 +6397,8 @@ mod video_egress_tests {
 }
 
 const SEC30: Duration = Duration::from_secs(30);
-const MILLI1: Duration = Duration::from_millis(1);
+/// How often the window at this computer hears of a transfer that goes on.
+const FILE_LOG_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Why an open connection has to end, if it does. Any message keeps a peer from being silent, but a
 /// peer that has not logged in gets no more time than a silent one. `login_limit` is `None` once it
@@ -6619,6 +6624,7 @@ impl Connection {
             cm_file_requests: HashMap::new(),
             file_writes: ControlledFileWriteTracker::new(),
             file_flow_failure: None,
+            taken_reads: Vec::new(),
             peer_text_gate: Default::default(),
             terminal_service_id: "".to_owned(),
             terminal_persistent: false,
@@ -6771,6 +6777,8 @@ impl Connection {
                 return;
             }
         };
+        let mut file_step_was_empty = false;
+        let mut file_logged_at = None;
         loop {
             if let Some((_, moving)) = conn.moving.as_ref() {
                 signals = moving.clone();
@@ -6814,6 +6822,8 @@ impl Connection {
                 not(any(target_os = "windows", target_os = "android", target_os = "ios"))
             )))]
             let file_clipboard_egress = std::future::pending::<Option<()>>();
+            let file_goes_on = !file_step_was_empty
+                && conn.read_jobs.iter().any(|job| job.is_read_step_ready());
             let restart_due = conn.video_peer().and_then(VideoPeer::restart_due);
             // Whatever was switched off was handled in an earlier round.
             if let Err(err) = conn.recheck_clips().await {
@@ -6838,7 +6848,7 @@ impl Connection {
                     match completion.job {
                         Ok(Some(job)) => {
                             conn.read_jobs.push(job);
-                            conn.file_timer = crate::rustdesk_interval(time::interval(MILLI1));
+                            conn.file_timer = crate::rustdesk_interval(time::interval(crate::common::FILE_CLOCK));
                         }
                         Ok(None) => {
                             if let Some(log) = completion.cancelled_log {
@@ -6894,6 +6904,17 @@ impl Connection {
                         conn.on_close(&reason, false).await;
                         break;
                     }
+                    if let Some(ControlledFileWriteContext {
+                        job_id: Some(id),
+                        kind: ControlledFileWriteKind::ManagerRead { generation },
+                        ..
+                    }) = completion.context {
+                        conn.taken_reads.push((id, generation));
+                    }
+                }
+                // Like a file that this process reads: it waits while the session keeps enough for the next connection.
+                _ = signals.room(), if !conn.taken_reads.is_empty() => {
+                    conn.report_taken_reads().await;
                 }
 
                 // R-T9 (§20): graceful shutdown — drain this session cleanly instead of being
@@ -7094,14 +7115,17 @@ impl Connection {
                 // A file waits while the session keeps enough of it for the next connection.
                 _ = async {
                     signals.room().await;
-                    conn.file_timer.tick().await
+                    crate::common::next_file_step(file_goes_on, &mut conn.file_timer).await
                 }, if !conn.file_writes.has_transfer_data() => {
                     if !conn.read_jobs.is_empty() {
-                        conn.send_to_cm(ipc::Data::FileTransferLog((
-                            "transfer".to_string(),
-                            fs::serialize_transfer_jobs(&conn.read_jobs),
-                        )))
-                        .await;
+                        if file_logged_at.map_or(true, |at: Instant| at.elapsed() >= FILE_LOG_INTERVAL) {
+                            file_logged_at = Some(Instant::now());
+                            conn.send_to_cm(ipc::Data::FileTransferLog((
+                                "transfer".to_string(),
+                                fs::serialize_transfer_jobs(&conn.read_jobs),
+                            )))
+                            .await;
+                        }
                         let context = conn
                             .read_jobs
                             .iter()
@@ -7136,6 +7160,7 @@ impl Connection {
                                 break;
                             }
                         }
+                        file_step_was_empty = file_goes_on && !conn.file_writes.has_transfer_data();
                     } else {
                         conn.file_timer = crate::rustdesk_interval(time::interval_at(Instant::now() + SEC30, SEC30));
                     }
@@ -12771,7 +12796,7 @@ impl Connection {
                     else { Err("connection manager read job metadata mismatch".to_owned()) }
                 });
                 match admitted {
-                    Ok(list) => self.send(fs::new_list(list)).await,
+                    Ok(list) => self.send_manager_read(fs::new_list(list), generation).await,
                     Err(error) => {
                         self.cm_read_jobs.remove(&id);
                         self.send(fs::new_error(id, Self::valid_cm_file_error(error), 0)).await;
@@ -12803,7 +12828,7 @@ impl Connection {
                 block.file_num = file_num;
                 block.data = data;
                 block.compressed = compressed;
-                self.send(fs::new_block(block)).await;
+                self.send_manager_read(fs::new_block(block), generation).await;
             }
             ipc::CmFileResponseKind::ReadDone {
                 id,
@@ -12830,7 +12855,8 @@ impl Connection {
                         self.advance_cm_read(id, generation, file_num)
                     };
                     if known {
-                        self.send(fs::new_file_error(id, Self::valid_cm_file_error(error), file_num)).await;
+                        let message = fs::new_file_error(id, Self::valid_cm_file_error(error), file_num);
+                        self.send_manager_read(message, generation).await;
                     }
                     return;
                 }
@@ -12868,7 +12894,7 @@ impl Connection {
                 response.set_digest(digest);
                 let mut message = Message::new();
                 message.set_file_response(response);
-                self.send(message).await;
+                self.send_manager_read(message, generation).await;
             }
             ipc::CmFileResponseKind::WriteFailed {
                 id,
@@ -13213,7 +13239,7 @@ impl Connection {
         job.is_remote = true;
         job.conn_id = self.inner.id();
         self.read_jobs.push(job);
-        self.file_timer = crate::rustdesk_interval(time::interval(MILLI1));
+        self.file_timer = crate::rustdesk_interval(time::interval(crate::common::FILE_CLOCK));
     }
 
     async fn read_empty_dirs(
@@ -13328,6 +13354,36 @@ impl Connection {
     }
 
     #[inline]
+    /// Lets the connection manager go on with files whose last messages the line has taken.
+    async fn report_taken_reads(&mut self) {
+        for (id, generation) in std::mem::take(&mut self.taken_reads) {
+            if self.cm_read_jobs.get(&id).map_or(true, |job| job.generation != generation) {
+                continue;
+            }
+            let conn_id = self.inner.id();
+            if let Err(error) = self.send_fs(ipc::FS::ReadTaken { id, conn_id, generation }).await {
+                self.cm_read_jobs.remove(&id);
+                self.send(fs::new_error(id, error, -1)).await;
+            }
+        }
+    }
+
+    /// Sends a step of a file that the connection manager reads.
+    async fn send_manager_read(&mut self, msg: Message, generation: u64) {
+        let Some(mut context) = controlled_file_response_context(&msg) else { return };
+        context.kind = ControlledFileWriteKind::ManagerRead { generation };
+        if let Err(error) = enqueue_controlled_file_message(
+            &mut self.file_writes,
+            &mut self.stream,
+            &msg,
+            context.clone(),
+        )
+        .await
+        {
+            self.record_controlled_file_flow_failure(context, error);
+        }
+    }
+
     async fn send(&mut self, msg: Message) {
         if let Some(context) = controlled_file_response_context(&msg) {
             if let Err(error) = enqueue_controlled_file_message(

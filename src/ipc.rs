@@ -1945,6 +1945,12 @@ pub enum FS {
         conn_id: i32,
         generation: u64,
     },
+    /// The line has taken a message that a read job of the connection manager has made.
+    ReadTaken {
+        id: i32,
+        conn_id: i32,
+        generation: u64,
+    },
     SendConfirmForRead {
         id: i32,
         file_num: i32,

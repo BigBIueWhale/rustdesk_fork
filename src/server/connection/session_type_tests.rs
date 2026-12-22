@@ -23,8 +23,12 @@ pub(super) async fn keyed_pair(longest: usize) -> (FramedStream, FramedStream) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (peer, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
-    let mut peer = FramedStream::from(peer.unwrap(), addr);
-    let mut stream = FramedStream::from(accepted.unwrap().0, addr);
+    let (peer, stream) = (peer.unwrap(), accepted.unwrap().0);
+    // As in the program. Otherwise every small message waits 40 ms for the one before it.
+    peer.set_nodelay(true).unwrap();
+    stream.set_nodelay(true).unwrap();
+    let mut peer = FramedStream::from(peer, addr);
+    let mut stream = FramedStream::from(stream, addr);
     for (stream, send, recv) in [(&mut peer, 1, 2), (&mut stream, 2, 1)] {
         stream.set_max_packet_length(longest);
         stream.set_session_keys(DirectionalKeys {
@@ -241,4 +245,133 @@ async fn a_viewer_without_a_codec_is_told_once() {
     drop(other);
     conn.explain_missing_picture().await;
     assert!(next_message(&mut peer).await.is_none());
+}
+
+/// A file session that serves. Its messages can be as long as a block of a file.
+async fn file_session(id: i32) -> (Connection, ConnectionMailboxes, FramedStream) {
+    let (peer, stream) = keyed_pair(1024 * 1024).await;
+    let (mut conn, mailboxes) = connection_over(stream, id);
+    conn.lr.version = "1.4.7".to_owned();
+    conn.authorized = true;
+    conn.file = true;
+    conn.file_transfer = Some((String::new(), false));
+    conn.enter_registry(raii::AuthedConnID::published_for_test(id, AuthConnType::FileTransfer));
+    (conn, mailboxes, peer)
+}
+
+fn serve_files(conn: Connection, mailboxes: ConnectionMailboxes) -> tokio::task::JoinHandle<()> {
+    let addr = SocketAddr::from(([127, 0, 0, 1], 1));
+    tokio::spawn(conn.serve(mailboxes, addr, hbb_common::tokio_util::sync::CancellationToken::new()))
+}
+
+/// The next answer about files, or none if it does not come soon.
+async fn next_file_response(peer: &mut FramedStream) -> Option<file_response::Union> {
+    loop {
+        if let Some(message::Union::FileResponse(response)) = next_message(peer).await?.union {
+            return response.union;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_folder_is_sent_without_waiting_for_a_clock() {
+    const FILES: usize = 40;
+    let id = 5_000_060;
+    let folder = std::env::temp_dir().join(format!("rustdesk-no-clock-{}", hbb_common::uuid::Uuid::new_v4()));
+    std::fs::create_dir(&folder).unwrap();
+    for index in 0..FILES {
+        std::fs::write(folder.join(format!("{index:02}.zip")), vec![7; index * 10_000]).unwrap();
+    }
+    let (mut conn, mailboxes, mut peer) = file_session(id).await;
+    // The connection manager takes what the window there shows.
+    let mut commands = conn.start_cm_ipc_para.take().unwrap().rx_to_cm;
+    let logs = tokio::spawn(async move {
+        let mut logs = 0;
+        while let Some(command) = commands.recv().await {
+            logs += usize::from(matches!(command, ipc::Data::FileTransferLog(_)));
+        }
+        logs
+    });
+    let started = Instant::now();
+    let session = serve_files(conn, mailboxes);
+    peer.send(&fs::new_send(17, JobType::Generic, folder.to_string_lossy().into_owned(), 0, true, String::new()))
+        .await.unwrap();
+    // In a test the clock of the files stands still, so nothing here comes from it.
+    let (mut bytes, mut files) = (0, 0);
+    let done = loop {
+        match next_file_response(&mut peer).await {
+            Some(file_response::Union::Dir(list)) => files = list.entries.len(),
+            Some(file_response::Union::Digest(digest)) => {
+                peer.send(&fs::new_send_confirm(FileTransferSendConfirmRequest {
+                    id: 17,
+                    file_num: digest.file_num,
+                    union: Some(file_transfer_send_confirm_request::Union::OffsetBlk(0)),
+                    ..Default::default()
+                })).await.unwrap();
+            }
+            Some(file_response::Union::Block(block)) => bytes += block.data.len(),
+            other => break other,
+        }
+    };
+    let ended = session.is_finished();
+    session.abort();
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert!(matches!(done, Some(file_response::Union::Done(_))), "{done:?} after {bytes} bytes, ended: {ended}");
+    assert_eq!((files, bytes), (FILES, (0..FILES).map(|index| index * 10_000).sum()));
+    // Each log goes through another process, so there is not one for every step.
+    let logs = logs.await.unwrap();
+    assert!(logs < 10 + started.elapsed().as_millis() as usize / 200, "{logs} logs");
+}
+
+/// Whether the connection manager hears soon that the line has taken a message of job 17.
+async fn is_reported(commands: &mut mpsc::Receiver<ipc::Data>, patience: Duration) -> bool {
+    loop {
+        match time::timeout(patience, commands.recv()).await {
+            Ok(Some(ipc::Data::AuthorizedFS { fs: ipc::FS::ReadTaken { id, generation, .. }, .. })) =>
+                return (id, generation) == (17, 4),
+            Ok(Some(_)) => {}
+            _ => return false,
+        }
+    }
+}
+
+/// On a Windows host the connection manager reads the files, and it cannot see how fast the line is.
+#[tokio::test]
+async fn the_manager_hears_what_the_line_has_taken() {
+    let id = 5_000_061;
+    let (mut conn, mailboxes, mut peer) = file_session(id).await;
+    conn.cm_file_login_published = true;
+    conn.cm_read_jobs.insert(17, CmReadAuthority {
+        generation: 4,
+        path: String::new(),
+        phase: CmReadPhase::Reading { file_num: 0 },
+        first_file_num: 0,
+        file_count: Some(1),
+        list_goes_on: false,
+    });
+    let mut commands = conn.start_cm_ipc_para.take().unwrap().rx_to_cm;
+    let (manager, token) = (mailboxes.tx_from_cm_holder.clone(), conn.cm_auth_token.clone());
+    let session = serve_files(conn, mailboxes);
+    let read = |length| manager.send(ipc::Data::CmFileResponse(ipc::CmFileResponse {
+        conn_id: id,
+        cm_auth_token: token.clone(),
+        response: Box::new(ipc::CmFileResponseKind::ReadBlock {
+            id: 17, generation: 4, file_num: 0, data: vec![7; length].into(), compressed: false }),
+    })).unwrap();
+    // More than the connection may keep pass by, because each one is reported.
+    for round in 0..300 {
+        read(1024);
+        assert!(is_reported(&mut commands, Duration::from_secs(5)).await, "round {round}");
+        assert!(matches!(next_file_response(&mut peer).await, Some(file_response::Union::Block(_))));
+    }
+    // The viewer takes nothing any more. The reports end before the connection has too much.
+    let mut taken = 0;
+    loop {
+        read(100_000);
+        if !is_reported(&mut commands, Duration::from_millis(500)).await { break; }
+        taken += 1;
+        assert!(taken < 250, "no brake");
+    }
+    assert!(!session.is_finished());
+    session.abort();
 }

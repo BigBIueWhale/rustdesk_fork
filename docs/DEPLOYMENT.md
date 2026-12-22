@@ -72,12 +72,21 @@ Install the new package in the same way, also in the RustDesk terminal over a co
 finished; a few seconds later the new one starts and the viewer connects again. If the connection breaks on the way, repeat the command.
 After a power cut, `apt` may ask for `sudo dpkg --configure -a` first.
 
-**From 1.4.7-hardened.6 or older**, update the viewer as well: a picture needs the new version on both sides. And because these versions still
-end their own terminal, update the host once like this, with the full path of the file:
+**From 1.4.7-hardened.6 or older**, update the viewer as well: a picture needs the new version on both sides.
+
+These versions end everything in their own terminal when they are updated, `apt` too, and the computer can be reached again only after a
+restart. So over a RustDesk connection, update the host once like this, with the full path of the file:
 
 ```sh
-sudo systemd-run --collect apt-get install --yes /home/me/rustdesk-x86_64.deb
+sudo systemd-run --collect --unit=rustdesk-update apt-get install --yes /home/me/rustdesk-x86_64.deb
 ```
+
+The connection breaks and comes back after a few seconds. If the old version still runs then, `sudo journalctl -u rustdesk-update` says why.
+
+The password goes with the update. In these versions it belonged to the account at the desktop, and now it belongs to the service and opens
+the whole computer. So it is taken over by itself only from an administrator (group `sudo`, `admin` or `wheel`). For another account, for
+example of a kiosk, the update stops, the old version goes on running, and the message names the command that allows it. The old value stays
+in the settings of the account, where its programs can read it. A new password after the update makes it useless.
 
 There are no automatic updates. An older version does not install over a newer one; [VERSIONING.md](VERSIONING.md#going-back) says how to
 go back.

@@ -10,6 +10,8 @@ service=rustdesk
 
 case "$1" in
 	configure)
+		# The preinst script has done what the owner has decided there.
+		rm -f /etc/rustdesk-password-from
 		;;
 	abort-upgrade|abort-remove|abort-deconfigure)
 		# dpkg keeps this version after a failed upgrade or removal, and prerm stops its service for a removal.

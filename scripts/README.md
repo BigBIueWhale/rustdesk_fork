@@ -119,39 +119,80 @@ launcher refuses to run from group-writable source.
 
 ### Running chosen Rust tests
 
-`--named-tests` builds the test targets of one workspace package from the current commit and
-runs the tests that the filters match:
+`--named-tests` builds the test targets of one or more packages from the current commit and runs the
+tests that the filters match:
 
 ```
-bash scripts/smoke-verifier-vm-authority.sh --named-tests PACKAGE TARGETS FEATURES FILTER...
+bash scripts/smoke-verifier-vm-authority.sh --named-tests PACKAGE TARGETS FEATURES FILTER... [+ PACKAGE ...]
 bash scripts/smoke-verifier-vm-authority.sh --named-tests rustdesk lib linux-pkg-config direct_service:: privacy_mode::tests::backend_
-bash scripts/smoke-verifier-vm-authority.sh --named-tests cpace_it test:handshake,test:responder_deadline - --all
+bash scripts/smoke-verifier-vm-authority.sh --named-tests cpace_it test:handshake,test:responder_deadline - --all + scrap lib linux-pkg-config android_frame
 ```
 
+- `PACKAGE` is a member of the root workspace, or `rustdesk-privacy-cover`, whose workspace is
+  `libs/privacy_cover`. The runner names such separate workspaces in `OWN_WORKSPACES`.
 - `TARGETS` is a comma-separated list of `lib`, `test:NAME` and `bin:NAME`.
 - `FEATURES` is a comma-separated list, or `-` for none. `rustdesk` and `scrap` need
   `linux-pkg-config`. The `flutter` feature is refused, because this mode generates no Rust bridge;
   `src/flutter*.rs` is therefore not compiled.
-- A `FILTER` is a cargo test filter: it matches every test whose name contains it. One run takes up
-  to 25. `--all` alone runs every test of the targets.
+- A `FILTER` is a cargo test filter: it matches every test whose name contains it. `--all` alone runs
+  every test of the targets.
+- `+` starts another group of the same four parts. All groups run in one VM, in order, even after a
+  failure; the run passes only if every group does. Put related packages into one run, because the
+  queue costs more than the build.
+- One run takes at most 78 words after `--named-tests`, each `+` included.
 
 The run fails if a filter matches no test that can run, if a target contributes none, if a test
 fails, or if the tests that ran are not exactly the tests that matched. The output has one
-`NAMED_TESTS_FILTER` line with the match count per filter and target, and one `NAMED_TEST=ok` or
-`NAMED_TEST=ignored` line per test. An ignored test never counts as a match. A failed build prints
-the compiler errors.
+`NAMED_TESTS_FILTER` line per filter and target, and one `NAMED_TEST=ok` or `NAMED_TEST=ignored` line
+per test. `matched=` counts only tests that can run; ignored ones are counted in `ignored=`.
 
-It needs about 13 GiB of available RAM (a 6 GiB guest). The VM is stopped after 15 minutes; within
-that, the build may take 10 minutes and the tests of each target 2 minutes. The tests run one at a
+A failed build or test prints its errors at once, and the first lines of every failed group again at the
+end. The launcher shows only the last 240 lines; its failure message names the file with all of them.
+
+It needs about 13 GiB of available RAM (a 6 GiB guest). The VM is stopped after 15 minutes, all groups
+together. Within that, the build of a group may take 10 minutes and the tests of each target 2 minutes.
+The whole `rustdesk` library takes about 4 minutes to build. The tests run one at a
 time as an ordinary user, with loopback as the only network and without a display, a D-Bus session or
 root. Tests that need more have their own modes.
+
+### Type check of the Windows code
+
+```
+bash scripts/smoke-verifier-vm-authority.sh --windows-rust-check
+```
+
+runs `cargo check` for `x86_64-pc-windows-msvc` on the library with the `flutter` feature and the generated bridge,
+on the setup program and on the privacy cover. If they pass, it also checks the tests and probes that
+`build-windows.ps1` compiles. It sees the code that these features and this target select. It uses the release profile where the Windows
+build does, and one cargo call per package, so that a missing feature shows. It needs the input that
+`online-fetch.sh --windows-check-inputs` acquires, and 13 GiB of available RAM (a 6 GiB guest). The checks may take
+25 minutes and the VM 40; these limits are estimates until a run has been measured.
+
+The run fails if a step fails, or if the compiler did not read the Windows source files that
+[run-windows-rust-check.py](./run-windows-rust-check.py) names for it. On failure it ends with one
+`WINDOWS_CHECK_ERROR` line per compiler error. On success it lists every native source that was not compiled
+(`WINDOWS_CHECK_NOT_COMPILED`) and every Rust file that was not read (`WINDOWS_CHECK_NOT_READ`). Files outside that
+list may stay unread without failing the run, and code behind an inactive `cfg` in a file that was read is not reported.
+
+It is not a Windows build. It cannot see:
+
+- C and C++ code, such as `wf_cliprdr.c`, `windows.cc` and the Flutter runner, and whether the Rust declarations
+  of their functions are right;
+- resources and manifests, the MSI, and everything in `build-windows.ps1`;
+- linking: missing symbols, import libraries, DLL imports and linker flags;
+- how the program behaves.
+
+The bindings to libvpx, libyuv and opus come from the headers of the pinned Linux libraries, parsed for the
+Windows target. They are right as long as both platforms build the same port versions.
 
 ### Interrupted runs
 
 Run diagnostics are under `vm/runs/` on the SSD, or in
 `.harness-state/verifier-vm/online-fetch-runs/` for the acquisition launcher. When a
 run fails but all of its processes and its workspace are gone, its diagnostics are
-kept as `failed.*` and the next run can start; the newest sixteen are kept.
+kept as `failed.*` and the next run can start; the newest sixteen are kept. There,
+`output.log` is everything that the workload printed, also when the VM was stopped at
+its time limit.
 
 When a launcher is killed, the machine reboots, or cleanup is uncertain, the
 workspace (`vm/workspaces/run.*`), the diagnostics (`run.*` in the directory above)
@@ -165,6 +206,24 @@ and, for the verifier launcher, an empty marker of the same name in
 2. Move the diagnostics `run.*` that the refusal names to `evidence/`, and remove the
    marker of the same name with `rmdir`. Leave the entries of an active run alone.
    If the run was a build, also move its unfinished `vm/artifacts/<kind>/<commit>/`.
+
+### Interrupted downloads
+
+A download that is interrupted starts again from the beginning. What it had written stays in a private directory
+`.rustdesk-*.XXXXXXXXXX` in `online/inputs`, or in the directory of its candidate below `online/candidates`, and the next
+run of the same request removes it.
+That run refuses instead if the pins or `online-fixed-archive-output.py` have changed in the meantime, because it
+cannot judge a directory that another version left. Then remove the directory by hand, from the main checkout and
+with no run active or queued:
+
+```
+directory=online/inputs/.rustdesk-NAME.XXXXXXXXXX
+python3 -I -S scripts/verify-private-tree-closure.py --remove-private-root "$PWD/$directory" \
+    --expected-identity "$(stat -c '%d:%i' "$directory")"
+```
+
+Nothing is lost but the download. A finished file leaves that directory in one step, and the next run checks
+every file that is in place against its pin.
 
 ## Inputs and run order
 
@@ -227,4 +286,7 @@ the key required by the committed certificate pin. Verify artifacts using
 | [vm-run-sockets.py](./vm-run-sockets.py) | Refuses an acquisition run when one of its own processes has a network listener. |
 | [gen-android-keystore.sh](./gen-android-keystore.sh) | Guest-only creation of a new signing identity, subject to the signing-recovery restriction above. |
 | [windows-helper-runtime.sh](./windows-helper-runtime.sh), [provision-windows-vm.sh](./provision-windows-vm.sh) | Windows helper authority and golden-VM preparation, subject to the storage restriction above. |
+| [run-windows-rust-check.py](./run-windows-rust-check.py) | Guest side of `--windows-rust-check`: runs the cargo checks, stands in for the C compiler and lists what was not compiled. |
+| [windows-vs-layout.py](./windows-vs-layout.py), [windows-vs-layout.tsv](./windows-vs-layout.tsv) | Pinned Visual Studio Build Tools files for the golden Windows image, and the program that lists and acquires them. |
+| [authenticate-windows-vs-layout.py](./authenticate-windows-vs-layout.py), [test-authenticate-windows-vs-layout.py](./test-authenticate-windows-vs-layout.py), [windows-vs-layout-record.tsv](./windows-vs-layout-record.tsv) | Checks the origin and identity of each of those files, a trial with altered files, and the record of the last check. Run both by hand when the list changes; `online-fetch.sh` refuses a list without its record. |
 | [build-windows.ps1](./build-windows.ps1) | Windows x86_64 executable/MSI recipe executed inside the disposable Windows guest. |

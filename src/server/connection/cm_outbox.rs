@@ -103,3 +103,58 @@ impl CmOutbox {
         self.bytes = self.waiting.iter().map(cost).sum();
     }
 }
+
+#[cfg(test)]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod tests {
+    use super::*;
+    use hbb_common::tokio;
+
+    fn block(id: i32, generation: u64, file_num: i32) -> Data {
+        let fs = FS::WriteBlock { id, file_num, conn_id: 1, data: vec![0; 1 << 20].into(), compressed: false, generation };
+        Data::AuthorizedFS { cm_auth_token: String::new(), fs }
+    }
+
+    fn cancel(id: i32, generation: u64) -> Data {
+        Data::AuthorizedFS { cm_auth_token: String::new(), fs: FS::CancelWrite { id, conn_id: 1, generation } }
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_job_makes_room_and_the_others_keep_their_order() {
+        let mut outbox = CmOutbox::default();
+        let mut blocks = 0;
+        while !outbox.is_full() {
+            assert_eq!(outbox.has_enough(), blocks >= 4, "{blocks}");
+            outbox.push(block(blocks % 2, 1, blocks));
+            blocks += 1;
+        }
+        // Not without a limit, and more than a viewer has on the way that waits for confirmations.
+        assert_eq!(blocks, 14);
+        // The same job, begun once more.
+        outbox.push(block(0, 2, 100));
+        outbox.forget_job(0, 1);
+        outbox.push(cancel(0, 1));
+        assert!(outbox.has_enough() && !outbox.is_full());
+
+        let (manager, mut taken) = tokio::sync::mpsc::channel(1);
+        let mut order = Vec::new();
+        while !outbox.is_empty() {
+            assert!(outbox.pass_on(&manager).await);
+            order.push(match taken.recv().await {
+                Some(Data::AuthorizedFS { fs: FS::WriteBlock { file_num, .. }, .. }) => file_num,
+                _ => -1,
+            });
+        }
+        assert_eq!(order, [1, 3, 5, 7, 9, 11, 13, 100, -1]);
+        assert_eq!(outbox.bytes, 0);
+
+        // A message stays until there is a place for it.
+        outbox.push(block(0, 2, 7));
+        manager.send(cancel(0, 1)).await.unwrap();
+        let limit = std::time::Duration::from_millis(20);
+        assert!(tokio::time::timeout(limit, outbox.pass_on(&manager)).await.is_err());
+        assert!(!outbox.is_empty());
+        drop(taken);
+        assert!(!outbox.pass_on(&manager).await);
+    }
+}

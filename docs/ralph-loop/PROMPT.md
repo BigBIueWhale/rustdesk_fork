@@ -9,6 +9,11 @@ subagent working on one *slice*, a single coherent piece of work.
 - [`requirements.html`](../../requirements.html): what the product must be.
 - [`HARDENING_STATUS.md`](../../HARDENING_STATUS.md): what is done and what is open.
 
+**The purpose of all of it is a good product.** Use your own judgment. If your brief, a requirement, a check or a
+review asks for something that makes the product worse or serves only itself, do the sensible thing, and say so in
+your report. What stays as written: the user's own words, the isolation rules, and the limits on Git, secrets and
+releases.
+
 ## Binding product requirement: R-S0, complete and secure
 
 The user, on 2026-12-22:

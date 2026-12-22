@@ -713,14 +713,17 @@ paste in both directions, and receiving a folder and a file. Installing it over 
   stayed stopped, and a started one stayed reachable)
 - *A key store that fails.* The app asks it for about three seconds, then starts anew after growing pauses, and after six times stays
   open for a person and looks every ten minutes. Only settings that say that there is no password delete the value for the time
-  before the PIN. (used on Android 14 with the key store stopped for 2 seconds to 3 minutes, also before the PIN)
-- *Networks.* The port stays the same open socket when the phone changes between Wi-Fi and mobile data. A folder with 1 GB went on
-  after 0 to 60 seconds without any network, and at the new address, if the viewer uses an address that leads to it, as with a VPN.
-  (used on Android 14 as host)
+  before the PIN. (used on Android 14 with the key store stopped for 2 seconds to 3 minutes, also before the PIN, and on 16)
+- *Networks.* The port stays the same open socket when the phone changes between Wi-Fi and mobile data. In both roles a folder with
+  1 GB went on after up to 75 seconds without any network and at the new address, and remote control had the present picture again about
+  a second after the network, or four if the change came at once. What was clicked meanwhile was not carried out. As the viewer the phone
+  also came back after 210 seconds. A phone that is controlled needs an address that goes on leading to it, as with a VPN. (used on 14)
+- *Files with the phone as viewer.* Sending and receiving a folder with 1 GB gave equal checksums, at about 50 MB per second. This needs
+  the permission for all files, and the app asks for it. (used on Android 14 with Linux)
 - *Mouse wheel.* One step moves a list by about a fifth of the shorter side. Android gets a swipe, because Input Control can only touch.
-  (used on Android 14 from Linux; to the side only tested)
+  (used on Android 14 and 16 from Linux; to the side only tested)
 - *The question about the screen capture* comes for each viewer, also after somebody has closed it with Home. Without Input Control a
-  notice says that a viewer sees nothing. Who refuses the capture at the start gets the service if Input Control is on. (used on 14)
+  notice says that a viewer sees nothing. Who refuses the capture at the start gets the service if Input Control is on. (used on 14 and 16)
 - *Shortcuts.* Ctrl with A, C, X and V work in the text fields of a controlled phone. (used on Android 14 and 16; on 11 and 12 read)
 - *A peer is the owner.* Whoever has proved the password may tap whatever he sees. A peer writes only to shared storage, not to
   the private files of the app.
@@ -738,8 +741,7 @@ paste in both directions, and receiving a folder and a file. Installing it over 
   a phone is with them has not been measured.
 - *As viewer.* The clip of the phone goes to every open session, whenever it was copied.
 
-**Open: in an emulator and on a phone** sending files from a phone as the viewer, swiping the app away, changing
-from one network to another as the viewer or during remote control, Stop during a transfer, a call beside a second session, saving recordings, and typing on Android 11 to 16. And the attacks: broken data sent to the exported entry, a window of another
+**Open: in an emulator and on a phone** swiping the app away, Stop during a transfer, a call beside a second session, saving recordings, and typing on Android 11 to 16. And the attacks: broken data sent to the exported entry, a window of another
 app over a dangerous button, and twenty crashes of the entry in a row.
 
 **Open, seen in the emulator:**

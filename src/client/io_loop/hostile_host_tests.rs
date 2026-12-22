@@ -388,6 +388,26 @@ fn switch_file_clipboard(remote: &TestRemote, enabled: bool) {
     remote.apply_clipboard_options(&message);
 }
 
+/// The answer to a login, with sixteen displays.
+fn login(current_display: i32) -> Message {
+    let display = DisplayInfo {
+        width: 640,
+        height: 480,
+        ..Default::default()
+    };
+    let mut response = LoginResponse::new();
+    response.set_peer_info(PeerInfo {
+        version: "1.4.7".to_owned(),
+        displays: vec![display; 16],
+        current_display,
+        video_frame_receipt_version: VIDEO_FRAME_RECEIPT_VERSION,
+        ..Default::default()
+    });
+    let mut message = Message::new();
+    message.set_login_response(response);
+    message
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn only_the_displays_that_the_viewer_wants_get_a_decoder() {
     use crate::viewer_pipeline_smoke_tests::ViewerPipelineUi;
@@ -404,24 +424,6 @@ async fn only_the_displays_that_the_viewer_wants_get_a_decoder() {
     let (_, refresh) = viewer_video_refresh_channel();
     let mut remote = Remote::new(handler, receiver, sender, refresh);
 
-    let login = |current_display| {
-        let display = DisplayInfo {
-            width: 640,
-            height: 480,
-            ..Default::default()
-        };
-        let mut response = LoginResponse::new();
-        response.set_peer_info(PeerInfo {
-            version: "1.4.7".to_owned(),
-            displays: vec![display; 16],
-            current_display,
-            video_frame_receipt_version: VIDEO_FRAME_RECEIPT_VERSION,
-            ..Default::default()
-        });
-        let mut message = Message::new();
-        message.set_login_response(response);
-        message
-    };
     let (picture, _) = client::video_handler_tests::visible_and_hidden_frames();
     let mut generation = 0;
     let mut pictures = || -> Vec<Message> {
@@ -460,6 +462,46 @@ async fn only_the_displays_that_the_viewer_wants_get_a_decoder() {
             assert!(remote.handle_msg_from_ui(selection, &mut viewer).await);
         }
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_display_without_memory_says_so_and_returns_when_there_is_some() {
+    use crate::viewer_pipeline_smoke_tests::ViewerPipelineUi;
+    use scrap::picture_memory::{room, Held};
+
+    let (mut viewer, _host) = keyed_pair().await;
+    let mut handler = Session::<ViewerPipelineUi>::default();
+    handler.ui_handler = ViewerPipelineUi::with_display_count(16);
+    handler.lc.write().unwrap().conn_type = ConnType::DEFAULT_CONN;
+    let (requests, requested) = viewer_video_refresh_channel();
+    *handler.video_refresh_sender.write().unwrap() = Some(requests);
+    let ui = handler.ui_handler.clone();
+    let (sender, receiver) = client::viewer_command_channel();
+    let (_, refresh) = viewer_video_refresh_channel();
+    let mut remote = Remote::new(handler, receiver, sender, refresh);
+
+    let mut other_sessions = Held::default();
+    other_sessions.resize(room()).unwrap();
+    let (mut picture, _) = client::video_handler_tests::visible_and_hidden_frames();
+    picture.generation = 1;
+    let mut message = Message::new();
+    message.set_video_frame(picture);
+    for message in [login(0), message] {
+        let bytes = message.write_to_bytes().unwrap();
+        let now = std::time::Instant::now();
+        assert!(remote.handle_msg_from_peer(&bytes, now, &mut viewer, None).await);
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while remote.video_threads[&0].wanted_memory.load(Ordering::Relaxed) == 0 {
+        assert!(std::time::Instant::now() < deadline, "the display found memory");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert!(ui.message_box().unwrap().contains("not enough memory to show display {1}"));
+    remote.show_what_fits_again();
+    assert_eq!(requested.try_recv(), None);
+    drop(other_sessions);
+    remote.show_what_fits_again();
+    assert_eq!(requested.try_recv(), Some(ViewerVideoRefreshRequest::Display(0)));
 }
 
 #[tokio::test(flavor = "current_thread")]

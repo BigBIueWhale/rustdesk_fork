@@ -6,7 +6,7 @@ use hbb_common::{
     log, public_port, sleep, tokio, ResultType,
 };
 pub mod guesses;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 pub(crate) mod door;
 mod prekey_admission;
 pub use prekey_admission::{Room, Stranger, Strangers};
@@ -607,6 +607,7 @@ async fn finish_owned_controlled_server_lifecycle(
     ipc_outcome: Option<Result<(), String>>,
     mut whiteboard: Option<crate::whiteboard::WhiteboardClientController>,
 ) -> ! {
+    end_after_a_while();
     if let Some(owner) = whiteboard.as_mut() { owner.begin_shutdown(); }
     let listener_drain = async {
         match direct_listener_outcome {
@@ -644,6 +645,23 @@ async fn finish_owned_controlled_server_lifecycle(
     }
 
     crate::server::finish_graceful_shutdown().await
+}
+
+/// The port is closed from now on. What has to finish first can hang, and nobody else may be there to
+/// end this process, so that the next one can start.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn end_after_a_while() {
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+    let started = std::thread::Builder::new()
+        .name("rustdesk-end".to_owned())
+        .spawn(|| {
+            std::thread::sleep(LIMIT);
+            log::error!("The server does not come to its end within {LIMIT:?}, so it stops here");
+            std::process::abort();
+        });
+    if let Err(err) = started {
+        log::error!("Nothing limits the time that the server takes to end: {err}");
+    }
 }
 
 /// Own the complete desktop controlled-side lifetime. Readiness is observed before the public
@@ -1048,7 +1066,7 @@ pub fn set_up_session_socket(stream: &tokio::net::TcpStream, source: std::net::I
 /// something is freed. Every other error used up one pending connection that its peer had already
 /// ended. Peers cause those at will, so waiting for them would let strangers keep the owner out. Only
 /// a thousand of them without a connection in between show a listener that fails for good.
-fn pause_after_accept_error(
+pub(crate) fn pause_after_accept_error(
     err: &std::io::Error,
     streak: &mut u32,
 ) -> Option<std::time::Duration> {
@@ -1082,19 +1100,43 @@ pub(crate) fn open_public_port() -> std::io::Result<std::net::TcpListener> {
     public_port::listen(bind_public_port(get_direct_port(), |_| Ok(()))?)
 }
 
-/// Opens the public port, or takes the one that the service holds.
-async fn open_port() -> ResultType<tokio::net::TcpListener> {
-    #[cfg(windows)]
-    if crate::common::is_service_owned_server_process() {
-        return Ok(crate::platform::windows::take_public_port().await?);
+/// Where the connections of the public port come from.
+enum PublicPort {
+    Listener(tokio::net::TcpListener),
+    /// The service accepts them.
+    #[cfg(target_os = "linux")]
+    Service(crate::platform::linux::Passed),
+}
+
+impl PublicPort {
+    /// Opens the public port, or takes the one that the service holds.
+    async fn open() -> ResultType<Self> {
+        #[cfg(target_os = "linux")]
+        if crate::common::is_service_owned_server_process() {
+            return Ok(Self::Service(crate::platform::linux::Passed::open().await?));
+        }
+        #[cfg(windows)]
+        if crate::common::is_service_owned_server_process() {
+            let listener = crate::platform::windows::take_public_port().await?;
+            return Ok(Self::Listener(listener));
+        }
+        let listener = open_public_port()?;
+        Ok(Self::Listener(tokio::net::TcpListener::from_std(listener)?))
     }
-    Ok(tokio::net::TcpListener::from_std(open_public_port()?)?)
+
+    async fn accept(&self) -> std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)> {
+        match self {
+            Self::Listener(listener) => listener.accept().await,
+            #[cfg(target_os = "linux")]
+            Self::Service(passed) => passed.accept().await,
+        }
+    }
 }
 
 /// Serves `accepted` and what else waits in the kernel's queue. When that queue is full, the kernel
 /// drops new connections, the owner's too, so it is emptied before the loop looks at anything else.
 fn take_connections(
-    listener: &tokio::net::TcpListener,
+    listener: &PublicPort,
     accepted: (tokio::net::TcpStream, std::net::SocketAddr),
     strangers: &std::sync::Arc<Strangers>,
     mut serve: impl FnMut(tokio::net::TcpStream, std::net::SocketAddr, Stranger),
@@ -1106,6 +1148,10 @@ fn take_connections(
         serve(stream, addr, stranger);
     }
 }
+
+/// How often a server without a password reads the files again. They may only not have been
+/// readable for a moment when it started.
+const PASSWORD_SEARCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[cfg_attr(not(target_os = "android"), allow(unused_variables))]
 async fn direct_server(
@@ -1161,6 +1207,7 @@ async fn direct_server(
     // set, so the loud "PARKED" diagnostic below is logged once per entry into that state rather
     // than on every 1s poll. Reset the moment a usable password is present.
     let mut parked_no_password = false;
+    let mut next_password_search = tokio::time::Instant::now() + PASSWORD_SEARCH_INTERVAL;
     let mut connection_tasks = tokio::task::JoinSet::<DirectConnectionTaskResult>::new();
     'admission: loop {
         #[cfg(windows)]
@@ -1246,6 +1293,13 @@ async fn direct_server(
                 }
             }
             parked_no_password = true;
+            // The child of a service gets its password from there and never uses one of its own.
+            if tokio::time::Instant::now() >= next_password_search
+                && !crate::common::is_service_owned_server_process()
+            {
+                tokio::task::spawn_blocking(Config::find_missing_password).await.ok();
+                next_password_search = tokio::time::Instant::now() + PASSWORD_SEARCH_INTERVAL;
+            }
             note_listener_closed(match prs_status {
                 PermanentPasswordPrsRead::UndecryptableStorage => "password-unreadable",
                 _ => "no-password",
@@ -1271,7 +1325,7 @@ async fn direct_server(
         // the port as the compile-time constant get_direct_port() → 21118, never a runtime option.
         if listener.is_none() {
             port = get_direct_port();
-            let bind_result = open_port().await;
+            let bind_result = PublicPort::open().await;
             match bind_result {
                 Ok(l) => {
                     bind_err_streak = 0; // a successful bind resets the retry back-off
@@ -1281,10 +1335,7 @@ async fn direct_server(
                     // guard now lives inside `listener`, so it is dropped (publishing false) on every
                     // teardown path, including an unexpected task cancellation (R2-1 fix).
                     listener = Some((l, ListenerBoundGuard::new()));
-                    log::info!(
-                        "Direct server listening on: {:?}",
-                        listener.as_ref().map(|(l, _)| l.local_addr())
-                    );
+                    log::info!("Direct server listening on: port {port}");
                 }
                 Err(err) => {
                     // A bind failure (e.g. a transient EADDRINUSE while a

@@ -1,7 +1,6 @@
 package com.carriez.flutter_hbb
 
 import android.app.Application
-import android.content.ClipboardManager
 import android.os.Environment
 import android.os.Process
 import android.util.Log
@@ -13,7 +12,7 @@ class MainApplication : Application() {
     }
 
     /** For viewers, and for a controlled phone whose service started at boot without an Activity. */
-    internal val clipboard by lazy { RdClipboardManager(getSystemService(ClipboardManager::class.java)) }
+    internal val clipboard by lazy { RdClipboardManager(this) }
 
     override fun onCreate() {
         super.onCreate()

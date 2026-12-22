@@ -1,6 +1,11 @@
+use super::descriptors;
+use crate::direct_service::{door, get_direct_port};
+use hbb_common::libc;
 use std::{
     io,
+    net::TcpListener,
     os::{
+        fd::{AsFd, FromRawFd},
         linux::net::SocketAddrExt,
         unix::{
             ffi::OsStrExt,
@@ -8,6 +13,27 @@ use std::{
         },
     },
 };
+
+/// systemd keeps the public port open while the service starts again, and passes it as the first
+/// descriptor after the usual three.
+pub fn stored_port() -> Option<libc::c_int> {
+    let is = |name, value: &str| std::env::var(name).is_ok_and(|found| found == value);
+    (is("LISTEN_PID", &std::process::id().to_string()) && is("LISTEN_FDS", "1"))
+        .then_some(libc::STDERR_FILENO + 1)
+}
+
+/// The port that systemd has kept, if there is one and it is the right one. Only for the start.
+pub(super) fn take_stored_port() -> io::Result<Option<TcpListener>> {
+    let Some(stored) = stored_port() else {
+        return Ok(None);
+    };
+    // The programs that the service starts would inherit what systemd passes, but not a copy.
+    let port = unsafe { TcpListener::from_raw_fd(stored) }.try_clone()?;
+    if port.local_addr()?.port() != get_direct_port() {
+        return Err(io::ErrorKind::AddrNotAvailable.into());
+    }
+    door::listen(port).map(Some)
+}
 
 pub(super) struct ServiceNotification {
     socket: Option<UnixDatagram>,
@@ -34,20 +60,32 @@ impl ServiceNotification {
     }
 
     fn send(&mut self, message: &[u8]) -> io::Result<()> {
-        let Some(socket) = self.socket.as_ref() else {
-            return Ok(());
-        };
-        socket.send(message).and_then(|sent| {
-            if sent == message.len() {
-                Ok(())
-            } else {
-                Err(io::Error::new(io::ErrorKind::WriteZero, "Incomplete systemd notification"))
-            }
-        })
+        self.send_with(message, None)
+    }
+
+    fn send_with(&mut self, message: &[u8], port: Option<&TcpListener>) -> io::Result<()> {
+        match self.socket.as_ref() {
+            Some(socket) => descriptors::send(socket.as_fd(), message, port.map(AsFd::as_fd)),
+            None => Ok(()),
+        }
     }
 
     pub(super) fn ready(&mut self) -> io::Result<()> {
         self.send(b"READY=1")
+    }
+
+    /// systemd starts the service again if this does not come for the time in the unit.
+    pub(super) fn alive(&mut self) -> io::Result<()> {
+        self.send(b"WATCHDOG=1")
+    }
+
+    /// Keep the public port open while the service starts again after a crash or an update.
+    pub(super) fn keep_port(&mut self, port: &TcpListener) -> io::Result<()> {
+        self.send_with(b"FDSTORE=1\nFDNAME=port", Some(port))
+    }
+
+    pub(super) fn drop_port(&mut self) -> io::Result<()> {
+        self.send(b"FDSTOREREMOVE=1\nFDNAME=port")
     }
 
     pub(super) fn stopping(&mut self) -> io::Result<()> {
@@ -118,6 +156,8 @@ mod tests {
         };
         notification.ready().unwrap();
         receive(&peer, b"READY=1");
+        notification.alive().unwrap();
+        receive(&peer, b"WATCHDOG=1");
         notification.stopping().unwrap();
         receive(&peer, b"STOPPING=1\nEXTEND_TIMEOUT_USEC=30000000");
         notification.extend_stop().unwrap();
@@ -126,6 +166,18 @@ mod tests {
         drop(notification);
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn systemd_gets_the_port_itself() {
+        let (peer, mut notification, _) = abstract_peer();
+        let port = TcpListener::bind("127.0.0.1:0").unwrap();
+        notification.keep_port(&port).unwrap();
+        let (_, kept) = descriptors::receive(peer.as_fd()).unwrap().unwrap();
+        let kept = TcpListener::from(kept.unwrap());
+        assert_eq!(kept.local_addr().unwrap(), port.local_addr().unwrap());
+        notification.drop_port().unwrap();
+        receive(&peer, b"FDSTOREREMOVE=1\nFDNAME=port");
     }
 
     #[test]

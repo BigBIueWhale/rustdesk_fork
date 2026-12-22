@@ -1931,6 +1931,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             if !self.fps_control(fps.clone()) {
                                 break;
                             }
+                            self.show_what_fits_again();
                             let chroma = self.chroma.read().unwrap().clone();
                             let chroma = match chroma {
                                 Some(Chroma::I444) => "4:4:4",
@@ -5196,26 +5197,41 @@ impl<T: InvokeUiSession> Remote<T> {
         }
     }
 
+    /// Asks for a picture of each display that had no memory, as soon as others have given enough back.
+    fn show_what_fits_again(&self) {
+        for (display, video) in &self.video_threads {
+            let wanted = video.wanted_memory.load(Ordering::Relaxed);
+            if wanted != 0 && scrap::picture_memory::room() >= wanted {
+                if let Err(err) = self.handler.refresh_video(*display as _) {
+                    log::error!("failed to ask for display {display} again: {err}");
+                }
+            }
+        }
+    }
+
     async fn new_video_thread(&mut self, display: usize, peer: &mut Stream) -> bool {
         let (video_sender, video_receiver) = client::video_mailbox();
         let decode_fps = Arc::new(RwLock::new(None));
         let frame_count = Arc::new(RwLock::new(0));
         let handler = self.handler.ui_handler.clone();
         let decoder_frame_count = frame_count.clone();
+        let wanted_memory = Arc::new(AtomicUsize::new(0));
         let thread = crate::client::start_video_thread(
             self.handler.clone(),
             display,
             video_receiver,
             decode_fps.clone(),
             self.chroma.clone(),
+            wanted_memory.clone(),
             move |display: usize,
                   data: &mut scrap::ImageRgb,
                   _texture: *mut c_void,
                   pixelbuffer: bool| {
                 *decoder_frame_count.write().unwrap() += 1;
                 if pixelbuffer {
-                    handler.on_rgba(display, data);
+                    handler.on_rgba(display, data)?;
                 }
+                Ok(())
             },
         );
         let video_thread = VideoThread {
@@ -5223,6 +5239,7 @@ impl<T: InvokeUiSession> Remote<T> {
             decode_fps,
             frame_count,
             fps_control: Default::default(),
+            wanted_memory,
         };
         self.video_threads.insert(display, video_thread);
         if let Some(attempt) = &self.recording {
@@ -6416,4 +6433,6 @@ struct VideoThread {
     decode_fps: Arc<RwLock<Option<usize>>>,
     frame_count: Arc<RwLock<usize>>,
     fps_control: FpsControl,
+    // Bytes that must be free before the display can be shown, or zero (`client::NoPicture`).
+    wanted_memory: Arc<AtomicUsize>,
 }

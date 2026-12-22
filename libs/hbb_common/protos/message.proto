@@ -386,6 +386,7 @@ message ClipboardNews {
     Nothing = 1;      // By the viewer: what was copied has nothing to send.
     PasteWaits = 2;   // By the host, again and again: a paste waits for the copy.
     PasteDropped = 3; // By the host: the copy did not come, so nothing was pasted.
+    Wanted = 4;       // By the viewer: its user leaves the picture. A phone looks at its clipboard only now.
   }
   Kind kind = 1;
 }

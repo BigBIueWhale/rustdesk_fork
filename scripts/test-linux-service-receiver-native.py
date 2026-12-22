@@ -697,6 +697,7 @@ class ServiceUnitResultReference:
 
 
 def observe_admin_supervisor_shutdown(client, agent, terminal, start, record, before, listener):
+    stay_ended()
     helper, helper_start = pending_admin_helper(client.pid, start, record)
     supervisor = Path("/proc") / str(record["supervisor"])
     supervisor_start = int((supervisor / "stat").read_bytes().rsplit(b") ", 1)[1].split()[19])
@@ -722,7 +723,7 @@ def observe_admin_supervisor_shutdown(client, agent, terminal, start, record, be
                 or (supervisor / "cmdline").read_bytes().split(b"\0")[1:] != [b"--service", b""]
                 or properties.get("MainPID") != str(record["supervisor"])
                 or properties.get("ControlGroup") != cgroup or properties.get("KillMode") != "process"
-                or properties.get("Restart") != "on-failure" or re.fullmatch(r"[0-9a-f]{32}", invocation) is None
+                or properties.get("Restart") != "no" or re.fullmatch(r"[0-9a-f]{32}", invocation) is None
                 or (supervisor / "cgroup").read_text() != "0::" + cgroup + "\n"
                 or (helper / "cgroup").read_text() != (supervisor / "cgroup").read_text()
                 or Path(f"/proc/{client.pid}/cgroup").read_text() == (supervisor / "cgroup").read_text()
@@ -870,6 +871,14 @@ def retire_clients(clients):
         client.communicate(timeout=5)
 
 
+def stay_ended():
+    """Show how the service ends after a signal, without the next one that systemd starts."""
+    override = Path("/run/systemd/system/rustdesk.service.d/stay-ended.conf")
+    override.parent.mkdir(parents=True, exist_ok=True)
+    override.write_text("[Service]\nRestart=no\n")
+    run(["/usr/bin/systemctl", "daemon-reload"])
+
+
 def service_authority(record):
     """The exact installed supervisor of this child, and the journal position to read on from."""
     supervisor = Path("/proc") / str(record["supervisor"])
@@ -968,7 +977,7 @@ def superseded_child(value, old, record, probe_sha):
              "cli_stdout": stdout[-4096:], "cli_stderr": stderr[-4096:]}, sort_keys=True), flush=True)
         if (client.returncode != 0 or stdout.strip() != "Done!" or stderr or not killed or not imitating
                 or seconds > CHANGE_LIMIT + 1 or len(verdicts) != 1 or credential() != changed
-                or not removed or not listener_is_absent(listener)):
+                or not removed or listener_is_absent(listener)):
             raise RuntimeError("a revoked password outlived its limit, or its change was not reported as applied")
     finally:
         try:
@@ -1000,6 +1009,8 @@ def admitted_password_shutdown(value, record, unit_stop=False):
     before, listener = credential(), direct_listener(record)
     if listener is None:
         raise RuntimeError("admitted shutdown has no retained serving listener")
+    if not unit_stop:
+        stay_ended()
     supervisor_start, unit, cursor = service_authority(record)
     supervisor_fd = os.pidfd_open(record["supervisor"])
     reference = ServiceUnitResultReference()
@@ -1136,8 +1147,8 @@ def admitted_admin_requester_exit(value, record, probe_sha):
         stopped = False
         replacement = ready(record, child_replacement=True)
         keyed(value, "committed-requester-exit", replacement, probe_sha)
-        if credential() != admitted["credential_digest"] or not listener_is_absent(listener):
-            raise RuntimeError("requester-independent convergence rewrote durable state")
+        if credential() != admitted["credential_digest"] or direct_listener(replacement) != listener:
+            raise RuntimeError("requester-independent convergence rewrote durable state or gave the port up")
         print("LINUX_RECEIVER_COMMITTED_EXIT_CONVERGENCE_OBSERVED=" + json.dumps(
             {**admitted, "replacement": replacement, "durable_preserved": True}, sort_keys=True), flush=True)
         print("LINUX_RECEIVER_COMMITTED_EXIT_CONVERGENCE=pass requester=exited-reaped "
@@ -1508,6 +1519,7 @@ PUBLIC_LISTENER = "0" * 32 + ":527E"
 
 
 def direct_listener(record, supervisor=None, uid=4001):
+    """The socket of the public port. Only the root service has it."""
     if child_record(supervisor, uid) != record:
         journal = run(["/usr/bin/journalctl", "--unit=rustdesk.service", "--no-pager", "-n", "60"]).stdout
         raise RuntimeError(f"serving child changed before listener proof\n{journal}")
@@ -1515,25 +1527,27 @@ def direct_listener(record, supervisor=None, uid=4001):
     listeners = []
     for fields in tcp_rows(proc):
         if fields[1].endswith(":527E") and fields[3] == "0A":
-            if fields[1] != PUBLIC_LISTENER or fields[7] != str(uid):
+            if fields[1] != PUBLIC_LISTENER or fields[7] != "0":
                 raise RuntimeError("direct listener address or principal differs")
             listeners.append(int(fields[9]))
     if not listeners:
         return None
     if len(listeners) != 1 or listeners[0] <= 0:
         raise RuntimeError("direct listener is absent or ambiguous")
-    sockets = set()
-    for descriptor in (proc / "fd").iterdir():
-        try:
-            target = os.readlink(descriptor)
-        except FileNotFoundError:
-            # An unrelated connection descriptor may close during inspection.
-            continue
-        match = re.fullmatch(r"socket:\[([1-9][0-9]*)\]", target)
-        if match is not None:
-            sockets.add(int(match[1]))
-    if listeners[0] not in sockets or child_record(supervisor, uid) != record:
-        raise RuntimeError("direct listener is not owned by the retained child")
+    sockets = {role: set() for role in ("supervisor", "pid")}
+    for role, found in sockets.items():
+        for descriptor in (Path("/proc") / str(record[role]) / "fd").iterdir():
+            try:
+                target = os.readlink(descriptor)
+            except FileNotFoundError:
+                # An unrelated connection descriptor may close during inspection.
+                continue
+            match = re.fullmatch(r"socket:\[([1-9][0-9]*)\]", target)
+            if match is not None:
+                found.add(int(match[1]))
+    if (listeners[0] not in sockets["supervisor"] or listeners[0] in sockets["pid"]
+            or child_record(supervisor, uid) != record):
+        raise RuntimeError("the direct listener has to belong to the service, and never to its child")
     return listeners[0]
 
 
@@ -2515,8 +2529,8 @@ def service_session_handoff(commit, binary_sha, probe_sha):
         retained.append(second_fd)
         second_listener = login(second, 4003, 78)
         handoff_seconds = time.monotonic() - began
-        if handoff_seconds >= 35 or first_listener == second_listener:
-            raise RuntimeError("handoff did not restore a fresh serving child within its deadline")
+        if handoff_seconds >= 35 or first_listener != second_listener:
+            raise RuntimeError("handoff did not restore a serving child on the same port within its deadline")
         stable()
         observations.append({"phase": "handoff", "old": first, "new": second,
                              "old_listener": first_listener, "new_listener": second_listener,
@@ -2528,8 +2542,8 @@ def service_session_handoff(commit, binary_sha, probe_sha):
         samples = 0
         while time.monotonic() < deadline:
             stable()
-            if any(fields[1].endswith(":527E") and fields[3] == "0A" for fields in tcp_rows()):
-                raise RuntimeError("closing sessions retained a direct listener")
+            if listener_is_absent(second_listener):
+                raise RuntimeError("the service gave the port up between two sessions")
             samples += 1
             time.sleep(0.1)
         observations.append({"phase": "sessionless", "child": second, "child_reaped": True,
@@ -3276,8 +3290,9 @@ def service_crash(commit, binary_sha, probe_sha, child_only=False):
             raise RuntimeError("child recovery changed privileged endpoints")
         new_listener = login(recovered, "recovered")
         recovery_seconds = time.monotonic() - began
-        if new_listener == old_listener or recovery_seconds >= 35:
-            raise RuntimeError("crash recovery did not restore a fresh usable listener within 35 seconds")
+        # The service holds the port through a crash of its child, and systemd through one of the service.
+        if new_listener != old_listener or recovery_seconds >= 35:
+            raise RuntimeError("crash recovery did not restore a usable listener within 35 seconds")
         # Span more than RestartSec after the login, catching an immediately failing generation.
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:

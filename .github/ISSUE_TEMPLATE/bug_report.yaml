@@ -41,7 +41,7 @@ body:
     attributes:
       label: Fork build on each side
       description: |
-        For each side, give the fork version and full source commit from the verified release's SHA256SUMS header, plus the package filename and whether it is installed or portable. For a source build, give the full build commit and describe local changes. The shared app version alone does not identify a fork build. If an identity is unavailable, say so and describe where you obtained that build.
+        For each side, give the fork version and full source commit from the header of the release's SHA256SUMS, plus the package filename and whether it is installed or portable. For a source build, give the full build commit and describe local changes. The shared app version alone does not identify a fork build. If an identity is unavailable, say so and describe where you obtained that build.
       placeholder: |
         Controlling side: fork version, full commit, package/source, installed or portable
         Controlled side: fork version, full commit, package/source, installed or portable

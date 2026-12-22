@@ -1,0 +1,29 @@
+#!/bin/sh
+
+# apt runs this before it changes anything.
+
+set -e
+
+# Up to hardened.6, the prerm script ends whatever the service has started. That includes the RustDesk terminal in which
+# the owner may run this update, and apt with it, and then nobody can connect until a restart. So the same command runs
+# once more outside of the service, and this one ends here.
+if [ -e /usr/share/rustdesk/files/systemd/rustdesk.service ] && grep -q '/rustdesk\.service' /proc/self/cgroup; then
+    apt=$$
+    while [ "$apt" -gt 1 ]; do
+        case "$(readlink "/proc/$apt/exe")" in /usr/bin/apt | /usr/bin/apt-get) break ;; esac
+        apt=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$apt/status")
+    done
+    # shellcheck disable=SC2016 # The inner shell expands these.
+    if [ "$apt" -gt 1 ] && xargs -0 -a "/proc/$apt/cmdline" systemd-run --quiet --collect --unit=rustdesk-update \
+        --working-directory="$(readlink "/proc/$apt/cwd")" --setenv=DEBIAN_FRONTEND=noninteractive \
+        sh -c 'tail --pid="$0" -f /dev/null; exec "$@" --yes -o Dpkg::Options::=--force-confold' "$apt"; then
+        echo 'rustdesk: The old version would end this terminal halfway, so the update goes on outside of it.' >&2
+        echo 'rustdesk: The connection breaks and comes back. What the update says: sudo journalctl -u rustdesk-update' >&2
+    else
+        echo 'rustdesk: The old version ends this terminal halfway, and nobody can connect until a restart. Run this instead:' >&2
+        echo 'rustdesk:     sudo systemd-run --collect apt-get install --yes /FOLDER/FILE.deb' >&2
+    fi
+    if [ "$apt" -gt 1 ]; then kill "$apt"; fi
+fi
+
+exit 0

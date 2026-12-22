@@ -8,7 +8,7 @@ The same package is needed on both sides. The computer that you want to reach is
 ## Debian and Ubuntu
 
 ```sh
-sudo apt install ./rustdesk-x86_64.deb
+sudo apt install ./rustdesk-1.4.7-hardened.7.deb
 sudo rustdesk --password
 ```
 
@@ -44,6 +44,22 @@ The program listens on **TCP port 21118**, IPv4 and IPv6, and on nothing else.
 
 It is made to stand in the open internet. A firewall that lets in only addresses you know makes it still safer.
 
+### Another port
+
+1. Let the new port in at the router and at the firewall of the host, as above. On Windows the service does the second part itself.
+2. Choose it, here 4443. On Windows, open the terminal as an administrator and leave out `sudo`. The settings can do it as well, on the
+   page "Security".
+
+   ```sh
+   sudo rustdesk --port 4443
+   ```
+
+   It takes effect at once, and open sessions go on. If another program has the port, nothing changes.
+3. Connect from another computer, now with the port in the address, as in `203.0.113.7:4443`.
+
+Until somebody has logged in that way, the former port stays open too. So you can change the port from afar, and a firewall that you forgot
+does not lock you out. After that login, the former port closes. `rustdesk --port` alone shows how it stands.
+
 ## Connect
 
 Type the address of the host in the viewer, for example `203.0.113.7`, `2001:db8::7` or `home.example.org`, with `:PORT` behind it if your
@@ -57,7 +73,8 @@ other kinds of session.
 
 ```sh
 systemctl status rustdesk
-ss -lnt 'sport = :21118'
+rustdesk --port
+sudo ss -lntp | grep rustdesk
 ```
 
 The service can run while nothing listens: then no password is set. The start page of the program says so. A wrong password, a pause
@@ -72,12 +89,23 @@ Install the new package in the same way, also in the RustDesk terminal over a co
 finished; a few seconds later the new one starts and the viewer connects again. If the connection breaks on the way, repeat the command.
 After a power cut, `apt` may ask for `sudo dpkg --configure -a` first.
 
-**From 1.4.7-hardened.6 or older**, update the viewer as well: a picture needs the new version on both sides. And because these versions still
-end their own terminal, update the host once like this, with the full path of the file:
+**From 1.4.7-hardened.6 or older.** These versions end everything in their own terminal when they are updated. `apt` notices that and starts
+the update once more outside of it; `sudo journalctl -u rustdesk-update` shows what it has said. `dpkg -i`, or `apt` on a system without
+`apt-utils`, would die halfway, and nobody could connect until a restart. After such an attempt, or to avoid it, with the full path of the file:
 
 ```sh
-sudo systemd-run --collect apt-get install --yes /home/me/rustdesk-x86_64.deb
+sudo systemd-run --collect --unit=rustdesk-update sh -c 'dpkg --configure -a; apt-get install --yes /home/me/rustdesk-1.4.7-hardened.7.deb'
 ```
+
+The passwords go with the update. In these versions, each account had one of its own, which opened only the desktop of this account. They go
+on like that: at the desktop of an account, connect with its password. Set a new one as soon as you can:
+
+```sh
+sudo rustdesk --password
+```
+
+It opens the whole computer, with the login screen and also when no desktop runs, and ends the former ones. All programs of an account can read the old value in its
+settings, and only a new password makes that useless.
 
 There are no automatic updates. An older version does not install over a newer one; [VERSIONING.md](VERSIONING.md#going-back) says how to
 go back.

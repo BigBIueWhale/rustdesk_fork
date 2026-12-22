@@ -2,8 +2,8 @@
 # usage: build-native-libraries.sh x64-linux|arm64-android|x64-android|x64-windows-static INPUTS OUTPUT
 #
 # Builds the four C libraries that the application links, from the pinned source archives in INPUTS (online/inputs) and with the
-# patches in res/vcpkg, into OUTPUT/installed/TRIPLET/{lib,include}. Set VCPKG_ROOT=OUTPUT for cargo afterwards. It needs no
-# network. Run it unprivileged in the builder image of the target. Android needs ANDROID_NDK_HOME and ANDROID_API.
+# patches in res/vcpkg, into OUTPUT/installed/TRIPLET/{lib,include}, and their licences into share/, where vcpkg has them too.
+# Set VCPKG_ROOT=OUTPUT for cargo afterwards. It needs no network. Run it unprivileged in the builder image of the target. Android needs ANDROID_NDK_HOME and ANDROID_API.
 # On Windows it runs in the bash of Git for Windows, with make and nasm in PATH, and uses Visual Studio and LLVM.
 set -euo pipefail
 umask 022
@@ -49,6 +49,8 @@ unpack() { # PORT ARCHIVE STRIPPED_DIRECTORIES
         (cd "$work/$1" && GIT_CEILING_DIRECTORIES=$work git apply --ignore-whitespace --whitespace=nowarn "$port/$patch")
     done
     cd "$work/$1"
+    mkdir -p "$output/share/$1"
+    cat $(ls | grep -Ex 'LICENSE|COPYING|PATENTS') >"$output/share/$1/copyright"
 }
 logged() { # A build prints a lot, so show it only when it fails.
     "$@" >"$work/log" 2>&1 || { tail -n 60 "$work/log" >&2; echo "failed: $*" >&2; exit 1; }

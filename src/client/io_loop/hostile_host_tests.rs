@@ -390,6 +390,10 @@ fn switch_file_clipboard(remote: &TestRemote, enabled: bool) {
 
 /// The answer to a login, with sixteen displays.
 fn login(current_display: i32) -> Message {
+    login_of(VIDEO_FRAME_RECEIPT_VERSION, current_display)
+}
+
+fn login_of(receipts: u32, current_display: i32) -> Message {
     let display = DisplayInfo {
         width: 640,
         height: 480,
@@ -400,12 +404,48 @@ fn login(current_display: i32) -> Message {
         version: "1.4.7".to_owned(),
         displays: vec![display; 16],
         current_display,
-        video_frame_receipt_version: VIDEO_FRAME_RECEIPT_VERSION,
+        video_frame_receipt_version: receipts,
         ..Default::default()
     });
     let mut message = Message::new();
     message.set_login_response(response);
     message
+}
+
+/// A host up to 1.4.7-hardened.6 gives its pictures no number, and sends the next one when it hears that one has
+/// arrived. A host that says it knows the numbers must give one.
+#[tokio::test(flavor = "current_thread")]
+async fn the_pictures_of_an_old_host_are_shown_and_confirmed_as_it_knows_it() {
+    use crate::viewer_pipeline_smoke_tests::ViewerPipelineUi;
+
+    let (picture, _) = client::video_handler_tests::visible_and_hidden_frames();
+    let mut frame = Message::new();
+    frame.set_video_frame(VideoFrame { display: 1, generation: 0, ..picture });
+    for (receipts, is_shown) in [(0, true), (VIDEO_FRAME_RECEIPT_VERSION, false)] {
+        let (mut viewer, mut host) = keyed_pair().await;
+        let mut handler = Session::<ViewerPipelineUi>::default();
+        handler.ui_handler = ViewerPipelineUi::with_display_count(16);
+        handler.lc.write().unwrap().conn_type = ConnType::DEFAULT_CONN;
+        let (sender, receiver) = client::viewer_command_channel();
+        let (_, refresh) = viewer_video_refresh_channel();
+        let mut remote = Remote::new(handler, receiver, sender, refresh);
+        let now = std::time::Instant::now();
+        let login = login_of(receipts, 1).write_to_bytes().unwrap();
+        assert!(remote.handle_msg_from_peer(&login, now, &mut viewer, None).await);
+        let frame = frame.write_to_bytes().unwrap();
+        for _ in 0..3 {
+            let goes_on = remote.handle_msg_from_peer(&frame, now, &mut viewer, None).await;
+            assert_eq!(goes_on, is_shown);
+        }
+        assert_eq!(remote.video_threads.contains_key(&1), is_shown);
+        let mut confirmed = 0;
+        while let Ok(Some(Ok(bytes))) = time::timeout(Duration::from_millis(200), host.next()).await {
+            let message = Message::parse_from_bytes(&bytes).unwrap();
+            confirmed += usize::from(message.misc().video_received());
+            assert!(!message.has_video_frame_receipt());
+        }
+        assert_eq!(confirmed, if is_shown { 3 } else { 0 });
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

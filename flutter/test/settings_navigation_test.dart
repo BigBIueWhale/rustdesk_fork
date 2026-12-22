@@ -221,6 +221,9 @@ class _NativeSettings implements RustdeskImpl {
         if (key == 'permanent-password-writable') {
           return Future<String>.value('true');
         }
+        if (key == 'public-port') {
+          return Future<String>.value('{"ports":[21118],"open":[21118]}');
+        }
         break;
       case #mainGetVersion:
         versionReads++;
@@ -1802,6 +1805,30 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('settings about shows the licences', (tester) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await _mount(tester, SettingsTabKey.about);
+    await tester.tap(find.text('View licenses'));
+    await tester.pumpAndSettle();
+    expect(find.byType(LicensePage), findsOneWidget);
+    expect(find.text('RustDesk Hardened Fork').hitTestable(), findsOneWidget);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.byType(LicensePage), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('mobile about shows the licences', (tester) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    operatingSystem = 'android';
+    await _mountMobile(tester, TargetPlatform.android);
+    await _showBoolean(tester, 'View licenses');
+    await tester.tap(find.text('View licenses'));
+    await tester.pumpAndSettle();
+    expect(find.byType(LicensePage), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('settings about reopened page owns fresh metadata after late failure',
       (tester) async {
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -2029,8 +2056,10 @@ void main() {
       }
       final section = find.byWidgetPredicate(
           (widget) => widget.runtimeType.toString() == entry.value);
-      final scrollable = find.descendant(
-          of: section, matching: find.byType(Scrollable));
+      // The one of the page. A text field in it has another.
+      final scrollable = find
+          .descendant(of: section, matching: find.byType(Scrollable))
+          .first;
       final scrollState = tester.state<ScrollableState>(scrollable);
       final position = scrollState.position;
       final controller = scrollState.widget.controller;

@@ -25,6 +25,124 @@ fn password_cli_input(args: &[String]) -> Result<PasswordCliInput, &'static str>
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+/// `--port` alone shows the public port, and with a number it changes it.
+fn port_cli_input(args: &[String]) -> Result<Option<u16>, &'static str> {
+    const USAGE: &str = "usage: rustdesk --port [NUMBER], with a number from 1 to 65535";
+    match args {
+        [_] => Ok(None),
+        [_, port] => hbb_common::direct_address::parse_port(port)
+            .map(Some)
+            .ok_or(USAGE),
+        _ => Err(USAGE),
+    }
+}
+
+/// Why the service or the server gave no answer.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn port_problem(err: &hbb_common::anyhow::Error) -> String {
+    match err.downcast_ref::<std::io::Error>() {
+        Some(err) if err.kind() == std::io::ErrorKind::PermissionDenied && cfg!(unix) => {
+            "only the user of the desktop and root can ask for it. Use sudo.".to_owned()
+        }
+        _ => err.to_string(),
+    }
+}
+
+/// What the owner should know about the ports, one thing in each line.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn describe_ports(report: &crate::ipc::public_port::Report) -> String {
+    let Some((chosen, others)) = report.ports.split_first() else {
+        return String::new();
+    };
+    let is_open = |port| report.open.as_ref().map(|open| open.contains(port));
+    let mut lines = vec![match is_open(chosen) {
+        Some(true) => format!("Port {chosen} is open."),
+        Some(false) => format!(
+            "Port {chosen} is not open: there is no password, or another program has the port."
+        ),
+        None => format!("The port is {chosen}."),
+    }];
+    for former in others {
+        lines.push(format!(
+            "Port {former} stays open too until somebody has logged in on port {chosen} from another \
+             computer, because a firewall or a router may block that."
+        ));
+        let administrator = if cfg!(windows) { "" } else { "sudo " };
+        lines.push(format!(
+            "To close port {former} now: {administrator}rustdesk --port {chosen}"
+        ));
+    }
+    lines.join("\n")
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+/// Returns the exit code: 0 if the port was shown, or if it was changed and nothing stands in its way.
+fn run_port_cli(args: &[String]) -> i32 {
+    use crate::{ipc::public_port, public_port_change::PublicPortChange};
+
+    let port = match port_cli_input(args) {
+        Ok(port) => port,
+        Err(usage) => {
+            eprintln!("{usage}");
+            return 2;
+        }
+    };
+    let Some(port) = port else {
+        return match public_port::current() {
+            Ok(report) => {
+                println!("{}", describe_ports(&report));
+                0
+            }
+            Err(err) => {
+                eprintln!("The port is not known: {}", port_problem(&err));
+                1
+            }
+        };
+    };
+    if is_cli_setting_change_disabled() {
+        eprintln!("Settings are disabled!");
+        return 1;
+    }
+    let show = || match public_port::current() {
+        Ok(report) => println!("{}", describe_ports(&report)),
+        Err(err) => eprintln!("How it stands now is not known: {}", port_problem(&err)),
+    };
+    let refused = match public_port::change(port) {
+        Ok(PublicPortChange::Open) => {
+            show();
+            if i32::from(port) != config::DIRECT_PORT {
+                println!("Viewers need port {port} in the address now, as in 203.0.113.7:{port}");
+            }
+            return 0;
+        }
+        Ok(PublicPortChange::Saved) => {
+            println!("Saved. It opens within a few seconds.");
+            show();
+            return 0;
+        }
+        Ok(PublicPortChange::NoPassword) => {
+            println!("Saved. Port {port} opens as soon as a password is set.");
+            return 0;
+        }
+        Ok(PublicPortChange::Taken) => format!("another program uses port {port}."),
+        Ok(PublicPortChange::Refused) => {
+            format!("the system does not open port {port}. The log says why.")
+        }
+        Ok(PublicPortChange::Denied) if cfg!(windows) => {
+            "only an administrator can do this. Open the terminal as an administrator.".to_owned()
+        }
+        Ok(PublicPortChange::Denied) => "only an administrator can do this. Use sudo.".to_owned(),
+        Ok(PublicPortChange::Failed) => "it could not be stored. The log says why.".to_owned(),
+        Err(err) => {
+            eprintln!("No answer came: {}", port_problem(&err));
+            return 1;
+        }
+    };
+    eprintln!("Not changed: {refused}");
+    1
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn validate_unattended_password(password: &str) -> Result<(), String> {
     if password.len() > crate::ipc::UNATTENDED_PASSWORD_MAX_BYTES {
         return Err(format!(
@@ -388,7 +506,7 @@ pub fn core_main() -> Option<Vec<String>> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         // Root CLI management commands that remain user-owned talk to the user `--server` main IPC.
         // Example: `sudo rustdesk --option custom-rendezvous-server` should query the
-        // user's IPC instead of root's `/tmp/<app>-0/ipc`; `connect()` still limits this
+        // user's IPC instead of root's own; `connect()` still limits this
         // routing to empty-postfix main IPC only.
         let _user_main_ipc_scope = if crate::platform::is_installed()
             && is_root()
@@ -546,6 +664,11 @@ pub fn core_main() -> Option<Vec<String>> {
         // R-X4: the `--set-id` (rendezvous-ID change), `--config` (trust-anchor +
         // server adoption), `--assign`, and `--deploy` account/control-plane CLI
         // paths are excised from this serverless direct-IP fork.
+        } else if args[0] == "--port" {
+            match run_port_cli(&args) {
+                0 => return None,
+                code => std::process::exit(code),
+            }
         } else if args[0] == "--option" {
             if args.len() != 2 && args.len() != 3 {
                 eprintln!("usage: rustdesk --option <name> [<value>]");
@@ -832,6 +955,44 @@ mod tests {
     fn r_s11e46_linux_tray_requires_non_root_principal() {
         assert!(linux_user_session_ui_allowed(false));
         assert!(!linux_user_session_ui_allowed(true));
+    }
+
+    #[test]
+    fn port_cli_takes_one_port_or_none() {
+        assert_eq!(port_cli_input(&args(&["--port"])), Ok(None));
+        assert_eq!(port_cli_input(&args(&["--port", "443"])), Ok(Some(443)));
+        for wrong in [
+            &["--port", "0"][..],
+            &["--port", "65536"],
+            &["--port", "+443"],
+            &["--port", ""],
+            &["--port", "443", "444"],
+        ] {
+            assert!(port_cli_input(&args(wrong)).is_err(), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn port_says_what_an_owner_far_away_has_to_know() {
+        let says = |ports: &[u16], open: Option<&[u16]>| {
+            describe_ports(&crate::ipc::public_port::Report {
+                ports: ports.to_vec(),
+                open: open.map(<[u16]>::to_vec),
+            })
+        };
+        assert_eq!(says(&[4443], Some(&[4443])), "Port 4443 is open.");
+        assert!(says(&[4443], Some(&[])).starts_with("Port 4443 is not open:"));
+        assert_eq!(says(&[4443], None), "The port is 4443.");
+        let both = says(&[4443, 21118], Some(&[4443, 21118]));
+        let lines: Vec<_> = both.lines().collect();
+        assert_eq!((lines.len(), lines[0]), (3, "Port 4443 is open."));
+        assert!(lines[1].starts_with("Port 21118 stays open too until"));
+        assert!(lines[2].ends_with("rustdesk --port 4443"));
+
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(port_problem(&denied.into()).ends_with("Use sudo."), cfg!(unix));
+        let other = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        assert!(!port_problem(&other.into()).contains("sudo"));
     }
 
     #[test]

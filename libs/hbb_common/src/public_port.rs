@@ -41,14 +41,17 @@ pub fn open(port: u16) -> io::Result<TcpListener> {
 }
 
 /// Whether a socket at `address` is what the public port should be. One for IPv4 only is not, once the
-/// system has IPv6, which can come later than this program, for example when the computer starts.
+/// system has IPv6, which can come later than this program, for example when the computer starts. It
+/// stays if another program has the port in IPv6, because without it there would be none at all.
 pub fn is_right(address: SocketAddr, port: u16) -> bool {
-    address.port() == port && address.ip().is_unspecified() && (address.is_ipv6() || !has_ipv6())
+    address.port() == port
+        && address.ip().is_unspecified()
+        && (address.is_ipv6() || !is_free_in_ipv6(port))
 }
 
-fn has_ipv6() -> bool {
-    bind_listener((Ipv6Addr::UNSPECIFIED, 0).into(), |socket| {
-        SockRef::from(socket).set_only_v6(false)
+fn is_free_in_ipv6(port: u16) -> bool {
+    bind_listener((Ipv6Addr::UNSPECIFIED, port).into(), |socket| {
+        SockRef::from(socket).set_only_v6(true)
     })
     .is_ok()
 }
@@ -130,6 +133,12 @@ mod tests {
         // It stays only as long as the system really has none.
         let address = host.local_addr().unwrap();
         assert_eq!(is_right(address, address.port()), TcpSocket::new_v6().is_err());
+        // Another program is faster in IPv6. Then this one is better than none.
+        let _other = bind_listener((Ipv6Addr::UNSPECIFIED, address.port()).into(), |socket| {
+            SockRef::from(socket).set_only_v6(true)
+        })
+        .and_then(listen);
+        assert!(is_right(address, address.port()));
     }
 
     #[test]

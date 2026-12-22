@@ -8,6 +8,9 @@
 //! start makes a new one. Therefore, if there is a copy, it says what the settings say, and
 //! settings without a readable password are damaged. Who can write the copy can write the settings
 //! as well: both lie in the same folder, with the same permissions and the same checks.
+//!
+//! The chosen port lies beside the password in both files. An owner who knows the password and finds
+//! the usual port open instead of his own would stand before a closed door as well.
 
 use super::{
     advance_permanent_password_credential_generation,
@@ -15,12 +18,19 @@ use super::{
         decrypt_permanent_password_prs_storage, encode_permanent_password_encrypted_storage_from_h1,
         encrypt_permanent_password_prs_storage, open_permanent_password_prs_storage_with,
     },
-    read_config_record, store_path, Config, CONFIG, PERMANENT_PASSWORD_CREDENTIAL_GENERATION,
+    read_config_record, read_config_view, store_path, Config, Config2, CONFIG, PERMANENT_PASSWORD_CREDENTIAL_GENERATION,
 };
 use anyhow::{anyhow, Result};
 use serde_derive::{Deserialize, Serialize};
 use sodiumoxide::base64;
 use std::{convert::TryInto, io, path::PathBuf};
+
+/// What the copy is for.
+#[derive(PartialEq)]
+struct Needed {
+    prs: String,
+    public_ports: Vec<u16>,
+}
 
 #[derive(Default, Serialize, Deserialize)]
 struct LastPassword {
@@ -32,11 +42,13 @@ struct LastPassword {
     /// down.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     storage_key: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    public_ports: Vec<u16>,
 }
 
 impl LastPassword {
-    fn new(prs: &str) -> Result<Self> {
-        let password_prs = encrypt_permanent_password_prs_storage(prs)
+    fn new(needed: &Needed) -> Result<Self> {
+        let password_prs = encrypt_permanent_password_prs_storage(&needed.prs)
             .ok_or_else(|| anyhow!("the password cannot be sealed"))?;
         #[cfg(any(target_os = "android", target_os = "ios"))]
         let storage_key = String::new();
@@ -45,16 +57,21 @@ impl LastPassword {
         Ok(Self {
             password_prs,
             storage_key,
+            public_ports: needed.public_ports.clone(),
         })
     }
 
-    fn open(&self) -> Option<String> {
-        decrypt_permanent_password_prs_storage(&self.password_prs)
+    fn open(self) -> Option<Needed> {
+        let prs = decrypt_permanent_password_prs_storage(&self.password_prs)
             .or_else(|| {
                 let key = base64::decode(&self.storage_key, base64::Variant::Original).ok()?;
                 open_permanent_password_prs_storage_with(&self.password_prs, key)
             })
-            .filter(|prs| !prs.is_empty())
+            .filter(|prs| !prs.is_empty())?;
+        Some(Needed {
+            prs,
+            public_ports: self.public_ports,
+        })
     }
 }
 
@@ -62,9 +79,9 @@ pub(super) fn file() -> PathBuf {
     Config::file_("_password")
 }
 
-fn read() -> Option<String> {
+fn read() -> Option<Needed> {
     let file = file();
-    let prs = match read_config_record(&file) {
+    let needed = match read_config_record(&file) {
         Ok(record) => std::str::from_utf8(&record.bytes)
             .ok()
             .and_then(|text| toml::from_str::<LastPassword>(text).ok())
@@ -73,17 +90,31 @@ fn read() -> Option<String> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return None,
         Err(err) => Err(err.to_string()),
     };
-    prs.map_err(|err| log::error!("The password in '{}' is of no use: {err}", file.display()))
+    needed
+        .map_err(|err| log::error!("The password in '{}' is of no use: {err}", file.display()))
         .ok()
 }
 
-fn write(prs: &str) -> Result<()> {
-    store_path(file(), LastPassword::new(prs)?)
+fn write(needed: &Needed) -> Result<()> {
+    store_path(file(), LastPassword::new(needed)?)
 }
 
 impl Config {
     fn readable_password(&self) -> Option<String> {
         decrypt_permanent_password_prs_storage(&self.password_prs).filter(|prs| !prs.is_empty())
+    }
+
+    fn needed(&self) -> Option<Needed> {
+        Some(Needed {
+            prs: self.readable_password()?,
+            public_ports: self.public_ports.clone(),
+        })
+    }
+
+    fn hold(&mut self, needed: Needed) -> Option<()> {
+        self.hold_password(&needed.prs)?;
+        self.public_ports = needed.public_ports;
+        Some(())
     }
 
     fn hold_password(&mut self, prs: &str) -> Option<()> {
@@ -95,15 +126,15 @@ impl Config {
         Some(())
     }
 
-    /// Takes the password from the copy if these settings have none that can be read.
+    /// Takes the password and the port from the copy if these settings have none that can be read.
     pub(super) fn restore_last_password(&mut self) {
         if self.readable_password().is_some() {
             return;
         }
-        let Some(prs) = read() else {
+        let Some(needed) = read() else {
             return;
         };
-        if self.hold_password(&prs).is_some() {
+        if self.hold(needed).is_some() {
             log::error!(
                 "'{}' holds no password that can be read. The one that was set last comes from '{}'",
                 Self::file().display(),
@@ -120,7 +151,17 @@ impl Config {
             keep_copy_of(former);
             return Err(err);
         }
-        keep_copy_of(self.readable_password());
+        // Only now: a crash in between must not leave the computer without any password.
+        #[cfg(target_os = "linux")]
+        super::former_passwords::forget()?;
+        keep_copy_of(self.needed());
+        Ok(())
+    }
+
+    /// Stores these settings, which name other ports than before. The former password is in both files.
+    pub(super) fn store_public_ports(&self) -> crate::ResultType<()> {
+        self.store_result()?;
+        keep_copy_of(self.needed());
         Ok(())
     }
 
@@ -149,13 +190,17 @@ impl Config {
     /// Makes the settings and the copy say the same again after damage or a crash. Only the process
     /// that changes the password may do this, when it starts.
     pub fn repair_stored_password() {
+        // Nobody can store an option over a file that cannot be read. This moves it out of the way.
+        if read_config_view::<Config2>(&Config2::file()).is_err() {
+            Self::load_::<Config2>("2");
+        }
         // Excludes a change in this process. Another one may still change the password meanwhile, so
         // only the files count, and not what this process knows.
         let _generation = PERMANENT_PASSWORD_CREDENTIAL_GENERATION.read().unwrap();
-        let stored = || Self::load_::<Config>("").readable_password();
+        let stored = || Self::load_::<Config>("").needed();
         if stored().is_none() {
             let mut config = CONFIG.read().unwrap().clone();
-            if read().and_then(|prs| config.hold_password(&prs)).is_none() {
+            if read().and_then(|needed| config.hold(needed)).is_none() {
                 return;
             }
             match config.store_result() {
@@ -169,24 +214,24 @@ impl Config {
     }
 }
 
-fn keep_copy_of(prs: Option<String>) {
-    let Some(prs) = prs.filter(|prs| read().as_ref() != Some(prs)) else {
+fn keep_copy_of(needed: Option<Needed>) {
+    let Some(needed) = needed.filter(|needed| read().as_ref() != Some(needed)) else {
         return;
     };
-    if let Err(err) = write(&prs) {
+    if let Err(err) = write(&needed) {
         log::error!("There is no copy of the password until the next start: {err}");
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::{super::*, *};
     use crate::config::tests::{
         ConfigFileRestoreGuard, ConfigStateTestGuard, CONFIG_STATE_TEST_LOCK,
     };
 
     /// Runs with an empty folder for the settings as far as the password is concerned.
-    fn with_empty_settings(test: impl FnOnce(&Path)) {
+    pub(in crate::config) fn with_empty_settings(test: impl FnOnce(&Path)) {
         let _lock = CONFIG_STATE_TEST_LOCK.lock().unwrap();
         let settings = Config::file();
         let _guards = [&settings, &file()].map(|file| {
@@ -206,6 +251,10 @@ mod tests {
     fn after_restart() -> Option<String> {
         *CONFIG.write().unwrap() = Config::load();
         CONFIG.read().unwrap().readable_password()
+    }
+
+    fn copied_password() -> Option<String> {
+        read().map(|needed| needed.prs)
     }
 
     fn prs(password: &str) -> Option<String> {
@@ -242,7 +291,68 @@ mod tests {
             store_path_bytes(&file(), "damaged");
             assert_eq!(after_restart(), prs("second password"));
             Config::repair_stored_password();
-            assert_eq!(read(), prs("second password"));
+            assert_eq!(copied_password(), prs("second password"));
+        });
+    }
+
+    #[test]
+    fn a_port_of_ones_own_survives_with_the_password() {
+        with_empty_settings(|settings| {
+            const USUAL: u16 = DIRECT_PORT as u16;
+            assert_eq!(Config::public_ports(), [USUAL]);
+            set("password");
+            for (chosen, stored) in [
+                (&[443, USUAL][..], &[443, USUAL][..]),
+                (&[443], &[443]),
+                // The usual one alone needs no word in the files.
+                (&[USUAL], &[]),
+                (&[4443, 443], &[4443, 443]),
+            ] {
+                Config::set_public_ports(chosen).unwrap();
+                for damaged in [None, Some(""), Some("\0\0\0"), Some("public_ports = [80]")] {
+                    if let Some(damaged) = damaged {
+                        store_path_bytes(settings, damaged);
+                    }
+                    assert_eq!(after_restart(), prs("password"));
+                    assert_eq!(Config::public_ports(), chosen, "{damaged:?}");
+                    Config::repair_stored_password();
+                    let raw = Config::load_::<Config>("");
+                    assert_eq!(raw.public_ports, stored, "{damaged:?}");
+                    assert_eq!(read().unwrap().public_ports, stored, "{damaged:?}");
+                }
+            }
+            // Another password changes nothing about the port, and the other way round.
+            let generation = Config::read_permanent_password_credential_snapshot().generation();
+            Config::confirm_public_port(443).unwrap();
+            assert_eq!(Config::public_ports(), [4443, 443], "only the chosen one counts");
+            Config::confirm_public_port(4443).unwrap();
+            assert_eq!(Config::public_ports(), [4443]);
+            let now = Config::read_permanent_password_credential_snapshot().generation();
+            assert_eq!(now, generation, "sessions go on");
+            set("another password");
+            store_path_bytes(settings, "damaged");
+            assert_eq!(after_restart(), prs("another password"));
+            assert_eq!(Config::public_ports(), [4443]);
+        });
+    }
+
+    #[test]
+    fn an_option_can_be_stored_again_after_damage() {
+        with_empty_settings(|settings| {
+            let _options = ConfigFileRestoreGuard::new(Config2::file());
+            let set = || Config::set_option("direct-access-port".to_owned(), "1".to_owned());
+            store_path_bytes(&Config2::file(), "\0\0\0");
+            assert!(set().is_err());
+            Config::repair_stored_password();
+            set().unwrap();
+            let kept = fs::read_dir(settings.parent().unwrap()).unwrap().flatten();
+            let is_damaged = |entry: &fs::DirEntry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.starts_with("config.corrupt.") && fs::read(entry.path()).unwrap() == b"\0\0\0"
+            };
+            assert!(kept.filter(is_damaged).count() > 0, "the damaged file is gone");
+            set().unwrap();
+            Config::set_option("direct-access-port".to_owned(), String::new()).unwrap();
         });
     }
 
@@ -277,13 +387,13 @@ mod tests {
     fn a_password_that_was_replaced_never_comes_back() {
         with_empty_settings(|settings| {
             set("leaked password");
-            assert_eq!(read(), prs("leaked password"));
+            assert_eq!(copied_password(), prs("leaked password"));
 
             // A crash right after the settings were replaced.
             let mut next = CONFIG.read().unwrap().clone();
             next.hold_password(&prs("new password").unwrap()).unwrap();
             next.store_result_without(Some(&file())).unwrap();
-            assert_eq!(read(), None);
+            assert_eq!(copied_password(), None);
             let whole = fs::read_to_string(settings).unwrap();
             store_path_bytes(settings, "damaged");
             assert_eq!(after_restart(), None);
@@ -292,7 +402,7 @@ mod tests {
             store_path_bytes(settings, &whole);
             assert_eq!(after_restart(), prs("new password"));
             Config::repair_stored_password();
-            assert_eq!(read(), prs("new password"));
+            assert_eq!(copied_password(), prs("new password"));
 
             // A second process that still knows the former password does not bring it back.
             let mut stale = CONFIG.read().unwrap().clone();
@@ -300,7 +410,7 @@ mod tests {
             *CONFIG.write().unwrap() = stale;
             Config::repair_stored_password();
             assert_eq!(after_restart(), prs("new password"));
-            assert_eq!(read(), prs("new password"));
+            assert_eq!(copied_password(), prs("new password"));
 
             // No password is a password that was set, too.
             set("");
@@ -352,6 +462,7 @@ mod tests {
             let last = LastPassword {
                 password_prs,
                 storage_key: base64::encode(former, base64::Variant::Original),
+                ..LastPassword::default()
             };
             store_path(file(), &last).unwrap();
 

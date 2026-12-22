@@ -31,7 +31,10 @@ else:
 flutter_build_dir_2 = f'flutter/{flutter_build_dir}'
 skip_cargo = False
 
-DEBIAN_MAINTAINER_SCRIPTS = ("preinst", "postinst", "prerm", "postrm")
+DEBIAN_CONTROL_SOURCES = {
+    **{name: 0o755 for name in ("config", "preinst", "postinst", "prerm", "postrm")},
+    "templates": 0o644,
+}
 DEBIAN_CONFFILES = (
     "etc/init.d/rustdesk",
 )
@@ -39,7 +42,7 @@ DEBIAN_CONTROL_MODES = {
     "control": 0o644,
     "conffiles": 0o644,
     "md5sums": 0o644,
-    **{name: 0o755 for name in DEBIAN_MAINTAINER_SCRIPTS},
+    **DEBIAN_CONTROL_SOURCES,
 }
 DEBIAN_DATA_EXECUTABLES = {
     "etc/init.d/rustdesk",
@@ -317,6 +320,8 @@ def get_features(args):
     return features
 
 
+# scripts/build compares Depends with the libraries that the files of the package load. libEGL and libGL are loaded when a
+# window opens. Every desktop has them, and a server without one does not need them, so they are only recommended.
 def generate_control_file(version, destination):
     content = """Package: rustdesk
 Section: net
@@ -325,8 +330,8 @@ Version: %s
 Architecture: %s
 Maintainer: rustdesk <info@rustdesk.com>
 Homepage: https://rustdesk.com
-Depends: init-system-helpers, polkitd, zenity | kdialog, libgtk-3-0t64 | libgtk-3-0, libxcb-randr0, libx11-6, libxtst6, libxinerama1, libxkbcommon0, libxkbcommon-x11-0, libxfixes3, libxcb-shape0, libxcb-xfixes0, libasound2t64 | libasound2, libsystemd0, curl, fuse3 | fuse, libgstreamer-plugins-base1.0-0, gstreamer1.0-pipewire%s
-Recommends: libayatana-appindicator3-1
+Depends: init-system-helpers, polkitd, fuse3 | fuse, libdbus-1-3, libgtk-3-0t64 | libgtk-3-0, libpulse0, libx11-6, libx11-xcb1, libxcb-randr0, libxcb-shm0, libxfixes3, libxkbcommon0, libxkbcommon-x11-0, libxtst6%s
+Recommends: libayatana-appindicator3-1, libegl1, libgl1, x11-xserver-utils
 Description: A remote control software.
 
 """ % (version, get_deb_arch(), get_deb_extra_depends())
@@ -342,7 +347,7 @@ def stage_debian_control_files(version, source_dir, control_dir):
     if not stat.S_ISDIR(source_dir_info.st_mode):
         raise RuntimeError(f"Debian maintainer-script source is not a directory: {source_dir}")
     source_entries = {entry.name for entry in os.scandir(source_dir)}
-    expected_sources = set(DEBIAN_MAINTAINER_SCRIPTS)
+    expected_sources = set(DEBIAN_CONTROL_SOURCES)
     if source_entries != expected_sources:
         raise RuntimeError(
             f"Debian maintainer-script inventory differs: {sorted(source_entries)}"
@@ -355,18 +360,18 @@ def stage_debian_control_files(version, source_dir, control_dir):
         for name in DEBIAN_CONFFILES:
             output.write(f"/{name}\n")
     os.chmod(conffiles, 0o644)
-    for name in DEBIAN_MAINTAINER_SCRIPTS:
+    for name, mode in DEBIAN_CONTROL_SOURCES.items():
         source = source_dir / name
         source_info = os.lstat(source)
         if not stat.S_ISREG(source_info.st_mode) or source_info.st_nlink != 1:
             raise RuntimeError(f"Debian maintainer script is not a non-hardlinked regular file: {source}")
         destination = control_dir / name
         shutil.copyfile(source, destination)
-        os.chmod(destination, 0o755)
+        os.chmod(destination, mode)
         destination_info = os.lstat(destination)
         if (not stat.S_ISREG(destination_info.st_mode)
                 or destination_info.st_nlink != 1
-                or stat.S_IMODE(destination_info.st_mode) != 0o755
+                or stat.S_IMODE(destination_info.st_mode) != mode
                 or source.read_bytes() != destination.read_bytes()):
             raise RuntimeError(f"Debian maintainer script staging failed: {name}")
 
@@ -532,14 +537,20 @@ def ffi_bindgen_function_refactor():
         'sed -i "s/ffi.NativeFunction<ffi.Bool Function(DartPort/ffi.NativeFunction<ffi.Uint8 Function(DartPort/g" flutter/lib/generated_bridge.dart')
 
 
+def licences(*words):
+    subprocess.run([sys.executable, str(SOURCE_ROOT / 'scripts/licences.py'), *words], check=True)
+
+
 def build_flutter_deb(version, features):
     if not skip_cargo:
         system2(f'cargo build --locked --features {features} --lib --release')
         system2('cargo build --locked --package rustdesk-screen --release')
         ffi_bindgen_function_refactor()
+    licences('linux', 'x64-linux')
     os.chdir('flutter')
     system2('/bin/rm -rf build/linux')
     system2('flutter build linux --release')
+    licences('check', flutter_build_dir + 'data/flutter_assets/NOTICES.Z')
     system2('/bin/rm -rf tmpdeb')
     package_flutter_deb(version, flutter_build_dir, 'tmpdeb', 'rustdesk.deb')
     system2('/bin/rm -rf tmpdeb/')
@@ -615,8 +626,10 @@ def build_flutter_windows(features):
         # Privacy mode covers the screens with windows of this separate small process. The MSI
         # packages every file of the dist directory, so it only has to be placed there.
         system2('cargo build --locked --release --manifest-path libs/privacy_cover/Cargo.toml --target-dir target')
+    licences('windows', 'x64-windows-static')
     os.chdir('flutter')
     system2('flutter build windows --release')
+    licences('check', flutter_build_dir + 'data/flutter_assets/NOTICES.Z')
     os.chdir('..')
     shutil.copy2('target/release/rustdesk-privacy-cover.exe', flutter_build_dir_2)
     # R-B2 (Windows byte-reproducibility): canonicalize EVERY embedded PE in the flutter dist Release dir
@@ -635,6 +648,7 @@ def build_flutter_windows(features):
     if not release_pes:
         print(f'R-B2: no PE (*.dll/*.exe) under {flutter_build_dir_2} to canonicalize -- flutter build dir empty?')
         exit(-1)
+    subprocess.run([sys.executable, 'scripts/windows-imports.py', flutter_build_dir_2], check=True)
     for pe in release_pes:
         canonicalizer_input = pe.with_name(f'.canonicalize-input-{pe.name}')
         if os.path.lexists(canonicalizer_input):

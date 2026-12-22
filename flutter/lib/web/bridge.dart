@@ -9,6 +9,8 @@ import 'package:flutter_hbb/consts.dart';
 
 enum PasswordMutationOutcome { Applied, Denied, Failed, Uncertain }
 
+enum PublicPortChange { Open, Taken, Refused, NoPassword, Saved, Denied, Failed }
+
 enum RecordingSettingOutcome { Applied, Denied, Failed, Uncertain }
 
 class RecordingSettingChange {
@@ -1473,6 +1475,10 @@ class RustdeskImpl {
 
   String mainGetDataDirIos({dynamic hint}) {
     throw UnimplementedError("mainGetDataDirIos");
+  }
+
+  Future<PublicPortChange> mainSetPublicPort({required int port, dynamic hint}) {
+    throw UnimplementedError("mainSetPublicPort");
   }
 
   String mainPeerIdOf({required String address, dynamic hint}) {

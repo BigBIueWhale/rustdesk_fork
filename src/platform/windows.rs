@@ -156,7 +156,7 @@ mod port_reservation;
 mod server_page;
 pub(crate) use ipc_listener::WindowsIpcListener;
 use server_page::ServerPage;
-pub(crate) use server_page::{note_network_turn, take_public_port};
+pub(crate) use server_page::{has_another_public_port, note_network_turn, take_public_port};
 
 pub const FLUTTER_RUNNER_WIN32_WINDOW_CLASS: &'static str = "FLUTTER_RUNNER_WIN32_WINDOW";
 pub const SET_FOREGROUND_WINDOW: &'static str = "SET_FOREGROUND_WINDOW";
@@ -2617,13 +2617,28 @@ impl WindowsServerChild {
         stop_latched: &AtomicBool,
         status_transition: &Mutex<()>,
     ) {
-        let port = &mut self.port;
-        let open = || port_reservation::open_public_port(port);
-        if self.door.follow(door::is_wanted(), Instant::now(), open) {
-            // A child gets the port only when it starts, and must not keep one that is closed. If
-            // the password was cleared, that ends the sessions, as every change of it does.
-            self.stop(true, None).await;
+        let reserved = &mut self.port;
+        let before = self.door.report();
+        let open = |port| port_reservation::open_public_port(reserved, port);
+        let now = Instant::now();
+        if self.door.follow(door::is_wanted(), Config::public_port(), now, open) {
+            let has_another = before.open.is_some() && self.door.open_port().is_some();
+            // A child that has a port gets the next one as well, and its sessions go on. It must not
+            // keep one that is closed: if the password was cleared, that ends the sessions, as every
+            // change of it does.
+            let has_got_it = self.tree.as_ref().is_some_and(|tree| {
+                let handed_over = tree.page.hand_over(&self.door, tree.identity.pid);
+                handed_over.map_err(|err| log::error!("{err}")).is_ok()
+            });
+            if !(has_another && has_got_it) {
+                self.stop(true, None).await;
+            }
         }
+        let report = self.door.report();
+        for port in door::given_up(before, report) {
+            port_reservation::release(port);
+        }
+        ipc::public_port::note(report);
         if let Some(tree) = self.tree.as_mut() {
             tree.page.tell(&self.door);
             let moved = session_id.is_some_and(|session_id| session_id != tree.session_id);
@@ -3164,9 +3179,13 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
     }
     stop_reporter.report_progress();
     server.stop(true, Some(&mut stop_reporter)).await;
+    let report = server.door.report();
     drop(server);
     if !shuts_down {
-        port_reservation::release();
+        port_reservation::release(report.wanted);
+        if let Some(former) = report.open.filter(|open| *open != report.wanted) {
+            port_reservation::release(former);
+        }
     }
     status_handle.set_service_status(windows_service_status(
         ServiceState::Stopped,

@@ -7,7 +7,7 @@
 
 use super::descriptors::{receive, send, wait, Question};
 use super::service_child::locked;
-use crate::direct_service::{door::DoorState, get_direct_port, pause_after_accept_error};
+use crate::direct_service::{door::DoorState, pause_after_accept_error};
 use hbb_common::{
     anyhow::anyhow,
     libc::{self, POLLIN, POLLOUT},
@@ -188,7 +188,8 @@ fn receive_visitors(desk: &Mutex<Desk>, woken: &UnixStream) {
                 }
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => (listener.as_fd(), POLLIN),
                 Err(err) => {
-                    crate::server::note_accept_error(get_direct_port(), &err);
+                    let port = listener.local_addr().map_or(0, |address| address.port());
+                    crate::server::note_accept_error(port, &err);
                     if let Some(pause) = pause_after_accept_error(&err, &mut failures) {
                         std::thread::sleep(pause);
                     }

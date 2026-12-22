@@ -16,6 +16,7 @@ use hbb_common::{
     },
     ResultType,
 };
+use serde_derive::{Deserialize, Serialize};
 use std::{sync::OnceLock, time::Duration};
 
 /// Somebody may have to type the password of an administrator first, and then the port has to open.
@@ -23,17 +24,34 @@ const ANSWER_LIMIT_MS: u64 = 150_000;
 /// The service tries a port again every five seconds.
 const OPEN_LIMIT: Duration = Duration::from_secs(7);
 
-/// What this process last did with the public port: the number that it tried, and the outcome.
-type Attempt = Option<(u16, PublicPortChange)>;
-
-fn attempts() -> &'static watch::Sender<Attempt> {
-    static ATTEMPTS: OnceLock<watch::Sender<Attempt>> = OnceLock::new();
-    ATTEMPTS.get_or_init(|| watch::channel(None).0)
+/// How it is with the public port. Whoever opens it in this process says so.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Report {
+    pub wanted: u16,
+    /// What became of the wanted port, or nothing if nobody has tried yet.
+    pub outcome: Option<PublicPortChange>,
+    /// The port that is open. It can be the former one.
+    pub open: Option<u16>,
 }
 
-/// Whoever opens the public port in this process says here what became of it.
-pub(crate) fn note_attempt(port: u16, outcome: PublicPortChange) {
-    attempts().send_if_modified(|last| last.replace((port, outcome)) != Some((port, outcome)));
+fn reports() -> &'static watch::Sender<Report> {
+    static REPORTS: OnceLock<watch::Sender<Report>> = OnceLock::new();
+    REPORTS.get_or_init(|| watch::channel(Report::default()).0)
+}
+
+pub(crate) fn note(report: Report) {
+    reports().send_if_modified(|last| std::mem::replace(last, report) != report);
+}
+
+/// What this process knows about its port. The number that is stored is right in any case.
+fn report() -> Report {
+    let last = *reports().borrow();
+    let wanted = Config::public_port();
+    Report {
+        wanted,
+        outcome: last.outcome.filter(|_| last.wanted == wanted),
+        open: last.open,
+    }
 }
 
 /// Stores the port and waits until it is open, or until it is clear why it is not.
@@ -48,12 +66,17 @@ async fn store(port: u16) -> PublicPortChange {
             return PublicPortChange::Failed;
         }
     }
-    let mut attempts = attempts().subscribe();
-    let tried = attempts.wait_for(|last| matches!(last, Some((tried, _)) if *tried == port));
-    match tokio::time::timeout(OPEN_LIMIT, tried).await {
-        Ok(Ok(last)) => last.map_or(PublicPortChange::Closed, |(_, outcome)| outcome),
-        _ => PublicPortChange::Closed,
-    }
+    outcome_of(port).await
+}
+
+async fn outcome_of(port: u16) -> PublicPortChange {
+    let mut reports = reports().subscribe();
+    let tried = reports.wait_for(|last| last.wanted == port && last.outcome.is_some());
+    let outcome = match tokio::time::timeout(OPEN_LIMIT, tried).await {
+        Ok(Ok(last)) => last.outcome,
+        _ => None,
+    };
+    outcome.unwrap_or(PublicPortChange::Saved)
 }
 
 /// In the service: the answer to a request about the port, or `None` if it is about something else.
@@ -62,9 +85,7 @@ pub(crate) async fn answer(
     request: &ServiceIpcRequest,
 ) -> Option<ServiceIpcResponse> {
     match *request {
-        ServiceIpcRequest::PublicPort {} => Some(ServiceIpcResponse::PublicPort {
-            port: Config::public_port(),
-        }),
+        ServiceIpcRequest::PublicPort {} => Some(ServiceIpcResponse::PublicPort(report())),
         ServiceIpcRequest::SetPublicPort { port } => {
             let outcome = match may_change(stream).await {
                 Ok(true) if port != 0 => store(port).await,
@@ -121,15 +142,15 @@ async fn may_change(stream: &Connection) -> ResultType<bool> {
     super::ipc_auth::windows_ipc_client_is_administrator(stream)
 }
 
-/// Asks the service for the port, or this user's own server.
-pub fn current() -> ResultType<u16> {
-    if crate::platform::is_installed() {
-        return match ask_service(ServiceIpcRequest::PublicPort {}, SERVICE_IPC_REQUEST_TIMEOUT_MS)? {
-            ServiceIpcResponse::PublicPort { port } => Ok(port),
-            other => bail!("The service gave another answer: {other:?}"),
-        };
+/// Asks the service about the port, or this user's own server.
+pub fn current() -> ResultType<Report> {
+    if !crate::platform::is_installed() {
+        return own_server();
     }
-    Ok(own_server()?.0)
+    match ask_service(ServiceIpcRequest::PublicPort {}, SERVICE_IPC_REQUEST_TIMEOUT_MS)? {
+        ServiceIpcResponse::PublicPort(report) => Ok(report),
+        other => bail!("The service gave another answer: {other:?}"),
+    }
 }
 
 /// Changes the port and returns once the change has taken effect.
@@ -144,8 +165,12 @@ pub fn change(port: u16) -> ResultType<PublicPortChange> {
     let began = std::time::Instant::now();
     loop {
         match own_server()? {
-            (tried, Some(outcome)) if tried == port => return Ok(outcome),
-            _ if began.elapsed() > OPEN_LIMIT => return Ok(PublicPortChange::Closed),
+            Report {
+                wanted,
+                outcome: Some(outcome),
+                ..
+            } if wanted == port => return Ok(outcome),
+            _ if began.elapsed() > OPEN_LIMIT => return Ok(PublicPortChange::Saved),
             _ => std::thread::sleep(Duration::from_millis(100)),
         }
     }
@@ -163,17 +188,12 @@ async fn ask_service(request: ServiceIpcRequest, limit_ms: u64) -> ResultType<Se
     }
 }
 
-/// What a server says about its port through the main channel: the number, and what became of it.
+/// What a server says about its port through the main channel.
 pub(super) fn state_of_this_server() -> String {
-    let port = Config::public_port();
-    let outcome = match *attempts().borrow() {
-        Some((tried, outcome)) if tried == port => Some(outcome),
-        _ => None,
-    };
-    serde_json::json!((port, outcome)).to_string()
+    serde_json::to_string(&report()).unwrap_or_default()
 }
 
-fn own_server() -> ResultType<(u16, Option<PublicPortChange>)> {
+fn own_server() -> ResultType<Report> {
     match super::get_config(super::PUBLIC_PORT_CONFIG_NAME)? {
         Some(state) => Ok(serde_json::from_str(&state)?),
         None => bail!("The server does not say which port it has"),
@@ -186,21 +206,23 @@ mod tests {
 
     #[tokio::test]
     async fn a_change_is_reported_when_the_port_has_been_tried() {
-        let port = 45_678;
-        let opened = tokio::spawn(async move {
-            // What was said about another port is no answer.
-            note_attempt(port - 1, PublicPortChange::Open);
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            note_attempt(port, PublicPortChange::Taken);
-        });
-        let mut attempts = attempts().subscribe();
-        let last = attempts
-            .wait_for(|last| matches!(last, Some((tried, _)) if *tried == port))
-            .await
-            .unwrap()
-            .clone();
-        assert_eq!(last, Some((port, PublicPortChange::Taken)));
-        opened.await.unwrap();
+        let said = |wanted, outcome| {
+            note(Report {
+                wanted,
+                outcome,
+                open: Some(21),
+            })
+        };
+        said(22, Some(PublicPortChange::Open));
+        let told = tokio::spawn(outcome_of(23));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // Neither another port nor one that nobody has tried is an answer.
+        said(24, Some(PublicPortChange::Open));
+        said(23, None);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!told.is_finished());
+        said(23, Some(PublicPortChange::Taken));
+        assert_eq!(told.await.unwrap(), PublicPortChange::Taken);
     }
 
     #[test]

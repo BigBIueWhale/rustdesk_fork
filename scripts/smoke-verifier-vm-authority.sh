@@ -6245,7 +6245,7 @@ elif [ "$MODE" = linux-service-receiver-tests ]; then
         require_exact_fixed_receipt 'LINUX_RECEIVER_CHILD_PRIVACY=pass suid_dumpable=2 dumpable=no attacker=same-user trace=refused memory=refused environment=refused descriptors=refused' 'installed Linux service child closed to its own user'
     fi
     if [ "$LINUX_RECEIVER_PROFILE" = owner-access ]; then
-        require_exact_fixed_receipt "LINUX_SERVICE_OWNER_ACCESS_NATIVE=pass starts=3 logins=15 addresses=ipv4,ipv6,name sudo=root mount=visible-on-desktop netlink=allowed ipv6=allowed flood=6 suid_dumpable=2 display=found source=$ANDROID_RUNTIME_PEER_COMMIT binary_sha256=$linux_receiver_binary_sha probe_sha256=$linux_receiver_probe_sha fixture=installed-layout unit=shipped cleanup=joined" 'owner access while another account floods the service'
+        require_exact_fixed_receipt "LINUX_SERVICE_OWNER_ACCESS_NATIVE=pass starts=3 logins=15 addresses=ipv4,ipv6,name port=changed,restarted,taken sudo=root mount=visible-on-desktop netlink=allowed ipv6=allowed flood=6 suid_dumpable=2 display=found source=$ANDROID_RUNTIME_PEER_COMMIT binary_sha256=$linux_receiver_binary_sha probe_sha256=$linux_receiver_probe_sha fixture=installed-layout unit=shipped cleanup=joined" 'owner access while another account floods the service'
         require_exact_fixed_receipt 'LINUX_SERVICE_DESKTOP_SESSION=retired logind=actual x11=owned users=removed' 'owned desktop session retirement'
     elif [ "$LINUX_RECEIVER_PROFILE" = openrc ]; then
         for generation in 1 2; do

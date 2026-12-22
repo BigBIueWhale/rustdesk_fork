@@ -5,10 +5,7 @@ use super::{
     systemd::ServiceNotification,
 };
 use crate::{
-    direct_service::{
-        door::{self, Door},
-        get_direct_port,
-    },
+    direct_service::door::{self, Door},
     platform::restarts::Silence,
 };
 use hbb_common::{config::Config, log, public_port::is_right};
@@ -73,10 +70,11 @@ impl PublicPort {
         let state = self.door.state();
         if self
             .door
-            .follow(door::is_wanted(), now, door::open_public_port)
+            .follow(door::is_wanted(), Config::public_port(), now, door::open_public_port)
         {
             self.port_changed(systemd);
         }
+        crate::ipc::public_port::note(self.door.report());
         let Some(child) = child else {
             self.watched = None;
             return false;
@@ -103,11 +101,12 @@ impl PublicPort {
         self.hangs(child, now)
     }
 
-    /// Closes a port that is not the right one any more, here and in the store of systemd.
+    /// Closes a port that serves only one family although the system has both, here and in the store of
+    /// systemd. A port with another number than the wanted one stays open until that is.
     fn replace_wrong_port(&mut self, now: Instant, systemd: &mut ServiceNotification) {
         let is_wrong = |listener: &Arc<TcpListener>| {
             let address = listener.local_addr();
-            address.map_or(true, |address| !is_right(address, get_direct_port()))
+            address.map_or(true, |address| !is_right(address, address.port()))
         };
         if self.door.listener().is_some_and(is_wrong) {
             log::info!("The public port is opened anew, for IPv4 and IPv6");
@@ -134,10 +133,11 @@ impl PublicPort {
         if let Err(err) = self.reception.open(listener) {
             log::error!("No connection can be accepted: {err}");
         }
-        let told = match listener {
+        // systemd keeps every socket that it gets under this name, also a former one.
+        let told = systemd.drop_port().and_then(|()| match listener {
             Some(listener) => systemd.keep_port(listener),
-            None => systemd.drop_port(),
-        };
+            None => Ok(()),
+        });
         if let Err(err) = told {
             log::warn!("systemd was not told about the public port: {err}");
         }

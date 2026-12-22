@@ -2466,10 +2466,10 @@ pub fn main_get_common(key: String) -> String {
                 log::trace!("The public port is not known: {err}");
                 String::new()
             },
-            |port| port.to_string(),
+            |report| serde_json::json!({ "wanted": report.wanted, "open": report.open }).to_string(),
         );
         #[cfg(any(target_os = "android", target_os = "ios"))]
-        return hbb_common::config::DIRECT_PORT.to_string();
+        return String::new();
     } else if key == "direct-listener-state" {
         // R-D7a / R-G1: Android runs the listener in this process, so this is the state of the
         // socket itself and, while the port is closed, the reason.

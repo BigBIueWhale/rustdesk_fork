@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common/widgets/public_port_setting.dart';
 import 'package:flutter_hbb/common/widgets/connection_page_title.dart';
 import 'package:flutter_hbb/common/widgets/popup_menu_position.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -39,6 +40,7 @@ class _DirectListenerStatusWidgetState
   // Keep this asynchronous because the cross-process read can wait for the IPC timeout.
   bool _reachable = false;
   bool _portInUse = false;
+  PublicPort? _port;
   bool _passwordConfigured = false;
   bool _polling = false;
   Timer? _updateTimer;
@@ -96,15 +98,25 @@ class _DirectListenerStatusWidgetState
     // only direct-listener reachability and, when unavailable, the provisioning/running reason.
     return Text(
       _reachable
-          ? translate("Reachable on :21118")
+          ? _reachableOn()
           : _portInUse
-              ? translate("Not reachable — another program uses port 21118")
+              ? translate("Not reachable — another program uses port {}")
+                  .replaceAll('{}', '${_port?.wanted ?? ''}')
               : _passwordConfigured
                   ? translate("Not reachable — the service is not running")
                   : translate(
                       "Not reachable — set a permanent password to open the port"),
       style: TextStyle(fontSize: em),
     );
+  }
+
+  String _reachableOn() {
+    final port = _port;
+    if (port == null) return translate('Reachable');
+    final open = port.open ?? port.wanted;
+    final text = translate('Reachable on port {}').replaceAll('{}', '$open');
+    if (open == port.wanted) return text;
+    return '$text. ${translate('Port {} does not open yet.').replaceAll('{}', '${port.wanted}')}';
   }
 
   _refreshStatus() async {
@@ -117,6 +129,9 @@ class _DirectListenerStatusWidgetState
       if (!mounted) return;
       final reachable = listener == 'true';
       final portInUse = listener == 'port-in-use';
+      final port = reachable || portInUse
+          ? PublicPort.decode(await bind.mainGetCommon(key: 'public-port'))
+          : null;
       // Without an answer it is the service that is missing, not the password.
       final passwordConfigured = !reachable &&
           (await bind.mainGetCommon(key: 'permanent-password-set')) !=
@@ -124,10 +139,13 @@ class _DirectListenerStatusWidgetState
       if (mounted &&
           (reachable != _reachable ||
               portInUse != _portInUse ||
+              port?.wanted != _port?.wanted ||
+              port?.open != _port?.open ||
               passwordConfigured != _passwordConfigured)) {
         setState(() {
           _reachable = reachable;
           _portInUse = portInUse;
+          _port = port;
           _passwordConfigured = passwordConfigured;
         });
       }

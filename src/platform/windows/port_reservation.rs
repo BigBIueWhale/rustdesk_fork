@@ -9,7 +9,7 @@
 //! It goes when somebody stops the service, so that nothing stays behind when it is removed. It
 //! stays when the computer shuts down.
 
-use crate::direct_service::{bind_public_port, door, get_direct_port};
+use crate::direct_service::{bind_public_port, door};
 use hbb_common::log;
 use std::{io, net::TcpListener, os::windows::io::AsRawSocket, time::Instant};
 use windows::Win32::{
@@ -20,26 +20,24 @@ use windows::Win32::{
     Networking::WinSock::{WSAIoctl, SIO_ASSOCIATE_PORT_RESERVATION, SOCKET},
 };
 
-fn port_in_network_order() -> u16 {
-    get_direct_port().to_be()
-}
-
-fn reserve() -> io::Result<u64> {
+fn reserve(port: u16) -> io::Result<u64> {
+    let port = port.to_be();
     let mut token = 0;
-    let created = unsafe { CreatePersistentTcpPortReservation(port_in_network_order(), 1, &mut token) };
+    let created = unsafe { CreatePersistentTcpPortReservation(port, 1, &mut token) };
     if created == 0 {
         return Ok(token);
     }
     // The reservation of the last start. The token can change with every start of Windows.
-    let found = unsafe { LookupPersistentTcpPortReservation(port_in_network_order(), 1, &mut token) };
+    let found = unsafe { LookupPersistentTcpPortReservation(port, 1, &mut token) };
     if found == 0 {
         return Ok(token);
     }
     Err(io::Error::from_raw_os_error(created as i32))
 }
 
-pub(super) fn release() {
-    let deleted = unsafe { DeletePersistentTcpPortReservation(port_in_network_order(), 1) };
+pub(super) fn release(port: u16) {
+    let port = port.to_be();
+    let deleted = unsafe { DeletePersistentTcpPortReservation(port, 1) };
     if deleted != 0 {
         log::info!(
             "The public port was not reserved: {}",
@@ -48,7 +46,7 @@ pub(super) fn release() {
     }
 }
 
-fn open_reserved(token: u64) -> io::Result<TcpListener> {
+fn open_reserved(wanted: u16, token: u64) -> io::Result<TcpListener> {
     // Windows gives the socket a port of the reservation, which has only this one.
     let bound = bind_public_port(0, |socket| {
         let mut returned = 0;
@@ -72,7 +70,7 @@ fn open_reserved(token: u64) -> io::Result<TcpListener> {
         }
     })?;
     let port = bound.local_addr()?.port();
-    if port != get_direct_port() {
+    if port != wanted {
         return Err(io::Error::new(
             io::ErrorKind::Other,
             format!("Windows gave port {port} instead of the reserved one"),
@@ -82,18 +80,21 @@ fn open_reserved(token: u64) -> io::Result<TcpListener> {
 }
 
 /// Opens the public port, and reserves it if Windows allows that.
-pub(super) fn open_public_port(port: &mut door::ReservedPort) -> io::Result<TcpListener> {
-    let token = match reserve() {
+pub(super) fn open_public_port(
+    reserved: &mut door::ReservedPort,
+    port: u16,
+) -> io::Result<TcpListener> {
+    let token = match reserve(port) {
         Ok(token) => token,
         Err(err) => {
             log::warn!("Windows does not reserve the public port: {err}");
-            return door::open_public_port();
+            return door::open_public_port(port);
         }
     };
     let open_ordinary = || {
         log::warn!("The reserved public port does not open. Trying once without the reservation");
-        release();
-        door::open_public_port()
+        release(port);
+        door::open_public_port(port)
     };
-    port.open(Instant::now(), || open_reserved(token), open_ordinary)
+    reserved.open(Instant::now(), || open_reserved(port, token), open_ordinary)
 }

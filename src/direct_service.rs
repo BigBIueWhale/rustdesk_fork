@@ -38,13 +38,29 @@ use crate::server::{new as new_server, ServerPtr};
 // it is honestly the direct-only service module, so the old mediator module name is grep-absent
 // (R-SV10). Nothing of the mediator survives in name or symbol — only the direct listener remains.
 
-pub(crate) fn get_direct_port() -> u16 {
-    // R-F4: the direct port is the single PINNED compile-time constant 21118 — never
-    // a runtime port option read from config (an override R-S12 forbids) and never
-    // the inherited rendezvous-port-plus-two derivation (which would silently shift
-    // the port and desync the §10.4 CPace `CI` KAT be16(21118)=527e). One mode, one
-    // constant; a different port is a build-time change to config::DIRECT_PORT.
-    config::DIRECT_PORT as u16
+/// The port that this process opens, if it opens one itself. On macOS it is for the service to say,
+/// which this process of the user has to ask first.
+fn port_to_open() -> Option<u16> {
+    #[cfg(target_os = "macos")]
+    if crate::common::is_service_owned_server_process() {
+        return *PORT_FROM_SERVICE.lock().unwrap();
+    }
+    Some(Config::public_port())
+}
+
+#[cfg(target_os = "macos")]
+static PORT_FROM_SERVICE: Mutex<Option<u16>> = Mutex::new(None);
+
+/// Asks the service again and again, because an administrator can change the port at any time.
+#[cfg(target_os = "macos")]
+async fn ask_service_for_port() {
+    loop {
+        match tokio::task::spawn_blocking(crate::ipc::public_port::current).await {
+            Ok(Ok(report)) => *PORT_FROM_SERVICE.lock().unwrap() = Some(report.wanted),
+            failed => log::warn!("The service does not say which port to open: {failed:?}"),
+        }
+        sleep(5.).await;
+    }
 }
 
 #[cfg(target_os = "android")]
@@ -1096,8 +1112,13 @@ pub(crate) fn bind_public_port(
 #[cfg(not(all(windows, feature = "windows-full-peer-presentation-probe")))]
 pub(crate) use public_port::bind as bind_public_port;
 
-pub(crate) fn open_public_port() -> std::io::Result<std::net::TcpListener> {
-    public_port::listen(bind_public_port(get_direct_port(), |_| Ok(()))?)
+pub(crate) fn open_public_port(port: u16) -> std::io::Result<std::net::TcpListener> {
+    public_port::listen(bind_public_port(port, |_| Ok(()))?)
+}
+
+/// Whether the service holds the public port and this process gets it, or its connections, from there.
+fn gets_port_from_service() -> bool {
+    cfg!(any(windows, target_os = "linux")) && crate::common::is_service_owned_server_process()
 }
 
 /// Where the connections of the public port come from.
@@ -1109,8 +1130,8 @@ enum PublicPort {
 }
 
 impl PublicPort {
-    /// Opens the public port, or takes the one that the service holds.
-    async fn open() -> ResultType<Self> {
+    /// Opens `port`, or takes the one that the service holds.
+    async fn open(port: u16) -> ResultType<Self> {
         #[cfg(target_os = "linux")]
         if crate::common::is_service_owned_server_process() {
             return Ok(Self::Service(crate::platform::linux::Passed::open().await?));
@@ -1120,18 +1141,23 @@ impl PublicPort {
             let listener = crate::platform::windows::take_public_port().await?;
             return Ok(Self::Listener(listener));
         }
-        let listener = open_public_port()?;
+        let listener = open_public_port(port)?;
         Ok(Self::Listener(tokio::net::TcpListener::from_std(listener)?))
     }
 
-    /// Whether this process has to open its port anew. A service looks after its port itself.
-    fn is_outdated(&self) -> bool {
+    /// The port that this process has opened itself.
+    fn own_address(&self) -> Option<std::net::SocketAddr> {
         match self {
-            Self::Listener(listener) if !crate::common::is_service_owned_server_process() => listener
-                .local_addr()
-                .is_ok_and(|address| !public_port::is_right(address, get_direct_port())),
-            _ => false,
+            Self::Listener(listener) if !gets_port_from_service() => listener.local_addr().ok(),
+            _ => None,
         }
+    }
+
+    /// Whether this process has to open its port anew, because it serves only one family although the
+    /// system has both. A service looks after its port itself.
+    fn serves_too_little(&self) -> bool {
+        self.own_address()
+            .is_some_and(|address| !public_port::is_right(address, address.port()))
     }
 
     async fn accept(&self) -> std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)> {
@@ -1156,6 +1182,30 @@ fn take_connections(
         let addr = public_port::origin(addr);
         let stranger = admit_connection(strangers, &stream, addr.ip());
         serve(stream, addr, stranger);
+    }
+}
+
+fn is_port_in_use(err: &hbb_common::anyhow::Error) -> bool {
+    err.downcast_ref::<std::io::Error>()
+        .is_some_and(|err| err.kind() == std::io::ErrorKind::AddrInUse)
+}
+
+/// Says what became of the port `wanted` that this process has tried to open, and which one is open.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(unused_variables))]
+fn note_public_port(wanted: u16, err: Option<&hbb_common::anyhow::Error>, open: Option<u16>) {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        use crate::public_port_change::PublicPortChange;
+        let outcome = Some(match err {
+            None => PublicPortChange::Open,
+            Some(err) if is_port_in_use(err) => PublicPortChange::Taken,
+            Some(_) => PublicPortChange::Refused,
+        });
+        crate::ipc::public_port::note(crate::ipc::public_port::Report {
+            wanted,
+            outcome,
+            open,
+        });
     }
 }
 
@@ -1207,14 +1257,14 @@ async fn direct_server(
     // the error arm below; reset on any successful accept or the benign 1s poll-timeout.
     let mut accept_err_streak: u32 = 0;
     let strangers = Strangers::new(room_for_strangers());
+    #[cfg(target_os = "macos")]
+    let asks = tokio::spawn(ask_service_for_port());
     let turns = tokio::spawn({
         let strangers = std::sync::Arc::clone(&strangers);
         async move { strangers.grant_turns().await }
     });
     // The consecutive bind()-error streak, driving the escalating bounded back-off in the bind arm
-    // below before RE-attempting the bind. The port is a pinned compile-time constant (R-F4
-    // get_direct_port), so the listener always binds the same port again; a transient bind failure
-    // backs off and retries the identical bind, and the streak resets on a successful bind.
+    // below before RE-attempting the bind. The streak resets on a successful bind.
     let mut bind_err_streak: u32 = 0;
     // R-S9 fail-closed park: true while the listener is parked because no permanent password is
     // set, so the loud "PARKED" diagnostic below is logged once per entry into that state rather
@@ -1222,6 +1272,8 @@ async fn direct_server(
     let mut parked_no_password = false;
     let mut next_password_search = tokio::time::Instant::now() + PASSWORD_SEARCH_INTERVAL;
     let mut next_look_at_port = tokio::time::Instant::now() + PORT_LOOK_INTERVAL;
+    // The port that did not open, and when it is tried again.
+    let mut refused_port: Option<(u16, tokio::time::Instant)> = None;
     let mut connection_tasks = tokio::task::JoinSet::<DirectConnectionTaskResult>::new();
     'admission: loop {
         #[cfg(windows)]
@@ -1307,6 +1359,14 @@ async fn direct_server(
                 }
             }
             parked_no_password = true;
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if !gets_port_from_service() {
+                crate::ipc::public_port::note(crate::ipc::public_port::Report {
+                    wanted: port_to_open().unwrap_or_default(),
+                    outcome: Some(crate::public_port_change::PublicPortChange::NoPassword),
+                    open: None,
+                });
+            }
             // The child of a service gets its password from there and never uses one of its own.
             if tokio::time::Instant::now() >= next_password_search
                 && !crate::common::is_service_owned_server_process()
@@ -1335,18 +1395,59 @@ async fn direct_server(
         // inbound path (§17), so it has no enable-toggle at all. Upstream's `direct-server`
         // option (which gated the listener) was REMOVED from the tree entirely (R-G4 / R-SV1),
         // and the stop-service runtime toggle that could suppress it is now excised too (R-X9):
-        // the listener reads no option to decide whether to start — it always starts. R-F4 pins
-        // the port as the compile-time constant get_direct_port() → 21118, never a runtime option.
+        // the listener reads no option to decide whether to start — it always starts. An
+        // administrator chooses the port (R-F4).
         if tokio::time::Instant::now() >= next_look_at_port {
             next_look_at_port = tokio::time::Instant::now() + PORT_LOOK_INTERVAL;
-            if listener.as_ref().is_some_and(|(port, _)| port.is_outdated()) {
+            if listener.as_ref().is_some_and(|(port, _)| port.serves_too_little()) {
                 log::info!("The public port is opened anew, for IPv4 and IPv6");
                 listener = None;
             }
         }
+        #[cfg(windows)]
+        if listener.is_some() && crate::platform::windows::has_another_public_port() {
+            log::info!("The service has opened another public port");
+            listener = None;
+        }
+        // Another number was chosen. The former port stays open until the new one is, so that a wrong
+        // number locks nobody out.
+        let own_port = listener
+            .as_ref()
+            .and_then(|(port, _)| port.own_address())
+            .map(|address| address.port());
+        let wanted = port_to_open().filter(|_| own_port.is_some());
+        let has_to_wait = |wanted| {
+            let now = tokio::time::Instant::now();
+            refused_port.is_some_and(|(port, until)| port == wanted && now < until)
+        };
+        if wanted.is_some() && wanted == own_port {
+            note_public_port(port, None, own_port);
+        } else if let Some(wanted) = wanted.filter(|wanted| !has_to_wait(*wanted)) {
+            match PublicPort::open(wanted).await {
+                Ok(opened) => {
+                    log::info!("The public port is {wanted} now");
+                    // The guard stays: something was open all the time.
+                    if let Some((current, _)) = listener.as_mut() {
+                        *current = opened;
+                    }
+                    port = wanted;
+                    note_public_port(wanted, None, Some(wanted));
+                }
+                Err(err) => {
+                    log::error!("Port {port} stays open, because port {wanted} does not open: {err}");
+                    let pause = std::time::Duration::from_secs(5);
+                    refused_port = Some((wanted, tokio::time::Instant::now() + pause));
+                    note_public_port(wanted, Some(&err), Some(port));
+                }
+            }
+        }
         if listener.is_none() {
-            port = get_direct_port();
-            let bind_result = PublicPort::open().await;
+            let Some(wanted) = port_to_open() else {
+                sleep(1.).await;
+                continue;
+            };
+            port = wanted;
+            let bind_result = PublicPort::open(port).await;
             match bind_result {
                 Ok(l) => {
                     bind_err_streak = 0; // a successful bind resets the retry back-off
@@ -1356,21 +1457,26 @@ async fn direct_server(
                     // guard now lives inside `listener`, so it is dropped (publishing false) on every
                     // teardown path, including an unexpected task cancellation (R2-1 fix).
                     listener = Some((l, ListenerBoundGuard::new()));
-                    log::info!("Direct server listening on: port {port}");
+                    if gets_port_from_service() {
+                        log::info!("Direct server listening on: the port of the service");
+                    } else {
+                        log::info!("Direct server listening on: port {port}");
+                        note_public_port(port, None, Some(port));
+                    }
                 }
                 Err(err) => {
                     // A bind failure (e.g. a transient EADDRINUSE while a
                     // just-exited --server's socket lingers in TIME_WAIT on a fast restart) is
-                    // retried — it is not terminal. The port is a pinned constant (R-F4), so the listener
+                    // retried — it is not terminal. The listener
                     // always binds the same port again: back off a bounded, escalating
                     // amount (100ms·2^streak, capped at 5s), then fall back to the top of the accept loop —
                     // `listener` is still None, so the next iteration re-enters this bind path, while the
                     // loop top honors shutdown (R-T9), the Android rebuild epoch (R-T13), and the runtime
                     // password check (R-S9).
-                    let in_use = err
-                        .downcast_ref::<std::io::Error>()
-                        .is_some_and(|err| err.kind() == std::io::ErrorKind::AddrInUse);
-                    if in_use {
+                    if !gets_port_from_service() {
+                        note_public_port(port, Some(&err), None);
+                    }
+                    if is_port_in_use(&err) {
                         note_listener_closed("port-in-use");
                     } else {
                         note_listener_closed(&format!("bind-failed:{err}"));
@@ -1460,6 +1566,8 @@ async fn direct_server(
     drop(listener);
     connection_cancellation.cancel();
     turns.abort();
+    #[cfg(target_os = "macos")]
+    asks.abort();
     let drained = drain_direct_connection_tasks(&mut connection_tasks).await;
     log::info!("direct listener drained {drained} accepted connection task(s)");
 }

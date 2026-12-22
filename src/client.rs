@@ -48,7 +48,7 @@ use hbb_common::{
     bail,
     config::{
         self, keys, Config, LocalConfig, PeerConfig, PeerInfoSerde, Resolution, CONNECT_TIMEOUT,
-        DIRECT_PORT, READ_TIMEOUT,
+        READ_TIMEOUT,
     },
     fs::JobType,
     get_version_number, log,

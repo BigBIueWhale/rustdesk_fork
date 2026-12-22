@@ -51,8 +51,11 @@ fn run_port_cli(args: &[String]) -> i32 {
     };
     let Some(port) = port else {
         return match public_port::current() {
-            Ok(port) => {
-                println!("{port}");
+            Ok(report) => {
+                println!("{}", report.wanted);
+                if let Some(open) = report.open.filter(|open| *open != report.wanted) {
+                    eprintln!("Port {} does not open. Port {open} is still open.", report.wanted);
+                }
                 0
             }
             Err(err) => {
@@ -67,14 +70,23 @@ fn run_port_cli(args: &[String]) -> i32 {
     }
     match public_port::change(port) {
         Ok(PublicPortChange::Open) => println!("Done! Port {port} is open."),
-        Ok(PublicPortChange::Closed) => println!(
-            "Saved. Port {port} is not open yet. Without a password nothing listens. \
-             The start page of the program says what is missing."
+        Ok(PublicPortChange::NoPassword) => println!(
+            "Saved. Port {port} opens as soon as a password is set. Without one nothing listens."
         ),
+        Ok(PublicPortChange::Saved) => {
+            println!("Saved. The service uses port {port} within a few seconds.")
+        }
         Ok(PublicPortChange::Taken) => {
             eprintln!(
                 "Saved, but another program uses port {port}. The former port stays open until \
                  that program gives it up."
+            );
+            return 1;
+        }
+        Ok(PublicPortChange::Refused) => {
+            eprintln!(
+                "Saved, but the system does not open port {port}. The former port stays open. The \
+                 log says why."
             );
             return 1;
         }

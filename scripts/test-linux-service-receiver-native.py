@@ -2644,6 +2644,65 @@ def flood_service_sockets(blocking):
     print(json.dumps(counts), flush=True)
 
 
+def owner_changes_the_port(record, probe):
+    """Root chooses another port while the service runs: no restart, no gap, and a wrong choice locks nobody out."""
+    def choose(port, status=0):
+        result = run([str(PRIMARY), "--port", str(port)], timeout=60, allowed=(0, 1))
+        if result.returncode != status:
+            raise RuntimeError(f"--port {port} returned {result.returncode}: {result.stdout} {result.stderr}")
+        return result.stdout + result.stderr
+
+    def refused(port):
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=5).close()
+        except ConnectionRefusedError:
+            return
+        raise RuntimeError(f"port {port} is still open")
+
+    if "Port 4443 is open" not in choose(4443):
+        raise RuntimeError("the new port was not reported as open")
+    for address in ("127.0.0.1:4443", "[::1]:4443"):
+        probe("login", address=address)
+    refused(21118)
+    if child_record() != record:
+        raise RuntimeError("the change of the port replaced the server process")
+    # systemd keeps the new port, and not the former one, while the service starts again.
+    run(["/usr/bin/systemctl", "restart", "rustdesk.service"], timeout=60)
+    ready()
+    deadline = time.monotonic() + 20
+    while True:
+        try:
+            probe("login", address="127.0.0.1:4443")
+            break
+        except RuntimeError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.5)
+    refused(21118)
+    with socket.create_server(("0.0.0.0", 5555)):
+        if "another program uses port 5555" not in choose(5555, status=1):
+            raise RuntimeError("a port that is taken was not reported")
+        probe("login", address="127.0.0.1:4443")
+    # The other program has ended, so the service moves by itself.
+    deadline = time.monotonic() + 15
+    while choose_shows(5555):
+        if time.monotonic() >= deadline:
+            raise RuntimeError("the service did not move to the port that became free")
+        time.sleep(0.5)
+    probe("login", address="127.0.0.1:5555")
+    choose(21118)
+    probe("login")
+    return ["4443", "restart", "taken", "freed", "21118"]
+
+
+def choose_shows(port):
+    """Whether the service still waits for the port."""
+    result = run([str(PRIMARY), "--port"], timeout=60)
+    if result.stdout.strip() != str(port):
+        raise RuntimeError(f"the service names another port: {result.stdout}")
+    return "still open" in result.stderr
+
+
 def service_owner_access(commit, binary_sha, probe_sha):
     """An ordinary computer: logind names no display, as with GNOME on Xorg, fs.suid_dumpable is 2, as on Ubuntu,
     and another account floods the service. It starts, the owner logs in and has a whole terminal."""
@@ -2715,13 +2774,14 @@ def service_owner_access(commit, binary_sha, probe_sha):
                 if " /mnt/owner " not in Path("/proc/1/mountinfo").read_text():
                     raise RuntimeError("a mount of the owner's terminal is not visible on the desktop")
                 print("LINUX_SERVICE_OWNER_TERMINAL=" + json.dumps(stdout), flush=True)
+                port_steps = owner_changes_the_port(record, probe)
             run(["/usr/bin/systemctl", "stop", "rustdesk.service"], timeout=60)
         counts = []
         for flood in floods:
             flood.terminate()
             counts.append(json.loads(flood.communicate(timeout=10)[0]))
         print("LINUX_SERVICE_OWNER_ACCESS_OBSERVED=" + json.dumps(
-            {"flood": counts, "login_seconds": logins, "listener": PUBLIC_LISTENER, "kernel": os.uname().release}, sort_keys=True), flush=True)
+            {"flood": counts, "login_seconds": logins, "listener": PUBLIC_LISTENER, "port": port_steps, "kernel": os.uname().release}, sort_keys=True), flush=True)
         if any(count["connected"] < 1000 for count in counts) or max(logins) > 10:
             raise RuntimeError("the flood did not reach the service or a login was slow")
     except BaseException:
@@ -2738,7 +2798,7 @@ def service_owner_access(commit, binary_sha, probe_sha):
         os.rmdir("/mnt/owner")
         sudoers.unlink()
         dump_setting.write_text(dump_setting_before)
-    print(f"LINUX_SERVICE_OWNER_ACCESS_NATIVE=pass starts=3 logins=15 addresses=ipv4,ipv6,name sudo=root mount=visible-on-desktop "
+    print(f"LINUX_SERVICE_OWNER_ACCESS_NATIVE=pass starts=3 logins=15 addresses=ipv4,ipv6,name port=changed,restarted,taken sudo=root mount=visible-on-desktop "
           f"netlink=allowed ipv6=allowed flood=6 suid_dumpable=2 display=found source={commit} binary_sha256={binary_sha} "
           f"probe_sha256={probe_sha} fixture=installed-layout unit=shipped cleanup=joined", flush=True)
 

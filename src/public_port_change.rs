@@ -5,8 +5,12 @@ pub enum PublicPortChange {
     Open,
     /// Another program has the new port. The former one stays open until the new one is free.
     Taken,
-    /// Nothing listens, because there is no password, or the system does not open the port.
-    Closed,
+    /// The system does not open the new port, for another reason. The former one stays open too.
+    Refused,
+    /// Nothing listens, because there is no password.
+    NoPassword,
+    /// Nobody has said yet what became of it.
+    Saved,
     Denied,
     Failed,
 }

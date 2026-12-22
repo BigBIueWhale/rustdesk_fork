@@ -42,6 +42,11 @@ The program listens on **TCP port 21118**, IPv4 and IPv6, and on nothing else.
   be told to let connections to it in. Some let them in already, so a host that IPv4 hides behind the router can be reachable by
   IPv6. No UDP is needed.
 
+*Another port:* `sudo rustdesk --port 4443` on Linux and macOS, `rustdesk --port 4443` as an administrator on Windows, or "Security" in the
+settings. It takes effect at once and says so. The former port stays open until the new one is. Open the new one in the firewall first; on
+Windows the installer has done that for every port of the program. Viewers then need the port in the address. `rustdesk --port` alone shows
+it.
+
 It is made to stand in the open internet. A firewall that lets in only addresses you know makes it still safer.
 
 ## Connect

@@ -1996,7 +1996,7 @@ pub(crate) enum ServiceIpcRequest {
 #[serde(tag = "t", deny_unknown_fields)]
 pub(crate) enum ServiceIpcResponse {
     Liveness {},
-    PublicPort { port: u16 },
+    PublicPort(public_port::Report),
     PublicPortSet { outcome: crate::public_port_change::PublicPortChange },
     #[cfg(target_os = "linux")]
     IncomingRecordingSetting(crate::incoming_recording_status::IncomingRecordingSetting),

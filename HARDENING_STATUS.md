@@ -17965,8 +17965,8 @@ or release closure follows.
 
 ### R-S19/R-S8 — a viewer's files and clipboard against a hostile controlled machine
 
-**SOURCE CORRECTED AFTER TWO INDEPENDENT REVIEWS; LINUX COMPILED AND ITS COMPONENT TESTS PASS;
-FLUTTER, WINDOWS, macOS AND NATIVE EVIDENCE OPEN.**
+**CORRECTED; THE LAST CHANGES (NAMES, TRANSFERS, ANNOUNCEMENTS) AWAIT REVIEW; WINDOWS, macOS AND
+INSTALLED EVIDENCE OPEN.**
 Downloads: a name listed by the host can no longer choose where a file lands. Dart passes the
 chosen directory and the source path; `libs/hbb_common/src/path_style.rs` takes one component from
 the source, adapts it to the system that will create it, and joins it. Uploads, nested empty
@@ -17993,14 +17993,13 @@ is used once, by the connection the paste belongs to. On Windows a pasted file l
 the target folder is refused (`paste_names.rs`), and only the clipboard thread touches the offered
 object.
 
-Passed in the verifier VM, Linux x86_64: at `200a56f0` the product build without the file clipboard
-(`--linux-service-artifact-build`), 27 clipboard library tests and 44 FUSE tests; at `5d27686c` 42
-tests of the main library with `unix-file-copy-paste`: the shared dispatcher against hostile
-messages, the message limits and the existing viewer-loop tests; at `0930b526` the main library with
-`flutter`, including `src/flutter_ffi.rs` (`--option-ack-tests`, whose 14 tests cover other code).
+Passed at `26c251db` in the sandbox of `scripts/fast`: the clipboard library (81 tests), the viewer,
+clipboard and transfer tests of the main library, the file manager's Dart tests (84), the bridge
+generator and the type check for Linux, Flutter, Windows and Android. Earlier, in the VM at
+`200a56f0`: 44 FUSE tests.
 
-Open: a compile and focused tests on Windows (C and Rust) and macOS; the Linux FUSE and CLIPRDR
-processes after the last corrections; installed file copy in both directions with a hostile peer on
+Open: the C code and tests on a real Windows, and macOS; the Linux FUSE and CLIPRDR processes after
+the last corrections; installed file copy in both directions with a hostile peer on
 each platform; the `src/server` follow-ups named in the audit entry. The control-egress harness no
 longer compiles since `f4f544cf` and `51d63ac1` (its scaffold lacks two new fields of the product).
 Following the host's current display and the terminal-tab limit are separate work.

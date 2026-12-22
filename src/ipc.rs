@@ -2770,8 +2770,16 @@ fn windows_ipc_owner(postfix: &str, main_is_service_owned: bool) -> WindowsIpcOw
 /// Windows lets only administrators and LocalSystem create pipe names below this prefix. Who may
 /// connect is still decided by each pipe's own ACL.
 #[cfg(any(target_os = "windows", test))]
+const WINDOWS_ADMINISTRATORS_PIPES: &str = r"\\.\pipe\ProtectedPrefix\Administrators\";
+
+#[cfg(any(target_os = "windows", test))]
 fn windows_service_pipe_path(app_name: &str, postfix: &str) -> String {
-    format!(r"\\.\pipe\ProtectedPrefix\Administrators\{app_name}\query{postfix}")
+    format!(r"{WINDOWS_ADMINISTRATORS_PIPES}{app_name}\query{postfix}")
+}
+
+#[cfg(target_os = "windows")]
+fn is_windows_service_pipe(path: &str) -> bool {
+    path.starts_with(WINDOWS_ADMINISTRATORS_PIPES)
 }
 
 #[cfg(target_os = "windows")]
@@ -6056,7 +6064,7 @@ async fn connect_with_path(
     #[cfg(windows)]
     {
         let client = timeout(ms_timeout, connect_windows_named_pipe(path)).await??;
-        ensure_windows_ipc_server_matches_current(&client, postfix)?;
+        ensure_windows_ipc_server_matches_current(&client, path, postfix)?;
         let mut connection = if config::is_service_ipc_postfix(postfix)
             || postfix == WINDOWS_SERVICE_CREDENTIAL_IPC_POSTFIX
             || postfix == WINDOWS_SERVICE_MAIN_CONTROL_IPC_POSTFIX

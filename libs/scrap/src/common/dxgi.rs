@@ -27,10 +27,6 @@ impl Capturer {
         })
     }
 
-    pub fn cancel_gdi(&mut self) {
-        self.inner.cancel_gdi()
-    }
-
     pub fn width(&self) -> usize {
         self.width
     }
@@ -55,6 +51,10 @@ impl TraitCapturer for Capturer {
 
     fn set_gdi(&mut self) -> bool {
         self.inner.set_gdi()
+    }
+
+    fn leave_gdi(&mut self) -> bool {
+        self.inner.leave_gdi()
     }
 
     #[cfg(feature = "vram")]

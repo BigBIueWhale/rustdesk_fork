@@ -44,13 +44,6 @@ mod clipboard_service {
 }
 cfg_if::cfg_if! {
 if #[cfg(not(target_os = "ios"))] {
-#[cfg(target_os = "linux")]
-pub(crate) mod wayland;
-// R-X13 (§8): the uinput + rdp_input injection modules are EXCISED — Wayland uinput (the cross-uid
-// _uinput_* IPC + /dev/uinput kernel injection) and the dbus-portal RDP injection. XTEST/enigo is the
-// pinned sole injector (wayland_use_uinput()/wayland_use_rdp_input() were already false by
-// construction), so these were dead compiled-in surface (§8 "removed not disabled"). The separate
-// scrap::wayland CAPTURE path is compiled out and source-gated under R-X12.
 // R-X6: the D-Bus deep-link module (org.rustdesk.rustdesk NewConnection) is excised.
 #[cfg(not(target_os = "android"))]
 pub mod input_service;
@@ -760,7 +753,7 @@ fn new_with_audio(
             server.add_service(Box::new(input_service::new_pos()));
             #[cfg(target_os = "linux")]
             if scrap::is_x11() {
-                // wayland does not support multiple displays currently
+                // Wayland tells nobody which window has the focus.
                 server.add_service(Box::new(input_service::new_window_focus()));
             }
             #[cfg(not(target_os = "linux"))]
@@ -846,10 +839,9 @@ pub(crate) async fn authenticate_tcp_stream(
         };
         // A viewer is silent until it has the answer. If anything can be read before, the peer has
         // left, or it sends what nobody reads and the kernel would have to keep.
-        let mut surplus = [0];
         let granted = tokio::select! {
             biased;
-            _ = stream.peek(&mut surplus) => bail!("The peer did not wait for the answer"),
+            _ = anything_to_read(&stream) => bail!("The peer did not wait for the answer"),
             granted = stranger.turn(guesser) => granted,
         };
         if !granted {
@@ -938,6 +930,20 @@ pub(crate) async fn authenticate_tcp_stream(
         Some(stream) => Ok((stream, credential_generation)),
         None => bail!("CPace credential changed before key installation"),
     }
+}
+
+/// Ends when there is something to read, or with the connection, and leaves it unread.
+///
+/// Not `TcpStream::peek`: on Windows, mio asks for a socket's next event only inside its `do_io`, and its
+/// `peek` (1.0.3) goes past it. After a peek that found nothing, no later read of that socket would wake.
+async fn anything_to_read(stream: &tokio::net::TcpStream) {
+    let mut first = [std::mem::MaybeUninit::uninit()];
+    stream
+        .async_io(tokio::io::Interest::READABLE, || {
+            socket2::SockRef::from(stream).peek(&mut first)
+        })
+        .await
+        .ok();
 }
 
 /// Why a connection ended that had to give way (`direct_service::Strangers`).
@@ -1226,8 +1232,6 @@ impl Drop for Server {
         for service in &self.retiring_camera_services {
             service.join();
         }
-        #[cfg(target_os = "linux")]
-        wayland::clear();
     }
 }
 
@@ -1712,5 +1716,43 @@ mod stranger_tests {
         assert!(!matches!(ended.await.unwrap(), Ok(1..)));
         assert!(connection.await.unwrap().is_err());
         assert_eq!(strangers.count(), 0);
+    }
+}
+
+#[cfg(test)]
+mod early_look_tests {
+    use super::*;
+    use hbb_common::tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// The order of a login: read the greeting, look whether the viewer waits, answer, read the proof.
+    #[tokio::test]
+    async fn a_read_wakes_after_a_look_that_found_nothing() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut viewer = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut buffer = [0; 64];
+
+        viewer.write_all(b"greeting").await.unwrap();
+        assert_eq!(stream.read(&mut buffer).await.unwrap(), 8);
+        hbb_common::timeout(100, anything_to_read(&stream))
+            .await
+            .expect_err("nothing was sent yet");
+        stream.write_all(b"answer").await.unwrap();
+        viewer.read_exact(&mut buffer[..6]).await.unwrap();
+        viewer.write_all(b"proof").await.unwrap();
+        let read = hbb_common::timeout(3000, stream.read(&mut buffer)).await;
+        assert_eq!(read.expect("the read never woke").unwrap(), 5);
+
+        viewer.write_all(b"surplus").await.unwrap();
+        hbb_common::timeout(3000, anything_to_read(&stream))
+            .await
+            .expect("something is there");
+        assert_eq!(stream.read(&mut buffer).await.unwrap(), 7);
+        drop(viewer);
+        hbb_common::timeout(3000, anything_to_read(&stream))
+            .await
+            .expect("the end of the connection counts too");
     }
 }

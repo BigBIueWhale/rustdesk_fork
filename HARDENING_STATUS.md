@@ -22,7 +22,7 @@ yet, and nobody has tried a current one on macOS or iOS.
 | System | Being controlled | As viewer | What exists |
 | --- | --- | --- | --- |
 | Linux, x86_64, Xorg | used | used | A Debian package. Two builds from the same source are equal. |
-| Linux, Wayland | does not work | read | No capture and no input of a Wayland desktop. |
+| Linux, Wayland | used with GNOME 48 in a virtual machine | read | In the same package. Never tried with a real graphics card. See "Linux". |
 | Windows, x86_64 | compiled (type check of the Rust code) | the same | No linked program, no installer. A Windows for tests is installed. |
 | Android, arm64 | used in an emulator (x86_64) | the same | An app with a test signature. Two builds from the same source are equal. Not yet on a real phone. |
 | macOS | read | read | The source is kept in step. No computer to build it on. |
@@ -47,14 +47,23 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
   Ctrl+C, fast typing, and Korean with its input method
 - a folder of 20,000 files opened over 800 kbit/s, a home folder with odd names sent to an SMB drive and to a FAT stick
 - a photo of 42 MB pasted right after it was copied, and Esc while a larger one was on its way
+- the installed service: a fresh installation, updates over the running one and inside the RustDesk terminal, a restart, login and
+  logout, another user, a text console and back, a killed and a stopped server process, a crash of the service, a password that is
+  changed or removed during a session, and damaged, empty and missing settings
+- copies of 4,000 small files and a large one in both directions at once: with 50 seconds without a network, a closed window, a killed
+  viewer and a killed server process in the middle; a file that is edited and a copy that is cancelled meanwhile; a stick that fills up
+- a video while every processor of the remote computer is busy: 0.2 seconds behind, 0.7 at worst
+- typing with US, German, Hebrew and Russian layouts on either side, with AltGr, dead keys, the lock keys, held modifiers and
+  shortcuts, in all three keyboard modes, and Ctrl+C in the terminal with each layout
+- the viewer's own pointer on the remote screen
 - five wrong passwords, the pause after them, and a viewer that knows the password during that pause
 - a second and a third monitor, plugged in and out
 
 What was found there and is still wrong:
 
+- While a text console is in front on the remote computer, its picture is black, without a word.
 
-Corrected since, and not used again yet: every tab after the first in a session window stayed black, and the list of suggestions
-covered the Connect button.
+Corrected since, and not used again yet: the list of suggestions covered the Connect button.
 
 An earlier build of this year ran longer in test computers, with Linux on both sides:
 
@@ -180,11 +189,15 @@ while input still worked is corrected: it needed a slow viewer without texture r
 focus. What is typed into another window stays there. Touch screens and viewers inside of a virtual machine work. View-only
 sessions take no keys.
 
+- Mode "map", the default, presses the same keys there: what appears depends on the layout of the remote computer. "Translate" and
+  "legacy" send the characters, for computers with different layouts. In "map", the remote Caps Lock follows the viewer's.
+
 **Open.**
 
 - On Windows and macOS the same rule is written but only type-checked or read. If the new window reports first, keys that are
   held down are released on the wrong session.
 - A modifier that is held while the pointer changes between two sessions has to be pressed again.
+- In "legacy", dead keys and AltGr of a layout that the remote computer does not have give wrong characters, as in the original.
 - Once, a test that created several input contexts at the same moment with Debian's `libxdo` ended with a double free. It was not
   explained and did not come back in later runs.
 - On the MATE desktop the grab itself may cause a loop of leave and enter events, as reported upstream. A brake limits it to
@@ -202,14 +215,15 @@ sessions take no keys.
 - A paste that is pressed right after a copy waits for that copy. Nothing else waits.
 - The newest copy wins on every way.
 - On Linux files are pasted through a mount that belongs to the account; root and several accounts at once work.
-- When a folder is copied on Linux, what cannot be read is left out, and the rest can be pasted. Links are followed, except back
-  into a folder that they are in. (tested)
+- When a folder is copied, what cannot be pasted is left out, and the rest arrives. The viewer says on pasting how many files
+  and folders it is, and names the first. Links follow the same rule as in a file transfer. (tested on Linux; the list on
+  Windows has the same code, but has not been run there)
 
 **Open.**
 
 - Pictures above 32 MiB, large texts and thousands of files between Windows and Linux: never used.
-- Nobody is told what was left out of a copied folder; only the log says it.
-- A path of more than 260 characters inside of a copied folder is cut (`as_bin` in `libs/clipboard/src/platform/unix/local_file.rs`).
+- A path of more than 259 characters inside of a copied folder cannot be pasted; it is left out and named. The format of the
+  list is that of Windows and has no more room. The file transfer has no such limit.
 - **First: a controlled phone does not send its own clipboard.** Android shows it only to the app in front. A way that needs
   nobody at the phone: when the peer asks, the accessibility service opens an invisible Activity for a moment and reads it.
 - The iOS viewer gets text only.
@@ -250,6 +264,10 @@ sessions take no keys.
 - A name that the receiving system does not allow is changed, also in a paste: `12:30.log` becomes `12_30.log`. Files that
   would then share a name are numbered. The job list says at the end what was changed. Only a name that leaves the chosen
   folder ends the item. (tested on Linux for both systems, not yet used)
+- A drive that refuses names although the system does not, such as a stick with FAT on Linux or Android, gets the names that
+  Windows would get, and `README` beside `readme` is numbered there. (tested, not yet used)
+- A link inside of a folder brings the file or the folder that it leads to, wherever that is. A folder is copied once: a link to
+  one that is copied anyway, or that leads back up or nowhere, is named at the end. (tested, not yet used)
 - Large folders are sorted by name, date, type or size without a pause. The newest and the largest come first. (tested)
 
 **Open.**
@@ -259,9 +277,6 @@ sessions take no keys.
 - If the receiving computer has an older version, a file that goes on in its middle can replace one that appeared there
   meanwhile. That version does not tell that there is one.
 - A transfer that is cancelled while there is no connection leaves its unfinished file for up to 14 days.
-- Links inside of a folder are not sent, and nothing says so. The report at the end should count them.
-- A stick or network drive on a Linux computer can refuse names such as `12:30.log`. These files are left out and named. They
-  should get another name, as on Windows.
 - A Windows host refuses a fifth folder listing at the same time (`src/ui_cm_interface.rs`).
 - File names from the other computer are shown as they are. Characters that turn the direction of writing can disguise the ending of
   a name.
@@ -357,12 +372,28 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   be inspected by programs of the desktop's account. (tested; logins also while another account floods an installed service)
 - An update does not interrupt itself, also when it is started in the RustDesk terminal and the connection breaks. A service
   that was running runs again afterwards. (tested with the real `dpkg`, `apt` and systemd; used)
+- Wayland: picture, pointer, keys and text at the login screen, on the desktop and at the lock screen, and text through the clipboard.
+  A dark monitor lights up when somebody connects. Without any monitor, one connector of the graphics card pretends to have one while a
+  viewer is there. Two small processes read the picture from the kernel and type through it, each with one right of root and a short
+  list of system calls, and only while their session is on display. A key brings the desktop back from an empty text console. (used with
+  GNOME 48 on Debian 13 in a virtual machine)
+- The package can be removed and installed again, and the service runs as before. (used)
 - An administrator's own unit, a mask or another service manager (SysV, OpenRC, runit) stays untouched. The templates for
   these managers are in the package. (OpenRC ran in an earlier build, the others not)
 
 **Open.**
 
 - A settings *file* that is itself a link is still refused; a linked folder on the way to it is followed.
+- **First, Wayland:** real graphics cards. Their buffers have layouts of their own, which the card itself has to turn into a picture
+  (`libs/screen/src/gpu.rs`), in a process of its own. That has only been tried with a driver that computes on the processor. If it fails,
+  the viewer and the log say which card, driver and format it was.
+- Wayland, not tried yet: several monitors, a turned or scaled one, changing the resolution, pulling a monitor out during a session, files
+  through the clipboard, GNOME 46 and 50, KDE.
+- Wayland: letters that the keyboard layout of the desktop lacks are left out.
+- Wayland: a monitor that is switched on while a viewer is connected, at the socket that pretends to have one, shows 1920x1080 until half a
+  minute after the viewer has left.
+- At a login screen, on X11 and on Wayland, a terminal has only the rights of the account of the login screen, and files wait until somebody
+  has logged in. As root, the server would read data of the programs of that account with large libraries.
 - Hiding the wallpaper works by tests only, on GNOME and Xfce. After a crash it stays hidden until the next session.
 - A program of the desktop's own account can occupy the places of the settings sockets. That does not affect a login.
 - When a desktop ends, another account can take the number of its X display. Until the service notices, within a second or
@@ -602,7 +633,6 @@ if it does not make the program much larger or easier to attack.
 
 | Function | Decision |
 | --- | --- |
-| Controlling a Linux computer with Wayland | Back, through the portal of the desktop. Large. |
 | A Windows computer without a monitor shows nothing | Back: ship the signed driver and use it only when there is no display. |
 | IPv6, for host and viewer | Back |
 | A port of one's own, set by an administrator | Back. Today a program that takes 21118 first locks the owner out. |

@@ -816,11 +816,7 @@ class FileController {
         final opening = _openDirectoryPath(dir,
             isBack: true, expectedSessionId: expectedSessionId, quiet: true);
         final openings = _openings;
-        // The saved folder can be on a drive that no longer answers.
-        if (await opening.timeout(const Duration(seconds: 5),
-            onTimeout: () => false)) {
-          return true;
-        }
+        if (await opening) return true;
         if (!_isCurrentSession(expectedSessionId)) return false;
         // The user has chosen a folder meanwhile.
         if (openings != _openings) return true;

@@ -2,47 +2,33 @@ use super::descriptors;
 use crate::direct_service::{door, public_address};
 use hbb_common::libc;
 use std::{
-    fs::File,
     io,
     net::TcpListener,
     os::{
-        fd::{AsFd, AsRawFd},
+        fd::{AsFd, FromRawFd},
         linux::net::SocketAddrExt,
         unix::{
             ffi::OsStrExt,
             net::{SocketAddr, UnixDatagram},
         },
     },
-    sync::atomic::{AtomicBool, Ordering},
 };
 
-static PORT_WAITS: AtomicBool = AtomicBool::new(false);
-
 /// systemd keeps the public port open while the service starts again, and passes it as the first
-/// descriptor after the usual three. The service closes everything but those three before it does
-/// anything else, so the port takes the place of the standard input meanwhile.
-pub fn put_stored_port_aside() {
+/// descriptor after the usual three.
+pub fn stored_port() -> Option<libc::c_int> {
     let is = |name, value: &str| std::env::var(name).is_ok_and(|found| found == value);
-    if !is("LISTEN_PID", &std::process::id().to_string()) || !is("LISTEN_FDS", "1") {
-        return;
-    }
-    const FIRST: libc::c_int = libc::STDERR_FILENO + 1;
-    if unsafe { libc::dup2(FIRST, libc::STDIN_FILENO) } == libc::STDIN_FILENO {
-        PORT_WAITS.store(true, Ordering::Relaxed);
-    }
+    (is("LISTEN_PID", &std::process::id().to_string()) && is("LISTEN_FDS", "1"))
+        .then_some(libc::STDERR_FILENO + 1)
 }
 
-/// The port that systemd has kept, if there is one and it is the right one.
+/// The port that systemd has kept, if there is one and it is the right one. Only for the start.
 pub(super) fn take_stored_port() -> io::Result<Option<TcpListener>> {
-    if !PORT_WAITS.swap(false, Ordering::Relaxed) {
+    let Some(stored) = stored_port() else {
         return Ok(None);
-    }
-    let port = io::stdin().as_fd().try_clone_to_owned()?;
-    let null = File::open("/dev/null")?;
-    if unsafe { libc::dup2(null.as_raw_fd(), libc::STDIN_FILENO) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let port = TcpListener::from(port);
+    };
+    // The programs that the service starts would inherit what systemd passes, but not a copy.
+    let port = unsafe { TcpListener::from_raw_fd(stored) }.try_clone()?;
     if port.local_addr()? != public_address() {
         return Err(io::ErrorKind::AddrNotAvailable.into());
     }

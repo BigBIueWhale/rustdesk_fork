@@ -219,6 +219,12 @@ class _RemotePageState extends State<RemotePage>
       // and let OS to handle events instead.
       _rawKeyFocusNode.unfocus();
     }
+    // The pointer may stay in the picture while the user types into another window.
+    // On Linux the grab thread asks X11 for the focus.
+    if (isMacOS) {
+      _isWindowBlur = true;
+      _ffi.inputModel.enterOrLeave(false);
+    }
     stateGlobal.isFocused.value = false;
 
     // When window loses focus, temporarily release relative mouse mode constraints
@@ -237,6 +243,7 @@ class _RemotePageState extends State<RemotePage>
     if (isWindows) {
       _isWindowBlur = false;
     }
+    if (isMacOS) _takeKeyboardAfterBlur();
     stateGlobal.isFocused.value = true;
 
     // Restore relative mouse mode constraints when window regains focus.
@@ -244,6 +251,12 @@ class _RemotePageState extends State<RemotePage>
       _rawKeyFocusNode.requestFocus();
       _ffi.inputModel.onWindowFocus();
     }
+  }
+
+  void _takeKeyboardAfterBlur() {
+    if (!_isWindowBlur) return;
+    _isWindowBlur = false;
+    if (_cursorOverImage.value) _ffi.inputModel.enterOrLeave(true);
   }
 
   @override
@@ -372,7 +385,9 @@ class _RemotePageState extends State<RemotePage>
     // The framework does not await State.dispose(), so keep the ordering inside
     // this continuation: exact textures retire before the native UI session.
     final textureDisposal = _ffi.textureModel.dispose();
-    if (closeSession) {
+    // On Linux also when the page only moves to another window: a picture that is removed
+    // reports no pointer exit, and the session would keep the grabbed keyboard.
+    if (closeSession || isLinux) {
       // ensure we leave this session, this is a double check
       _ffi.inputModel.enterOrLeave(false);
     }
@@ -603,7 +618,8 @@ class _RemotePageState extends State<RemotePage>
       if (!_rawKeyFocusNode.hasFocus) {
         _rawKeyFocusNode.requestFocus();
       }
-      _ffi.inputModel.enterOrLeave(true);
+      _ffi.inputModel.pointerInPicture(evt);
+      if (!_isWindowBlur) _ffi.inputModel.enterOrLeave(true);
     }
   }
 
@@ -649,6 +665,8 @@ class _RemotePageState extends State<RemotePage>
     return RawPointerMouseRegion(
       onEnter: onEnter,
       onExit: onExit,
+      // Only the picture itself has these listeners.
+      onPointer: onEnter == null ? null : _ffi.inputModel.pointerInPicture,
       onPointerDown: (event) {
         // A double check for blur status.
         // Note: If there's an `onPointerDown` event is triggered, `_isWindowBlur` is expected being false.
@@ -657,6 +675,7 @@ class _RemotePageState extends State<RemotePage>
         if (_isWindowBlur) {
           debugPrint(
               "Unexpected status: onPointerDown is triggered while the remote window is in blur status");
+          if (isMacOS) _takeKeyboardAfterBlur();
           _isWindowBlur = false;
         }
         // The presentation owner may also be suspended by minimize even when the separate

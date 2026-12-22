@@ -373,18 +373,11 @@ impl fuser::Filesystem for FuseServer {
             return;
         }
 
-        let children_inodes = &parent_entry.children;
-
-        for inode in children_inodes.iter().copied() {
-            let child = &entries[inode as usize - 1];
-            let entry_name = OsString::from(&child.name);
-
-            if &entry_name.as_os_str() == &name {
-                let ttl = std::time::Duration::new(0, 0);
-                reply.entry(&ttl, &(&child.attributes).into(), generation);
-                log::debug!("fuse: found child");
-                return;
-            }
+        if let Some(child) = parent_entry.child(name, entries) {
+            let ttl = std::time::Duration::new(0, 0);
+            reply.entry(&ttl, &(&child.attributes).into(), generation);
+            log::debug!("fuse: found child");
+            return;
         }
         // error
         reply.error(libc::ENOENT);
@@ -446,26 +439,8 @@ impl fuser::Filesystem for FuseServer {
             return;
         }
 
-        let offset = offset as usize;
-        let mut entries = Vec::new();
-
-        let self_entry = (ino, FileType::Directory, OsString::from("."));
-        entries.push(self_entry);
-
-        if let Some(parent_inode) = entry.parent {
-            entries.push((parent_inode, FileType::Directory, OsString::from("..")));
-        }
-
-        for inode in entry.children.iter().copied() {
-            let child = &files[inode as usize - 1];
-            let kind = child.attributes.kind;
-            let name = OsString::from(&child.name);
-            let child_entry = (inode, kind, name.to_owned());
-            entries.push(child_entry);
-        }
-
-        for (i, entry) in entries.into_iter().enumerate().skip(offset) {
-            if reply.add(entry.0, i as i64 + 1, entry.1.into(), entry.2) {
+        for (next, inode, kind, name) in entry.list(files, offset as usize) {
+            if reply.add(inode, next as i64, kind.into(), name) {
                 break;
             }
         }
@@ -733,6 +708,8 @@ struct FuseNode {
     pub attributes: InodeAttributes,
     /// children inodes
     pub children: Vec<Inode>,
+    /// The children by name. A copied folder can have tens of thousands.
+    names: HashMap<String, Inode>,
 
     /// marked gc
     pub file_handlers: FileHandles,
@@ -751,6 +728,7 @@ impl FuseNode {
             parent: None,
             attributes: InodeAttributes::from_description(inode, desc),
             children: Vec::new(),
+            names: HashMap::new(),
             file_handlers: FileHandles::new(),
         }
     }
@@ -763,6 +741,7 @@ impl FuseNode {
             parent: None,
             attributes: InodeAttributes::new_root(),
             children: Vec::new(),
+            names: HashMap::new(),
             file_handlers: FileHandles::new(),
         }
     }
@@ -789,8 +768,36 @@ impl FuseNode {
     }
 
     /// add a child inode
-    fn add_child(&mut self, inode: Inode) {
+    fn add_child(&mut self, inode: Inode, name: &str) {
         self.children.push(inode);
+        self.names.entry(name.to_owned()).or_insert(inode);
+    }
+
+    fn child<'a>(&self, name: &std::ffi::OsStr, nodes: &'a [FuseNode]) -> Option<&'a FuseNode> {
+        let inode = self.names.get(name.to_str()?)?;
+        nodes.get(*inode as usize - 1)
+    }
+
+    /// The entries of this directory from `offset` on. Each comes with the offset of the next one.
+    fn list<'a>(
+        &'a self,
+        nodes: &'a [FuseNode],
+        offset: usize,
+    ) -> impl Iterator<Item = (usize, Inode, FileType, &'a str)> + 'a {
+        let dots = [Some((self.attributes.inode, ".")), self.parent.map(|parent| (parent, ".."))];
+        let dots: Vec<_> = dots.into_iter().flatten().collect();
+        // A folder is listed in many small pieces, so none may begin at the start again.
+        let children = &self.children[self.children.len().min(offset.saturating_sub(dots.len()))..];
+        let first_child = offset.max(dots.len());
+        let children = children.iter().enumerate().map(move |(index, inode)| {
+            let child = &nodes[*inode as usize - 1];
+            (first_child + index + 1, *inode, child.attributes.kind, child.name.as_str())
+        });
+        dots.into_iter()
+            .enumerate()
+            .skip(offset)
+            .map(|(index, (inode, name))| (index + 1, inode, FileType::Directory, name))
+            .chain(children)
     }
 
     /// calculate the file tree from a pre-ordered file list
@@ -820,8 +827,6 @@ impl FuseNode {
                     FUSE_ROOT_ID
                 }
             };
-            tree_list[parent_inode as usize - 1].add_child(inode);
-
             let base_name = name.file_name().ok_or_else(|| {
                 let err = std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
@@ -843,6 +848,7 @@ impl FuseNode {
 
             let mut fuse_node = FuseNode::from_description(inode, desc);
             fuse_node.parent = Some(parent_inode);
+            tree_list[parent_inode as usize - 1].add_child(inode, &fuse_node.name);
             tree_list.push(fuse_node);
         }
         Ok(tree_list)
@@ -1070,6 +1076,46 @@ mod fuse_test {
         for (idx, node) in tree_list.iter().skip(1).enumerate() {
             assert_eq!(idx, node.index)
         }
+    }
+
+    /// Every file of a folder is looked up, and the folder is listed in pieces of about a hundred.
+    #[test]
+    fn a_folder_with_very_many_files_is_quick() {
+        const FILES: usize = 60_000;
+        let mut files = vec![desc_gen("folder", FileType::Directory)];
+        files.extend((0..FILES).map(|index| desc_gen(&format!("folder/{index}"), FileType::File)));
+        files.push(desc_gen("beside", FileType::File));
+        let nodes = FuseNode::build_tree(files).unwrap();
+        let started = std::time::Instant::now();
+        let folder = nodes[0].child("folder".as_ref(), &nodes).unwrap();
+        for index in 0..FILES {
+            let name = index.to_string();
+            let file = folder.child(name.as_ref(), &nodes).unwrap();
+            assert_eq!((&file.name, file.index), (&name, index + 1));
+        }
+        assert!(folder.child("beside".as_ref(), &nodes).is_none());
+
+        let mut names = Vec::new();
+        let mut offset = 0;
+        loop {
+            let piece: Vec<_> = folder.list(&nodes, offset).take(97).collect();
+            let Some((next, ..)) = piece.last() else { break };
+            assert_eq!(*next, offset + piece.len());
+            offset = *next;
+            names.extend(piece.iter().map(|(_, inode, _, name)| (*inode, name.to_string())));
+        }
+        // It takes minutes if each step goes through the whole folder.
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        assert_eq!(names.len(), FILES + 2);
+        assert_eq!(names[..2], [(2, ".".to_owned()), (1, "..".to_owned())]);
+        assert!(names[2..].iter().enumerate().all(|(index, (inode, name))| {
+            *inode == index as u64 + 3 && *name == index.to_string()
+        }));
+
+        let root: Vec<_> = nodes[0].list(&nodes, 0).map(|(next, _, _, name)| (next, name)).collect();
+        assert_eq!(root, [(1, "."), (2, "folder"), (3, "beside")]);
+        assert_eq!(nodes[0].list(&nodes, 1).count(), 2);
+        assert_eq!(nodes[0].list(&nodes, 99).count(), 0);
     }
 
     fn build_single_file(prefix: &str) {

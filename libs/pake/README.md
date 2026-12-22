@@ -240,12 +240,10 @@ returns and timeouts:
 * **R-A10 — fork KAT anchor B:** a 32-byte production sid, driven through the
   full `Initiator`/`Responder` R-P14a state machine end to end.
 
-These run inside the pinned verifier container as
-`cargo test -p pake -p cpace_it` and are gated by `scripts/verify.sh`, so a
-construction regression fails CI. The broader
+These run with `scripts/fast pake lib -` and the tests of `cpace_it`. The broader
 adversarial suite — replay/reorder/duplicate first frame, oversize pre-PAKE
 frame, wrong-password refusal, identical-key refusal — lives
-in the integration `cpace_it` tests and is likewise gated.
+in the integration `cpace_it` tests.
 
 ---
 

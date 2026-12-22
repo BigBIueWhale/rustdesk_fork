@@ -44,12 +44,14 @@ pub enum PathError {
     Outside,
 }
 
-/// Escaped, because a supplied name can contain text that rearranges the message around it.
+/// Escaped, because a supplied name can contain text that rearranges the message around it. A backslash and
+/// quotation marks do not, and are shown as they are.
 fn reported(name: &str) -> String {
-    name.chars()
-        .take(MAX_REPORTED_CHARS)
-        .flat_map(char::escape_debug)
-        .collect()
+    let mut shown = String::new();
+    for c in name.chars().take(MAX_REPORTED_CHARS) {
+        if matches!(c, '\\' | '\'' | '"') { shown.push(c) } else { shown.extend(c.escape_debug()) }
+    }
+    shown
 }
 
 impl PathStyle {

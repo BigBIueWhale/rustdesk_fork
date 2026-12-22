@@ -263,12 +263,18 @@ sessions take no keys.
 - When a folder is copied, what cannot be pasted is left out, and the rest arrives. The viewer says on pasting how many files
   and folders it is, and names the first. Links follow the same rule as in a file transfer. (tested on Linux; the list on
   Windows has the same code, but has not been run there)
+- Pasted names stay as they are between Linux computers, also `a\b`. On Windows, what it cannot store is changed, for files and
+  folders: `a\b` becomes `a_b`, and `README` beside `readme` is numbered. The viewer says how many names it is, with an example.
+  (tested on Linux; the notice has not been seen on Windows)
 
 **Open.**
 
 - Pictures above 32 MiB, large texts and thousands of files between Windows and Linux: never used.
 - A path of more than 259 characters inside of a copied folder cannot be pasted; it is left out and named. The format of the
   list is that of Windows and has no more room. The file transfer has no such limit.
+- On Linux, a copied file or folder with `%`, `#` or `?` in its own name may not be found on pasting: `encode_path_to_uri` in
+  `libs/arboard/src/platform/linux/url.rs` leaves these characters as they are. Read in the code, not seen. What is inside of a
+  folder is not affected.
 - What was copied on a controlled computer or phone before the login does not come to the viewer. The host only reports
   what is copied from then on, and the clip that the viewer brings replaces the older one.
 - A controlled phone sends its clipboard only while Input Control is on and the screen is unlocked. Pictures stay on it.

@@ -10022,9 +10022,9 @@ grep -qF 'cleartextTrafficPermitted="false"' flutter/android/app/src/main/res/xm
 python3 -c 'import ast, pathlib; ast.parse(pathlib.Path("scripts/verify-android-apk-manifest.py").read_text(encoding="utf-8"))' || android_manifest_hardening="$android_manifest_hardening apk-manifest-helper-syntax"
 grep -qF 'verify-android-apk-manifest.py' scripts/build-android.sh || android_manifest_hardening="$android_manifest_hardening build-android-helper-call"
 grep -qF -- '--aapt2 /online/android-sdk/build-tools/' scripts/build-android.sh || android_manifest_hardening="$android_manifest_hardening build-android-aapt2"
-grep -qF 'ANDROID_MIN_SDK="24"' scripts/pins.env || android_manifest_hardening="$android_manifest_hardening min-sdk-pin"
-grep -qE 'minSdkVersion[[:space:]]+24\b' flutter/android/app/build.gradle || android_manifest_hardening="$android_manifest_hardening min-sdk-gradle"
-grep -qF 'MIN_SDK_VERSION = 24' scripts/verify-android-apk-manifest.py || android_manifest_hardening="$android_manifest_hardening min-sdk-helper"
+grep -qF 'ANDROID_MIN_SDK="30"' scripts/pins.env || android_manifest_hardening="$android_manifest_hardening min-sdk-pin"
+grep -qE 'minSdkVersion[[:space:]]+30\b' flutter/android/app/build.gradle || android_manifest_hardening="$android_manifest_hardening min-sdk-gradle"
+grep -qF 'MIN_SDK_VERSION = 30' scripts/verify-android-apk-manifest.py || android_manifest_hardening="$android_manifest_hardening min-sdk-helper"
 grep -qF -- '--env ANDROID_MIN_SDK="$ANDROID_MIN_SDK"' scripts/build-android.sh || android_manifest_hardening="$android_manifest_hardening min-sdk-container-env"
 grep -qF -- '--min-sdk-version "$ANDROID_MIN_SDK"' scripts/build-android.sh || android_manifest_hardening="$android_manifest_hardening min-sdk-sign"
 grep -qF -- '--v1-signing-enabled false' scripts/build-android.sh || android_manifest_hardening="$android_manifest_hardening v1-disabled"
@@ -10820,7 +10820,7 @@ activity, service, dart, rust, flutter_ffi, model, start_queue, stream_finality,
 )
 
 on_create = activity[activity.index("override fun onCreate("):activity.index("override fun onDestroy()")]
-activity_destroy = activity[activity.index("override fun onDestroy()"):activity.index("private fun bindMainService(")]
+activity_destroy = activity[activity.index("override fun onDestroy()"):activity.index("private fun requestMainServiceHealthCheck(")]
 on_stop = activity[activity.index("override fun onStop()"):activity.index("override fun onStart()")]
 on_start = activity[activity.index("override fun onStart()"):]
 task_removed = service[service.index("override fun onTaskRemoved("):service.index("private var isHalfScale")]
@@ -13227,7 +13227,6 @@ generation_start_block=$(sed -n '/private fun initializeControlledServiceGenerat
 generation_retirement_block=$(sed -n '/private fun retireControlledServiceGeneration/,/override fun onCreate()/p' "$r_s14_kt")
 on_create_block=$(sed -n '/override fun onCreate()/,/override fun onDestroy()/p' "$r_s14_kt")
 update_voice_block=$(sed -n '/"update_voice_call_state" -> {/,/            else -> {/p' "$r_s14_kt")
-activity_destroy_block=$(sed -n '/override fun onDestroy()/,/private fun bindMainService/p' "$r_s14_activity_kt")
 activity_stop_block=$(sed -n '/"stop_service" -> {/,/"check_permission" -> {/p' "$r_s14_activity_kt")
 printf '%s\n' "$on_destroy_block" | grep -qF 'releaseControlledConnectionResources()' || r_s14_missing="$r_s14_missing onDestroy-no-exact-owner-teardown"
 printf '%s\n' "$on_destroy_block" | grep -qF 'retireControlledServiceGeneration(generation, "MainService destruction")' || r_s14_missing="$r_s14_missing onDestroy-stop-not-generation-bound"
@@ -13235,8 +13234,8 @@ printf '%s\n' "$on_destroy_block" | grep -qF 'FFI.releaseService(this)' || r_s14
 grep -qF 'fun destroy()' "$r_s14_kt" && r_s14_missing="$r_s14_missing duplicate-service-destroy-path"
 grep -qF 'stopSelf(' "$r_s14_kt" && r_s14_missing="$r_s14_missing bound-service-stopSelf-path"
 printf '%s\n' "$activity_stop_block" | grep -qF 'stopService(Intent(this, MainService::class.java))' || r_s14_missing="$r_s14_missing activity-no-platform-service-stop"
-printf '%s\n' "$activity_stop_block" | grep -qF 'val unbound = unbindMainService()' || r_s14_missing="$r_s14_missing activity-stop-retains-auto-create-binding"
-printf '%s\n' "$activity_destroy_block" | grep -qF 'unbindMainService()' || r_s14_missing="$r_s14_missing activity-destroy-retains-service-binding"
+grep -qE 'bindService\(|BIND_AUTO_CREATE' "$r_s14_activity_kt" && r_s14_missing="$r_s14_missing activity-binds-service"
+grep -qF 'override fun onBind(intent: Intent): IBinder? = null' "$r_s14_kt" || r_s14_missing="$r_s14_missing service-accepts-bindings"
 printf '%s\n' "$resource_release_block" | grep -qF 'acceptingControlledConnections = false' || r_s14_missing="$r_s14_missing teardown-does-not-close-resource-admission"
 printf '%s\n' "$resource_release_block" | grep -qF 'controlledCaptureOwners.clear()' || r_s14_missing="$r_s14_missing teardown-retains-capture-owners"
 printf '%s\n' "$resource_release_block" | grep -qF 'InputService.ctx?.retireServiceGeneration(nativeServerGeneration)' || r_s14_missing="$r_s14_missing teardown-retains-input-generation"
@@ -13400,10 +13399,6 @@ grep -qF 'activeGeneration != null || generation <= greatestGeneration' "$r_s14_
 grep -qF 'private val statusOwner = MainServiceStatusOwner()' "$r_s14_kt" || r_s14_missing="$r_s14_missing private-service-status-owner"
 grep -qF 'if (!statusOwner.begin(generation))' "$r_s14_kt" || r_s14_missing="$r_s14_missing exact-service-status-begin"
 grep -qF 'statusOwner.retireOrConfirmInactive(retirement.generation)' "$r_s14_kt" || r_s14_missing="$r_s14_missing exact-service-status-retirement"
-grep -qF 'if (MainService.currentStatus() != null)' "$r_s14_activity_kt" || r_s14_missing="$r_s14_missing passive-service-status-observation"
-grep -qF 'bindMainService(createIfNeeded = false)' "$r_s14_activity_kt" || r_s14_missing="$r_s14_missing passive-service-bind-auto-creates"
-grep -qF 'val flags = if (createIfNeeded) Context.BIND_AUTO_CREATE else 0' "$r_s14_activity_kt" || r_s14_missing="$r_s14_missing service-bind-flags-not-explicit"
-[ "$(grep -cF 'Context.BIND_AUTO_CREATE' "$r_s14_activity_kt")" -eq 1 ] || r_s14_missing="$r_s14_missing service-auto-create-not-single-path"
 grep -qF 'let Some(generation) = scrap::android::bind_main_service_generation(' "$r_s14_flutter_ffi" || r_s14_missing="$r_s14_missing listener-callback-generation-not-exact-object-bound"
 grep -qF 'crate::direct_service::android_begin_generation,' "$r_s14_flutter_ffi" || r_s14_missing="$r_s14_missing listener-generation-not-object-authorized-before-allocation"
 grep -qF 'android_activate_generation(generation)' "$r_s14_flutter_ffi" || r_s14_missing="$r_s14_missing reserved-listener-generation-not-explicitly-activated"

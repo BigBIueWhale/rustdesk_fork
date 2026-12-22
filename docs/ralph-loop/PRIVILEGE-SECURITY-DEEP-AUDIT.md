@@ -154837,9 +154837,32 @@ gave it no affinity either. Android then kept an older card with a different bas
 | Started for a result, `CLEAR_TASK`, `MULTIPLE_TASK` | By another app | Reaches `LaunchActivity` only |
 | Card from before the update | Icon | Removed, because the affinity is unchanged |
 
-Android 11 and 12 skip the removal for a few seconds after a quick switch between apps
-(`mFreezeTaskListReordering`). A leftover card can then still start a second instance; the later versions do
-not. Below Android 11 the affinity is not scoped to our uid, as before; the decided minimum of 11 ends that.
+The affinity is scoped to our uid from Android 11, the minimum version. A card that a third-party launcher or a
+link had made before the update starts with that app's uid, which may not open `MainActivity` any more.
+
+**A second instance is harmless.** Android 11 and 12 skip the removal of the old card for a few seconds after a
+quick switch between apps (`mFreezeTaskListReordering`), and that card can then start a second instance.
+
+- `MainActivity` keeps the running instance. A new one counts as second only if that one is neither finishing nor
+  destroyed and its task still exists. Otherwise a start right after Back or a swipe would close itself.
+- `super.onCreate` cannot be skipped, and it starts Dart: `setUpFlutterEngine` calls `createAndRunEngine`, which
+  calls `executeDartEntrypoint` (3.24.5 and 3.47.9). Dart would register its event stream with the Rust library
+  and so take it from the running instance. `provideFlutterEngine` therefore returns an engine that nothing runs.
+  The other start, `doInitialFlutterViewRun`, belongs to `onStart`. `handleStartActivity` skips that call once
+  `finish` has succeeded in `onCreate` (AOSP 11, 14 and 16). `finishActivity` refuses only the last task of a
+  pinned screen, where no card can be tapped, and on behalf of a test's activity controller.
+- `configureFlutterEngine` returns before it registers plugins or replaces the channel, no session owner is
+  created, and `shouldDestroyEngineWithHost` retires the unused engine.
+- The second one brings the task of the first to the front instead of starting `MainActivity` again, which could
+  loop. It then removes its own task. Android reports that removal to the service with the same component as a
+  swiped card, so `onTaskRemoved` now asks whether the task of the running instance still exists. Recents drops a
+  removed task before it sends the report (`cleanUpRemovedTask`, `trimInactiveRecentTasks`).
+
+**The service is started, never bound.** The binding had two uses: a cancelled notification, which needs no
+service object, and an unused permission query. `onBind` returns null, so the service exists exactly between a
+start and Stop, and `stopService` destroys it. The orders that involved a binding no longer exist: a second or
+recreated Activity, a cancelled prompt and task removal neither create nor retain it. A Stop while no service
+runs reports "Failed". The page also offers Stop when only the port is open, which means a failed cleanup.
 
 **Links.** Android gives a recreated Activity its first Intent again, and `uni_links` read the link from it
 again. `MainActivity` now drops it when there is a saved state or `FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`. A link
@@ -154854,7 +154877,7 @@ that arrives while the Activity is destroyed is not lost: it is delivered to the
 - The prompt that the service opens now has its own task, which is excluded from Recents. Android trims such a
   task once it is behind the home screen (`RecentTasks.isTrimmable`), and a trimmed task that still exists is
   reported to the service (`onRecentTaskRemoved`, `cleanUpServices`). `onTaskRemoved` would have ended the
-  viewer sessions of a merely stopped `MainActivity`. It now checks the root component.
+  viewer sessions of a merely stopped `MainActivity`; it checks whose task is gone.
 
 **Restart after a crash: `START_NOT_STICKY` stays, and the gap stays open.** Without consent a restarted service
 could safely offer exactly what it offers after a boot, the password-gated listener. R-D7a forbids it, for two
@@ -154866,3 +154889,41 @@ access, and nobody is told. `HARDENING_STATUS.md` records that as open, with a p
 
 **Limits.** Any app can still bring RustDesk to the front or show the confirmation for a link; it cannot answer
 it. Nothing here was compiled or run on a device. `HARDENING_STATUS.md` lists the emulator checks.
+
+## 2026-12-22 — Android permission requests without XXPermissions
+
+The app used the JitPack library `com.github.getActivity:XXPermissions` for one question and one request
+(`common.kt`, `BootReceiver.kt`, `MainActivity.kt` at `cb85257e`). `isPermissionGranted` and
+`MainActivity.requestPermission` replace it. Runtime permissions use `requestPermissions`; all-files access and
+the battery exemption use their system screens through `startActivityForResult`.
+
+**Ownership.** One request is open per Activity instance, and it holds the UUID that Dart gave it. The answer
+goes to the channel of that instance, not to the process-wide `flutterMethodChannel` as before, and `onDestroy`
+drops the request. Dart accepts an answer only for its current UUID. `performResumeActivity` delivers pending
+results before `onResume` (AOSP 11 and 14), so a request cannot be open while the person uses the app.
+
+**Result.** The answer is always the state of the permission at that moment. What the screen returned is not
+used, and neither result callback passes it to Flutter, whose plugins would otherwise receive it (R-X6).
+
+| Case | Outcome |
+| --- | --- |
+| Already granted | Answered at once, no screen |
+| Granted now, or refused | The state after the screen closed |
+| Refused for good | Android closes its dialog unseen. For the microphone, which is asked for only on "Grant", the settings page of the app opens instead. Notifications are asked for at every start of sharing, so there a refusal stands |
+| Dialog left with Back | Refused; the first time no settings page opens |
+| Dialog closed by opening the app again | Refused; the result is empty |
+| Granted or withdrawn later in the settings | `ServerPage` reads the states again whenever the app resumes |
+| Left open, then granted after 120 seconds | Dart has given up; the late answer has an old UUID, and the resume refreshes the state |
+| Activity recreated | The result reaches an instance without a request and is dropped |
+| Activity finished | Android delivers nothing; the request is gone with its instance |
+| No such system screen | Refused, with a log entry |
+
+Android reports a dialog left with Back like a permanent refusal: denied, and no rationale wanted. A person who
+only left the dialog should not land in the settings at once. The app remembers every refusal until the permission
+is granted, and opens the settings when another one comes without a rationale before or after it. "Grant" thus
+leads somewhere at the second try at the latest, also for a refusal from before this version or a restored
+installation. The cost is that Back opens the settings from the second time on, and after a reset of the
+permission to "ask" every time, until it is granted. A permission withdrawn in the settings of Android 14 is not
+refused for good (`AppPermissionViewModel.kt:800`), so the dialog appears again.
+
+**Limits.** Reasoning over the code and AOSP only. Nothing was compiled or run on a device.

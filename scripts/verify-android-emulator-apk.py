@@ -75,7 +75,7 @@ def certificate(apk: pathlib.Path, apksigner: pathlib.Path, stable: str) -> str:
             "verify",
             "-Werr",
             "--min-sdk-version",
-            "24",
+            "30",
             "--print-certs",
             str(apk),
         ]

@@ -16929,11 +16929,17 @@ sandbox implementation and checker-repair history remain in Git.
 
   One read keeps at most 64 MiB over all formats (`libs/arboard/src/item.rs`), because the receiver refuses a whole
   update above that total (`src/clipboard/limits.rs`). A format that does not fit is left out, the others are sent,
-  and the session goes on. Before, a large image sent as RGBA and PNG could lose the whole update. 64 KiB stay free
-  for items of up to 4 KiB, so that the mark by which RustDesk recognises its own clipboard is always read.
-  Converted text and images are counted before memory for them is requested, and that request may fail. For the one
-  item being read, its unconverted data comes on top, and for a 16-bit image its pixels: each at most twice what
-  the item may keep plus 1 MiB. So arboard holds at most about 260 MiB.
+  and the session goes on. Before, a large image sent as RGBA and PNG could lose the whole update. Files, text and
+  other structured formats are read before RTF and pictures, so that the picture of a copied spreadsheet does not
+  take the room of its cells. Converted text and images are counted before memory for them is requested, and that
+  request may fail. For the one item being read, its unconverted data comes on top, and for a 16-bit image its
+  pixels: each at most twice what the item may keep plus 1 MiB. With 4 MiB for the PNG decoder itself, arboard
+  holds at most about 265 MiB by this calculation; it has not been measured.
+
+  The mark by which RustDesk recognises its own clipboard is read first, and nothing else is read if it is there.
+  If the owner does not answer that request within 4 seconds, nothing is read or sent either: what a peer has put on
+  this clipboard must not go to another peer as the user's own. Programs that never answer a request for a format
+  that they do not have, against the X11 conventions, are therefore not synchronised.
 
   On Linux a read ends after 10 seconds, or when the owner pauses for 1 second (X11) or 4 (Wayland). Without a
   limit were: an owner that never closed its Wayland pipe, or that sent an X11 transfer in small parts. X11 parts
@@ -16942,8 +16948,13 @@ sandbox implementation and checker-repair history remain in Git.
 
   Not bounded: the copy that Windows and macOS make in our process before we see the size, how long their call
   waits for the owner, an X server that does not answer, and the copies that `src/clipboard.rs` makes of the at
-  most 64 MiB afterwards. The viewer reads the clipboard inside its network loop when it connects
-  (`io_loop.rs:3293`), so a stalled owner can delay that session by 10 seconds.
+  most 64 MiB afterwards. On Wayland, wl-clipboard-rs collects the name of every format that the owner offers,
+  without a limit, before ours apply.
+
+  The viewer reads the clipboard inside its network loop when it connects (`io_loop.rs:3293`), and first waits for
+  the lock that its clipboard listener holds during its own two reads. A stalled owner can therefore hold up the
+  session for about 30 seconds, and the host ends a session whose peer is silent for 30 seconds (`expiry_reason` in
+  `connection.rs`). OPEN: that read must leave the network loop.
 
   At `c77e4364` thirty tests of `libs/arboard` pass in the verifier VM, with the Wayland module compiled in. They
   cover the budget, the conversions, hostile X11 owners in simulated time, Unix sockets in place of the Wayland

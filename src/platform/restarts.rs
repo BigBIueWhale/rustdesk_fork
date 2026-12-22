@@ -1,17 +1,20 @@
-//! When the Windows service starts another server child, and when it gives up on one that runs.
+//! When a service starts another server child, and when it gives up on one that runs.
 //!
 //! Nobody sits in front of the computer, so the service tries without an end. The pauses only keep
 //! a child that fails at once from using up the computer.
 
 use std::time::{Duration, Instant};
 
+#[cfg(any(windows, test))]
 const LONGEST_PAUSE: Duration = Duration::from_secs(30);
 /// A child that ran for this long did not fail at its start.
+#[cfg(any(windows, test))]
 const SETTLED: Duration = Duration::from_secs(60);
 /// A child counts as hung after so many signs in a row that did not come, and after some time.
 /// Both are needed: the clock goes on while the computer sleeps.
 const MISSED_SIGNS: u32 = 6;
 
+#[cfg(any(windows, test))]
 #[derive(Default)]
 pub(crate) struct Restarts {
     failures: u32,
@@ -19,8 +22,7 @@ pub(crate) struct Restarts {
     not_before: Option<Instant>,
     /// Whether the network runtime of the child turns. If it does not, nobody can connect.
     pub(crate) network: Silence,
-    /// Whether the local IPC of the child answers. If it does not, sessions may still work, and a
-    /// computer that is short of memory can take long to answer.
+    /// Whether the local IPC of the child answers.
     pub(crate) ipc: Silence,
 }
 
@@ -33,12 +35,14 @@ pub(crate) struct Silence {
 
 impl Silence {
     pub(crate) const NETWORK: Duration = Duration::from_secs(60);
-    pub(crate) const IPC: Duration = Duration::from_secs(10 * 60);
-    /// In the wrong session, a child is of little use, and only its IPC lets it be replaced.
-    pub(crate) const IPC_IN_ANOTHER_SESSION: Duration = Duration::from_secs(60);
 
     pub(crate) fn heard(&mut self) {
         *self = Self::default();
+    }
+
+    /// The next signs come from another child.
+    pub(crate) fn begin_anew(&mut self) {
+        self.since = None;
     }
 
     /// Notes a sign that did not come. Returns whether the child counts as hung.
@@ -58,6 +62,7 @@ impl Silence {
     }
 }
 
+#[cfg(any(windows, test))]
 impl Restarts {
     pub(crate) fn may_start(&self, now: Instant) -> bool {
         self.not_before.map_or(true, |not_before| now >= not_before)
@@ -65,8 +70,8 @@ impl Restarts {
 
     pub(crate) fn started(&mut self, now: Instant) {
         self.started = Some(now);
-        self.network.since = None;
-        self.ipc.since = None;
+        self.network.begin_anew();
+        self.ipc.begin_anew();
     }
 
     /// Notes that a child ended or could not be started. Returns the pause before the next one.
@@ -93,6 +98,7 @@ mod tests {
     use super::*;
 
     const SECOND: Duration = Duration::from_secs(1);
+    const PATIENT: Duration = Duration::from_secs(600);
 
     #[test]
     fn the_service_never_gives_up_on_a_child_that_fails_at_once() {
@@ -143,14 +149,14 @@ mod tests {
         let mut restarts = Restarts::default();
         let start = Instant::now();
         restarts.started(start);
-        for second in (0..Silence::IPC.as_secs()).step_by(10) {
+        for second in (0..PATIENT.as_secs()).step_by(10) {
             let now = start + SECOND * second as u32;
             restarts.network.heard();
-            assert!(!restarts.ipc.missed(now, Silence::IPC));
+            assert!(!restarts.ipc.missed(now, PATIENT));
         }
-        assert!(restarts.ipc.missed(start + Silence::IPC, Silence::IPC));
+        assert!(restarts.ipc.missed(start + PATIENT, PATIENT));
         // The next child starts with a clean slate, but gets more time.
         restarts.started(start);
-        assert!(!restarts.ipc.missed(start, Silence::IPC));
+        assert!(!restarts.ipc.missed(start, PATIENT));
     }
 }

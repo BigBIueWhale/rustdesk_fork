@@ -79,7 +79,8 @@ fn open_reserved(token: u64) -> io::Result<TcpListener> {
             format!("Windows gave port {port} instead of the reserved one"),
         ));
     }
-    door::listen(bound)
+    door::listen(&bound)?;
+    Ok(bound)
 }
 
 /// Opens the public port, and reserves it if Windows allows that.

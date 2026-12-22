@@ -6,7 +6,7 @@ use hbb_common::{
     log, sleep, tokio, ResultType,
 };
 pub mod guesses;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 pub(crate) mod door;
 mod prekey_admission;
 pub use prekey_admission::{Room, Stranger, Strangers};
@@ -816,10 +816,10 @@ pub async fn start_direct_only(
     {
         let server = if config::is_outgoing_only() {
             // Without a listener nothing else says that this runtime turns.
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             tokio::spawn(async {
                 loop {
-                    crate::platform::windows::note_network_turn(true);
+                    crate::platform::note_network_turn(true);
                     sleep(1.).await;
                 }
             });
@@ -1084,9 +1084,9 @@ pub(crate) fn public_address() -> std::net::SocketAddr {
 
 /// Opens the public port, or takes the one that the service holds.
 async fn open_port() -> ResultType<tokio::net::TcpListener> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     if crate::common::is_service_owned_server_process() {
-        return Ok(crate::platform::windows::take_public_port().await?);
+        return Ok(crate::platform::take_public_port().await?);
     }
     #[cfg(all(windows, feature = "windows-full-peer-presentation-probe"))]
     return hbb_common::tcp::new_exclusive_listener(public_address()).await;
@@ -1165,8 +1165,8 @@ async fn direct_server(
     let mut parked_no_password = false;
     let mut connection_tasks = tokio::task::JoinSet::<DirectConnectionTaskResult>::new();
     'admission: loop {
-        #[cfg(windows)]
-        crate::platform::windows::note_network_turn(listener.is_some());
+        #[cfg(any(windows, target_os = "linux"))]
+        crate::platform::note_network_turn(listener.is_some());
         reap_ready_direct_connection_tasks(&mut connection_tasks);
         // R-T9 (§20): on graceful shutdown, leave admission. The common tail drops the listener,
         // cancels every task admitted by this owner, and joins the complete set before returning to

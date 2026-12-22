@@ -1,5 +1,7 @@
 use super::{CursorData, ResultType};
+mod door_handover;
 mod native_context;
+mod public_port;
 mod service_child;
 mod service_child_account;
 mod systemd;
@@ -9,8 +11,11 @@ mod xrandr_command;
 mod window_focus;
 mod x11_context;
 mod x11_cursor;
+use crate::direct_service::door::Door;
 use desktop::Desktop;
+use public_port::PublicPort;
 use service_child::ServiceChild;
+pub(crate) use door_handover::{note_network_turn, take_public_port};
 pub use service_child::take_supervisor_link;
 pub(crate) use service_child::{follow_supervisor, update_service_child, ServiceChildState};
 pub use wallpaper::WallPaperRemover;
@@ -742,7 +747,7 @@ fn is_system_environment(key: &OsStr) -> bool {
     })
 }
 
-fn try_start_server_(desktop: &Desktop) -> ResultType<Arc<ServiceChild>> {
+fn try_start_server_(desktop: &Desktop, door: &Door) -> ResultType<Arc<ServiceChild>> {
     let principal = selected_service_child_principal(desktop)?
         .ok_or_else(|| anyhow!("Cannot start a service child without a selected desktop"))?;
     let parent_pid = hbb_common::libc::pid_t::try_from(std::process::id())
@@ -794,6 +799,7 @@ fn try_start_server_(desktop: &Desktop) -> ResultType<Arc<ServiceChild>> {
     ServiceChild::launch(
         &mut command,
         crate::direct_service::guesses::server_secret(),
+        door,
         crate::ipc::read_linux_service_child_state,
     )
 }
@@ -808,8 +814,8 @@ pub fn become_server_child() -> ResultType<()> {
     Ok(())
 }
 
-fn start_server(desktop: &Desktop, server: &mut Option<Arc<ServiceChild>>) {
-    match try_start_server_(desktop) {
+fn start_server(desktop: &Desktop, server: &mut Option<Arc<ServiceChild>>, door: &Door) {
+    match try_start_server_(desktop, door) {
         Ok(child) => *server = Some(child),
         Err(err) => {
             log::error!("Failed to start server: {}", err);
@@ -1071,6 +1077,7 @@ pub fn start_os_service() -> ResultType<()> {
     let mut user_server: Option<Arc<ServiceChild>> = None;
     let mut root_server_desktop = ServiceChildDesktopIdentity::default();
     let mut user_server_desktop = ServiceChildDesktopIdentity::default();
+    let mut public_port = PublicPort::new();
     let mut result = (|| -> ResultType<()> {
         if running.load(Ordering::SeqCst) {
             notification.ready()
@@ -1083,6 +1090,10 @@ pub fn start_os_service() -> ResultType<()> {
             }
             desktop.refresh();
             update_active_user_lookup_cache(&desktop);
+            if public_port.look_after(user_server.as_deref().or(server.as_deref())) {
+                stop_server(&mut user_server)?;
+                stop_server(&mut server)?;
+            }
 
             match selected_service_child_principal(&desktop)? {
                 // Login wayland will try to start a headless root --server.
@@ -1098,7 +1109,7 @@ pub fn start_os_service() -> ResultType<()> {
                         &desktop,
                         &mut server,
                     )? {
-                        start_server(&desktop, &mut server);
+                        start_server(&desktop, &mut server, &public_port.door);
                     }
                 }
                 Some(ServiceChildPrincipal::ActiveDesktopUser) => {
@@ -1115,7 +1126,7 @@ pub fn start_os_service() -> ResultType<()> {
                         &desktop,
                         &mut user_server,
                     )? {
-                        start_server(&desktop, &mut user_server);
+                        start_server(&desktop, &mut user_server, &public_port.door);
                     }
                 }
                 None => {

@@ -5,7 +5,7 @@
 //! name that another program could open or take.
 
 use super::{set_inheritable, ServiceOwnedWindowsHandle};
-use crate::direct_service::door::{Door, DoorState};
+use crate::direct_service::door::{self, Door, DoorState};
 use crate::ipc;
 use hbb_common::{anyhow::anyhow, config::Config, log, tokio, ResultType};
 use std::{
@@ -38,7 +38,7 @@ use windows::{
 struct Content {
     /// Changes with every turn of the network runtime.
     turns: AtomicU32,
-    /// One of the values below. It says whether `socket` may be read.
+    /// A `DoorState`, or zero until the service has decided. It says whether `socket` may be read.
     door: AtomicU32,
     /// Written once, before `door` says so. The child can use it once.
     socket: UnsafeCell<WSAPROTOCOL_INFOW>,
@@ -46,12 +46,6 @@ struct Content {
 
 // `door` decides who may touch `socket`, and the rest is atomic.
 unsafe impl Sync for Content {}
-
-// The memory is new and zero.
-const DOOR_UNDECIDED: u32 = 0;
-const DOOR_NO_PASSWORD: u32 = 1;
-const DOOR_UNAVAILABLE: u32 = 2;
-const DOOR_HANDED_OVER: u32 = 3;
 
 fn map(mapping: HANDLE) -> ResultType<*const Content> {
     let size = std::mem::size_of::<Content>();
@@ -112,31 +106,18 @@ impl ServerPage {
 
     /// Gives a new child the public port, or tells it why there is none.
     pub(super) fn hand_over(&self, door: &Door, child: u32) -> ResultType<()> {
-        let Some(listener) = door.listener() else {
-            self.tell(door);
-            return Ok(());
-        };
         let content = self.content();
-        let socket = SOCKET(listener.as_raw_socket() as usize);
-        if unsafe { WSADuplicateSocketW(socket, child, content.socket.get()) } != 0 {
-            return Err(anyhow!(
-                "could not give the server child the public port: {}",
-                io::Error::last_os_error()
-            ));
+        if let Some(listener) = door.listener() {
+            let socket = SOCKET(listener.as_raw_socket() as usize);
+            if unsafe { WSADuplicateSocketW(socket, child, content.socket.get()) } != 0 {
+                return Err(anyhow!(
+                    "could not give the server child the public port: {}",
+                    io::Error::last_os_error()
+                ));
+            }
         }
-        content.door.store(DOOR_HANDED_OVER, Ordering::Release);
+        content.door.store(door.state() as u32, Ordering::Release);
         Ok(())
-    }
-
-    /// Tells a child without the port why it has none.
-    pub(super) fn tell(&self, door: &Door) {
-        let state = match door.state() {
-            // The child will be replaced by one that gets the port.
-            DoorState::Open => return,
-            DoorState::NoPassword => DOOR_NO_PASSWORD,
-            DoorState::Unavailable => DOOR_UNAVAILABLE,
-        };
-        self.content().door.store(state, Ordering::Release);
     }
 }
 
@@ -183,54 +164,40 @@ fn page_from_service() -> Option<&'static Content> {
 }
 
 /// Tells the service that the network runtime of its child turns, and that it `serves` the public
-/// port. The service replaces a child that does not say so for a minute, because nobody can connect
-/// to it. That includes one that has the port and does not take it, for example because it could
-/// not read the password. Where there is no port to serve, turning is enough.
+/// port. See `door::is_sign_of_life`.
 pub(crate) fn note_network_turn(serves: bool) {
     if let Some(page) = page_from_service() {
-        let door = page.door.load(Ordering::Relaxed);
-        if serves || matches!(door, DOOR_NO_PASSWORD | DOOR_UNAVAILABLE) {
+        let state = DoorState::from_number(page.door.load(Ordering::Relaxed));
+        if state.is_some_and(|state| door::is_sign_of_life(serves, state)) {
             page.turns.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
 
 /// The public port that the service holds open. This process never opens it itself.
-///
-/// The socket stays here when the caller drops what it got, because it is given only once. While a
-/// new password is on its way, the caller has none and takes no connections, but they can wait.
 pub(crate) async fn take_public_port() -> io::Result<tokio::net::TcpListener> {
     static TAKEN: OnceLock<TcpListener> = OnceLock::new();
 
-    let error = |kind, text: &str| Err(io::Error::new(kind, text));
+    let error = |text: &str| Err(io::Error::new(io::ErrorKind::NotFound, text));
     let Some(page) = page_from_service() else {
-        return error(io::ErrorKind::NotFound, "the service shares no page with this server");
+        return error("the service shares no page with this server");
     };
+    let decided = || DoorState::from_number(page.door.load(Ordering::Acquire));
     // The service decides right after it has started this process.
     for _ in 0..50 {
-        if page.door.load(Ordering::Acquire) != DOOR_UNDECIDED {
+        if decided().is_some() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    if TAKEN.get().is_none() {
-        match page.door.load(Ordering::Acquire) {
-            DOOR_HANDED_OVER => {
-                let listener = open_handed_over(unsafe { &*page.socket.get() })?;
-                TAKEN.get_or_init(|| listener);
-            }
-            DOOR_UNAVAILABLE => {
-                return error(io::ErrorKind::AddrInUse, "the service cannot open the port")
-            }
-            _ => return error(io::ErrorKind::NotFound, "the service has not opened the port"),
-        }
-    }
-    let Some(taken) = TAKEN.get() else {
-        return error(io::ErrorKind::NotFound, "the public port was lost");
+    let Some(state) = decided() else {
+        return error("the service has not decided about the port");
     };
-    let listener = taken.try_clone()?;
-    listener.set_nonblocking(true)?;
-    tokio::net::TcpListener::from_std(listener)
+    if state == DoorState::Open && TAKEN.get().is_none() {
+        let listener = open_handed_over(unsafe { &*page.socket.get() })?;
+        TAKEN.get_or_init(|| listener);
+    }
+    door::serve(state, TAKEN.get())
 }
 
 fn open_handed_over(info: &WSAPROTOCOL_INFOW) -> io::Result<TcpListener> {

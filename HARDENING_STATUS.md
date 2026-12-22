@@ -97,8 +97,6 @@ directions.
 
 **Open.**
 
-- On Linux, a server process that does not confirm a changed password can accept the former one for up to ten minutes, and
-  the change is reported as not finished meanwhile. The limit has to be a few seconds.
 - On macOS, any local account can occupy two sockets of the service (`run_service_ipc` in `src/ipc.rs`) and so delay a
   change of the password. The account has to be checked before a place is taken, as on Linux.
 - If the disk is full when the second copy of a new password is written, there is none until the next start.
@@ -106,13 +104,9 @@ directions.
 - No installed service has met a flood of thousands of strangers. The test (`src/direct_service/flood_tests.rs`) floods the
   listener inside of one test process and does not show the limits of a service: its descriptors (`LimitNOFILE`,
   `resource_limits.rs`) and `net.core.somaxconn`, which cuts the queue of 4,096.
-- On Linux every server process opens port 21118 itself (`direct_server` in `src/direct_service.rs`). While one follows
-  another, as at the change from the login screen to the desktop, viewers are refused and any local account can take the
-  port. The service should hold the socket and hand it over. The server process closes every descriptor except its program
-  and the socket to the service, its standard input (`src/platform/linux/service_child.rs`); that socket can carry the
-  listener. Without a password nothing may listen, so the service has to open and close the port with the
-  password. The counts of wrong passwords (`GUESSES`) also end with the process, and each address gets its five free ones
-  again.
+- The counts of wrong passwords (`GUESSES`) end with the server process, and each address gets its five free ones again. On
+  Linux a program of the desktop's user can end that process as often as it likes, and so guess from the same computer much
+  faster than the limit allows. The service has to keep the counts, for example in memory that it shares with each process.
 - A dead tunnel keeps its place for a minute or longer. `TCP_USER_TIMEOUT` on the accepted socket would bound that.
 - The viewer looks up a host name without a time limit and without a way to cancel it
   (`libs/hbb_common/src/socket_client.rs`). The system's resolver may use UDP for it.
@@ -319,6 +313,11 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - A changed password is in use within 4 seconds, also when an intruder with the old one stops the server process or removes its
   sockets: a server process that does not confirm the change is replaced. (tested with real processes of one account; an
   installed service has not run with this)
+- The service holds the public port open while a password is set and passes the same socket to every server process. Whoever
+  connects while one is being replaced, as at the login or after a crash, waits for the next, and no other program can take
+  the port in between. A server process that has not served it for a minute is replaced. If another program had the port
+  before, the service tries again every five seconds, and the main window says so. (tested with the real socket and
+  processes; an installed service has not run with this)
 - When the login manager answers late, everything stays as it was. Without somebody at the screen, the desktop that is
   controlled stays when another account logs in through xrdp or VNC, and only its user can change the password and the
   recording in the program. It also stays behind a text console where nobody has logged in. (tested)
@@ -349,6 +348,10 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - A program of the desktop's own account can occupy the places of the settings sockets. That does not affect a login.
 - When a desktop ends, another account can take the number of its X display. Until the service notices, within a second or
   two, the server process could connect there and show that account's desktop.
+- An intruder who has taken over a server process can spoil the socket that the next ones share, for example with a filter,
+  and so keep the owner out until the service starts again. A socket that was only shut down is replaced.
+- Without anybody at the screen and without a login screen there is no server process. A viewer then waits until it gives up
+  and is not told why.
 - SysV, runit and the manual supervisor have no test that a command can start.
 - Without a graphics driver, Mesa before 23.2 can crash a viewer with two windows. That is a fault of Mesa and is not worked
   around.

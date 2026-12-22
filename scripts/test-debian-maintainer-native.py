@@ -336,7 +336,7 @@ def update_package(work, version, scripts, filler=0):
     return output
 
 
-def updates(work, sources, released):
+def updates(sources, released):
     """An update that the owner starts in the RustDesk terminal ends with the service up, whatever dies on the way."""
     sources = {**sources, 'unit': (REPO / 'res/rustdesk.service').read_bytes(),
                'unit-path': 'usr/lib/systemd/system/rustdesk.service'}
@@ -344,8 +344,11 @@ def updates(work, sources, released):
     released = {**sources, **released, 'unit-path': 'usr/share/rustdesk/files/systemd/rustdesk.service'}
     fixture = Path('/run/update-fixture')
     sudoers = Path('/etc/sudoers.d/rustdesk-unit-owner')
-    work.chmod(0o755)
-    fixture.mkdir(mode=0o755)
+    # The disk of the VM may grow by 1 GiB only, so the archives are kept in memory.
+    work = Path('/dev/shm/update-fixture')
+    for directory in (work, fixture):
+        directory.mkdir(mode=0o755)
+        directory.chmod(0o755)
     run(['useradd', '--uid', str(OWNER), '--user-group', '--create-home', 'rdunitowner'])
     write(sudoers, b'rdunitowner ALL=(ALL) NOPASSWD: ALL\n', 0o440)
     unpacking = Path('/usr/share/rustdesk/filler.dpkg-new')
@@ -437,7 +440,7 @@ def updates(work, sources, released):
         type_line(f"sudo dpkg --unpack {update_package(work, '2.3', sources)}")
         updated('dpkg that ended before the configuration', '2.3')
 
-        large = update_package(work, '2.4', sources, filler=300)
+        large = update_package(work, '2.4', sources, filler=100)
         before = pid()
         interrupted('dpkg killed', large, lambda: os.kill(dpkg_at_work(), signal.SIGKILL))
         require(running() == '2.3' and pid() == before, 'the old version did not go on after dpkg was killed')
@@ -450,7 +453,7 @@ def updates(work, sources, released):
         updated('apt after both', '2.4')
 
         # A power cut after the new files are in place: nothing of the update is left but the files.
-        unpack = subprocess.Popen(['dpkg', '--unpack', str(update_package(work, '2.5', sources, filler=300))],
+        unpack = subprocess.Popen(['dpkg', '--unpack', str(update_package(work, '2.5', sources, filler=100))],
                                   env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         eventually(unpacking.exists, 30, 'dpkg did not unpack before the power cut', pause=0.005)
         run(['systemctl', 'kill', '--signal=KILL', 'rustdesk-update-*'])
@@ -472,6 +475,7 @@ def updates(work, sources, released):
         sudoers.unlink()
         run(['userdel', '--remove', 'rdunitowner'])
         shutil.rmtree(fixture)
+        shutil.rmtree(work)
     print('DEBIAN_UPDATE_NATIVE=pass hardened.6=service-down documented-way=ok dpkg=ok apt=ok '
           'unconfigured=finished killed=old-goes-on hangup=service-up power-cut=new-runs programs=actual product=unexecuted', flush=True)
 
@@ -583,8 +587,8 @@ def main():
                 'purge changed the neighboring service link')
         neighbor.unlink()
         refusals(work, sources, candidate)
-        updates(work, sources, {name: (REPO / 'res/DEBIAN' / f'released-{name}').read_bytes()
-                                for name in ('preinst', 'postinst', 'prerm', 'postrm', 'unit')})
+        updates(sources, {name: (REPO / 'res/DEBIAN' / f'released-{name}').read_bytes()
+                          for name in ('preinst', 'postinst', 'prerm', 'postrm', 'unit')})
         for name in ('preinst', 'postinst', 'prerm', 'postrm'):
             require((REPO / 'res/DEBIAN' / name).read_bytes() == sources[name],
                     f'input changed: {name}')

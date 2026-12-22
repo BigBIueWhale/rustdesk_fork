@@ -15110,7 +15110,8 @@ mod raii {
             use std::sync::Once;
             static _ONCE: Once = Once::new();
             _ONCE.call_once(|| {
-                shutdown_hooks::add_shutdown_hook(connection_shutdown_hook);
+                // It cannot fail for the first few functions.
+                let _ = unsafe { hbb_common::libc::atexit(connection_shutdown_hook) };
             });
         }
 

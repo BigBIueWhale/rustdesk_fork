@@ -4,8 +4,8 @@
 //! worker sends it through the command channel of each of those connection rounds.
 
 use super::{
-    android_clip_message, clipboard_session::ClipboardSession, get_msg_if_not_support_multi_clip,
-    viewer_clip::ViewerClip,
+    android_clip_message, clipboard_session::ClipboardSession, clock_millis,
+    get_msg_if_not_support_multi_clip, viewer_clip::ViewerClip,
 };
 use crate::client::Data;
 use hbb_common::{
@@ -17,10 +17,7 @@ use jni::{
     sys::{jboolean, jlong},
     JNIEnv,
 };
-use std::{
-    sync::Mutex,
-    time::{Instant, SystemTime, UNIX_EPOCH},
-};
+use std::{sync::Mutex, time::Instant};
 
 static VIEWER_CLIP: Mutex<ViewerClip<ClipboardSession, MultiClipboards>> =
     Mutex::new(ViewerClip::new());
@@ -68,12 +65,7 @@ pub(crate) fn poll() {
 
 /// The number for a clip that a peer puts on this phone now.
 pub(crate) fn number_peer_clip() -> i64 {
-    let clock = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|time| i64::try_from(time.as_millis()).ok())
-        .unwrap_or(0);
-    VIEWER_CLIP.lock().unwrap().number_peer_clip(clock)
+    VIEWER_CLIP.lock().unwrap().number_peer_clip(clock_millis())
 }
 
 /// Kotlin sees a clip and asks whether to read it, because a session should get it.

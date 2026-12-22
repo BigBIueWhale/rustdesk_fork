@@ -71,6 +71,9 @@ struct ViewerPipelineState {
     file_done_count: usize,
     file_refusals: usize,
     recording_status: Option<bool>,
+    // The tag of the open message box, and how many there were.
+    message_box: Option<String>,
+    message_boxes: usize,
 }
 
 impl ViewerPipelineState {
@@ -199,6 +202,14 @@ impl ViewerPipelineUi {
 
     fn snapshot(&self) -> ViewerPipelineState {
         self.state.0.lock().unwrap().clone()
+    }
+
+    pub(crate) fn message_box(&self) -> Option<String> {
+        self.snapshot().message_box
+    }
+
+    pub(crate) fn message_boxes(&self) -> usize {
+        self.snapshot().message_boxes
     }
 }
 
@@ -381,7 +392,7 @@ impl InvokeUiSession for ViewerPipelineUi {
 
     fn adapt_size(&self) {}
 
-    fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb) {
+    fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb) -> scrap::Result<()> {
         let digest: [u8; 32] = Sha256::digest(&rgba.raw).into();
         let now = Instant::now();
         let should_stall = {
@@ -426,16 +437,27 @@ impl InvokeUiSession for ViewerPipelineUi {
                 state.stall_released = Some(released_at);
             });
         }
+        Ok(())
     }
 
-    fn msgbox(&self, msgtype: &str, title: &str, text: &str, _link: &str, retry: bool) {
-        self.update(|state| state.connects_again = retry);
+    fn msgbox(&self, msgtype: &str, title: &str, text: &str, link: &str, retry: bool) {
+        self.update(|state| {
+            state.connects_again = retry;
+            state.message_box = Some(format!("{msgtype}-{title}-{text}-{link}"));
+            state.message_boxes += 1;
+        });
         if msgtype == "error" || msgtype == "custom-error" || msgtype == "connect-password-prompt" {
             self.update(|state| state.record_error(format!("{msgtype}: {title}: {text}")));
         }
     }
 
-    fn cancel_msgbox(&self, _tag: &str) {}
+    fn cancel_msgbox(&self, tag: &str) {
+        self.update(|state| {
+            if state.message_box.as_deref() == Some(tag) {
+                state.message_box = None;
+            }
+        });
+    }
     fn on_voice_call_started(&self) {}
     fn on_voice_call_closed(&self, _reason: &str) {}
     fn on_voice_call_waiting(&self) {}

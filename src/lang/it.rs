@@ -649,5 +649,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The password of this computer is one of the first that strangers try. Please choose another one.", "La password di questo computer è una delle prime che gli estranei provano. Scegline un'altra."),
         ("No answer from the remote computer for {} seconds.", "Nessuna risposta dal computer remoto da {} secondi."),
         ("Keys and clicks are not sent meanwhile.", "Nel frattempo tasti e clic non vengono inviati."),
+        ("No picture", "Nessuna immagine"),
+        ("The resolution of display {} is too high to be shown. Choose a lower one.", "La risoluzione dello schermo {} è troppo alta per essere mostrata. Scegline una più bassa."),
+        ("There is not enough memory to show display {}. Show fewer displays, or choose a lower resolution.", "La memoria non basta per mostrare lo schermo {}. Mostra meno schermi o scegli una risoluzione più bassa."),
     ].iter().cloned().collect();
 }

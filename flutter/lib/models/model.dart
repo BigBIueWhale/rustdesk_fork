@@ -1478,11 +1478,12 @@ class FfiModel with ChangeNotifier {
         !isCurrentDisplayTopology(sessionId, expectedTopologyRevision)) {
       return _DisplaySelection.overtaken;
     }
-    final leavesTextures = _pi.forceTextureRender && displays.length == 1;
+    final hadTextures = _pi.forceTextureRender;
     _pi.selectedDisplays = List.unmodifiable(displays);
     _displaySelectionOwed = false;
-    if (leavesTextures) {
-      // The image is older than the textures that have just been left.
+    if (_pi.forceTextureRender != hadTextures) {
+      // The image is older than the textures that have just been left. Beside
+      // new ones it would only take memory, 33 MB for a 4K display.
       ffi.imageModel.clearImage();
     }
     return _DisplaySelection.admitted;

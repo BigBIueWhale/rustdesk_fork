@@ -694,6 +694,7 @@ def run_queue_cases(helper):
         queue.add('a')
         queue.starts('a')
         queue.add('big', 8192)
+        time.sleep(0.05)  # the start time of a process has a resolution of 10 ms
         done = queue.base / 'outside.done'
         outside = subprocess.Popen(['/usr/bin/flock', str(queue.base / 'slot'), '/bin/sh', '-c',
                                     'sleep 0.5; [ ! -e "$1" ] && touch "$2"', 'sh',
@@ -705,7 +706,7 @@ def run_queue_cases(helper):
         queue.finish('a')
         queue.starts('big')  # it was there before that job
         queue.waits('b')
-        assert not done.exists(), 'an exclusive job overlapped a run'
+        assert not done.exists(), 'a later exclusive job overtook or overlapped a run'
         queue.finish('big')
         assert outside.wait(timeout=5) == 0 and done.exists(), 'a run overlapped an exclusive job'
         queue.starts('b')

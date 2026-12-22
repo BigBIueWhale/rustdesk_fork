@@ -8311,8 +8311,27 @@ Evidence from the real launcher, kept in the SSD directory `evidence/vm-storage/
 - At lane commit `37bfa737`, cold boot derivation (`base-readonly.log`) and the run-admission cases
   (`run-admission.log`) passed. The native helper cases passed in `--ledger-token-count`.
 
-No retained run added a non-loopback host listener. Not executed: a product compile from a lane, a real
-reboot, the acquisition launcher with these changes, and a guest that exceeds a share limit in a real run.
+Evidence for the queue, from groups of real launchers with 2 GiB guests, in `evidence/vm-slots/`:
+
+- `round-2/probe-2.log` (SHA-256 `4ecea3389ede72f0cfa3539afc55f17e069ff9b18bda4521a0c739d5ef3ab849`, lane commit `e5243077`): two
+  guests ran at once while fourteen launchers waited. One SIGKILL each of a waiting launcher and its helper, a
+  launcher with a workspace, and the launcher, monitor, supervisor and deadline process of a run with a guest.
+  Each time the reservation ended with the last process, within 0.9 s, and the run beside it went on and
+  passed. `reconcile` removed the dead workspace while that run was active.
+- `round-3/probe-3.log` (SHA-256 `db2f2386e4ac4f238511733055f277840b9537839b7fb15d32e58c4e19a87421`, lane commit `f18ceb42`): SIGKILL
+  between admission and the marker, and between the marker and the workspace. With a test-only commit that
+  subtracts a pretended shortage from MemAvailable, a second run waited until the memory for both was there.
+  When both guests had grown and the value fell below the headroom, the younger guest was gone after 0.1 s and
+  its launcher ended with 75; the older one passed.
+- Overlapping runs took as long as single ones (44 s). One run in each group failed because of a race in the
+  test fixture itself; both races are corrected.
+
+These runs waited behind up to thirteen launchers from before the queue and never overlapped with one. No
+retained run added a non-loopback host listener. Not executed: a product compile from a lane, a real reboot,
+the acquisition launcher with the queue, a real shortage of host memory, and a guest that exceeds a share limit
+in a real run. A run that an outsider starves of memory between its admission and its guest's start ends with
+75 and loses its place. `online-fetch.sh --verifier-vm-inputs` runs on the host without a ticket; it only adds
+absent files that it has verified.
 A file that a guest unlinks but keeps open escapes the share limit and is bounded only by the disk
 headroom. The acquisition launcher still writes `online/` on the root disk without a byte limit: **OPEN**.
 The default authority workload stops before its admission cases because

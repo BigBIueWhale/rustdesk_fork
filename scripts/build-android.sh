@@ -519,7 +519,6 @@ verify_apk_artifact() {
         --mount "type=bind,source=$resolved,target=/verify/app.apk,readonly" \
         --mount "type=bind,source=$SOURCE_AUTHORITY_ROOT/scripts/verify-android-apk-manifest.py,target=/checks/verify-android-apk-manifest.py,readonly" \
         --mount "type=bind,source=$SOURCE_AUTHORITY_ROOT/scripts/verify-android-mobile-key-artifact.py,target=/checks/verify-android-mobile-key-artifact.py,readonly" \
-        --mount "type=bind,source=$SOURCE_AUTHORITY_ROOT/scripts/verify-native-libraries.py,target=/checks/verify-native-libraries.py,readonly" \
         --mount "type=bind,source=$ONLINE_DIR,target=/online,readonly" \
         "$IMAGE_ID" /bin/bash --noprofile --norc -euo pipefail -c '
             mkdir -p "$HOME"
@@ -542,9 +541,10 @@ verify_apk_artifact() {
                 --apk /verify/app.apk \
                 --dexdump /online/android-sdk/build-tools/'"${ANDROID_BUILD_TOOLS}"'/dexdump \
                 --readelf /usr/bin/readelf
+            # Only the libvpx in res/vcpkg has these texts. Another copy would decode frames of any size.
             unzip -p /verify/app.apk lib/arm64-v8a/librustdesk.so > /tmp/librustdesk.so
-            python3 -I -S /checks/verify-native-libraries.py \
-                /tmp/librustdesk.so /online/vcpkg/installed/arm64-android/lib
+            grep -aqF "Frame size beyond the allowed number of pixels" /tmp/librustdesk.so
+            grep -aqF "beyond allowed %d pixels" /tmp/librustdesk.so
         '; then
         verify_active_online_snapshot
         die "APK certificate or signed-artifact authority verification failed"

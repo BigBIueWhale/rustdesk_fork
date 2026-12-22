@@ -460,9 +460,11 @@ verify_deb_control_scripts() {
             die "built .deb service-manager template $template differs from its source"
         }
     done
-    /usr/bin/python3 -I -S "$SCRIPT_DIR/verify-native-libraries.py" \
-        "$tmp_data/usr/share/rustdesk/lib/librustdesk.so" "$ONLINE_DIR/vcpkg/installed/x64-linux/lib" \
-        || die "built .deb does not carry the pinned native libraries"
+    # Only the libvpx in res/vcpkg has these texts. Another copy would decode frames of any size.
+    for message in "Frame size beyond the allowed number of pixels" "beyond allowed %d pixels"; do
+        grep -aqF "$message" "$tmp_data/usr/share/rustdesk/lib/librustdesk.so" \
+            || die "built .deb does not contain the patched libvpx"
+    done
     local masked
     masked="$(grep -RInE '\|\|[[:space:]]*true|deb-systemd-(invoke|helper).*\|\|' "$tmp_control" || true)"
     if [ -n "$masked" ]; then

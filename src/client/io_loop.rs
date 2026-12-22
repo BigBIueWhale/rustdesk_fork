@@ -5028,6 +5028,14 @@ impl<T: InvokeUiSession> Remote<T> {
         if let Some(features) = pi.features.as_ref() {
             self.peer_info.support_terminal = features.terminal;
         }
+        if self.handler.lc.read().unwrap().wants_administrator() && !pi.features.is_administrator {
+            self.handler.msgbox(
+                "custom-nook-nocancel-hasclose",
+                "Administrator rights",
+                "The remote computer has not given them: its user has none, or its RustDesk is too old. This session has ordinary rights.",
+                "",
+            );
+        }
 
         self.peer_info.is_installed = false;
         self.peer_info.idd_impl.clear();

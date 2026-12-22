@@ -2736,6 +2736,7 @@ impl LoginConfigHandler {
             ConnType::FILE_TRANSFER => lr.set_file_transfer(FileTransfer {
                 dir: self.get_remote_dir(),
                 show_hidden: !self.get_option("remote_show_hidden").is_empty(),
+                as_administrator: self.wants_administrator(),
                 ..Default::default()
             }),
             ConnType::VIEW_CAMERA => lr.set_view_camera(Default::default()),
@@ -2748,6 +2749,7 @@ impl LoginConfigHandler {
             ConnType::TERMINAL => {
                 let mut terminal = Terminal::new();
                 terminal.service_id = self.get_option(self.get_key_terminal_service_id());
+                terminal.as_administrator = self.wants_administrator();
                 lr.set_terminal(terminal);
             }
             _ => {}
@@ -2784,10 +2786,24 @@ impl LoginConfigHandler {
         &self.id
     }
 
+    /// Terminals with administrator rights are others than those without.
     pub fn get_key_terminal_service_id(&self) -> &'static str {
-        // R-X8/R-X6: the terminal-admin (run-as-administrator) viewer mode is excised, so the terminal
-        // service-id key is always the plain one (the is_terminal_admin distinction is gone).
-        "terminal-service-id"
+        if self.wants_administrator() {
+            "terminal-service-id-administrator"
+        } else {
+            "terminal-service-id"
+        }
+    }
+
+    /// Whether the owner has chosen the administrator rights of a Windows computer for its files, or for its
+    /// terminal. No password goes there for that.
+    pub fn wants_administrator(&self) -> bool {
+        let option = match self.conn_type {
+            ConnType::FILE_TRANSFER => "files-as-administrator",
+            ConnType::TERMINAL => "terminal-as-administrator",
+            _ => return false,
+        };
+        self.get_option(option) == "Y"
     }
 }
 
@@ -6050,6 +6066,40 @@ mod tests {
                 panic!("login builder must produce a LoginRequest");
             };
             assert_eq!(login.video_frame_receipt_version, expected);
+        }
+    }
+
+    #[test]
+    fn administrator_rights_are_asked_for_where_the_owner_has_chosen_them() {
+        isolate();
+        let asks = |conn_type, option: Option<&str>| {
+            let mut handler = LoginConfigHandler::default();
+            handler.initialize("192.0.2.61".to_owned(), conn_type, None);
+            handler.config.options.insert("terminal-service-id".to_owned(), "ordinary".to_owned());
+            if let Some(option) = option {
+                handler.config.options.insert(option.to_owned(), "Y".to_owned());
+            }
+            match handler.create_login_msg(None).unwrap().union {
+                Some(message::Union::LoginRequest(login)) => match login.union {
+                    Some(login_request::Union::FileTransfer(files)) => files.as_administrator,
+                    Some(login_request::Union::Terminal(terminal)) => {
+                        // The computer refuses a terminal that was begun with other rights.
+                        assert_eq!(terminal.service_id == "ordinary", !terminal.as_administrator);
+                        terminal.as_administrator
+                    }
+                    other => panic!("{other:?}"),
+                },
+                other => panic!("{other:?}"),
+            }
+        };
+        const FILES: &str = "files-as-administrator";
+        const TERMINAL: &str = "terminal-as-administrator";
+        assert!(asks(ConnType::FILE_TRANSFER, Some(FILES)) && asks(ConnType::TERMINAL, Some(TERMINAL)));
+        for option in [None, Some(TERMINAL)] {
+            assert!(!asks(ConnType::FILE_TRANSFER, option));
+        }
+        for option in [None, Some(FILES)] {
+            assert!(!asks(ConnType::TERMINAL, option));
         }
     }
 

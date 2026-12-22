@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter_hbb/common/widgets/administrator_rights.dart';
 import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/common/widgets/popup_menu_position.dart';
@@ -582,7 +583,10 @@ class _FileManagerViewState extends State<FileManagerView> {
                       Text(isLocal
                               ? translate("Local Computer")
                               : translate("Remote Computer"))
-                          .marginOnly(left: 8.0)
+                          .marginOnly(left: 8.0),
+                      if (!isLocal)
+                        AdministratorSign(_ffi.ffiModel)
+                            .marginOnly(left: 8.0)
                     ],
                   ),
                   preferredSize: Size(double.infinity, 70))
@@ -1079,6 +1083,15 @@ class _FileManagerViewState extends State<FileManagerView> {
         padding: kDesktopMenuPadding,
         dismissOnClicked: true,
       ),
+      if (!isLocal && _ffi.ffiModel.pi.platform == kPeerPlatformWindows)
+        MenuEntrySwitch<String>(
+          switchType: SwitchType.scheckbox,
+          text: translate(AdministratorRights.label),
+          getter: () => AdministratorRights.ofFiles.areChosen(_ffi),
+          setter: (bool v) => AdministratorRights.ofFiles.choose(_ffi, v),
+          padding: kDesktopMenuPadding,
+          dismissOnClicked: true,
+        ),
       MenuEntryButton(
           childBuilder: (style) => Text(translate("Select All"), style: style),
           proc: () {

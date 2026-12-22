@@ -105,6 +105,8 @@ These limits come from the former releases, and end when that computer is update
 - **Passwords.** A new one that is easy to guess is refused; the one that you have keeps working. A changed password ends every open session of the
   former one, tunnels included.
 - **Windows: setting the password** opens a small window that asks for administrator rights. `rustdesk --password` needs them too.
+- **Windows: administrator rights** for the far files and the far terminal. In the menu of the file manager, or of the terminal's tab, choose
+  "Administrator rights"; on a phone, in the menu of the computer. Nobody has to answer a question there. It is off until you choose it.
 - **Windows: `rustdesk-setup.exe` installs.** The former one also ran the program without installing it when you just opened it. That is gone for now.
 - **Linux without a desktop and without a login screen,** for example after a failed update of a graphics driver: after 30 seconds the terminal and
   the files are there, with the rights of **root**.
@@ -120,7 +122,7 @@ These limits come from the former releases, and end when that computer is update
 
 - *Never tried:* a real phone, a real graphics card with Wayland, Windows 10. On Windows also the file manager, tunnels, calls, recording, several
   monitors and privacy mode.
-- *Windows:* a computer without a monitor shows no picture. The terminal has no administrator rights.
+- *Windows:* a computer without a monitor shows no picture.
 - *Android:* the window of a banking app and others that are protected stay black, and so does the field for the PIN. While
   you type it, the phone shows how many digits there were.
 - *Copy and paste:* what was copied on the other computer before you connected does not come. A file whose path, from the copied folder on, has

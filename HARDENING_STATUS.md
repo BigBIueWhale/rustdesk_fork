@@ -463,7 +463,8 @@ sessions take no keys.
 - When the cancellation of a transfer fails, the button does nothing visible.
 - Never run: NTFS and shares on Windows, NFS, shared storage on Android, macOS.
 - *Still refused, on purpose:* on Windows, a process with administrator rights does not follow a link that other accounts can
-  change, if it leads to a directory that they cannot change. On Unix, root does not follow another user's link to a directory
+  change, if it leads to a directory that they cannot change; the user himself counts as another one, because his programs
+  without these rights have the same account. On Unix, root does not follow another user's link to a directory
   that is not his. Another account could lead the receiver elsewhere. The direct path works.
 
 ## Terminal, tunnels and other functions
@@ -653,6 +654,11 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - Whether a local program is ours is decided by the names that the kernel gives, without opening its file.
 - An update that the owner starts in the RustDesk terminal goes on when the terminal ends with the service. (used) This needs a
   version that already has it, so it works from the second update on.
+- The file manager and the terminal can have the administrator rights of the logged-on user, if the owner chooses that in the viewer. The
+  service takes them from his logon, so nobody has to answer at the computer. A process of its own gets them, never the connection manager,
+  because the other programs of the user can reach into that. It takes neither the variables, the PowerShell profile nor the modules of the
+  user, and follows a link of his only to places that he can change himself. A user without these rights keeps his own, and the viewer
+  says so. (tested in parts, not yet used)
 - The password can be changed by every administrator, also over Remote Desktop, SSH or in a task. (read; used at the screen)
 - The service stores the settings of the window, such as the sound input. An administrator switches the recording of incoming
   sessions on with `rustdesk --option allow-auto-record-incoming Y`; the window only names this command. (compiled)

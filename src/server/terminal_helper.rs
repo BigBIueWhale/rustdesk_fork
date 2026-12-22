@@ -20,6 +20,7 @@
 //! - User token and SID handling
 //! - Helper process launching
 
+use crate::platform::SessionRights;
 use hbb_common::{
     anyhow::{anyhow, Context, Result},
     log,
@@ -34,7 +35,7 @@ use std::{
         io::{AsRawHandle, FromRawHandle},
         raw::HANDLE as RawHandle,
     },
-    path::PathBuf,
+    path::{Component, Path, PathBuf},
     ptr,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -45,7 +46,7 @@ use std::{
 };
 
 use windows::{
-    core::{Error as WindowsError, HRESULT, PCWSTR, PWSTR},
+    core::{w, Error as WindowsError, BOOL, HRESULT, PCWSTR, PWSTR},
     Win32::{
         Foundation::{
             CloseHandle, LocalFree, ERROR_INSUFFICIENT_BUFFER, ERROR_NOT_FOUND,
@@ -54,11 +55,13 @@ use windows::{
         },
         Security::{
             Authorization::{
-                SetEntriesInAclW, EXPLICIT_ACCESS_W, SET_ACCESS, TRUSTEE_IS_SID,
+                ConvertStringSecurityDescriptorToSecurityDescriptorW, SetEntriesInAclW,
+                EXPLICIT_ACCESS_W, SDDL_REVISION_1, SET_ACCESS, TRUSTEE_IS_SID,
                 TRUSTEE_IS_UNKNOWN, TRUSTEE_IS_USER, TRUSTEE_W,
             },
-            CreateWellKnownSid, GetLengthSid, GetTokenInformation, InitializeSecurityDescriptor,
-            IsValidSid, SetSecurityDescriptorDacl, TokenGroups, TokenPrimary, TokenSessionId,
+            CreateWellKnownSid, GetLengthSid, GetSecurityDescriptorSacl, GetTokenInformation,
+            InitializeSecurityDescriptor, IsValidSid, SetSecurityDescriptorDacl,
+            SetSecurityDescriptorSacl, TokenGroups, TokenPrimary, TokenSessionId,
             TokenStatistics, TokenUser, WinLocalSystemSid, ACE_FLAGS, ACL, PSECURITY_DESCRIPTOR,
             PSID, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SID_AND_ATTRIBUTES, TOKEN_GROUPS,
             TOKEN_QUERY, TOKEN_STATISTICS, TOKEN_USER,
@@ -78,7 +81,7 @@ use windows::{
             },
             SystemInformation::GetSystemDirectoryW,
             Threading::{
-                CreateProcessAsUserW, GetExitCodeProcess, OpenProcessToken, ResumeThread,
+                CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, ResumeThread,
                 TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
                 CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, STARTUPINFOW,
             },
@@ -163,11 +166,23 @@ impl WindowsTokenIdentity {
 pub struct OwnedPrimaryToken {
     handle: HANDLE,
     identity: WindowsTokenIdentity,
+    rights: SessionRights,
 }
 
 impl OwnedPrimaryToken {
-    pub fn from_raw(handle: usize) -> Result<Self> {
-        let handle = HANDLE(handle as _);
+    /// The token of the user who is logged on in this session.
+    pub fn of_session(session_id: u32, rights: SessionRights) -> Result<Self> {
+        let token = crate::platform::get_session_token(session_id, rights);
+        if token.is_null() {
+            return Err(anyhow!(
+                "no logged-on user with these rights ({rights:?}) in session {session_id}: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Self::from_raw(HANDLE(token as _), rights)
+    }
+
+    fn from_raw(handle: HANDLE, rights: SessionRights) -> Result<Self> {
         let identity = match get_windows_token_identity(handle) {
             Ok(identity) => identity,
             Err(err) => {
@@ -181,7 +196,7 @@ impl OwnedPrimaryToken {
                 return Err(err);
             }
         };
-        Ok(Self { handle, identity })
+        Ok(Self { handle, identity, rights })
     }
 
     pub fn handle(&self) -> HANDLE {
@@ -190,6 +205,10 @@ impl OwnedPrimaryToken {
 
     pub fn identity(&self) -> &WindowsTokenIdentity {
         &self.identity
+    }
+
+    pub fn rights(&self) -> SessionRights {
+        self.rights
     }
 
     pub fn validate_unchanged(&self) -> Result<()> {
@@ -639,6 +658,65 @@ pub fn configure_utf8_shell_command(shell: &str, cmd: &mut CommandBuilder) {
     }
 }
 
+/// The sixth argument of the helper of a terminal with administrator rights.
+const FOR_ADMINISTRATOR: &str = "administrator";
+
+/// The shell of a terminal with administrator rights. Every program of the user can change his variables, his
+/// PowerShell profile and his modules. None of them is loaded, or those programs would get the rights as well.
+fn administrator_shell() -> Result<CommandBuilder> {
+    let system = trusted_system_dir()?;
+    let mut token = HANDLE::default();
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }
+        .context("the rights of this process cannot be read")?;
+    let profile = profile_directory_for_token(OwnedHandle::new(token).as_raw())?;
+    let profile = PathBuf::from(OsString::from_wide(&profile[..profile.len() - 1]));
+    let programs = std::env::var_os("ProgramFiles")
+        .ok_or_else(|| anyhow!("Windows does not name the folder of its programs"))?;
+
+    // PowerShell 7 always looks for modules in the profile first.
+    let powershell = system.join(r"WindowsPowerShell\v1.0\powershell.exe");
+    let (shell, without_profile) = if powershell.is_file() {
+        (powershell, "-NoProfile")
+    } else {
+        (system.join("cmd.exe"), "/D")
+    };
+    let shell = shell_path_string(shell)?;
+    let mut cmd = CommandBuilder::new(&shell);
+    cmd.arg(without_profile);
+    configure_utf8_shell_command(&shell, &mut cmd);
+    // It begins with the variables of the user, which it reads from the registry.
+    cmd.env_clear();
+    for (name, value) in std::env::vars_os() {
+        cmd.env(name, value);
+    }
+    for (name, value) in administrator_places(&profile, &system, Path::new(&programs)) {
+        cmd.env(name, value);
+    }
+    cmd.env("USERNAME", crate::username());
+    cmd.cwd(&system);
+    Ok(cmd)
+}
+
+/// The folders of the user, and where PowerShell finds the modules of the computer. It would put the folder of
+/// the user before them if this were the value that the computer has set.
+fn administrator_places(profile: &Path, system: &Path, programs: &Path) -> Vec<(&'static str, OsString)> {
+    let is_drive = |part: &Component| matches!(part, Component::Prefix(_));
+    let drive: PathBuf = profile.components().filter(is_drive).collect();
+    let path: PathBuf = profile.components().filter(|part| !is_drive(part)).collect();
+    let modules = [
+        system.join(r"WindowsPowerShell\v1.0\Modules").into_os_string(),
+        programs.join(r"WindowsPowerShell\Modules").into_os_string(),
+    ];
+    vec![
+        ("USERPROFILE", profile.into()),
+        ("HOMEDRIVE", drive.into()),
+        ("HOMEPATH", path.into()),
+        ("APPDATA", profile.join(r"AppData\Roaming").into()),
+        ("LOCALAPPDATA", profile.join(r"AppData\Local").into()),
+        ("PSModulePath", modules.join(OsStr::new(";"))),
+    ]
+}
+
 struct AlignedTokenInformation {
     words: Vec<usize>,
     byte_len: usize,
@@ -881,6 +959,45 @@ fn create_restricted_dacl(
     Ok(OwnedAcl(new_acl))
 }
 
+/// Programs without administrator rights can neither read nor write what has this label.
+struct AdministratorLabel {
+    descriptor: PSECURITY_DESCRIPTOR,
+    sacl: *const ACL,
+}
+
+impl AdministratorLabel {
+    fn new() -> Result<Self> {
+        let mut label = Self {
+            descriptor: PSECURITY_DESCRIPTOR::default(),
+            sacl: ptr::null(),
+        };
+        let (mut is_present, mut is_default) = (BOOL::default(), BOOL::default());
+        let mut sacl = ptr::null_mut();
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                w!("S:(ML;;NWNR;;;HI)"),
+                SDDL_REVISION_1,
+                &mut label.descriptor,
+                None,
+            )?;
+            GetSecurityDescriptorSacl(label.descriptor, &mut is_present, &mut sacl, &mut is_default)?;
+        }
+        if !is_present.as_bool() || sacl.is_null() {
+            return Err(anyhow!("Windows has made no label for administrator rights"));
+        }
+        label.sacl = sacl;
+        Ok(label)
+    }
+}
+
+impl Drop for AdministratorLabel {
+    fn drop(&mut self) {
+        if !self.descriptor.is_invalid() {
+            unsafe { LocalFree(Some(HLOCAL(self.descriptor.0))) };
+        }
+    }
+}
+
 fn pipe_access_rights(for_input: bool) -> (u32, u32) {
     let server_access = FILE_GENERIC_READ.0 | FILE_GENERIC_WRITE.0 | FILE_CREATE_PIPE_INSTANCE.0;
     let data = if for_input { FILE_WRITE_DATA.0 } else { FILE_READ_DATA.0 };
@@ -907,6 +1024,7 @@ pub fn create_named_pipe_server(
         for_input,
         &server_sid,
         &user_token.identity().logon_sid,
+        user_token.rights() == SessionRights::Administrator,
     )
 }
 
@@ -915,6 +1033,7 @@ fn create_named_pipe_server_for_principals(
     for_input: bool,
     server_sid: &AlignedSid,
     client_logon_sid: &AlignedSid,
+    for_administrator: bool,
 ) -> Result<HANDLE> {
     let mut security_descriptor = SECURITY_DESCRIPTOR::default();
     let sd_ptr =
@@ -939,6 +1058,16 @@ fn create_named_pipe_server_for_principals(
     unsafe {
         SetSecurityDescriptorDacl(sd_ptr, true, Some(acl.as_ptr()), false)
             .map_err(|e| anyhow!("Failed to set restricted DACL: {}", e))?;
+    }
+    // The other programs of the user belong to the same logon.
+    let label = if for_administrator {
+        Some(AdministratorLabel::new()?)
+    } else {
+        None
+    };
+    if let Some(label) = &label {
+        unsafe { SetSecurityDescriptorSacl(sd_ptr, true, Some(label.sacl), false) }
+            .map_err(|err| anyhow!("Failed to keep other programs out of the pipe: {err}"))?;
     }
 
     let sa = SECURITY_ATTRIBUTES {
@@ -1181,10 +1310,11 @@ struct EnvironmentBlockGuard {
 }
 
 impl EnvironmentBlockGuard {
-    fn for_token(token: HANDLE) -> Result<Self> {
+    /// The variables of a user, or only those of the computer.
+    fn for_token(token: Option<HANDLE>) -> Result<Self> {
         let mut environment = ptr::null_mut();
         unsafe {
-            CreateEnvironmentBlock(&mut environment, Some(token), false)
+            CreateEnvironmentBlock(&mut environment, token, false)
                 .map_err(|err| anyhow!("CreateEnvironmentBlock failed: {err}"))?;
         }
         if environment.is_null() {
@@ -1262,12 +1392,17 @@ pub fn launch_terminal_helper_with_token(
     let exe_path =
         std::env::current_exe().map_err(|e| anyhow!("Failed to get current exe path: {}", e))?;
 
+    let is_administrator = user_token.rights() == SessionRights::Administrator;
     // Build command line arguments (without exe path to avoid escaping issues)
     // lpApplicationName will contain the exe path separately
-    let cmd_args = format!(
+    let mut cmd_args = format!(
         "--terminal-helper {} {} {} {} {}",
         input_pipe_name, output_pipe_name, rows, cols, terminal_id
     );
+    if is_administrator {
+        cmd_args.push(' ');
+        cmd_args.push_str(FOR_ADMINISTRATOR);
+    }
 
     log::debug!("Launching terminal helper for terminal {}", terminal_id);
 
@@ -1289,8 +1424,17 @@ pub fn launch_terminal_helper_with_token(
 
     let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
 
-    let environment = EnvironmentBlockGuard::for_token(user_token.handle())?;
-    let profile_directory = profile_directory_for_token(user_token.handle())?;
+    let (environment, directory) = if is_administrator {
+        // See `administrator_shell`.
+        let system = trusted_system_dir()?.into_os_string();
+        let directory = system.encode_wide().chain(std::iter::once(0)).collect();
+        (EnvironmentBlockGuard::for_token(None)?, directory)
+    } else {
+        (
+            EnvironmentBlockGuard::for_token(Some(user_token.handle()))?,
+            profile_directory_for_token(user_token.handle())?,
+        )
+    };
     let job = create_kill_on_close_job()?;
     let creation_flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT;
 
@@ -1306,7 +1450,7 @@ pub fn launch_terminal_helper_with_token(
             false, // Don't inherit handles
             creation_flags,
             Some(environment.ptr),
-            PCWSTR::from_raw(profile_directory.as_ptr()),
+            PCWSTR::from_raw(directory.as_ptr()),
             &si,
             &mut pi,
         )
@@ -1479,11 +1623,15 @@ pub fn run_terminal_helper(args: &[String]) -> Result<i32> {
     let pty_system = portable_pty::native_pty_system();
     let pty_pair = pty_system.openpty(pty_size).context("Failed to open PTY")?;
 
-    let shell = get_default_shell()?;
-    log::debug!("Using shell: {}", shell);
-
-    let mut cmd = CommandBuilder::new(&shell);
-    configure_utf8_shell_command(&shell, &mut cmd);
+    let cmd = if args.get(5).is_some_and(|argument| argument == FOR_ADMINISTRATOR) {
+        administrator_shell()?
+    } else {
+        let shell = get_default_shell()?;
+        log::debug!("Using shell: {}", shell);
+        let mut cmd = CommandBuilder::new(&shell);
+        configure_utf8_shell_command(&shell, &mut cmd);
+        cmd
+    };
     let mut child = pty_pair
         .slave
         .spawn_command(cmd)
@@ -1858,7 +2006,7 @@ mod tests {
             )
             .map_err(|err| anyhow!("Failed to open test process token: {err}"))?;
         }
-        OwnedPrimaryToken::from_raw(token.0 as usize)
+        OwnedPrimaryToken::from_raw(token, SessionRights::User)
     }
 
     fn test_pipe_name() -> String {
@@ -1880,6 +2028,7 @@ mod tests {
             for_input,
             &server_sid,
             &token.identity().logon_sid,
+            false,
         )?);
         let timeout_cancelled = Arc::new(AtomicBool::new(false));
         let opening_cancelled = Arc::new(AtomicBool::new(false));
@@ -1898,6 +2047,68 @@ mod tests {
             .map_err(|_| anyhow!("Test pipe connection worker panicked"))??;
         let server = unsafe { File::from_raw_handle(server.into_raw().0 as RawHandle) };
         Ok((server, client))
+    }
+
+    /// Does `work` as a program of the same logon that Windows has not given administrator rights.
+    fn without_administrator_rights<T>(work: impl FnOnce() -> T) -> T {
+        use windows::Win32::Security::{
+            DuplicateTokenEx, ImpersonateLoggedOnUser, RevertToSelf, SecurityImpersonation,
+            SetTokenInformation, TokenImpersonation, TokenIntegrityLevel, WinMediumLabelSid,
+            TOKEN_ALL_ACCESS, TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL,
+        };
+        let mut own = HANDLE::default();
+        let mut client = HANDLE::default();
+        let mut words = vec![0usize; 16];
+        let medium = PSID(words.as_mut_ptr().cast());
+        let mut length = 128;
+        unsafe {
+            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &mut own).unwrap();
+            let own = OwnedHandle::new(own);
+            DuplicateTokenEx(own.as_raw(), TOKEN_ALL_ACCESS, None, SecurityImpersonation,
+                TokenImpersonation, &mut client).unwrap();
+            let client = OwnedHandle::new(client);
+            CreateWellKnownSid(WinMediumLabelSid, None, Some(medium), &mut length).unwrap();
+            let mut label = TOKEN_MANDATORY_LABEL::default();
+            label.Label.Sid = medium;
+            label.Label.Attributes = 0x20;
+            SetTokenInformation(client.as_raw(), TokenIntegrityLevel, ptr::addr_of!(label).cast(),
+                (std::mem::size_of_val(&label) + words.len() * 8) as u32).unwrap();
+            ImpersonateLoggedOnUser(client.as_raw()).unwrap();
+            let result = work();
+            RevertToSelf().unwrap();
+            result
+        }
+    }
+
+    #[test]
+    fn other_programs_of_the_user_cannot_open_the_pipe_of_an_administrator() {
+        let token = current_process_token().unwrap();
+        let everybody_of_this_logon = &token.identity().logon_sid;
+        for (for_administrator, denied) in [(false, false), (true, true)] {
+            for for_input in [true, false] {
+                let name = test_pipe_name();
+                let _server = OwnedHandle::new(create_named_pipe_server_for_principals(
+                    &name, for_input, &system_sid().unwrap(), everybody_of_this_logon, for_administrator,
+                ).unwrap());
+                let opened = without_administrator_rights(|| open_pipe(&name, !for_input).is_ok());
+                assert_eq!(opened, !denied, "for_administrator {for_administrator}, for_input {for_input}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_shell_with_administrator_rights_gets_no_modules_of_the_user() {
+        let places = administrator_places(
+            Path::new(r"D:\Users\Anna B"),
+            Path::new(r"C:\Windows\System32"),
+            Path::new(r"C:\Program Files"),
+        );
+        let value = |name: &str| places.iter().find(|place| place.0 == name).unwrap().1.to_str().unwrap();
+        assert_eq!(value("HOMEDRIVE"), "D:");
+        assert_eq!(value("HOMEPATH"), r"\Users\Anna B");
+        assert_eq!(value("APPDATA"), r"D:\Users\Anna B\AppData\Roaming");
+        assert_eq!(value("PSModulePath"),
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\Modules;C:\Program Files\WindowsPowerShell\Modules");
     }
 
     fn assert_blocking_round_trip(mut reader: File, mut writer: File) {
@@ -1947,6 +2158,7 @@ mod tests {
                 true,
                 &server_sid,
                 &token.identity().logon_sid,
+                false,
             )
             .unwrap(),
         );

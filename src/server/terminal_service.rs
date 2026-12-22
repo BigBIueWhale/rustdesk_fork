@@ -354,9 +354,9 @@ fn canonical_service_id(service_id: &str) -> bool {
 #[cfg(target_os = "windows")]
 pub(crate) fn windows_session_launch_authority(
     expected_session_id: u32,
-    raw_token: usize,
+    rights: crate::platform::SessionRights,
 ) -> Result<TerminalLaunchAuthority> {
-    let token = Arc::new(OwnedPrimaryToken::from_raw(raw_token)?);
+    let token = Arc::new(OwnedPrimaryToken::of_session(expected_session_id, rights)?);
     let identity = token.identity();
     if identity.session_id != expected_session_id {
         return Err(anyhow!("Windows terminal token session mismatch"));
@@ -507,13 +507,7 @@ fn validate_launch_authority_value(authority: &TerminalLaunchAuthority) -> Resul
                     ));
                 }
             };
-            let current_token = crate::platform::get_user_token(session_id, true);
-            if current_token.is_null() {
-                return Err(authority_error(
-                    "Windows terminal logon session is no longer active",
-                ));
-            }
-            let current = windows_session_launch_authority(session_id, current_token as usize)
+            let current = windows_session_launch_authority(session_id, token.rights())
                 .map_err(|err| {
                     log::warn!("Windows terminal logon validation failed: {}", err);
                     authority_error("Windows terminal logon validation failed")

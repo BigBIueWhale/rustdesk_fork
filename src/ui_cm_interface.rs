@@ -2112,7 +2112,7 @@ async fn ipc_task<T: InvokeUiCM>(stream: Connection, cm: ConnectionManager<T>) {
 #[tokio::main(flavor = "current_thread")]
 pub async fn start_ipc<T: InvokeUiCM>(cm: ConnectionManager<T>) {
     #[cfg(target_os = "windows")]
-    {
+    if !crate::common::is_administrator_files() {
         let enabled = crate::Connection::is_permission_enabled_locally(OPTION_ENABLE_FILE_TRANSFER);
         let mut lock = crate::ui_interface::IS_FILE_TRANSFER_ENABLED
             .lock()

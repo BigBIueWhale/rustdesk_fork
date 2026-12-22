@@ -109,6 +109,64 @@ static BOOL query_logged_on_user_token(DWORD dwSessionId, LPHANDLE lphUserToken,
     return TRUE;
 }
 
+static bool token_has_administrator_rights(HANDLE token)
+{
+    BYTE administrators[SECURITY_MAX_SID_SIZE];
+    DWORD size = sizeof(administrators);
+    HANDLE client = NULL;
+    BOOL isMember = FALSE;
+    if (!CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, administrators, &size) ||
+        !DuplicateTokenEx(token, TOKEN_QUERY, NULL, SecurityIdentification, TokenImpersonation, &client))
+    {
+        return false;
+    }
+    // A group that Windows only uses to deny something does not count here.
+    bool has = CheckTokenMembership(client, administrators, &isMember) && isMember;
+    CloseHandle(client);
+    return has;
+}
+
+// The rights that a program of this user has after he has allowed it in the question of Windows. Windows
+// keeps them as the other half of his logon.
+static BOOL query_administrator_token(DWORD dwSessionId, LPHANDLE lphUserToken, DWORD *pDwTokenPid)
+{
+    HANDLE hToken = NULL;
+    if (!query_logged_on_user_token(dwSessionId, &hToken, pDwTokenPid))
+    {
+        return FALSE;
+    }
+    TOKEN_ELEVATION_TYPE elevation;
+    DWORD returned = 0;
+    if (!GetTokenInformation(hToken, TokenElevationType, &elevation, sizeof(elevation), &returned))
+    {
+        DWORD error = GetLastError();
+        CloseHandle(hToken);
+        SetLastError(error);
+        return FALSE;
+    }
+    if (elevation == TokenElevationTypeLimited)
+    {
+        TOKEN_LINKED_TOKEN linked = {};
+        BOOL found = GetTokenInformation(hToken, TokenLinkedToken, &linked, sizeof(linked), &returned);
+        DWORD error = GetLastError();
+        CloseHandle(hToken);
+        if (!found)
+        {
+            SetLastError(error);
+            return FALSE;
+        }
+        hToken = linked.LinkedToken;
+    }
+    if (!token_session_matches(hToken, dwSessionId) || !token_has_administrator_rights(hToken))
+    {
+        CloseHandle(hToken);
+        SetLastError(ERROR_ELEVATION_REQUIRED);
+        return FALSE;
+    }
+    *lphUserToken = hToken;
+    return TRUE;
+}
+
 static BOOL query_trusted_winlogon_token(DWORD dwSessionId, LPHANDLE lphUserToken, DWORD *pDwTokenPid)
 {
     if (pDwTokenPid)
@@ -364,7 +422,15 @@ private:
 // START the app as system
 extern "C"
 {
-    BOOL GetSessionUserTokenWin(OUT LPHANDLE lphUserToken, DWORD dwSessionId, BOOL as_user, DWORD *pDwTokenPid)
+    // Whose rights a process gets. `SessionRights` in windows.rs has the same numbers.
+    enum SessionRights : DWORD
+    {
+        RightsOfSystem = 0,
+        RightsOfUser = 1,
+        RightsOfAdministrator = 2,
+    };
+
+    BOOL GetSessionUserTokenWin(OUT LPHANDLE lphUserToken, DWORD dwSessionId, DWORD rights, DWORD *pDwTokenPid)
     {
         if (lphUserToken == NULL)
         {
@@ -372,11 +438,17 @@ extern "C"
             return FALSE;
         }
         *lphUserToken = NULL;
-        if (as_user)
+        switch (rights)
         {
+        case RightsOfSystem:
+            return query_trusted_winlogon_token(dwSessionId, lphUserToken, pDwTokenPid);
+        case RightsOfUser:
             return query_logged_on_user_token(dwSessionId, lphUserToken, pDwTokenPid);
+        case RightsOfAdministrator:
+            return query_administrator_token(dwSessionId, lphUserToken, pDwTokenPid);
         }
-        return query_trusted_winlogon_token(dwSessionId, lphUserToken, pDwTokenPid);
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
     }
 
     bool is_windows_server()
@@ -393,7 +465,7 @@ extern "C"
                             LPCWSTR cmd,
                             LPCWSTR currentDirectory,
                             DWORD dwSessionId,
-                            BOOL as_user,
+                            DWORD rights,
                             BOOL show,
                             LPCWSTR extraEnvironment,
                             HANDLE hJob,
@@ -413,7 +485,7 @@ extern "C"
         }
         *pProcessId = 0;
         *pDwTokenPid = 0;
-        if (GetSessionUserTokenWin(&hToken, dwSessionId, as_user, pDwTokenPid))
+        if (GetSessionUserTokenWin(&hToken, dwSessionId, rights, pDwTokenPid))
         {
             STARTUPINFOEXW si;
             ZeroMemory(&si, sizeof si);
@@ -436,7 +508,10 @@ extern "C"
             LPVOID lpEnvironment = NULL;
             DWORD dwCreationFlags = DETACHED_PROCESS;
             std::vector<wchar_t> mergedEnvironment;
-            if (!CreateEnvironmentBlock(&lpEnvironment, hToken, FALSE))
+            // Every program of the user can change his variables, so none of them reaches a process with more
+            // rights. It gets those of the computer.
+            HANDLE variablesOf = rights == RightsOfAdministrator ? NULL : hToken;
+            if (!CreateEnvironmentBlock(&lpEnvironment, variablesOf, FALSE))
             {
                 DWORD error = GetLastError();
                 CloseHandle(hToken);

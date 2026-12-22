@@ -1847,7 +1847,7 @@ mod nt_nofollow {
         let file = file.as_raw_handle() as HANDLE;
         if !is_elevated()? || !keeps_permissions(file)? { return Ok(None); }
         let owner = crate::config::windows_object_security(file)?.owner;
-        Ok(Some(owner).filter(|owner| !matches!(crate::config::windows_user_sid(), Ok(user) if is_trusted(owner, &user))))
+        Ok(Some(owner).filter(|owner| !matches!(crate::config::windows_trusted_user(), Ok(user) if is_trusted(owner, user.as_deref()))))
     }
 
     fn link_target(link: HANDLE) -> io::Result<std::path::PathBuf> {
@@ -1876,7 +1876,7 @@ mod nt_nofollow {
     /// `windows_links` says which links it follows. Each directory is opened in the one before it, so
     /// that nobody can exchange what has been checked.
     fn open_selected(selected: &Path, create_missing: bool) -> io::Result<OwnedHandle> {
-        let user = crate::config::windows_user_sid()?;
+        let user = crate::config::windows_trusted_user()?;
         let mut path = std::env::current_dir()?.join(selected);
         // The next step is the last one.
         let mut pending = Vec::new();
@@ -1920,7 +1920,7 @@ mod nt_nofollow {
             if links > 40 { return Err(invalid("the path has too many links")); }
             let link = unsafe { nt_reopen(link.as_raw_handle() as HANDLE, READ_CONTROL)? };
             let security = crate::config::windows_object_security(link.as_raw_handle() as HANDLE)?;
-            pending.push(Step::Arrived(who_can_change(&security, &user)));
+            pending.push(Step::Arrived(who_can_change(&security, user.as_deref())));
             path = here.join(link_target(link.as_raw_handle() as HANDLE)?);
         }
     }

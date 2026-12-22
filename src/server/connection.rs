@@ -35,6 +35,10 @@ mod latency_probe;
 use latency_probe::LatencyProbe;
 mod old_viewer;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod administrator_files;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use administrator_files::AdministratorFiles;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod cm_backlog;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use cm_backlog::CmBacklog;
@@ -4954,6 +4958,13 @@ pub struct Connection {
     voice_call_generation: i64,
     voice_call_input: Option<audio_service::VoiceCallInputLease>,
     options_in_login: Option<OptionMessage>,
+    /// The viewer has asked for files or a terminal with administrator rights.
+    #[cfg(windows)]
+    wants_administrator: bool,
+    #[cfg(windows)]
+    is_administrator: bool,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    administrator_files: Option<AdministratorFiles>,
     #[cfg(target_os = "android")]
     pressed_modifiers: HashSet<ControlKey>,
     #[cfg(target_os = "android")]
@@ -6608,6 +6619,12 @@ impl Connection {
             voice_call_generation: 0,
             voice_call_input: None,
             options_in_login: None,
+            #[cfg(windows)]
+            wants_administrator: false,
+            #[cfg(windows)]
+            is_administrator: false,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            administrator_files: None,
             #[cfg(target_os = "android")]
             pressed_modifiers: Default::default(),
             #[cfg(target_os = "android")]
@@ -7349,7 +7366,8 @@ impl Connection {
                 _ = second_timer.tick() => {
                     // The peer can be gone without a notice. Its files are saved, and its next session finds
                     // the unfinished one free. The tick leaves the queue to them, because the next one comes soon.
-                    let is_queue_empty = conn.tx_to_cm.capacity() == conn.tx_to_cm.max_capacity();
+                    let commands = conn.file_commands();
+                    let is_queue_empty = commands.capacity() == commands.max_capacity();
                     if !conn.cm_write_jobs.is_empty() && is_queue_empty {
                         if let Err(error) = conn.send_fs(ipc::FS::WriteTick).await {
                             log::warn!("#{id}: the files in progress are not looked after: {error}");
@@ -8264,6 +8282,8 @@ impl Connection {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             terminal,
             file_list_pieces: true,
+            #[cfg(windows)]
+            is_administrator: self.is_administrator,
             ..Default::default()
         })
         .into();
@@ -8743,6 +8763,12 @@ impl Connection {
             privacy_mode: self.privacy_mode,
             cm_auth_token: self.cm_auth_token.clone(),
         };
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if self.administrator_files.is_some()
+            && self.queue_command(self.file_commands(), login.clone()).await.is_err()
+        {
+            return;
+        }
         if self.send_to_cm(login).await {
             self.cm_file_login_published = publishes_file_authority;
         }
@@ -8750,21 +8776,33 @@ impl Connection {
 
     #[inline]
     async fn send_to_cm(&mut self, data: ipc::Data) -> bool {
-        let error = match time::timeout(
-            CM_COMMAND_QUEUE_SEND_TIMEOUT,
-            self.tx_to_cm.send(data),
-        )
-        .await
-        {
-            Ok(Ok(())) => return true,
+        self.queue_command(self.tx_to_cm.clone(), data).await.is_ok()
+    }
+
+    /// Where the process gets its commands that works with the files of this session.
+    fn file_commands(&self) -> mpsc::Sender<ipc::Data> {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if let Some(files) = &self.administrator_files {
+            return files.commands.clone();
+        }
+        self.tx_to_cm.clone()
+    }
+
+    async fn queue_command(
+        &mut self,
+        commands: mpsc::Sender<ipc::Data>,
+        data: ipc::Data,
+    ) -> Result<(), String> {
+        let error = match time::timeout(CM_COMMAND_QUEUE_SEND_TIMEOUT, commands.send(data)).await {
+            Ok(Ok(())) => return Ok(()),
             Ok(Err(_)) => "connection-manager command queue is closed".to_owned(),
             Err(_) => "connection-manager command queue backpressure timed out".to_owned(),
         };
         log::error!("#{}: {}", self.inner.id(), error);
         if self.cm_command_failure.is_none() {
-            self.cm_command_failure = Some(error);
+            self.cm_command_failure = Some(error.clone());
         }
-        false
+        Err(error)
     }
 
     fn publish_cm_terminal(
@@ -8799,21 +8837,7 @@ impl Connection {
         };
         #[cfg(any(target_os = "android", target_os = "ios"))]
         let data = ipc::Data::FS(data);
-        let result = match time::timeout(
-            CM_COMMAND_QUEUE_SEND_TIMEOUT,
-            self.tx_to_cm.send(data),
-        )
-        .await
-        {
-            Ok(Ok(())) => return Ok(()),
-            Ok(Err(_)) => "connection-manager command queue is closed".to_owned(),
-            Err(_) => "connection-manager command queue backpressure timed out".to_owned(),
-        };
-        log::error!("#{}: {}", self.inner.id(), result);
-        if self.cm_command_failure.is_none() {
-            self.cm_command_failure = Some(result.clone());
-        }
-        Err(result)
+        self.queue_command(self.file_commands(), data).await
     }
 
     /// Sends the answer to a login. If the login has succeeded, and both sides can do that, the session
@@ -9241,7 +9265,24 @@ impl Connection {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn try_start_cm_ipc(&mut self) {
         if let Some(p) = self.start_cm_ipc_para.take() {
-            let without_cm = if self.file_transfer.is_some() {
+            #[cfg(windows)]
+            if self.wants_administrator && self.file_transfer.is_some() {
+                match administrator_files::AdministratorProcess::start() {
+                    Ok(process) => {
+                        self.is_administrator = true;
+                        self.administrator_files = Some(AdministratorFiles::serve(
+                            process,
+                            p.conn_id,
+                            p.cm_auth_token.clone(),
+                            p.tx_from_cm.clone(),
+                        ));
+                    }
+                    Err(err) => log::warn!("The files get the ordinary rights of the user: {err}"),
+                }
+            }
+            let without_cm = if self.administrator_files.is_some() {
+                WithoutCm::GoesOn(None)
+            } else if self.file_transfer.is_some() {
                 WithoutCm::Ends
             } else {
                 // A tunnel has no place for a message.
@@ -9358,6 +9399,10 @@ impl Connection {
                         return false;
                     }
                     self.file_transfer = Some((ft.dir, ft.show_hidden));
+                    #[cfg(windows)]
+                    {
+                        self.wants_administrator = ft.as_administrator;
+                    }
                 }
                 Some(login_request::Union::ViewCamera(_vc)) => {
                     if !Self::permission(keys::OPTION_ENABLE_CAMERA, &self.control_permissions) {
@@ -9392,6 +9437,10 @@ impl Connection {
                             o.terminal_persistent.enum_value() == Ok(BoolOption::Yes);
                     }
                     self.terminal_service_id = terminal.service_id;
+                    #[cfg(windows)]
+                    {
+                        self.wants_administrator = terminal.as_administrator;
+                    }
                 }
                 // R-F1/R-D6/R-S5: the port-forward/RDP tunnel is GRANTED, not refused. enable-tunnel
                 // is pinned Y (R-S16, UNCONDITIONAL), so this funnel gate resolves true — the fork
@@ -11021,7 +11070,7 @@ impl Connection {
 
     #[cfg(target_os = "windows")]
     fn select_terminal_launch_authority(
-        &self,
+        &mut self,
     ) -> ResultType<terminal_service::TerminalLaunchAuthority> {
         match windows_terminal_process_authority(
             crate::common::is_service_owned_server_process(),
@@ -11039,7 +11088,7 @@ impl Connection {
 
     #[cfg(target_os = "windows")]
     fn windows_service_session_launch_authority(
-        &self,
+        &mut self,
     ) -> ResultType<terminal_service::TerminalLaunchAuthority> {
         let session_id = crate::platform::get_current_process_session_id().ok_or_else(|| {
             hbb_common::anyhow::anyhow!("Failed to get server process session ID")
@@ -11047,14 +11096,17 @@ impl Connection {
         if session_id == 0 {
             bail!("Service-owned terminal server is not in a user session");
         }
-        let token = crate::platform::get_user_token(session_id, true);
-        if token.is_null() {
-            bail!(
-                "Failed to get terminal user token for the served session: {}",
-                std::io::Error::last_os_error()
-            );
+        use crate::platform::SessionRights;
+        if self.wants_administrator {
+            match terminal_service::windows_session_launch_authority(session_id, SessionRights::Administrator) {
+                Ok(authority) => {
+                    self.is_administrator = true;
+                    return Ok(authority);
+                }
+                Err(err) => log::warn!("The terminal gets the ordinary rights of the user: {err}"),
+            }
         }
-        terminal_service::windows_session_launch_authority(session_id, token as usize)
+        terminal_service::windows_session_launch_authority(session_id, SessionRights::User)
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -14248,6 +14300,38 @@ mod cm_startup_lifecycle_tests {
         ipc::Data::ChatMessage { text: text.to_owned() }
     }
 
+    /// The manager shows the session, but the programs of the user can reach into it.
+    #[tokio::test]
+    async fn files_with_administrator_rights_never_pass_the_connection_manager() {
+        const ID: i32 = 6_300_009;
+        let (mut conn, _mailboxes, _viewer) = session_type_tests::connection(ID).await;
+        conn.file_transfer = Some((String::new(), false));
+        conn.authorized = true;
+        conn.file = true;
+        let mut manager = conn.start_cm_ipc_para.take().unwrap();
+        let (source, processes) = mpsc::channel(1);
+        let (session, process) = tokio::net::UnixStream::pair().unwrap();
+        source.send(session).await.unwrap();
+        let mut process = Manager(ipc::ConnectionTmpl::new(process));
+        conn.administrator_files = Some(AdministratorFiles::serve(
+            Managers(processes),
+            ID,
+            conn.cm_auth_token.clone(),
+            manager.tx_from_cm.clone(),
+        ));
+
+        conn.try_start_cm("peer".to_owned(), "name".to_owned(), true).await;
+        conn.send_fs(ipc::FS::WriteTick).await.unwrap();
+        assert_eq!(process.hears().await, format!("login {ID}"));
+        let heard = time::timeout(Duration::from_secs(5), process.0.next()).await.unwrap();
+        assert!(matches!(heard, Ok(Some(ipc::Data::AuthorizedFS { fs: ipc::FS::WriteTick, .. }))));
+        assert!(matches!(manager.rx_to_cm.recv().await, Some(ipc::Data::Login { .. })));
+        assert!(manager.rx_to_cm.try_recv().is_err(), "the manager has got a file command");
+
+        drop(conn);
+        assert_eq!(process.hears().await, "end");
+    }
+
     #[tokio::test]
     async fn a_session_outlives_its_managers_and_each_learns_who_is_here() {
         use ipc::{CmVoiceCallEvent::*, Data::*};
@@ -14599,7 +14683,10 @@ fn lease_or_launch_platform_cm(
         bail!("unsupported Windows connection-manager role {expected_role}");
     }
     lease_or_launch_cm_process(&OWNED_CM_PROCESS, expected_role, || {
-        crate::platform::run_connection_manager_user_helper()
+        crate::platform::run_connection_manager_user_helper(
+            expected_role,
+            crate::platform::SessionRights::User,
+        )
     })
 }
 
@@ -14749,7 +14836,10 @@ trait CmSource {
         cm_patience(&CM_REPLACEMENTS)
     }
 
-    async fn open(&mut self, rx_to_cm: &mut CmBacklog) -> ResultType<OpenCm<Self::Stream>>;
+    fn open(
+        &mut self,
+        rx_to_cm: &mut CmBacklog,
+    ) -> impl std::future::Future<Output = ResultType<OpenCm<Self::Stream>>> + Send;
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

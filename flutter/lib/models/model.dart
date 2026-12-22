@@ -1336,6 +1336,19 @@ class FfiModel with ChangeNotifier {
     }
   }
 
+  /// Connects this session again, because the owner has changed what he asks the computer for.
+  void connectAgain(SessionID sessionId) {
+    final owner = parent.target;
+    if (owner == null || !owner.isCurrentSession(sessionId)) return;
+    if (owner.connType == ConnType.fileTransfer) {
+      owner.fileModel.jobController.pauseTransfers(sessionId);
+    }
+    _timer?.cancel();
+    _timer = null;
+    _reconnectScheduleAuthority.replaceAutomaticRetry(requested: false);
+    _performReconnect(owner.dialogManager, sessionId);
+  }
+
   void _performReconnect(
       OverlayDialogManager dialogManager, SessionID sessionId) {
     if (!_isCurrentSession(sessionId)) return;
@@ -1626,6 +1639,7 @@ class FfiModel with ChangeNotifier {
       Map<String, dynamic> features = json.decode(evt['features']);
       _pi.features.privacyMode = features['privacy_mode'] == true;
       _pi.features.fileListPieces = features['file_list_pieces'] == true;
+      _pi.features.isAdministrator = features['is_administrator'] == true;
       if (!isCache) {
         _pi.setResolutions(evt['resolutions']);
       }
@@ -6396,6 +6410,8 @@ class Features {
   bool privacyMode = false;
   // Transfers list their files in pieces, which also have the empty folders.
   bool fileListPieces = false;
+  // The files or the terminal of this session have the administrator rights of the user there.
+  bool isAdministrator = false;
 }
 
 const kInvalidDisplayIndex = -1;

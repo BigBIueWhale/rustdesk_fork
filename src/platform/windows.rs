@@ -678,6 +678,17 @@ pub fn start_os_service() -> ResultType<()> {
 
 const SERVICE_TYPE: ServiceType = ServiceType::OWN_PROCESS;
 
+/// Whose rights a process gets that the server starts in its session. windows.cc has the same numbers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum SessionRights {
+    System = 0,
+    /// Those that the programs of the logged-on user have.
+    User = 1,
+    /// Those that a program of his has after he has allowed it in the question of Windows.
+    Administrator = 2,
+}
+
 extern "C" {
     fn get_current_session(rdp: BOOL) -> DWORD;
     fn LaunchProcessWin(
@@ -685,7 +696,7 @@ extern "C" {
         cmd: *const u16,
         current_directory: *const u16,
         session_id: DWORD,
-        as_user: BOOL,
+        rights: SessionRights,
         show: BOOL,
         extra_env: *const u16,
         job: HANDLE,
@@ -704,7 +715,7 @@ extern "C" {
     fn GetSessionUserTokenWin(
         lphUserToken: LPHANDLE,
         dwSessionId: DWORD,
-        as_user: BOOL,
+        rights: SessionRights,
         token_pid: &mut DWORD,
     ) -> BOOL;
     fn selectInputDesktop() -> BOOL;
@@ -2492,7 +2503,7 @@ fn launch_windows_service_server(
         &exe,
         &["--server", crate::common::SERVICE_OWNED_SERVER_ARG],
         session_id,
-        FALSE,
+        SessionRights::System,
         FALSE,
         [
             (
@@ -3659,7 +3670,7 @@ fn launch_process_in_session_with_env<I, K, V>(
     exe: &Path,
     arg: &[&str],
     session_id: DWORD,
-    as_user: BOOL,
+    rights: SessionRights,
     show: BOOL,
     envs: I,
     job: HANDLE,
@@ -3694,7 +3705,7 @@ where
             command_line.as_ptr(),
             current_directory.as_ptr(),
             session_id,
-            as_user,
+            rights,
             show,
             extra_env,
             job,
@@ -3815,7 +3826,7 @@ pub(crate) fn launch_whiteboard_user_helper(postfix: &str) -> ResultType<Windows
     let launched = if is_root() {
         let session_id = get_current_process_session_id()
             .ok_or_else(|| anyhow!("whiteboard launch has no current session"))?;
-        launch_process_in_session_with_env(&exe, &["--whiteboard"], session_id, TRUE, FALSE,
+        launch_process_in_session_with_env(&exe, &["--whiteboard"], session_id, SessionRights::User, FALSE,
             environment.iter().map(|(key, value)| (key, value)), job.raw(), NULL)?
     } else {
         launch_current_process_with_env_and_job(&exe, &["--whiteboard"],
@@ -3839,7 +3850,12 @@ pub(crate) fn launch_whiteboard_user_helper(postfix: &str) -> ResultType<Windows
     Ok(owned)
 }
 
-pub(crate) fn run_connection_manager_user_helper() -> ResultType<WindowsConnectionManagerProcess> {
+/// Starts a connection manager, or the process that works with files with administrator rights. That one speaks
+/// like a manager, but it is another process, because the programs of the user can reach into the manager.
+pub(crate) fn run_connection_manager_user_helper(
+    role: &str,
+    rights: SessionRights,
+) -> ResultType<WindowsConnectionManagerProcess> {
     let parent = ipc::current_windows_process_identity_key().map_err(|err| {
         anyhow!("Failed to identify the Windows connection-manager owner: {err:#}")
     })?;
@@ -3871,9 +3887,9 @@ pub(crate) fn run_connection_manager_user_helper() -> ResultType<WindowsConnecti
         })?;
         let launch_result = launch_process_in_session_with_env(
             &exe,
-            &["--cm"],
+            &[role],
             session_id,
-            TRUE,
+            rights,
             FALSE,
             envs.iter().map(|(key, value)| (key, value)),
             job.raw(),
@@ -3899,13 +3915,15 @@ pub(crate) fn run_connection_manager_user_helper() -> ResultType<WindowsConnecti
             );
         }
         launched
+    } else if rights != SessionRights::User {
+        bail!("only the service of RustDesk can start a process with other rights");
     } else {
         let exe = std::env::current_exe().map_err(|err| {
             anyhow!("Failed to resolve the same-user connection-manager executable: {err}")
         })?;
         let launched = launch_current_process_with_env_and_job(
             &exe,
-            &["--cm"],
+            &[role],
             envs.iter().map(|(key, value)| (key, value)),
             job.raw(),
         )?;
@@ -3972,7 +3990,7 @@ where
     };
     let exe = std::env::current_exe()?;
     let launched =
-        launch_process_in_session_with_env(&exe, &arg, session_id, TRUE, FALSE, envs, NULL, NULL)?;
+        launch_process_in_session_with_env(&exe, &arg, session_id, SessionRights::User, FALSE, envs, NULL, NULL)?;
     if launched.process.is_null() {
         if launched.token_pid == 0 {
             bail!(
@@ -4837,7 +4855,7 @@ pub fn quit_gui() {
     // unsafe { PostQuitMessage(0) }; // some how not work
 }
 
-pub fn get_user_token(session_id: u32, as_user: bool) -> HANDLE {
+pub fn get_session_token(session_id: u32, rights: SessionRights) -> HANDLE {
     let mut token = NULL as HANDLE;
     unsafe {
         let mut _token_pid = 0;
@@ -4845,7 +4863,7 @@ pub fn get_user_token(session_id: u32, as_user: bool) -> HANDLE {
             == GetSessionUserTokenWin(
                 &mut token as _,
                 session_id,
-                if as_user { TRUE } else { FALSE },
+                rights,
                 &mut _token_pid,
             )
         {

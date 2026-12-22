@@ -19,14 +19,14 @@ const CHANGE_LINK: u32 = 0x5000_0000 | 0x000d_0000 | 0x0000_0102;
 const CHANGE_DIRECTORY: u32 = 0x0001_0006;
 const GENERIC_ALL: u32 = 0x1000_0000;
 
-/// Whether this account can change everything anyway, or is the one of this process.
-pub(super) fn is_trusted(account: &str, user: &str) -> bool {
-    [WindowsObjectSecurity::SYSTEM, WindowsObjectSecurity::ADMINISTRATORS, TRUSTED_INSTALLER, user]
-        .iter().any(|trusted| trusted.eq_ignore_ascii_case(account))
+/// Whether this account can change everything anyway, or is the trusted `user`.
+pub(super) fn is_trusted(account: &str, user: Option<&str>) -> bool {
+    [WindowsObjectSecurity::SYSTEM, WindowsObjectSecurity::ADMINISTRATORS, TRUSTED_INSTALLER]
+        .iter().copied().chain(user).any(|trusted| trusted.eq_ignore_ascii_case(account))
 }
 
 /// The other accounts that can change this link. An entry of a kind that is not known has no name.
-pub(super) fn who_can_change(link: &WindowsObjectSecurity, user: &str) -> Vec<String> {
+pub(super) fn who_can_change(link: &WindowsObjectSecurity, user: Option<&str>) -> Vec<String> {
     let granted = link.aces.iter()
         .filter(|ace| ace.allow && ace.flags & WindowsObjectSecurity::INHERIT_ONLY == 0 && ace.mask & CHANGE_LINK != 0)
         .map(|ace| &ace.sid)
@@ -97,7 +97,7 @@ mod tests {
     }
 
     fn follows(link: &WindowsObjectSecurity, directory: &WindowsObjectSecurity) -> bool {
-        all_can_change(directory, &who_can_change(link, USER))
+        all_can_change(directory, &who_can_change(link, Some(USER)))
     }
 
     #[test]
@@ -136,6 +136,19 @@ mod tests {
         let mut inherited = object(ADMIN, &[(OTHER, MODIFY), (OWNER_RIGHTS, MODIFY)]);
         inherited.aces[2].flags = WindowsObjectSecurity::INHERIT_ONLY;
         assert!(follows(&inherited, &system) && !follows(&link, &inherited));
+    }
+
+    /// They have his account, and could lead a process with administrator rights to any place.
+    #[test]
+    fn links_of_the_user_are_foreign_if_he_has_programs_without_these_rights() {
+        let follows = |link: &WindowsObjectSecurity, directory: &WindowsObjectSecurity| {
+            all_can_change(directory, &who_can_change(link, None))
+        };
+        let link = object(USER, &[(USER, MODIFY)]);
+        let system = object(TRUSTED_INSTALLER, &[(WindowsObjectSecurity::USERS, READ)]);
+        assert!(!follows(&link, &system) && follows(&link, &object(USER, &[(USER, MODIFY)])));
+        let link = object(WindowsObjectSecurity::ADMINISTRATORS, &[(WindowsObjectSecurity::USERS, READ)]);
+        assert!(follows(&link, &system));
     }
 
     #[test]

@@ -796,6 +796,13 @@ pub fn core_main() -> Option<Vec<String>> {
                 crate::ui_cm_interface::start_cm_no_ui();
             }
             return None;
+        } else if args[0] == "--files-as-administrator" {
+            #[cfg(target_os = "windows")]
+            match crate::ipc::seal_windows_cm_launch_parent_handle() {
+                Ok(()) => crate::ui_cm_interface::start_cm_no_ui(),
+                Err(err) => log::error!("Failed to seal the parent capability: {err}"),
+            }
+            return None;
         } else if args[0] == "--whiteboard" {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {

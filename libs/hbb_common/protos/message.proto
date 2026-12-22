@@ -481,6 +481,8 @@ message FileTransferError {
   int32 id = 1;
   string error = 2;
   sint32 file_num = 3;
+  // Only this file failed, or files that are not in the list if file_num is negative.
+  bool transfer_continues = 4;
 }
 
 message FileTransferSendRequest {

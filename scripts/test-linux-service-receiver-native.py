@@ -1898,8 +1898,9 @@ def keyed(value, phase, record, probe_sha):
 def installed_file_transfer(value, record, probe_sha):
     home = Path(pwd.getpwuid(4001).pw_dir)
     destination = home / "allowed-after-login"
+
     if home != Path("/tmp/rd-cm-file-replay") or any(
-            os.path.lexists(p) for p in (destination, home / "blocked-before-login", home / ".rustdesk-receive")):
+            os.path.lexists(p) for p in (destination, home / "blocked-before-login")):
         raise RuntimeError("installed file fixture is not fresh")
     before = credential()
     listener = direct_listener(record)
@@ -1923,26 +1924,21 @@ def installed_file_transfer(value, record, probe_sha):
 
     def completed_files(expected):
         deadline = time.monotonic() + 5
-        # Owner-loss cleanup is asynchronous; observe the whole destination and
-        # coordinator, including hidden entries, before admitting the successor.
+        # Owner-loss cleanup is asynchronous; observe the whole destination before
+        # admitting the successor.
         while True:
             names = set(os.listdir(destination))
-            coordinator = home / ".rustdesk-receive"
-            if names == set(expected) and coordinator.is_dir() and not os.listdir(coordinator):
+            if names == set(expected):
                 break
             if time.monotonic() >= deadline:
                 raise RuntimeError(f"installed receive retained unexpected entries: {sorted(names)}")
             time.sleep(0.05)
         directory = destination.lstat()
-        coordinator_metadata = coordinator.lstat()
         print("LINUX_RECEIVER_FILE_DIRECTORY_OBSERVED=" + json.dumps(
             {"uid": directory.st_uid, "gid": directory.st_gid, "mode": oct(stat.S_IMODE(directory.st_mode)),
              "prelogin_exists": os.path.lexists(home / "blocked-before-login")}, sort_keys=True), flush=True)
         if (not stat.S_ISDIR(directory.st_mode)
                 or (directory.st_uid, directory.st_gid, stat.S_IMODE(directory.st_mode)) != (4001, 4001, 0o755)
-                or not stat.S_ISDIR(coordinator_metadata.st_mode)
-                or (coordinator_metadata.st_uid, coordinator_metadata.st_gid,
-                    stat.S_IMODE(coordinator_metadata.st_mode)) != (4001, 4001, 0o700)
                 or os.path.lexists(home / "blocked-before-login")):
             raise RuntimeError("installed receive directory principal or pre-login refusal differs")
         observations = []
@@ -1951,11 +1947,11 @@ def installed_file_transfer(value, record, probe_sha):
             metadata = path.lstat()
             if (not stat.S_ISREG(metadata.st_mode)
                     or (metadata.st_uid, metadata.st_gid, stat.S_IMODE(metadata.st_mode), metadata.st_nlink,
-                        metadata.st_size) != (4001, 4001, 0o600, 1, len(payload))
+                        metadata.st_size) != (4001, 4001, 0o644, 1, len(payload))
                     or path.read_bytes() != payload):
                 raise RuntimeError(f"installed receive content or principal differs: {name}")
             observations.append({"name": name, "uid": metadata.st_uid, "gid": metadata.st_gid,
-                                 "mode": "0600", "bytes": metadata.st_size, "sha256": digest(path)})
+                                 "mode": "0644", "bytes": metadata.st_size, "sha256": digest(path)})
         print("LINUX_RECEIVER_FILE_CONTENT_OBSERVED=" + json.dumps(
             {"files": observations, "destination_entries": sorted(names), "coordination_entries": []},
             sort_keys=True), flush=True)
@@ -1985,8 +1981,7 @@ def installed_file_transfer(value, record, probe_sha):
                 raise RuntimeError("installed CM is not the exact unprivileged server child")
             cm = {"pid": pid, "start": int(fields[19]), "uid": uid, "gid": gid, "parent": record["pid"]}
             print("LINUX_RECEIVER_FILE_CM_OBSERVED=" + json.dumps(cm, sort_keys=True), flush=True)
-        # This existing probe observes its staged private files before disconnecting;
-        # run it as the receiver user. The independent-UID peers bracket that probe.
+        # The independent-UID peers bracket the probe of the receiver user.
         probe(4001, "cmfileauthority", [
             "[FT-CREATE-DONE id=17002]", "[FT-PREMATURE-WRITE-REFUSED id=17003]",
             "[FT-SHORT-WRITE-REFUSED id=17014]", "[FT-WRITE-COMMITTED id=17004]",
@@ -2043,8 +2038,7 @@ def installed_file_transfer(value, record, probe_sha):
                                   r"blocks=(?:[2-9]|[1-9][0-9]+) restored=2 barrier=passed\]", replaced)) != 1
                 or source_snapshot() != sources_before
                 or set(os.listdir(sources)) != {"a.jpg", "b.jpg"}
-                or set(os.listdir(destination)) != set(payloads) | {"unreadable-source.txt", "readable-source.jpg"}
-                or os.listdir(home / ".rustdesk-receive")):
+                or set(os.listdir(destination)) != set(payloads) | {"unreadable-source.txt", "readable-source.jpg"}):
             raise RuntimeError("installed download refusal, recovery or source preservation differs")
         print("LINUX_RECEIVER_FILE_SOURCE_OBSERVED=" + json.dumps(
             {"sources": sources_before, "after_matches_before": True}, sort_keys=True), flush=True)

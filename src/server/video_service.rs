@@ -1194,9 +1194,15 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
         vs.android_generation,
     )?;
     #[cfg(windows)]
-    if !scrap::codec::enable_directx_capture() && !c.is_gdi() {
-        log::info!("disable dxgi with option, fall back to gdi");
-        c.set_gdi();
+    let mut way_back = WayBackToDxgi::default();
+    #[cfg(windows)]
+    if !scrap::codec::enable_directx_capture() {
+        if !c.is_gdi() {
+            log::info!("disable dxgi with option, fall back to gdi");
+            c.set_gdi();
+        }
+    } else if c.is_gdi() {
+        way_back.lost(Instant::now());
     }
     let mut video_qos = VIDEO_QOS.lock().unwrap();
     let mut spf = video_qos.spf();
@@ -1364,6 +1370,14 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
             }
         }
         let now = time::Instant::now();
+        #[cfg(windows)]
+        if c.is_gdi() && way_back.is_due(now) {
+            if c.leave_gdi() {
+                log::info!("Captures through dxgi again");
+            } else {
+                way_back.lost(Instant::now());
+            }
+        }
         if vs.source.is_monitor() && last_check_displays.elapsed().as_millis() > 1000 {
             last_check_displays = now;
             // This check may be redundant, but it is better to be safe.
@@ -1589,6 +1603,7 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
                 {
                     let is_gdi = c.is_gdi();
                     retry_through_gdi(is_gdi, || c.set_gdi(), err)?;
+                    way_back.lost(Instant::now());
                     continue;
                 }
                 #[cfg(not(windows))]
@@ -1655,6 +1670,34 @@ fn retry_through_gdi(
     }
     log::info!("dxgi error, fall back to gdi: {err:?}");
     Ok(())
+}
+
+/// When to try DXGI again. GDI is slower, and what stopped DXGI, such as a new screen mode or a restarted
+/// graphics driver, is mostly over in a moment.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct WayBackToDxgi {
+    /// The next attempt, and how long it was put off.
+    next: Option<(Instant, Duration)>,
+}
+
+#[cfg(any(windows, test))]
+impl WayBackToDxgi {
+    const SHORTEST: Duration = Duration::from_secs(1);
+    const LONGEST: Duration = Duration::from_secs(60);
+
+    /// DXGI does not work now. The pause doubles each time, unless DXGI has worked for long since.
+    fn lost(&mut self, now: Instant) {
+        let pause = match self.next {
+            Some((at, pause)) if now < at + Self::LONGEST => (pause * 2).min(Self::LONGEST),
+            _ => Self::SHORTEST,
+        };
+        self.next = Some((now + pause, pause));
+    }
+
+    fn is_due(&self, now: Instant) -> bool {
+        self.next.map_or(false, |(at, _)| now >= at)
+    }
 }
 
 struct Raii {
@@ -2834,6 +2877,27 @@ mod refresh_tests {
         assert!(refreshed(VideoSource::Monitor, 1, Some(10)).is_empty());
         assert!(refreshed(VideoSource::Monitor, 3, None).is_empty());
         assert!(refreshed(VideoSource::Camera(8), 3, None).is_empty());
+    }
+
+    #[test]
+    fn dxgi_gets_another_chance_soon_and_then_ever_more_rarely() {
+        let start = Instant::now();
+        let after = |seconds| start + Duration::from_secs(seconds);
+        let mut way_back = WayBackToDxgi::default();
+        assert!(!way_back.is_due(after(1000)), "GDI by choice stays");
+
+        way_back.lost(start);
+        assert!(!way_back.is_due(start) && way_back.is_due(after(1)));
+        way_back.lost(after(1));
+        assert!(!way_back.is_due(after(2)) && way_back.is_due(after(3)));
+        for _ in 0..9 {
+            way_back.lost(after(3));
+        }
+        assert!(!way_back.is_due(after(62)) && way_back.is_due(after(63)));
+
+        // It came back at 63 and works for an hour.
+        way_back.lost(after(3663));
+        assert!(way_back.is_due(after(3664)));
     }
 
     #[test]

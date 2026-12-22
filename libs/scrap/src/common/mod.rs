@@ -127,6 +127,11 @@ pub trait TraitCapturer {
     fn is_gdi(&self) -> bool;
     #[cfg(windows)]
     fn set_gdi(&mut self) -> bool;
+    /// Whether the capture goes on through DXGI from now on.
+    #[cfg(windows)]
+    fn leave_gdi(&mut self) -> bool {
+        false
+    }
 
     #[cfg(feature = "vram")]
     fn device(&self) -> AdapterDevice;

@@ -3,9 +3,10 @@
 Everything runs on one Linux computer (x86-64) as an ordinary user, never as root.
 
 ```sh
-scripts/fast check                               # does it compile? Linux, Flutter, Windows, macOS, Android, Dart
-scripts/fast rustdesk lib linux-pkg-config       # the tests of the program; add a word to choose some
-scripts/fast hbb_common lib -                    # the tests of the shared library
+scripts/fast check                               # does it compile? Linux, Flutter, Windows, macOS, iOS, Android, Dart
+scripts/fast test                                # all tests of the program, of its packages and of the windows
+scripts/fast rustdesk lib                        # only those of the program; add a word to choose some
+scripts/fast hbb_common lib                      # the tests of the shared library
 scripts/fast flutter test/NAME_test.dart         # the tests of the windows
 scripts/build deb                                # the package for Debian and Ubuntu, from the present commit
 scripts/build apk                                # the app for Android phones and tablets
@@ -13,7 +14,9 @@ scripts/build apk                                # the app for Android phones an
 
 `scripts/fast` takes the worktree as it is and needs seconds to minutes. `scripts/build` takes the present commit out of Git, builds twice, and
 gives a package only if both are equal; `--once` leaves out the second time. Both run in a sandbox without a network. The result of a build is in
-`build/packages/`. One build takes 5 to 7 minutes and 5 GiB of memory, 6 GiB for Android.
+`build/packages/`. One build takes 5 to 7 minutes and 5 GiB of memory, 6 GiB for Android. Before a package for Debian counts as made, its files, owners,
+modes and scripts are compared with a list ([verify-debian-package-authority.py](./verify-debian-package-authority.py)), because its service runs
+as root.
 
 The app is signed after the comparison. Until there is a final key, that is a test key in `.harness-state/android-test-key/`, and the name of the
 file ends in `TEST-KEY.apk`. A phone updates an app only to one with the same key, so the test version has to be removed before the final one can be
@@ -182,8 +185,7 @@ and probes that `build-windows.ps1` compiles. It is not a Windows build. It cann
 - linking: missing symbols, import libraries, DLL imports and linker flags;
 - how the program behaves.
 
-`scripts/fast check macos` does the same for macOS, with a silent stand-in for the sound. iOS does not compile: the viewer
-there still contains parts of the connection manager.
+`scripts/fast check macos ios` does the same for macOS and iOS, with a silent stand-in for the sound.
 
 The bindings to libvpx, libyuv and opus come from the headers of the pinned Linux libraries, parsed for the
 Windows target. They are right as long as both platforms build the same port versions.
@@ -245,7 +247,7 @@ every file that is in place against its pin.
 | [native-tests.py](./native-tests.py), [x11_native_tests.py](./x11_native_tests.py) | the tests that need a display, a sound server or a second account |
 | [windows-check.py](./windows-check.py) | the type check for Windows, for `scripts/fast check windows` |
 | [smoke-flutter-peer-presentation.sh](./smoke-flutter-peer-presentation.sh) | two real programs, host and viewer, measured on the screen of the viewer |
-| [macos-check.sh](./macos-check.sh) | the type check for macOS, for `scripts/fast check macos` |
+| [apple-check.sh](./apple-check.sh) | the type check for macOS and iOS, for `scripts/fast check macos ios` |
 | [known-holes](./known-holes) | compares the Rust and Dart packages with the holes that are publicly known today, and says how far the origins of our own copies and of Git packages have moved on; needs the network |
 | [native-codec-watch.sh](./native-codec-watch.sh) | pins of the libraries in C |
 | [audit.sh](./audit.sh), [dart-audit.sh](./dart-audit.sh) | the scanners of before, whose databases have expired |

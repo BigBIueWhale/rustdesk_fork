@@ -360,6 +360,7 @@ mod tests {
 	use std::{sync::Arc, thread, time::Duration};
 
 	#[test]
+	#[cfg_attr(target_os = "linux", ignore = "needs an X server: runs in the VM with --native-tests x11")]
 	fn all_tests() {
 		{
 			let mut ctx = Clipboard::new().unwrap();
@@ -376,8 +377,11 @@ mod tests {
 			// (it appears that this is the case on X11 plus Mutter 3.34+, see #4)
 			thread::sleep(Duration::from_millis(300));
 
-			let mut ctx = Clipboard::new().unwrap();
-			assert_eq!(ctx.get_text().unwrap(), text);
+			// On X11 a clipboard manager does that, and the server of the tests has none.
+			if !cfg!(target_os = "linux") {
+				let mut ctx = Clipboard::new().unwrap();
+				assert_eq!(ctx.get_text().unwrap(), text);
+			}
 		}
 		{
 			let mut ctx = Clipboard::new().unwrap();

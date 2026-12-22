@@ -1,5 +1,8 @@
 #[path = "ipc/auth.rs"]
 mod ipc_auth;
+#[cfg(all(target_os = "linux", test))]
+#[path = "ipc/windows_service_protocol_tests.rs"]
+mod windows_service_protocol_tests;
 #[path = "ipc/framed.rs"]
 mod framed;
 #[cfg(any(windows, test))]
@@ -2043,7 +2046,7 @@ impl DesktopUrlIpcRequest {
     }
 }
 
-fn validate_desktop_url_ipc_open_url(url: &str) -> ResultType<()> {
+pub(crate) fn validate_desktop_url_ipc_open_url(url: &str) -> ResultType<()> {
     if url.is_empty() || url.len() > DESKTOP_URL_IPC_MAX_LINK_BYTES {
         bail!("desktop URL IPC link is empty or oversized");
     }
@@ -6830,7 +6833,7 @@ where
     ) -> ResultType<Option<WindowsServiceSasIpcResponse>> {
         Ok(timeout(ms_timeout, self.next_json()).await??)
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", all(target_os = "linux", test)))]
     async fn send_windows_service_credential_request_timeout(
         &mut self,
         request: &WindowsServiceCredentialRequest,
@@ -6838,14 +6841,14 @@ where
     ) -> ResultType<()> {
         self.send_json_timeout(request, ms_timeout).await
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", all(target_os = "linux", test)))]
     async fn next_windows_service_credential_request_timeout(
         &mut self,
         ms_timeout: u64,
     ) -> ResultType<Option<WindowsServiceCredentialRequest>> {
         Ok(timeout(ms_timeout, self.next_json()).await??)
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", all(target_os = "linux", test)))]
     async fn send_windows_service_credential_response_timeout(
         &mut self,
         response: &WindowsServiceCredentialResponse,
@@ -6853,14 +6856,14 @@ where
     ) -> ResultType<()> {
         self.send_json_timeout(response, ms_timeout).await
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", all(target_os = "linux", test)))]
     async fn next_windows_service_credential_response_timeout(
         &mut self,
         ms_timeout: u64,
     ) -> ResultType<Option<WindowsServiceCredentialResponse>> {
         Ok(timeout(ms_timeout, self.next_json()).await??)
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", all(target_os = "linux", test)))]
     async fn send_windows_service_control_request_timeout(
         &mut self,
         request: &WindowsServiceControlRequest,
@@ -6868,14 +6871,14 @@ where
     ) -> ResultType<()> {
         self.send_json_timeout(request, ms_timeout).await
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", all(target_os = "linux", test)))]
     async fn next_windows_service_control_request_timeout(
         &mut self,
         ms_timeout: u64,
     ) -> ResultType<Option<WindowsServiceControlRequest>> {
         Ok(timeout(ms_timeout, self.next_json()).await??)
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", all(target_os = "linux", test)))]
     async fn send_windows_service_control_response_timeout(
         &mut self,
         response: &WindowsServiceControlResponse,
@@ -6883,7 +6886,7 @@ where
     ) -> ResultType<()> {
         self.send_json_timeout(response, ms_timeout).await
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", all(target_os = "linux", test)))]
     async fn next_windows_service_control_response_timeout(
         &mut self,
         ms_timeout: u64,

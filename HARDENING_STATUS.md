@@ -546,8 +546,7 @@ Everything here is read only. A legitimate Apple computer is needed.
 - Open: when the check of one local program takes too long, the service ends itself (`MacosSecurityProofWorker` in
   `src/ipc.rs`), and the server process loses the password five seconds later. A local account that can make its own check
   slow keeps the owner out like that. The check has to be given up instead. (read)
-- `scripts/fast check macos` checks the types of the whole program for macOS on Linux. Nothing is linked or run.
-- The iOS app does not compile: it is a viewer only, but the code takes the connection manager of a host along.
+- `scripts/fast check macos ios` checks the types of the whole program for both systems on Linux. Nothing is linked or run.
 - The projects ask for macOS 12 and iOS 15. Their Pod lock files are outdated and can only be renewed on a Mac.
 - On iOS the stored settings are encrypted with a key from the Keychain and excluded from backups.
 
@@ -693,8 +692,9 @@ measured.
 **Works.**
 
 - `scripts/fast` compiles and tests a worktree in seconds, without a VM and without a network: Rust for Linux, Windows, macOS
-  and Android, the bridge to Dart, and all Flutter tests. What needs a display, a second account or a sound server runs in a VM with
-  `--native-tests`, and so does what installs or starts the program ([`scripts/README.md`](scripts/README.md)).
+  and Android, the bridge to Dart, and all Flutter tests. `scripts/fast test` runs every test that needs no VM. What needs a display,
+  a second account or a sound server runs in a VM with `--native-tests`, and so does what installs or starts the program
+  ([`scripts/README.md`](scripts/README.md)).
 - `scripts/build deb` and `scripts/build apk` build the Debian package and the Android app from a commit and compare two builds.
 - libsodium, libvpx, libyuv and opus are compiled from pinned source in about a minute, for Linux and Android.
 - Every download is pinned by its SHA-256. Gradle refuses files that are not in its list.
@@ -713,8 +713,7 @@ measured.
 - The Android app has an old target SDK (33).
 - The first Android release needs a new signing key, so phones have to uninstall the old app once. The key must then be kept in two
   places.
-- Some old tests (`scripts/run-*-tests.py`) cut functions out of the source and compile them against stand-ins, and nothing runs
-  them any more. What they check should become ordinary tests of the crates. The VM launcher is still larger than what it does.
+- The VM launcher is still larger than what it does.
 - `scripts/publish-github-release.sh` demands four packages and one manifest that no script makes at present. It should publish the
   packages that exist, with their checksums.
 

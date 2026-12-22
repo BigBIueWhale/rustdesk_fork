@@ -628,7 +628,37 @@ pub fn core_main() -> Option<Vec<String>> {
 /// If it returns [`None`], then the process will terminate, and flutter gui will not be started.
 /// If it returns [`Some`], then the process will continue, and flutter gui will be started.
 #[cfg(feature = "flutter")]
-fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<String>> {
+fn core_main_invoke_new_connection(args: std::env::Args) -> Option<Vec<String>> {
+    let uni_links = connection_link(args)?;
+
+    // R-X6: D-Bus deep-link transport excised — self-handle the uni-link in this instance (no forward).
+    #[cfg(target_os = "linux")]
+    {
+        let _ = &uni_links;
+        return Some(Vec::new());
+    }
+
+    #[cfg(windows)]
+    {
+        return if let Err(_) = crate::ipc::send_url_scheme(uni_links) {
+            Some(Vec::new())
+        } else {
+            None
+        };
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return if let Err(_) = crate::ipc::send_url_scheme(uni_links) {
+            Some(Vec::new())
+        } else {
+            None
+        };
+    }
+}
+
+/// The link to the computer that the command line names.
+#[cfg(feature = "flutter")]
+fn connection_link(mut args: impl Iterator<Item = String>) -> Option<String> {
     let mut authority = None;
     let mut id = None;
     let mut relay_requested = false;
@@ -682,33 +712,7 @@ fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<Strin
             uni_links = format!("{}{}/{}", crate::get_uri_prefix(), authority, id);
         }
     }
-    if uni_links.is_empty() {
-        return None;
-    }
-
-    // R-X6: D-Bus deep-link transport excised — self-handle the uni-link in this instance (no forward).
-    #[cfg(target_os = "linux")]
-    {
-        let _ = &uni_links;
-        return Some(Vec::new());
-    }
-
-    #[cfg(windows)]
-    {
-        return if let Err(_) = crate::ipc::send_url_scheme(uni_links) {
-            Some(Vec::new())
-        } else {
-            None
-        };
-    }
-    #[cfg(target_os = "macos")]
-    {
-        return if let Err(_) = crate::ipc::send_url_scheme(uni_links) {
-            Some(Vec::new())
-        } else {
-            None
-        };
-    }
+    (!uni_links.is_empty()).then_some(uni_links)
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -738,6 +742,46 @@ fn is_cli_setting_change_disabled() -> bool {
     let allow_command_line_settings =
         config::option2bool(option, &crate::get_builtin_option(option));
     config::is_disable_settings() && !allow_command_line_settings
+}
+
+#[cfg(all(test, feature = "flutter"))]
+mod connection_link_tests {
+    use super::connection_link;
+
+    fn link(arguments: &[&str]) -> Option<String> {
+        connection_link(std::iter::once("rustdesk").chain(arguments.iter().copied()).map(str::to_owned))
+    }
+
+    #[test]
+    fn the_command_line_leads_to_the_computer_that_it_names() {
+        for kind in ["connect", "play", "file-transfer", "view-camera", "port-forward", "rdp", "terminal"] {
+            let option = format!("--{kind}");
+            for address in ["192.0.2.10", "192.0.2.10:21118", "host.example", "host.example:21118"] {
+                let expected = Some(format!("{}{kind}/{address}", crate::get_uri_prefix()));
+                assert_eq!(link(&[&option, address]), expected);
+                crate::ipc::validate_desktop_url_ipc_open_url(expected.as_ref().unwrap()).unwrap();
+                // A password on the command line can be read by others, so it goes nowhere.
+                assert_eq!(link(&[&option, address, "--password", "secret"]), expected);
+                assert_eq!(link(&["--password", "secret", &option, address]), expected);
+                assert_eq!(link(&[&option, address, "--relay"]), None);
+            }
+            assert_eq!(link(&[&option]), None);
+        }
+        assert_eq!(link(&[]), None);
+        assert_eq!(link(&["192.0.2.10"]), None);
+    }
+
+    #[test]
+    fn a_recent_document_of_windows_leads_to_its_computer() {
+        let extension = format!(".{}", crate::get_app_name().to_lowercase());
+        let expected = Some(format!("{}play/192.0.2.10", crate::get_uri_prefix()));
+        for name in ["192.0.2.10", "C:\\Users\\a\\Recent\\192.0.2.10"] {
+            assert_eq!(link(&["--play", &format!("{name}{extension}")]), expected);
+        }
+        // Only what opens such a document takes the end of the name away.
+        let named = link(&["--connect", &format!("192.0.2.10{extension}")]).unwrap();
+        assert!(named.contains(&extension) && crate::ipc::validate_desktop_url_ipc_open_url(&named).is_ok());
+    }
 }
 
 #[cfg(test)]

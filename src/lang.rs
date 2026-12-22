@@ -296,3 +296,51 @@ mod test {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hbb_common::config::LocalConfig;
+
+    /// `text` in the language that the owner has chosen, or in that of the system.
+    fn text(chosen: &str, system: &str, text: &str) -> String {
+        LocalConfig::set_option("lang".to_owned(), chosen.to_owned()).unwrap();
+        let translated = translate_locale(text.to_owned(), system);
+        LocalConfig::set_option("lang".to_owned(), String::new()).unwrap();
+        translated
+    }
+
+    #[test]
+    fn the_chosen_language_comes_before_that_of_the_system() {
+        let (portugal, brazil, english) = ("Data de compilação", "Data da Build", "Build date");
+        for (chosen, system, expected) in [
+            ("", "pt_PT", portugal), ("", "pt-Latn-PT", portugal), ("", "pt_BR", brazil), ("", "pt", brazil),
+            ("", "fr_FR", "Date de compilation"), ("", "he_IL", "תאריך בנייה"), ("", "unknown", english),
+            ("pt-pt", "pt_BR", portugal), ("PT-PT", "en_US", portugal), ("pt", "pt_PT", brazil), ("br", "pt_PT", brazil),
+            ("en", "pt_PT", english), ("unknown", "pt_PT", english),
+        ] {
+            assert_eq!(text(chosen, system, "Build Date"), expected, "{chosen} {system}");
+        }
+    }
+
+    #[test]
+    fn every_language_of_the_menu_has_texts_of_its_own() {
+        let mut names = std::collections::HashSet::new();
+        let english = text("en", "en_US", "chat-history-limited-tip");
+        for (key, name) in LANGS {
+            assert!(names.insert(*key) && names.insert(*name), "{key} {name} is there twice");
+            let translated = text(key, "en_US", "chat-history-limited-tip");
+            assert_eq!(translated == english, *key == "en", "{key}: {translated}");
+        }
+    }
+
+    #[test]
+    fn names_inside_of_a_text_stay_as_they_are() {
+        for name in ["", "report.txt", "α/שלום.txt", "$1\\report.txt"] {
+            assert_eq!(text("pt-pt", "en_US", &format!("Downloading {{{name}}}")), format!("A transferir {name}"));
+        }
+        for (given, expected) in [("unknown status", "unknown status"), ("unknown {α} status", "unknown α status"), (" } { ", " } { ")] {
+            assert_eq!(text("pt-pt", "en_US", given), expected);
+        }
+    }
+}

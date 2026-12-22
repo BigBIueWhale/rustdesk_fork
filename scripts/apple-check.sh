@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Type-check the Rust code of macOS on Linux. `scripts/fast check macos` runs it in its sandbox, with the toolchain that
-# has Apple's standard library at /mnt.
+# Type-check the Rust code of macOS or iOS on Linux: apple-check.sh macos|ios. `scripts/fast check macos ios` runs it in its
+# sandbox, with the toolchain that has Apple's standard library at /mnt.
 #
 # `cargo check` links nothing, so it needs no Mac. Without Apple's headers there are three stand-ins:
 # - cpal gets its silent host in place of CoreAudio, which has the same interface;
@@ -9,11 +9,15 @@
 # So it cannot see Objective-C, whether Rust declares its functions correctly, or how the program behaves.
 set -euo pipefail
 
-target=aarch64-apple-darwin
-stand_ins=/cargo-target/macos-stand-ins
-installed=$stand_ins/vcpkg/installed/arm64-osx
+case "$1" in
+    macos) target=aarch64-apple-darwin triplet=arm64-osx features=flutter,unix-file-copy-paste ;;
+    ios) target=aarch64-apple-ios triplet=arm64-ios features=flutter ;;
+    *) exit 2 ;;
+esac
+stand_ins=/cargo-target/$1-stand-ins
+installed=$stand_ins/vcpkg/installed/$triplet
 rm -rf "$stand_ins"
-mkdir -p "$installed/lib" /tmp/cargo-macos
+mkdir -p "$installed/lib" /tmp/cargo-apple
 ln -s /inputs/native-headers "$installed/include"
 touch "$installed"/lib/lib{vpx,yuv,opus}.a
 
@@ -28,15 +32,16 @@ text = "".join(part for part in sections if not re.match(r'\[target\."cfg\((any\
 open(path, "w").write(re.sub(r"(?ms)^screencapturekit = \[.*?\]$", "screencapturekit = []", text))
 PY
 # This replaces an entry of Cargo.lock, so the check runs without --locked. The sandbox forgets the changed file.
-cat /tmp/cargo-home/config.toml - >/tmp/cargo-macos/config.toml <<EOF
+cat /tmp/cargo-home/config.toml - >/tmp/cargo-apple/config.toml <<EOF
 
 [patch."https://github.com/rustdesk-org/cpal"]
 cpal = { path = "$stand_ins/cpal" }
 EOF
 
-export PATH=/mnt/bin:/usr/bin:/bin RUSTC=/mnt/bin/rustc CARGO_HOME=/tmp/cargo-macos CARGO_TARGET_DIR=/cargo-target/macos
+export PATH=/mnt/bin:/usr/bin:/bin RUSTC=/mnt/bin/rustc CARGO_HOME=/tmp/cargo-apple CARGO_TARGET_DIR=/cargo-target/$1
 export VCPKG_ROOT=$stand_ins/vcpkg PKG_CONFIG_ALLOW_CROSS=1 SDKROOT=/tmp
 export BINDGEN_EXTRA_CLANG_ARGS=--target=x86_64-unknown-linux-gnu
 shim=/source/scripts/apple-cc-shim.sh
-export CC_aarch64_apple_darwin=$shim CXX_aarch64_apple_darwin=$shim CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=$shim
-exec cargo check --offline --color never --lib --target "$target" --features flutter,unix-file-copy-paste
+name=${target//-/_}
+export "CC_$name=$shim" "CXX_$name=$shim" "CARGO_TARGET_${name^^}_LINKER=$shim"
+exec cargo check --offline --color never --lib --target "$target" --features "$features"

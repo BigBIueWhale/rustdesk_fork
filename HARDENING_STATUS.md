@@ -511,6 +511,10 @@ lock (767,477 bytes). Both new Android plugins use `flutter.compileSdkVersion`
 2.3.0. The earlier Gradle fixture does not resolve this new plugin closure.
 The separately published 272-package cache has pinned digest
 `fc3d40987ffbc03c0aa675d990852264c126e67a358a4a78797c2ee6d6d5d931`.
+That cache cannot be derived again: it holds `file_selector_linux`, which `96295b57`
+vendored. The pin is now `762b722d1c885f5f893314480d02bcbf377261b63058f27c847e32a769a8595a`,
+the 271-package cache of the current lock. A rebuild from the seed and the lock's archives gives
+the old pin with that package and the new one without it; the acquisition itself is still **OPEN**.
 All 31,327 seed entries and hardlink groups survive. Publication at `6133c546`
 and no-network enforced-lock replay at `7719eed1` preserve the manifest, lock,
 SDK and both cache digests, with five kernel-checked read-only input mounts.

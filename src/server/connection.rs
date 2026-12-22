@@ -120,7 +120,7 @@ use std::{
     num::NonZeroI64,
     path::PathBuf,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU32, AtomicU64, Ordering},
         Condvar, Mutex as StdMutex, OnceLock,
     },
 };
@@ -742,30 +742,57 @@ trait CmOwnedProcess: Send {
 }
 
 /// A connection manager that has not answered for so long is ended when a session needs one. A slow computer
-/// may need the time to start it.
+/// may need the time to start it, so the next one gets twice as long.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-const CM_SILENCE_LIMIT: Duration = Duration::from_secs(45);
+fn cm_patience(replacements: &AtomicU32) -> Duration {
+    Duration::from_secs(45) * 2u32.pow(replacements.load(Ordering::Relaxed).min(4))
+}
+
+/// How many managers were ended because they did not answer.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+static CM_REPLACEMENTS: AtomicU32 = AtomicU32::new(0);
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 struct CmProcessGeneration<P: CmOwnedProcess> {
     role: &'static str,
     identity: P::Identity,
     process: StdMutex<P>,
-    /// Since when nobody has reached it.
+    /// Since when it has answered nobody.
     silent_since: StdMutex<Option<Instant>>,
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl<P: CmOwnedProcess> CmProcessGeneration<P> {
-    fn note_answer(&self, answered: bool) {
-        let mut silent_since = self.silent_since.lock().unwrap();
-        *silent_since = (!answered).then(|| silent_since.unwrap_or_else(Instant::now));
+    fn note_answer(&self) {
+        *self.silent_since.lock().unwrap() = None;
     }
 
-    fn is_hung(&self) -> bool {
-        let silent_since = *self.silent_since.lock().unwrap();
-        silent_since.map_or(false, |since| since.elapsed() >= CM_SILENCE_LIMIT)
+    fn note_silence(&self, since: Instant) {
+        self.silent_since.lock().unwrap().get_or_insert(since);
     }
+}
+
+/// Ends the manager if it has been silent for too long.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn end_hung_cm_process<P: CmOwnedProcess>(
+    state: &StdMutex<Option<Arc<CmProcessGeneration<P>>>>,
+    replacements: &AtomicU32,
+) -> ResultType<()> {
+    let mut state = state
+        .lock()
+        .map_err(|_| anyhow!("connection-manager process state lock poisoned"))?;
+    let Some(generation) = state.as_ref() else {
+        return Ok(());
+    };
+    let silent_since = *generation.silent_since.lock().unwrap();
+    if silent_since.map_or(true, |since| since.elapsed() < cm_patience(replacements)) {
+        return Ok(());
+    }
+    log::error!("The connection manager {:?} does not answer and is ended", generation.identity);
+    generation.process.lock().unwrap().end()?;
+    replacements.fetch_add(1, Ordering::Relaxed);
+    state.take();
+    Ok(())
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -820,15 +847,7 @@ where
             false
         };
         if !exited {
-            if !generation.is_hung() {
-                return Ok(generation.clone());
-            }
-            log::error!("The connection manager {:?} does not answer and is ended", generation.identity);
-            let mut process = generation
-                .process
-                .lock()
-                .map_err(|_| anyhow!("connection-manager child lock poisoned"))?;
-            process.end()?;
+            return Ok(generation.clone());
         }
         state.take();
     }
@@ -954,15 +973,15 @@ lazy_static::lazy_static! {
         StdMutex::new(None);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn owned_cm_process(
-    role: &str,
+    _role: &str,
 ) -> &'static StdMutex<Option<Arc<CmProcessGeneration<PlatformCmProcess>>>> {
-    if role == "--cm-no-ui" {
-        &OWNED_CM_PROCESS_WITHOUT_UI
-    } else {
-        &OWNED_CM_PROCESS
+    #[cfg(target_os = "linux")]
+    if _role == "--cm-no-ui" {
+        return &OWNED_CM_PROCESS_WITHOUT_UI;
     }
+    &OWNED_CM_PROCESS
 }
 
 #[cfg(target_os = "linux")]
@@ -5188,20 +5207,37 @@ mod cm_process_generation_tests {
             })
             .unwrap()
         };
+        let replacements = AtomicU32::new(0);
+        let next = || {
+            end_hung_cm_process(&state, &replacements).unwrap();
+            lease()
+        };
+        let ago = |seconds| Instant::now() - Duration::from_secs(seconds);
         let first = lease();
-        first.note_answer(false);
-        assert_eq!(lease().identity, 1, "it may still be starting");
-        let long_ago = Instant::now() - CM_SILENCE_LIMIT;
-        *first.silent_since.lock().unwrap() = Some(long_ago);
-        first.note_answer(false);
-        assert_eq!(*first.silent_since.lock().unwrap(), Some(long_ago));
-        first.note_answer(true);
-        assert_eq!(lease().identity, 1, "it has answered meanwhile");
+        first.note_silence(Instant::now());
+        assert_eq!(next().identity, 1, "it may still be starting");
+        first.note_answer();
+        first.note_silence(ago(46));
+        first.note_silence(Instant::now());
+        first.note_answer();
+        assert_eq!(next().identity, 1, "it has answered meanwhile");
 
-        *first.silent_since.lock().unwrap() = Some(long_ago);
-        assert_eq!(lease().identity, 2);
+        first.note_silence(ago(46));
+        first.note_silence(Instant::now());
+        let second = next();
+        assert_eq!(second.identity, 2);
         assert!(first.process.lock().unwrap().exited);
-        assert_eq!(lease().identity, 2);
+        // A slow computer gets there in the end.
+        second.note_silence(ago(46));
+        assert_eq!(next().identity, 2);
+        second.note_answer();
+        second.note_silence(ago(91));
+        let third = next();
+        assert_eq!(third.identity, 3);
+        third.note_silence(ago(91));
+        assert_eq!(next().identity, 3);
+        replacements.store(u32::MAX, Ordering::Relaxed);
+        assert_eq!(cm_patience(&replacements), Duration::from_secs(720));
     }
 
     #[cfg(target_os = "linux")]
@@ -14106,10 +14142,15 @@ mod cm_startup_lifecycle_tests {
         type Stream = tokio::net::UnixStream;
         const RETRY_SECONDS: f32 = 0.05;
 
+        fn patience(&self) -> Duration {
+            Duration::from_millis(300)
+        }
+
         async fn open(&mut self, _: &mut CmBacklog) -> ResultType<OpenCm<Self::Stream>> {
             let stream = self.0.try_recv().map_err(|_| anyhow!("no manager"))?;
             Ok(OpenCm {
                 stream: ipc::ConnectionTmpl::new(stream),
+                process: Weak::new(),
                 peer_identity: crate::ipc::current_linux_process_identity()?,
             })
         }
@@ -14168,7 +14209,10 @@ mod cm_startup_lifecycle_tests {
         async fn hears(&mut self) -> String {
             let data = time::timeout(Duration::from_secs(10), self.0.next()).await;
             match data.expect("the manager hears nothing").unwrap().unwrap() {
-                ipc::Data::Login { id, .. } => format!("login {id}"),
+                ipc::Data::Login { id, .. } => {
+                    self.0.send(&ipc::Data::CmReady).await.unwrap();
+                    format!("login {id}")
+                }
                 ipc::Data::ClipboardFileEnabled(enabled) => format!("files {enabled}"),
                 ipc::Data::ChatMessage { text } => text,
                 ipc::Data::VoiceCallEvent(_) => "call".to_owned(),
@@ -14267,6 +14311,23 @@ mod cm_startup_lifecycle_tests {
         let mut manager = session.next_manager().await;
         assert_eq!(manager.hears().await, format!("login {ID}"));
         assert!(manager.hears().await == long, "the message is lost");
+    }
+
+    /// The system takes the connection for it, and nobody reads it.
+    #[tokio::test]
+    async fn a_manager_that_does_not_answer_the_login_is_lost() {
+        const ID: i32 = 6_300_004;
+        let mut session = Session::new(ID, WithoutCm::GoesOn(None));
+        let _hanging = session.next_manager().await;
+        session.tell(login(ID)).await;
+        session.hears_that_the_manager_is_lost().await;
+        let mut manager = session.next_manager().await;
+        assert_eq!(manager.hears().await, format!("login {ID}"));
+        // One that has answered may be silent for as long as it likes.
+        let more = time::timeout(Duration::from_secs(1), session.events.recv()).await;
+        assert!(more.is_err(), "the session has left it");
+        session.tell(chat("one")).await;
+        assert_eq!(manager.hears().await, "one");
     }
 
     #[tokio::test]
@@ -14566,8 +14627,8 @@ async fn connect_authenticated_cm(
     };
     let generation = lease_existing_cm_process(owned_cm_process(expected_arg), expected_arg);
     let result: ResultType<_> = connect.await;
-    if let Ok(generation) = generation {
-        generation.note_answer(result.is_ok());
+    if let (Ok(generation), Err(_)) = (generation, &result) {
+        generation.note_silence(Instant::now());
     }
     result
 }
@@ -14606,8 +14667,8 @@ pub(crate) async fn connect_authenticated_cm(
 ) -> ResultType<ipc::ConnectionTmpl<parity_tokio_ipc::ConnectionClient>> {
     let generation = lease_existing_cm_process(&OWNED_CM_PROCESS, expected_arg)?;
     let result = connect_authenticated_cm_inner(ms_timeout, expected_arg).await;
-    generation.note_answer(result.is_ok());
     if result.is_err() {
+        generation.note_silence(Instant::now());
         if let Err(err) = retire_failed_cm_process_if_exited(&OWNED_CM_PROCESS, &generation) {
             log::warn!("Failed to retire exited connection-manager generation: {err}");
         }
@@ -14622,6 +14683,7 @@ const CM_RETRY_SECONDS: f32 = 30.;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 struct OpenCm<S = parity_tokio_ipc::ConnectionClient> {
     stream: ipc::ConnectionTmpl<S>,
+    process: Weak<CmProcessGeneration<PlatformCmProcess>>,
     #[cfg(target_os = "linux")]
     peer_identity: crate::ipc::LinuxProcessIdentity,
 }
@@ -14681,6 +14743,11 @@ impl WithoutCm {
 trait CmSource {
     type Stream;
     const RETRY_SECONDS: f32 = CM_RETRY_SECONDS;
+
+    /// How long a manager may take to answer the login. The system can take a connection for one that hangs.
+    fn patience(&self) -> Duration {
+        cm_patience(&CM_REPLACEMENTS)
+    }
 
     async fn open(&mut self, rx_to_cm: &mut CmBacklog) -> ResultType<OpenCm<Self::Stream>>;
 }
@@ -14742,7 +14809,13 @@ async fn open_cm(
     };
     #[cfg(not(target_os = "linux"))]
     let headless_cm = false;
+    for role in ["--cm", "--cm-no-ui"] {
+        end_hung_cm_process(owned_cm_process(role), &CM_REPLACEMENTS)?;
+    }
     let mut stream = None;
+    #[allow(unused_mut)]
+    #[allow(unused_assignments)]
+    let mut role = "--cm";
     #[cfg(target_os = "linux")]
     let mut cm_peer_identity = None;
     if !headless_cm {
@@ -14782,9 +14855,6 @@ async fn open_cm(
         }
     }
     if stream.is_none() {
-        #[allow(unused_mut)]
-        #[allow(unused_assignments)]
-        let mut role = "--cm";
         #[allow(unused_mut)]
         #[cfg(target_os = "linux")]
         let mut user = None;
@@ -14959,6 +15029,8 @@ async fn open_cm(
     }
     Ok(OpenCm {
         stream: stream.ok_or_else(|| anyhow!("Failed to connect to connection manager"))?,
+        process: lease_existing_cm_process(owned_cm_process(role), role)
+            .map_or_else(|_| Weak::new(), |generation| Arc::downgrade(&generation)),
         #[cfg(target_os = "linux")]
         peer_identity: cm_peer_identity
             .ok_or_else(|| anyhow!("missing authenticated _cm peer identity"))?,
@@ -14971,6 +15043,8 @@ enum CmEnd {
     SessionOver,
     /// Its process has ended or takes nothing any more. The message did not reach it.
     Lost(hbb_common::anyhow::Error, Option<ipc::Data>),
+    /// It has not answered the login of then.
+    Silent(Instant),
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -15025,10 +15099,18 @@ where
             &tx_from_cm,
             conn_id,
             &cm_auth_token,
+            cm_source.patience(),
+            &cm.process,
         );
         let (err, undelivered) = match end.await? {
             CmEnd::SessionOver => return Ok(()),
             CmEnd::Lost(err, undelivered) => (err, undelivered),
+            CmEnd::Silent(since) => {
+                if let Some(process) = cm.process.upgrade() {
+                    process.note_silence(since);
+                }
+                (anyhow!("the connection manager does not answer the login"), None)
+            }
         };
         if matches!(without_cm, WithoutCm::Ends) {
             return Err(err);
@@ -15053,12 +15135,16 @@ async fn serve_cm<S>(
     tx_from_cm: &crate::ui_cm_interface::CmEgressSender,
     conn_id: i32,
     cm_auth_token: &str,
+    patience: Duration,
+    process: &Weak<CmProcessGeneration<PlatformCmProcess>>,
 ) -> ResultType<CmEnd>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     use hbb_common::anyhow::anyhow;
     let mut cm_file_response_enabled = false;
+    // The login that the manager has not answered yet.
+    let mut asked: Option<Instant> = None;
     loop {
         tokio::select! {
             biased;
@@ -15083,6 +15169,12 @@ where
                 match res {
                     Err(err) => {
                         return Ok(CmEnd::Lost(err.into(), None));
+                    }
+                    Ok(Some(ipc::Data::CmReady)) => {
+                        asked = None;
+                        if let Some(process) = process.upgrade() {
+                            process.note_answer();
+                        }
                     }
                     Ok(Some(data)) => {
                         match data {
@@ -15166,6 +15258,9 @@ where
                             if let Err(err) = sent.await.map_err(Into::into).and_then(|sent| sent) {
                                 return Ok(CmEnd::Lost(err, Some(data)));
                             }
+                            if matches!(data, Data::Login { .. }) {
+                                asked = Some(Instant::now());
+                            }
                         }
                     }
                     None => {
@@ -15174,6 +15269,17 @@ where
                 }
             }
             },
+            since = async {
+                match asked {
+                    Some(since) => time::sleep_until(since + patience).await,
+                    None => std::future::pending().await,
+                }
+                asked
+            } => {
+                if let Some(since) = since {
+                    return Ok(CmEnd::Silent(since));
+                }
+            }
         }
     }
 }

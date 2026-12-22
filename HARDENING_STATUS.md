@@ -240,9 +240,10 @@ control only. (tested on Linux; read elsewhere)
   Meanwhile there are no chat, no calls and, on Windows, no clipboard from there and no pasting of files into it, and somebody at the
   computer sees the number of connections only at the tray icon and can end none. A file transfer needs the manager, which reads and
   writes with the rights of the user, and ends. (tested)
-- A manager that cannot be reached for 45 seconds is ended before the next one starts, also under other sessions. (tested) One that hangs
-  after its start still seems to be reached, because the system takes the connection for it: on Linux each time, on Windows for the first
-  session, and the next one replaces it. Until then a file transfer waits without an answer, and only the viewer can end a running call.
+- A manager is reached when it has answered the login of a session. One that has answered nobody for 45 seconds is ended, also under other
+  sessions, and the next one gets twice as long, up to 12 minutes, so that a slow computer does not lose it each time. (tested; used on
+  Windows with a manager that could not be reached) A file transfer waits that long and then ends, and the viewer connects again. A
+  manager that hangs later is noticed by the next session; until then only the viewer can end a running call.
 - After another manager has taken the place of a lost one, files that the viewer had copied can still be pasted into Windows, unless
   something else was copied since. (tested) What somebody copies in Windows itself just while there is none, they replace.
 - The connection manager stays with a server that answers late, as on a computer that swaps, and ends only after ten missing answers in a
@@ -668,8 +669,6 @@ about the network that were corrected and have not run again. The rest of this l
 6. A Ctrl+P that the remote user types, for example to print, ends privacy mode. The screen of the computer is then
    visible to everybody there, and the program does not get the keys.
 7. If the server process is killed while the wallpaper is hidden, the desktop stays black.
-8. A connection manager counts as reached only when it has answered the login. The 45 seconds double after each
-   replacement, so that a slow computer does not lose its manager every time.
 
 Known limits:
 

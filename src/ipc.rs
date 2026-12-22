@@ -2214,6 +2214,8 @@ pub enum Data {
     CmErr(String),
     /// The connection manager is gone, and the session waits for another one.
     CmLost,
+    /// The connection manager has taken the login.
+    CmReady,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

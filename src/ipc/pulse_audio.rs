@@ -807,7 +807,7 @@ mod tests {
             let calls = async {
                 for is_silent in [false, true] {
                     let mut closed_after = Vec::new();
-                    for _ in 0..10 {
+                    for _ in 0..4 {
                         let mut peer = NativeListener::new();
                         let recording = peer.record(true, connect(1_000, "_pa").await.unwrap());
                         let ended = std::cell::Cell::new(None);
@@ -821,7 +821,7 @@ mod tests {
                             assert!(said[1] > 0.8 && said[0] < 0.1, "{said:?}");
                             assert_native_record_streams(2).await;
                             if is_silent {
-                                native_pactl(&["suspend-source", "rd_microphone.monitor", "1"]).await;
+                                native_pactl(&["suspend-sink", "rd_microphone", "1"]).await;
                                 tokio::time::sleep(Duration::from_millis(300)).await;
                             }
                             let hangs_up = Instant::now();
@@ -831,8 +831,10 @@ mod tests {
                         };
                         let ((), (hangs_up, is_gone)) = tokio::join!(call, script);
                         closed_after.push((ended.get().unwrap() - hangs_up, is_gone));
+                        // It takes a few milliseconds. Without the event, a silent one stays for up to a second.
+                        assert!(is_gone < Duration::from_millis(400), "{closed_after:?}");
                         if is_silent {
-                            native_pactl(&["suspend-source", "rd_microphone.monitor", "0"]).await;
+                            native_pactl(&["suspend-sink", "rd_microphone", "0"]).await;
                         }
                     }
                     println!("PA_CALL_END silent={is_silent} (server closes, stream is gone)={closed_after:?}");

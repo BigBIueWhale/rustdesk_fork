@@ -61,9 +61,6 @@
         <RunSynchronousCommand wcm:action="add"><Order>4</Order><Path>cmd /c reg add HKLM\System\Setup\LabConfig /v BypassCPUCheck /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>
       </RunSynchronous>
       <UserData>
-        <!-- Generic Win11 Pro KMS client setup key — selects the edition for an unattended
-             install; this build VM is never activated/online-licensed (throwaway, R-B8). -->
-        <ProductKey><Key>VK7JG-NPHTM-C97JM-9MPGT-3V66T</Key></ProductKey>
         <AcceptEula>true</AcceptEula>
       </UserData>
     </component>

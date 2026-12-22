@@ -243,8 +243,17 @@ fn a_program_that_does_not_read_our_copy_holds_up_nobody() {
             client.event_with(source, 0, &text("image/png"), &[write.as_fd()]);
             read
         };
-        // Its end of a pipe has no room for more, a file is no pipe at all, and one leaves at once.
-        let mut silent = ask(&client);
+        // One does not read, and takes away again and again what keeps us from waiting for it. A file is no pipe at all, and
+        // one leaves at once.
+        let (mut silent, theirs) = os_pipe::pipe().unwrap();
+        client.event_with(source, 0, &text("image/png"), &[theirs.as_fd()]);
+        let is_over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let meddler = thread::spawn({
+            let is_over = is_over.clone();
+            move || while !is_over.load(std::sync::atomic::Ordering::Relaxed) {
+                rustix::fs::fcntl_setfl(&theirs, rustix::fs::OFlags::empty()).unwrap();
+            }
+        });
         let file = std::fs::File::open("/dev/full").unwrap();
         client.event_with(source, 0, &text("image/png"), &[file.as_fd()]);
         drop(ask(&client));
@@ -255,7 +264,7 @@ fn a_program_that_does_not_read_our_copy_holds_up_nobody() {
         assert!(read == expected);
         assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
 
-        // This one pauses again and again for longer than all of it may last without progress, but never for long.
+        // This one takes its time.
         let mut slow = ask(&client);
         let (start, mut read) = (Instant::now(), Vec::<u8>::new());
         let mut chunk = vec![0; 600_000];
@@ -271,17 +280,22 @@ fn a_program_that_does_not_read_our_copy_holds_up_nobody() {
         assert!(read == expected);
         assert!(start.elapsed() > Duration::from_secs(5), "{:?}", start.elapsed());
 
-        // The silent one has been given up meanwhile.
-        let mut rest = Vec::new();
-        silent.read_to_end(&mut rest).unwrap();
-        assert!(rest.len() < expected.len());
-
-        // More of them than have a place. Whoever comes last gets it.
-        let crowd: Vec<_> = (0..40).map(|_| ask(&client)).collect();
+        // More of them than have a place. The one that has paused the longest makes room, not the one that is reading.
+        let mut patient = ask(&client);
+        let mut first = vec![0; 1_000_000];
+        patient.read_exact(&mut first).unwrap();
+        let crowd: Vec<_> = (0..14).map(|_| ask(&client)).collect();
         let (start, mut read) = (Instant::now(), Vec::<u8>::new());
         ask(&client).read_to_end(&mut read).unwrap();
         assert!(read == expected);
         assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        patient.read_to_end(&mut first).unwrap();
+        assert!(first == expected);
+        is_over.store(true, std::sync::atomic::Ordering::Relaxed);
+        meddler.join().unwrap();
+        let mut rest = Vec::new();
+        silent.read_to_end(&mut rest).unwrap();
+        assert!(rest.len() < expected.len());
         drop(crowd);
         client.event(source, 1, &[]);
         while client.request().is_some() {}

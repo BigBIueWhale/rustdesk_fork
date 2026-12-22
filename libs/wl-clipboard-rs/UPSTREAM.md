@@ -11,9 +11,9 @@ This is wl-clipboard-rs 0.9.5 as crates.io publishes it, with the changes below.
 Any program of the desktop, also one in a sandbox, can be the one that copies or pastes. Our program ends at a panic.
 
 - `paste.rs`: a type that a program adds to its copy while we read it is ignored. It ended the process before; `watch.rs` ignores it upstream too.
-- `copy.rs`: whoever reads our copy is served beside the others, may pause for four seconds, and gets the rest if it goes on. Before, one program that
-  asked and did not read kept it from all others, and one that handed over a file it could not write to ended the offer. Only pipes and sockets
-  are written to. If there is no thread left, that is an error and no panic.
+- `copy.rs`: whoever reads our copy is served beside the others, may pause for a minute, and gets the rest if it goes on. Before, one program that
+  asked and did not read kept it from all others, and one that handed over a file it could not write to ended the offer. Only pipes are written
+  to, and through a descriptor of our own. If there is no thread left, that is an error and no panic.
 - `common.rs`: a desktop that does not answer within five seconds is given up, at every operation. Upstream waits for ever.
 - `watch.rs`: `Watcher::present` tells what was there before the watcher began.
 - Left out: upstream's tests with their attributes, the examples, the change log, and the features `native_lib` and `dlopen`, which would load the system's

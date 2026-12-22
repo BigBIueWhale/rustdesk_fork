@@ -3,16 +3,19 @@
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::fs::File;
+use std::fs::{read_link, File, OpenOptions};
 use std::io::{self, Cursor, Write};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::sync::mpsc::sync_channel;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{iter, thread};
 
 use rustix::event::{PollFd, PollFlags, Timespec};
-use rustix::fs::{fcntl_setfl, fstat, FileType, OFlags};
+use rustix::fs::{fcntl_setfl, fstat, OFlags};
+use rustix::process::geteuid;
 use wayland_backend::client::WaylandError;
 use wayland_client::globals::GlobalListContents;
 use wayland_client::protocol::wl_registry::WlRegistry;
@@ -254,9 +257,9 @@ struct DataSource {
     source: DataSourceStorage,
 }
 
-/// How long a program that reads our copy may pause.
-const PAUSE_TIMEOUT: Duration = Duration::from_secs(4);
-/// How many programs may read it at once. One more takes the place of the one that has been reading for the longest time.
+/// How long a program that reads our copy may pause. It does not notice that the rest is missing then, and it holds up nobody.
+const PAUSE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How many programs may read it at once. One more takes the place of the one that has paused for the longest time.
 const MAX_READERS: usize = 16;
 
 /// A program that is reading our copy.
@@ -269,14 +272,25 @@ struct Reader {
 
 impl Reader {
     fn new(pipe: OwnedFd, data: DataSourceStorage) -> io::Result<Self> {
-        // The program chooses what it hands over. Writing into a file of a file system of its own could wait for ever.
-        let kind = FileType::from_raw_mode(fstat(&pipe)?.st_mode);
-        if !matches!(kind, FileType::Fifo | FileType::Socket) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "neither a pipe nor a socket"));
+        // The program chooses what it hands over. Even a question to a file of a file system of its own could wait for ever, but
+        // the name of a file is known without one, and only a pipe without a name has this one.
+        let path = format!("/proc/self/fd/{}", pipe.as_raw_fd());
+        if !read_link(&path)?.as_os_str().as_bytes().starts_with(b"pipe:[") {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "it is no pipe"));
         }
-        fcntl_setfl(&pipe, OFlags::NONBLOCK)?;
+        // The program could take the flag away again from what it has handed over, so ours is opened anew.
+        let options = OpenOptions::new().write(true).custom_flags(OFlags::NONBLOCK.bits() as i32).open(path);
+        let pipe = match options {
+            Ok(ours) => ours,
+            // The pipe of another account, as with `sudo wl-paste`, can only be used as it is.
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && fstat(&pipe)?.st_uid != geteuid().as_raw() => {
+                fcntl_setfl(&pipe, OFlags::NONBLOCK)?;
+                File::from(pipe)
+            }
+            Err(e) => return Err(e),
+        };
         Ok(Self {
-            pipe: File::from(pipe),
+            pipe,
             data,
             written: 0,
             deadline: Instant::now() + PAUSE_TIMEOUT,
@@ -386,7 +400,10 @@ impl_dispatch_source!(State, |state: &mut Self,
             match Reader::new(fd, data) {
                 Ok(reader) => {
                     if state.readers.len() == MAX_READERS {
-                        state.readers.remove(0);
+                        let pauses = state.readers.iter().enumerate();
+                        if let Some((longest, _)) = pauses.min_by_key(|(_, reader)| reader.deadline) {
+                            state.readers.swap_remove(longest);
+                        }
                     }
                     state.readers.push(reader);
                 }
@@ -1154,5 +1171,27 @@ pub(crate) fn copy_internal(
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn a_reader_is_given_up_after_a_long_pause_only() {
+        let data = DataSourceStorage(vec![7; 1_000_000].into());
+        let (mut read, write) = os_pipe::pipe().unwrap();
+        let mut reader = Reader::new(write.into(), data).unwrap();
+        assert!(reader.go_on(true));
+        assert!(reader.written < 1_000_000, "the pipe is full");
+        assert!(reader.go_on(true));
+        reader.deadline = Instant::now();
+        assert!(!reader.go_on(false));
+        // It reads again just in time.
+        read.read_exact(&mut vec![0; 64 * 1024]).unwrap();
+        assert!(reader.go_on(true));
+        assert!(reader.deadline > Instant::now() + PAUSE_TIMEOUT / 2);
     }
 }

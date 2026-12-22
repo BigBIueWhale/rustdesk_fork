@@ -460,6 +460,9 @@ verify_deb_control_scripts() {
             die "built .deb service-manager template $template differs from its source"
         }
     done
+    /usr/bin/python3 -I -S "$SCRIPT_DIR/verify-native-libraries.py" \
+        "$tmp_data/usr/share/rustdesk/lib/librustdesk.so" "$ONLINE_DIR/vcpkg/installed/x64-linux/lib" \
+        || die "built .deb does not carry the pinned native libraries"
     local masked
     masked="$(grep -RInE '\|\|[[:space:]]*true|deb-systemd-(invoke|helper).*\|\|' "$tmp_control" || true)"
     if [ -n "$masked" ]; then

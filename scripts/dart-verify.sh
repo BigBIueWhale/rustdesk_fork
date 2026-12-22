@@ -515,13 +515,15 @@ PY
       src/flutter.rs \
       src/flutter_ffi.rs \
       src/ui_session_interface.rs
-    echo "  == shipped Debian Rust library check: flutter,unix-file-copy-paste =="
-    cargo check --offline --locked --features flutter,unix-file-copy-paste --lib --color never
+    echo "  == shipped Debian Rust library and the pinned native libraries in it: flutter,unix-file-copy-paste =="
+    cargo rustc --offline --locked --features flutter,unix-file-copy-paste --lib --crate-type cdylib --color never
+    python3 -I -S scripts/verify-native-libraries.py \
+      "$CARGO_TARGET_DIR/debug/liblibrustdesk.so" "$VCPKG_ROOT/installed/x64-linux/lib"
     echo "  == pinned libsodium: link refusals and fixed key-derivation and session-cipher vectors =="
     cargo test --offline --locked -p libsodium-sys -p config_it \
       --test pinned --test vectors --test prs_derivation
     echo "  == pinned libvpx: frame size limit of the decoders =="
-    cargo test --offline --locked -p scrap --test frame_size_limit
+    cargo test --offline --locked -p scrap --test pinned --test frame_size_limit
     echo "  == R-S11eb generated-bridge mobile session lifecycle regressions =="
     cargo test --offline --locked --lib --features flutter,unix-file-copy-paste \
       flutter::mobile_session_lifecycle_tests:: -- --test-threads=1

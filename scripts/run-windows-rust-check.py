@@ -181,7 +181,8 @@ def prepare():
     (include / "inttypes.h").write_text("#include <stdint.h>\n")
     native = TARGET_DIR / "windows-native/installed/x64-windows-static"
     (native / "lib").mkdir(parents=True)
-    (native / "lib/libsodium.lib").touch()
+    for library in ("libsodium", "vpx", "yuv"):
+        (native / f"lib/{library}.lib").touch()
     (native / "include").symlink_to(HEADERS)
     suffix = TRIPLE.replace("-", "_")
     os.environ.pop("SODIUM_USE_PKG_CONFIG", None)
@@ -190,7 +191,7 @@ def prepare():
         "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_TEST_DEBUG": "0",
         f"CC_{suffix}": str(TOOLS / "clang-cl"), f"CXX_{suffix}": str(TOOLS / "clang-cl"),
         f"AR_{suffix}": str(TOOLS / "llvm-lib"), "RUSTDESK_LLVM_RC": str(TOOLS / "llvm-rc"),
-        "VCPKG_ROOT": str(TARGET_DIR / "windows-native"), "SODIUM_LIB_DIR": str(native / "lib"),
+        "VCPKG_ROOT": str(TARGET_DIR / "windows-native"),
         f"BINDGEN_EXTRA_CLANG_ARGS_{suffix}": f"-isystem {include}",
     })
 

@@ -1146,9 +1146,15 @@ fn get_capturer(
 
 fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
     #[cfg(target_os = "android")]
-    if vs.source.is_monitor() {
-        wait_for_screen_capture(vs.android_generation)?;
-    }
+    let screen_capture = if vs.source.is_monitor() {
+        let capture = wait_for_screen_capture(&vs.sp, vs.android_generation)?;
+        if capture.is_none() {
+            return Ok(());
+        }
+        capture
+    } else {
+        None
+    };
     // Reconfiguration completes this capture generation normally. Only failures
     // enter ServiceTmpl's error backoff; all exits retire the generation's owners.
     let mut _raii = Raii::new(vs.sp.name());
@@ -1249,13 +1255,13 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
     }
 
     let frame_controller = VideoFrameController::new(source, display_idx)?;
-    // On Android the capture has an owner of its own, who can stop it and leave this run without an
-    // error.
+    // On Android the capture has an owner of its own, who can stop it, and start another one, without
+    // an error in this run.
     #[cfg(target_os = "android")]
     let frame_controller = if source.is_monitor() {
         let generation = vs.android_generation;
         frame_controller.capturing_while(move || {
-            scrap::android::is_video_raw_enabled_for_generation(generation)
+            scrap::android::video_capture_for_generation(generation) == screen_capture
         })
     } else {
         frame_controller
@@ -1826,12 +1832,20 @@ fn get_recorder(
     }
 }
 
+/// Returns the capture that is running, or `None` if the service ends before there is one.
 #[cfg(target_os = "android")]
-fn wait_for_screen_capture(android_generation: u64) -> ResultType<()> {
+fn wait_for_screen_capture(
+    sp: &GenericService,
+    android_generation: u64,
+) -> ResultType<Option<u64>> {
     // startCapture() in Android enables the frames last.
     for _ in 0..60 {
-        if scrap::android::is_video_raw_enabled_for_generation(android_generation) {
-            return Ok(());
+        if !sp.ok() {
+            return Ok(None);
+        }
+        let capture = scrap::android::video_capture_for_generation(android_generation);
+        if capture.is_some() {
+            return Ok(capture);
         }
         std::thread::sleep(Duration::from_millis(50));
     }

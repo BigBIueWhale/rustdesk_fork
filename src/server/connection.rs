@@ -124,28 +124,6 @@ const INPUT_KEY_SEQUENCE_MAX_BYTES: usize = 1024;
 const INPUT_MODIFIER_MAX_ENTRIES: usize = 16;
 const INPUT_SCROLL_MAX_DELTA: i32 = 64;
 
-/// What the display index of a peer means at this moment.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum PeerDisplay {
-    Present(usize),
-    /// The host has told this peer about the display, and it is gone since. The peer could not know
-    /// that yet, so the host ignores the request. The new list of displays is on its way.
-    Vanished,
-    /// The peer never heard of such a display.
-    Invalid,
-}
-
-impl PeerDisplay {
-    /// `present` is the number of displays now, and `announced` the largest that the peer was told.
-    fn resolve(raw_display: i32, present: usize, announced: usize) -> Self {
-        match usize::try_from(raw_display) {
-            Ok(display) if display < present => Self::Present(display),
-            Ok(display) if display < announced => Self::Vanished,
-            _ => Self::Invalid,
-        }
-    }
-}
-
 fn capture_display_has_exactly_one_operation(displays: &CaptureDisplays) -> bool {
     usize::from(!displays.add.is_empty())
         + usize::from(!displays.sub.is_empty())
@@ -2470,6 +2448,8 @@ pub(crate) struct VideoEgressFrame {
     message: Arc<Message>,
     identity: VideoFrameIdentity,
     independent: bool,
+    /// The capture that was running when the frame was queued.
+    capture: Option<u64>,
 }
 
 impl VideoEgressFrame {
@@ -2625,11 +2605,56 @@ impl Default for VideoDisplayEgress {
     }
 }
 
+/// Tells which capture of the screen is running, if one is. Only on Android can one end, and another
+/// begin, while sessions continue.
+struct ScreenCapture(Box<dyn Fn() -> Option<u64> + Send>);
+
+impl Default for ScreenCapture {
+    fn default() -> Self {
+        Self(Box::new(|| Some(0)))
+    }
+}
+
 #[derive(Default)]
 struct VideoEgressState {
     switch_display: Option<(Instant, Arc<Message>)>,
     displays: HashMap<usize, VideoDisplayEgress>,
     ready_displays: VecDeque<usize>,
+    screen_capture: ScreenCapture,
+}
+
+impl VideoEgressState {
+    /// Leaves out every frame whose capture has ended and adds it to `ended`.
+    fn take_next(&mut self, ended: &mut Vec<VideoFrameIdentity>) -> Option<VideoEgressItem> {
+        if let Some(switch) = self.switch_display.take() {
+            return Some(VideoEgressItem::SwitchDisplay(switch));
+        }
+        while let Some(display) = self.ready_displays.pop_front() {
+            let Some(slot) = self.displays.get_mut(&display) else {
+                continue;
+            };
+            slot.ready = false;
+            match slot.pending.take() {
+                Some(PendingVideoEgress::Frame(frame)) => {
+                    let running = (self.screen_capture.0)();
+                    if frame.identity.source.is_monitor()
+                        && (running.is_none() || running != frame.capture)
+                    {
+                        // The viewer misses this frame, so the next one must not depend on it.
+                        slot.awaiting_independent = true;
+                        ended.push(frame.identity());
+                        continue;
+                    }
+                    return Some(VideoEgressItem::Frame(frame));
+                }
+                Some(PendingVideoEgress::RefreshRequired) => {
+                    return Some(VideoEgressItem::RefreshRequired { display });
+                }
+                None => {}
+            }
+        }
+        None
+    }
 }
 
 #[derive(Clone)]
@@ -2673,6 +2698,11 @@ fn lock_video_egress_state(
 }
 
 impl VideoEgressSender {
+    #[cfg(any(target_os = "android", test))]
+    fn follow_capture(&self, running: impl Fn() -> Option<u64> + Send + 'static) {
+        lock_video_egress_state(&self.state).screen_capture = ScreenCapture(Box::new(running));
+    }
+
     fn trace_occupancy(&self, connection_id: i32, offered_generation: u64) {
         if !video_service::presentation_trace_enabled() {
             return;
@@ -2751,15 +2781,16 @@ impl VideoEgressSender {
             return vec![identity];
         }
         let independent = crate::client::io_loop::starts_video_sequence(frame);
-        let queued = VideoEgressFrame {
-            queued_at: Instant::now(),
-            message,
-            identity,
-            independent,
-        };
         let mut retired = Vec::new();
         {
             let mut state = lock_video_egress_state(&self.state);
+            let queued = VideoEgressFrame {
+                queued_at: Instant::now(),
+                message,
+                identity,
+                independent,
+                capture: (state.screen_capture.0)(),
+            };
             if !state.displays.contains_key(&display)
                 && state.displays.len() >= VIDEO_EGRESS_MAX_DISPLAYS
             {
@@ -2829,26 +2860,19 @@ impl VideoEgressReceiver {
     }
 
     fn take_next(&mut self) -> Option<VideoEgressItem> {
-        let mut state = lock_video_egress_state(&self.state);
-        if let Some(switch) = state.switch_display.take() {
-            return Some(VideoEgressItem::SwitchDisplay(switch));
-        }
-        while let Some(display) = state.ready_displays.pop_front() {
-            let Some(slot) = state.displays.get_mut(&display) else {
-                continue;
-            };
-            slot.ready = false;
-            match slot.pending.take() {
-                Some(PendingVideoEgress::Frame(frame)) => {
-                    return Some(VideoEgressItem::Frame(frame));
-                }
-                Some(PendingVideoEgress::RefreshRequired) => {
-                    return Some(VideoEgressItem::RefreshRequired { display });
-                }
-                None => {}
+        let mut ended = Vec::new();
+        let item = lock_video_egress_state(&self.state).take_next(&mut ended);
+        if let Some(connection_id) = self.connection_id {
+            for frame in ended {
+                video_service::retire_video_frame_round(
+                    frame.source,
+                    frame.display,
+                    frame.generation,
+                    connection_id,
+                );
             }
         }
-        None
+        item
     }
 
     pub(crate) async fn recv(&mut self) -> Option<VideoEgressItem> {
@@ -6586,6 +6610,50 @@ mod video_egress_tests {
     }
 
     #[test]
+    fn a_frame_of_an_ended_capture_is_not_handed_out() {
+        const REFRESH: u64 = u64::MAX;
+        fn take(receiver: &mut VideoEgressReceiver) -> Option<u64> {
+            Some(match receiver.take_next()? {
+                VideoEgressItem::Frame(frame) => frame.test_wire_generation().unwrap(),
+                VideoEgressItem::RefreshRequired { .. } => REFRESH,
+                VideoEgressItem::SwitchDisplay(_) => panic!("nobody switches"),
+            })
+        }
+        let (sender, receiver) = video_egress_channel();
+        let mut receiver = receiver.with_connection_owner(5_600_001);
+        // Zero while nothing is captured.
+        let running = Arc::new(AtomicU64::new(1));
+        sender.follow_capture({
+            let running = Arc::clone(&running);
+            move || Some(running.load(Ordering::SeqCst)).filter(|capture| *capture != 0)
+        });
+        let send = |source, key, generation| {
+            let message = encoded_video(0, key, b"screen", generation);
+            sender.send_video_frame(message, source, 0, generation);
+        };
+        let monitor = VideoSource::Monitor;
+
+        send(monitor, true, 1);
+        assert_eq!(take(&mut receiver), Some(1));
+        send(monitor, true, 2);
+        running.store(0, Ordering::SeqCst);
+        assert_eq!(take(&mut receiver), None);
+        // The sharing begins again while the last frame of the former one still waits.
+        running.store(1, Ordering::SeqCst);
+        send(monitor, true, 3);
+        running.store(2, Ordering::SeqCst);
+        assert_eq!(take(&mut receiver), None);
+
+        send(monitor, false, 4);
+        assert_eq!(take(&mut receiver), Some(REFRESH), "it depends on a lost one");
+        send(monitor, true, 5);
+        assert_eq!(take(&mut receiver), Some(5));
+        running.store(0, Ordering::SeqCst);
+        send(VideoSource::Camera(0), true, 6);
+        assert_eq!(take(&mut receiver), Some(6), "a camera is not the screen");
+    }
+
+    #[test]
     fn r_s11fb_switch_display_precedes_new_video_and_retires_old_video() {
         let (sender, mut receiver) = video_egress_channel();
         assert!(sender
@@ -6759,6 +6827,10 @@ impl Connection {
         let (cm_terminal, cm_terminal_rx) = oneshot::channel();
         let (tx, rx) = control_egress_channel();
         let (tx_video, rx_video) = video_egress_channel();
+        #[cfg(target_os = "android")]
+        tx_video.follow_capture(move || {
+            scrap::android::video_capture_for_generation(android_generation?)
+        });
         let (tx_audio, rx_audio) = audio_egress_channel();
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let (tx_input, rx_input) = std_mpsc::sync_channel(INPUT_QUEUE_CAPACITY);
@@ -10583,30 +10655,22 @@ impl Connection {
                         {
                             return false;
                         }
-                        let display_count = self.peer_display_count();
-                        let Some(add) = self.validate_peer_display_indexes(
-                            &displays.add,
-                            "capture add",
-                            display_count,
-                        ) else {
+                        let Some(add) =
+                            self.validate_peer_display_indexes(&displays.add, "capture add")
+                        else {
                             return false;
                         };
-                        let Some(sub) = self.validate_peer_display_indexes(
-                            &displays.sub,
-                            "capture sub",
-                            display_count,
-                        ) else {
+                        let Some(sub) =
+                            self.validate_peer_display_indexes(&displays.sub, "capture sub")
+                        else {
                             return false;
                         };
-                        let Some(set) = self.validate_peer_display_indexes(
-                            &displays.set,
-                            "capture set",
-                            display_count,
-                        ) else {
+                        let Some(set) =
+                            self.validate_peer_display_indexes(&displays.set, "capture set")
+                        else {
                             return false;
                         };
-                        let all_vanished = add.is_empty() && sub.is_empty() && set.is_empty();
-                        if !all_vanished && !self.capture_displays(&add, &sub, &set).await {
+                        if !self.capture_displays(&add, &sub, &set).await {
                             return false;
                         }
                     }
@@ -10646,14 +10710,13 @@ impl Connection {
                         self.update_auto_disconnect_timer();
                     }
                     Some(misc::Union::RefreshVideoDisplay(display)) => {
-                        match self.validate_peer_display_index(display, "refresh video display") {
-                            PeerDisplay::Present(display) => {
-                                if !self.request_video_refresh(Some(display)) {
-                                    return false;
-                                }
-                            }
-                            PeerDisplay::Vanished => {}
-                            PeerDisplay::Invalid => return false,
+                        let Some(display) =
+                            self.validate_peer_display_index(display, "refresh video display")
+                        else {
+                            return false;
+                        };
+                        if !self.request_video_refresh(Some(display)) {
+                            return false;
                         }
                         self.update_auto_disconnect_timer();
                     }
@@ -10782,7 +10845,7 @@ impl Connection {
                         }
                     }
                     Some(misc::Union::MessageQuery(mq)) => {
-                        let PeerDisplay::Present(display) = self.validate_peer_display_index(
+                        let Some(display) = self.validate_peer_display_index(
                             mq.switch_display,
                             "message query switch display",
                         ) else {
@@ -10889,7 +10952,7 @@ impl Connection {
                             );
                             return true;
                         }
-                        let PeerDisplay::Present(display) =
+                        let Some(display) =
                             self.validate_peer_display_index(request.display, "screenshot request")
                         else {
                             return true;
@@ -11156,8 +11219,7 @@ impl Connection {
         self.displays_announced = self.displays_announced.max(displays);
     }
 
-    /// The displays that a peer can have right now. While they cannot be listed there are none, as
-    /// between the removal of a display and the arrival of the next one.
+    /// The number of displays now, or in the last list if they cannot be listed.
     fn peer_display_count(&mut self) -> usize {
         if self.view_camera {
             #[cfg(target_os = "linux")]
@@ -11176,18 +11238,27 @@ impl Connection {
                     self.note_display_control_reject(format_args!(
                         "failed to enumerate displays: {err}"
                     ));
-                    0
+                    display_service::get_sync_displays().len()
                 }
             }
         }
     }
 
-    fn validate_peer_display_index(&mut self, raw_display: i32, context: &str) -> PeerDisplay {
+    /// Admits a display that this host has announced to the peer, or that has appeared since. The peer
+    /// can ask only once and cannot know yet that a display is gone. So its request takes effect as if
+    /// it had come before that: the service of the display goes on trying to capture it.
+    fn validate_peer_display_index(&mut self, raw_display: i32, context: &str) -> Option<usize> {
         if !self.validate_peer_display_index_syntax(raw_display, context) {
-            return PeerDisplay::Invalid;
+            return None;
         }
-        let display_count = self.peer_display_count();
-        self.validate_peer_display_index_against_count(raw_display, context, display_count)
+        let display = usize::try_from(raw_display).ok()?;
+        if display < self.displays_announced || display < self.peer_display_count() {
+            return Some(display);
+        }
+        self.note_display_control_reject(format_args!(
+            "{context}: display index {display} was never announced"
+        ));
+        None
     }
 
     fn validate_peer_display_index_syntax(&mut self, raw_display: i32, context: &str) -> bool {
@@ -11230,41 +11301,16 @@ impl Connection {
         true
     }
 
-    fn validate_peer_display_index_against_count(
-        &mut self,
-        raw_display: i32,
-        context: &str,
-        display_count: usize,
-    ) -> PeerDisplay {
-        let display = PeerDisplay::resolve(raw_display, display_count, self.displays_announced);
-        let state = match display {
-            PeerDisplay::Present(_) => return display,
-            PeerDisplay::Vanished => "has vanished",
-            PeerDisplay::Invalid => "was never announced",
-        };
-        self.note_display_control_reject(format_args!(
-            "{context}: display index {raw_display} {state}, display_count={display_count}"
-        ));
-        display
-    }
-
-    /// Returns those of `displays` that are still there, or `None` if one was never announced. The
-    /// caller has checked the syntax.
+    /// Returns `None` if one of `displays` is not admitted. The caller has checked the syntax.
     fn validate_peer_display_indexes(
         &mut self,
         displays: &[i32],
         context: &str,
-        display_count: usize,
     ) -> Option<Vec<usize>> {
-        let mut present = Vec::with_capacity(displays.len());
-        for raw in displays {
-            match self.validate_peer_display_index_against_count(*raw, context, display_count) {
-                PeerDisplay::Present(display) => present.push(display),
-                PeerDisplay::Vanished => {}
-                PeerDisplay::Invalid => return None,
-            }
-        }
-        Some(present)
+        displays
+            .iter()
+            .map(|raw| self.validate_peer_display_index(*raw, context))
+            .collect()
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -11298,10 +11344,9 @@ impl Connection {
             ));
             return false;
         }
-        let display_idx = match self.validate_peer_display_index(s.display, "switch display") {
-            PeerDisplay::Present(display) => display,
-            PeerDisplay::Vanished => return true,
-            PeerDisplay::Invalid => return false,
+        let Some(display_idx) = self.validate_peer_display_index(s.display, "switch display")
+        else {
+            return false;
         };
         let Some(server) = self.server.upgrade() else {
             self.note_display_control_reject(format_args!(

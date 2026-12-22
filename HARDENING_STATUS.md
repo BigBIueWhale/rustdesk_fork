@@ -217,7 +217,11 @@ control only. (tested on Linux; read elsewhere)
 - When the sound device of either computer goes away or another one takes its place, the sound goes on there within a few
   seconds. (compiled; the rule is tested)
 - While nobody is logged in there is no connection manager, and a session goes on without one. It learns the rest when somebody
-  has logged in. (tested; on Windows the version before ended every session at the login screen of a viewer that had copied files)
+  has logged in. (used on Windows: a login after two minutes at the login screen, then a paste of what was copied before connecting)
+- If the connection manager does not start, control, camera, terminal and tunnels go on without it. The viewer is told once, and every
+  half minute the server tries again. Meanwhile there are no chat, no calls and, on Windows, no clipboard from there, and
+  somebody at the computer sees the number of connections only at the tray icon and can end none. A file transfer needs the manager,
+  which reads and writes with the rights of the user, and ends. (tested)
 - A request for a display that has just been unplugged waits for it and does not end the session.
 - When the main monitor is unplugged or switched off, the next session begins with the one that is left. With a host up to `hardened.6`,
   which goes on naming the former one, the viewer asks for the first. (tested on Linux with displays that do not exist; not with real

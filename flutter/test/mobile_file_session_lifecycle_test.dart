@@ -371,55 +371,41 @@ void main() {
     await emptyDirectoriesResult;
   });
 
-  test('timeout quarantines its key until the late response is consumed',
-      () async {
-    final session = const Uuid().v4obj();
-    final dispatchEntered = Completer<void>();
-    final releaseDispatch = Completer<void>();
-    final fetcher = FileFetcher(
-      () => session,
+  FileFetcher quickFetcher(UuidValue session) => FileFetcher(() => session,
       requestTimeout: const Duration(milliseconds: 50),
-      requests: requests(readDirectory: (actualSession, path, hidden) async {
-        if (!dispatchEntered.isCompleted) dispatchEntered.complete();
-        await releaseDispatch.future;
-      }),
-    );
+      requests: requests(readDirectory: (_, __, ___) async {}));
 
-    final timedOut = fetcher.fetchDirectory('/timeout', false, false,
-        expectedSessionId: session);
-    await dispatchEntered.future;
-    await expectLater(timedOut, throwsA(isA<TimeoutException>()));
+  test('a folder can be opened again after an answer went missing', () async {
+    final session = const Uuid().v4obj();
+    final fetcher = quickFetcher(session);
+    for (final path in ['', '/folder']) {
+      await expectLater(fetcher.fetchDirectory(path, false, false),
+          throwsA(isA<TimeoutException>()));
+      final again = fetcher.fetchDirectory(path, false, false);
+      expect(
+          fetcher.tryCompleteTask(
+              session, directoryResponse('/folder'), 'false'),
+          isTrue);
+      expect((await again).path, '/folder');
+    }
+  });
 
-    // A timeout cannot prove that the peer will not answer later. Reusing this
-    // path now would let the stale answer complete the replacement request.
-    await expectLater(
-        fetcher.fetchDirectory('/timeout', false, false,
-            expectedSessionId: session),
-        throwsA(isA<StateError>()));
-    releaseDispatch.complete();
-    await Future<void>.delayed(Duration.zero);
-    expect(
-        fetcher.tryCompleteTask(
-            session, directoryResponse('/timeout'), 'false'),
-        isFalse);
+  test('the home folder is the one that nobody asked for by name', () async {
+    final session = const Uuid().v4obj();
+    final fetcher = quickFetcher(session);
+    await expectLater(fetcher.fetchDirectory('/slow', false, false),
+        throwsA(isA<TimeoutException>()));
 
-    final replacement = fetcher.fetchDirectory('/timeout', false, false,
-        expectedSessionId: session);
-    expect(
-        fetcher.tryCompleteTask(
-            session, directoryResponse('/timeout'), 'false'),
-        isTrue);
-    expect((await replacement).path, '/timeout');
-
-    // A completed request cancels its timer, so it cannot affect a later slot.
-    await Future<void>.delayed(const Duration(milliseconds: 60));
-    final later = fetcher.fetchDirectory('/timeout', false, false,
-        expectedSessionId: session);
-    expect(
-        fetcher.tryCompleteTask(
-            session, directoryResponse('/timeout'), 'false'),
-        isTrue);
-    expect((await later).path, '/timeout');
+    final home = fetcher.fetchDirectory('', false, false);
+    final other = fetcher.fetchDirectory('/other', false, false);
+    bool answer(String path) =>
+        fetcher.tryCompleteTask(session, directoryResponse(path), 'false');
+    expect(answer('/slow'), isFalse);
+    expect(answer('/other'), isTrue);
+    expect(answer('/home/owner'), isTrue);
+    expect((await home).path, '/home/owner');
+    expect((await other).path, '/other');
+    expect(answer('/home/owner'), isFalse);
   });
 
   for (final operation in <String>[

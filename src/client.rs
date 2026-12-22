@@ -206,7 +206,6 @@ impl std::error::Error for ViewerKeyingError {}
 enum ConnectionErrorPresentation {
     CredentialPrompt,
     DirectUnreachable,
-    SavedSettings,
     Error,
 }
 
@@ -217,9 +216,6 @@ fn classify_connection_error(error: &hbb_common::anyhow::Error) -> ConnectionErr
         } else {
             ConnectionErrorPresentation::Error
         };
-    }
-    if error.is::<config::HostSettingsError>() {
-        return ConnectionErrorPresentation::SavedSettings;
     }
 
     let text = error.to_string();
@@ -468,8 +464,7 @@ impl Client {
             bail!("Direct-IP only: '{peer}' is not a direct address (use IPv4 or domain:port)");
         }
         let target = check_port(peer, DIRECT_PORT);
-        // View-only and the clipboard switches of this host must be known before it is dialed.
-        interface.get_lch().write().unwrap().require_saved_config()?;
+        interface.get_lch().write().unwrap().retry_unread_settings();
 
         // R-S13 / R-P14 (initiator): completely prepare the single CPace credential BEFORE TCP
         // connect. Fresh plaintext requires the fixed 64-MiB Argon2id derivation, which may take
@@ -1431,8 +1426,10 @@ pub struct LoginConfigHandler {
     pub connect_password: String,
     pub remember: bool,
     config: PeerConfig,
-    /// The saved settings could not be read, so `config` is not what the user chose for this host.
-    is_config_unread: bool,
+    /// Why the saved settings of this host could not be read. The session then starts with the
+    /// protective ones, the user changes them as usual, and nothing is saved over the file.
+    unread_settings: Option<config::HostSettingsError>,
+    is_settings_notice_shown: bool,
     /// The host confirmed privacy mode on this connection and has not ended it since. This is what the
     /// session shows; the saved choice only says what to ask for.
     is_privacy_mode_on: bool,
@@ -1523,9 +1520,10 @@ impl LoginConfigHandler {
         self.clipboard_permission_revision.advance();
         self.id = id;
         self.conn_type = conn_type;
-        if let Err(err) = self.load_saved_config() {
-            log::error!("{err}");
-        }
+        self.unread_settings = None;
+        self.is_settings_notice_shown = false;
+        self.remember = false;
+        self.load_saved_config();
 
         let conn_token = conn_token.and_then(|value| match serde_json::from_str::<ConnToken>(&value) {
             Ok(token) => Some(token),
@@ -1559,28 +1557,74 @@ impl LoginConfigHandler {
     // (deleted now) to auto-type into the remote OS on connect — a stored second OS credential. The
     // manual input_os_password path (operator types a fresh password) is unaffected.
 
-    fn load_saved_config(&mut self) -> Result<(), config::HostSettingsError> {
+    fn load_saved_config(&mut self) {
         debug_assert!(self.id.len() > 0);
-        let loaded = PeerConfig::load(&self.id);
-        self.is_config_unread = loaded.is_err();
-        let (config, result) = match loaded {
-            Ok(config) => (config, Ok(())),
-            Err(err) => (PeerConfig::default(), Err(err)),
-        };
-        // A credential that cannot be decrypted shows that the user wanted it remembered.
-        self.remember = !config.password_prs.is_empty() || config.has_undecryptable_credential();
-        self.config = config;
-        result
+        match PeerConfig::load(&self.id) {
+            Ok(config) => {
+                // A credential that cannot be decrypted shows that the user wanted it remembered.
+                self.remember |=
+                    !config.password_prs.is_empty() || config.has_undecryptable_credential();
+                self.config = config;
+                self.unread_settings = None;
+            }
+            Err(err) => {
+                log::error!("{err}");
+                // On a reconnect the user may already have changed the protective settings.
+                if self.unread_settings.is_none() {
+                    self.config = PeerConfig::protective();
+                }
+                self.unread_settings = Some(err);
+            }
+        }
     }
 
-    /// Refuses a connection whose saved settings are unknown. The user may have repaired the file
-    /// since the last attempt.
-    fn require_saved_config(&mut self) -> Result<(), config::HostSettingsError> {
-        if self.is_config_unread {
-            self.load_saved_config()
-        } else {
-            Ok(())
+    /// The user may have repaired the file since the last connection attempt.
+    fn retry_unread_settings(&mut self) {
+        if self.unread_settings.is_some() {
+            self.load_saved_config();
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            self.clipboard_permission_revision.advance();
         }
+    }
+
+    pub(crate) fn has_settings_notice(&self) -> bool {
+        self.unread_settings.is_some() && !self.is_settings_notice_shown
+    }
+
+    /// Tells the user once that this session runs without its saved settings.
+    pub(crate) fn take_settings_notice(&mut self) -> Option<String> {
+        if !self.has_settings_notice() {
+            return None;
+        }
+        self.is_settings_notice_shown = true;
+        let start = if self.conn_type == ConnType::DEFAULT_CONN {
+            "You may have chosen view-only or no clipboard for this host, so this session started \
+             that way. You can change it now. "
+        } else {
+            ""
+        };
+        self.unread_settings.as_ref().map(|err| {
+            format!("{err} {start}What you change in this session, and a password you enter, is not saved.")
+        })
+    }
+
+    /// The file to change, or `None` in a session that runs without its saved settings.
+    fn saved_config_for_write(&self) -> ResultType<Option<PeerConfig>> {
+        match PeerConfig::load_for_write(&self.id) {
+            Ok(saved) => Ok(Some(saved)),
+            Err(_) if self.unread_settings.is_some() => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Saves a change and then applies it to the session. If it cannot be saved, nothing changes.
+    fn save_change(&mut self, change: impl Fn(&mut PeerConfig)) -> ResultType<()> {
+        if let Some(mut saved) = self.saved_config_for_write()? {
+            change(&mut saved);
+            saved.store(&self.id)?;
+        }
+        change(&mut self.config);
+        Ok(())
     }
 
     /// Changes the settings of this host in this session and then in its file. An error means that
@@ -1594,9 +1638,11 @@ impl LoginConfigHandler {
         if self.config.disable_clipboard.v != was_clipboard_disabled {
             self.clipboard_permission_revision.advance();
         }
-        let mut saved = PeerConfig::load_for_write(&self.id)?;
-        change(&mut saved);
-        saved.store(&self.id)
+        if let Some(mut saved) = self.saved_config_for_write()? {
+            change(&mut saved);
+            saved.store(&self.id)?;
+        }
+        Ok(())
     }
 
     fn update_config_or_log(&mut self, change: impl Fn(&mut PeerConfig)) {
@@ -1606,21 +1652,32 @@ impl LoginConfigHandler {
     }
 
     pub fn save_transfer(&mut self, transfer: hbb_common::config::TransferSerde) -> ResultType<()> {
-        PeerConfig::set_transfer(&self.id, &transfer)?;
-        self.config.transfer = transfer;
+        match PeerConfig::set_transfer(&self.id, &transfer) {
+            Err(err) if self.unread_settings.is_none() => return Err(err),
+            _ => self.config.transfer = transfer,
+        }
         Ok(())
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn add_port_forward(&mut self, mapping: &(i32, String, i32)) -> ResultType<()> {
-        let (mappings, _) = PeerConfig::add_port_forward(&self.id, mapping)?;
-        self.config.port_forwards = mappings;
+        match PeerConfig::add_port_forward(&self.id, mapping) {
+            Ok((mappings, _)) => self.config.port_forwards = mappings,
+            Err(err) if self.unread_settings.is_none() => return Err(err),
+            Err(_) => {
+                self.config.insert_port_forward(mapping)?;
+            }
+        }
         Ok(())
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn remove_port_forward(&mut self, port: i32) -> ResultType<()> {
-        self.config.port_forwards = PeerConfig::remove_port_forward(&self.id, port)?;
+        match PeerConfig::remove_port_forward(&self.id, port) {
+            Ok(mappings) => self.config.port_forwards = mappings,
+            Err(err) if self.unread_settings.is_none() => return Err(err),
+            Err(_) => self.config.port_forwards.retain(|entry| entry.0 != port),
+        }
         Ok(())
     }
 
@@ -1650,11 +1707,7 @@ impl LoginConfigHandler {
         if !matches!(value, "original" | "adaptive" | "custom") {
             bail!("Invalid view style");
         }
-        let mut config = PeerConfig::load_for_write(&self.id)?;
-        config.view_style = value.to_owned();
-        config.store(&self.id)?;
-        self.config.view_style = config.view_style;
-        Ok(())
+        self.save_change(|config| config.view_style = value.to_owned())
     }
 
     /// Save keyboard mode to the current config.
@@ -1669,10 +1722,7 @@ impl LoginConfigHandler {
         if !crate::common::is_keyboard_mode_supported(&mode, self.version, &self.config.info.platform) {
             bail!("Keyboard mode is unsupported by the peer");
         }
-        let mut config = PeerConfig::load_for_write(&self.id)?;
-        config.keyboard_mode = value.clone();
-        config.store(&self.id)?;
-        self.config.keyboard_mode = value.clone();
+        self.save_change(|config| config.keyboard_mode.clone_from(&value))?;
         Ok(value)
     }
 
@@ -1685,11 +1735,9 @@ impl LoginConfigHandler {
     }
 
     pub fn save_reverse_mouse_wheel(&mut self, value: bool) -> ResultType<()> {
-        let mut config = PeerConfig::load_for_write(&self.id)?;
-        config.reverse_mouse_wheel = if value { "Y" } else { "N" }.into();
-        config.store(&self.id)?;
-        self.config.reverse_mouse_wheel = config.reverse_mouse_wheel;
-        Ok(())
+        self.save_change(|config| {
+            config.reverse_mouse_wheel = if value { "Y" } else { "N" }.into();
+        })
     }
 
     /// Save "displays_as_individual_windows" ("", "Y") to the current config.
@@ -1725,11 +1773,7 @@ impl LoginConfigHandler {
         if !matches!(value, "scrollauto" | "scrollbar" | "scrolledge") {
             bail!("Invalid scroll style");
         }
-        let mut config = PeerConfig::load_for_write(&self.id)?;
-        config.scroll_style = value.to_owned();
-        config.store(&self.id)?;
-        self.config.scroll_style = config.scroll_style;
-        Ok(())
+        self.save_change(|config| config.scroll_style = value.to_owned())
     }
 
     pub fn edge_scroll_edge_thickness(&self) -> ResultType<i32> {
@@ -1744,11 +1788,7 @@ impl LoginConfigHandler {
         if !(20..=150).contains(&value) {
             bail!("Edge scroll thickness must be in 20..=150 pixels");
         }
-        let mut config = PeerConfig::load_for_write(&self.id)?;
-        config.edge_scroll_edge_thickness = value;
-        config.store(&self.id)?;
-        self.config.edge_scroll_edge_thickness = value;
-        Ok(())
+        self.save_change(|config| config.edge_scroll_edge_thickness = value)
     }
 
     pub fn custom_scale_percent(&self) -> ResultType<i32> {
@@ -1767,13 +1807,12 @@ impl LoginConfigHandler {
         if !(5..=1000).contains(&percent) {
             bail!("Custom scale must be in 5..=1000 percent");
         }
-        let mut config = PeerConfig::load_for_write(&self.id)?;
-        config.ui_flutter.insert("custom_scale_percent".to_owned(), percent.to_string());
-        config.view_style = "custom".to_owned();
-        config.store(&self.id)?;
-        self.config.ui_flutter.insert("custom_scale_percent".to_owned(), percent.to_string());
-        self.config.view_style = config.view_style;
-        Ok(())
+        self.save_change(|config| {
+            config
+                .ui_flutter
+                .insert("custom_scale_percent".to_owned(), percent.to_string());
+            config.view_style = "custom".to_owned();
+        })
     }
 
     fn validate_saved_canvas(value: &str) -> ResultType<()> {
@@ -1815,19 +1854,15 @@ impl LoginConfigHandler {
 
     pub fn save_saved_canvas(&mut self, value: &str) -> ResultType<()> {
         Self::validate_saved_canvas(value)?;
-        let mut config = PeerConfig::load_for_write(&self.id)?;
-        if value.is_empty() {
-            config.ui_flutter.remove("canvas");
-        } else {
-            config.ui_flutter.insert("canvas".to_owned(), value.to_owned());
-        }
-        config.store(&self.id)?;
-        if value.is_empty() {
-            self.config.ui_flutter.remove("canvas");
-        } else {
-            self.config.ui_flutter.insert("canvas".to_owned(), value.to_owned());
-        }
-        Ok(())
+        self.save_change(|config| {
+            if value.is_empty() {
+                config.ui_flutter.remove("canvas");
+            } else {
+                config
+                    .ui_flutter
+                    .insert("canvas".to_owned(), value.to_owned());
+            }
+        })
     }
 
     /// Toggle an option in the handler.
@@ -1930,7 +1965,9 @@ impl LoginConfigHandler {
         }
         let revision = self.view_mode_revision.checked_add(1)
             .ok_or_else(|| hbb_common::anyhow::anyhow!("View mode revision exhausted"))?;
-        let mut config = PeerConfig::load_for_write(&self.id)?;
+        let saved = self.saved_config_for_write()?;
+        let has_file = saved.is_some();
+        let mut config = saved.unwrap_or_else(|| self.config.clone());
         config.view_only.v = self.config.view_only.v;
         config.show_my_cursor.v = self.config.view_only.v && self.config.show_my_cursor.v;
         match change {
@@ -1958,7 +1995,9 @@ impl LoginConfigHandler {
         let mut message = Message::new();
         message.set_misc(misc);
         sender.send_view_mode_with_commit(message, || {
-            config.store(&self.id)?;
+            if has_file {
+                config.store(&self.id)?;
+            }
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             if self.config.view_only.v != view_only {
                 self.clipboard_permission_revision.advance();
@@ -1979,10 +2018,7 @@ impl LoginConfigHandler {
         if self.conn_type != ConnType::DEFAULT_CONN {
             bail!("Audio mute requires a remote-control session");
         }
-        let mut config = PeerConfig::load_for_write(&self.id)?;
-        config.disable_audio.v = muted;
-        config.store(&self.id)?;
-        self.config.disable_audio = config.disable_audio;
+        self.save_change(|config| config.disable_audio.v = muted)?;
         let mut misc = Misc::new();
         misc.set_option(OptionMessage {
             disable_audio: (if muted { BoolOption::Yes } else { BoolOption::No }).into(),
@@ -2187,12 +2223,10 @@ impl LoginConfigHandler {
         });
         let mut msg_out = Message::new();
         msg_out.set_misc(misc);
-        let mut config = PeerConfig::load_for_write(&self.id)?;
-        config.image_quality = "custom".to_owned();
-        config.custom_image_quality = vec![image_quality as _];
-        config.store(&self.id)?;
-        self.config.image_quality = config.image_quality;
-        self.config.custom_image_quality = config.custom_image_quality;
+        self.save_change(|config| {
+            config.image_quality = "custom".to_owned();
+            config.custom_image_quality = vec![image_quality as _];
+        })?;
         Ok(msg_out)
     }
 
@@ -2210,10 +2244,7 @@ impl LoginConfigHandler {
         });
         let mut message = Message::new();
         message.set_misc(misc);
-        let mut config = PeerConfig::load_for_write(&self.id)?;
-        config.image_quality = value.to_owned();
-        config.store(&self.id)?;
-        self.config.image_quality = config.image_quality;
+        self.save_change(|config| config.image_quality = value.to_owned())?;
         if reset_fps {
             *self.custom_fps.lock().unwrap() = Some(30);
         }
@@ -2224,10 +2255,7 @@ impl LoginConfigHandler {
         if !(10..=1000).contains(&speed) {
             bail!("Trackpad speed must be in 10..=1000");
         }
-        let mut config = PeerConfig::load_for_write(&self.id)?;
-        config.trackpad_speed = speed;
-        config.store(&self.id)?;
-        self.config.trackpad_speed = speed;
+        self.save_change(|config| config.trackpad_speed = speed)?;
         Ok(speed)
     }
 
@@ -2249,12 +2277,11 @@ impl LoginConfigHandler {
         let mut msg_out = Message::new();
         msg_out.set_misc(misc);
         if save_config {
-            let mut config = PeerConfig::load_for_write(&self.id)?;
-            config
-                .options
-                .insert("custom-fps".to_owned(), fps.to_string());
-            config.store(&self.id)?;
-            self.config.options.insert("custom-fps".to_owned(), fps.to_string());
+            self.save_change(|config| {
+                config
+                    .options
+                    .insert("custom-fps".to_owned(), fps.to_string());
+            })?;
         }
         *self.custom_fps.lock().unwrap() = Some(fps as _);
         Ok(msg_out)
@@ -3843,13 +3870,10 @@ pub trait Interface: Send + Clone + 'static + Sized {
         // R-G6: a direct connect that fails is TERMINAL (no relay fallback). If the host was simply
         // unreachable, replace the raw "Failed to connect …" with the actionable guidance the spec
         // mandates — check the address and that the port is open/forwarded — instead of a bare error.
-        match presentation {
-            ConnectionErrorPresentation::DirectUnreachable => {
-                self.msgbox("error", title, "direct_unreachable_tip", "");
-            }
-            // Under this title it is not retried: only the user can repair the file.
-            ConnectionErrorPresentation::SavedSettings => self.on_error(&text),
-            _ => self.msgbox("error", title, &text, ""),
+        if presentation == ConnectionErrorPresentation::DirectUnreachable {
+            self.msgbox("error", title, "direct_unreachable_tip", "");
+        } else {
+            self.msgbox("error", title, &text, "");
         }
     }
 
@@ -5518,7 +5542,7 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_settings_refuse_the_connection_until_they_are_repaired() {
+    fn unreadable_settings_give_a_careful_session_that_works() {
         isolate();
         let id = "unreadable-settings";
         let mut config = PeerConfig::load(id).unwrap();
@@ -5529,18 +5553,28 @@ mod tests {
 
         let mut h = LoginConfigHandler::default();
         h.initialize(id.to_owned(), ConnType::DEFAULT_CONN, None);
-        let refusal = h.require_saved_config().unwrap_err();
-        assert!(refusal.to_string().contains(saved_file(id).to_str().unwrap()));
-        assert_eq!(
-            classify_connection_error(&refusal.into()),
-            ConnectionErrorPresentation::SavedSettings
-        );
+        assert!(h.view_only.v && h.disable_clipboard.v && !h.enable_file_copy_paste.v);
+        let notice = h.take_settings_notice().unwrap();
+        assert!(notice.contains(saved_file(id).to_str().unwrap()), "{notice}");
+        assert!(h.take_settings_notice().is_none(), "the user is told once");
+
+        // Everything can be changed for the session, and the file stays as it is.
+        let (sender, mut receiver) = viewer_command_channel();
+        h.save_view_mode(ViewModeChange::ViewOnly(false), &sender).unwrap();
+        assert!(receiver.commands.try_recv().is_ok());
+        h.save_view_style("adaptive").unwrap();
+        let (message, saved) = h.toggle_option("disable-clipboard".to_owned());
+        saved.unwrap();
+        assert!(message.is_some());
         h.handle_peer_info(&PeerInfo::new());
         assert_eq!(std::fs::read(saved_file(id)).unwrap(), b"view_only = ");
 
+        // A reconnect keeps those changes until the file can be read again.
+        h.retry_unread_settings();
+        assert!(!h.view_only.v && !h.disable_clipboard.v && h.view_style == "adaptive");
         std::fs::write(saved_file(id), &healthy).unwrap();
-        h.require_saved_config().unwrap();
-        assert!(h.config.view_only.v);
+        h.retry_unread_settings();
+        assert!(h.view_only.v && h.take_settings_notice().is_none());
     }
 
     #[test]

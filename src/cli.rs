@@ -23,8 +23,7 @@ pub struct Session {
 impl Session {
     fn new(id: &str, conn_type: ConnType, sender: ViewerCommandSender) -> Self {
         let mut password = "".to_owned();
-        // If the settings cannot be read, the connection is refused, so there is nothing to ask.
-        if PeerConfig::load(id).is_ok_and(|config| config.password_prs.is_empty()) {
+        if PeerConfig::load(id).map_or(true, |config| config.password_prs.is_empty()) {
             match rpassword::prompt_password("Enter password: ") {
                 Ok(p) => password = p,
                 Err(e) => {

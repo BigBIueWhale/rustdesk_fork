@@ -715,6 +715,8 @@ pub struct Remote<T: InvokeUiSession> {
     last_update_jobs_status: (Instant, HashMap<i32, u64>),
     is_connected: bool,
     first_frame: bool,
+    /// Since when the session has been up, with a picture if it shows one.
+    up_since: Option<Instant>,
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
     client_conn_id: i32, // used for file clipboard
     data_count: Arc<AtomicUsize>,
@@ -1127,6 +1129,7 @@ impl<T: InvokeUiSession> Remote<T> {
             last_update_jobs_status: (Instant::now(), Default::default()),
             is_connected: false,
             first_frame: false,
+            up_since: None,
             #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
             client_conn_id: 0,
             data_count: Arc::new(AtomicUsize::new(0)),
@@ -1669,6 +1672,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                 continue;
                             }
                             fps_instant = Instant::now();
+                            self.show_settings_notice();
                             let mut speed = self.data_count.swap(0, Ordering::Relaxed);
                             speed = speed * 1000 / elapsed as usize;
                             let speed = format!("{:.2}kB/s", speed as f32 / 1024 as f32);
@@ -1817,6 +1821,29 @@ impl<T: InvokeUiSession> Remote<T> {
                     _ => {}
                 }
             }
+        }
+    }
+
+    /// The dialogs of a starting session close each other, so this one waits until those are over.
+    fn show_settings_notice(&mut self) {
+        const SETTLED: Duration = Duration::from_secs(3);
+
+        let has_picture = matches!(
+            self.handler.lc.read().unwrap().conn_type,
+            ConnType::DEFAULT_CONN | ConnType::VIEW_CAMERA
+        );
+        if !self.is_connected || (has_picture && !self.first_frame) {
+            self.up_since = None;
+            return;
+        }
+        if self.up_since.get_or_insert_with(Instant::now).elapsed() < SETTLED
+            || !self.handler.lc.read().unwrap().has_settings_notice()
+        {
+            return;
+        }
+        let notice = self.handler.lc.write().unwrap().take_settings_notice();
+        if let Some(notice) = notice {
+            self.handler.msgbox("custom-error", "Settings", &notice, "");
         }
     }
 

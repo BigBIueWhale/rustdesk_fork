@@ -22,8 +22,8 @@ fn saved_credential() -> Vec<u8> {
 }
 
 #[test]
-fn unreadable_settings_refuse_and_name_the_file() {
-    const NAME: &str = "config::host_settings_tests::unreadable_settings_refuse_and_name_the_file";
+fn unreadable_settings_are_named_and_stay() {
+    const NAME: &str = "config::host_settings_tests::unreadable_settings_are_named_and_stay";
     in_private_process(NAME, |_| {
         UserDefaultConfig::set_option("disable_clipboard".into(), "Y".into()).unwrap();
         let mut saved = PeerConfig::load(HOST).unwrap();
@@ -34,31 +34,58 @@ fn unreadable_settings_refuse_and_name_the_file() {
         saved.view_only.v = true;
         saved.store(HOST).unwrap();
 
-        for file in [PeerConfig::path(HOST), Config::file_("_default")] {
-            let healthy = fs::read(&file).unwrap();
-            for (broken, mode) in [
-                (&b"view_only = "[..], 0o600),
-                (&b"\xff\xfe"[..], 0o600),
-                (&healthy[..], 0o664),
-                (&healthy[..], 0o000),
+        let file = PeerConfig::path(HOST);
+        let healthy = fs::read(&file).unwrap();
+        for (broken, mode) in [
+            (&b"view_only = "[..], 0o600),
+            (&b"\xff\xfe"[..], 0o600),
+            (&healthy[..], 0o000),
+        ] {
+            write(&file, broken, mode);
+            for refusal in [
+                PeerConfig::load(HOST).unwrap_err().to_string(),
+                PeerConfig::load_for_write(HOST).unwrap_err().to_string(),
+                PeerConfig::set_option(HOST, "alias", "lost".into())
+                    .unwrap_err()
+                    .to_string(),
             ] {
-                write(&file, broken, mode);
-                let refusals = [
-                    PeerConfig::load(HOST).unwrap_err().to_string(),
-                    PeerConfig::load_for_write(HOST).unwrap_err().to_string(),
-                    PeerConfig::set_option(HOST, "alias", "lost".into())
-                        .unwrap_err()
-                        .to_string(),
-                ];
-                for refusal in refusals {
-                    assert!(refusal.contains(file.to_str().unwrap()), "{}", refusal);
-                }
-                fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
-                assert_eq!(fs::read(&file).unwrap(), broken, "the file must stay");
-                write(&file, &healthy, 0o600);
-                assert_eq!(PeerConfig::load(HOST).unwrap(), saved);
+                assert!(refusal.contains(file.to_str().unwrap()), "{}", refusal);
             }
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(fs::read(&file).unwrap(), broken, "the file must stay");
+            write(&file, &healthy, 0o600);
+            assert_eq!(PeerConfig::load(HOST).unwrap(), saved);
         }
+    });
+}
+
+/// One damaged file must not touch the hosts whose own files say what protects the user.
+#[test]
+fn damaged_defaults_matter_only_where_a_host_relies_on_them() {
+    const NAME: &str =
+        "config::host_settings_tests::damaged_defaults_matter_only_where_a_host_relies_on_them";
+    in_private_process(NAME, |_| {
+        let mut saved = PeerConfig::load(HOST).unwrap();
+        saved.view_only.v = true;
+        saved.store(HOST).unwrap();
+        let defaults = Config::file_("_default");
+        write(&defaults, b"[options", 0o600);
+
+        assert!(PeerConfig::load(HOST).unwrap().view_only.v);
+        PeerConfig::set_option(HOST, "alias", "saved".into()).unwrap();
+        assert_eq!(PeerConfig::read_option(HOST, "alias").unwrap(), "saved");
+
+        let refusal = PeerConfig::load("192.0.2.42").unwrap_err().to_string();
+        assert!(refusal.contains(defaults.to_str().unwrap()), "{}", refusal);
+        write(
+            &PeerConfig::path(HOST),
+            b"[options]\nalias = 'old'\n",
+            0o600,
+        );
+        assert!(
+            PeerConfig::load(HOST).is_err(),
+            "an older file relies on them"
+        );
     });
 }
 

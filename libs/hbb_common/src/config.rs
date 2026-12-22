@@ -3613,8 +3613,8 @@ enum ConfigReadFailure {
     Unreadable,
 }
 
-/// The saved settings of a host, or the user's defaults that they build on, could not be read.
-/// Continuing without them would silently drop a choice that protects the user, such as view-only.
+/// The saved settings of a host, or the user's defaults that they build on, could not be read. They
+/// may hold a choice that protects the user, such as view-only, so the caller must not pass over this.
 #[derive(Debug)]
 pub struct HostSettingsError {
     path: PathBuf,
@@ -3625,8 +3625,7 @@ impl std::fmt::Display for HostSettingsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "The saved settings for this host could not be read, and the default settings may allow \
-             more than you chose. The file was left as it is: {}. ",
+            "The saved settings for this host could not be read. The file was left as it is: {}. ",
             self.path.display()
         )?;
         f.write_str(match self.failure {
@@ -3637,10 +3636,9 @@ impl std::fmt::Display for HostSettingsError {
             ConfigReadFailure::Unreadable => "Its permissions do not allow RustDesk to trust it. ",
         })?;
         f.write_str(if cfg!(any(target_os = "android", target_os = "ios")) {
-            "To start again with the default settings, clear the data of this app."
+            "Clearing the data of this app removes it."
         } else {
-            "Repair the file or restore it from a backup. If you delete it, its settings start again \
-             with the defaults."
+            "Repair it, restore it from a backup, or delete it to start again with the defaults."
         })
     }
 }
@@ -5545,6 +5543,15 @@ where
     Ok(true)
 }
 
+/// The choices of a host that protect the user, as far as its file states them.
+#[derive(Default, Deserialize)]
+struct ProtectingChoices {
+    view_only: Option<bool>,
+    disable_clipboard: Option<bool>,
+    #[serde(rename = "enable-file-copy-paste")]
+    enable_file_copy_paste: Option<bool>,
+}
+
 struct PeerConfigLoad {
     value: PeerConfig,
     status: ConfigLoadStatus,
@@ -5593,15 +5600,38 @@ impl PeerConfig {
 
     fn load_for_write_with_status(id: &str) -> Result<PeerConfigLoad, HostSettingsError> {
         // Every field of a new host, and every field that an older file lacks, comes from these.
-        UserDefaultConfig::refresh()?;
+        let defaults = UserDefaultConfig::refresh();
         let path = Self::path(id);
         let loaded = Self::load_path_with_status(path.clone());
         let failure = match loaded.status {
-            ConfigLoadStatus::Loaded | ConfigLoadStatus::NotFound => return Ok(loaded),
+            ConfigLoadStatus::Loaded | ConfigLoadStatus::NotFound => {
+                let Err(err) = defaults else {
+                    return Ok(loaded);
+                };
+                let stated: ProtectingChoices = Self::read_view(&path).unwrap_or_default();
+                if stated.view_only.is_some()
+                    && stated.disable_clipboard.is_some()
+                    && stated.enable_file_copy_paste.is_some()
+                {
+                    log::error!("{err}");
+                    return Ok(loaded);
+                }
+                return Err(err);
+            }
             ConfigLoadStatus::Corrupt => ConfigReadFailure::Corrupt,
             ConfigLoadStatus::TransientError => ConfigReadFailure::Unreadable,
         };
         Err(HostSettingsError { path, failure })
+    }
+
+    /// For a session whose saved settings cannot be read. The user may have chosen any of these, and
+    /// can lift them in the session.
+    pub fn protective() -> Self {
+        let mut config = Self::default();
+        config.view_only.v = true;
+        config.disable_clipboard.v = true;
+        config.enable_file_copy_paste.v = false;
+        config
     }
 
     /// There is a saved credential, but not one that this computer can decrypt.
@@ -5762,13 +5792,22 @@ impl PeerConfig {
         id: &str,
         mapping: &(i32, String, i32),
     ) -> crate::ResultType<(Vec<(i32, String, i32)>, bool)> {
+        let mut config = Self::load_for_write(id)?;
+        let changed = config.insert_port_forward(mapping)?;
+        if changed {
+            config.store(id)?;
+        }
+        Ok((config.port_forwards, changed))
+    }
+
+    /// Returns whether the mappings changed.
+    pub fn insert_port_forward(&mut self, mapping: &(i32, String, i32)) -> crate::ResultType<bool> {
         if !(1..=u16::MAX as i32).contains(&mapping.0) {
             return Err(anyhow!("Invalid local port-forward port"));
         }
-        let mut config = Self::load_for_write(id)?;
         let mut present = false;
         let mut changed = false;
-        config.port_forwards.retain_mut(|entry| {
+        self.port_forwards.retain_mut(|entry| {
             if entry.0 != mapping.0 {
                 return true;
             }
@@ -5784,18 +5823,15 @@ impl PeerConfig {
             true
         });
         if !present {
-            if config.port_forwards.len() >= MAX_OWNED_PORT_FORWARD_MAPPINGS {
+            if self.port_forwards.len() >= MAX_OWNED_PORT_FORWARD_MAPPINGS {
                 return Err(anyhow!(
                     "Port-forward mapping limit ({MAX_OWNED_PORT_FORWARD_MAPPINGS}) reached"
                 ));
             }
-            config.port_forwards.push(mapping.clone());
+            self.port_forwards.push(mapping.clone());
             changed = true;
         }
-        if changed {
-            config.store(id)?;
-        }
-        Ok((config.port_forwards, changed))
+        Ok(changed)
     }
 
     pub fn remove_port_forward(id: &str, port: i32) -> crate::ResultType<Vec<(i32, String, i32)>> {

@@ -153,8 +153,6 @@ pub(crate) struct ClientClipboardContext;
 pub(crate) struct ClientClipboardContext {
     pub cfg: SessionPermissionConfig,
     pub tx: ViewerCommandSender,
-    #[cfg(feature = "unix-file-copy-paste")]
-    pub is_file_supported: bool,
 }
 
 /// Client of the remote desktop.
@@ -887,15 +885,13 @@ impl ClientClipboardHandler {
                     return;
                 }
                 if self.is_file_required() {
-                    match clipboard::platform::unix::serv_files::sync_files(&urls) {
-                        Ok(()) => {
-                            let msg = crate::clipboard_file::clip_2_msg(
-                                unix_file_clip::get_format_list(),
-                            );
-                            self.send_msg(msg, true);
-                        }
+                    match clipboard::platform::unix::serv_files::list_local_files(&urls) {
+                        Ok(files) => clipboard::announce_files_to_viewers(
+                            files,
+                            unix_file_clip::get_format_list(),
+                        ),
                         Err(e) => {
-                            log::error!("Failed to sync clipboard files: {}", e);
+                            log::error!("Failed to list clipboard files: {}", e);
                         }
                     }
                     return;
@@ -905,30 +901,20 @@ impl ClientClipboardHandler {
 
         if let Some(msg) = check_clipboard(&mut self.ctx, ClipboardSide::Client, false) {
             if self.is_text_required() {
-                self.send_msg(msg, false);
+                self.send_msg(msg);
             }
         }
     }
 
     #[inline]
     #[cfg(feature = "flutter")]
-    fn send_msg(&self, msg: Message, _is_file: bool) {
-        crate::flutter::send_clipboard_msg(msg, _is_file);
+    fn send_msg(&self, msg: Message) {
+        crate::flutter::send_clipboard_msg(msg, false);
     }
 
     #[cfg(not(feature = "flutter"))]
-    fn send_msg(&self, msg: Message, _is_file: bool) {
+    fn send_msg(&self, msg: Message) {
         if let Some(ctx) = &self.client_clip_ctx {
-            #[cfg(feature = "unix-file-copy-paste")]
-            if _is_file {
-                if ctx.is_file_supported {
-                    if let Err(err) = ctx.tx.send(Data::Message(msg)) {
-                        log::debug!("clipboard file update outlived its viewer round: {err}");
-                    }
-                }
-                return;
-            }
-
             let pi = ctx.cfg.lc.read().unwrap().peer_info.clone();
             if let Some(pi) = pi.as_ref() {
                 if let Some(message::Union::MultiClipboards(multi_clipboards)) = &msg.union {
@@ -1475,13 +1461,29 @@ impl LoginConfigHandler {
         crate::clipboard::ClipboardWriteOwner::viewer(&self.clipboard_permission_revision)
     }
 
+    /// Whether clipboard text may cross this session, in either direction. Only a remote-control
+    /// session shares the clipboard, and view-only mode shares nothing.
+    pub(crate) fn text_clipboard_allowed(&self) -> bool {
+        self.conn_type == ConnType::DEFAULT_CONN
+            && !self.config.view_only.v
+            && !self.config.disable_clipboard.v
+    }
+
+    /// Whether copied files may cross this session, in either direction.
+    #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+    pub(crate) fn file_clipboard_allowed(&self) -> bool {
+        self.conn_type == ConnType::DEFAULT_CONN
+            && !self.config.view_only.v
+            && self.config.enable_file_copy_paste.v
+    }
+
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub(crate) fn queue_peer_clipboard(
         &self,
         writer: &crate::clipboard::ClipboardWriter,
         clipboards: Vec<Clipboard>,
     ) {
-        if self.conn_type == ConnType::DEFAULT_CONN && !self.config.disable_clipboard.v {
+        if self.text_clipboard_allowed() {
             if let Some(permission) = self.clipboard_permission_revision.capture() {
                 writer.update_viewer(clipboards, permission);
             }
@@ -1942,6 +1944,10 @@ impl LoginConfigHandler {
         message.set_misc(misc);
         sender.send_view_mode_with_commit(message, || {
             config.store(&self.id)?;
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if self.config.view_only.v != view_only {
+                self.clipboard_permission_revision.advance();
+            }
             self.config.view_only = config.view_only;
             self.config.show_my_cursor = config.show_my_cursor;
             self.view_mode_revision = revision;

@@ -65,8 +65,10 @@ void main() {
         await tester.pump();
         expect(manager.existing(tag), isFalse);
         expect(manager.existing('unrelated'), isTrue);
+        expect(manager.hasOpenDialog, isTrue);
         expect(find.text('unrelated'), findsOneWidget);
         manager.dismissByTag('unrelated');
+        expect(manager.hasOpenDialog, isFalse);
         await unrelated;
       } finally {
         manager.dismissAll();

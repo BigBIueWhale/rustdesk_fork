@@ -989,20 +989,6 @@ pub async fn new_exclusive_listener<T: ToSocketAddrs>(addr: T) -> ResultType<Tcp
     Ok(new_listener_socket(addr)?.listen(DEFAULT_BACKLOG)?)
 }
 
-/// R-D5: bind the direct listener **v4-only** to `0.0.0.0:port`, with no dual-stack
-/// face — so IPv6 unreachability is a *property of the binary*, not of a host
-/// sysctl or an `ip6tables` rule that can drift ("structural > config" applied
-/// to address families). The fork's only inbound listener (the lifted
-/// `direct_server`, R-D4) calls this; a v4-only box also retires the
-/// connection.rs IPv6-prefix limiter (R-S10) as dead code by construction.
-pub async fn listen_any_v4(port: u16) -> ResultType<TcpListener> {
-    // R-T11: the public listener uses the REUSEPORT-free, hijack-resistant constructor.
-    Ok(
-        new_listener_socket(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port))?
-            .listen(PUBLIC_BACKLOG)?,
-    )
-}
-
 impl Unpin for DynTcpStream {}
 
 impl AsyncRead for DynTcpStream {

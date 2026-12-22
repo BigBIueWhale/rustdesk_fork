@@ -2550,7 +2550,7 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
     if (hasRelayRouteSyntax(id!)) {
       return false;
     }
-    final cid = id;
+    final cid = bind.mainPeerIdOf(address: id);
     late final VoidCallback doConnect;
     // R-X6 (stricter): NO embedded credential is forwarded into any deep-link/CLI connect.
     // The session window is opened to the address only; the operator authenticates via the
@@ -2667,7 +2667,7 @@ String? urlLinkToForwardUrl(Uri uri) {
     return null;
   }
   // R-X6: the desktop URL IPC handoff carries only the normalized connect address.
-  return "$prefix$authority/$id";
+  return "$prefix$authority/${addressToLink(id)}";
 }
 
 List<String>? urlLinkToCmdArgs(Uri uri) {
@@ -2693,8 +2693,8 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
   } else if (uri.authority == "connection" && uri.path.startsWith("/new/")) {
     // For compatibility
     command = '--connect';
-    id = uri.path.substring("/new/".length);
-    if (hasRelayRouteSyntax(id)) {
+    id = addressFromLink(uri.path.substring("/new/".length));
+    if (id == null || hasRelayRouteSyntax(id)) {
       debugPrint("Rejecting relay-route deep link syntax (R-G6/R-SV4).");
       return null;
     }
@@ -2710,8 +2710,8 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
   } else if (options.contains(uri.authority)) {
     command = '--${uri.authority}';
     if (uri.path.length > 1) {
-      id = uri.path.substring(1);
-      if (hasRelayRouteSyntax(id)) {
+      id = addressFromLink(uri.path.substring(1));
+      if (id == null || hasRelayRouteSyntax(id)) {
         debugPrint("Rejecting relay-route deep link syntax (R-G6/R-SV4).");
         return null;
       }
@@ -2721,7 +2721,7 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
       !hasRelayRouteSyntax(uri.authority)) {
     // rustdesk://<connect-id>
     command = '--connect';
-    id = uri.authority;
+    id = addressFromLink(uri.authority);
   } else if (uri.path == '/r' || uri.path.startsWith('/r@')) {
     debugPrint("Rejecting relay-route deep link syntax (R-G6/R-SV4).");
     return null;
@@ -2819,9 +2819,10 @@ connect(BuildContext context, String address,
   // R-G2/R-SV5: validate the normalized direct address before dispatch.
   // Client::_start independently enforces the same peer grammar in Rust.
   if (!isDirectAddress(address)) {
-    showToast(translate('Direct address required (IP or host:port)'));
+    showToast(translate('This is not an address. Use an IPv4 or IPv6 address or a host name, with or without a port.'));
     return;
   }
+  address = bind.mainPeerIdOf(address: address);
   assert(!(isFileTransfer && isTcpTunneling && isRDP),
       "more than one connect type");
 

@@ -4201,31 +4201,44 @@ static int prepare_main_settings(Display *display, const ViewerWindow *viewer, W
  * TIME_WAIT has no owning socket inode and is not a retained application session. */
 static const char *expected_server_listener = "0100007F:527E";
 
+/* An IPv4 connection to a socket for both families is in the table for IPv6. */
+static const char *ipv4_form(const char *address) {
+    static const char mapped[] = "0000000000000000FFFF0000";
+    return strncmp(address, mapped, sizeof(mapped) - 1U) == 0 ? address + sizeof(mapped) - 1U : address;
+}
+
 static int session_socket_counts(unsigned int *connected, unsigned int *listeners) {
-    FILE *stream = fopen("/proc/net/tcp", "r");
-    char line[512];
-    int result = -1;
+    static const char *tables[] = {"/proc/net/tcp", "/proc/net/tcp6"};
     *connected = *listeners = 0U;
-    if (stream == NULL) return -1;
-    if (fgets(line, sizeof(line), stream) == NULL) goto out;
-    while (fgets(line, sizeof(line), stream) != NULL) {
-        unsigned int slot, state;
-        unsigned long inode;
-        char local[32], remote[32];
-        if (strchr(line, '\n') == NULL ||
-            sscanf(line, " %u: %31s %31s %x %*s %*s %*s %*s %*s %lu",
-                   &slot, local, remote, &state, &inode) != 5) goto out;
-        if (state == 10U) {
-            if (strcmp(local, expected_server_listener) == 0) *listeners += 1U;
-        } else if (inode != 0UL && (strcmp(local, "0100007F:527E") == 0 ||
-                                    strcmp(remote, "0100007F:527E") == 0)) {
-            *connected += 1U;
+    for (unsigned int table = 0U; table < 2U; ++table) {
+        FILE *stream = fopen(tables[table], "r");
+        char line[512];
+        int result = -1;
+        if (stream == NULL) {
+            if (table == 1U && errno == ENOENT) break;
+            return -1;
         }
-    }
-    if (ferror(stream) == 0) result = 0;
+        if (fgets(line, sizeof(line), stream) == NULL) goto out;
+        while (fgets(line, sizeof(line), stream) != NULL) {
+            unsigned int slot, state;
+            unsigned long inode;
+            char local[64], remote[64];
+            if (strchr(line, '\n') == NULL ||
+                sscanf(line, " %u: %63s %63s %x %*s %*s %*s %*s %*s %lu",
+                       &slot, local, remote, &state, &inode) != 5) goto out;
+            if (state == 10U) {
+                if (strcmp(ipv4_form(local), expected_server_listener) == 0) *listeners += 1U;
+            } else if (inode != 0UL && (strcmp(ipv4_form(local), "0100007F:527E") == 0 ||
+                                        strcmp(ipv4_form(remote), "0100007F:527E") == 0)) {
+                *connected += 1U;
+            }
+        }
+        if (ferror(stream) == 0) result = 0;
 out:
-    if (fclose(stream) != 0) result = -1;
-    return result;
+        if (fclose(stream) != 0) result = -1;
+        if (result != 0) return -1;
+    }
+    return 0;
 }
 
 static int isolation_marker(int coord, const char *name, int publish) {
@@ -9699,7 +9712,7 @@ int main(int argc, char **argv) {
     int credential_enroll = argc == 6 && strcmp(argv[5], "--credential-enroll") == 0;
     int installed_camera = argc == 6 && strcmp(argv[5], "--camera-installed-recovery") == 0;
     int installed_camera_busy = argc == 6 && strcmp(argv[5], "--camera-installed-busy") == 0;
-    if (installed_camera || installed_camera_busy) expected_server_listener = "00000000:527E";
+    if (installed_camera || installed_camera_busy) expected_server_listener = "00000000000000000000000000000000:527E";
     int camera = argc == 6 && (strcmp(argv[5], "--camera-shared-main") == 0 ||
                                strcmp(argv[5], "--camera-busy") == 0 ||
                                strcmp(argv[5], "--camera-shared-slow") == 0 ||

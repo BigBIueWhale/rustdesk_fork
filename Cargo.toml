@@ -96,10 +96,8 @@ flutter_rust_bridge = { version = "=1.80", features = ["uuid"], optional = true}
 dart-sys = { version = "=4.1.5", optional = true }
 errno = "0.3"
 rdev = { git = "https://github.com/rustdesk-org/rdev" }
-hex = "0.4"
 chrono = "0.4"
 fon = "0.6"
-shutdown_hooks = "0.1"
 # R-SV4(b)/R-D5/R-R3: `stunclient` removed — its only use was the dead NAT-type/IPv6 STUN
 # probes (test_nat_ipv4/test_ipv6 → stun.l.google.com/cloudflare/nextcloud), excised. A
 # direct-IP fork does no NAT traversal, so the STUN client + its transitive deps are dropped.
@@ -123,8 +121,6 @@ ctrlc = { version = "3.2", features = ["termination"] }
 arboard = { path = "libs/arboard", features = ["wayland-data-control"] }
 clipboard-master = { git = "https://github.com/rustdesk-org/clipboard-master" }
 portable-pty = { path = "libs/portable_pty" }
-
-system_shutdown = "4.0"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 winapi = { version = "0.3", features = [
@@ -163,6 +159,7 @@ windows = { version = "0.61", features = [
     "Win32_System_Memory",
     "Win32_System_Pipes",
     "Win32_System_Registry",
+    "Win32_System_Shutdown",
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
@@ -192,16 +189,16 @@ plist = "1.6.1"
 
 [target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dependencies]
 tray-icon = { git = "https://github.com/tauri-apps/tray-icon", version = "0.21.3", default-features = false }
-tao = { git = "https://github.com/rustdesk-org/tao", branch = "dev" }
 # For the tray icon: our own PNG and ICO files.
-image = { version = "0.24", default-features = false, features = ["ico", "png"] }
+image = { version = "0.25", default-features = false, features = ["ico", "png"] }
 
-[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
-keepawake = { git = "https://github.com/rustdesk-org/keepawake-rs" }
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+tao = { git = "https://github.com/rustdesk-org/tao", branch = "dev" }
 
 [target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
 tiny-skia = "0.11"
-softbuffer = "0.4"
+# The whiteboard draws through X11 on Linux, on Wayland through Xwayland.
+softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen"] }
 fontdb = "0.23"
 bytemuck = "1.23"
 ttf-parser = "0.25"
@@ -227,7 +224,7 @@ dbus = "0.9"
 x11rb-listener = { package = "x11rb", version = "0.13", features = ["xfixes", "xinput"] }
 nix = { version = "0.29", features = ["term", "process"]}
 gtk = "0.18"
-winit = "0.30"
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11"] }  # Only for the whiteboard; see softbuffer.
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.13"

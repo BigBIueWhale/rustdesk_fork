@@ -53,6 +53,8 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
 - copies of 4,000 small files and a large one in both directions at once: with 50 seconds without a network, a closed window, a killed
   viewer and a killed server process in the middle; a file that is edited and a copy that is cancelled meanwhile; a stick that fills up
 - a video while every processor of the remote computer is busy: 0.2 seconds behind, 0.7 at worst
+- 20,000 files by copy and paste in 16 seconds, and a copied folder in which some things cannot be read: the rest arrives, and the
+  viewer names what stayed behind
 - typing with US, German, Hebrew and Russian layouts on either side, with AltGr, dead keys, the lock keys, held modifiers and
   shortcuts, in all three keyboard modes, and Ctrl+C in the terminal with each layout
 - the viewer's own pointer on the remote screen
@@ -76,7 +78,7 @@ An earlier build of this year ran longer in test computers, with Linux on both s
 
 ## Getting in
 
-**Works.** One TCP port, 21118, on all IPv4 addresses. No server of anybody else is involved. The only way in is the
+**Works.** One TCP port, 21118, on all IPv4 and IPv6 addresses. No server of anybody else is involved. The only way in is the
 password, proved with CPace before anything else is read; everything after it is encrypted and authenticated in both
 directions.
 
@@ -87,7 +89,7 @@ directions.
   addresses while the owner logs in. (tested on Linux)
 - Guessing: five wrong passwords are free, then there is a pause of 30 seconds after each one. Only for whoever has tried
   more than twenty it grows, up to ten minutes, with the number of guessers. That is some 2,900 guesses a day from one
-  address and 720,000 from 5,000 addresses. A viewer that has proved the password once has a ticket: it comes first in
+  address and 720,000 from 5,000 addresses. An IPv6 network of the size /48 counts as one address. A viewer that has proved the password once has a ticket: it comes first in
   line, and only its own mistakes count against it. The ticket opens nothing, and it ends with the password. (tested)
 - A new password that strangers try first is refused, with the reason and an offer of a random one: common words with a
   year or a few digits, rows of keys, the name of the computer or its user (`src/password_rules.rs`). Nothing but the
@@ -97,6 +99,12 @@ directions.
   one that was set lies in a second file beside the settings and repairs them at the next start. A former password never
   comes back that way, and a change that fails leaves both files as they were. (tested on Linux; not with a full disk or a
   power cut)
+- The viewer takes an IPv4 or IPv6 address or a host name, each with or without a port. A name with addresses of both
+  families is tried in turns, ten of them at most, so a network without IPv6 costs a quarter of a second. Looking up a
+  name counts against the 18 seconds of a connection and ends with the session. A saved computer is found again however its
+  address is written. (tested without a real name server)
+- A false computer learns little from a forgotten window: after five proofs of the password in a row that led to nothing, the
+  window proves it once in five minutes only. Whoever sits there can enter the password or open a new window. (tested)
 - The viewer says in plain words why a connection failed and how long to wait, and tries again by itself when the reason
   was the network.
 - A changed password ends every session of the former one, tunnels included. Its terminals stop after ten minutes. (tested
@@ -115,8 +123,9 @@ directions.
   Linux a program of the desktop's user can end that process as often as it likes, and so guess from the same computer much
   faster than the limit allows. The service has to keep the counts, for example in memory that it shares with each process.
 - A dead tunnel keeps its place for a minute or longer. `TCP_USER_TIMEOUT` on the accepted socket would bound that.
-- The viewer looks up a host name without a time limit and without a way to cancel it
-  (`libs/hbb_common/src/socket_client.rs`). The system's resolver may use UDP for it.
+- The system's resolver may use UDP to look up a host name.
+- If the system has no IPv6 yet when the port is opened, the port serves IPv4 only, and is opened again for both within a
+  minute after IPv6 has come. Not so with an installed service on Windows, where the server process would have to end.
 
 ## Sessions
 
@@ -578,6 +587,7 @@ This is where a mistake is most likely. In order of who can reach them:
 | A hostile host | libyuv | the sizes of the decoded frame | Unused code deleted, overflows corrected. |
 | A hostile host | opus | one or two channels, fixed rates, 4 KiB per packet | No hole found. |
 | A peer, any side | zstd | size of the result and of the window | The decoders for old formats are not compiled. |
+| Windows programs | our `libs/clipboard/src/dropped_files.rs` (copied files) | the size of the clipboard's block | tested on Linux; its caller in C is only read |
 | Programs, any side | `libs/arboard` (clipboard) | formats, sizes and time; pictures are decoded in Rust | tested on Linux |
 | A hostile host | our copy of xterm | 1 MiB per message, 32 MiB waiting | tested with random output |
 | A hostile host | the window system, by the shape of the pointer | 1,024 pixels per side, 4,096 after scaling | read |
@@ -587,7 +597,6 @@ No byte of a peer reaches the picture decoders of Flutter.
 **Open.**
 
 - zstd 1.5.6 can put up to 64 KiB of old memory into its output. The new version is chosen and not yet taken over.
-- `wf_cliprdr.c` trusts the list of files that another Windows program puts on the clipboard. Use `DragQueryFileW`.
 - Nobody has fed damaged input to protobuf, xterm and the picture decoders on purpose.
 - `libs/scrap/src/common/mediacodec.rs`, `hwcodec.rs` and `vram.rs` are in no build. Delete or replace them.
 - The databases for known holes in Rust and Dart packages have expired and must be fetched again. Neither scanner looks at Git
@@ -644,7 +653,6 @@ if it does not make the program much larger or easier to attack.
 | Function | Decision |
 | --- | --- |
 | A Windows computer without a monitor shows nothing | Back: ship the signed driver and use it only when there is no display. |
-| IPv6, for host and viewer | Back |
 | A port of one's own, set by an administrator | Back. Today a program that takes 21118 first locks the owner out. |
 | Video coding by the graphics hardware | Back: encoding first, decoding with the system's own decoders later. AV1 stays out. |
 | Wake on LAN | Back: the host tells its hardware address inside of the encrypted session. |

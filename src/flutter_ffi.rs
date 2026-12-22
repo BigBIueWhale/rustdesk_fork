@@ -1823,6 +1823,11 @@ pub fn main_password_weakness(password: String) -> SyncReturn<String> {
     SyncReturn(weakness(&password, &names()).unwrap_or_default().to_owned())
 }
 
+/// The id of the computer at an address that somebody has typed or that comes from a link.
+pub fn main_peer_id_of(address: String) -> SyncReturn<String> {
+    SyncReturn(PeerConfig::id_of(&address))
+}
+
 pub fn main_suggest_password() -> SyncReturn<String> {
     SyncReturn(crate::password_rules::suggestion())
 }

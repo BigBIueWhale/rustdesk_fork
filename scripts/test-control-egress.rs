@@ -10,7 +10,7 @@ pub use tokio_util;
 
 #[path = "test-direct-cli.rs"]
 mod direct_cli;
-pub use direct_cli::{get_app_name, get_uri_prefix, is_direct_address};
+pub use direct_cli::{direct_address, get_app_name, get_uri_prefix, is_direct_address};
 
 #[path = "test-controlled-tunnel.rs"]
 mod controlled_tunnel;

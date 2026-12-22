@@ -66,13 +66,26 @@ impl Room {
     }
 }
 
-/// Who a connection counts for. An IPv4-mapped address is its IPv4 host, and one host can use every
-/// address of its IPv6 network. Any local process may use any loopback address, so all of them are
-/// one source.
+/// Who a connection counts for. An IPv4-mapped address is its IPv4 host. Any local process may use any
+/// loopback address, so all of them are one source.
+///
+/// With IPv6, anybody can get a /48 for nothing, which has 65,536 networks of the usual size. If each
+/// of them counted for itself, he could guess that much faster than with one IPv4 address, and fill
+/// the line with sources that were never there before. The neighbours in a /48 share a source, as
+/// those behind one IPv4 address do.
+///
+/// A translator between the two families writes the address of an IPv4 host behind `64:ff9b::`. All
+/// who come through it would be one source otherwise.
 fn source_of(address: IpAddr) -> IpAddr {
-    match address.to_canonical() {
+    let address = match address.to_canonical() {
+        IpAddr::V6(host) if u128::from(host) >> 32 == 0x0064_ff9b << 64 => {
+            Ipv4Addr::from(u128::from(host) as u32).into()
+        }
+        address => address,
+    };
+    match address {
         host if host.is_loopback() => Ipv4Addr::LOCALHOST.into(),
-        IpAddr::V6(host) => Ipv6Addr::from(u128::from(host) >> 64 << 64).into(),
+        IpAddr::V6(host) => Ipv6Addr::from(u128::from(host) >> 80 << 80).into(),
         host => host,
     }
 }
@@ -167,8 +180,8 @@ impl Line {
         let after = match source {
             // While one of a source waits, its others stand behind every source that had a turn by now.
             _ if visitor.waiting > 0 => self.turn + 2,
-            // A viewer that is known comes before everybody else who had a turn lately.
-            Guesser::Viewer(_) => (visitor.last_turn + 1).saturating_sub(REMEMBERED_TURNS),
+            // A viewer that is known comes before everybody else.
+            Guesser::Viewer(_) => 0,
             Guesser::Address(_) => visitor.last_turn + 1,
         };
         visitor.waiting += 1;
@@ -592,6 +605,13 @@ mod tests {
         assert_eq!(turns(&all, &mut waiting), [VIEWER, 1, 2, 3, VIEWER]);
         let mut waiting: Vec<_> = [1, VIEWER].map(|n| greet(&all, n)).into();
         assert_eq!(turns(&all, &mut waiting), [VIEWER, 1]);
+        // Also after a long flood, in which it has had a turn already.
+        all.state.lock().unwrap().line.turn = 3 * REMEMBERED_TURNS;
+        for newcomers in [[11, 12], [13, 14]] {
+            let [first, second] = newcomers;
+            let mut waiting: Vec<_> = [first, second, VIEWER].map(|n| greet(&all, n)).into();
+            assert_eq!(turns(&all, &mut waiting), [VIEWER, first, second]);
+        }
     }
 
     #[test]
@@ -661,7 +681,11 @@ mod tests {
         assert_eq!(parse("127.0.0.1"), parse("127.200.3.4"));
         assert_eq!(parse("127.0.0.1"), parse("::1"));
         assert_eq!(parse("2001:db8:1:2::1"), parse("2001:db8:1:2:ffff::9"));
-        assert_ne!(parse("2001:db8:1:2::1"), parse("2001:db8:1:3::1"));
+        assert_eq!(parse("2001:db8:1:2::1"), parse("2001:db8:1:ffff::1"));
+        assert_eq!(parse("64:ff9b::198.51.100.7"), IpAddr::from(host));
+        assert_ne!(parse("64:ff9b::198.51.100.7"), parse("64:ff9b::198.51.100.8"));
+        assert_eq!(parse("64:ff9b:1::1"), parse("64:ff9b:1:2::2"));
+        assert_ne!(parse("2001:db8:1:2::1"), parse("2001:db8:2:2::1"));
     }
 
     #[test]

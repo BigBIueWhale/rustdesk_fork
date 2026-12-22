@@ -5227,7 +5227,6 @@ pub fn is_process_consent_running() -> ResultType<bool> {
 }
 
 pub struct WakeLock(u32);
-// Failed to compile keepawake-rs on i686
 impl WakeLock {
     pub fn new(display: bool, idle: bool, sleep: bool) -> Self {
         let mut flag = ES_CONTINUOUS;

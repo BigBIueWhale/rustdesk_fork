@@ -7,6 +7,7 @@ use hbb_common::{
     anyhow::anyhow,
     config::{Config, PermanentPasswordPrsRead},
     cpace, log,
+    sodiumoxide::base64,
     tcp::FramedStream,
     timeout, tokio, ResultType,
 };
@@ -35,18 +36,14 @@ pub(super) fn is_due() -> bool {
     Path::new("/usr/share/rustdesk-former").exists() && Path::new(STATE).exists()
 }
 
-/// The password of the service. Those of an older version open only the desktops of their accounts.
-fn password() -> Option<SensitivePassword> {
-    match Config::read_permanent_password_prs() {
-        PermanentPasswordPrsRead::Available(prs) if !Config::has_former_passwords() => {
-            Some(SensitivePassword::new(prs))
-        }
-        _ => None,
-    }
-}
-
-pub(super) fn has_password() -> bool {
-    password().is_some()
+/// The password of the service. If there is none, or each account still has one of an older version, any
+/// other will do: nobody else can reach the server child that gets it.
+fn password() -> SensitivePassword {
+    let prs = match Config::read_permanent_password_prs() {
+        PermanentPasswordPrsRead::Available(prs) if !Config::has_former_passwords() => prs,
+        _ => base64::encode(hbb_common::rand::random::<[u8; 32]>(), base64::Variant::Original),
+    };
+    SensitivePassword::new(prs)
 }
 
 /// Whether the former version had a password and this one finds none, so that it opens no port.
@@ -66,28 +63,32 @@ fn holds_password(settings: &str) -> bool {
 }
 
 /// Whether somebody could log in, within `limit`. `is_ready` says so of the service itself. `start` starts
-/// a server child that belongs to root and gets no connection from outside, so neither a program of the
-/// desktop nor a stranger can fail this for it.
+/// a server child with this password. It belongs to root and gets no connection from outside, so neither a
+/// program of the desktop nor a stranger can fail this for it.
 pub(super) fn serves(
     limit: Duration,
     running: &AtomicBool,
     mut is_ready: impl FnMut() -> bool,
-    start: impl Fn() -> ResultType<Arc<ServiceChild>>,
-    lets_in: impl Fn(&Channel) -> bool,
+    start: impl Fn(&SensitivePassword) -> ResultType<Arc<ServiceChild>>,
+    lets_in: impl Fn(&Channel, &SensitivePassword) -> bool,
 ) -> bool {
     const PAUSE: Duration = Duration::from_secs(1);
     let began = Instant::now();
     let mut child: Option<Arc<ServiceChild>> = None;
     let mut started = began;
+    let mut its_password = password();
     let mut serves = false;
     while !serves && running.load(Ordering::SeqCst) && began.elapsed() < limit {
         let is_ready = is_ready();
         if started.elapsed() >= PATIENCE {
             end(&mut child);
         }
+        if child.is_none() {
+            its_password = password();
+        }
         let current = match &child {
             Some(current) => Arc::clone(current),
-            None => match start() {
+            None => match start(&its_password) {
                 Ok(new) => {
                     started = Instant::now();
                     Arc::clone(child.insert(new))
@@ -99,7 +100,7 @@ pub(super) fn serves(
                 }
             },
         };
-        let is_let_in = lets_in(&current.connections);
+        let is_let_in = lets_in(&current.connections, &its_password);
         // One that has ended has answered everything.
         std::thread::sleep(PAUSE);
         match current.try_wait() {
@@ -120,19 +121,14 @@ fn end(child: &mut Option<Arc<ServiceChild>>) {
     }
 }
 
-/// Logs in like a viewer, up to the proof of the password. Without a password, a server child only has to
-/// take connections.
-pub(super) fn lets_owner_in(connections: &Channel) -> bool {
-    let takes_connections = || connections.ask().is_ok_and(|ask| ask.is_answered_within(ANSWER_LIMIT));
-    let Some(password) = password() else {
-        return takes_connections();
-    };
+/// Logs in like a viewer, up to the proof of the password.
+pub(super) fn lets_owner_in(connections: &Channel, password: &SensitivePassword) -> bool {
     let (viewer, visitor) = match connect_to_itself() {
         Ok(both) => both,
         // A packet filter may forbid it, which says nothing about this version.
         Err(err) => {
             log::warn!("The password cannot be tried: {err}");
-            return takes_connections();
+            return connections.ask().is_ok_and(|ask| ask.is_answered_within(ANSWER_LIMIT));
         }
     };
     let proved = connections.pass(&visitor).map_err(Into::into).and_then(|()| {
@@ -235,27 +231,28 @@ mod tests {
 
     #[test]
     fn only_a_version_that_lets_its_owner_in_passes() {
-        let tried = |script: &'static str, is_ready: bool, lets_in: fn(&Channel) -> bool| {
-            let start = || {
+        type LetsIn = fn(&Channel, &SensitivePassword) -> bool;
+        let tried = |script: &'static str, is_ready: bool, lets_in: LetsIn| {
+            let start = |password: &SensitivePassword| {
                 ServiceChild::launch(
                     Command::new("/bin/sh").args(["-c", script]),
                     4002,
                     false,
                     &[7; 32],
-                    DoorState::NoPassword,
-                    |_| Ok(ServiceChildState::of_nobody()),
+                    DoorState::Open,
+                    |_| Ok(ServiceChildState::with(password)),
                 )
             };
             let limit = Duration::from_secs(3);
             serves(limit, &AtomicBool::new(true), || is_ready, start, lets_in)
         };
-        let takes_connections: fn(&Channel) -> bool =
-            |connections| connections.ask().is_ok_and(|ask| ask.is_answered_within(Duration::from_secs(1)));
+        let takes_connections: LetsIn =
+            |connections, _| connections.ask().is_ok_and(|ask| ask.is_answered_within(Duration::from_secs(1)));
         assert!(!tried("exit 1", true, takes_connections), "it ends");
         assert!(!tried("exec sleep 60", true, takes_connections), "it hangs");
-        assert!(!tried("exec sleep 60", true, |_| false), "it refuses the password");
-        assert!(!tried("exec sleep 60", false, |_| true), "the service opens no port");
-        assert!(tried("exec sleep 60", true, |_| true));
+        assert!(!tried("exec sleep 60", true, |_, _| false), "it refuses the password");
+        assert!(!tried("exec sleep 60", false, |_, _| true), "the service opens no port");
+        assert!(tried("exec sleep 60", true, |_, _| true));
     }
 
     #[test]

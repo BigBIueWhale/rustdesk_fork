@@ -35,7 +35,7 @@ pub use service_child::take_supervisor_link;
 pub(crate) use service_child::{follow_supervisor, is_current_child, update_service_child, ServiceChildState};
 pub use wallpaper::WallPaperRemover;
 pub use hbb_common::platform::linux::*;
-use crate::direct_service::door::DoorState;
+use crate::{direct_service::door::DoorState, ipc::SensitivePassword};
 use hbb_common::{
     anyhow::anyhow,
     bail,
@@ -788,11 +788,19 @@ fn is_system_environment(key: &OsStr) -> bool {
     })
 }
 
-/// Without a port, no connection from outside reaches the child. See `trial`.
+/// Whom a new server child serves.
+#[derive(Clone, Copy)]
+enum Visitors<'a> {
+    /// Whoever comes to the public port.
+    Of(&'a PublicPort),
+    /// Only the service itself, with this password. See `trial`.
+    Trial(&'a SensitivePassword),
+}
+
 fn try_start_server_(
     desktop: &Desktop,
     principal: ServiceChildPrincipal,
-    public_port: Option<&PublicPort>,
+    visitors: Visitors,
 ) -> ResultType<Arc<ServiceChild>> {
     let parent_pid = hbb_common::libc::pid_t::try_from(std::process::id())
         .map_err(|_| anyhow!("Service supervisor pid does not fit pid_t"))?;
@@ -853,30 +861,25 @@ fn try_start_server_(
     } else {
         None
     };
-    let is_trial_with_password = public_port.is_none() && trial::has_password();
     // The kernel kills the child when the thread that starts it ends. This is the main thread.
     let child = ServiceChild::launch(
         &mut command,
         uid,
         desktop.is_wayland() && matches!(desktop.username.as_str(), "gdm" | "sddm"),
         crate::direct_service::guesses::server_secret(),
-        match public_port {
-            Some(port) => port.door.state(),
-            None if is_trial_with_password => DoorState::Open,
-            None => DoorState::NoPassword,
+        match visitors {
+            Visitors::Of(port) => port.door.state(),
+            Visitors::Trial(_) => DoorState::Open,
         },
-        |was_of_root| {
-            if public_port.is_some() || is_trial_with_password {
-                crate::ipc::read_linux_service_child_state(was_of_root)
-            } else {
-                Ok(ServiceChildState::of_nobody())
-            }
+        |was_of_root| match visitors {
+            Visitors::Of(_) => crate::ipc::read_linux_service_child_state(was_of_root),
+            Visitors::Trial(password) => Ok(ServiceChildState::with(password)),
         },
     );
     drop((own_ends, screen));
     match &child {
         Ok(child) => {
-            if let Some(public_port) = public_port {
+            if let Visitors::Of(public_port) = visitors {
                 public_port.serve_with(child);
             }
         }
@@ -919,7 +922,7 @@ fn start_server(
     if !service_child::may_start(account) {
         return;
     }
-    match try_start_server_(desktop, principal, Some(public_port)) {
+    match try_start_server_(desktop, principal, Visitors::Of(public_port)) {
         Ok(child) => *server = Some(child),
         Err(err) => {
             log::error!("Failed to start server: {}", err);
@@ -1222,7 +1225,9 @@ pub fn start_os_service() -> ResultType<()> {
                 public_port.look_after(None, &mut notification);
                 !public_port.door.has_failed() && !trial::has_lost_password()
             };
-            let start = || try_start_server_(&nobody, ServiceChildPrincipal::RootService, None);
+            let start = |password: &SensitivePassword| {
+                try_start_server_(&nobody, ServiceChildPrincipal::RootService, Visitors::Trial(password))
+            };
             if !trial::serves(trial::LIMIT, &running, is_ready, start, trial::lets_owner_in) {
                 trial::go_back();
                 bail!("Nobody can log in to this version");

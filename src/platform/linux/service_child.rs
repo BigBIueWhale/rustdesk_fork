@@ -51,9 +51,9 @@ pub(crate) struct ServiceChildState {
 }
 
 impl ServiceChildState {
-    pub(super) fn of_nobody() -> Self {
+    pub(super) fn with(password: &SensitivePassword) -> Self {
         Self {
-            prs: SensitivePassword::new(String::new()),
+            prs: SensitivePassword::new(password.as_str().to_owned()),
             record_incoming: false,
             is_former: false,
         }

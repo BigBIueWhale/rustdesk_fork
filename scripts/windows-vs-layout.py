@@ -7,17 +7,19 @@ is scripts/windows-vs-layout.tsv. The digests come from the catalog. The sizes c
 because the catalog gives the size that many files had before they were signed.
 
 `acquire` downloads the files of the manifest, checks each one, and writes them as one archive whose
-bytes depend on nothing but the manifest and this file.
+bytes depend on nothing but the manifest and the certificates that it adds.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import collections
 import hashlib
 import io
 import json
 import os
+from pathlib import Path
 import re
 import sys
 import tarfile
@@ -39,7 +41,7 @@ BOOTSTRAPPER = "vs_BuildTools.exe"
 INSTALLER = "vs_installer.opc"
 CHANNEL = "ChannelManifest.json"
 CATALOG = "Catalog.json"
-RESPONSE = "Response.json"
+CERTIFICATES = Path(__file__).resolve().parent / "windows-vs-layout-intermediates.pem"
 MAX_FILES = 4096
 MAX_FILE_BYTES = 1_000_000_000
 MAX_TOTAL_BYTES = 6_000_000_000
@@ -99,9 +101,7 @@ def check_rows(rows: list[Row]) -> list[Row]:
     if paths != sorted(paths):
         fail("the layout manifest is not sorted")
     # Windows does not distinguish case.
-    if len({path.lower() for path in paths}) != len(paths) or RESPONSE.lower() in {
-        path.lower() for path in paths
-    }:
+    if len({path.lower() for path in paths} | set(own_files())) != len(paths) + len(own_files()):
         fail("the layout manifest names a file twice")
     if not {BOOTSTRAPPER, INSTALLER, CHANNEL, CATALOG} <= set(paths):
         fail("the layout manifest lacks the bootstrapper, the installer or a manifest")
@@ -126,12 +126,14 @@ def attribute(package: dict, name: str) -> str:
 
 
 def suits(package: dict) -> bool:
-    """Whether an x64 host with an English system installs this package."""
+    """Whether setup installs this package on an x64 host with an English system.
+
+    The Build Tools are an x86 product, so setup takes the x86 variant of what follows the product's architecture.
+    """
     return (
         attribute(package, "chip") in ("neutral", "x64", "x86")
         and attribute(package, "language") in ("neutral", "en-us")
-        and attribute(package, "productArch") in ("neutral", "x64")
-        and attribute(package, "machineArch") in ("neutral", "x64")
+        and attribute(package, "productArch") in ("neutral", "x86")
     )
 
 
@@ -151,28 +153,30 @@ def closure(packages: list[dict]) -> list[dict]:
     for root in (PRODUCT, *COMPONENTS):
         if not any(suits(package) for package in by_id[root.lower()]):
             fail(f"the catalog has no usable package {root}")
-    pending = [(root.lower(), None) for root in (PRODUCT, *COMPONENTS)]
+    pending = [(root.lower(), None, None) for root in (PRODUCT, *COMPONENTS)]
     seen = set()
     selected = {}
     while pending:
-        name, chip = pending.pop()
-        if (name, chip) in seen:
+        name, chip, machine = wanted = pending.pop()
+        if wanted in seen:
             continue
-        seen.add((name, chip))
+        seen.add(wanted)
         for package in by_id.get(name, ()):
             if not suits(package) or chip not in (None, attribute(package, "chip")):
                 continue
+            if attribute(package, "machineArch") not in ((machine,) if machine else ("neutral", "x64")):
+                continue
             selected[directory(package).lower()] = package
             for dependency, detail in (package.get("dependencies") or {}).items():
-                wanted = None
+                chip_of, machine_of = None, None
                 if isinstance(detail, dict):
                     if detail.get("type") in ("Optional", "Recommended"):
                         continue
                     if detail.get("when") and PRODUCT not in detail["when"]:
                         continue
-                    wanted = detail["chip"].lower() if "chip" in detail else None
+                    chip_of, machine_of = (detail[key].lower() if key in detail else None for key in ("chip", "machineArch"))
                     dependency = detail.get("id", dependency)
-                pending.append((dependency.lower(), wanted))
+                pending.append((dependency.lower(), chip_of, machine_of))
     return list(selected.values())
 
 
@@ -206,18 +210,10 @@ def resolve(arguments: argparse.Namespace) -> None:
         print("\t".join(map(str, row)))
 
 
-def response_file() -> bytes:
-    """Tell setup to use the two manifests of the layout instead of the network."""
-    value = {
-        "installChannelUri": f".\\{CHANNEL}",
-        "channelUri": f".\\{CHANNEL}",
-        "installCatalogUri": f".\\{CATALOG}",
-        "channelId": "VisualStudio.17.Release",
-        "productId": PRODUCT,
-        "add": list(COMPONENTS),
-        "addProductLang": ["en-US"],
-    }
-    return (json.dumps(value, indent=2) + "\n").encode("ascii")
+def own_files() -> dict[str, bytes]:
+    """The certificates that setup would otherwise fetch from the network, one in each file."""
+    blocks = re.findall("-----BEGIN CERTIFICATE-----(.*?)-----END", CERTIFICATES.read_text(encoding="ascii"), re.S)
+    return {f"certificate-{number}.cer": base64.b64decode(block) for number, block in enumerate(blocks, 1)}
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -268,8 +264,8 @@ def add_file(archive: tarfile.TarFile, path: str, size: int, reader) -> None:
 
 def write_archive(rows: list[Row], output, opened) -> None:
     with tarfile.open(fileobj=output, mode="w|", format=tarfile.PAX_FORMAT) as archive:
-        response = response_file()
-        add_file(archive, RESPONSE, len(response), io.BytesIO(response))
+        for path, data in own_files().items():
+            add_file(archive, path, len(data), io.BytesIO(data))
         for row in rows:
             with opened(row.url) as source:
                 reader = CheckedReader(source, row)
@@ -314,7 +310,7 @@ def self_test() -> None:
     if archives[0] != archives[1]:
         fail("self-test: the archive is not reproducible")
     with tarfile.open(fileobj=io.BytesIO(archives[0])) as archive:
-        if {entry.name: archive.extractfile(entry).read() for entry in archive} != {**files, RESPONSE: response_file()}:
+        if {entry.name: archive.extractfile(entry).read() for entry in archive} != {**files, **own_files()}:
             fail("self-test: the archive differs from its files")
     for wrong in (b"payloae", b"payloa", b"payload+"):
         bad = {**served, rows[0].url: wrong}
@@ -352,6 +348,7 @@ def self_test() -> None:
                         "Other": {"when": ["Microsoft.VisualStudio.Product.Community"]},
                     },
                 ),
+                package("always", chip="x64", productArch="x86"),
                 package("always", chip="x64", productArch="x64"),
                 package("Always", chip="arm64"),
                 package("Always", chip="x64", language="de-DE"),
@@ -363,7 +360,7 @@ def self_test() -> None:
     }
     if chosen != {
         *(f"{name},version=1" for name in (PRODUCT, *COMPONENTS)),
-        "always,version=1,chip=x64,productarch=x64",
+        "always,version=1,chip=x64,productarch=x86",
         "Both,version=1,chip=x64",
     }:
         fail(f"self-test: the package selection differs: {sorted(chosen)}")

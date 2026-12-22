@@ -83,6 +83,7 @@ pub mod file_trait;
 pub mod helper;
 pub mod io_loop;
 pub mod recording;
+mod refused_password;
 pub mod screenshot;
 #[cfg(test)]
 mod video_handler_tests;
@@ -202,6 +203,17 @@ impl std::fmt::Display for ViewerKeyingError {
             // flood of strangers at the other computer.
             Self::Handshake(hbb_common::cpace::HandshakeError::Io) => {
                 "The connection was lost while it was being established. Please try again."
+            }
+            // The viewer tries again by itself here too.
+            Self::Handshake(hbb_common::cpace::HandshakeError::Paused(seconds)) => {
+                let wait = match seconds {
+                    0..=90 => format!("{seconds} seconds"),
+                    _ => format!("{} minutes", seconds / 60 + 1),
+                };
+                return write!(
+                    formatter,
+                    "Too many wrong passwords were entered on this device or in its network. The remote computer accepts the next one in {wait}."
+                );
             }
         };
         formatter.write_str(message)
@@ -513,11 +525,26 @@ impl Client {
         };
         let derived_prs = Self::prepare_initiator_credential(&credential, credential_is_derived)?;
 
+        let id = interface.get_lch().read().unwrap().id.clone();
+        if !onboarding && refused_password::rests(&id, &derived_prs) {
+            return Err(ViewerKeyingError::Handshake(
+                hbb_common::cpace::HandshakeError::PeerConfirmationUnavailable,
+            )
+            .into());
+        }
+
         // to-do: remember the port for each peer, so that we can retry easier
         let mut stream = connect_tcp_local(target, None, CONNECT_TIMEOUT).await?;
-        let id = interface.get_lch().read().unwrap().id.clone();
         let ticket = PeerConfig::load(&id).ticket();
-        if let Some(next) = Self::key_initiator(&derived_prs, ticket, &mut stream).await? {
+        let keyed = Self::key_initiator(&derived_prs, ticket, &mut stream).await;
+        match &keyed {
+            Ok(_) => refused_password::note(&id, &derived_prs, false),
+            Err(error) if error.requests_credential_entry() => {
+                refused_password::note(&id, &derived_prs, true)
+            }
+            Err(_) => {}
+        }
+        if let Some(next) = keyed? {
             if let Err(error) = PeerConfig::set_ticket(&id, next) {
                 log::warn!("The next connection will be one of a stranger until it is keyed: {error}");
             }
@@ -4976,6 +5003,10 @@ mod tests {
                 ConnectionErrorPresentation::Error,
             ),
             (
+                ViewerKeyingError::Handshake(hbb_common::cpace::HandshakeError::Paused(30)),
+                ConnectionErrorPresentation::Error,
+            ),
+            (
                 ViewerKeyingError::UnsupportedTransport,
                 ConnectionErrorPresentation::Error,
             ),
@@ -4983,9 +5014,13 @@ mod tests {
             let erased = erase_type(error).expect_err("the keying failure must remain terminal");
             assert_eq!(classify_connection_error(&erased), expected, "{error:?}");
             if expected == ConnectionErrorPresentation::Error {
-                let lost = ViewerKeyingError::Handshake(hbb_common::cpace::HandshakeError::Io);
+                use hbb_common::cpace::HandshakeError;
+                let passes = matches!(
+                    error,
+                    ViewerKeyingError::Handshake(HandshakeError::Io | HandshakeError::Paused(_))
+                );
                 let retries = check_if_retry("error", "Connection Error", &error.to_string(), true);
-                assert_eq!(retries, error == lost, "{error:?}");
+                assert_eq!(retries, passes, "{error:?}");
             }
         }
 

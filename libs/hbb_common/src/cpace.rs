@@ -19,7 +19,8 @@
 use crate::{
     bytes_codec::BytesCodec,
     message_proto::{
-        cpace::Union as CpaceUnion, Cpace, CpaceStep1, CpaceStep2, CpaceStep3, CpaceStep4,
+        cpace::Union as CpaceUnion, Cpace, CpacePause, CpaceStep1, CpaceStep2, CpaceStep3,
+        CpaceStep4,
     },
     tcp::FramedStream,
 };
@@ -54,6 +55,9 @@ const HANDSHAKE_FIRST_STEP_TIMEOUT_MS: u64 = 5_000;
 /// retransmission timeout of three round-trip times, losing one segment in each direction costs
 /// about seven round trips, so 10 s carries a 1 s mobile round trip with margin.
 pub const RESPONDER_HANDSHAKE_TIMEOUT_MS: u64 = 10_000;
+/// How long the responder waits for a viewer to leave that has to come back later. A message and its
+/// answer take one round trip.
+const PAUSE_READ_TIMEOUT_MS: u64 = 3_000;
 /// The viewer's pre-key frame cap (R-S7 / R-P14b). Each CPace step is ≤ ~120 B.
 const MAX_CPACE_PACKET: usize = 4096;
 /// The most that the responder reads from a stranger at a time. Step ③, the longest message of a
@@ -89,6 +93,9 @@ pub enum HandshakeError {
     /// A non-confirmation pre-key PAKE abort: ristretto255 decode, identity point,
     /// AD mismatch, or empty PRS (R-P7/R-P5/R-P1). Does not feed the limiter.
     Pake,
+    /// The controlled side checks no password from here for so many seconds, because too many wrong
+    /// ones were tried.
+    Paused(u32),
     /// Bounded-read failure: per-step timeout, peer EOF, or an oversize frame
     /// (R-P14b). Does not feed the limiter.
     Io,
@@ -338,6 +345,26 @@ pub async fn receive_greeting(stream: &mut (impl AsyncRead + Unpin)) -> HResult<
     }
 }
 
+/// Tell a viewer how long it has to wait, and give it a moment to read that and to leave. The end of
+/// the connection is a reset, which could overtake the message.
+pub async fn send_pause(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    pause: Duration,
+) -> HResult<()> {
+    let pause = CpacePause {
+        seconds: pause.as_secs() as u32 + 1,
+        ..Default::default()
+    };
+    let message = Cpace {
+        union: Some(CpaceUnion::Pause(pause)),
+        ..Default::default()
+    };
+    write_stranger(stream, message).await?;
+    let mut rest = [0];
+    let left = crate::timeout(PAUSE_READ_TIMEOUT_MS, stream.read(&mut rest)).await;
+    left.map(|_| ()).map_err(|_| HandshakeError::Io)
+}
+
 /// The responder after its step ②.
 pub struct Challenge {
     responder: ResponderAwaitConfirm,
@@ -482,6 +509,7 @@ async fn initiate(
     // WAIT_2: accept ONLY step ②. Initiator side (viewer, not the exposed server) — full 18 s.
     let step2 = match recv_cpace(stream, HANDSHAKE_STEP_TIMEOUT_MS).await?.union {
         Some(CpaceUnion::Step2(s)) => to_step2(&s)?,
+        Some(CpaceUnion::Pause(pause)) => return Err(HandshakeError::Paused(pause.seconds)),
         _ => return Err(HandshakeError::Protocol),
     };
     let (initiator, step3) = initiator.recv_step2(&step2)?;
@@ -507,6 +535,7 @@ async fn initiate(
     };
     let (step4, ticket) = match step4_message.union {
         Some(CpaceUnion::Step4(s)) => (to_step4(&s)?, to_ticket(&s.ticket)?),
+        Some(CpaceUnion::Pause(pause)) => return Err(HandshakeError::Paused(pause.seconds)),
         _ => return Err(HandshakeError::Protocol),
     };
     let keys = initiator.recv_step4(&step4)?;

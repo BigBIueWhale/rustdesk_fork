@@ -762,12 +762,17 @@ message CpaceStep4 {
   bytes tb = 1; // responder key-confirmation tag, HMAC-SHA512 (64B) (R-P3)
   bytes ticket = 2; // to be shown in step 1 next time (R-S10)
 }
+// Instead of step 2 or 4: too many wrong passwords were tried (R-S10).
+message CpacePause {
+  uint32 seconds = 1; // until the next one is accepted
+}
 message Cpace {
   oneof union {
     CpaceStep1 step1 = 1;
     CpaceStep2 step2 = 2;
     CpaceStep3 step3 = 3;
     CpaceStep4 step4 = 4;
+    CpacePause pause = 5;
   }
 }
 

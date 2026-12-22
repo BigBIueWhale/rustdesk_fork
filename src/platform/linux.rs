@@ -1967,6 +1967,10 @@ fn try_start_server_(desktop: &Desktop, runtime: &ServiceRuntime) -> ResultType<
         .env(
             crate::common::SERVICE_OWNED_SERVER_BOOTSTRAP_FD_ENV,
             bootstrap_fd.to_string(),
+        )
+        .env(
+            crate::direct_service::guesses::SECRET_ENV,
+            crate::direct_service::guesses::server_secret(),
         );
     if let Some(executable) = child_executable.as_ref() {
         command.env(

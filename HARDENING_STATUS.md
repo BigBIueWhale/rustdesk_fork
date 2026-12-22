@@ -16841,10 +16841,10 @@ sandbox implementation and checker-repair history remain in Git.
   same router as somebody who guesses. Everybody else counts for his address: five wrong passwords
   are free, and then a pause follows each one, 30 seconds or more when many addresses guess. One
   address can try some 2,900 passwords a day and 5,000 of them 720,000, instead of 14,400 and 72
-  million, and connections opened in parallel gain nothing. Still open: a new viewer has to share the
-  pause with a guesser at its own address. A ticket is made by one server configuration; the Linux
-  login screen and the desktop have one each, so the first login after a change between them is one
-  without a ticket.
+  million, and connections opened in parallel gain nothing. The viewer says how long to wait. The
+  Linux service gives the servers at the login screen and at the desktop the same secret; on macOS
+  each has its own. Still open: a new viewer, or any after a change of the password, has to share
+  the pause with a guesser at its own address.
 - **Local IPC/CM authorization audit — ⚠️ SUPERSEDED 2026-07-08 by R-S11b/R-S11c.** The
   2026-07-01 pass remains useful only for its transport facts: owner-only channels are
   0600 socket + 0700 per-uid parent; the service parent-dir hardening uses

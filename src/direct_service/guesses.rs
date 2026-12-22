@@ -14,18 +14,17 @@
 //! 5,000 of them 720,000.
 //!
 //! A ticket opens nothing, it only gives the right to try. It goes over the network in the clear.
-//! Whoever steals one can use up its guesses, and the viewer counts for its address then. It stays
-//! valid after a change of the password. A viewer that still has the former one, a forgotten tunnel for
-//! example, would otherwise use up the guesses of its address, and with them those of the owner.
+//! Whoever steals one can use up its guesses, and the viewer counts for its address then. A change of
+//! the password makes the tickets worthless, so nobody who knew the former one is ahead of others.
 
 use super::prekey_admission::source_of;
 use hbb_common::{
-    config::Config,
+    config::{Config, PermanentPasswordPrsRead},
     cpace::{HandshakeError, Ticket},
     log,
     sodiumoxide::{
         base64,
-        crypto::auth::hmacsha256::{self, Key, Tag},
+        crypto::auth::hmacsha256::{self, Key, Tag, KEYBYTES},
         randombytes::randombytes,
     },
 };
@@ -73,12 +72,17 @@ struct Guesses {
 }
 
 impl Guesses {
-    fn may_try(&self, guesser: Guesser, now: Instant) -> bool {
+    /// How long the guesser still has to wait, or `None` if it may try.
+    fn pause(&self, guesser: Guesser, now: Instant) -> Option<Duration> {
+        let wrong = self.wrong.get(&guesser)?;
+        if wrong.guesses < FREE_GUESSES {
+            return None;
+        }
         let pause = PAUSE_FOR_EACH * self.paused[guesser.kind()];
         let pause = pause.clamp(SHORTEST_PAUSE, LONGEST_PAUSE);
-        self.wrong.get(&guesser).map_or(true, |wrong| {
-            wrong.guesses < FREE_GUESSES || now.duration_since(wrong.last) >= pause
-        })
+        pause
+            .checked_sub(now.duration_since(wrong.last))
+            .filter(|rest| !rest.is_zero())
     }
 
     fn was_wrong(&mut self, guesser: Guesser, now: Instant) {
@@ -132,27 +136,33 @@ impl Guesses {
 
 static GUESSES: OnceLock<Mutex<Guesses>> = OnceLock::new();
 
-/// Who a connection counts for, or `None` while it may not try.
-pub fn guesser(address: IpAddr, ticket: Option<&Ticket>) -> Option<Guesser> {
+/// Who a connection counts for, or how long it has to wait.
+pub fn guesser(address: IpAddr, ticket: Option<&Ticket>) -> Result<Guesser, Duration> {
     let viewer = ticket.and_then(name_in).map(Guesser::Viewer);
+    let address = Guesser::Address(source_of(address));
     let guesses = GUESSES.get_or_init(Default::default).lock().unwrap();
-    viewer
-        .into_iter()
-        .chain([Guesser::Address(source_of(address))])
-        .find(|guesser| guesses.may_try(*guesser, Instant::now()))
+    let mut shortest = LONGEST_PAUSE;
+    for guesser in viewer.into_iter().chain([address]) {
+        match guesses.pause(guesser, Instant::now()) {
+            None => return Ok(guesser),
+            Some(pause) => shortest = shortest.min(pause),
+        }
+    }
+    Err(shortest)
 }
 
-/// Checks a proof, or returns `None` if `guesser` has used up its guesses in the meantime.
+/// Checks a proof, or returns how long `guesser` has to wait if it has used up its guesses since it
+/// was answered.
 ///
 /// Nobody else checks one at the same time. A guesser could otherwise open a thousand connections
 /// first and learn a thousand results before the first one counts.
 pub fn check<T>(
     guesser: Guesser,
     check: impl FnOnce() -> Result<T, HandshakeError>,
-) -> Option<Result<T, HandshakeError>> {
+) -> Result<Result<T, HandshakeError>, Duration> {
     let mut guesses = GUESSES.get_or_init(Default::default).lock().unwrap();
-    if !guesses.may_try(guesser, Instant::now()) {
-        return None;
+    if let Some(pause) = guesses.pause(guesser, Instant::now()) {
+        return Err(pause);
     }
     let result = check();
     match &result {
@@ -160,42 +170,74 @@ pub fn check<T>(
         Err(error) if error.is_password_guess() => guesses.was_wrong(guesser, Instant::now()),
         Err(_) => {}
     }
-    Some(result)
+    Ok(result)
 }
 
 const NAME_BYTES: usize = 16;
 
 /// A ticket is a random name and a tag that only this server can make.
-pub fn new_ticket() -> Ticket {
+pub fn new_ticket() -> Option<Ticket> {
     let mut ticket = [0; 48];
     let (name, tag) = ticket.split_at_mut(NAME_BYTES);
     name.copy_from_slice(&randombytes(NAME_BYTES));
-    tag.copy_from_slice(&hmacsha256::authenticate(name, own_secret()).0);
-    ticket
+    tag.copy_from_slice(&hmacsha256::authenticate(name, &ticket_key()?).0);
+    Some(ticket)
 }
 
 fn name_in(ticket: &Ticket) -> Option<[u8; NAME_BYTES]> {
     let (name, tag) = ticket.split_at(NAME_BYTES);
-    hmacsha256::verify(&Tag::from_slice(tag)?, name, own_secret())
+    hmacsha256::verify(&Tag::from_slice(tag)?, name, &ticket_key()?)
         .then(|| name.try_into().ok())
         .flatten()
 }
 
-/// A random secret that never leaves this computer. It is stored, so that tickets outlive a restart.
-fn own_secret() -> &'static Key {
+/// The key of the tickets for the current password.
+///
+/// The password alone must not make it: anybody who sees a ticket could then try passwords on it
+/// without this server.
+fn ticket_key() -> Option<Key> {
+    static CURRENT: Mutex<Option<(u64, Key)>> = Mutex::new(None);
+    let mut current = CURRENT.lock().unwrap();
+    if let Some((generation, key)) = &*current {
+        // This is cheaper than reading the password again.
+        if Config::with_current_permanent_password_generation(*generation, || ()).is_some() {
+            return Some(key.clone());
+        }
+    }
+    let (prs, generation) = Config::read_permanent_password_credential_snapshot().into_parts();
+    let PermanentPasswordPrsRead::Available(prs) = prs else {
+        return None;
+    };
+    let secret = Key::from_slice(&base64::decode(server_secret(), VARIANT).ok()?)?;
+    let key = Key(hmacsha256::authenticate(prs.as_bytes(), &secret).0);
+    *current = Some((generation, key.clone()));
+    Some(key)
+}
+
+const VARIANT: base64::Variant = base64::Variant::Original;
+
+/// How the Linux service hands its secret to the server that it starts as the user of the desktop.
+/// The login screen and the desktop then know the same tickets.
+pub const SECRET_ENV: &str = "RUSTDESK_TICKET_SECRET";
+
+/// A random secret that stays on this computer. It is stored, so that tickets outlive a restart.
+pub fn server_secret() -> &'static str {
     const OPTION: &str = "ticket-secret";
-    static SECRET: OnceLock<Key> = OnceLock::new();
+    static SECRET: OnceLock<String> = OnceLock::new();
     SECRET.get_or_init(|| {
-        let stored = base64::decode(Config::get_option(OPTION), base64::Variant::Original);
-        if let Some(stored) = stored.ok().and_then(|stored| Key::from_slice(&stored)) {
-            return stored;
-        }
-        let new = hmacsha256::gen_key();
-        let encoded = base64::encode(new.0, base64::Variant::Original);
-        if let Err(error) = Config::set_option(OPTION.to_owned(), encoded) {
-            log::error!("Tickets will not outlive a restart: {error}");
-        }
-        new
+        let is_secret = |text: &String| {
+            base64::decode(text, VARIANT).map_or(false, |secret| secret.len() == KEYBYTES)
+        };
+        let known = std::env::var(SECRET_ENV).ok().filter(is_secret);
+        known
+            .or_else(|| Some(Config::get_option(OPTION)).filter(is_secret))
+            .unwrap_or_else(|| {
+                let new = base64::encode(hmacsha256::gen_key().0, VARIANT);
+                if let Err(error) = Config::set_option(OPTION.to_owned(), new.clone()) {
+                    log::error!("Tickets will not outlive a restart: {error}");
+                }
+                new
+            })
     })
 }
 
@@ -208,6 +250,10 @@ mod tests {
         Guesser::Address(Ipv4Addr::from(0x0a00_0000 + index).into())
     }
 
+    fn paused(guesses: &Guesses, guesser: Guesser, now: Instant) -> bool {
+        guesses.pause(guesser, now).is_some()
+    }
+
     fn after(start: Instant, seconds: u64) -> Instant {
         start + Duration::from_secs(seconds)
     }
@@ -218,28 +264,28 @@ mod tests {
             let mut guesses = Guesses::default();
             let start = Instant::now();
             for _ in 0..FREE_GUESSES {
-                assert!(guesses.may_try(guesser, start));
+                assert!(!paused(&guesses, guesser, start));
                 guesses.was_wrong(guesser, start);
             }
             for n in 0..100 {
-                assert!(!guesses.may_try(guesser, after(start, 30 * n + 29)));
-                assert!(guesses.may_try(guesser, after(start, 30 * n + 30)));
+                assert!(paused(&guesses, guesser, after(start, 30 * n + 29)));
+                assert!(!paused(&guesses, guesser, after(start, 30 * n + 30)));
                 guesses.was_wrong(guesser, after(start, 30 * n + 30));
             }
             assert!(
-                guesses.may_try(address(2), start),
+                !paused(&guesses, address(2), start),
                 "nobody else is affected"
             );
             // The right password, or a day without a wrong one, makes them free again.
             guesses.was_right(guesser);
-            assert!(guesses.may_try(guesser, start));
+            assert!(!paused(&guesses, guesser, start));
             assert_eq!(guesses.paused, [0; 2]);
             for _ in 0..FREE_GUESSES {
                 guesses.was_wrong(guesser, start);
             }
             let next_day = after(start, 24 * 3600);
             guesses.was_wrong(guesser, next_day);
-            assert!(guesses.may_try(guesser, next_day));
+            assert!(!paused(&guesses, guesser, next_day));
             assert_eq!(guesses.wrong[&guesser].guesses, 1);
         }
     }
@@ -257,7 +303,7 @@ mod tests {
                 .map(|second| after(start, second))
             {
                 for index in 0..addresses {
-                    while guesses.may_try(address(index), now) {
+                    while !paused(&guesses, address(index), now) {
                         guesses.was_wrong(address(index), now);
                         tried += 1;
                     }
@@ -281,7 +327,7 @@ mod tests {
             assert!(guesses.wrong.len() <= MOST_ENTRIES);
         }
         let now = start + Duration::from_millis(addresses.into());
-        assert!(!guesses.may_try(address(addresses - 1), now));
+        assert!(paused(&guesses, address(addresses - 1), now));
         assert_eq!(guesses.paused, [0, guesses.wrong.len() as u32]);
         guesses.tidy(after(now, 24 * 3600));
         assert!(guesses.wrong.is_empty() && guesses.paused == [0; 2]);
@@ -295,7 +341,7 @@ mod tests {
             for _ in 0..16 {
                 threads.spawn(|| {
                     for _ in 0..64 {
-                        check::<()>(guesser, || {
+                        let _ = check::<()>(guesser, || {
                             checked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             Err(HandshakeError::Confirmation)
                         });
@@ -308,45 +354,65 @@ mod tests {
         let other = address(78);
         for _ in 0..100 {
             let result = check::<()>(other, || Err(HandshakeError::Protocol));
-            assert_eq!(result, Some(Err(HandshakeError::Protocol)));
+            assert_eq!(result, Ok(Err(HandshakeError::Protocol)));
         }
-        assert_eq!(check(other, || Ok(1)), Some(Ok(1)));
+        assert_eq!(check(other, || Ok(1)), Ok(Ok(1)));
     }
 
     #[test]
     fn a_viewer_with_a_ticket_does_not_pay_for_its_neighbours() {
+        set_password(3);
         let neighbour: IpAddr = Ipv4Addr::new(198, 51, 100, 9).into();
-        let ticket = new_ticket();
-        assert_ne!(ticket, new_ticket());
+        let ticket = new_ticket().unwrap();
+        assert_ne!(ticket, new_ticket().unwrap());
         let viewer = guesser(neighbour, Some(&ticket)).unwrap();
         assert!(matches!(viewer, Guesser::Viewer(name) if name == ticket[..NAME_BYTES]));
 
         let of_the_address = guesser(neighbour, None).unwrap();
         for _ in 0..FREE_GUESSES {
-            check::<()>(of_the_address, || Err(HandshakeError::Confirmation));
+            let result = check::<()>(of_the_address, || Err(HandshakeError::Confirmation));
+            assert_eq!(result, Ok(Err(HandshakeError::Confirmation)));
         }
-        assert_eq!(guesser(neighbour, None), None);
-        assert_eq!(guesser(neighbour, Some(&ticket)), Some(viewer));
+        let pause = guesser(neighbour, None).unwrap_err();
+        assert!(pause <= SHORTEST_PAUSE && pause > SHORTEST_PAUSE - Duration::from_secs(5));
+        assert_eq!(guesser(neighbour, Some(&ticket)), Ok(viewer));
         // Its own wrong passwords only make it one of the address.
         for _ in 0..FREE_GUESSES {
-            check::<()>(viewer, || Err(HandshakeError::Confirmation));
+            let result = check::<()>(viewer, || Err(HandshakeError::Confirmation));
+            assert_eq!(result, Ok(Err(HandshakeError::Confirmation)));
         }
-        assert_eq!(guesser(neighbour, Some(&ticket)), None);
+        assert!(guesser(neighbour, Some(&ticket)).is_err());
         let elsewhere = Ipv4Addr::new(198, 51, 100, 10).into();
-        assert_eq!(
-            guesser(elsewhere, Some(&ticket)),
-            Some(Guesser::Address(elsewhere))
-        );
+        let counted = guesser(elsewhere, Some(&ticket));
+        assert_eq!(counted, Ok(Guesser::Address(elsewhere)));
+        clear_password();
     }
 
     #[test]
-    fn a_forged_ticket_is_none() {
-        let ticket = new_ticket();
+    fn a_ticket_is_worth_nothing_if_forged_or_for_a_former_password() {
+        set_password(1);
+        let ticket = new_ticket().unwrap();
         assert!(name_in(&ticket).is_some());
         for index in 0..ticket.len() {
             let mut forged = ticket;
             forged[index] ^= 1;
             assert_eq!(name_in(&forged), None);
         }
+        set_password(2);
+        assert_eq!(name_in(&ticket), None);
+        assert!(name_in(&new_ticket().unwrap()).is_some());
+        set_password(1);
+        assert!(name_in(&ticket).is_some());
+        clear_password();
+        assert!(name_in(&ticket).is_none() && new_ticket().is_none());
+    }
+
+    fn set_password(byte: u8) {
+        let prs = base64::encode([byte; 32], VARIANT);
+        Config::set_permanent_password_prs_for_runtime(&prs).unwrap();
+    }
+
+    fn clear_password() {
+        Config::set_permanent_password_prs_for_runtime("").unwrap();
     }
 }

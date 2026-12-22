@@ -260,8 +260,9 @@ mod tests {
             .expect("create timestamp fixture");
         let fixture = Fixture(path);
         drop(handle);
-        let good = super::LocalFile::try_open(&root, &fixture.0).unwrap();
-        let mut bad = super::LocalFile::try_open(&root, &fixture.0).unwrap();
+        let metadata = std::fs::metadata(&fixture.0).unwrap();
+        let good = super::LocalFile::new(&root, &fixture.0, &metadata).unwrap();
+        let mut bad = super::LocalFile::new(&root, &fixture.0, &metadata).unwrap();
         bad.last_write_time = SystemTime::UNIX_EPOCH - Duration::new(11_644_473_600, 1);
         let mut files = super::ClipFiles {
             file_list: vec![good, bad],

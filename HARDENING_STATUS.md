@@ -12888,40 +12888,27 @@ sandbox implementation and checker-repair history remain in Git.
   2026-12-22 the login was refused instead; that took a function away and stopped nobody.
   Open in an emulator: both messages, sending into Download without the access, and the full view after the grant.
 
-- **Linux viewer keyboard grab (R-F5, R-S11es) — OPEN; corrected in source; no evidence from a real desktop yet.**
-  Moving the pointer into or out of a remote picture took and released the X11 grab on the Dart thread. rdev sleeps
-  50 ms for each, so a handover between two sessions cost 100 ms, and up to 150 ms while an earlier release was still
-  running. With Flutter 3.47.9 all windows stand still for that time.
-  - `src/keyboard/grab.rs` replaces rdev's grab on Linux. A window records which session should have the keyboard and
-    returns. One thread owns the X11 connection, takes and releases the grab, reads the keys and sends them.
-  - A key goes to the session that has the keyboard at the moment of sending, or to nobody. Before, a key typed up to
-    350 ms after a short visit still went to the session that was left, and a quick handover released its pressed
-    keys on the wrong session.
-  - A grab that another program refuses is repeated every 200 ms. rdev ignored the refusal, so the keys stayed local
-    until the pointer left and came back.
-  - Closing a session ends its grab, also when its page never reported the leave. So does moving its tab to another window.
-  - Pictures of a camera take no keys any more, and `main_init_input_source` no longer sleeps 100 ms.
+- **Linux viewer: who gets the keyboard (R-F5, R-S11es) — corrected; open points below.**
+  A window only records that the pointer entered or left its picture. One thread (`src/keyboard/grab.rs`) holds the X11
+  grab, reads the keys and sends each to the session that has the keyboard at that moment, or to nobody. Before, the
+  Dart thread slept 50 to 150 ms for each change, what was typed locally after a short visit went to the remote
+  computer, and a refused grab left the keyboard dead.
+  - *Touch.* Flutter reports no enter for a finger, so a touched picture had no keyboard. Each pointer event in the picture
+    now gives it to that session. The visit ends with the next press or touch anywhere that the picture does not report
+    within 200 ms.
+  - *Viewer in a virtual machine.* GTK takes an absolute pointer with an unknown name for a touch screen, such as QEMU's
+    virtio tablet. A "finger" that hovers is now treated as the mouse that it is (`hovering_pointer.dart`).
+  - *Two `rustdesk --connect`* are two processes with a grab each. The second asks again after 5 ms, then less often.
 
-  What the user sees: until the grab is active, which takes one round trip to the X server, keys stay where they
-  were. After leaving, keys reach nobody until the grab has ended. That is immediate, except after a visit of less than
-  100 ms, where it takes the rest of these 100 ms. A key that is held during a handover is released on the old session; its
-  repetitions go to the new one, but a modifier has to be pressed again there.
+  A modifier that is held while the pointer changes sessions is released on the old one and has to be pressed again.
+  The first remote window of a process still opens one X11 connection on the Dart thread (`rdev::Keyboard::new`).
 
-  Windows and macOS keep rdev's hook. There `session_enter_or_leave` changes a flag and sends the releases, without a sleep.
-  **OPEN there:** if the new window reports first, the keys that are down on the old session are released on the new one;
-  and choosing input source 1 enters the session even if the pointer is not in its picture.
-  **OPEN on all three:** with input source 1 a view-only session still takes the keyboard and sends the keys. The peer
-  drops them, but what is typed over such a picture leaves this computer. Input source 2 does not send them.
-
-  Open on a real Linux desktop: the time of the call and of the first key after a handover; two windows side by side and on
-  two monitors; Alt+Tab, a menu of the window manager and a screen lock during a visit; and whether any window manager
-  answers the grab with a pointer leave. Upstream reports such a loop on MATE (rustdesk/rustdesk#14836) and therefore ignored
-  a leave for 300 ms. Neither the X11 protocol nor the code of Flutter 3.24.5 and 3.47.9 has a path for it. If it exists,
-  the log shows "[grab] taken" and "[grab] released" about ten times per second.
-  Known limits: Flutter ignores a pointer leave that a grab of the window manager causes (`fl_view.cc`,
-  `GDK_CROSSING_NORMAL`). If such a grab ends over another window, the session keeps the keyboard until the pointer
-  comes back, as before. The first remote window of a process still opens the X11 connection that translates keys on the
-  Dart thread (`rdev::Keyboard::new`), because that also sets the locale of the process.
+  **OPEN on Windows and macOS:** if the new window reports first, the keys that are down on the old session are released on
+  the new one; and choosing input source 1 enters the session even if the pointer is not in its picture.
+  Also there, with input source 1 a view-only session takes the keyboard and sends the keys. The peer drops them, but
+  what is typed over such a picture leaves this computer. Linux and input source 2 do not send them.
+  **OPEN, Linux:** upstream reports a loop of pointer leave and enter on MATE that the grab itself causes
+  (rustdesk/rustdesk#14836). No path for it was found, and a brake limits it to ten rounds per second; it has not been tried on MATE.
 
   **Other synchronous calls that block the Dart thread, in the order in which they should go:**
   1. `session_take_latest_rgba`: copies every software frame, 8 MB at 1920x1080, and waits for the decoder's lock. It runs for each

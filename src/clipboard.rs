@@ -9,6 +9,8 @@ use hbb_common::{bail, ResultType};
 mod android_clip;
 #[cfg(target_os = "android")]
 pub(crate) mod android_viewer;
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod clipboard_session;
 pub(crate) mod limits;
 #[cfg(any(target_os = "android", test))]
 mod viewer_clip;

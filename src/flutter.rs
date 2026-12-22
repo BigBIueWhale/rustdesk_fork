@@ -3051,30 +3051,10 @@ pub fn update_text_clipboard_required() {
 
 /// The connection rounds that are logged in and may get what the user copies.
 #[cfg(target_os = "android")]
-pub(crate) fn clipboard_sessions() -> Vec<crate::clipboard::android_viewer::ClipboardSession> {
+pub(crate) fn clipboard_sessions() -> Vec<crate::clipboard::clipboard_session::ClipboardSession> {
     sessions::get_sessions()
         .iter()
-        .filter_map(|session| {
-            // A new round forgets the login of the previous one before it publishes its sender.
-            // The sender is read first, so it cannot be paired with an earlier login.
-            let sender = session.sender.read().unwrap().clone()?;
-            let is_connected = session.connection_round_owner.with_connected(|| ()).is_some();
-            if !is_connected
-                || !sender.is_open()
-                || !session.is_default()
-                || !session.is_text_clipboard_required()
-            {
-                return None;
-            }
-            let config = session.lc.read().unwrap();
-            let peer = config.peer_info.as_ref()?;
-            Some(crate::clipboard::android_viewer::ClipboardSession {
-                sender,
-                view_mode_revision: config.view_mode_revision,
-                peer_version: peer.version.clone(),
-                peer_platform: peer.platform.clone(),
-            })
-        })
+        .filter_map(|session| crate::clipboard::clipboard_session::ClipboardSession::of(session))
         .collect()
 }
 

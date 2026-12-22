@@ -79,16 +79,13 @@ fn first_part(
     Ok((!value.is_empty()).then_some(value))
 }
 
-/// An upper bound for the size of a clip in a Binder transaction. Android writes these strings as
-/// UTF-8 or, in other calls and versions, as UTF-16, so the larger form of each one counts.
+/// The size of a clip in a Binder transaction. Since Android 11 `ClipData` writes its strings with
+/// `Parcel.writeString8`: as UTF-8, but with two bytes for a zero character.
 fn clip_bytes(text: &str, html: Option<&str>) -> usize {
     [Some(text), html]
         .into_iter()
         .flatten()
-        .map(|part| {
-            part.len()
-                .max(part.encode_utf16().count().saturating_mul(2))
-        })
+        .map(|part| part.len() + part.bytes().filter(|byte| *byte == 0).count())
         .fold(CLIP_OVERHEAD_BYTES, usize::saturating_add)
 }
 
@@ -106,7 +103,7 @@ mod tests {
     use super::*;
     use hbb_common::compress::compress;
 
-    const TEXT_LIMIT: usize = (MAX_CLIP_BYTES - CLIP_OVERHEAD_BYTES) / 2;
+    const TEXT_LIMIT: usize = MAX_CLIP_BYTES - CLIP_OVERHEAD_BYTES;
 
     fn item(format: ClipboardFormat, value: &str) -> Clipboard {
         Clipboard {
@@ -125,23 +122,22 @@ mod tests {
     }
 
     #[test]
-    fn the_limit_counts_utf16_and_utf8() {
+    fn the_limit_counts_the_bytes_that_android_writes() {
         use ClipboardFormat::Text;
-        // One byte in UTF-8 and two in UTF-16.
         assert!(admit_peer_clip(&[item(Text, &"a".repeat(TEXT_LIMIT))]).is_ok());
         assert_eq!(
             admit_peer_clip(&[item(Text, &"a".repeat(TEXT_LIMIT + 1))]),
             Err(PeerClipRefusal::TooLarge)
         );
-        // Three bytes in UTF-8 and two in UTF-16.
-        let limit = (MAX_CLIP_BYTES - CLIP_OVERHEAD_BYTES) / 3;
+        // Three bytes each.
+        let limit = TEXT_LIMIT / 3;
         assert!(admit_peer_clip(&[item(Text, &"\u{4e2d}".repeat(limit))]).is_ok());
         assert_eq!(
             admit_peer_clip(&[item(Text, &"\u{4e2d}".repeat(limit + 1))]),
             Err(PeerClipRefusal::TooLarge)
         );
-        // Four bytes in either.
         assert_eq!(clip_bytes("\u{1f600}", None), CLIP_OVERHEAD_BYTES + 4);
+        assert_eq!(clip_bytes("a\0b", Some("\0")), CLIP_OVERHEAD_BYTES + 6);
     }
 
     #[test]

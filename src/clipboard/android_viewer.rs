@@ -3,8 +3,11 @@
 //! Kotlin reports the clips it sees, `ViewerClip` decides whose they are, and the viewer's clipboard
 //! worker sends them through the command channel of that exact connection round.
 
-use super::{android_clip_message, get_msg_if_not_support_multi_clip, viewer_clip::ViewerClip};
-use crate::client::{Data, ViewerCommandSender};
+use super::{
+    android_clip_message, clipboard_session::ClipboardSession, get_msg_if_not_support_multi_clip,
+    viewer_clip::ViewerClip,
+};
+use crate::client::Data;
 use hbb_common::{
     log,
     message_proto::{message, MultiClipboards},
@@ -21,22 +24,6 @@ use std::{
 
 static VIEWER_CLIP: Mutex<ViewerClip<ClipboardSession, MultiClipboards>> =
     Mutex::new(ViewerClip::new());
-
-/// A logged-in connection round whose permissions let the user's clips through.
-pub(crate) struct ClipboardSession {
-    /// The command channel of the round, which is its identity.
-    pub sender: ViewerCommandSender,
-    /// View-only mode may turn the clipboard off and on again between two looks at the permissions.
-    pub view_mode_revision: u64,
-    pub peer_version: String,
-    pub peer_platform: String,
-}
-
-impl PartialEq for ClipboardSession {
-    fn eq(&self, other: &Self) -> bool {
-        self.sender.same_round(&other.sender) && self.view_mode_revision == other.view_mode_revision
-    }
-}
 
 /// Remembers the clip that is on the phone when the user starts a connection.
 pub(crate) fn round_started() {

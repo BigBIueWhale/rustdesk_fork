@@ -6,7 +6,9 @@
 //! session had logged in with its clipboard on. It is then kept for that session alone.
 //!
 //! A clip is identified by the time at which it was copied, which Android records for every clip, so
-//! deciding needs no copy of its content.
+//! deciding needs no copy of its content. That time also tells an older clip from a newer one. Being
+//! another clip than the last one is not enough, because since Android 14 a phone can have a second
+//! clipboard, for another screen, that still holds an old clip.
 
 /// `S` is one connection round with the permissions it had when it was opened. `C` is a clip.
 pub(crate) struct ViewerClip<S, C> {
@@ -14,7 +16,8 @@ pub(crate) struct ViewerClip<S, C> {
     open: Vec<OpenSession<S>>,
     /// The clip that waits to be sent, and the session it was read for.
     waiting: Option<(u64, C)>,
-    /// When the clip was copied that was last visible, whether or not a session was open.
+    /// When the clip was copied that was last visible, whether or not a session was open. It is
+    /// older than the next session or already handled, also if the clock was set back since.
     last_visible: Option<i64>,
     last_id: u64,
 }
@@ -22,12 +25,9 @@ pub(crate) struct ViewerClip<S, C> {
 struct OpenSession<S> {
     id: u64,
     session: S,
-    opened_at: i64,
-    /// When the clip was copied that was last visible before the session opened.
-    older: Option<i64>,
-    /// When the clip that was last seen on the phone was copied, once any was seen. It is either
-    /// older than the session or already handled.
-    seen: Option<i64>,
+    /// Only a clip that was copied later is new to this session. This is when the session opened,
+    /// or when the newest clip was copied that was seen since, for whichever session.
+    after: i64,
 }
 
 impl<S, C> ViewerClip<S, C> {
@@ -74,31 +74,32 @@ impl<S: PartialEq, C> ViewerClip<S, C> {
         self.open.push(OpenSession {
             id: self.last_id,
             session,
-            opened_at: now,
-            older: self.last_visible,
-            seen: clip_on_phone,
+            after: now,
         });
         self.last_visible = clip_on_phone.or(self.last_visible);
     }
 
     /// The session to read the clip for that was copied at `copied_at`, if it belongs to one.
     pub(crate) fn admit(&mut self, copied_at: i64, now: i64) -> Option<u64> {
-        self.note(copied_at);
-        let newest = self.open.last_mut()?;
-        let belongs = match newest.seen {
-            // The clipboard holds one clip, so another than the one seen before was copied later.
-            Some(seen) => copied_at != seen,
-            // Nothing was visible when the session opened. Unless the clip is known from before, only
-            // the clock tells its age, and a time in the future shows that the clock was set back.
-            None => {
-                Some(copied_at) != newest.older && copied_at > newest.opened_at && copied_at <= now
+        let newest = self.open.last().filter(|newest| {
+            // A time in the future shows that the clock was set back since the clip was copied.
+            Some(copied_at) != self.last_visible && copied_at > newest.after && copied_at <= now
+        });
+        let id = newest.map(|newest| newest.id);
+        if id.is_none() {
+            self.note(copied_at);
+            if copied_at <= now {
+                self.settle(copied_at);
             }
-        };
-        if !belongs {
-            newest.seen = Some(copied_at);
-            return None;
         }
-        Some(newest.id)
+        id
+    }
+
+    /// Makes the clip that was copied at `copied_at`, and every older one, old for all sessions.
+    fn settle(&mut self, copied_at: i64) {
+        for open in &mut self.open {
+            open.after = open.after.max(copied_at);
+        }
     }
 
     /// Keeps `clip` until [`Self::take`], if the session it was read for is still open.
@@ -106,9 +107,8 @@ impl<S: PartialEq, C> ViewerClip<S, C> {
         if !self.open.iter().any(|open| open.id == id) {
             return false;
         }
-        for open in &mut self.open {
-            open.seen = Some(copied_at);
-        }
+        self.note(copied_at);
+        self.settle(copied_at);
         self.waiting = Some((id, clip));
         true
     }
@@ -169,22 +169,32 @@ mod tests {
     }
 
     #[test]
-    fn a_clip_of_uncertain_age_is_not_sent() {
-        for (copied_at, now) in [(99, 110), (100, 110), (150, 110)] {
-            let mut state = ViewerClip::new();
-            state.open(A, None, 100);
-            assert_eq!(look(&mut state, "old", copied_at, now), None);
-            // Not later either, when the clock has passed the time of the clip.
-            assert_eq!(look(&mut state, "old", copied_at, 200), None);
-            assert_eq!(look(&mut state, "new", 201, 202), Some((A, "new")));
-        }
-        // Once a clip was seen, the order of two clips no longer depends on the clock.
+    fn an_old_clip_on_another_screen_is_not_sent() {
         let mut state = ViewerClip::new();
-        state.open(A, Some(100), 101);
-        assert_eq!(
-            look(&mut state, "clock set back", 50, 60),
-            Some((A, "clock set back"))
-        );
+        // The password is on the clipboard of a second screen. The app sees another clip at login.
+        state.open(A, Some(90), 100);
+        assert_eq!(look(&mut state, "password", 80, 110), None);
+        // The same holds after a newer clip was sent.
+        assert_eq!(look(&mut state, "text", 120, 121), Some((A, "text")));
+        assert_eq!(look(&mut state, "password", 80, 130), None);
+        // Going back and forth sends nothing twice.
+        assert_eq!(look(&mut state, "text", 120, 131), None);
+        assert_eq!(look(&mut state, "more", 140, 141), Some((A, "more")));
+        assert_eq!(look(&mut state, "text", 120, 142), None);
+    }
+
+    #[test]
+    fn a_clip_of_uncertain_age_is_not_sent() {
+        for on_phone in [None, Some(90)] {
+            for (copied_at, now) in [(99, 110), (100, 110), (150, 110)] {
+                let mut state = ViewerClip::new();
+                state.open(A, on_phone, 100);
+                assert_eq!(look(&mut state, "old", copied_at, now), None);
+                // Not later either, when the clock has passed the time of the clip.
+                assert_eq!(look(&mut state, "old", copied_at, 200), None);
+                assert_eq!(look(&mut state, "new", 201, 202), Some((A, "new")));
+            }
+        }
     }
 
     #[test]
@@ -259,7 +269,31 @@ mod tests {
         state.keep_only(&[A]);
         assert!(state.take().is_none());
         assert_eq!(look(&mut state, "waiting for B", 220, 222), None);
+        // Nor when the clip before it shows up again on another screen.
+        assert_eq!(look(&mut state, "for B", 210, 223), None);
         assert_eq!(look(&mut state, "for A", 230, 231), Some((A, "for A")));
+    }
+
+    #[test]
+    fn a_clip_refused_for_one_session_is_refused_for_all() {
+        let mut state = ViewerClip::new();
+        state.open(A, None, 100);
+        state.open(B, None, 200);
+        // It is newer than A, but older than B, which the user looks at.
+        assert_eq!(look(&mut state, "text", 150, 210), None);
+        // An old clip of another screen in between changes nothing.
+        assert_eq!(look(&mut state, "old", 80, 215), None);
+        state.keep_only(&[A]);
+        assert_eq!(look(&mut state, "text", 150, 220), None);
+        assert_eq!(look(&mut state, "for A", 230, 231), Some((A, "for A")));
+    }
+
+    #[test]
+    fn a_clip_whose_reading_failed_can_be_read_again() {
+        let mut state = ViewerClip::<Session, &str>::new();
+        state.open(A, None, 100);
+        assert!(state.admit(110, 111).is_some());
+        assert_eq!(look(&mut state, "text", 110, 120), Some((A, "text")));
     }
 
     #[test]

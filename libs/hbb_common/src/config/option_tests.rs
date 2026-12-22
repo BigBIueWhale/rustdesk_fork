@@ -692,13 +692,13 @@ fn core_load_links_are_transient_without_recovery() {
     use std::os::unix::fs::{symlink, MetadataExt};
     in_private_process("config::option_tests::core_load_links_are_transient_without_recovery", |root| {
         let mut all_refused = true;
-        for kind in ["file", "corrupt_file", "dangling_file", "parent", "ancestor", "dangling_parent"] {
+        for kind in ["file", "corrupt_file", "dangling_file", "dangling_parent"] {
             let base = root.join(kind);
             fs::create_dir(&base).unwrap();
             let target = base.join("target");
             let link = base.join("selected");
-            let directory = matches!(kind, "parent" | "ancestor" | "dangling_parent");
-            let suffix = if kind == "ancestor" { "child/record.toml" } else { "record.toml" };
+            let directory = kind == "dangling_parent";
+            let suffix = "record.toml";
             let (path, target_file) = if directory {
                 (link.join(suffix), target.join(suffix))
             } else { (link.clone(), target.clone()) };
@@ -729,6 +729,34 @@ fn core_load_links_are_transient_without_recovery() {
             all_refused &= refused && preserved;
         }
         assert!(all_refused);
+    });
+}
+
+#[test]
+fn settings_behind_a_linked_folder_are_read_and_saved() {
+    use std::os::unix::fs::symlink;
+    in_private_process("config::option_tests::settings_behind_a_linked_folder_are_read_and_saved", |root| {
+        let disk = root.join("other-disk");
+        fs::create_dir(&disk).unwrap();
+        let home = root.join("home");
+        symlink("other-disk", &home).unwrap();
+        // As with a linked home folder and, inside it, a linked `.config`.
+        fs::create_dir(disk.join("settings")).unwrap();
+        symlink(disk.join("settings"), disk.join(".config")).unwrap();
+        for file in ["home/plain.toml", "home/.config/app/record.toml", "home/new/deep/record.toml"] {
+            let path = root.join(file);
+            assert_eq!(load_path_with_status::<Config2>(path.clone()).status, ConfigLoadStatus::NotFound, "{file}");
+            for value in ["first", "second"] {
+                let mut config = Config2::default();
+                config.options.insert("key".to_owned(), value.to_owned());
+                store_path(path.clone(), config.clone()).unwrap();
+                let loaded = load_path_with_status::<Config2>(path.clone());
+                assert!(loaded.status == ConfigLoadStatus::Loaded && loaded.value == config, "{file} {value}");
+            }
+        }
+        assert!(disk.join("settings/app/record.toml").is_file() && disk.join("new/deep/record.toml").is_file());
+        assert!(fs::symlink_metadata(&home).unwrap().file_type().is_symlink());
+        assert!(fs::symlink_metadata(disk.join(".config")).unwrap().file_type().is_symlink());
     });
 }
 
@@ -1567,13 +1595,13 @@ fn linux_config_read_links_are_errors_without_source_changes() {
     use std::os::unix::fs::{symlink, MetadataExt};
     in_private_process("config::option_tests::linux_config_read_links_are_errors_without_source_changes", |root| {
         let mut all_refused = true;
-        for kind in ["file", "dangling_file", "parent", "ancestor", "dangling_parent"] {
+        for kind in ["file", "dangling_file", "dangling_parent"] {
             let base = root.join(kind);
             fs::create_dir(&base).unwrap();
-            let directory_link = matches!(kind, "parent" | "ancestor" | "dangling_parent");
+            let directory_link = kind == "dangling_parent";
             let target = base.join("target");
             let link = base.join("selected");
-            let suffix = if kind == "ancestor" { "child/record.toml" } else { "record.toml" };
+            let suffix = "record.toml";
             let (path, target_file) = if directory_link {
                 (link.join(suffix), target.join(suffix))
             } else { (link.clone(), target.clone()) };
@@ -4275,44 +4303,25 @@ fn peer_removal_unlinks_a_symlink_without_removing_its_target() {
 
 #[test]
 #[cfg(target_os = "linux")]
-fn peer_removal_refuses_a_symlinked_peer_parent() {
-    in_private_process("config::option_tests::peer_removal_refuses_a_symlinked_peer_parent", |root| {
-        let id = "peer-removal-linked-parent";
-        let path = PeerConfig::path(id);
-        let parent = path.parent().unwrap();
-        fs::create_dir_all(parent.parent().unwrap()).unwrap();
-        let outside = root.join("outside-peers");
-        fs::create_dir(&outside).unwrap();
-        let target = outside.join(path.file_name().unwrap());
-        fs::write(&target, b"outside peer bytes").unwrap();
-        std::os::unix::fs::symlink(&outside, parent).unwrap();
-        let result = PeerConfig::remove(id);
-        let preserved = fs::read(&target).ok().as_deref() == Some(b"outside peer bytes".as_slice());
-        println!("OPTION_COMMIT_PEER_REMOVE_PARENT=observed kind=parent_link refused={} outside_preserved={preserved}", result.is_err());
-        assert!(result.is_err() && preserved);
-        assert!(fs::symlink_metadata(parent).unwrap().file_type().is_symlink());
-    });
-}
-
-#[test]
-#[cfg(target_os = "linux")]
-fn peer_removal_refuses_a_symlinked_config_ancestor() {
-    in_private_process("config::option_tests::peer_removal_refuses_a_symlinked_config_ancestor", |root| {
-        let id = "peer-removal-linked-ancestor";
-        let path = PeerConfig::path(id);
-        let config_root = path.parent().unwrap().parent().unwrap();
-        fs::create_dir_all(config_root.parent().unwrap()).unwrap();
-        let outside = root.join("outside-config");
-        let outside_peers = outside.join(PEERS);
-        fs::create_dir_all(&outside_peers).unwrap();
-        let target = outside_peers.join(path.file_name().unwrap());
-        fs::write(&target, b"outside ancestor bytes").unwrap();
-        std::os::unix::fs::symlink(&outside, config_root).unwrap();
-        let result = PeerConfig::remove(id);
-        let preserved = fs::read(&target).ok().as_deref() == Some(b"outside ancestor bytes".as_slice());
-        println!("OPTION_COMMIT_PEER_REMOVE_PARENT=observed kind=ancestor_link refused={} outside_preserved={preserved}", result.is_err());
-        assert!(result.is_err() && preserved);
-        assert!(fs::symlink_metadata(config_root).unwrap().file_type().is_symlink());
+fn peer_removal_works_behind_a_linked_folder() {
+    in_private_process("config::option_tests::peer_removal_works_behind_a_linked_folder", |root| {
+        let path = PeerConfig::path("peer-behind-a-link");
+        let peers = path.parent().unwrap();
+        for (index, linked) in [peers, peers.parent().unwrap()].into_iter().enumerate() {
+            let disk = root.join(format!("other-disk-{index}"));
+            let folder = disk.join(peers.strip_prefix(linked).unwrap());
+            fs::create_dir_all(&folder).unwrap();
+            fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::create_dir_all(linked.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&disk, linked).unwrap();
+            let sibling = folder.join("sibling.toml");
+            for file in [&path, &sibling] { fs::write(file, b"peer").unwrap(); }
+            PeerConfig::remove("peer-behind-a-link").unwrap();
+            assert!(!path.exists() && sibling.is_file());
+            assert!(fs::symlink_metadata(linked).unwrap().file_type().is_symlink());
+            fs::remove_file(linked).unwrap();
+            if linked == peers { fs::remove_dir_all(peers.parent().unwrap()).unwrap(); }
+        }
     });
 }
 

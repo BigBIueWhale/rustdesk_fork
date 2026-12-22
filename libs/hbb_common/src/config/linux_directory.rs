@@ -7,7 +7,7 @@ use std::{
     fs::{File, Metadata},
     io::{self, Read, Seek, SeekFrom, Write},
     os::unix::{ffi::OsStrExt, fs::MetadataExt, io::{AsRawFd, FromRawFd, IntoRawFd}},
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 
 type Identity = [u64; 2];
@@ -654,8 +654,38 @@ impl Lease {
     }
 }
 
+/// The same directory without links. People keep their home folder or `~/.config` on another disk
+/// and link to it. The walk that follows refuses links, so one that appears in between is noticed,
+/// and the owner and mode of a file count, not the way to it. What does not exist keeps its name.
+pub(super) fn without_links(directory: &Path) -> io::Result<PathBuf> {
+    if directory.components().any(|part| matches!(part, Component::ParentDir | Component::Prefix(_))) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput,
+            "Invalid configuration directory path component"));
+    }
+    let mut existing = directory;
+    let mut missing = Vec::new();
+    loop {
+        let here = existing.as_os_str().is_empty();
+        match std::fs::canonicalize(if here { Path::new(".") } else { existing }) {
+            Ok(mut resolved) => {
+                resolved.extend(missing.iter().rev());
+                return Ok(resolved);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let (Some(parent), Some(name)) = (existing.parent(), existing.file_name()) else {
+                    return Err(error);
+                };
+                missing.push(name);
+                existing = parent;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 pub(super) fn open_parent(path: &Path) -> Result<File> {
     let parent_path = path.parent().ok_or_else(|| anyhow!("Configuration path has no parent"))?;
+    let parent_path = without_links(parent_path)?;
     let mut names = Vec::new();
     for value in parent_path.components() {
         match value {

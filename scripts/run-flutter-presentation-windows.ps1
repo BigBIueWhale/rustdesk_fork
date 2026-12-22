@@ -117,7 +117,7 @@ public static class PresentationExecutionStateNative {
     $env:PATH = "C:\flutter\bin;C:\Program Files\Git\cmd;$env:PATH"
     $sourcePubCache = Join-Path $sourceRoot 'pub-cache'
     $sourcePubCacheIdentity = Join-Path $sourceRoot 'pub-cache.identity'
-    $expectedPubCacheIdentity = 'source_sha256=6bd4de84061e541f7fd954adf449b676202538b3d6504f595642049e17465e68 projection_sha256=ae6188af3fd060dd813ab7e18a3638ed92d4fd5a254017b6a60157b8043916e5 packages=8 semantics=exact-probe-lock'
+    $expectedPubCacheIdentity = 'source_sha256=83bc05b7fd820f2d35f97d0575c7691f79d706b8da0e3ed6f3ebba1fd78122f6 projection_sha256=ae6188af3fd060dd813ab7e18a3638ed92d4fd5a254017b6a60157b8043916e5 packages=8 semantics=exact-probe-lock'
     if (([IO.File]::ReadAllText($sourcePubCacheIdentity, [Text.Encoding]::ASCII).Trim()) -cne
         $expectedPubCacheIdentity) {
         Fail 'exact-manifested presentation Pub-cache identity differs'

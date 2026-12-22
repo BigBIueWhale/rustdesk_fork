@@ -9,7 +9,7 @@
 set -euo pipefail
 umask 077
 source /authority/pins.env
-readonly WORK=/work NDK_REVISION=28.2.13676358
+readonly WORK=/work
 [ "$(id -u)" -ne 0 ] && [ -z "$(ls -A "$WORK")" ] \
     || { echo 'Gradle discovery requires an ordinary user and an empty work directory' >&2; exit 1; }
 export HOME=$WORK/home TMPDIR=$WORK/tmp CARGO_HOME=$WORK/cargo GRADLE_USER_HOME=$WORK/gradle-home
@@ -76,7 +76,7 @@ cd flutter
 logged application flutter build apk --release --target-platform android-arm64 --split-per-abi
 # The runtime test application and its test package resolve the x86_64 engine and test libraries.
 (cd android && logged test-application ./gradlew --no-daemon -Ptarget-platform=android-x64 \
-    "-Pflutter.androidSdkRoot=$SDK" "-Pflutter.installedNdkVersions=$NDK_REVISION" \
+    "-Pflutter.androidSdkRoot=$SDK" "-Pflutter.installedNdkVersions=$ANDROID_NDK_REVISION" \
     :app:assembleRelease :app:assembleReleaseAndroidTest)
 printf 'GRADLE_DISCOVERY_BUILD=pass flutter=%s gradle=%s agp=%s kotlin=%s files=%s\n' \
     "$FLUTTER_VERSION" "$ANDROID_GRADLE_WRAPPER" "$ANDROID_AGP_VERSION" \

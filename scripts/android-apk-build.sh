@@ -37,6 +37,7 @@ else
         || { echo "[FATAL] RUSTDESK_GRADLE_WARM_HOME is warm-build-internal" >&2; exit 1; }
 fi
 readonly ANDROID_BUILD_SDK=/tmp/android-sdk
+source /src/scripts/pins.env
 
 ANDROID_RUST_TARGET=aarch64-linux-android
 ANDROID_JNI_ABI=arm64-v8a
@@ -141,8 +142,8 @@ fi
 
 if [ "$APK_MODE" = emulator-test ]; then
     python3 -I -B -S /src/scripts/test-android-backup-apk.py \
-        --aapt2 "$ANDROID_BUILD_SDK/build-tools/35.0.0/aapt2" \
-        --android-jar "$ANDROID_BUILD_SDK/platforms/android-34/android.jar"
+        --aapt2 "$ANDROID_BUILD_SDK/build-tools/$ANDROID_BUILD_TOOLS/aapt2" \
+        --android-jar "$ANDROID_BUILD_SDK/platforms/android-$ANDROID_COMPILE_SDK/android.jar"
 fi
 
 TC=/tmp/tc; mkdir -p "$TC"
@@ -275,15 +276,15 @@ cd flutter && flutter build apk --release --target-platform "$FLUTTER_TARGET_PLA
 # Android accepts an update only with a higher versionCode, so check what the APK really carries.
 apk_version_code="$(python3 -I -S ../scripts/package-identity.py "android_version_code:$ANDROID_JNI_ABI")"
 apk_version_name="$(python3 -I -S ../scripts/package-identity.py fork_version)"
-apk_badging="$("$ANDROID_BUILD_SDK/build-tools/34.0.0/aapt2" dump badging \
+apk_badging="$("$ANDROID_BUILD_SDK/build-tools/$ANDROID_BUILD_TOOLS/aapt2" dump badging \
     "build/app/outputs/flutter-apk/app-$ANDROID_JNI_ABI-release.apk")"
 apk_badging="${apk_badging%%$'\n'*}"
 [[ "$apk_badging" == *" versionCode='$apk_version_code' versionName='$apk_version_name'"* ]] \
     || { echo "[FATAL] APK version differs from FORK_VERSION: $apk_badging" >&2; exit 1; }
 if [ "$APK_MODE" = emulator-test ]; then
     mapfile -t gradle_binaries < <(find \
-        "$GRADLE_USER_HOME/wrapper/dists/gradle-8.14.7-bin" \
-        -type f -path '*/gradle-8.14.7/bin/gradle' -print)
+        "$GRADLE_USER_HOME/wrapper/dists/gradle-$ANDROID_GRADLE_WRAPPER-bin" \
+        -type f -path "*/gradle-$ANDROID_GRADLE_WRAPPER/bin/gradle" -print)
     [ "${#gradle_binaries[@]}" -eq 1 ] \
         || { echo '[FATAL] the exact offline Gradle executable is ambiguous' >&2; exit 1; }
     # The direct test-APK invocation must keep Flutter's x86_64-only dependency closure;
@@ -291,6 +292,6 @@ if [ "$APK_MODE" = emulator-test ]; then
     # The Flutter tool passes the two others itself; without them the plugin adds a CMake build.
     ( cd android && "${gradle_binaries[0]}" --offline --no-daemon \
         "-Ptarget-platform=$FLUTTER_TARGET_PLATFORM" \
-        "-Pflutter.androidSdkRoot=$ANDROID_BUILD_SDK" -Pflutter.installedNdkVersions=28.2.13676358 \
+        "-Pflutter.androidSdkRoot=$ANDROID_BUILD_SDK" "-Pflutter.installedNdkVersions=$ANDROID_NDK_REVISION" \
         :app:assembleReleaseAndroidTest )
 fi

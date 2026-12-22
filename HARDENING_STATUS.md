@@ -12388,8 +12388,11 @@ sandbox implementation and checker-repair history remain in Git.
   root over read-only packages (`pub_cache_mount_args` in `scripts/lib.sh`).
   - *Digests taken without a build.* The Pub cache (253 hosted and three Git packages), the Pub archive for Windows,
     the Windows engine archive, the Android SDK tree and the Windows probe's package set were computed on 2026-12-22 from
-    verified files. The same steps first reproduced the former pin of each one. An acquisition must still reproduce
-    them, and refuses otherwise.
+    verified files. The same steps reproduce the former pin of each one. For the Pub cache that was true only after a
+    correction: the first value, `6bd4de84…`, came from a copy that had lost Pub's hard links, and its steps had not been
+    checked against the former pin. The value now pinned assumes that Pub of 3.47.9 writes `.git/config` as 3.47.5 did,
+    with an `lfsurl` line. Both name the same Pub revision; no cache of 3.47.9 has shown it yet. An acquisition must
+    still reproduce every digest, and refuses otherwise.
   - *Pending, and refused until then:* the Gradle list, five manifests of the engine sources and the digest of the
     whole of `online/inputs`. `--linux-flutter-engine-build`, every Android build and every release build stop at these.
   - *Order after landing.* Move `flutter-3.24.5.tar.xz`, `flutter-windows-3.24.5.zip` and `android-sdk` out of

@@ -734,7 +734,15 @@ VM_WRITES_INPUTS=1
 vm_storage_preflight
 if [ "$ONLINE_GROWTH_GIB" -gt 0 ]; then
     # Acquired files stay on this file system, which other work on this machine shares.
-    online_free_gib="$(/usr/bin/df --output=avail --block-size=1G -- "$REPO_ROOT/online" | /usr/bin/awk 'NR == 2 {print $1}')"
+    online_free="$(/usr/bin/df --output=avail --block-size=1 -- "$REPO_ROOT/online" | /usr/bin/awk 'NR == 2 {print $1}')"
+    # The guest deletes what an interrupted engine run left before it acquires anything.
+    online_leftover="$REPO_ROOT/online/candidates/flutter-engine-$NEXT_FLUTTER_VERSION.part"
+    if [ "$REQUEST" = --maintenance-stage-next-engine-sources ] \
+       && [ -d "$online_leftover" ] && [ ! -L "$online_leftover" ]; then
+        online_leftover="$(/usr/bin/du -s --block-size=1 -- "$online_leftover" | /usr/bin/awk '{print $1}')"
+        online_free=$((online_free + online_leftover))
+    fi
+    online_free_gib=$((online_free / 1073741824))
     [ "$online_free_gib" -ge "$((ONLINE_GROWTH_GIB + 30))" ] \
         || {
             printf 'this run adds up to %s GiB to online/ and must leave 30 GiB free; %s GiB are free\n' \

@@ -27,7 +27,7 @@ fn remove_prior_regular_file(path: &Path) -> io::Result<()> {
     }
 }
 
-pub fn compile(version: &str, resource_root: &Path) -> Result<(), Box<dyn Error>> {
+pub fn compile(version: &str, resource_root: &Path, manifest: &str) -> Result<(), Box<dyn Error>> {
     let mut components = version.split('.');
     let major = components
         .next()
@@ -46,9 +46,9 @@ pub fn compile(version: &str, resource_root: &Path) -> Result<(), Box<dyn Error>
     }
 
     let icon = resource_root.join("res/icon.ico");
-    let manifest = resource_root.join("res/manifest.xml");
+    let manifest_source = resource_root.join(manifest);
     let shared_source = resource_root.join("res/windows_resource.rs");
-    for input in [&icon, &manifest, &shared_source] {
+    for input in [&icon, &manifest_source, &shared_source] {
         let metadata = fs::symlink_metadata(input)?;
         if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
             return Err(invalid_data(format!(
@@ -89,7 +89,7 @@ VALUE "Translation", 0x0409, 0x04b0
 }}
 }}
 1 ICON "res/icon.ico"
-1 24 "res/manifest.xml"
+1 24 "{manifest}"
 "#
     );
 

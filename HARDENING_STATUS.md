@@ -8300,22 +8300,30 @@ SSD for overlays, input/seed media, source archives and tool temporary files. Th
 names its location and refuses unless that ext4 `nosuid,nodev` disk is itself mounted. RAM admission is
 guest memory plus 1 GiB overhead and 6 GiB host headroom; disk admission is the scratch limit plus 64 GiB
 of headroom for the disk's other projects. The live monitor enforces the scratch limit, both
-headrooms, a 3 GiB limit on a published artifact and a 1 GiB limit on run diagnostics. The launchers take
-the machine-wide RAM-heavy slot themselves, wait for it up to six hours, and refuse at once when one of
-their own callers holds it. Exit status 75 means that resources were unavailable, and 2 that a caller holds the slot; neither tested
-anything. The source is checked before the wait and again once the slot is taken.
+headrooms, a 3 GiB limit on a published artifact and a 1 GiB limit on run diagnostics. Exit status 75 means
+that resources were unavailable, and 2 that a caller holds the slot; neither result counts. The source is
+checked before the wait and again on admission.
+
+At most two runs overlap. Each owns a ticket that all of its processes keep locked: its place in the queue,
+then its memory and disk reservation, and the name of its workspace, diagnostics and marker. A run starts when
+MemAvailable, less what the active runs reserved but their QEMU processes have not used yet, covers its own
+reservation and 6 GiB. QEMU's use is read before MemAvailable, so a guest that grows in between can only cause
+a refusal. Later runs may pass the first waiting one for 15 minutes, unless it would not fit even alone. The
+acquisition launcher and a run that publishes the boot cache stay alone, because nearly every workload reads
+what they write. When memory or disk runs short the younger run stops first, with status 75. Every run holds
+the machine-wide slot in shared mode, so an exclusive job outside the queue, including a launcher from before
+the queue, overlaps with no run.
 
 No single process death leaves a guest without its monitor or a lock with an orphan. Every process of a
-run inherits three locks: the slot, the shared input root and the workspace root. The kernel kills the
+run inherits the lock on its ticket. The kernel kills the
 deadline process, exporters and captures when the launcher dies, the supervisor when the deadline process
 dies, and QEMU when the supervisor dies; each checks its parent after arming that signal. The supervisor
 stops QEMU when the monitor exits. When the launcher dies, the monitor stays until it has killed every
-other process that holds the run's own workspace lock. A launcher deletes its workspace only when no other
-process holds that lock.
+other process that holds the ticket. A launcher deletes its workspace only when no other process holds it.
 
 The workspace survives a crash or reboot, so it is itself a durable marker. A leftover workspace blocks new
-runs, and `reconcile` deletes only `run.*` workspaces and only while holding the workspace-root lock, which
-proves that no process of the run is left. A failed run whose cleanup is complete keeps its diagnostics
+runs, and `reconcile` deletes only `run.*` workspaces whose ticket nobody holds, which proves that no process
+of the run is left; another run may be active meanwhile. A failed run whose cleanup is complete keeps its diagnostics
 without blocking the next run (the newest sixteen); uncertain cleanup still blocks. Builds publish to the
 SSD, and a lane cannot write the shared boot cache.
 
@@ -8334,8 +8342,27 @@ Evidence from the real launcher, kept in the SSD directory `evidence/vm-storage/
 - At lane commit `37bfa737`, cold boot derivation (`base-readonly.log`) and the run-admission cases
   (`run-admission.log`) passed. The native helper cases passed in `--ledger-token-count`.
 
-No retained run added a non-loopback host listener. Not executed: a product compile from a lane, a real
-reboot, the acquisition launcher with these changes, and a guest that exceeds a share limit in a real run.
+Evidence for the queue, from groups of real launchers with 2 GiB guests, in `evidence/vm-slots/`:
+
+- `round-2/probe-2.log` (SHA-256 `4ecea3389ede72f0cfa3539afc55f17e069ff9b18bda4521a0c739d5ef3ab849`, lane commit `e5243077`): two
+  guests ran at once while fourteen launchers waited. One SIGKILL each of a waiting launcher and its helper, a
+  launcher with a workspace, and the launcher, monitor, supervisor and deadline process of a run with a guest.
+  Each time the reservation ended with the last process, within 0.9 s, and the run beside it went on and
+  passed. `reconcile` removed the dead workspace while that run was active.
+- `round-3/probe-3.log` (SHA-256 `db2f2386e4ac4f238511733055f277840b9537839b7fb15d32e58c4e19a87421`, lane commit `f18ceb42`): SIGKILL
+  between admission and the marker, and between the marker and the workspace. With a test-only commit that
+  subtracts a pretended shortage from MemAvailable, a second run waited until the memory for both was there.
+  When both guests had grown and the value fell below the headroom, the younger guest was gone after 0.1 s and
+  its launcher ended with 75; the older one passed.
+- Overlapping runs took as long as single ones (44 s). One run in each group failed because of a race in the
+  test fixture itself; both races are corrected.
+
+These runs waited behind up to thirteen launchers from before the queue and never overlapped with one. No
+retained run added a non-loopback host listener. Not executed: a product compile from a lane, a real reboot,
+the acquisition launcher with the queue, a real shortage of host memory, and a guest that exceeds a share limit
+in a real run. A run that an outsider starves of memory between its admission and its guest's start ends with
+75 and loses its place. `online-fetch.sh --verifier-vm-inputs` runs on the host without a ticket; it only adds
+absent files that it has verified.
 A file that a guest unlinks but keeps open escapes the share limit and is bounded only by the disk
 headroom. The acquisition launcher still writes `online/` on the root disk without a byte limit: **OPEN**.
 The default authority workload stops before its admission cases because
@@ -12905,8 +12932,26 @@ sandbox implementation and checker-repair history remain in Git.
   staged package and only `REBOOT=ReallySuppress`. Interactive/silent invocations select
   `INSTALLUILEVEL_DEFAULT`/`INSTALLUILEVEL_NONE`; `InstallerUiLevelGuard` restores the
   exact prior level on return. The unsigned status policy accepts only 0/3010 and rejects
-  1641. There is no bootstrapper-created `msiexec` discovery/spawn/wait path; this is not
+  1641. Setup returns 3010 to its caller and tells an interactive user to restart; before, it returned 0.
+  There is no bootstrapper-created `msiexec` discovery/spawn/wait path; this is not
   a claim that Windows Installer creates no service or extension-owned action processes.
+
+  *DLL search (source corrected; the linked binary is not yet checked).* Setup runs as administrator from
+  the folder it was downloaded to, and `6b7dcc50` made it import `msi.dll`, which is not a KnownDLL, so a
+  planted `msi.dll` ran as administrator before `main`. `libs/portable/build.rs` now links it with
+  `/DEPENDENTLOADFLAG:0x800`, delay-loads `msi.dll`, `bcrypt.dll` and `userenv.dll`, and `main` first calls
+  `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`. The first option covers every static import from
+  Windows 10 1607 on, the minimum in `docs/DEPLOYMENT.md`; the other two cover everything loaded later, also by
+  Windows itself. `build-windows.ps1` checks both in the linked file. Setup also has its own manifest without
+  Common-Controls 6 and refuses to run beside `rustdesk-setup.exe.local`, because Windows can take a
+  side-by-side `comctl32.dll` from there. A process of the same user that creates and hides that folder at the
+  right moments could still win this race; it could as well replace the downloaded setup itself.
+  The license dialog no longer has the WiX Print button, which loaded an extension DLL into the elevated
+  installer interface (`res/msi/Package/UI/MyLicenseDlg.wxs`). The installed application needs no change: its
+  folder under Program Files is writable by administrators only, the runner loads `librustdesk.dll` by absolute
+  path with `LOAD_LIBRARY_SEARCH_*` flags (`flutter/windows/runner/main.cpp`), and `platform::windows::bootstrap`
+  restricts later loads before the service or the interface starts.
+
   The focused R-S11e-20 invariants bind feature/API, property, UI restoration, child absence,
   and status policy. The historical entry at `6b7dcc50` records three passed Linux portable
   tests and a Windows-MSVC cross-target check; empty generated-input fixtures made that check
@@ -12917,9 +12962,61 @@ sandbox implementation and checker-repair history remain in Git.
   [MsiInstallProductW](https://learn.microsoft.com/en-us/windows/win32/api/msi/nf-msi-msiinstallproductw),
   [MsiSetInternalUI](https://learn.microsoft.com/en-us/windows/win32/api/msi/nf-msi-msisetinternalui),
   and [REBOOT policy](https://learn.microsoft.com/en-us/windows/win32/msi/reboot).
-  **OPEN:** current Windows interactive/silent install, repair, upgrade, uninstall,
-  reboot-required/refusal behavior, native service/action tables, exact signed artifacts,
+  `--installer-package-tests` passed at `30931616`: 18 Linux tests of the encoder, decoder and command line. They do
+  not compile the Windows half of `main.rs`.
+  **OPEN:** a Windows compile and link of setup, with the import check; a planted `msi.dll` beside it in a
+  Windows VM, before and after the change; current Windows interactive/silent install, repair, upgrade,
+  uninstall, reboot-required/refusal behavior, native service/action tables, exact signed artifacts,
   cold R-B2/R-B10 equality, and independent review.
+
+- **Package versions that grow with every release (R-R2/R-B2) — source corrected; builds and native upgrades
+  OPEN.** `hardened.1` to `.6` carried one version on every platform: MSI `1.4.7` with one ProductCode, which
+  Windows Installer refuses with error 1638, Debian `1.4.7`, and Android versionCode 2065. Updates did not
+  install reliably, and an older signed APK installed over a newer one. `scripts/package-identity.py` now
+  derives every package version from `FORK_VERSION`; [`docs/VERSIONING.md`](docs/VERSIONING.md#package-versions)
+  gives the forms, the upgrade and downgrade tables and their limits. `rustdesk --version`, and with it protocol
+  negotiation, is unchanged. The Debian, MSI and APK builds compare the version inside the finished package with
+  `FORK_VERSION`, and the MSI step requires the packaged application to report the same release.
+  - *Supported by:* reasoning over the package managers' documented rules, and `scripts/test-package-identity.py`,
+    which checks the order of 15 releases pairwise and against the first six. Nothing was built.
+  - *Windows identity.* The fork and the original RustDesk own the same folder, service and registry keys, but
+    shared their component codes too. Because `1.4.7007` compares as newer than the original's `1.4.8`, installing
+    the fork over it could remove the original and skip our `RustDesk.exe`, whose file version is lower, and still
+    report success. The fork now has its own component codes and replaces only its own releases, which it
+    recognizes by the ProductCode they record or by the one that `hardened.1` to `.6` share. Launch conditions,
+    which also apply to a silent installation, refuse every other RustDesk, including the installations that
+    `rustdesk-setup.exe` up to `hardened.5` made without Windows Installer. The UpgradeCode stays the original's,
+    because Windows Installer finds another product only by that code.
+  - *Outside our control:* `rustdesk-setup.exe` up to `hardened.5`, and the original's `.exe` before 1.5.0,
+    overwrite an installed fork release without asking. From 1.5.0 on, the original's `.exe` refuses, because
+    our package writes `WindowsInstaller=1`; keep that value.
+  - *Open:* Debian, Android and Windows builds; upgrade from the released `hardened.6` packages, and a refused
+    downgrade, on each platform; on Windows also the refusals over the original's MSI (1.4.8 and 1.5.x) and over a
+    self-installed `hardened.5`, interactive and silent; and which entries Windows lists under installed apps.
+    The package writes one under the key `RustDesk`, and Windows Installer adds one under the ProductCode. No
+    documentation says that Windows shows the first, which is why the second is not hidden.
+
+- **Debian removal and upgrade under another service manager (R-R2/R-S11by) — source corrected; native
+  acceptance OPEN.** `prerm` stopped only the supervisor of systemd or the init script, and the init script
+  reports success without a pidfile. Under runit or a manual manager, removal succeeded while remote access kept
+  running. `prerm` and `preinst` now open the supervisor's own lease, `/run/rustdesk/service-supervisor.lock`,
+  before that stop, try it afterwards, and refuse while it is held. `RuntimeDirectoryPreserve=yes` in the unit
+  keeps systemd from deleting the lease at a stop; otherwise a second attempt found only the new lease of the unit
+  that the first refusal had started again. Purging removes `/run/rustdesk`. The scripts do not kill the other supervisor: runit would restart
+  it, and it is not theirs. The kernel kills the service child when its supervisor dies, so a free lease means
+  that remote access has ended. `preinst` also refuses a downgrade, and `postinst` starts the service again after
+  a failed upgrade or removal, which used to leave it stopped.
+  - *Not recognized:* a supervisor from a release up to `hardened.6`, which holds no lease, and one whose lease
+    file was deleted because an administrator replaced the unit without `RuntimeDirectoryPreserve=yes`.
+  - *Leftover child record:* the record now also survives a stop, for example after a forced kill. It names the
+    PID, start time and boot ID of the child, so a record from an earlier boot is discarded. If another process has
+    the PID in the same boot, the service refuses to start ("identity mismatch") until a reboot or until
+    `/run/rustdesk/service-child.record` is deleted. The `linux-service-child` slice removes this: it discards
+    a record whose start time differs.
+  - *Tested* at `30931616` with real dpkg and systemd (`--debian-maintainer-tests`, a fixture package with these scripts and a
+    harmless unit): removal, also a second attempt, and upgrade are refused while another process holds the
+    lease; so is a downgrade; the package stays installed; upgrade, removal and purge then work.
+  - *Open:* the same with the real package and supervisor, and under SysV, OpenRC and runit.
 
 - **R-S11bv/R-S11e-88 — Windows uninstall never deletes unowned certificate state — SOURCE
   IMPLEMENTED; CURRENT NATIVE MSI/UNINSTALL AND EXACT-ARTIFACT ACCEPTANCE OPEN.**

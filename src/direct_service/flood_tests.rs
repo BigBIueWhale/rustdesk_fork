@@ -62,7 +62,7 @@ mod setup;
 
 #[test]
 fn setup_greets_like_a_viewer() {
-    assert_eq!(greeting(), setup::GREETING);
+    assert_eq!(greeting(None), setup::GREETING);
 }
 
 /// A proof that is well formed, because its point is the base point of ristretto255, and wrong.

@@ -127,4 +127,43 @@ void main() {
     expect(writes, ['', 'System Sound']);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('audio choice in a menu that closes with the tap is used',
+      (tester) async {
+    final writes = <String>[];
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: MenuBar(children: [
+          SubmenuButton(
+            menuChildren: [
+              AudioInput(
+                isCm: false,
+                isVoiceCall: true,
+                loadDevicesInfo: (cm, voice) async =>
+                    AudioInputDevices.fromInputs(_duplicates, 'source-a'),
+                writeDevice: (device, cm, voice) async => writes.add(device),
+                builder: (devices, current, select) => Column(children: [
+                  for (final device in devices.entries)
+                    RadioMenuButton<String>(
+                      value: device.key,
+                      groupValue: current,
+                      onChanged: (id) => select(id!),
+                      child: Text(device.value),
+                    ),
+                ]),
+              ),
+            ],
+            child: const Text('Call'),
+          ),
+        ]),
+      ),
+    ));
+    await tester.tap(find.text('Call'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Microphone (source-b)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Microphone (source-b)'), findsNothing);
+    expect(writes, ['source-b']);
+    expect(tester.takeException(), isNull);
+  });
 }

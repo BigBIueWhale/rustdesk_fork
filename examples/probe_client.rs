@@ -495,7 +495,7 @@ async fn probe_terminal(
                     action.set_data(TerminalData {
                         data: format!("{line}\n").into_bytes().into(),
                         ..Default::default()
-                    })
+                    });
                 }
                 Some(terminal_response::Union::Data(data)) => {
                     let data = if data.compressed {

@@ -848,15 +848,27 @@ pub fn is_active(sid: &str) -> bool {
     )
 }
 
-pub fn is_active_and_seat0(sid: &str) -> bool {
-    matches!(
-        loginctl_session_properties(
-            sid,
-            &[LoginctlProperty::State, LoginctlProperty::Seat],
-        )
-        .as_deref(),
-        Ok([state, seat]) if state == "active" && seat == "seat0"
-    )
+/// The session that is used on the screen.
+pub struct SessionOnScreen {
+    pub x11_authority: Option<X11SessionAuthority>,
+}
+
+/// `None` if this session is not used on the screen, or if logind does not say so. One answer has everything
+/// that the service has to know of it in each round.
+pub fn session_on_screen(sid: &str) -> Option<SessionOnScreen> {
+    on_screen(sid, loginctl_session_properties(sid, &ON_SCREEN_PROPERTIES).ok()?)
+}
+
+const ON_SCREEN_PROPERTIES: [LoginctlProperty; 4] =
+    [LoginctlProperty::State, LoginctlProperty::Seat, LoginctlProperty::Display, LoginctlProperty::Scope];
+
+/// The owner of the session chooses the name of its display, and cannot put in a seat with it: loginctl prints
+/// no name with a line break, and it prints every property that was asked for, also an empty one. A second
+/// line for the seat is an error.
+fn on_screen(sid: &str, values: Vec<String>) -> Option<SessionOnScreen> {
+    let [state, seat, display, scope]: [String; 4] = values.try_into().ok()?;
+    (state == "active" && seat == "seat0")
+        .then(|| SessionOnScreen { x11_authority: x11_session_authority(sid, display, scope) })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1890,6 +1902,33 @@ mod tests {
 
     const SSH: Option<&str> = Some("UID=1001\nTYPE=x11\nORIGINAL_TYPE=tty\nCLASS=user\n");
     const XRDP: Option<&str> = Some("UID=1000\nTYPE=x11\nORIGINAL_TYPE=x11\nCLASS=user\nDISPLAY=:10\n");
+
+    #[test]
+    fn one_answer_tells_whether_a_session_is_on_the_screen_and_where_its_x_server_is() {
+        // As loginctl prints it, in its own order.
+        let look = |seat: &str, display: &str, scope: &str, state: &str| {
+            let answer = format!("Seat={seat}\nDisplay={display}\nScope={scope}\nState={state}\n");
+            on_screen("2", parse_loginctl_session_properties(answer.as_bytes(), &ON_SCREEN_PROPERTIES).ok()?)
+        };
+        let own = "session-2.scope";
+        for (name, display) in [(":0", Some(":0".to_owned())), ("", None)] {
+            let authority = look("seat0", name, own, "active").unwrap().x11_authority;
+            assert_eq!(authority, Some(X11SessionAuthority { display, scope: own.to_owned() }));
+        }
+        // It is on the screen all the same. This is what loginctl makes of a name with a line break.
+        assert!(look("seat0", "[unprintable]", own, "active").unwrap().x11_authority.is_none());
+        assert!(look("seat0", ":0", "session-3.scope", "active").unwrap().x11_authority.is_none());
+
+        for state in ["online", "closing", ""] {
+            assert!(look("seat0", ":0", own, state).is_none(), "{state:?}");
+        }
+        for seat in ["", "seat1"] {
+            assert!(look(seat, ":0", own, "active").is_none(), "{seat:?}");
+            // If a line break got through nevertheless.
+            assert!(look(seat, ":0\nSeat=seat0", own, "active").is_none(), "{seat:?}");
+        }
+        assert!(look("seat0", ":0\nState=active", own, "closing").is_none());
+    }
 
     #[test]
     fn a_login_by_ssh_does_not_become_the_desktop() {

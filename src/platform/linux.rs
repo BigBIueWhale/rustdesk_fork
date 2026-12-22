@@ -3235,8 +3235,11 @@ mod desktop {
             self.apply_environment(fallback);
         }
 
-        fn get_display_x11(&mut self) -> ResultType<()> {
-            let authority = get_x11_session_authority(&self.sid)?;
+        fn get_display_x11(&mut self, on_screen: Option<SessionOnScreen>) -> ResultType<()> {
+            let authority = match on_screen {
+                Some(session) => session.x11_authority,
+                None => get_x11_session_authority(&self.sid)?,
+            };
             let display = match authority {
                 None => String::new(),
                 Some(X11SessionAuthority { display: Some(display), .. }) => display,
@@ -3279,10 +3282,11 @@ mod desktop {
                 .unwrap_or_default();
         }
 
-        fn refresh_selected_environment(&mut self) -> ResultType<()> {
+        /// `on_screen` is what is known already about the session of `self`.
+        fn refresh_selected_environment(&mut self, on_screen: Option<SessionOnScreen>) -> ResultType<()> {
             let is_wayland = self.is_wayland();
             if !is_wayland {
-                self.get_display_x11()?;
+                self.get_display_x11(on_screen)?;
                 if self.display.is_empty() {
                     self.xauth.clear();
                     return Ok(());
@@ -3324,7 +3328,11 @@ mod desktop {
 
         fn observe(&self) -> ResultType<Self> {
             let mut desktop = self.clone();
-            if self.sid.is_empty() || !is_active_and_seat0(&self.sid) {
+            let on_screen = match self.sid.as_str() {
+                "" => None,
+                sid => session_on_screen(sid),
+            };
+            if on_screen.is_none() {
                 let [sid, uid, username, protocol, kind] = controlled_session(&self.sid)?;
                 if sid.is_empty() {
                     return Ok(Self::default());
@@ -3339,7 +3347,7 @@ mod desktop {
                 desktop.is_text_login = matches!(kind.as_str(), "tty" | "unspecified");
                 desktop.get_home();
             }
-            match desktop.refresh_selected_environment() {
+            match desktop.refresh_selected_environment(on_screen) {
                 Ok(()) => Ok(desktop),
                 Err(err) if desktop.sid == self.sid => Err(err),
                 Err(err) => {

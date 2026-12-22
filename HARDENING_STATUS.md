@@ -11471,6 +11471,19 @@ online-output transaction. Actual Pub and Gradle state machines passed as UID/GI
 this is output-publication/finality evidence only, not a complete canonical input closure, product build, package,
 installed lifecycle, native presentation, cold R-B2/R-B10, or independent-reproduction result.
 
+### Linux viewer without a graphics driver — a crash in old Mesa; known limit
+
+- **Seen once** (package of `2970ef462`, Debian 12, no graphics driver): the host rebooted, two viewer windows
+  showed "Connecting", and the viewer ended with a segmentation fault. Every window was gone.
+- **Cause, outside of this project:** Mesa's llvmpipe asks the scenes of all GL contexts of a process whether they
+  use a texture (`lp_flush.c`, `llvmpipe_flush_resource`), while the thread of another context frees the list of its
+  scene without the same lock. Each Flutter window draws with a context and a thread of its own.
+- **Support:** a C program with two threads and two contexts, without Flutter or RustDesk, crashes at the same
+  instruction in three of three runs, with freed blocks returned to the system at once. One thread runs clean.
+- **Affected:** Mesa 22.3.6 of Debian 12, and by its source 23.1.0. Mesa 23.2.1 has the lock and names the fault in
+  its release notes. Drivers for graphics cards do not use this code.
+- **Decision (2026-12-22):** no change in the program. A newer Mesa or a graphics driver removes the crash.
+
 ### Authoritative native/runtime evidence retained
 
 These are observations of the named source/artifact generations. They do not establish

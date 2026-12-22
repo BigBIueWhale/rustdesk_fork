@@ -28,10 +28,6 @@ use crate::{clipboard::try_empty_clipboard_files, clipboard_file::unix_file_clip
 use clipboard::ContextSend;
 use hbb_common::futures::{future::BoxFuture, stream::FuturesUnordered, FutureExt, StreamExt};
 use super::recording::{RecordingAttempt, RecordingStatus};
-#[cfg(any(
-    target_os = "windows",
-    all(target_os = "macos", feature = "unix-file-copy-paste")
-))]
 use hbb_common::ResultType;
 use hbb_common::{
     allow_err,

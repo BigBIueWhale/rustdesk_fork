@@ -2170,7 +2170,7 @@ impl Sender {
         if !is_control_egress_message(&message) {
             return self.fail(ControlEgressFailure::WrongMessageClass);
         }
-        if wire::clip_of(&message).is_some() {
+        if wire::is_clip(&message) {
             {
                 let mut state = lock_control_egress_state(&self.state);
                 if !state.receiver_open {

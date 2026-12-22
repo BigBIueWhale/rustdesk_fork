@@ -9,6 +9,7 @@ use crate::{
 	ClipboardData, ClipboardFormat, Error, ImageData, ImageRgba,
 };
 
+mod outgoing;
 mod transfer;
 mod url;
 mod x11;

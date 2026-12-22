@@ -28,12 +28,12 @@ use std::{
 use log::{error, trace, warn};
 use parking_lot::{Condvar, Mutex, MutexGuard, RwLock};
 use x11rb::{
-	connection::Connection,
+	connection::{Connection, RequestConnection as _},
 	protocol::{
 		xproto::{
-			Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, GetPropertyReply, PropMode,
-			Property, SelectionNotifyEvent, SelectionRequestEvent, Time, Window, WindowClass,
-			SELECTION_NOTIFY_EVENT,
+			Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux, EventMask,
+			GetPropertyReply, PropMode, Property, PropertyNotifyEvent, SelectionNotifyEvent,
+			SelectionRequestEvent, Time, Window, WindowClass, SELECTION_NOTIFY_EVENT,
 		},
 		Event,
 	},
@@ -43,7 +43,11 @@ use x11rb::{
 };
 
 use super::encode_as_png;
-use super::{into_unknown, transfer, LinuxClipboardKind, Png, WaitConfig};
+use super::{
+	into_unknown,
+	outgoing::{Item, Transfers},
+	transfer, LinuxClipboardKind, Png, WaitConfig,
+};
 use crate::item::{self, Mark, Room};
 use crate::{common::ScopeGuard, ClipboardData, ClipboardFormat, Error};
 use crate::{ImageData, ImageRgba};
@@ -125,6 +129,9 @@ struct Inner {
 	server: XContext,
 	atoms: Atoms,
 
+	/// What the X server takes as the value of a property in one request.
+	max_property_bytes: usize,
+
 	clipboard: Selection,
 	primary: Selection,
 	secondary: Selection,
@@ -182,7 +189,7 @@ impl XContext {
 
 #[derive(Default)]
 struct Selection {
-	data: RwLock<Option<Vec<ClipboardDataX11>>>,
+	data: RwLock<Option<Arc<Vec<ClipboardDataX11>>>>,
 	/// Mutex around nothing to use with the below condvar.
 	mutex: Mutex<()>,
 	/// A condvar that is notified when the contents of this clipboard are changed.
@@ -192,11 +199,18 @@ struct Selection {
 }
 
 #[derive(Debug, Clone)]
-struct ClipboardDataX11 {
-	bytes: Vec<u8>,
+pub(super) struct ClipboardDataX11 {
+	pub(super) bytes: Vec<u8>,
 
 	/// The atom representing the format in which the data is encoded.
-	format: Atom,
+	pub(super) format: Atom,
+}
+
+/// What a program that asks for our clipboard gets.
+enum Answer {
+	Whole,
+	InParts,
+	Refusal,
 }
 
 /// The connection that receives one selection.
@@ -275,10 +289,13 @@ impl Inner {
 			.map_err(|e| into_unknown("failed to new atoms", e))?
 			.reply()
 			.map_err(|e| into_unknown("failed to reply", e))?;
+		// The rest is for the request itself.
+		let max_property_bytes = server.conn.maximum_request_bytes().saturating_sub(100);
 
 		Ok(Self {
 			server,
 			atoms,
+			max_property_bytes,
 			clipboard: Selection::default(),
 			primary: Selection::default(),
 			secondary: Selection::default(),
@@ -314,7 +331,7 @@ impl Inner {
 		// Just setting the data, and the `serve_requests` will take care of the rest.
 		let selection = self.selection_of(selection);
 		let mut data_guard = selection.data.write();
-		*data_guard = Some(data);
+		*data_guard = Some(Arc::new(data));
 
 		// Lock the mutex to both ensure that no wakers of `data_changed` can wake us between
 		// dropping the `data_guard` and calling `wait[_for]` and that we don't we wake other
@@ -511,80 +528,30 @@ impl Inner {
 		})
 	}
 
-	fn handle_selection_request(&self, event: SelectionRequestEvent) -> Result<()> {
+	/// Answers a program that asks for our clipboard. Returns whether it has everything now, which it
+	/// has not if the rest follows in parts.
+	fn handle_selection_request(
+		&self,
+		event: SelectionRequestEvent,
+		transfers: &mut Transfers,
+	) -> Result<bool> {
 		let selection = match self.kind_of(event.selection) {
 			Some(kind) => kind,
 			None => {
 				warn!("Received a selection request to a selection other than the CLIPBOARD, PRIMARY or SECONDARY. This is unexpected.");
-				return Ok(());
+				return Ok(false);
 			}
 		};
 
-		let success;
-		// we are asked for a list of supported conversion targets
-		if event.target == self.atoms.TARGETS {
-			trace!("Handling TARGETS, dst property is {}", self.atom_name_dbg(event.property));
-			let mut targets = Vec::with_capacity(10);
-			targets.push(self.atoms.TARGETS);
-			targets.push(self.atoms.SAVE_TARGETS);
-			let data = self.selection_of(selection).data.read();
-			if let Some(data_list) = &*data {
-				for data in data_list {
-					targets.push(data.format);
-					if data.format == self.atoms.UTF8_STRING {
-						// When we are storing a UTF8 string,
-						// add all equivalent formats to the supported targets
-						targets.push(self.atoms.UTF8_MIME_0);
-						targets.push(self.atoms.UTF8_MIME_1);
-					}
-				}
-			}
-			self.server
-				.conn
-				.change_property32(
-					PropMode::REPLACE,
-					event.requestor,
-					event.property,
-					// TODO: change to `AtomEnum::ATOM`
-					self.atoms.ATOM,
-					&targets,
-				)
-				.map_err(|e| into_unknown("failed to change property32", e))?;
-			self.server.conn.flush().map_err(|e| into_unknown("failed to flush conn", e))?;
-			success = true;
-		} else {
-			trace!("Handling request for (probably) the clipboard contents.");
-			let data = self.selection_of(selection).data.read();
-			if let Some(data_list) = &*data {
-				success = match data_list.iter().find(|d| d.format == event.target) {
-					Some(data) => {
-						self.server
-							.conn
-							.change_property8(
-								PropMode::REPLACE,
-								event.requestor,
-								event.property,
-								event.target,
-								&data.bytes,
-							)
-							.map_err(|e| into_unknown("failed to change property8", e))?;
-						self.server
-							.conn
-							.flush()
-							.map_err(|e| into_unknown("failed to flush conn", e))?;
-						true
-					}
-					None => false,
-				};
-			} else {
-				// This must mean that we lost ownership of the data
-				// since the other side requested the selection.
-				// Let's respond with the property set to none.
-				success = false;
-			}
+		let answer = self.write_answer(selection, &event, transfers);
+		if let Err(error) = &answer {
+			error!("Could not hand over {}: {error}", self.atom_name_dbg(event.target));
 		}
 		// on failure we notify the requester of it
-		let property = if success { event.property } else { AtomEnum::NONE.into() };
+		let property = match answer {
+			Ok(Answer::Whole | Answer::InParts) => event.property,
+			Ok(Answer::Refusal) | Err(_) => AtomEnum::NONE.into(),
+		};
 		// tell the requestor that we finished sending data
 		self.server
 			.conn
@@ -604,7 +571,148 @@ impl Inner {
 			)
 			.map_err(|e| into_unknown("failed to send event", e))?;
 
-		self.server.conn.flush().map_err(|e| into_unknown("failed to send flush", e))
+		self.server.conn.flush().map_err(|e| into_unknown("failed to send flush", e))?;
+		Ok(!matches!(answer, Ok(Answer::InParts)))
+	}
+
+	/// Writes what was asked for to the property of the requestor.
+	fn write_answer(
+		&self,
+		selection: LinuxClipboardKind,
+		event: &SelectionRequestEvent,
+		transfers: &mut Transfers,
+	) -> Result<Answer> {
+		// Without a clip we lost the ownership since the other side requested it.
+		let clip = self.selection_of(selection).data.read().clone();
+		// we are asked for a list of supported conversion targets
+		if event.target == self.atoms.TARGETS {
+			trace!("Handling TARGETS, dst property is {}", self.atom_name_dbg(event.property));
+			let mut targets = Vec::with_capacity(10);
+			targets.push(self.atoms.TARGETS);
+			targets.push(self.atoms.SAVE_TARGETS);
+			for data in clip.iter().flat_map(|clip| clip.iter()) {
+				targets.push(data.format);
+				if data.format == self.atoms.UTF8_STRING {
+					// When we are storing a UTF8 string,
+					// add all equivalent formats to the supported targets
+					targets.push(self.atoms.UTF8_MIME_0);
+					targets.push(self.atoms.UTF8_MIME_1);
+				}
+			}
+			self.server
+				.conn
+				.change_property32(
+					PropMode::REPLACE,
+					event.requestor,
+					event.property,
+					// TODO: change to `AtomEnum::ATOM`
+					self.atoms.ATOM,
+					&targets,
+				)
+				.map_err(|e| into_unknown("failed to change property32", e))?;
+			return Ok(Answer::Whole);
+		}
+
+		trace!("Handling request for (probably) the clipboard contents.");
+		let Some(clip) = clip else { return Ok(Answer::Refusal) };
+		let Some(index) = clip.iter().position(|data| data.format == event.target) else {
+			return Ok(Answer::Refusal);
+		};
+		let bytes = &clip[index].bytes;
+		if bytes.len() <= self.max_property_bytes {
+			self.server
+				.conn
+				.change_property8(
+					PropMode::REPLACE,
+					event.requestor,
+					event.property,
+					event.target,
+					bytes,
+				)
+				.map_err(|e| into_unknown("failed to change property8", e))?;
+			return Ok(Answer::Whole);
+		}
+
+		// The requestor deletes the property when it wants the next part, which we have to see.
+		self.watch(event.requestor, EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY)?;
+		let announced = [u32::try_from(bytes.len()).unwrap_or(u32::MAX)];
+		self.server
+			.conn
+			.change_property32(
+				PropMode::REPLACE,
+				event.requestor,
+				event.property,
+				self.atoms.INCR,
+				&announced,
+			)
+			.map_err(|e| into_unknown("failed to announce a transfer", e))?;
+		transfers.start(event.requestor, event.property, Item { clip, index }, Instant::now());
+		Ok(Answer::InParts)
+	}
+
+	/// Selects the events of another program's window.
+	fn watch(&self, window: Window, events: EventMask) -> Result<()> {
+		if window == self.server.win_id {
+			return Ok(());
+		}
+		self.server
+			.conn
+			.change_window_attributes(window, &ChangeWindowAttributesAux::new().event_mask(events))
+			.map_err(|e| into_unknown("failed to select events", e))?;
+		Ok(())
+	}
+
+	/// Writes the next part if the requestor of a transfer has read the one before. Returns whether
+	/// that was the last one.
+	fn continue_transfer(
+		&self,
+		event: PropertyNotifyEvent,
+		transfers: &mut Transfers,
+	) -> Result<bool> {
+		if event.state != Property::DELETE {
+			return Ok(false);
+		}
+		let Some(part) = transfers.next(event.window, event.atom, Instant::now()) else {
+			return Ok(false);
+		};
+		let is_last = part.range.is_empty();
+		let data = part.item.data();
+		self.server
+			.conn
+			.change_property8(
+				PropMode::REPLACE,
+				event.window,
+				event.atom,
+				data.format,
+				&data.bytes[part.range],
+			)
+			.map_err(|e| into_unknown("failed to write a part", e))?;
+		if is_last && !transfers.serves(event.window) {
+			self.watch(event.window, EventMask::NO_EVENT)?;
+		}
+		self.server.conn.flush().map_err(|e| into_unknown("failed to flush conn", e))?;
+		Ok(is_last)
+	}
+
+	/// The next event. Returns `None` after a moment without one, but only while a transfer runs.
+	fn next_event(&self, transfers: &mut Transfers) -> Result<Option<Event>> {
+		if transfers.is_empty() {
+			let event = self.server.conn.wait_for_event();
+			return event.map(Some).map_err(|e| into_unknown("failed to wait for event", e));
+		}
+		for window in transfers.expire(Instant::now()) {
+			warn!("A program stopped reading our clipboard before its end");
+			if !transfers.serves(window) {
+				self.watch(window, EventMask::NO_EVENT)?;
+				self.server.conn.flush().map_err(|e| into_unknown("failed to flush conn", e))?;
+			}
+		}
+		let event =
+			self.server.conn.poll_for_event().map_err(|e| into_unknown("failed to poll", e))?;
+		if event.is_none() {
+			std::thread::sleep(Duration::from_millis(1));
+		}
+		Ok(event)
 	}
 
 	fn ask_clipboard_manager_to_request_our_data(&self) -> Result<()> {
@@ -681,14 +789,16 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
 
 	let mut written = false;
 	let mut notified = false;
+	let mut transfers = Transfers::new(context.max_property_bytes);
 
 	loop {
-		match context
-			.server
-			.conn
-			.wait_for_event()
-			.map_err(|e| into_unknown("failed to wait for event", e))?
-		{
+		let Some(event) = context.next_event(&mut transfers)? else { continue };
+		// Whether a program has now read one of our items to its end.
+		let mut delivered = false;
+		match event {
+			Event::DestroyNotify(event) if event.window != context.server.win_id => {
+				transfers.forget(event.window);
+			}
 			Event::DestroyNotify(_) => {
 				// This window is being destroyed.
 				trace!("Clipboard server window is being destroyed x_x");
@@ -720,25 +830,20 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
 					context.atom_name_dbg(event.selection),
 					context.atom_name_dbg(event.target),
 				);
-				// Someone is requesting the clipboard content from us.
-				context
-					.handle_selection_request(event)
-					.map_err(|e| into_unknown("failed to handle selection request", e))?;
-
-				// if we are in the progress of saving to the clipboard manager
-				// make sure we save that we have finished writing
-				let handover_state = context.handover_state.lock();
-				if *handover_state == ManagerHandoverState::InProgress {
-					// Only set written, when the actual contents were written,
-					// not just a response to what TARGETS we have.
-					if event.target != context.atoms.TARGETS {
-						trace!("The contents were written to the clipboard manager.");
-						written = true;
-						// if we have written and notified, make sure to notify that we are done
-						if notified {
-							handover_finished(&context, handover_state);
-						}
-					}
+				// Someone is requesting the clipboard content from us. Nothing that goes wrong with one
+				// program may end this thread, or nobody could paste any more. If the connection is
+				// gone, waiting for the next event says so.
+				let is_content = event.target != context.atoms.TARGETS;
+				match context.handle_selection_request(event, &mut transfers) {
+					// Not just a response to what TARGETS we have.
+					Ok(whole) => delivered = whole && is_content,
+					Err(error) => error!("Could not answer a selection request: {error}"),
+				}
+			}
+			Event::PropertyNotify(event) => {
+				match context.continue_transfer(event, &mut transfers) {
+					Ok(is_last) => delivered = is_last,
+					Err(error) => error!("Could not go on with a transfer: {error}"),
 				}
 			}
 			Event::SelectionNotify(event) => {
@@ -772,6 +877,20 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
 			_event => {
 				// May be useful for debugging but nothing else really.
 				// trace!("Received unwanted event: {:?}", event);
+			}
+		}
+
+		// if we are in the progress of saving to the clipboard manager
+		// make sure we save that we have finished writing
+		if delivered {
+			let handover_state = context.handover_state.lock();
+			if *handover_state == ManagerHandoverState::InProgress {
+				trace!("The contents were written to the clipboard manager.");
+				written = true;
+				// if we have written and notified, make sure to notify that we are done
+				if notified {
+					handover_finished(&context, handover_state);
+				}
 			}
 		}
 	}

@@ -11126,7 +11126,8 @@ impl Connection {
             msgtype: "nook-nocancel-hasclose".to_owned(),
             title: "The update did not work".to_owned(),
             text: format!(
-                "RustDesk {failed} did not serve on this computer, so the version before it is back. \
+                "RustDesk {failed} did not work on this computer, so the version before it is back. \
+                 Whatever it was to repair is open again. \
                  The log says more: sudo journalctl -u rustdesk"
             ),
             ..Default::default()

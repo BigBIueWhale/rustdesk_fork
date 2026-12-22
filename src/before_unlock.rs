@@ -5,6 +5,7 @@
 //! controlled: no files, no clipboard, no sound and no calls.
 
 use hbb_common::{
+    bail,
     config::{Config, PermanentPasswordPrsRead},
     log,
     sodiumoxide::utils::memzero,
@@ -19,12 +20,37 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) const ONLY_CONTROL: &str = "This phone was restarted, and nobody has unlocked it yet. Until \
     then it can only be controlled. Connect with \"Control Remote Desktop\" and unlock it.";
+pub(crate) const NO_CALLS: &str = "This phone was restarted, and nobody has unlocked it yet. Until then \
+    there are no voice calls and no chat.";
 
 static IS_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Whether this process started before the first unlocking. It ends with that.
 pub(crate) fn is_active() -> bool {
     IS_ACTIVE.load(Ordering::Relaxed)
+}
+
+/// While this exists, a new password is stored. Until it is dropped, the phone cannot be reached before the
+/// first unlocking, so that a restart at any moment never brings the former password back.
+pub(crate) struct PasswordChange(());
+
+impl PasswordChange {
+    pub(crate) fn begin() -> ResultType<Self> {
+        let is_gone = scrap::android::call_application_password_changes()?;
+        let change = Self(());
+        if !is_gone {
+            bail!("the value of the former password could not be deleted");
+        }
+        Ok(change)
+    }
+}
+
+impl Drop for PasswordChange {
+    fn drop(&mut self) {
+        if let Err(error) = scrap::android::call_application_password_changed() {
+            log::error!("could not tell the app that the password has changed: {error}");
+        }
+    }
 }
 
 /// `value` is what `passwordValue` gave to Kotlin before the restart, or empty.

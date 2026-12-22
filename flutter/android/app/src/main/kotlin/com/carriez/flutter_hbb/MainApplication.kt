@@ -29,6 +29,10 @@ class MainApplication : Application() {
             startComplete()
         }
         ServiceKeeper.processStarted(this)
+        if (!BeforeUnlock.isActive) {
+            // The last process may have ended in the middle of a change.
+            BeforeUnlock.update(this)
+        }
     }
 
     private fun startComplete() {
@@ -45,7 +49,10 @@ class MainApplication : Application() {
     }
 
     @Keep
-    fun rustPasswordChanged() = BeforeUnlock.update(this)
+    fun rustPasswordChanges(): Boolean = BeforeUnlock.passwordChanges(this)
+
+    @Keep
+    fun rustPasswordChanged() = BeforeUnlock.passwordChanged(this)
 
     /**
      * After an uncaught exception Android first shows a dialog, and the app hangs until somebody

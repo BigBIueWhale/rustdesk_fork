@@ -502,8 +502,9 @@ paste in both directions, and receiving a folder and a file. Installing it over 
   used after 8 minutes, although Android lets an unused one expire after five; changes were visible after 0.2 to 0.8 seconds.
   The service was back 2 seconds after a kill or a first crash, and up to 3.5 minutes after a second one in a row.)
 - *Before the PIN.* After a restart the owner can control a phone that nobody has unlocked yet, and enter the PIN from afar.
-  Until then there is only remote control: no files, no clipboard, no sound and no calls. With the unlocking the program starts
-  anew, and the viewer connects again. (compiled, not used yet)
+  Until then there is only remote control: no files, no clipboard, no sound, no calls and no chat, and nothing is recorded. A
+  file transfer waits for the unlocking. With the unlocking the program starts anew, and the viewer connects again. (compiled,
+  not used yet)
 - *Shortcuts.* Ctrl with A, C, X and V work in the text fields of a controlled phone. (used on Android 14 and 16; on 11 and 12 read)
 - *A peer is the owner.* Whoever has proved the password may tap whatever he sees. A peer writes only to shared storage, not to
   the private files of the app.
@@ -561,7 +562,7 @@ only by the service. (read, tested on Linux)
 password proof needs that. Use a different password for each computer.
 
 A phone keeps a second copy of that value where its PIN does not protect it, wrapped with a key of the Android key store, so that
-it can be reached before anybody has unlocked it. It is deleted with Stop and is in no backup. Whoever can run programs of his
+it can be reached before anybody has unlocked it. It goes with Stop and before a new password is stored, and is in no backup. Whoever can run programs of his
 own with the rights of the app or of the system on a stolen phone gets it without the PIN. The page asks for a password of its own.
 
 **Open.**

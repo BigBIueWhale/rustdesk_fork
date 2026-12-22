@@ -38,8 +38,6 @@ pub mod terminal_service;
 cfg_if::cfg_if! {
 if #[cfg(not(target_os = "ios"))] {
 mod clipboard_service;
-#[cfg(target_os = "android")]
-pub use clipboard_service::is_clipboard_service_ok;
 #[cfg(target_os = "linux")]
 pub(crate) mod wayland;
 // R-X13 (§8): the uinput + rdp_input injection modules are EXCISED — Wayland uinput (the cross-uid
@@ -698,16 +696,27 @@ fn new_client_server() -> ServerPtr {
     };
     // The Android client-side server owns outgoing voice-call audio only. It has no
     // controlled MainService generation and therefore must not construct display/video workers.
-    server.add_service(Box::new(audio_service::new()));
+    server.add_service(Box::new(audio_service::new_for_viewer()));
     Arc::new(RwLock::new(server))
 }
 
 #[cfg(not(target_os = "android"))]
 fn new_client_server() -> ServerPtr {
-    new()
+    new_with_audio(audio_service::new_for_viewer())
 }
 
 pub fn new(#[cfg(target_os = "android")] android_generation: std::num::NonZeroU64) -> ServerPtr {
+    new_with_audio(
+        audio_service::new(),
+        #[cfg(target_os = "android")]
+        android_generation,
+    )
+}
+
+fn new_with_audio(
+    audio: GenericService,
+    #[cfg(target_os = "android")] android_generation: std::num::NonZeroU64,
+) -> ServerPtr {
     let mut server = Server {
         connections: HashMap::new(),
         services: HashMap::new(),
@@ -720,7 +729,7 @@ pub fn new(#[cfg(target_os = "android")] android_generation: std::num::NonZeroU6
         #[cfg(target_os = "android")]
         android_generation: Some(android_generation),
     };
-    server.add_service(Box::new(audio_service::new()));
+    server.add_service(Box::new(audio));
     #[cfg(not(target_os = "ios"))]
     {
         server.add_service(Box::new(display_service::new(

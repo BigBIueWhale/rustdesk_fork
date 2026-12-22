@@ -162,10 +162,6 @@ def validate(sources: Dict[str, str]) -> None:
             "guest-local read-only Android SDK projection",
         ),
         (
-            "source=$GRADLE_MAVEN_PROJECTION,target=/online/cargo-vendor/rustls-platform-verifier-android-0.1.1/maven,readonly,bind-recursive=disabled",
-            "guest-local read-only Android Maven projection",
-        ),
-        (
             '-- "$ONLINE_DIR/android-cmdline-tools.zip" "$GRADLE_SDK_PROJECTED_CMDLINE_ARCHIVE"',
             "guest-local projected SDK archive",
         ),
@@ -242,11 +238,8 @@ def validate(sources: Dict[str, str]) -> None:
         '        --mount "type=bind,source=$ONLINE_DIR,target=/online,readonly,'
         'bind-recursive=disabled" \\\n'
         '        --mount "type=bind,source=$GRADLE_SDK_PROJECTION,'
-        'target=/online/android-sdk,readonly,bind-recursive=disabled" \\\n'
-        '        --mount "type=bind,source=$GRADLE_MAVEN_PROJECTION,'
-        'target=/online/cargo-vendor/rustls-platform-verifier-android-0.1.1/'
-        'maven,readonly,bind-recursive=disabled"',
-        "nested guest-local JVM-input shadow mounts",
+        'target=/online/android-sdk,readonly,bind-recursive=disabled"',
+        "nested guest-local JVM-input shadow mount",
     )
     require_count(
         stage,
@@ -293,16 +286,6 @@ def validate(sources: Dict[str, str]) -> None:
         helper,
         'fail("Gradle producer output is not on guest-local storage")',
         "producer/output filesystem separation",
-    )
-    require(
-        helper,
-        'fail("Gradle Maven projection is not on guest-local storage")',
-        "Maven source/projection filesystem separation",
-    )
-    require(
-        helper,
-        'fail("Gradle Maven projection differs from its canonical source")',
-        "Maven projection content equality",
     )
     for token, label in (
         (

@@ -58,7 +58,8 @@ class PermanentPasswordMutationCoordinator {
     }
 
     final mutation = PermanentPasswordMutation._(
-      result: Future<PasswordMutationOutcome>.sync(() => writePassword(password)),
+      result:
+          Future<PasswordMutationOutcome>.sync(() => writePassword(password)),
     );
     mutation._claim(dialogOwner);
     _active = mutation;
@@ -231,6 +232,10 @@ class _PermanentPasswordDialogState extends State<PermanentPasswordDialog> {
         _confirmationError =
             '${_translate('Prompt')}: ${_translate("The confirmation is not identical.")}';
       });
+      return;
+    }
+    // Another app could make a person set a password that it knows. Removing one needs no question.
+    if (isAndroid && (!await mayGrantAfterTouch() || !mounted)) {
       return;
     }
     await _write(password);

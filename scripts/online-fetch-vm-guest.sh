@@ -282,7 +282,7 @@ case "$REQUEST" in
     --maintenance-discover-gradle-dependencies|\
     --maintenance-stage-flutter-engine-sources|\
     --flutter-peer-archives|--fixed-archives|\
-    __full__|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--libvpx-distfiles|--wix-nuget-packages|--dart-audit-inputs|--maintenance-discover-osv-pub-database|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|--maintenance-stage-vcpkg-x64-android|\
+    __full__|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--dart-audit-inputs|--maintenance-discover-osv-pub-database|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|--maintenance-stage-vcpkg-arm64-android|--maintenance-stage-vcpkg-x64-android|\
     --maintenance-build-deb-builder-bootstrap-candidate|\
     --maintenance-acquire-verifier-media-kernel|\
     --maintenance-build-android-builder-bootstrap-candidate|\
@@ -312,6 +312,7 @@ case "$REQUEST" in
     --maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|\
     --maintenance-reproduce-vcpkg-x64|\
     --maintenance-reproduce-vcpkg-x64-android|\
+    --maintenance-reproduce-vcpkg-arm64-android|\
     --maintenance-write-online-closure|\
     --verify-offline-inputs|--debian-systemd-smoke-image|__authority_smoke__) ;;
     *) fail 'guest acquisition request is not one supported closed operation' ;;

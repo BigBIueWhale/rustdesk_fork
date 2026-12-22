@@ -32,8 +32,6 @@ required-features = ["linux-whiteboard-lifecycle-probe"]
 [features]
 inline = []
 cli = []
-use_samplerate = ["samplerate"]
-use_rubato = ["rubato"]
 use_dasp = ["dasp"]
 flutter = ["flutter_rust_bridge", "dart-sys"]
 # Native Windows-only integration probe. The pre-build gate enables it for a same-image
@@ -89,8 +87,6 @@ repng = "0.2"
 parity-tokio-ipc = { git = "https://github.com/rustdesk-org/parity-tokio-ipc" }
 magnum-opus = { git = "https://github.com/rustdesk-org/magnum-opus" }
 dasp = { version = "0.11", features = ["signal", "interpolate-linear", "interpolate"], optional = true }
-rubato = { version = "0.12", optional = true }
-samplerate = { version = "0.2", optional = true }
 uuid = { version = "1.3", features = ["v4"] }
 clap = "4.2"
 rpassword = "7.2"
@@ -100,7 +96,6 @@ flutter_rust_bridge = { version = "=1.80", features = ["uuid"], optional = true}
 dart-sys = { version = "=4.1.5", optional = true }
 errno = "0.3"
 rdev = { git = "https://github.com/rustdesk-org/rdev" }
-url = { version = "2.3", features = ["serde"] }
 hex = "0.4"
 chrono = "0.4"
 fon = "0.6"
@@ -125,8 +120,7 @@ sys-locale = "0.3"
 enigo = { path = "libs/enigo", features = [ "with_serde" ] }
 clipboard = { path = "libs/clipboard" }
 ctrlc = { version = "3.2", features = ["termination"] }
-# arboard = { version = "3.4", features = ["wayland-data-control"] }
-arboard = { git = "https://github.com/rustdesk-org/arboard", features = ["wayland-data-control"] }
+arboard = { path = "libs/arboard", features = ["wayland-data-control"] }
 clipboard-master = { git = "https://github.com/rustdesk-org/clipboard-master" }
 portable-pty = { path = "libs/portable_pty" }
 
@@ -235,10 +229,11 @@ jni = "0.21"
 android-wakelock = { git = "https://github.com/rustdesk-org/android-wakelock" }
 
 [workspace]
-members = ["libs/scrap", "libs/hbb_common", "libs/enigo", "libs/clipboard", "libs/portable", "libs/portable_pty", "libs/pake", "libs/cpace_it", "libs/config_it", "libs/surface_it", "libs/compress_it", "libs/libxdo-sys-stub", "libs/video_qos_it", "libs/protobuf", "libs/protobuf_it"]
+members = ["libs/scrap", "libs/hbb_common", "libs/enigo", "libs/clipboard", "libs/portable", "libs/portable_pty", "libs/pake", "libs/cpace_it", "libs/config_it", "libs/surface_it", "libs/compress_it", "libs/libsodium-sys", "libs/libxdo-sys-stub", "libs/video_qos_it", "libs/protobuf", "libs/protobuf_it"]
 exclude = ["vdi/host"]
 
 [patch.crates-io]
+libsodium-sys = { path = "libs/libsodium-sys" }
 libxdo-sys = { path = "libs/libxdo-sys-stub" }
 protobuf = { path = "libs/protobuf" }
 
@@ -252,7 +247,6 @@ os-version = "0.2"
 
 [dev-dependencies]
 ringbuf = "0.3"
-hound = "3.5"
 docopt = "1.1"
 plist = "1.6.1"
 
@@ -260,7 +254,7 @@ plist = "1.6.1"
 name = "RustDesk"
 identifier = "com.carriez.rustdesk"
 icon = ["res/32x32.png", "res/128x128.png", "res/128x128@2x.png"]
-osx_minimum_system_version = "10.14"
+osx_minimum_system_version = "12.0"
 
 #https://github.com/johnthagen/min-sized-rust
 [profile.release]

@@ -179,6 +179,9 @@ export LIBCLANG_PATH="$LLVM_ROOT/lib"
 export ANDROID_NDK_HOME=/online/android-ndk
 # bindgen (scrap) must parse the NDK android sysroot, not the host glibc headers.
 export BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot --target=$ANDROID_CLANG_TARGET"
+# Only the development images may link their system libsodium (libs/libsodium-sys).
+[ -z "${SODIUM_USE_PKG_CONFIG+x}" ] \
+    || { echo "[FATAL] a release build must link the pinned libsodium" >&2; exit 1; }
 export VCPKG_ROOT="$ANDROID_VCPKG_ROOT"
 export ANDROID_SDK_ROOT="$ANDROID_BUILD_SDK" ANDROID_HOME="$ANDROID_BUILD_SDK"
 # Build-time CARGO_HOME (do NOT clobber the tracked /src/.cargo/config.toml).
@@ -189,7 +192,7 @@ export REAL_FLUTTER="$TC/flutter/bin/flutter"
 SHIM=/tmp/flutter-shim; mkdir -p "$SHIM"
 cp /src/scripts/flutter-offline-shim.sh "$SHIM/flutter"; chmod +x "$SHIM/flutter"
 export PATH="$SHIM:$TC/r/bin:/online/cargo-ndk-tool/bin:$TC/flutter/bin:/online/frb-tool/bin:$CARGO_HOME/bin:$PATH"
-# Vendored, offline cargo (gradle also shells out to `cargo metadata`).
+# Vendored, offline cargo.
 printf '[net]\noffline = true\n' > "$CARGO_HOME/config.toml"
 sed "s#directory = .*#directory = \"/online/cargo-vendor\"#" \
     /online/cargo-vendor-config.toml >> "$CARGO_HOME/config.toml"

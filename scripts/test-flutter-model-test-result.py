@@ -341,7 +341,7 @@ class ResultTests(unittest.TestCase):
         self.assertEqual(self.parse(self.events("floating-position"), "floating-position"), (2, 23))
         self.assertEqual(self.parse(self.events("clipboard-keystrokes"), "clipboard-keystrokes"), (1, 12))
         self.assertEqual(self.parse(self.events("file-search"), "file-search"), (1, 12))
-        self.assertEqual(self.parse(self.events("file-navigation"), "file-navigation"), (7, 125))
+        self.assertEqual(self.parse(self.events("file-navigation"), "file-navigation"), (8, 132))
         self.assertEqual(self.parse(self.events("terminal-output"), "terminal-output"), (2, 37))
         self.assertEqual(self.parse(self.events("settings-navigation"), "settings-navigation"), (1, 94))
         self.assertEqual(self.parse(self.events("settings-sidebar"), "settings-sidebar"), (1, 6))

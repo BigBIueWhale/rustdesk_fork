@@ -5,9 +5,9 @@
 # missing offline inputs fail provisioning. Per-build guests are disposable no-NIC overlays.
 #
 # Pinned set (pins.env): Rust 1.75 (MSVC), Flutter 3.47.9 (windows), LLVM 15.0.6 (windows),
-# VS Build Tools (MSVC + Win SDK), vcpkg @120deac3, Git. The vcpkg x64-windows natives are
-# warmed against res/vcpkg; the WiX v4 NuGet closure is staged on the per-build OFFLINE media
-# by scripts/online-fetch.sh and consumed by scripts/build-windows.ps1.
+# VS Build Tools (MSVC + Win SDK), vcpkg @120deac3, Git. The native libraries and the WiX v4
+# NuGet closure are not part of it: scripts/build-windows.ps1 takes their pinned archives from the
+# per-build OFFLINE media.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 function Log($m) { Write-Host "[guest-setup] $m" }
@@ -40,7 +40,7 @@ $tc = (Get-PSDrive -PSProvider FileSystem |
        Select-Object -First 1).Root
 if (-not $tc) { Die 'toolchains CD not found (no drive has flutter-windows-3.47.9.zip)' }
 Log "toolchains media: $tc"
-$win = Join-Path $tc 'win'          # the captured installers (Git, rust-msvc.msi, rustup)
+$win = Join-Path $tc 'win'          # the captured installers (Git, rust-msvc.msi)
 
 # --- Git -------------------------------------------------------------------------------------
 Log 'installing Git'
@@ -134,81 +134,6 @@ Invoke-SetupProcess -FilePath 'C:\Windows\System32\tar.exe' `
 Rename-Item 'C:\vcpkg-120deac3062162151622ca4860575a33844ba10b' 'C:\vcpkg'
 Invoke-SetupProcess -FilePath 'C:\vcpkg\bootstrap-vcpkg.bat' -ArgumentList '-disableMetrics'
 
-# --- verified vcpkg offline inputs ------------------------------------------------------------
-# Custom RustDesk overlay sources and libvpx's Windows helper tools come from the same hash-pinned
-# online capture used by the other target builders. All ports must resolve from staged downloads
-# in the no-NIC guest; both custom codecs consume the exact local capture and every libvpx
-# acquisition helper is pre-seeded into VCPKG_DOWNLOADS.
-$src = (Get-PSDrive -PSProvider FileSystem |
-        Where-Object { Test-Path (Join-Path $_.Root 'res\vcpkg') } | Select-Object -First 1).Root
-if (-not $src) { Die 'PROVISION media not found (no drive has res\vcpkg); refusing an incomplete native warm' }
-$ports = Join-Path $src 'res\vcpkg'
-$distfilesMedia = Join-Path $tc 'vcpkg-distfiles'
-if (-not (Test-Path -LiteralPath $distfilesMedia -PathType Container)) {
-    Die 'toolchains media lacks the verified vcpkg-distfiles directory'
-}
-$distfiles = 'C:\vcpkg-distfiles'
-$downloads = 'C:\vcpkg-build-downloads'
-foreach ($directory in @($distfiles, $downloads)) {
-    if (Test-Path -LiteralPath $directory) { Remove-Item -LiteralPath $directory -Recurse -Force }
-    New-Item -ItemType Directory -Path $directory | Out-Null
-}
-$distfileSpecs = @(
-    @('libvpx-v1.15.2.tar.gz', '824fe8719e4115ec359ae0642f5e1cea051d458f09eb8c24d60858cf082f66e411215e23228173ab154044bafbdfbb2d93b589bb726f55b233939b91f928aae0'),
-    @('libvpx-d5f35ac8d93cba7f7a3f7ddb8f9dc8bd28f785e1.patch', '2980e0504e207047d55e6c98dcc55c2a3c06315b4ec04d59c42d786657e03ba0e1c73a0718ac6635990aac25fc642b204a1d56e13501ce2bd9625996ad0310d8'),
-    @('libyuv-0faf8dd0e004520a61a603a4d2996d5ecc80dc3f.tar.gz', 'be6b343ab6c62e8f2d1571fedf25f5facbf7cd7fe8e1cc4949dab7549ad15f962c91ea43bf567785e54382d7689514f6b66d61bd56b3f38ba54ef51c5fd0da9b')
-)
-foreach ($spec in $distfileSpecs) {
-    $name = $spec[0]
-    $expectedHash = $spec[1]
-    $source = Join-Path $distfilesMedia $name
-    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { Die "verified vcpkg distfile is missing: $name" }
-    if ((Get-FileHash -LiteralPath $source -Algorithm SHA512).Hash.ToLowerInvariant() -ne $expectedHash) {
-        Die "verified vcpkg distfile SHA512 mismatch: $name"
-    }
-    Copy-Item -LiteralPath $source -Destination (Join-Path $distfiles $name)
-    Copy-Item -LiteralPath $source -Destination (Join-Path $downloads $name)
-}
-$nativeKeySource = Join-Path $distfilesMedia 'libvpx-native-key.txt'
-if (-not (Test-Path -LiteralPath $nativeKeySource -PathType Leaf)) { Die 'libvpx native key is missing' }
-$nativeKey = (Get-Content -LiteralPath $nativeKeySource -Raw).Trim()
-if ($nativeKey -notmatch '^[0-9a-f]{64}$') { Die "libvpx native key is malformed: $nativeKey" }
-Copy-Item -LiteralPath $nativeKeySource -Destination (Join-Path $distfiles 'libvpx-native-key.txt')
-
-$toolManifest = Join-Path $ports 'libvpx\windows-tools.sha512'
-$toolMedia = Join-Path $distfilesMedia 'windows-tools'
-$toolEntries = Get-Content -LiteralPath $toolManifest | Where-Object { $_ -notmatch '^\s*$' }
-if ($toolEntries.Count -ne 32) { Die "libvpx Windows tool manifest must contain exactly 32 entries, found $($toolEntries.Count)" }
-foreach ($entry in $toolEntries) {
-    $toolMatch = [regex]::Match($entry, '^([0-9a-f]{128})  ([A-Za-z0-9._~+-]+)$')
-    if (-not $toolMatch.Success) { Die "malformed libvpx Windows tool manifest entry: $entry" }
-    $toolHash = $toolMatch.Groups[1].Value
-    $toolName = $toolMatch.Groups[2].Value
-    $toolSource = Join-Path $toolMedia $toolName
-    if (-not (Test-Path -LiteralPath $toolSource -PathType Leaf)) { Die "offline libvpx build tool missing: $toolName" }
-    if ((Get-FileHash -LiteralPath $toolSource -Algorithm SHA512).Hash.ToLowerInvariant() -ne $toolHash) {
-        Die "offline libvpx build tool SHA512 mismatch: $toolName"
-    }
-    $cacheName = $toolName
-    if ($toolName -ceq 'mingw-w64-x86_64-pkgconf-1~2.4.3-1-any.pkg.tar.zst') {
-        $cacheName = "msys2-$toolName"
-    } elseif ($toolName -ceq '7zr.exe') {
-        $cacheName = "$($toolHash.Substring(0, 8))-$toolName"
-    }
-    Copy-Item -LiteralPath $toolSource -Destination (Join-Path $downloads $cacheName)
-}
-$env:RUSTDESK_VCPKG_DISTFILES_DIR = $distfiles
-# The libyuv port compiles with clang-cl. vcpkg searches LLVMInstallDir before every other source, but
-# clears it from the build environment unless it is named here. This guest cannot download a compiler.
-foreach ($compiler in @('C:\Program Files\LLVM\bin\clang.exe', 'C:\Program Files\LLVM\bin\clang-cl.exe')) {
-    if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) { Die "the LLVM installer did not provide $compiler" }
-}
-$env:LLVMInstallDir = 'C:\Program Files\LLVM'
-$env:VCPKG_KEEP_ENV_VARS = 'RUSTDESK_VCPKG_DISTFILES_DIR;LLVMInstallDir'
-$env:VCPKG_BINARY_SOURCES = 'clear'
-$env:VCPKG_DOWNLOADS = $downloads
-Log 'verified and staged the offline libvpx/libyuv acquisition closure'
-
 # --- machine PATH + env (so build-windows.ps1's Preflight version asserts pass) ---------------
 Log 'setting machine PATH + env'
 $llvmBin = 'C:\Program Files\LLVM\bin'
@@ -218,14 +143,6 @@ $cur = [Environment]::GetEnvironmentVariable('Path','Machine')
 [Environment]::SetEnvironmentVariable('Path', ($cur + ';' + ($add -join ';')), 'Machine')
 [Environment]::SetEnvironmentVariable('LIBCLANG_PATH', $llvmBin, 'Machine')
 [Environment]::SetEnvironmentVariable('VCPKG_ROOT', 'C:\vcpkg', 'Machine')
-
-# --- vcpkg sec3.2 x64-windows natives -- warm them into the golden (the per-build is --network=none) ----
-Log "building the vcpkg x64-windows-static natives (overlay-ports $ports) -- slow (~30-60min)"
-Invoke-SetupProcess -FilePath 'C:\vcpkg\vcpkg.exe' -ArgumentList 'install',"--overlay-ports=$ports",'--triplet','x64-windows-static','libvpx','libyuv','opus','libjpeg-turbo','cpu-features'
-# WiX NuGet is intentionally per-build media, not golden-template state:
-# scripts/build-windows.ps1 verifies the signed packages in
-# OFFLINE\wix-nuget-packages and restores them into a fresh writable
-# NUGET_PACKAGES directory.
 
 # --- per-build harness: persistent auto-login + an interactive logon task that runs run-build.ps1 ----
 # A per-build is a throwaway CoW clone of this golden + a BUILD CD (the repo's run-build.ps1) + an OUTPUT

@@ -289,6 +289,107 @@ void main() {
     expect(state.observedRunning, isFalse);
   });
 
+  test('Android port status names the cause while the service runs', () {
+    final state = AndroidServiceUiState();
+    String status() => state.portStatus(passwordSet: true);
+
+    expect(state.ended, isTrue);
+    expect(status(), contains('the service is not running'));
+    expect(state.portStatus(passwordSet: false), contains('no permanent password'));
+
+    state.observeRunning(true);
+    expect(state.ended, isFalse);
+    final causes = {
+      'opening': 'about to open',
+      'open': 'is open for connections',
+      'no-password': 'no permanent password',
+      'password-unreadable': 'cannot be read',
+      'port-in-use': 'another app uses it',
+      'bind-failed:Permission denied (os error 13)': 'Android refused',
+      'closing': 'earlier connections are still ending',
+      'unreleased': 'has not been released yet',
+    };
+    causes.forEach((listener, text) {
+      expect(state.observeListener(listener), isTrue);
+      expect(state.observeListener(listener), isFalse);
+      expect(status(), contains(text));
+      expect(state.portOpen, listener == 'open');
+      expect(state.portError,
+          listener.startsWith('bind-failed') ? 'Permission denied (os error 13)' : '');
+      expect(state.needsAttention, isFalse);
+    });
+  });
+
+  test('Android Stop ends only when nothing of the service is left', () async {
+    final state = AndroidServiceUiState();
+    state.observeRunning(true);
+    state.observeListener('open');
+
+    var ended = false;
+    final dispatched = Completer<void>();
+    final stop = state.runStop(() async {
+      final whenEnded = state.whenEnded.then((_) => ended = true);
+      dispatched.complete();
+      await whenEnded;
+    });
+    await dispatched.future;
+    expect(state.portStatus(passwordSet: true), contains('is stopping'));
+
+    // The service is gone, but its listener is not.
+    state.observeRunning(false);
+    await Future<void>.delayed(Duration.zero);
+    expect(ended, isFalse);
+    expect(state.ended, isFalse);
+    expect(state.needsAttention, isFalse);
+    state.observeListener('stopped');
+    expect(await stop, isTrue);
+    expect(ended, isTrue);
+    expect(state.needsAttention, isFalse);
+  });
+
+  test('Android names what a Stop left behind and offers it again', () async {
+    final state = AndroidServiceUiState();
+    state.observeRunning(true);
+    state.observeListener('open');
+    state.observeRunning(false);
+
+    expect(await state.runStop(() async {}), isTrue);
+    expect(state.ended, isFalse);
+    expect(state.needsAttention, isTrue);
+    expect(state.portStatus(passwordSet: true), contains('still open'));
+    const left = {
+      'closing': 'connections of the service are still ending',
+      'unreleased': 'no connection is left',
+      'port-in-use': 'can still open it',
+      'no-password': 'can still open it',
+      'bind-failed:Permission denied (os error 13)': 'can still open it',
+    };
+    left.forEach((listener, text) {
+      state.observeListener(listener);
+      expect(state.ended, isFalse);
+      expect(state.needsAttention, isTrue);
+      expect(state.portStatus(passwordSet: true), contains(text));
+    });
+    state.observeListener('stopped');
+    expect(state.needsAttention, isFalse);
+  });
+
+  test('Android keeps the failure of a service until the next one runs', () {
+    final state = AndroidServiceUiState();
+    state.observeRunning(true);
+    state.observeListener('stopped');
+    expect(state.observeFailure(), isTrue);
+    expect(state.observeFailure(), isFalse);
+    // The running service is reported again before it ends.
+    expect(state.observeRunning(true), isFalse);
+    state.observeRunning(false);
+    expect(state.needsAttention, isTrue);
+    expect(state.portStatus(passwordSet: true), contains('could not accept'));
+    state.observeRunning(true);
+    state.observeRunning(false);
+    expect(state.needsAttention, isFalse);
+  });
+
   test('Android running service without capture requests MediaProjection', () {
     final state = AndroidServiceUiState();
 

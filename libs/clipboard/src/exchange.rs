@@ -1,0 +1,517 @@
+//! What one file-clipboard connection may ask of this computer, and what it may answer.
+//!
+//! Every connection's route owns one exchange, so all of it ends with the route. A peer reads only
+//! files this computer announced to that connection, and answers only what this computer asked of
+//! that connection. A message outside those two rules has no effect.
+
+use crate::{ClipboardFile, CliprdrError};
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
+
+/// The files behind an announcement. On Windows the C code holds them, one list per connection.
+#[cfg(feature = "unix-file-copy-paste")]
+pub(crate) type AnnouncedFiles = crate::platform::unix::serv_files::SharedFileList;
+#[cfg(not(feature = "unix-file-copy-paste"))]
+pub(crate) type AnnouncedFiles = ();
+
+pub(crate) const FILE_GROUP_DESCRIPTOR_FORMAT: &str = "FileGroupDescriptorW";
+pub(crate) const FILE_CONTENTS_FORMAT: &str = "FileContents";
+
+const RESPONSE_OK: i32 = 1;
+const RESPONSE_FAIL: i32 = 2;
+const FILE_CONTENTS_SIZE: i32 = 1;
+const FILE_CONTENTS_SIZE_BYTES: usize = std::mem::size_of::<u64>();
+
+/// The longest any local paste waits for its answer.
+const RESPONSE_DEADLINE: Duration = Duration::from_secs(30);
+/// How long the late answer to an abandoned file list request is still expected.
+const LATE_ANSWER_WINDOW: Duration = Duration::from_secs(30);
+/// Local pastes read one block at a time, so more than this only accumulates after timeouts.
+const MAX_OUTSTANDING_REQUESTS: usize = 64;
+
+struct Announcement {
+    descriptor_format_id: i32,
+    files: AnnouncedFiles,
+}
+
+struct ContentsRequest {
+    stream_id: i32,
+    max_bytes: usize,
+    exact: bool,
+    deadline: Instant,
+}
+
+#[derive(Default)]
+pub(crate) struct FileClipboardExchange {
+    /// The files this connection was last told about.
+    announced: Option<Announcement>,
+    /// The announced list this connection was last sent. Content requests carry only an index into
+    /// it, so it outlives a newer announcement until the peer asks for that one.
+    served: Option<AnnouncedFiles>,
+    /// Deadlines, in the order sent. A list answer carries no identity, but answers come in order, so
+    /// an abandoned request stays here for a while to take its own late answer.
+    list_requests: VecDeque<Instant>,
+    /// An abandoned request took an answer while a live one was waiting. A peer may never answer a
+    /// request, so if the live one then runs out too, the answer was most likely its own.
+    list_answer_in_doubt: bool,
+    contents_requests: VecDeque<ContentsRequest>,
+}
+
+pub(crate) fn descriptor_format_id(format_list: &[(i32, String)]) -> Option<i32> {
+    format_list
+        .iter()
+        .find(|(_, name)| name == FILE_GROUP_DESCRIPTOR_FORMAT)
+        .map(|(id, _)| *id)
+}
+
+fn refused(description: &str) -> CliprdrError {
+    CliprdrError::InvalidRequest {
+        description: description.to_owned(),
+    }
+}
+
+fn push_bounded<T>(queue: &mut VecDeque<T>, value: T) {
+    if queue.len() == MAX_OUTSTANDING_REQUESTS {
+        queue.pop_front();
+    }
+    queue.push_back(value);
+}
+
+impl FileClipboardExchange {
+    pub(crate) fn announce(&mut self, descriptor_format_id: i32, files: AnnouncedFiles) {
+        self.announced = Some(Announcement {
+            descriptor_format_id,
+            files,
+        });
+    }
+
+    /// The announced list is being sent, so from now on the peer may read the files in it.
+    pub(crate) fn serve(&mut self) -> Option<AnnouncedFiles> {
+        self.served = self
+            .announced
+            .as_ref()
+            .map(|announced| announced.files.clone());
+        self.served.clone()
+    }
+
+    /// The local clipboard moved on and this connection was not told, so what it was told before
+    /// no longer describes anything it may read.
+    pub(crate) fn retire_announcement(&mut self) {
+        self.announced = None;
+        self.served = None;
+    }
+
+    /// Ends the exchange while its connection continues. Returns whether a local paste was waiting.
+    pub(crate) fn retire(&mut self) -> bool {
+        let now = Instant::now();
+        let waiting = self.list_request_is_live(now)
+            || self
+                .contents_requests
+                .iter()
+                .any(|request| request.deadline > now);
+        self.retire_announcement();
+        for deadline in &mut self.list_requests {
+            *deadline = now.min(*deadline);
+        }
+        // A request cut short here says nothing about whose answer was taken.
+        self.list_answer_in_doubt = false;
+        self.contents_requests.clear();
+        waiting
+    }
+
+    /// A recorded list request is being dropped instead of sent, so nothing will answer it. The
+    /// entries differ only in their deadlines, so the newest can stand for it.
+    pub(crate) fn forget_unsent_list_request(&mut self) {
+        self.list_requests.pop_back();
+    }
+
+    fn list_request_is_live(&self, now: Instant) -> bool {
+        self.list_requests.iter().any(|deadline| *deadline > now)
+    }
+
+    /// Drops the list requests that no answer is expected for any more.
+    fn expire_list_requests(&mut self, now: Instant) {
+        self.list_requests
+            .retain(|deadline| *deadline + LATE_ANSWER_WINDOW > now);
+        if self.list_answer_in_doubt && !self.list_request_is_live(now) {
+            self.list_requests.clear();
+            self.list_answer_in_doubt = false;
+        }
+    }
+
+    /// Records what this computer is about to send, before the peer can answer it.
+    pub(crate) fn record_local(&mut self, message: &ClipboardFile) {
+        match message {
+            // Unix announcements carry the files themselves and go through `announce`.
+            #[cfg(not(feature = "unix-file-copy-paste"))]
+            ClipboardFile::FormatList { format_list } => match descriptor_format_id(format_list) {
+                Some(descriptor_format_id) => self.announce(descriptor_format_id, ()),
+                None => self.retire_announcement(),
+            },
+            // The C code answers through here, and with success only once its list is complete.
+            ClipboardFile::FormatDataResponse {
+                msg_flags: RESPONSE_OK,
+                ..
+            } => {
+                self.serve();
+            }
+            ClipboardFile::FormatDataRequest { .. } => {
+                let now = Instant::now();
+                self.expire_list_requests(now);
+                push_bounded(&mut self.list_requests, now + RESPONSE_DEADLINE);
+            }
+            ClipboardFile::FileContentsRequest {
+                stream_id,
+                dw_flags,
+                cb_requested,
+                ..
+            } => {
+                let exact = *dw_flags == FILE_CONTENTS_SIZE;
+                push_bounded(
+                    &mut self.contents_requests,
+                    ContentsRequest {
+                        stream_id: *stream_id,
+                        max_bytes: if exact {
+                            FILE_CONTENTS_SIZE_BYTES
+                        } else {
+                            usize::try_from(*cb_requested).unwrap_or(0)
+                        },
+                        exact,
+                        deadline: Instant::now() + RESPONSE_DEADLINE,
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// Admits one message from the peer, consuming the request it answers.
+    pub(crate) fn admit(&mut self, message: &ClipboardFile) -> Result<(), CliprdrError> {
+        match message {
+            ClipboardFile::MonitorReady
+            | ClipboardFile::FormatList { .. }
+            | ClipboardFile::FormatListResponse { .. }
+            | ClipboardFile::TryEmpty => Ok(()),
+            ClipboardFile::FormatDataRequest {
+                requested_format_id,
+            } => {
+                // Whatever this fetch returns replaces the previous list, even if it fails.
+                self.served = None;
+                self.announced
+                    .as_ref()
+                    .filter(|announced| announced.descriptor_format_id == *requested_format_id)
+                    .map(|_| ())
+                    .ok_or_else(|| refused("no such file list was announced to this connection"))
+            }
+            ClipboardFile::FileContentsRequest { .. } => self
+                .served
+                .as_ref()
+                .map(|_| ())
+                .ok_or_else(|| refused("this connection was not sent an announced file list")),
+            ClipboardFile::FormatDataResponse { .. } => {
+                let now = Instant::now();
+                self.expire_list_requests(now);
+                match self.list_requests.pop_front() {
+                    Some(deadline) if deadline > now => {
+                        self.list_answer_in_doubt = false;
+                        Ok(())
+                    }
+                    Some(_) => {
+                        self.list_answer_in_doubt = self.list_request_is_live(now);
+                        Err(refused("the file list answers an abandoned request"))
+                    }
+                    None => Err(refused("no file list was requested from this connection")),
+                }
+            }
+            ClipboardFile::FileContentsResponse {
+                msg_flags,
+                stream_id,
+                requested_data,
+            } => {
+                let now = Instant::now();
+                self.contents_requests
+                    .retain(|request| request.deadline > now);
+                let request = self
+                    .contents_requests
+                    .iter()
+                    .position(|request| request.stream_id == *stream_id)
+                    .and_then(|index| self.contents_requests.remove(index))
+                    .ok_or_else(|| refused("no such file contents were requested"))?;
+                let length = requested_data.len();
+                // The native side reads only the low half of the flags, so nothing but an exact
+                // failure is exempt.
+                if *msg_flags != RESPONSE_FAIL
+                    && (length > request.max_bytes
+                        || (request.exact && length != request.max_bytes))
+                {
+                    return Err(refused("the file contents do not match the requested size"));
+                }
+                Ok(())
+            }
+            ClipboardFile::NotifyCallback { .. } | ClipboardFile::Files { .. } => {
+                Err(refused("local file-clipboard message received from a peer"))
+            }
+        }
+    }
+
+    #[cfg(feature = "unix-file-copy-paste")]
+    pub(crate) fn served_files(&self) -> Option<AnnouncedFiles> {
+        self.served.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn contents_request(stream_id: i32, dw_flags: i32, cb_requested: i32) -> ClipboardFile {
+        ClipboardFile::FileContentsRequest {
+            stream_id,
+            list_index: 0,
+            dw_flags,
+            n_position_low: 0,
+            n_position_high: 0,
+            cb_requested,
+            have_clip_data_id: false,
+            clip_data_id: 0,
+        }
+    }
+
+    fn contents(stream_id: i32, length: usize) -> ClipboardFile {
+        ClipboardFile::FileContentsResponse {
+            msg_flags: RESPONSE_OK,
+            stream_id,
+            requested_data: vec![0; length],
+        }
+    }
+
+    const LIST: ClipboardFile = ClipboardFile::FormatDataResponse {
+        msg_flags: RESPONSE_OK,
+        format_data: Vec::new(),
+    };
+
+    #[test]
+    fn unsolicited_answers_are_refused_and_each_request_admits_one() {
+        let mut exchange = FileClipboardExchange::default();
+        assert!(exchange.admit(&LIST).is_err());
+        assert!(exchange.admit(&contents(5, 1)).is_err());
+
+        exchange.record_local(&ClipboardFile::FormatDataRequest {
+            requested_format_id: 1,
+        });
+        assert!(exchange.admit(&LIST).is_ok());
+        assert!(exchange.admit(&LIST).is_err());
+
+        exchange.record_local(&contents_request(5, 2, 4));
+        assert!(exchange.admit(&contents(6, 4)).is_err());
+        assert!(exchange.admit(&contents(5, 4)).is_ok());
+        assert!(exchange.admit(&contents(5, 4)).is_err());
+    }
+
+    #[test]
+    fn contents_must_fit_the_request_they_answer() {
+        let mut exchange = FileClipboardExchange::default();
+        exchange.record_local(&contents_request(1, 2, 4));
+        assert!(exchange.admit(&contents(1, 5)).is_err());
+        assert!(
+            exchange.admit(&contents(1, 4)).is_err(),
+            "a refused answer is spent"
+        );
+
+        // 0x10001 is success to the native side, which keeps the low 16 bits.
+        for msg_flags in [0, RESPONSE_OK, 0x10001, 0x10002, -1] {
+            exchange.record_local(&contents_request(4, 2, 4));
+            assert!(
+                exchange
+                    .admit(&ClipboardFile::FileContentsResponse {
+                        msg_flags,
+                        stream_id: 4,
+                        requested_data: vec![0; 5],
+                    })
+                    .is_err(),
+                "{msg_flags:#x}"
+            );
+        }
+
+        for (length, admitted) in [(1, false), (8, true), (9, false)] {
+            exchange.record_local(&contents_request(2, FILE_CONTENTS_SIZE, 8));
+            assert_eq!(exchange.admit(&contents(2, length)).is_ok(), admitted);
+        }
+        exchange.record_local(&contents_request(3, 2, 4));
+        assert!(exchange
+            .admit(&ClipboardFile::FileContentsResponse {
+                msg_flags: RESPONSE_FAIL,
+                stream_id: 3,
+                requested_data: Vec::new(),
+            })
+            .is_ok());
+    }
+
+    #[test]
+    fn requests_need_an_announcement_to_this_connection() {
+        let mut exchange = FileClipboardExchange::default();
+        for requested_format_id in [13, 49334] {
+            assert!(exchange
+                .admit(&ClipboardFile::FormatDataRequest {
+                    requested_format_id
+                })
+                .is_err());
+        }
+        assert!(exchange.admit(&contents_request(1, 2, 4)).is_err());
+    }
+
+    #[test]
+    fn retirement_spends_outstanding_requests() {
+        let mut exchange = FileClipboardExchange::default();
+        assert!(!exchange.retire());
+        exchange.record_local(&contents_request(1, 2, 4));
+        assert!(exchange.retire());
+        assert!(exchange.admit(&contents(1, 4)).is_err());
+    }
+
+    const REQUEST: ClipboardFile = ClipboardFile::FormatDataRequest {
+        requested_format_id: 1,
+    };
+
+    #[test]
+    fn a_late_list_is_not_taken_for_the_next_one() {
+        let mut exchange = FileClipboardExchange::default();
+        exchange.record_local(&REQUEST);
+        assert!(exchange.retire(), "the first paste was waiting");
+        exchange.record_local(&REQUEST);
+        assert!(exchange.admit(&LIST).is_err(), "it answers the first paste");
+        assert!(exchange.admit(&LIST).is_ok());
+
+        // A request that is never answered is forgotten after a while.
+        exchange.record_local(&REQUEST);
+        exchange.list_requests[0] = Instant::now() - LATE_ANSWER_WINDOW;
+        exchange.record_local(&REQUEST);
+        assert!(exchange.admit(&LIST).is_ok());
+
+        // Until then it takes the answer to the second paste, but not the one to the third.
+        exchange.record_local(&REQUEST);
+        run_out(&mut exchange);
+        exchange.record_local(&REQUEST);
+        assert!(exchange.admit(&LIST).is_err(), "it may be a late answer");
+        run_out(&mut exchange);
+        exchange.record_local(&REQUEST);
+        assert!(exchange.admit(&LIST).is_ok());
+        assert!(exchange.admit(&LIST).is_err());
+
+        // A peer that is only slow answers both, and neither answer is the third paste's.
+        exchange.record_local(&REQUEST);
+        run_out(&mut exchange);
+        exchange.record_local(&REQUEST);
+        assert!(exchange.admit(&LIST).is_err());
+        run_out(&mut exchange);
+        assert!(exchange.admit(&LIST).is_err());
+        exchange.record_local(&REQUEST);
+        assert!(exchange.admit(&LIST).is_ok());
+
+        // A second paste that was cut short is no sign that the first will stay unanswered.
+        exchange.record_local(&REQUEST);
+        exchange.retire();
+        exchange.record_local(&REQUEST);
+        assert!(exchange.admit(&LIST).is_err());
+        exchange.retire();
+        exchange.record_local(&REQUEST);
+        assert!(
+            exchange.admit(&LIST).is_err(),
+            "it answers the second paste"
+        );
+        assert!(exchange.admit(&LIST).is_ok());
+
+        // A request that was never sent takes no answer.
+        exchange.record_local(&REQUEST);
+        assert!(exchange.retire());
+        exchange.forget_unsent_list_request();
+        exchange.record_local(&REQUEST);
+        assert!(exchange.admit(&LIST).is_ok());
+    }
+
+    /// Every outstanding list request reaches its deadline.
+    fn run_out(exchange: &mut FileClipboardExchange) {
+        let now = Instant::now();
+        for deadline in &mut exchange.list_requests {
+            *deadline = now.min(*deadline);
+        }
+    }
+
+    #[cfg(feature = "unix-file-copy-paste")]
+    fn copy_files(exchange: &mut FileClipboardExchange) {
+        let file = std::env::current_exe().unwrap();
+        let files = [file.to_string_lossy().into_owned()];
+        exchange.announce(
+            1,
+            crate::platform::unix::serv_files::list_local_files(&files).unwrap(),
+        );
+    }
+
+    #[cfg(not(feature = "unix-file-copy-paste"))]
+    fn copy_files(exchange: &mut FileClipboardExchange) {
+        exchange.record_local(&ClipboardFile::FormatList {
+            format_list: vec![(1, FILE_GROUP_DESCRIPTOR_FORMAT.to_owned())],
+        });
+    }
+
+    /// The Windows order: a request can be admitted and then fail in the C code, so only the list
+    /// that goes out makes its files readable.
+    #[test]
+    fn contents_need_a_list_that_was_really_sent() {
+        let mut exchange = FileClipboardExchange::default();
+        let read = contents_request(1, 2, 4);
+        copy_files(&mut exchange);
+        assert!(exchange.admit(&REQUEST).is_ok());
+        assert!(exchange.admit(&read).is_err(), "nothing was sent yet");
+        exchange.record_local(&LIST);
+        assert!(exchange.admit(&read).is_ok());
+
+        exchange.retire();
+        assert!(exchange.admit(&read).is_err());
+        copy_files(&mut exchange);
+        assert!(exchange.admit(&REQUEST).is_ok());
+        exchange.record_local(&ClipboardFile::FormatDataResponse {
+            msg_flags: RESPONSE_FAIL,
+            format_data: Vec::new(),
+        });
+        assert!(exchange.admit(&read).is_err());
+
+        exchange.record_local(&LIST);
+        assert!(exchange.admit(&read).is_ok());
+        assert!(exchange.admit(&REQUEST).is_ok());
+        assert!(
+            exchange.admit(&read).is_err(),
+            "a new fetch replaces the old list"
+        );
+    }
+
+    #[test]
+    fn outstanding_requests_are_bounded_and_keep_the_newest() {
+        let mut exchange = FileClipboardExchange::default();
+        for stream_id in 0..=MAX_OUTSTANDING_REQUESTS as i32 {
+            exchange.record_local(&contents_request(stream_id, 2, 1));
+        }
+        assert_eq!(exchange.contents_requests.len(), MAX_OUTSTANDING_REQUESTS);
+        assert!(exchange.admit(&contents(0, 1)).is_err());
+        assert!(exchange
+            .admit(&contents(MAX_OUTSTANDING_REQUESTS as i32, 1))
+            .is_ok());
+    }
+
+    #[test]
+    fn local_only_messages_are_never_admitted_from_a_peer() {
+        let mut exchange = FileClipboardExchange::default();
+        assert!(exchange
+            .admit(&ClipboardFile::Files { files: Vec::new() })
+            .is_err());
+        assert!(exchange
+            .admit(&ClipboardFile::NotifyCallback {
+                r#type: String::new(),
+                title: String::new(),
+                text: String::new(),
+            })
+            .is_err());
+    }
+}

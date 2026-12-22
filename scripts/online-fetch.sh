@@ -21,9 +21,8 @@
 # daemons; build-* remains networkless and each creating transaction owns
 # its exact terminal cleanup.
 #
-# R-B12 requires each first pin be established by an audited, dual-sourced
-# bootstrap (publisher hash/signature cross-checked) and recorded in pins.env
-# BEFORE this script is allowed to fetch it. The fixed-archive transaction
+# R-B12 requires each first pin to be audited, and recorded in pins.env with its
+# provenance and class, BEFORE this script may fetch it. The fixed-archive transaction
 # rejects SHA_PENDING, wrong lengths, and wrong digests before publication.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -244,11 +243,13 @@ readonly FIXED_ARCHIVE_HELPER="$SCRIPT_DIR/online-fixed-archive-output.py"
 readonly OSV_PUB_DISCOVERY_HELPER="$SCRIPT_DIR/discover-osv-pub-database.py"
 readonly ANDROID_EMULATOR_DISCOVERY_HELPER="$SCRIPT_DIR/discover-android-emulator-inputs.py"
 readonly RUST_ANDROID_X86_DISCOVERY_HELPER="$SCRIPT_DIR/discover-rust-android-x86-input.py"
-readonly LIBVPX_LOCAL_OUTPUT_HELPER="$SCRIPT_DIR/online-libvpx-local-output.py"
 readonly CARGO_VENDOR_OUTPUT_HELPER="$SCRIPT_DIR/online-cargo-vendor-output.py"
 readonly WINDOWS_ENGINE_OUTPUT_HELPER="$SCRIPT_DIR/online-windows-engine-output.py"
 readonly FLUTTER_PUB_CACHE_OUTPUT_HELPER="$SCRIPT_DIR/online-flutter-pub-cache-output.py"
 readonly WIX_NUGET_RETIRE_HELPER="$SCRIPT_DIR/online-wix-nuget-retire.py"
+readonly VS_LAYOUT_HELPER="$SCRIPT_DIR/windows-vs-layout.py"
+readonly VS_LAYOUT_MANIFEST="$SCRIPT_DIR/windows-vs-layout.tsv"
+readonly VS_LAYOUT_RECORD="$SCRIPT_DIR/windows-vs-layout-record.tsv"
 readonly VCPKG_NATIVE_PRODUCER="$SCRIPT_DIR/build-vcpkg-native-output.sh"
 readonly RETIRED_ONLINE_INPUT_ROOT="$ONLINE_STATE_ROOT/retired"
 readonly ONLINE_CANDIDATE_ROOT="$ONLINE_STATE_ROOT/candidates"
@@ -559,6 +560,34 @@ readonly -a WIX_NUGET_FIXED_ARCHIVE_ARGS=(
     "$SIZE_WIX_NUGET_UTIL"
     "$SHA256_WIX_NUGET_UTIL"
     "api.nuget.org"
+)
+# Type-checking the Windows code on Linux needs the standard library of the Windows target.
+readonly -a WINDOWS_CHECK_FIXED_ARCHIVE_ARGS=(
+    --entry
+    "rust-std-${RUST_VERSION}-x86_64-pc-windows-msvc.tar.xz"
+    "https://static.rust-lang.org/dist/2023-12-28/rust-std-${RUST_VERSION}.0-x86_64-pc-windows-msvc.tar.xz"
+    "$SIZE_RUST_STD_WINDOWS_1_75"
+    "$SHA256_RUST_STD_WINDOWS_1_75"
+    "static.rust-lang.org"
+)
+# A golden Windows image needs this program and the Build Tools layout below.
+readonly -a WINDOWS_GOLDEN_FIXED_ARCHIVE_ARGS=(
+    --entry
+    "win/vcpkg.exe"
+    "https://github.com/microsoft/vcpkg-tool/releases/download/${VCPKG_TOOL_VERSION}/vcpkg.exe"
+    "$SIZE_VCPKG_TOOL_WINDOWS"
+    "$SHA256_VCPKG_TOOL_WINDOWS"
+    "github.com,release-assets.githubusercontent.com,objects.githubusercontent.com"
+)
+# windows-vs-layout.py makes this archive from the files that windows-vs-layout.tsv lists. The URL
+# only records where that list came from.
+readonly -a WINDOWS_VS_LAYOUT_ARGS=(
+    --entry
+    "vs-buildtools.layout.tar"
+    "$VS_BUILDTOOLS_CATALOG_URL"
+    "$SIZE_VS_BUILDTOOLS"
+    "$SHA256_VS_BUILDTOOLS"
+    "download.visualstudio.microsoft.com"
 )
 declare -a VCPKG_FIXED_ARCHIVE_ARGS=()
 declare -a FLUTTER_PEER_FIXED_ARCHIVE_ARGS=()
@@ -1224,8 +1253,6 @@ libvpx_live_native_key() {
         printf 'VCPKG_BASELINE=%s\n' "$VCPKG_BASELINE"
         printf 'LIBVPX_SOURCE_REF=%s\n' "$LIBVPX_SOURCE_REF"
         printf 'SHA512_LIBVPX_SOURCE=%s\n' "$SHA512_LIBVPX_SOURCE"
-        printf 'LIBVPX_FIX_COMMIT=%s\n' "$LIBVPX_FIX_COMMIT"
-        printf 'SHA512_LIBVPX_PATCH=%s\n' "$SHA512_LIBVPX_PATCH"
         cd "$REPO_ROOT"
         find res/vcpkg/libvpx -type f -print | LC_ALL=C sort | while IFS= read -r file; do
             sha256sum "$file"
@@ -1235,12 +1262,7 @@ libvpx_live_native_key() {
 
 LIBVPX_SOURCE_AUTHORITY_COMMIT=""
 LIBVPX_SOURCE_AUTHORITY_TREE=""
-LIBVPX_SOURCE_AUTHORITY_BLOB=""
 LIBVPX_SOURCE_AUTHORITY_NATIVE_KEY=""
-LIBVPX_SOURCE_AUTHORITY_ROOT=""
-LIBVPX_SOURCE_AUTHORITY_PATCH=""
-LIBVPX_SOURCE_AUTHORITY_ROOT_ID=""
-LIBVPX_SOURCE_AUTHORITY_PATCH_ID=""
 
 libvpx_native_key_for_commit() {
     local commit="$1" inventory entry metadata mode type object file digest count=0
@@ -1255,8 +1277,6 @@ libvpx_native_key_for_commit() {
         printf 'VCPKG_BASELINE=%s\n' "$VCPKG_BASELINE"
         printf 'LIBVPX_SOURCE_REF=%s\n' "$LIBVPX_SOURCE_REF"
         printf 'SHA512_LIBVPX_SOURCE=%s\n' "$SHA512_LIBVPX_SOURCE"
-        printf 'LIBVPX_FIX_COMMIT=%s\n' "$LIBVPX_FIX_COMMIT"
-        printf 'SHA512_LIBVPX_PATCH=%s\n' "$SHA512_LIBVPX_PATCH"
         while IFS= read -r -d '' entry; do
             metadata="${entry%%$'\t'*}"
             file="${entry#*$'\t'}"
@@ -1279,76 +1299,8 @@ libvpx_native_key_for_commit() {
     ) | /usr/bin/sha256sum | /usr/bin/awk '{print $1}'
 }
 
-verify_libvpx_private_source_authority() {
-    local phase="$1" directory current
-    [ "$LIBVPX_SOURCE_AUTHORITY_ROOT" = "$ONLINE_FETCH_TMP/libvpx-source-authority" ] \
-        && [ "$LIBVPX_SOURCE_AUTHORITY_PATCH" \
-             = "$LIBVPX_SOURCE_AUTHORITY_ROOT/res/vcpkg/libvpx/0005-cve-2026-1861.patch" ] \
-        || { echo "[FATAL] $phase: private libvpx source paths changed" >&2; return 1; }
-    for directory in \
-        "$LIBVPX_SOURCE_AUTHORITY_ROOT" \
-        "$LIBVPX_SOURCE_AUTHORITY_ROOT/res" \
-        "$LIBVPX_SOURCE_AUTHORITY_ROOT/res/vcpkg" \
-        "$LIBVPX_SOURCE_AUTHORITY_ROOT/res/vcpkg/libvpx"
-    do
-        [ -d "$directory" ] && [ ! -L "$directory" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$directory")" \
-                 = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:500" ] \
-            || { echo "[FATAL] $phase: private libvpx source directory changed" >&2; return 1; }
-    done
-    [ "$(/usr/bin/stat -c '%d:%i' -- "$LIBVPX_SOURCE_AUTHORITY_ROOT")" \
-       = "$LIBVPX_SOURCE_AUTHORITY_ROOT_ID" ] \
-        || { echo "[FATAL] $phase: private libvpx source root identity changed" >&2; return 1; }
-    [ -f "$LIBVPX_SOURCE_AUTHORITY_PATCH" ] && [ ! -L "$LIBVPX_SOURCE_AUTHORITY_PATCH" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$LIBVPX_SOURCE_AUTHORITY_PATCH")" \
-             = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:400:1" ] \
-        && [ "$(/usr/bin/stat -c '%d:%i' -- "$LIBVPX_SOURCE_AUTHORITY_PATCH")" \
-             = "$LIBVPX_SOURCE_AUTHORITY_PATCH_ID" ] \
-        || { echo "[FATAL] $phase: private libvpx patch metadata changed" >&2; return 1; }
-    current="$(
-        online_source_git hash-object --no-filters -- "$LIBVPX_SOURCE_AUTHORITY_PATCH"
-    )" || { echo "[FATAL] $phase: cannot hash the private libvpx patch" >&2; return 1; }
-    [ "$current" = "$LIBVPX_SOURCE_AUTHORITY_BLOB" ] \
-        || { echo "[FATAL] $phase: private libvpx patch differs from its committed blob" >&2; return 1; }
-    current="$(
-        /usr/bin/sha512sum "$LIBVPX_SOURCE_AUTHORITY_PATCH" | /usr/bin/awk '{print $1}'
-    )" || { echo "[FATAL] $phase: cannot digest the private libvpx patch" >&2; return 1; }
-    [ "$current" = "$SHA512_LIBVPX_PATCH" ] \
-        || { echo "[FATAL] $phase: private libvpx patch differs from its SHA-512 pin" >&2; return 1; }
-}
-
-materialize_libvpx_private_source_authority() {
-    LIBVPX_SOURCE_AUTHORITY_ROOT="$ONLINE_FETCH_TMP/libvpx-source-authority"
-    LIBVPX_SOURCE_AUTHORITY_PATCH="$LIBVPX_SOURCE_AUTHORITY_ROOT/res/vcpkg/libvpx/0005-cve-2026-1861.patch"
-    [ ! -e "$LIBVPX_SOURCE_AUTHORITY_ROOT" ] && [ ! -L "$LIBVPX_SOURCE_AUTHORITY_ROOT" ] \
-        || die "private libvpx source authority already exists"
-    (
-        umask 077
-        /usr/bin/mkdir -p "$LIBVPX_SOURCE_AUTHORITY_ROOT/res/vcpkg/libvpx"
-    ) || die "cannot create the private libvpx source authority"
-    (
-        set -o noclobber
-        online_source_git cat-file blob "$LIBVPX_SOURCE_AUTHORITY_BLOB" \
-            >"$LIBVPX_SOURCE_AUTHORITY_PATCH"
-    ) || die "cannot exclusively materialize the committed libvpx patch blob"
-    /usr/bin/chmod 0400 "$LIBVPX_SOURCE_AUTHORITY_PATCH"
-    /usr/bin/chmod 0500 \
-        "$LIBVPX_SOURCE_AUTHORITY_ROOT/res/vcpkg/libvpx" \
-        "$LIBVPX_SOURCE_AUTHORITY_ROOT/res/vcpkg" \
-        "$LIBVPX_SOURCE_AUTHORITY_ROOT/res" \
-        "$LIBVPX_SOURCE_AUTHORITY_ROOT"
-    LIBVPX_SOURCE_AUTHORITY_ROOT_ID="$(
-        /usr/bin/stat -c '%d:%i' -- "$LIBVPX_SOURCE_AUTHORITY_ROOT"
-    )"
-    LIBVPX_SOURCE_AUTHORITY_PATCH_ID="$(
-        /usr/bin/stat -c '%d:%i' -- "$LIBVPX_SOURCE_AUTHORITY_PATCH"
-    )"
-    verify_libvpx_private_source_authority "after private libvpx source materialization" \
-        || die "cannot establish the private libvpx source authority"
-}
-
 prepare_libvpx_source_authority() {
-    local entry metadata mode type blob path current_key
+    local current_key
     [ -z "$LIBVPX_SOURCE_AUTHORITY_COMMIT" ] \
         || die "libvpx source authority was initialized more than once"
     LIBVPX_SOURCE_AUTHORITY_COMMIT="$(
@@ -1361,26 +1313,8 @@ prepare_libvpx_source_authority() {
         || die "committed libvpx source identity is malformed"
     [[ "$LIBVPX_SOURCE_AUTHORITY_TREE" =~ ^[0-9a-f]{40}$|^[0-9a-f]{64}$ ]] \
         || die "committed libvpx source tree identity is malformed"
-    verify_clean_live_checkout_state "before committed libvpx local publication" \
-        || die "libvpx local publication requires one clean canonical committed source tree"
-    entry="$(
-        online_source_git ls-tree --full-tree "$LIBVPX_SOURCE_AUTHORITY_COMMIT" \
-            -- res/vcpkg/libvpx/0005-cve-2026-1861.patch
-    )" || die "cannot resolve the committed libvpx security patch"
-    [ "$(printf '%s\n' "$entry" | /usr/bin/wc -l)" -eq 1 ] \
-        || die "committed libvpx security patch has ambiguous Git state"
-    metadata="${entry%%$'\t'*}"
-    path="${entry#*$'\t'}"
-    read -r mode type blob <<<"$metadata"
-    [ "$mode" = 100644 ] && [ "$type" = blob ] \
-        && [ "$path" = res/vcpkg/libvpx/0005-cve-2026-1861.patch ] \
-        || die "committed libvpx security patch is not one ordinary tracked blob"
-    [ "$(
-        online_source_git hash-object --no-filters -- \
-            res/vcpkg/libvpx/0005-cve-2026-1861.patch
-    )" = "$blob" ] \
-        || die "live libvpx security patch differs from its committed blob"
-    LIBVPX_SOURCE_AUTHORITY_BLOB="$blob"
+    verify_clean_live_checkout_state "before native port use" \
+        || die "native ports require one clean canonical committed source tree"
     LIBVPX_SOURCE_AUTHORITY_NATIVE_KEY="$(
         libvpx_native_key_for_commit "$LIBVPX_SOURCE_AUTHORITY_COMMIT"
     )" || die "cannot derive the committed libvpx native-input key"
@@ -1388,14 +1322,12 @@ prepare_libvpx_source_authority() {
         || die "cannot derive the live libvpx native-input key"
     [ "$current_key" = "$LIBVPX_SOURCE_AUTHORITY_NATIVE_KEY" ] \
         || die "live libvpx inputs differ from the committed native-input authority"
-    materialize_libvpx_private_source_authority
 }
 
 verify_libvpx_source_authority() {
-    local phase="$1" current entry metadata mode type blob path current_key status=0
+    local phase="$1" current current_key status=0
     if [ -z "$LIBVPX_SOURCE_AUTHORITY_COMMIT" ] \
        || [ -z "$LIBVPX_SOURCE_AUTHORITY_TREE" ] \
-       || [ -z "$LIBVPX_SOURCE_AUTHORITY_BLOB" ] \
        || [ -z "$LIBVPX_SOURCE_AUTHORITY_NATIVE_KEY" ]; then
         echo "[FATAL] $phase: committed libvpx source authority is uninitialized" >&2
         return 1
@@ -1420,36 +1352,7 @@ verify_libvpx_source_authority() {
         echo "[FATAL] $phase: cannot re-resolve source tree" >&2
         status=1
     fi
-    if entry="$(
-        online_source_git ls-tree --full-tree "$LIBVPX_SOURCE_AUTHORITY_COMMIT" \
-            -- res/vcpkg/libvpx/0005-cve-2026-1861.patch
-    )"; then
-        metadata="${entry%%$'\t'*}"
-        path="${entry#*$'\t'}"
-        read -r mode type blob <<<"$metadata"
-        if [ "$mode" != 100644 ] || [ "$type" != blob ] \
-           || [ "$blob" != "$LIBVPX_SOURCE_AUTHORITY_BLOB" ] \
-           || [ "$path" != res/vcpkg/libvpx/0005-cve-2026-1861.patch ]; then
-            echo "[FATAL] $phase: committed libvpx patch identity changed" >&2
-            status=1
-        fi
-    else
-        echo "[FATAL] $phase: cannot re-resolve committed libvpx patch" >&2
-        status=1
-    fi
     if ! verify_clean_live_checkout_state "$phase"; then
-        status=1
-    fi
-    if current="$(
-        online_source_git hash-object --no-filters -- \
-            res/vcpkg/libvpx/0005-cve-2026-1861.patch
-    )"; then
-        [ "$current" = "$LIBVPX_SOURCE_AUTHORITY_BLOB" ] || {
-            echo "[FATAL] $phase: live libvpx patch differs from its committed blob" >&2
-            status=1
-        }
-    else
-        echo "[FATAL] $phase: cannot hash the live libvpx patch" >&2
         status=1
     fi
     if current_key="$(libvpx_live_native_key)"; then
@@ -1471,17 +1374,10 @@ libvpx_native_key() {
 }
 
 vcpkg_native_output_key() {
-    local kind="$1" builder="$2" ports unexpected_overlay
+    local kind="$1" builder="$2" unexpected_overlay
     case "$kind" in
-        x64-linux)
-            ports="libvpx libyuv opus"
-            ;;
-        arm64-android|x64-android)
-            ports="libvpx libyuv opus oboe"
-            ;;
-        *)
-            die "unsupported vcpkg native output kind: $kind"
-            ;;
+        x64-linux | arm64-android | x64-android) ;;
+        *) die "unsupported vcpkg native output kind: $kind" ;;
     esac
     [ -d "$REPO_ROOT/res/vcpkg" ] && [ ! -L "$REPO_ROOT/res/vcpkg" ] \
         || die "vcpkg overlay root is not one real directory"
@@ -1494,14 +1390,15 @@ vcpkg_native_output_key() {
     (
         printf 'FORMAT=rustdesk-vcpkg-native-output-v1\n'
         printf 'KIND=%s\n' "$kind"
-        printf 'PORTS=%s\n' "$ports"
         printf 'BUILDER=%s\n' "$builder"
+        printf 'SHA256_PRODUCER=%s\n' "$(sha256sum "$VCPKG_NATIVE_PRODUCER" | cut -d' ' -f1)"
         printf 'VCPKG_BASELINE=%s\n' "$VCPKG_BASELINE"
         printf 'SHA256_VCPKG=%s\n' "$SHA256_VCPKG_120DEAC3"
         printf 'LIBVPX_NATIVE_KEY=%s\n' "$(libvpx_native_key)"
         printf 'LIBYUV_COMMIT=%s\n' "$LIBYUV_COMMIT"
         printf 'SHA512_LIBYUV=%s\n' "$SHA512_LIBYUV"
         if [[ "$kind" = *-android ]]; then
+            printf 'ANDROID_NDK_API=%s\n' "$ANDROID_NDK_API"
             printf 'ANDROID_NDK_VERSION=%s\n' "$ANDROID_NDK_VERSION"
             printf 'SHA256_ANDROID_NDK=%s\n' "$SHA256_ANDROID_NDK_R28C"
         fi
@@ -1519,30 +1416,20 @@ vcpkg_native_output_key() {
     ) | sha256sum | awk '{print $1}'
 }
 
-require_libvpx_distfiles() {
-    local dir="$ONLINE_DIR/vcpkg-distfiles"
-    verify_libvpx_source_authority "before libvpx distfile consumption" \
-        || die "committed libvpx source authority changed before consumption"
-    verify_libvpx_private_source_authority "before libvpx distfile consumption" \
-        || die "private libvpx source authority changed before consumption"
-    [ -f "$dir/libvpx-${LIBVPX_SOURCE_REF}.tar.gz" ] \
-        && [ ! -L "$dir/libvpx-${LIBVPX_SOURCE_REF}.tar.gz" ] \
-        || die "libvpx source capture missing — stage_vcpkg_distfiles must run first"
-    [ "$(sha512sum "$dir/libvpx-${LIBVPX_SOURCE_REF}.tar.gz" | awk '{print $1}')" \
-       = "$SHA512_LIBVPX_SOURCE" ] \
-        || die "libvpx source capture SHA512 mismatch"
-    /usr/bin/python3 -I -S "$LIBVPX_LOCAL_OUTPUT_HELPER" check \
-        --online "$ONLINE_DIR" \
-        --source-root "$LIBVPX_SOURCE_AUTHORITY_ROOT" \
-        --source-patch "$LIBVPX_SOURCE_AUTHORITY_PATCH" \
-        --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-        --fix-commit "$LIBVPX_FIX_COMMIT" \
-        --patch-sha512 "$SHA512_LIBVPX_PATCH" \
-        --native-key "$(libvpx_native_key)" \
-        --source-commit "$LIBVPX_SOURCE_AUTHORITY_COMMIT" \
-        --source-tree "$LIBVPX_SOURCE_AUTHORITY_TREE" \
-        --source-blob "$LIBVPX_SOURCE_AUTHORITY_BLOB" \
-        || die "libvpx committed patch/native-key publication is incomplete or unsafe"
+require_vcpkg_port_archives() {
+    local dir="$ONLINE_DIR/vcpkg-distfiles" name expected
+    verify_libvpx_source_authority "before native port source consumption" \
+        || die "committed native port source changed before consumption"
+    while read -r name expected; do
+        [ -f "$dir/$name" ] && [ ! -L "$dir/$name" ] \
+            || die "native port source capture is missing: $name; run --vcpkg-distfiles first"
+        [ "$(sha512sum "$dir/$name" | awk '{print $1}')" = "$expected" ] \
+            || die "native port source capture SHA512 mismatch: $name"
+    done <<EOF
+libsodium-${LIBSODIUM_VERSION}.tar.gz $SHA512_LIBSODIUM_SOURCE
+libvpx-${LIBVPX_SOURCE_REF}.tar.gz $SHA512_LIBVPX_SOURCE
+opus-v${OPUS_VERSION}.tar.gz $SHA512_OPUS_SOURCE
+EOF
 }
 
 require_libyuv_distfile() {
@@ -1861,8 +1748,9 @@ vendor_cargo() {
 # descriptor-relative no-clobber publication. The admitted manifests are the
 # fourteen toolchain/installer archives, the exact seven-archive Android build
 # projection, the two Dart-audit rebuild inputs, the vcpkg/Xvfb/AT-SPI full-peer
-# projection, six signed WiX packages, 33 vcpkg source/tool distfiles, and the
-# one dated Debian systemd image.
+# projection, six signed WiX packages, 35 vcpkg source/tool distfiles, the
+# Windows target's standard library, the vcpkg program and the Build Tools
+# layout for Windows, and the one dated Debian systemd image.
 load_flutter_peer_fixed_archive_manifest() {
     local name size digest url extra host manifest_sha256 count=0
     local atspi_manifest_sha256 atspi_count=0
@@ -1964,7 +1852,9 @@ load_vcpkg_fixed_archive_manifest() {
             && [ -n "$url" ] && [ -n "$hosts" ] && [ -z "$extra" ] \
             || die "vcpkg fixed-archive acquisition manifest has a malformed record"
         case "$name" in
-            "vcpkg-distfiles/libvpx-${LIBVPX_SOURCE_REF}.tar.gz")
+            "vcpkg-distfiles/libsodium-${LIBSODIUM_VERSION}.tar.gz" \
+            | "vcpkg-distfiles/libvpx-${LIBVPX_SOURCE_REF}.tar.gz" \
+            | "vcpkg-distfiles/opus-v${OPUS_VERSION}.tar.gz")
                 ;;
             vcpkg-distfiles/windows-tools/*)
                 tool_name="${name#vcpkg-distfiles/windows-tools/}"
@@ -1979,8 +1869,8 @@ load_vcpkg_fixed_archive_manifest() {
         VCPKG_FIXED_ARCHIVE_ARGS+=(--entry "$name" "$url" "$size" "$digest" "$hosts")
         count=$((count + 1))
     done <"$VCPKG_FIXED_ARCHIVE_MANIFEST"
-    [ "$count" -eq 33 ] \
-        || die "vcpkg fixed-archive acquisition manifest must contain exactly 33 records"
+    [ "$count" -eq 35 ] \
+        || die "vcpkg fixed-archive acquisition manifest must contain exactly 35 records"
     while read -r tool_hash tool_name tool_extra; do
         [ -n "$tool_hash" ] && [ -n "$tool_name" ] && [ -z "$tool_extra" ] \
             || die "libvpx Windows tool manifest has a malformed record"
@@ -2016,6 +1906,9 @@ archive_bundle_tool() {
         systemd) archive_args=("${SYSTEMD_SMOKE_IMAGE_ARGS[@]}") ;;
         toolchain) archive_args=("${FIXED_ARCHIVE_ARGS[@]}") ;;
         vcpkg) archive_args=("${VCPKG_FIXED_ARCHIVE_ARGS[@]}") ;;
+        windows-check) archive_args=("${WINDOWS_CHECK_FIXED_ARCHIVE_ARGS[@]}") ;;
+        windows-golden) archive_args=("${WINDOWS_GOLDEN_FIXED_ARCHIVE_ARGS[@]}") ;;
+        windows-vs-layout) archive_args=("${WINDOWS_VS_LAYOUT_ARGS[@]}") ;;
         wix) archive_args=("${WIX_NUGET_FIXED_ARCHIVE_ARGS[@]}") ;;
         *) die "unknown fixed-archive bundle kind: $kind" ;;
     esac
@@ -2111,6 +2004,16 @@ stage_archive_bundle() {
                     | /usr/bin/sha256sum -c -
                 /bin/chmod 0400 "$output"
             ' || producer_status=$?
+    elif [ "$kind" = windows-vs-layout ]; then
+        online_docker_run_archive_acquisition \
+            --mount "type=bind,source=$VS_LAYOUT_HELPER,target=/authority/windows-vs-layout.py,readonly" \
+            --mount "type=bind,source=$VS_LAYOUT_MANIFEST,target=/authority/windows-vs-layout.tsv,readonly" \
+            --mount "type=bind,source=$staging/output,target=/outputs" \
+            "$(online_fetch_builder_runtime_ref "$builder")" \
+            /usr/bin/python3 -I -S /authority/windows-vs-layout.py acquire \
+                --manifest /authority/windows-vs-layout.tsv \
+                --output /outputs/vs-buildtools.layout.tar \
+            || producer_status=$?
     else
         online_docker_run_archive_acquisition \
             --mount "type=bind,source=$FIXED_ARCHIVE_HELPER,target=/online-fixed-archive-output.py,readonly" \
@@ -2145,6 +2048,22 @@ stage_archive_bundle() {
 stage_fixed_archives() {
     stage_archive_bundle toolchain "$ONLINE_DIR" .rustdesk-fixed-archives \
         "fixed toolchain and installer archives"
+}
+
+stage_windows_check_inputs() {
+    stage_archive_bundle windows-check "$ONLINE_DIR" .rustdesk-windows-check-archive \
+        "pinned Rust standard library for Windows"
+}
+
+stage_windows_golden_inputs() {
+    stage_archive_bundle windows-golden "$ONLINE_DIR" .rustdesk-windows-golden-archives \
+        "pinned vcpkg tool for Windows"
+    /usr/bin/python3 -I -S "$VS_LAYOUT_HELPER" self-test
+    verify_sha256 "$VS_LAYOUT_MANIFEST" "$SHA256_VS_LAYOUT_MANIFEST"
+    /usr/bin/grep -Fxq "# For windows-vs-layout.tsv with SHA-256 $SHA256_VS_LAYOUT_MANIFEST" "$VS_LAYOUT_RECORD" \
+        || die "the list of Build Tools files changed; run authenticate-windows-vs-layout.py on the new files"
+    stage_archive_bundle windows-vs-layout "$ONLINE_DIR" .rustdesk-windows-vs-layout \
+        "pinned Visual Studio Build Tools layout"
 }
 
 stage_rust_test_inputs() {
@@ -2366,7 +2285,6 @@ maintenance_discover_gradle_dependencies() {
     local sdk="$ONLINE_DIR/flutter-$FLUTTER_VERSION.tar.xz"
     local work="$ONLINE_FETCH_TMP/gradle-discovery" checks="$ONLINE_FETCH_TMP/gradle-checks"
     local output="$ONLINE_CANDIDATE_ROOT/gradle-dependencies"
-    local maven=cargo-vendor/rustls-platform-verifier-android-0.1.1/maven
     local -a sdk_args=() pub_cache_mounts=()
     verify_or_load_android_builder_image
     require_online_fetch_builder_image android-builder "$builder"
@@ -2392,7 +2310,6 @@ maintenance_discover_gradle_dependencies() {
         --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=512m \
         --mount "type=bind,source=$ONLINE_DIR,target=/online,readonly,bind-recursive=disabled" \
         "${pub_cache_mounts[@]}" \
-        --mount "type=bind,source=$GRADLE_MAVEN_PROJECTION,target=/online/$maven,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$GRADLE_SDK_PROJECTION,target=/sdk,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$sdk,target=/inputs/flutter.tar.xz,readonly" \
         --mount "type=bind,source=$ONLINE_DIR/rust-$RUST_VERSION.tar.xz,target=/inputs/rust.tar.xz,readonly" \
@@ -2411,17 +2328,8 @@ maintenance_discover_gradle_dependencies() {
         --mount "type=bind,source=$GRADLE_SOURCE_AUTHORITY/flutter/android/gradle/signing-keys.tsv,target=/authority/signing-keys.tsv,readonly" \
         --mount "type=bind,source=$sdk,target=/inputs/flutter.tar.xz,readonly" \
         --mount "type=bind,source=$work/gradle-home/caches/modules-2/files-2.1,target=/cache,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$GRADLE_MAVEN_PROJECTION,target=/maven,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$checks,target=/checks,bind-recursive=disabled" \
         "$runtime" /usr/bin/python3 -I -S /authority/authenticate.py --cache /cache --work /checks/work \
-            --pinned rustls:rustls-platform-verifier:0.1.1 \
-            /maven/rustls/rustls-platform-verifier/0.1.1/rustls-platform-verifier-0.1.1.aar \
-            "$SHA256_RUSTLS_PLATFORM_VERIFIER_AAR" \
-            "crates.io checksum of rustls-platform-verifier-android 0.1.1 in Cargo.lock" \
-            --pinned rustls:rustls-platform-verifier:0.1.1 \
-            /maven/rustls/rustls-platform-verifier/0.1.1/rustls-platform-verifier-0.1.1.pom \
-            "$SHA256_RUSTLS_PLATFORM_VERIFIER_POM" \
-            "crates.io checksum of rustls-platform-verifier-android 0.1.1 in Cargo.lock" \
             --flutter-sdk /inputs/flutter.tar.xz --keys /authority/signing-keys.tsv \
             --accept-new-keys /checks/signing-keys.tsv --output /checks/verification-metadata.xml \
         || die "a Gradle dependency could not be authenticated"
@@ -2444,15 +2352,7 @@ maintenance_discover_gradle_dependencies() {
 stage_vcpkg_fixed_archives() {
     load_vcpkg_fixed_archive_manifest
     stage_archive_bundle vcpkg "$ONLINE_DIR" .rustdesk-vcpkg-fixed-archives \
-        "fixed libvpx source and Windows tool archives"
-}
-
-require_windows_operator_toolchain() {
-    if [ -f "$ONLINE_DIR/win/rustup-init.exe" ] && [ ! -L "$ONLINE_DIR/win/rustup-init.exe" ]; then
-        verify_sha256 "$ONLINE_DIR/win/rustup-init.exe" "${SHA256_RUSTUP_INIT_WIN}"
-    else
-        die "online/win/rustup-init.exe missing — it is operator-captured because the upstream 'latest' URL drifts. Stage and deliberately re-pin it outside this fixed-archive transaction before provisioning Windows"
-    fi
+        "fixed native port sources and Windows tool archives"
 }
 
 require_image_pin() {
@@ -5951,59 +5851,20 @@ stage_pub_cache() {
 }
 
 # ── vcpkg overlay distfiles (R-B12(a)) ─────────────────────────────────────────
-# libvpx uses a SHA512-pinned v1.15.2 archive plus the exact upstream d5f35ac8
-# security patch. The overlay consumes only these captures through file:// URLs.
-# libyuv fetches from googlesource, whose gitiles
-# `+archive` tarballs are EMPIRICALLY non-reproducible (two fetches differ — even decompressed),
-# so the URL can't be SHA-pinned and R-R1 forbids vendoring. Capture a deterministic
-# `git archive --format=tar | gzip -n` of the pinned commit into ./online/inputs + verify its SHA512
-# against pins.env; the libyuv overlay portfile then consumes /online/libyuv-<commit>.tar.gz
-# (file://, SHA512-verified) on the Linux build hosts — both stage_vcpkg_natives + _arm64 mount the
-# SAME file. (The Windows golden VM has no ./online/inputs capture, so the portfile falls back to
-# vcpkg_from_git.) MUST run before stage_vcpkg_natives[_arm64]. The archive is byte-deterministic
-# given the image's git (this SHA512 was computed in this deb-builder, git 2.17.1 — re-pin if it
-# changes; same class as the SHA256_VCPKG_120DEAC3 GitHub-archive caveat in pins.env).
+# libsodium, libvpx and opus come from pinned release archives; the overlay ports accept only these
+# captures, and carry their own patches.
 stage_libvpx_distfiles() {
-    local lock_fd action
     stage_vcpkg_fixed_archives
     prepare_libvpx_source_authority
-    [ -f "$LIBVPX_LOCAL_OUTPUT_HELPER" ] \
-        && [ ! -L "$LIBVPX_LOCAL_OUTPUT_HELPER" ] \
-        || die "libvpx local-output helper is not one real source file"
-    exec {lock_fd}<"$ONLINE_DIR" \
-        || die "cannot open the online root for libvpx local-output serialization"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another online-output transaction already owns the online root"
-    verify_libvpx_private_source_authority "before committed libvpx local publication" \
-        || die "private libvpx source authority changed before local publication"
-    action="$(
-        /usr/bin/python3 -I -S "$LIBVPX_LOCAL_OUTPUT_HELPER" publish \
-            --online "$ONLINE_DIR" \
-            --source-root "$LIBVPX_SOURCE_AUTHORITY_ROOT" \
-            --source-patch "$LIBVPX_SOURCE_AUTHORITY_PATCH" \
-            --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-            --fix-commit "$LIBVPX_FIX_COMMIT" \
-            --patch-sha512 "$SHA512_LIBVPX_PATCH" \
-            --native-key "$(libvpx_native_key)" \
-            --source-commit "$LIBVPX_SOURCE_AUTHORITY_COMMIT" \
-            --source-tree "$LIBVPX_SOURCE_AUTHORITY_TREE" \
-            --source-blob "$LIBVPX_SOURCE_AUTHORITY_BLOB"
-    )" || die "cannot publish the committed libvpx patch/native-key transaction"
-    case "$action" in
-        complete | published) ;;
-        *) die "libvpx local-output helper returned an unknown disposition: $action" ;;
-    esac
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the libvpx local-output transaction lock"
-    exec {lock_fd}<&-
-    verify_libvpx_private_source_authority "after committed libvpx local publication" \
-        || die "private libvpx source authority changed during local publication"
-    verify_libvpx_source_authority "after committed libvpx local publication" \
-        || die "committed libvpx source authority changed during local publication"
-    require_libvpx_distfiles
-    log "libvpx source, committed security patch, native key, and Windows inputs are exact"
+    require_vcpkg_port_archives
+    log "native port sources and Windows build tools are exact"
 }
 
+# googlesource builds a different archive of the same commit on every request, so its URL cannot be
+# pinned. Instead, the pinned commit is captured with `git archive --format=tar | gzip -n` and checked
+# against its SHA512. The bytes depend on the git version in the builder image (2.17.1): re-pin if
+# that changes. The libyuv port accepts only this capture, on every platform, so it must exist before
+# any native library is built.
 libyuv_distfile_output_tool() {
     /usr/bin/python3 -I -S "$SCRIPT_DIR/online-libyuv-distfile-output.py" "$@"
 }
@@ -6156,11 +6017,11 @@ stage_vcpkg_distfiles() {
     log "vcpkg distfile captured (libyuv, SHA512-verified and checked-published)"
 }
 
-# ── The vcpkg-built native codecs (R-R1 pinned overlay ports): vpx/yuv/opus ──
-# scrap + magnum-opus (libs/scrap/build.rs; the magnum-opus git dep) link these STATICALLY
+# ── The vcpkg-built native codecs and libsodium (R-R1 pinned overlay ports) ──
+# libsodium-sys, scrap and magnum-opus link these STATICALLY
 # from VCPKG_ROOT/installed/x64-linux when the linux-pkg-config feature is OFF — the shipped
-# .deb feature set (build-debian.sh: --flutter --unix-file-copy-paste). `vcpkg install`
-# downloads each port's source and compiles it, so it belongs in this ONE networked step; the
+# .deb feature set (build-debian.sh: --flutter --unix-file-copy-paste). The port sources are pinned
+# captures, but vcpkg downloads its own tool, so it belongs in this ONE networked step; the
 # built x64-linux tree is then staged read-only for the offline build. Built from the repo's
 # patched, pinned res/vcpkg overlay ports atop the baseline registry snapshot (the vcpkg
 # source archive is pinned at VCPKG_BASELINE). vcpkg's bootstrap needs `zip` (in the image).
@@ -6243,7 +6104,7 @@ stage_vcpkg_natives() {
     local lock_fd staging staging_id
     local output_args=()
     require_online_fetch_builder_image deb-builder "$builder"
-    require_libvpx_distfiles
+    require_vcpkg_port_archives
     require_libyuv_distfile
     verify_sha256 \
         "$ONLINE_DIR/vcpkg-${VCPKG_BASELINE}.tar.gz" \
@@ -6320,38 +6181,67 @@ stage_vcpkg_natives() {
     [ "$output_status" -eq 0 ] || die "x64-linux vcpkg native output postcondition failed"
     [ "$status" -eq 0 ] || die "x64-linux vcpkg native producer failed"
     [ "$publication_status" -eq 0 ] || die "x64-linux vcpkg native publication failed"
-    log "x64-linux vcpkg natives checked and published (5 static libraries)"
+    log "x64-linux vcpkg natives checked and published (4 static libraries)"
 }
 
-maintenance_reproduce_vcpkg_x64() {
-    local builder="$DEB_BUILDER_CONFIG_ID"
-    local key lock_fd reproduction reproduction_id
-    local status=0 source_status=0 cached_status=0 fresh_status=0 cleanup_status=0
+# Build one native tree again and compare it with the published one. The digest is printed, so
+# that a tree is pinned only after two builds agree on it.
+maintenance_reproduce_vcpkg_native() {
+    local kind="$1" builder publication_root pin
+    local key record digest lock_fd reproduction reproduction_id
+    local status=0 source_status=0 fresh_status=0 cleanup_status=0
     local output_args=()
-    verify_or_load_deb_builder_image
+    case "$kind" in
+        x64-linux)
+            builder="$DEB_BUILDER_CONFIG_ID" publication_root="$ONLINE_DIR"
+            pin="$SHA256_FLUTTER_PEER_VCPKG_X64_LINUX_CLOSURE_V1"
+            verify_or_load_deb_builder_image
+            ;;
+        arm64-android)
+            builder="$ANDROID_BUILDER_CONFIG_ID" publication_root="$ONLINE_DIR"
+            pin="$SHA256_VCPKG_ARM64_ANDROID_CLOSURE_V1"
+            verify_or_load_android_builder_image
+            ;;
+        x64-android)
+            prepare_android_emulator_candidate_root
+            builder="$ANDROID_BUILDER_CONFIG_ID" publication_root="$ANDROID_EMULATOR_CANDIDATE_ROOT"
+            pin="$SHA256_ANDROID_EMULATOR_VCPKG_X64_ANDROID_CLOSURE_V1"
+            verify_or_load_android_builder_image
+            ;;
+        *) die "unsupported vcpkg native output kind: $kind" ;;
+    esac
     prepare_libvpx_source_authority
-    require_libvpx_distfiles
+    require_vcpkg_port_archives
     require_libyuv_distfile
     verify_sha256 \
         "$ONLINE_DIR/vcpkg-${VCPKG_BASELINE}.tar.gz" \
         "$SHA256_VCPKG_120DEAC3"
-    key="$(checked_vcpkg_native_output_key x64-linux "$builder")"
-    mapfile -d '' output_args < <(vcpkg_native_output_args x64-linux "$builder")
-    exec {lock_fd}<"$ONLINE_DIR" \
-        || die "cannot open the online root for x64-linux reproducibility"
+    [ "$kind" = x64-linux ] || verify_sha256 \
+        "$ONLINE_DIR/android-ndk-${ANDROID_NDK_VERSION}.zip" \
+        "$SHA256_ANDROID_NDK_R28C"
+    key="$(checked_vcpkg_native_output_key "$kind" "$builder")"
+    mapfile -d '' output_args < <(vcpkg_native_output_args "$kind" "$builder")
+    exec {lock_fd}<"$publication_root" \
+        || die "cannot open the publication root for $kind reproducibility"
     "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another online-output transaction already owns the online root"
+        || die "another online-output transaction already owns the publication root"
     vcpkg_native_output_tool check-complete \
-        --online "$ONLINE_DIR" "${output_args[@]}" \
-        || die "cached x64-linux vcpkg native output is incomplete, stale, or unsafe"
+        --online "$publication_root" "${output_args[@]}" \
+        || die "published $kind vcpkg native output is incomplete, stale, or unsafe"
+    record="$(/usr/bin/python3 -I -S "$LIB_DIR/online-input-provenance.py" \
+        maintenance-print-root --tree "$publication_root/vcpkg/installed/$kind")" \
+        || die "cannot measure the published $kind vcpkg native output"
+    digest="$(printf '%s\n' "$record" | /usr/bin/sed -n 's/^sha256=//p')"
+    [[ "$digest" =~ ^[0-9a-f]{64}$ ]] \
+        || die "published $kind vcpkg native digest is malformed"
     reproduction="$(
         umask 077
-        /usr/bin/mktemp -d "$ONLINE_FETCH_TMP/vcpkg-x64-reproduction.XXXXXXXXXX"
-    )" || die "cannot create private x64-linux vcpkg reproduction root"
+        /usr/bin/mktemp -d "$ONLINE_FETCH_TMP/vcpkg-$kind-reproduction.XXXXXXXXXX"
+    )" || die "cannot create the private $kind vcpkg reproduction root"
     reproduction_id="$(/usr/bin/stat -c '%d:%i' -- "$reproduction")"
     [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$reproduction")" = \
       "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "private x64-linux vcpkg reproduction root metadata differs"
+        || die "private $kind vcpkg reproduction root metadata differs"
     online_docker_run \
         --mount "type=bind,source=$ONLINE_DIR,target=/online,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$REPO_ROOT/res/vcpkg,target=/overlay,readonly,bind-recursive=disabled" \
@@ -6359,44 +6249,34 @@ maintenance_reproduce_vcpkg_x64() {
         --mount "type=bind,source=$reproduction,target=/outputs,bind-recursive=disabled" \
         --env RUSTDESK_VCPKG_BASELINE="$VCPKG_BASELINE" \
         --env RUSTDESK_VCPKG_DISTFILES_DIR=/online/vcpkg-distfiles \
+        --env RUSTDESK_ANDROID_API="$ANDROID_NDK_API" \
         --env VCPKG_NATIVE_OUTPUT_KEY="$key" \
         --env LIBVPX_NATIVE_KEY="$(libvpx_native_key)" \
         "$(online_fetch_builder_runtime_ref "$builder")" \
         /bin/bash --noprofile --norc -euo pipefail -c '
             install -d -m 0700 /outputs/native
-            /bin/bash /producer/build-vcpkg-native-output.sh x64-linux
-        ' || status=$?
-    verify_libvpx_source_authority "after x64-linux reproducibility build" \
+            /bin/bash /producer/build-vcpkg-native-output.sh "$1"
+        ' reproduce "$kind" || status=$?
+    verify_libvpx_source_authority "after $kind reproducibility build" \
         || source_status=$?
-    /usr/bin/python3 -I -S "$LIB_DIR/online-input-provenance.py" verify-subtree \
-        --tree "$ONLINE_DIR/vcpkg/installed/x64-linux" \
-        --expected "$SHA256_FLUTTER_PEER_VCPKG_X64_LINUX_CLOSURE_V1" \
-        || cached_status=$?
     if [ "$status" -eq 0 ]; then
         /usr/bin/python3 -I -S "$LIB_DIR/online-input-provenance.py" verify-subtree \
-            --tree "$reproduction/native" \
-            --expected "$SHA256_FLUTTER_PEER_VCPKG_X64_LINUX_CLOSURE_V1" \
+            --tree "$reproduction/native" --expected "$digest" \
             || fresh_status=$?
-    else
-        fresh_status=$status
-    fi
-    if [ "$status" -eq 0 ] && [ "$source_status" -eq 0 ] \
-       && [ "$cached_status" -eq 0 ] && [ "$fresh_status" -eq 0 ]; then
-        printf 'VCPKG_X64_REPRODUCTION=pass sha256=%s output_key=%s builds=acquisition-cache+fresh\n' \
-            "$SHA256_FLUTTER_PEER_VCPKG_X64_LINUX_CLOSURE_V1" "$key"
     fi
     /usr/bin/python3 -I -S "$LIB_DIR/verify-private-tree-closure.py" \
         --remove-private-root "$reproduction" --expected-identity "$reproduction_id" \
         || cleanup_status=$?
     "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the x64-linux reproducibility lock"
+        || die "cannot release the $kind reproducibility lock"
     exec {lock_fd}<&-
-    [ "$source_status" -eq 0 ] \
-        || die "committed libvpx source changed during x64-linux reproducibility"
-    [ "$cached_status" -eq 0 ] || die "cached x64-linux vcpkg closure differs from its pin"
-    [ "$status" -eq 0 ] || die "fresh x64-linux vcpkg producer failed"
-    [ "$fresh_status" -eq 0 ] || die "fresh x64-linux vcpkg reproduction differed"
-    [ "$cleanup_status" -eq 0 ] || die "private x64-linux vcpkg reproduction cleanup failed"
+    [ "$source_status" -eq 0 ] || die "committed native port source changed during $kind reproducibility"
+    [ "$status" -eq 0 ] || die "fresh $kind vcpkg producer failed"
+    [ "$fresh_status" -eq 0 ] || die "fresh $kind vcpkg build differs from the published tree $digest"
+    [ "$cleanup_status" -eq 0 ] || die "private $kind vcpkg reproduction cleanup failed"
+    printf '%s\n' "$record"
+    printf 'VCPKG_NATIVE_REPRODUCTION=pass kind=%s sha256=%s output_key=%s pin=%s builds=published+fresh\n' \
+        "$kind" "$digest" "$key" "$([ "$digest" = "$pin" ] && echo current || echo differs)"
 }
 
 # ── The Android NDK r28c, extracted for the cargo-ndk JNI cross-compile ─────────
@@ -6541,9 +6421,9 @@ stage_android_ndk() {
     log "Android NDK checked and published without broad online write authority"
 }
 
-# ── The vcpkg-built arm64-android native codecs (R-R1 pinned overlay) ─────────────
-# The android JNI lib (scrap + magnum-opus, cross-compiled by cargo-ndk for
-# aarch64-linux-android) links the codecs STATICALLY from VCPKG_ROOT/installed/arm64-android.
+# ── The vcpkg-built arm64-android native codecs and libsodium (R-R1 pinned overlay) ──
+# The android JNI lib, cross-compiled by cargo-ndk for aarch64-linux-android, links them
+# STATICALLY from VCPKG_ROOT/installed/arm64-android.
 # vcpkg's arm64-android triplet cross-compiles them with the NDK clang (ANDROID_NDK_HOME) — no
 # host gcc-8 needed (ARM NEON, not x86 AVX2). CLASSIC mode (--overlay-ports + explicit ports),
 # not manifest mode: manifest mode needs the vcpkg tree to be a git checkout (to resolve the
@@ -6555,7 +6435,7 @@ stage_vcpkg_natives_arm64() {
     local lock_fd staging staging_id
     local output_args=()
     require_online_fetch_builder_image android-builder "$builder"
-    require_libvpx_distfiles
+    require_vcpkg_port_archives
     require_libyuv_distfile
     [ -d "$ONLINE_DIR/android-ndk/toolchains" ] || die "android NDK not extracted — stage_android_ndk must run first"
     verify_sha256 \
@@ -6609,6 +6489,7 @@ stage_vcpkg_natives_arm64() {
         --mount "type=bind,source=$staging/output,target=/outputs/native" \
         --env RUSTDESK_VCPKG_BASELINE="$VCPKG_BASELINE" \
         --env RUSTDESK_VCPKG_DISTFILES_DIR=/online/vcpkg-distfiles \
+        --env RUSTDESK_ANDROID_API="$ANDROID_NDK_API" \
         --env VCPKG_NATIVE_OUTPUT_KEY="$(checked_vcpkg_native_output_key arm64-android "$builder")" \
         --env LIBVPX_NATIVE_KEY="$(libvpx_native_key)" \
         "$(online_fetch_builder_runtime_ref "$builder")" \
@@ -6637,7 +6518,7 @@ stage_vcpkg_natives_arm64() {
     [ "$output_status" -eq 0 ] || die "arm64-android vcpkg native output postcondition failed"
     [ "$status" -eq 0 ] || die "arm64-android vcpkg native producer failed"
     [ "$publication_status" -eq 0 ] || die "arm64-android vcpkg native publication failed"
-    log "arm64-android vcpkg natives checked and published (6 static libraries)"
+    log "arm64-android vcpkg natives checked and published (4 static libraries)"
 }
 
 stage_vcpkg_natives_x64_android_candidate() {
@@ -6648,7 +6529,7 @@ stage_vcpkg_natives_x64_android_candidate() {
     local output_args=()
     prepare_android_emulator_candidate_root
     require_online_fetch_builder_image android-builder "$builder"
-    require_libvpx_distfiles
+    require_vcpkg_port_archives
     require_libyuv_distfile
     [ -d "$ONLINE_DIR/android-ndk/toolchains" ] \
         || die "android NDK not extracted — stage_android_ndk must run first"
@@ -6704,6 +6585,7 @@ stage_vcpkg_natives_x64_android_candidate() {
         --mount "type=bind,source=$staging/output,target=/outputs/native" \
         --env RUSTDESK_VCPKG_BASELINE="$VCPKG_BASELINE" \
         --env RUSTDESK_VCPKG_DISTFILES_DIR=/online/vcpkg-distfiles \
+        --env RUSTDESK_ANDROID_API="$ANDROID_NDK_API" \
         --env VCPKG_NATIVE_OUTPUT_KEY="$(checked_vcpkg_native_output_key x64-android "$builder")" \
         --env LIBVPX_NATIVE_KEY="$(libvpx_native_key)" \
         "$(online_fetch_builder_runtime_ref "$builder")" \
@@ -6735,92 +6617,7 @@ stage_vcpkg_natives_x64_android_candidate() {
     [ "$status" -eq 0 ] || die "x64-android vcpkg native producer failed"
     [ "$publication_status" -eq 0 ] \
         || die "x64-android vcpkg native publication failed"
-    log "candidate x64-android vcpkg natives checked and published (6 static libraries)"
-}
-
-maintenance_reproduce_vcpkg_x64_android() {
-    local builder="$ANDROID_BUILDER_CONFIG_ID"
-    local publication_root="$ANDROID_EMULATOR_CANDIDATE_ROOT"
-    local key lock_fd reproduction reproduction_id
-    local status=0 source_status=0 cached_status=0 fresh_status=0 cleanup_status=0
-    local output_args=()
-    prepare_android_emulator_candidate_root
-    verify_or_load_android_builder_image
-    prepare_libvpx_source_authority
-    require_libvpx_distfiles
-    require_libyuv_distfile
-    verify_sha256 \
-        "$ONLINE_DIR/android-ndk-${ANDROID_NDK_VERSION}.zip" \
-        "$SHA256_ANDROID_NDK_R28C"
-    verify_sha256 \
-        "$ONLINE_DIR/vcpkg-${VCPKG_BASELINE}.tar.gz" \
-        "$SHA256_VCPKG_120DEAC3"
-    key="$(checked_vcpkg_native_output_key x64-android "$builder")"
-    mapfile -d '' output_args < <(vcpkg_native_output_args x64-android "$builder")
-    exec {lock_fd}<"$publication_root" \
-        || die "cannot open the Android candidate root for x64-android reproducibility"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another Android candidate transaction already owns the candidate root"
-    vcpkg_native_output_tool check-complete \
-        --online "$publication_root" "${output_args[@]}" \
-        || die "cached candidate x64-android vcpkg output is incomplete, stale, or unsafe"
-    reproduction="$(
-        umask 077
-        /usr/bin/mktemp -d \
-            "$ONLINE_FETCH_TMP/vcpkg-x64-android-reproduction.XXXXXXXXXX"
-    )" || die "cannot create private x64-android vcpkg reproduction root"
-    reproduction_id="$(/usr/bin/stat -c '%d:%i' -- "$reproduction")"
-    [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$reproduction")" = \
-      "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "private x64-android vcpkg reproduction root metadata differs"
-    online_docker_run \
-        --mount "type=bind,source=$ONLINE_DIR,target=/online,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$REPO_ROOT/res/vcpkg,target=/overlay,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$VCPKG_NATIVE_PRODUCER,target=/producer/build-vcpkg-native-output.sh,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$reproduction,target=/outputs,bind-recursive=disabled" \
-        --env RUSTDESK_VCPKG_BASELINE="$VCPKG_BASELINE" \
-        --env RUSTDESK_VCPKG_DISTFILES_DIR=/online/vcpkg-distfiles \
-        --env VCPKG_NATIVE_OUTPUT_KEY="$key" \
-        --env LIBVPX_NATIVE_KEY="$(libvpx_native_key)" \
-        "$(online_fetch_builder_runtime_ref "$builder")" \
-        /bin/bash --noprofile --norc -euo pipefail -c '
-            install -d -m 0700 /outputs/native
-            /bin/bash /producer/build-vcpkg-native-output.sh x64-android
-        ' || status=$?
-    verify_libvpx_source_authority "after x64-android reproducibility build" \
-        || source_status=$?
-    /usr/bin/python3 -I -S "$LIB_DIR/online-input-provenance.py" verify-subtree \
-        --tree "$publication_root/vcpkg/installed/x64-android" \
-        --expected "$SHA256_ANDROID_EMULATOR_VCPKG_X64_ANDROID_CLOSURE_V1" \
-        || cached_status=$?
-    if [ "$status" -eq 0 ]; then
-        /usr/bin/python3 -I -S "$LIB_DIR/online-input-provenance.py" verify-subtree \
-            --tree "$reproduction/native" \
-            --expected "$SHA256_ANDROID_EMULATOR_VCPKG_X64_ANDROID_CLOSURE_V1" \
-            || fresh_status=$?
-    else
-        fresh_status=$status
-    fi
-    if [ "$status" -eq 0 ] && [ "$source_status" -eq 0 ] \
-       && [ "$cached_status" -eq 0 ] && [ "$fresh_status" -eq 0 ]; then
-        printf 'VCPKG_X64_ANDROID_REPRODUCTION=pass sha256=%s output_key=%s builds=acquisition-cache+fresh publication=candidate-only\n' \
-            "$SHA256_ANDROID_EMULATOR_VCPKG_X64_ANDROID_CLOSURE_V1" "$key"
-    fi
-    /usr/bin/python3 -I -S "$LIB_DIR/verify-private-tree-closure.py" \
-        --remove-private-root "$reproduction" --expected-identity "$reproduction_id" \
-        || cleanup_status=$?
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the x64-android reproducibility lock"
-    exec {lock_fd}<&-
-    [ "$source_status" -eq 0 ] \
-        || die "committed libvpx source changed during x64-android reproducibility"
-    [ "$cached_status" -eq 0 ] \
-        || die "cached candidate x64-android vcpkg closure differs from its pin"
-    [ "$status" -eq 0 ] || die "fresh x64-android vcpkg producer failed"
-    [ "$fresh_status" -eq 0 ] \
-        || die "fresh x64-android vcpkg reproduction differed"
-    [ "$cleanup_status" -eq 0 ] \
-        || die "private x64-android vcpkg reproduction cleanup failed"
+    log "candidate x64-android vcpkg natives checked and published (4 static libraries)"
 }
 
 # ── cargo-ndk (R-B7): the JNI cross-compile orchestrator, staged ───────────────────
@@ -7003,7 +6800,7 @@ stage_android_sdk() {
 # shared android build flow online (APK_MODE=warm, scripts/android-apk-build.sh). The producer
 # writes one guest-local /outputs/gradle-home and never mounts the durable candidate. JVM archive
 # inputs that cannot be safely memory-mapped through virtiofs are independently validated,
-# guest-local projections of the exact SDK and Rustls Maven closures, nested read-only over /online.
+# a guest-local projection of the exact SDK closure, nested read-only over /online.
 # After the container terminates, the transaction revalidates those inputs and imports the quiescent
 # output into private same-filesystem staging. build_apk later projects the Gradle cache into private
 # writable execution state whose tracked init authority enables offline mode.
@@ -7334,7 +7131,6 @@ rewrite_android_sdk_cmdline_archive_arg() {
 prepare_gradle_jvm_input_projections() {
     local sdk_args=("$@")
     local projected_sdk_args=()
-    local maven_relative="cargo-vendor/rustls-platform-verifier-android-0.1.1/maven"
     local online_device
     online_device="$(/usr/bin/stat -c '%d' -- "$ONLINE_DIR")" \
         || die "cannot identify the canonical online-input filesystem"
@@ -7342,14 +7138,8 @@ prepare_gradle_jvm_input_projections() {
         umask 077
         /usr/bin/mktemp -d "$ONLINE_FETCH_TMP/gradle-sdk-projection.XXXXXXXXXX"
     )" || die "cannot create guest-local Android SDK projection root"
-    GRADLE_MAVEN_PROJECTION_ROOT="$(
-        umask 077
-        /usr/bin/mktemp -d "$ONLINE_FETCH_TMP/gradle-maven-projection.XXXXXXXXXX"
-    )" || die "cannot create guest-local Maven projection root"
     GRADLE_SDK_PROJECTION="$GRADLE_SDK_PROJECTION_ROOT/android-sdk"
     GRADLE_SDK_PROJECTED_CMDLINE_ARCHIVE="$GRADLE_SDK_PROJECTION_ROOT/android-cmdline-tools.zip"
-    GRADLE_MAVEN_SOURCE="$ONLINE_DIR/$maven_relative"
-    GRADLE_MAVEN_PROJECTION="$GRADLE_MAVEN_PROJECTION_ROOT/maven"
     /usr/bin/cp --recursive --no-dereference --preserve=mode,timestamps \
         --no-preserve=ownership,xattr \
         -- "$ONLINE_DIR/android-sdk" "$GRADLE_SDK_PROJECTION" \
@@ -7358,41 +7148,18 @@ prepare_gradle_jvm_input_projections() {
         --no-preserve=ownership,xattr \
         -- "$ONLINE_DIR/android-cmdline-tools.zip" "$GRADLE_SDK_PROJECTED_CMDLINE_ARCHIVE" \
         || die "cannot project the Android command-line-tools archive onto guest-local storage"
-    /usr/bin/cp --recursive --no-dereference --preserve=mode,timestamps \
-        --no-preserve=ownership,xattr \
-        -- "$GRADLE_MAVEN_SOURCE" "$GRADLE_MAVEN_PROJECTION" \
-        || die "cannot project the exact Android Maven repository onto guest-local storage"
     GRADLE_SDK_PROJECTION_ROOT_ID="$(/usr/bin/stat -c '%d:%i' -- "$GRADLE_SDK_PROJECTION_ROOT")"
     GRADLE_SDK_PROJECTION_ID="$(/usr/bin/stat -c '%d:%i' -- "$GRADLE_SDK_PROJECTION")"
-    GRADLE_MAVEN_PROJECTION_ROOT_ID="$(/usr/bin/stat -c '%d:%i' -- "$GRADLE_MAVEN_PROJECTION_ROOT")"
-    GRADLE_MAVEN_SOURCE_ID="$(/usr/bin/stat -c '%d:%i' -- "$GRADLE_MAVEN_SOURCE")"
-    GRADLE_MAVEN_PROJECTION_ID="$(/usr/bin/stat -c '%d:%i' -- "$GRADLE_MAVEN_PROJECTION")"
     [ "${GRADLE_SDK_PROJECTION_ID%%:*}" != "$online_device" ] \
-        && [ "${GRADLE_MAVEN_PROJECTION_ID%%:*}" != "$online_device" ] \
         || die "Gradle JVM input projection is not guest-local storage"
     readonly GRADLE_SDK_PROJECTION_ROOT GRADLE_SDK_PROJECTION \
         GRADLE_SDK_PROJECTED_CMDLINE_ARCHIVE \
-        GRADLE_SDK_PROJECTION_ROOT_ID GRADLE_SDK_PROJECTION_ID \
-        GRADLE_MAVEN_PROJECTION_ROOT GRADLE_MAVEN_SOURCE GRADLE_MAVEN_PROJECTION \
-        GRADLE_MAVEN_PROJECTION_ROOT_ID GRADLE_MAVEN_SOURCE_ID GRADLE_MAVEN_PROJECTION_ID
+        GRADLE_SDK_PROJECTION_ROOT_ID GRADLE_SDK_PROJECTION_ID
     rewrite_android_sdk_cmdline_archive_arg \
         projected_sdk_args "$GRADLE_SDK_PROJECTED_CMDLINE_ARCHIVE" "${sdk_args[@]}"
     android_sdk_output_tool check-complete \
         --online "$GRADLE_SDK_PROJECTION_ROOT" "${projected_sdk_args[@]}" \
         || die "guest-local Android SDK projection differs from its canonical closure"
-    verify_gradle_maven_projection \
-        || die "guest-local Android Maven projection differs from its canonical closure"
-}
-
-verify_gradle_maven_projection() {
-    local source_device source_inode projection_device projection_inode
-    IFS=: read -r source_device source_inode <<<"$GRADLE_MAVEN_SOURCE_ID"
-    IFS=: read -r projection_device projection_inode <<<"$GRADLE_MAVEN_PROJECTION_ID"
-    gradle_output_tool verify-maven-projection \
-        --source "$GRADLE_MAVEN_SOURCE" --projection "$GRADLE_MAVEN_PROJECTION" \
-        --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-        --source-device "$source_device" --source-inode "$source_inode" \
-        --projection-device "$projection_device" --projection-inode "$projection_inode"
 }
 
 verify_gradle_jvm_input_projections() {
@@ -7404,36 +7171,25 @@ verify_gradle_jvm_input_projections() {
         --online "$ONLINE_DIR" "${sdk_args[@]}" \
         || return 1
     android_sdk_output_tool check-complete \
-        --online "$GRADLE_SDK_PROJECTION_ROOT" "${projected_sdk_args[@]}" \
-        || return 1
-    verify_gradle_maven_projection >/dev/null
+        --online "$GRADLE_SDK_PROJECTION_ROOT" "${projected_sdk_args[@]}"
 }
 
 retire_gradle_jvm_input_projections() {
-    local root root_id label
-    for root in "$GRADLE_SDK_PROJECTION_ROOT" "$GRADLE_MAVEN_PROJECTION_ROOT"; do
-        if [ "$root" = "$GRADLE_SDK_PROJECTION_ROOT" ]; then
-            root_id="$GRADLE_SDK_PROJECTION_ROOT_ID"
-            label="Android SDK projection"
-        else
-            root_id="$GRADLE_MAVEN_PROJECTION_ROOT_ID"
-            label="Android Maven projection"
-        fi
-        [ -d "$root" ] && [ ! -L "$root" ] \
-            && [ "$(/usr/bin/stat -c '%d:%i' -- "$root")" = "$root_id" ] \
-            || die "$label root identity changed before retirement"
-        /usr/bin/python3 -I -S \
-            "$GRADLE_SOURCE_AUTHORITY/scripts/restore-private-directory-modes.py" \
-            --root "$root" --expected-identity "$root_id" \
-            --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-            || die "cannot restore $label traversal"
-        /usr/bin/python3 -I -S \
-            "$GRADLE_SOURCE_AUTHORITY/scripts/verify-private-tree-closure.py" \
-            --remove-private-root "$root" --expected-identity "$root_id" \
-            || die "cannot retire guest-local $label"
-        [ ! -e "$root" ] && [ ! -L "$root" ] \
-            || die "guest-local $label survived retirement"
-    done
+    [ -d "$GRADLE_SDK_PROJECTION_ROOT" ] && [ ! -L "$GRADLE_SDK_PROJECTION_ROOT" ] \
+        && [ "$(/usr/bin/stat -c '%d:%i' -- "$GRADLE_SDK_PROJECTION_ROOT")" = "$GRADLE_SDK_PROJECTION_ROOT_ID" ] \
+        || die "Android SDK projection root identity changed before retirement"
+    /usr/bin/python3 -I -S \
+        "$GRADLE_SOURCE_AUTHORITY/scripts/restore-private-directory-modes.py" \
+        --root "$GRADLE_SDK_PROJECTION_ROOT" --expected-identity "$GRADLE_SDK_PROJECTION_ROOT_ID" \
+        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
+        || die "cannot restore Android SDK projection traversal"
+    /usr/bin/python3 -I -S \
+        "$GRADLE_SOURCE_AUTHORITY/scripts/verify-private-tree-closure.py" \
+        --remove-private-root "$GRADLE_SDK_PROJECTION_ROOT" \
+        --expected-identity "$GRADLE_SDK_PROJECTION_ROOT_ID" \
+        || die "cannot retire guest-local Android SDK projection"
+    [ ! -e "$GRADLE_SDK_PROJECTION_ROOT" ] && [ ! -L "$GRADLE_SDK_PROJECTION_ROOT" ] \
+        || die "guest-local Android SDK projection survived retirement"
 }
 
 retire_gradle_producer_output() {
@@ -7515,7 +7271,6 @@ stage_gradle() {
         --mount "type=bind,source=$GRADLE_SOURCE_AUTHORITY/scripts/android-apk-build.sh,target=/authority/android-apk-build.sh,readonly" \
         --mount "type=bind,source=$ONLINE_DIR,target=/online,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$GRADLE_SDK_PROJECTION,target=/online/android-sdk,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$GRADLE_MAVEN_PROJECTION,target=/online/cargo-vendor/rustls-platform-verifier-android-0.1.1/maven,readonly,bind-recursive=disabled" \
         "${pub_cache_mounts[@]}" \
         --mount "type=bind,source=$GRADLE_PRODUCER_OUTPUT,target=/outputs/gradle-home" \
         --workdir /src \
@@ -8204,9 +7959,19 @@ main() {
             stage_fixed_archives
             return 0
             ;;
-        --libvpx-distfiles)
-            [ "$#" -eq 1 ] || die "--libvpx-distfiles takes no arguments"
+        --vcpkg-distfiles)
+            [ "$#" -eq 1 ] || die "--vcpkg-distfiles takes no arguments"
             stage_libvpx_distfiles
+            return 0
+            ;;
+        --windows-check-inputs)
+            [ "$#" -eq 1 ] || die "--windows-check-inputs takes no arguments"
+            stage_windows_check_inputs
+            return 0
+            ;;
+        --windows-golden-inputs)
+            [ "$#" -eq 1 ] || die "--windows-golden-inputs takes no arguments"
+            stage_windows_golden_inputs
             return 0
             ;;
         --wix-nuget-packages)
@@ -8396,6 +8161,17 @@ main() {
             stage_rust_android_x86_input_candidate
             return 0
             ;;
+        --maintenance-stage-vcpkg-arm64-android)
+            # --android-build-inputs builds this tree too, but only after inputs that it does not need.
+            [ "$#" -eq 1 ] \
+                || die "--maintenance-stage-vcpkg-arm64-android takes no arguments"
+            verify_or_load_android_builder_image
+            verify_or_load_deb_builder_image
+            stage_vcpkg_distfiles
+            stage_android_ndk
+            stage_vcpkg_natives_arm64
+            return 0
+            ;;
         --maintenance-stage-vcpkg-x64-android)
             [ "$#" -eq 1 ] \
                 || die "--maintenance-stage-vcpkg-x64-android takes no arguments"
@@ -8404,10 +8180,16 @@ main() {
             stage_vcpkg_natives_x64_android_candidate
             return 0
             ;;
+        --maintenance-reproduce-vcpkg-arm64-android)
+            [ "$#" -eq 1 ] \
+                || die "--maintenance-reproduce-vcpkg-arm64-android takes no arguments"
+            maintenance_reproduce_vcpkg_native arm64-android
+            return 0
+            ;;
         --maintenance-reproduce-vcpkg-x64-android)
             [ "$#" -eq 1 ] \
                 || die "--maintenance-reproduce-vcpkg-x64-android takes no arguments"
-            maintenance_reproduce_vcpkg_x64_android
+            maintenance_reproduce_vcpkg_native x64-android
             return 0
             ;;
         --maintenance-build-devcheck-image-candidate)
@@ -8483,7 +8265,7 @@ main() {
             ;;
         --maintenance-reproduce-vcpkg-x64)
             [ "$#" -eq 1 ] || die "--maintenance-reproduce-vcpkg-x64 takes no arguments"
-            maintenance_reproduce_vcpkg_x64
+            maintenance_reproduce_vcpkg_native x64-linux
             return 0
             ;;
         --maintenance-print-cargo-vendor-candidate)
@@ -8514,7 +8296,7 @@ main() {
             return 0
             ;;
         '') ;;
-        *) die "usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--libvpx-distfiles|--wix-nuget-packages|--dart-audit-inputs|--maintenance-discover-osv-pub-database|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|--maintenance-stage-vcpkg-x64-android|--maintenance-build-deb-builder-bootstrap-candidate|--maintenance-build-android-builder-bootstrap-candidate|--maintenance-build-win-helper-bootstrap-candidate|--maintenance-promote-deb-builder-bootstrap-candidate|--maintenance-promote-android-builder-bootstrap-candidate|--maintenance-promote-win-helper-bootstrap-candidate|--maintenance-build-deb-builder-certified-candidate|--maintenance-promote-deb-builder-certified-candidate|--maintenance-build-android-builder-certified-candidate|--maintenance-promote-android-builder-certified-candidate|--maintenance-build-win-helper-certified-candidate|--maintenance-promote-win-helper-certified-candidate|--maintenance-discover-devcheck-image|--maintenance-build-devcheck-image-candidate|--maintenance-promote-devcheck-image-candidate|--maintenance-build-apple-check-image-candidate|--maintenance-promote-apple-check-image-candidate|--maintenance-build-dart-audit-image-candidate|--maintenance-promote-dart-audit-image-candidate|--maintenance-build-rust-audit-image-candidate|--maintenance-promote-rust-audit-image-candidate|--maintenance-reproduce-vcpkg-x64|--devcheck-image|--apple-check-image|--dart-audit-image|--rust-audit-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]" ;;
+        *) die "usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--dart-audit-inputs|--maintenance-discover-osv-pub-database|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|--maintenance-stage-vcpkg-arm64-android|--maintenance-stage-vcpkg-x64-android|--maintenance-build-deb-builder-bootstrap-candidate|--maintenance-build-android-builder-bootstrap-candidate|--maintenance-build-win-helper-bootstrap-candidate|--maintenance-promote-deb-builder-bootstrap-candidate|--maintenance-promote-android-builder-bootstrap-candidate|--maintenance-promote-win-helper-bootstrap-candidate|--maintenance-build-deb-builder-certified-candidate|--maintenance-promote-deb-builder-certified-candidate|--maintenance-build-android-builder-certified-candidate|--maintenance-promote-android-builder-certified-candidate|--maintenance-build-win-helper-certified-candidate|--maintenance-promote-win-helper-certified-candidate|--maintenance-discover-devcheck-image|--maintenance-build-devcheck-image-candidate|--maintenance-promote-devcheck-image-candidate|--maintenance-build-apple-check-image-candidate|--maintenance-promote-apple-check-image-candidate|--maintenance-build-dart-audit-image-candidate|--maintenance-promote-dart-audit-image-candidate|--maintenance-build-rust-audit-image-candidate|--maintenance-promote-rust-audit-image-candidate|--maintenance-reproduce-vcpkg-x64|--maintenance-reproduce-vcpkg-arm64-android|--maintenance-reproduce-vcpkg-x64-android|--devcheck-image|--apple-check-image|--dart-audit-image|--rust-audit-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]" ;;
     esac
     log "online-fetch: materializing the SHA-256-verified ./online/inputs cache (R-B10)"
     load_builder_images
@@ -8535,7 +8317,8 @@ main() {
     stage_cargo_ndk
     stage_android_sdk
     stage_gradle
-    require_windows_operator_toolchain
+    stage_windows_check_inputs
+    stage_windows_golden_inputs
     stage_windows_engine
     stage_flutter_pub_cache
     stage_windows_wix_nuget

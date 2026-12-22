@@ -659,10 +659,12 @@ build_one() {
                 --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu,rustfmt-preview >/dev/null
             LLVM_ROOT="$(echo "$TC"/clang+llvm-*)"
             export LIBCLANG_PATH="$LLVM_ROOT/lib"
-            # The native codecs (vpx/yuv/opus) come from the vcpkg overlay tree that
+            # libsodium and the native codecs (vpx/yuv/opus) come from the vcpkg overlay tree that
             # online-fetch'\''s stage_vcpkg_natives built (R-R1 pinned, x64-linux static).
-            # scrap + magnum-opus link them from VCPKG_ROOT/installed/x64-linux (the shipped
+            # libsodium-sys, scrap and magnum-opus link them from VCPKG_ROOT/installed/x64-linux (the shipped
             # feature set has linux-pkg-config OFF, so build.rs find_package needs VCPKG_ROOT).
+            # Only the development images may link their system libsodium (libs/libsodium-sys).
+            [ -z "${SODIUM_USE_PKG_CONFIG+x}" ] || { echo "[FATAL] a release build must link the pinned libsodium"; exit 1; }
             export VCPKG_ROOT=/online/vcpkg
             [ -d "$VCPKG_ROOT/installed/x64-linux/lib" ] || { echo "[FATAL] /online/vcpkg/installed/x64-linux missing -- run online-fetch.sh (stage_vcpkg_natives)"; exit 1; }
             export CARGO_PROFILE_RELEASE_RPATH=false

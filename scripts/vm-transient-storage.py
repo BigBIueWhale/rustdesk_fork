@@ -6,6 +6,7 @@ import ctypes
 import errno
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -35,12 +36,24 @@ SHARE_ENTRIES = 16384
 OVERLAY_RATE = 128 * 1024 ** 2
 # Runs that may overlap, how long a run may wait for its turn, and how long later runs may
 # pass the first one in the queue while it does not fit.
-MAX_RUNS = 2
+MAX_RUNS = 4
 WAIT_SECONDS = 6 * 3600
-PASS_SECONDS = 15 * 60
-# How long an older run lets a younger one give its memory back.
-YIELD_SECONDS = 10
+PASS_SECONDS = 10 * 60
+# How long a waiting run still counts as fitting after it stopped to fit. The use of other
+# projects changes all the time, and an ended guest's memory comes back after its process is gone.
+FIT_SECONDS = 60
+# How long a step that has no other limit waits for the queue lock.
+LOCK_SECONDS = 30
+# How long memory or disk may run short before a run stops, unless half of the headroom is gone;
+# how much longer a run waits for each younger guest that can end the shortage, normally and
+# with half of the headroom gone; and how long the memory of an ended guest takes to come back.
+SHORTAGE_SECONDS = 3
+TURN_SECONDS = 10
+URGENT_TURN_SECONDS = 2
+RETURN_SECONDS = 2
 POLL_SECONDS = 1
+# These compare timings to find leaks. The noise of a second guest could hide one unnoticed.
+ALONE_PROFILES = ('pake-timing',)
 # EX_TEMPFAIL: resources are taken or short, nothing was tested, and a retry may succeed.
 NOT_ADMITTED = 75
 # As for other wrong usage: nothing was tested, and a retry cannot succeed.
@@ -161,7 +174,7 @@ def storage_limits(profile, memory_mib):
         # Retained-app, single-lifecycle replay: one GiB beside the bounded overlay.
         return 6 * GIB, 5 * GIB
     if profile in ('main-config-key', 'language-selection', 'windows-pointer', 'linux-resource-limits', 'linux-resolution-lifetime', 'fusermount-process', 'linux-service-uid-tests',
-                   'audio-buffer', 'audio-mailbox', 'file-block', 'control-egress', 'clipboard-response',
+                   'audio-buffer', 'audio-mailbox', 'file-block', 'control-egress',
                    'debian-package-tests'):
         require(memory_mib == 2048, f'{profile} storage profile requires its 2 GiB guest')
         return 6 * GIB, 4 * GIB
@@ -341,8 +354,9 @@ def private_directory(path, device, expected=None):
 
 
 def allowance(profile, memory_mib):
-    """Seconds that writing the whole overlay to the SSD may add to a workload's deadline."""
-    return storage_limits(profile, memory_mib)[1] // OVERLAY_RATE
+    """Seconds that writing the whole overlay to the SSD and sharing the processor with other
+    guests may add to a workload's deadline, which is there to end a run that hangs."""
+    return storage_limits(profile, memory_mib)[1] // OVERLAY_RATE + 300
 
 
 def private_root(path, device):
@@ -398,10 +412,20 @@ def uptime():
 
 
 @contextlib.contextmanager
-def queue_lock():
+def queue_lock(seconds=None):
     descriptor = private_root(QUEUE_ROOT, storage_device())
+    seconds = LOCK_SECONDS if seconds is None else seconds
+    deadline = time.monotonic() + seconds
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        while True:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                admit_only(time.monotonic() < deadline,
+                           f'VM refused: another process has held the lock on {QUEUE_ROOT} for '
+                           f'{seconds} seconds; /proc/locks names it, and it may be stopped')
+                time.sleep(0.01)
         yield
     finally:
         os.close(descriptor)
@@ -443,15 +467,18 @@ def read_tickets():
     return sorted(tickets, key=lambda ticket: (ticket['arrived'], ticket['name']))
 
 
+def save_ticket(ticket):
+    descriptor = os.open(QUEUE_ROOT / ticket['name'], os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        write_ticket(descriptor, ticket)
+    finally:
+        os.close(descriptor)
+
+
 def update_ticket(path, **changes):
     with queue_lock():
         record = next(ticket for ticket in read_tickets() if ticket['name'] == Path(path).name)
-        record.update(changes)
-        descriptor = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
-        try:
-            write_ticket(descriptor, record)
-        finally:
-            os.close(descriptor)
+        save_ticket(record | changes)
 
 
 def running(tickets):
@@ -521,11 +548,13 @@ def misfit(ticket, tickets, used, available, free):
     """Why this run cannot start beside the active ones, whatever the queue order; or None."""
     active = running(tickets)
     if any(run['writer'] for run in active):
-        return 'a run is changing the shared inputs'
+        return 'a run that must be alone is active'
     if ticket['writer'] and active:
-        return 'it changes the shared inputs and must run alone'
-    if len(active) >= MAX_RUNS:
-        return f'{MAX_RUNS} runs are active'
+        return 'it must run alone'
+    # A launcher of an older commit does not start beside more than one run.
+    limit = ticket.get('max_runs', 2)
+    if len(active) >= limit:
+        return f'{limit} runs are active'
     spare = available - sum(unclaimed(run, used) for run in active) - HEADROOM
     if spare < ticket['memory']:
         return (f"it needs {ticket['memory'] // MIB} MiB; {max(spare, 0) // MIB} MiB are left after "
@@ -536,27 +565,65 @@ def misfit(ticket, tickets, used, available, free):
 
 
 def fits_alone(ticket, used, available, free):
-    """Whether this run could start if the active ones were over. If not, it is other projects
-    that keep it out, and it must not hold up anybody."""
+    """Whether this run could start now if the active ones were over."""
     return misfit(ticket, [], {}, available + sum(used.values()), free) is None
+
+
+def fits_lately(ticket, used, available, free, now):
+    """The same with some patience. If this is not so, it is other projects that keep the run
+    out, and it must not hold up anybody."""
+    # Launchers of older commits do not record when they fitted.
+    fitted = ticket.get('fitted')
+    return (fits_alone(ticket, used, available, free)
+            or fitted is not None and now - fitted < FIT_SECONDS)
+
+
+def stopped(ticket):
+    """Whether a process that has to start this waiting run is stopped, as by Ctrl-Z."""
+    # Launchers of older commits do not name their helper.
+    for pid in (ticket['launcher'], ticket.get('helper', ticket['launcher'])):
+        with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+            if process_fields(pid)[0] in ('T', 't'):
+                return True
+    return False
+
+
+def line(ticket, tickets):
+    """The waiting runs, in order of arrival. A stopped one keeps its place but holds up nobody."""
+    return [other for other in tickets
+            if other['started'] is None and (other is ticket or not stopped(other))]
+
+
+def slot_is_stuck(tickets):
+    """Whether a stopped run holds the slot. No exclusive job gets it until that run continues,
+    so whoever waited for such a job meanwhile would wait for the stopped run."""
+    return any(stopped(ticket) and holds_lock(ticket['launcher'], HEAVY_SLOT)
+               for ticket in tickets)
 
 
 def obstacle(ticket, tickets, used, available, free, outside, now):
     """Why this run may not start now, or None."""
-    if any(arrived < ticket['arrived'] for arrived, _ in outside):
+    if stopped(ticket):
+        return 'its launcher is stopped'
+    first_outside = min((arrived for arrived, _ in outside), default=math.inf)
+    if first_outside < ticket['arrived']:
         return 'an earlier job is waiting for the whole machine'
     reason = misfit(ticket, tickets, used, available, free)
     if reason is not None:
         return reason
-    waiting = [other for other in tickets
-               if other['started'] is None and other['arrived'] < ticket['arrived']]
-    for other in waiting:
-        if misfit(other, tickets, used, available, free) is None:
-            return 'an earlier run starts first'
-    if waiting and waiting[0]['first_since'] is not None \
-            and now - waiting[0]['first_since'] > PASS_SECONDS \
-            and fits_alone(waiting[0], used, available, free):
+    waiting = [other for other in line(ticket, tickets) if other['arrived'] <= first_outside]
+    first = next(other for other in waiting if fits_lately(other, used, available, free, now))
+    overdue = first['first_since'] is not None and now - first['first_since'] > PASS_SECONDS
+    if overdue and first is not ticket:
         return 'an earlier run has been passed for long enough'
+    ready = [other for other in waiting if misfit(other, tickets, used, available, free) is None]
+    if not overdue:
+        # A run that must be alone is ready only while nothing is active. It goes first then,
+        # because the others would have to finish for it once more. Launchers of older commits
+        # do not know this rule, and yielding to one of them would leave both waiting.
+        ready.sort(key=lambda other: not (other['writer'] and 'max_runs' in other))
+    if ready[0] is not ticket:
+        return 'another run starts first'
     return None
 
 
@@ -573,38 +640,40 @@ OUTSIDE_JOB = 'a job outside the queue holds the whole machine'
 
 def try_start(name, slot):
     """Start the run if it may start now. Return the reason why not, or None."""
-    with queue_lock():
+    with queue_lock(WAIT_SECONDS):
         held, outside = outside_jobs()
         if held:
             return OUTSIDE_JOB
         tickets = read_tickets()
+        if slot_is_stuck(tickets):
+            outside = []
         ticket = next(ticket for ticket in tickets if ticket['name'] == name)
         used, available = measure(tickets)
         now = uptime()
         free = free_storage()
         reason = obstacle(ticket, tickets, used, available, free, outside, now)
+        if fits_alone(ticket, used, available, free):
+            ticket['fitted'] = now
+        fits = fits_lately(ticket, used, available, free, now)
         # A waiting run keeps the slot shared, so that exclusive jobs that came later do not get
         # in when the active runs end. It lets those in that came earlier.
         overtakes = any(arrived < ticket['arrived'] for arrived, _ in outside)
-        if reason is None or not overtakes and fits_alone(ticket, used, available, free):
+        if reason is None or fits and not overtakes and not stopped(ticket):
             try:
                 fcntl.flock(slot, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError:
                 return OUTSIDE_JOB
         else:
             fcntl.flock(slot, fcntl.LOCK_UN)
+        # Not every launcher of an older commit notes this for itself, so anybody does it.
+        first = next((other for other in line(ticket, tickets)
+                      if fits_lately(other, used, available, free, now)), ticket)
+        if first['first_since'] is None:
+            first['first_since'] = now
+            save_ticket(first)
         if reason is None:
             ticket['started'] = now
-        elif ticket['first_since'] is None and next(
-                other for other in tickets if other['started'] is None) is ticket:
-            ticket['first_since'] = now
-        else:
-            return reason
-        descriptor = os.open(QUEUE_ROOT / name, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
-        try:
-            write_ticket(descriptor, ticket)
-        finally:
-            os.close(descriptor)
+        save_ticket(ticket)
         return reason
 
 
@@ -620,38 +689,40 @@ def preflight(args):
     path = Path(args.ticket)
     require(path.parent == QUEUE_ROOT and TICKET_NAME.fullmatch(path.name),
             f'{path} is not a queue ticket')
-    with queue_lock():
-        hold(args.ticket_fd, path, 'the queue ticket belongs to another run')
-        write_ticket(args.ticket_fd, {
-            'arrived': uptime(), 'first_since': None, 'started': None, 'qemu': None,
-            'launcher': args.parent, 'label': args.label, 'checkout': args.checkout,
-            'writer': args.writer, 'memory': args.memory_mib * MIB + OVERHEAD,
-            'disk': scratch_limit + DIAGNOSTIC_LIMIT + RESULT_LIMIT})
     deadline = uptime() + WAIT_SECONDS
     announced = None
 
-    def expired(signum=None, frame=None):
+    def expired(signum, frame):
         raise NotAdmitted(f'VM refused: no turn within {WAIT_SECONDS // 60} minutes; '
                           f'last reason: {announced}')
 
     signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, WAIT_SECONDS)
+    with queue_lock(WAIT_SECONDS):
+        hold(args.ticket_fd, path, 'the queue ticket belongs to another run')
+        # Launchers of older commits read this record, so its keys stay. A 'writer' runs alone.
+        write_ticket(args.ticket_fd, {
+            'arrived': uptime(), 'first_since': None, 'started': None, 'qemu': None,
+            'launcher': args.parent, 'helper': os.getpid(), 'label': args.label,
+            'checkout': args.checkout,
+            'writer': args.writer or args.storage_profile in ALONE_PROFILES,
+            'max_runs': MAX_RUNS,
+            'memory': args.memory_mib * MIB + OVERHEAD,
+            'disk': scratch_limit + DIAGNOSTIC_LIMIT + RESULT_LIMIT})
     while True:
         reason = try_start(path.name, args.slot_fd)
         if reason is None:
+            signal.setitimer(signal.ITIMER_REAL, 0)
             return
         kind = re.sub(r'\d+', '', reason)
         if kind != announced:
             print(f'waiting up to {int(deadline - uptime()) // 60} minutes for a turn: {reason}',
                   file=sys.stderr, flush=True)
             announced = kind
-        if uptime() >= deadline:
-            expired()
         if reason == OUTSIDE_JOB:
             # The kernel serves blocked requests for one lock in order, so waiting there keeps
             # this run's place among the exclusive requests.
-            signal.alarm(max(int(deadline - uptime()), 1))
             fcntl.flock(args.slot_fd, fcntl.LOCK_SH)
-            signal.alarm(0)
         else:
             time.sleep(POLL_SECONDS)
 
@@ -679,12 +750,52 @@ def require_room(name, disk):
                    f'headroom and other runs; only {available // MIB} MiB available')
 
 
-def younger_guest(name):
-    """Whether a run admitted later has a guest, whose memory comes back when it stops."""
-    with queue_lock():
-        active = running(read_tickets())
+class Shortage:
+    """Decides when a run has to stop because the machine runs short of memory or disk.
+
+    Every monitor decides for its own run, from the same data and in the same order, so that as
+    few runs as possible stop. A run stops if the shortage would remain without all younger
+    guests, or if these had their time to end it, the youngest one first.
+    """
+
+    def __init__(self, name):
+        self.name, self.since, self.guest, self.younger = name, None, True, {}
+
+    def look(self, now):
+        """Note which younger guests hold memory, and how much."""
+        try:
+            with queue_lock(0):
+                active = running(read_tickets())
+        except NotAdmitted:
+            # The monitor must not wait for another process. Go on with what is known; if
+            # nothing is, some younger guest may still end the shortage.
+            known = self.younger or {None: (math.inf, now)}
+            self.younger = {name: (amount, now) for name, (amount, _) in known.items()}
+            return
+        self.younger.pop(None, None)
         names = [run['name'] for run in active]
-        return any(run['qemu'] is not None for run in active[names.index(name) + 1:])
+        self.guest = resident(active[names.index(self.name)]) > 0
+        for run in active[names.index(self.name) + 1:]:
+            amount = resident(run)
+            if amount:
+                known, _ = self.younger.get(run['name'], (0, now))
+                self.younger[run['name']] = max(known, amount), now
+
+    def must_stop(self, memory, storage):
+        now = time.monotonic()
+        if memory >= HEADROOM and storage >= STORAGE_HEADROOM:
+            self.since = None
+            return False
+        self.since = self.since or now
+        self.look(now)
+        younger = [amount for amount, seen in self.younger.values() if now - seen < RETURN_SECONDS]
+        turns = len(younger) if memory + sum(younger) >= HEADROOM else 0
+        if memory < HEADROOM // 2 or storage < STORAGE_HEADROOM // 2:
+            patience = turns * URGENT_TURN_SECONDS
+        else:
+            patience = SHORTAGE_SECONDS + turns * TURN_SECONDS
+        # Without a guest there is nothing to give back; the check before its start will refuse.
+        return self.guest and now - self.since >= patience
 
 
 def reserve(args):
@@ -752,6 +863,7 @@ def show_queue():
         tickets = read_tickets()
         used, available = measure(tickets)
         free, (held, outside), now = free_storage(), outside_jobs(), uptime()
+    ignored = slot_is_stuck(tickets)
     active = running(tickets)
     waiting = [ticket for ticket in tickets if ticket['started'] is None]
     reserved = sum(ticket['memory'] for ticket in active)
@@ -788,7 +900,10 @@ def show_queue():
     queue = [(arrived, describe_outsider(pid, arrived)) for arrived, pid in outside]
     for ticket in waiting:
         reason = (OUTSIDE_JOB if held else
-                  obstacle(ticket, tickets, used, available, free, outside, now))
+                  obstacle(ticket, tickets, used, available, free,
+                           [] if ignored else outside, now))
+        if not fits_alone(ticket, used, available, free):
+            reason = f'{reason}; it would not fit alone either'
         queue.append((ticket['arrived'], describe(ticket, ticket['arrived'])
                       + f": {reason or 'starts now'}"))
     print(f'waiting: {len(queue)}')
@@ -1094,7 +1209,7 @@ def watch(args):
     qemu_io = None
     durable_peak = 0
     result_peak = 0
-    short_since = None
+    shortage = Shortage(Path(args.ticket).name)
     reason = 'completed'
     try:
         publish(args.ready, {'workspace': args.workspace, 'identity': args.identity,
@@ -1117,13 +1232,7 @@ def watch(args):
             if args.results and os.path.lexists(args.results):
                 result_peak = max(result_peak, share_allocation(args.results))
             samples += 1
-            # The youngest guest stops first when the machine runs short. An older one gives it
-            # time to return its memory, unless half of the headroom is gone as well.
-            short = memory < HEADROOM or storage < STORAGE_HEADROOM
-            short_since = (short_since or time.monotonic()) if short else None
-            stop = short and (memory < HEADROOM // 2 or storage < STORAGE_HEADROOM // 2
-                              or time.monotonic() - short_since > YIELD_SECONDS
-                              or not younger_guest(Path(args.ticket).name))
+            stop = shortage.must_stop(memory, storage)
             exceeded = [name for name, over in (
                 ('scratch-budget', used > scratch_limit),
                 ('memory-headroom', stop and memory < HEADROOM),
@@ -1187,7 +1296,7 @@ def main():
                                  'flutter-credential-dialog', 'flutter-dialog-tests', 'flutter-keyboard-layout', 'flutter-locales', 'flutter-divider', 'flutter-password-fields', 'flutter-file-columns', 'flutter-file-progress', 'flutter-peer-search', 'flutter-audio-input', 'linux-service-build',
                                  'ledger-token-count', 'authority-smoke', 'fixed-archive-tests', 'x11-focus', 'x11-key-input', 'linux-parent-libtest',
                                  'pake-timing', 'pake-allocation', 'main-config-key', 'language-selection', 'windows-pointer', 'linux-resource-limits', 'linux-resolution-lifetime', 'fusermount-process', 'xrandr-acquisition',
-                                 'linux-service-uid-tests', 'audio-buffer', 'audio-mailbox', 'file-block', 'control-egress', 'clipboard-response',
+                                 'linux-service-uid-tests', 'audio-buffer', 'audio-mailbox', 'file-block', 'control-egress',
                                  'linux-service-receiver', 'linux-flutter-build', 'linux-flutter-replay', 'installer-package',
                                  'linux-flutter-engine-prepare', 'linux-flutter-engine-build',
                                  'android-storage-key', 'android-app', 'android-replay', 'linux-flutter-suspend', 'media-kernel-tests', 'media-nokhwa',

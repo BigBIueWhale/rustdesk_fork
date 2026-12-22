@@ -155110,3 +155110,468 @@ removal started the unit again with a new lease, and the second `apt remove` tes
 **Side-by-side redirection (LOW, not reproduced).** The review reports that `<exe>.local` can redirect the
 Common-Controls assembly although setup has a manifest. Setup no longer names that assembly and refuses to run beside
 such a folder. Windows Installer's dialogs use the older controls as a result.
+
+## 2026-12-22 — Android: service status, Stop and restart (R-D7a, R-S11hq)
+
+**What was wrong.** `deactivateServer` only asks the listener to stop. Its worker first closes the socket, then ends
+every connection, and only then reports back. Until that report the destroyed service owns the native side, and
+`FFI.init` refuses any other service. That is the normal state after every Stop, not a failure.
+
+- A new service called `FFI.init` once, in `onCreate`. Started in that window it could never run, and it ended
+  without a word after the person had approved the capture prompt.
+- If the retirement failed inside a running service, or its listener ended by itself, the service stayed in the
+  foreground. It had no status, so the page offered no Stop.
+- If `deactivateServer` itself failed, the retirement returned before it cleared the status. The page then took the
+  destroyed service for a running one, and its health check would have started a new one after Stop.
+
+**Owner of each fact.** `current` is the service that Android runs. `ending` is the destroyed one that still owns the
+native side. Both change only on the main thread. The status counts only for `current`. The state of the port comes
+from Rust, from the socket and the lifecycle of the listener, and therefore also covers what a service left behind.
+
+| Event | `ending` is empty | `ending` is set |
+|---|---|---|
+| start | one attempt; a failure ends the service and tells a person | repeat the cleanup of `ending`; the start waits if the worker accepted its stop and has not reported, otherwise it fails |
+| report of the worker of `ending` | does not occur | the native side is released, then the waiting starts run once; one that fails now ends the service |
+| report of the worker of `current` | waiting starts run once; without any, the service ends and tells a person | does not occur, `current` has no listener yet |
+| Stop with a service | `onDestroy`; it becomes `ending` until its worker reports | its waiting starts end with it; `ending` stays |
+| Stop without a service | nothing is left; the page is told so | the cleanup of `ending` is repeated |
+
+**Orders that matter.** The report is posted to the main thread, so it cannot run inside `onDestroy` or
+`onStartCommand`. A report before `onDestroy` finds a live service and ends it; one after it finds `ending`. A report
+that comes after a start or a Stop already finished the cleanup carries an old generation and is ignored. A lost
+report no longer blocks the next start, because every start and every Stop repeats the cleanup, and that succeeds as
+soon as the worker has ended.
+
+**When a start may wait.** The first version waited whenever `ending` was set or a generation remained. Retirement can
+also fail for reasons that no event resolves: an outgoing voice call without microphone access made the recorder fail,
+the coordinator reported that as a failed retirement, and the service stayed in the foreground with a closed port. Now
+`ListenerWorker` follows what Rust reports: the worker started, its stop request was accepted, it ended. A start waits
+only between the last two. A stop request that failed produces no report, so nothing waits for it. The coordinator no
+longer lets the recorder of another call decide about the controlled side. A report that is lost during the wait leaves
+the start waiting; the next start or a further Stop finds the ended worker, and Stop is offered all the time.
+
+**The last moment of the worker.** Its drop guard reports the end, but its thread returns a little later, and
+`android_begin_generation` refuses to replace a running thread. The one attempt after the wait could fall into that gap
+and lose the consent. `startServer` now waits up to one second for that thread, before it takes the lock of the callback
+owner: the report needs that lock, so waiting inside it could block both.
+
+**No timer in the service.** R-S11hq forbids delayed retries. The start waits for one exact event, not for a time, then
+makes one last attempt, and Stop is offered meanwhile. Only the page has a limit: after ten seconds it stops
+saying "stopping" and names what is left.
+
+**What a second Stop can do.** It repeats `deactivateServer` and the retirement for the same generation. This finishes
+a lost report and a failure that has passed. It does not help against a mismatch of the generation, for which no path
+was found, or a connection task that hangs in a system call. Only the end of the process helps there. R-S11hq forbids
+the app to do that itself, so the page names Android's force stop.
+
+**Causes of a closed port.** The accept loop notes why it holds no socket: no password, an unreadable password,
+`EADDRINUSE`, or the text of any other error. Android offers no reservation of a port, so another app can hold it;
+the loop keeps trying, and the page now names it.
+
+**Covered touches.** The first version turned every covered touch into a cancel. On Android 11 that also hit the volume
+panel, toasts, the screenshot preview, chat heads and screen filters, and one tiny overlay could block Stop. Now
+`dispatchTouchEvent` only remembers when a covered touch came. What gives access without a screen of the system behind
+it asks for that and refuses within three seconds: setting the permanent password, accepting a voice call, connecting
+by a link, and switching auto-disconnect off or to a longer time. The Share and Settings pages hold no other such
+control: "Start screen sharing", the permission buttons and input control lead to screens of the system, the one-time
+password and the choice of approval do not exist in this fork, and no page shows a credential.
+The input dispatcher marks a touch that passed through a visible window of another process, and,
+since Android 10, one while such a window covers another part of ours. The keyboard, system bars, the divider of split
+screen and accessibility overlays do not count (`InputDispatcher.cpp:2081-2101`, `InputWindow.cpp:46-57`, Android 11).
+The message is drawn by Flutter: Android's own toasts are windows of another process and would cover the next tap. From
+Android 12 `setHideOverlayWindows` removes overlays and toasts of other apps, but not picture-in-picture, which would
+mark every touch. There only the first mark counts. Nothing else in the app has a page of its own; the system protects its own dialogs.
+
+**A peer that leaves.** `remove_connection` ended the input and the voice call before it reconciled the capture, so an
+exception in between left the capture running for nobody. The capture now comes first, and each step runs whatever
+happened to the others. The same callback runs on a Rust thread. A failed voice-call update there called Flutter
+directly, and `FlutterJNI.dispatchPlatformMessage` throws outside the main thread (3.24.5). The other nine calls of a
+method channel in the app already run on the main thread: those in `MainService` are posted, and those in
+`MainActivity` run in the channel's own handler, a lifecycle callback or `runOnUiThread`.
+
+**Two corrections to the notice and the input rule.** Android ends the app at the start of an update and stamps
+`lastUpdateTime` in the same step (`PackageManagerService.java:16855-16893`, `17611`, Android 11). A person's force stop is
+therefore recognized if it came more than a minute earlier. The release of a key closes no permission screen; text
+events carry neither press nor release and still do.
+
+**Limits.** Nothing here was compiled or run on a device. `HARDENING_STATUS.md` lists the emulator checks.
+
+### Viewer files and clipboard against a hostile controlled machine
+
+Principal: the machine being controlled, keyed with the correct password and otherwise free to send
+any message in any order. Source reasoning at 00daa34f; nothing in this entry was compiled or run.
+
+Confirmed at 00daa34f, worst first.
+
+1. HIGH, arbitrary new-file write. `file_model.dart:1006` joined the listed name with
+   `PathUtil.join`, which discards the chosen directory when the name is absolute; `io_loop.rs:2057`
+   made the result the trusted job base, and `io_loop.rs:3514` starts without a prompt when the
+   target is new. `file_model.dart:1037` had the same flaw for empty directories on a Windows
+   viewer; on Unix the remaining `..` was already refused by `fs::create_dir`.
+2. HIGH, clipboard and file disclosure. `io_loop.rs:4309` stopped only MonitorReady and FormatList,
+   with no session-type check. On Unix every session type was answered from the process-wide list in
+   `serv_files.rs:15`, which production code never cleared. On Windows `wf_cliprdr.c:2912` returned
+   any clipboard format to a Remote host, including text in view-only mode. For other session types
+   on Windows the answer had no route (connection id 0) and was dropped.
+3. HIGH, macOS write without a paste. `pasteboard_context.rs:610` kept the last paste's target, so an
+   unsolicited file list wrote new files into that directory, from any connection.
+4. HIGH, Windows paste traversal. The host's FILEGROUPDESCRIPTORW reached Explorer without a check of
+   its names, which are relative paths that may contain `..` or a drive.
+5. HIGH, clipboard text to every session. `flutter.rs:3058` sends each copy to every session whose
+   `is_text_clipboard_required` holds, and that predicate knew neither the session type nor view-only
+   mode. A file-transfer, camera or terminal host received text copied while any Remote session ran.
+6. MEDIUM, freed buffers on Windows. An extra answer freed `hmem` or `req_fdata` while a paste could
+   still be reading it. `CliprdrDataObject_GetData` also kept `hmem` after handing it to the caller,
+   which frees it, so the next answer freed it again. A one-byte size answer was read as eight bytes.
+7. LOW. The viewer sent the host the absolute local paths of copied files (`ClipboardFile::Files`, an
+   audit message whose consumer is gone). A FormatList could register unlimited clipboard format
+   names, which Windows never frees. A Dir reply replaced a local delete job's list
+   (`io_loop.rs:3330`), reachable only without Flutter. macOS let any connection empty the clipboard.
+
+Every value the host supplies that reaches the viewer's files or clipboard, after the correction:
+
+| Value | Reaches | Bound by |
+| --- | --- | --- |
+| Listed name, download | job base | `path_style::item_destination`: one component, destination rules |
+| Listed name, browsing | entry paths shown and sent back | `FileDirectory.checkEntryNames`, peer rules |
+| Recursive listing names | files under the job base | `check_listed_files`, then the existing `fs.rs` checks |
+| Empty-directory path | local mkdir | `nested_destination`; count limited to the file-list limit |
+| Dir reply for a delete job | delete list | remote jobs only |
+| Digest, block and done numbers | current job | unchanged `fs.rs` role, index and size checks |
+| Format list | clipboard offer | open Remote session in focus; two known formats on Windows |
+| File list | FUSE tree, macOS paste, Explorer | one outstanding request; relative names only |
+| File contents | the waiting read | matching connection, stream and requested size |
+| Requested format, index, offset | local reads | list announced to and last sent to that connection |
+| Text and images | clipboard | open Remote session, permission revision (R-S11ec) |
+
+Ownership. A route is minted per network round and never reused, so its exchange cannot outlive the
+round or reach another session. An announcement goes only to routes that exist when files are copied.
+A paste in progress keeps the list it fetched until its peer fetches a newer one. Turning the option,
+view-only mode or a host permission off retires the exchange when that message is processed, so
+turning it on again starts from the next copy. An answer consumes the request it matches. In the
+Windows C code the pending flag, connection and buffer change under one lock, so only the clipboard
+thread holds a buffer once no request is pending.
+
+Controlled side: the same exchange runs under the existing R-S19 capability checks, so a viewer reads
+only files announced to its own connection and no clipboard text through CLIPRDR.
+
+Not done here, and why:
+
+- `src/server/connection.rs` `handle_file_clip` forwards an announcement when only the file option is
+  open; it should test `can_sub_file_clipboard_service`. Inbound requests already do. Its two
+  `Files` arms can then go, with the variant.
+- `src/server/clipboard_service.rs` announces in two calls through `serv_files::sync_files`; one call
+  naming the controlled role would remove that hand-over.
+- `src/flutter.rs` `send_clipboard_msg` keeps an unreachable file branch.
+- `flutter/lib/web/bridge.dart` lacks `sessionCreateTransferredDir`, as it already lacks four other
+  functions shared code calls. There is no `flutter/web` target.
+- A queued Linux SetFiles write has no permission revision, unlike text: a file offer admitted just
+  before the option closes can still be published.
+- File names are shown unescaped, so a bidirectional override can disguise an extension.
+
+FollowCurrentDisplay and the terminal-tab limit from the same audit moved to other lanes.
+
+#### Independent review of that slice, and the corrections
+
+Verified against the code; still source reasoning, with nothing compiled or run.
+
+1. Windows, blocking. Retirement cleared only the Rust state, and a request was marked fetched before
+   the C code had built anything. Copy X and let the host fetch it, turn the option off and on, copy
+   Y, then copy text: the next list request failed in C and index 0 still read X. Both retirement
+   paths and the start of every request now release the C list. A list becomes readable only when its
+   successful answer is sent, which the C code does after publishing the list.
+2. A content answer that arrived after its request timed out could fill a later request, because
+   Windows sent the truncated stream pointer and macOS the list index as the id. Each request now has
+   its own id. File list answers have no id in the protocol, so an abandoned request stays queued
+   for 30 seconds to take its own late answer. The second review below corrects this rule.
+3. Windows, use after free. A stop during `CliprdrDataObject_GetData` empties the clipboard, which
+   drops our reference and the one OLE called on (Wine's `render_format` shows OLE taking no other).
+   `GetData` now holds its own. `CliprdrStream_Read` is the only other object method that waits; its
+   caller owns the reference that `GetData` added for the medium, so the same stop cannot free it.
+4. The other three Windows faults had one cause: several threads used `data_obj`. Only the clipboard
+   thread does now. `empty_cliprdr` posts to it, and the shared named mutex is gone. It empties the
+   clipboard only when the clipboard's owner window belongs to that thread, so something the local
+   user copied is left alone. A failed `init_cliprdr` is now released once, by the context's owner.
+5. `msg_flags` 0x10001 skipped the length check and was success to C, which keeps 16 bits. Only an
+   exact failure is exempt now.
+6. `check_descriptor_names` moved to `paste_names.rs`, where Linux tests can run it. In edition 2018
+   a lone literal in `assert!` is not formatted, so the `path_style` messages now pass arguments. The
+   APFS length claim was wrong: Apple documents that HFS and APFS may exceed `NAME_MAX`.
+7. `verify.sh` counted source lines next to `is_default()` as proof of the clipboard gate. That check
+   is deleted. The FUSE dispatch comparison embedded a copy of the old dispatcher, and the serving
+   comparison pinned a hash of the old file list; neither can build against the new library, so both
+   are deleted and the cases now contrast requested with unrequested answers.
+
+Tests added or strengthened, all unrun: the clipboard library lane selects 27 cases, the FUSE process
+lane 44 and the file-navigation lane 132. `dart-verify.sh` runs the `path_style`, hostile-host and
+dispatcher cases, because only it builds the main crate with `unix-file-copy-paste`.
+
+#### Second independent review, and the corrections
+
+Still source reasoning, with nothing compiled or run.
+
+1. Blocking, and introduced by point 2 above. That rule assumed that every recorded list request
+   gets one answer that reaches `admit`. Three cases break it: the session loop drops a request
+   because the file clipboard closed, the answer arrives while it is closed, or the host never
+   answers. One spare entry then took the answer to the next paste, which ran out and became the
+   next spare entry, so every paste within the window failed after 30 seconds. Now a dropped request
+   is removed, answers stop the waiting paste and spend its request even while the clipboard is
+   closed, and `exchange.rs` remembers when an abandoned request took an answer that a live one was
+   waiting for. If the live one then runs out too, the queue is cleared. The last rule also covers
+   the requests that the connection manager and the controlled side can drop. Limits: a host that
+   never answered one request still costs one later paste, if that follows within 30 seconds of the
+   first one ending. Switching the option off and on while that later paste is failing costs one
+   more paste each time, because retirement forgets the doubt. A host that takes more than 30
+   seconds for two answers in a row can have the second taken for the third paste. That list is the
+   host's own and passes the same checks, but it may be older than the files then read.
+2. Windows teardown could wait forever. `wf_cliprdr_uninit` ends the clipboard thread with a message
+   to its window, and sent none if the window did not exist yet; it runs with the clipboard locks
+   held, so every later Remote session would block. `wf_cliprdr_init` now returns only once the
+   window exists or has failed, and fails with it. The same wait had a second cause, which a host
+   could trigger: each announcement posts a message, so while a paste waits for the host, 10,000 of
+   them fill the queue (the default limit, from Microsoft's `PostMessage` page) and the quit message
+   is lost. It is now posted until it is accepted or the thread has ended.
+3. Windows, smaller. A request that began just after `uninit` cleared the stop flag; teardown has its
+   own flag now, which nothing clears. Buffers left by an answer after its paste gave up are freed. A
+   new offer replaces the old one only after `OleSetClipboard` succeeds, so an offer that stays on
+   the clipboard can still be withdrawn. The unused `streamid` parameter stays: the stand-in for this
+   function in `scripts/test-windows-cliprdr-read.c` requires it.
+
+Tests, unrun: `a_late_list_is_not_taken_for_the_next_one` now covers a third paste, a slow host, a
+paste cut short and a request never sent. `a_paste_works_after_an_earlier_one_met_the_option_switched_off`
+drives both session-loop handlers. No test covers the Windows teardown; it needs a Windows run.
+
+#### First compile and test evidence, 2026-12-22
+
+This replaces "nothing compiled or run" above for Linux x86_64 only. `HARDENING_STATUS.md` lists the
+runs. The queue rules of `exchange.rs`, including the third paste and the request never sent, pass in
+the clipboard library tests. The session-loop handlers compile with `unix-file-copy-paste`, but the
+test that drives them needs the `flutter` feature and has not been compiled. No Windows or macOS code
+of this slice has been compiled.
+
+The FUSE test first failed because its generated package resolved `protobuf` from the registry, while
+the product has used `libs/protobuf` since `087f5e99`. It and the control-egress harness now apply the
+same patch as the root manifest. The FUSE test passes with it; the control-egress run is still open.
+
+## 2026-12-22 — sessions that the host ends, the microphone, and the macOS login window
+
+Source audit and correction, from base `968d9e74`. Line numbers refer to the base commit. The support is
+reasoning over the source and the Linux unit tests listed at the end.
+
+**1. A password change left the intruder connected (HIGH for the owner who changes it to end an intrusion;
+confirmed).** `with_current_permanent_password_generation` guards only the authorization
+(`connection.rs:7929`), and `config.rs:874-877` called the rest deliberate. Tunnels leave the main loop
+(`:7127`), so a check there alone would not have reached them.
+
+The generation cannot decide this. It also advances when the macOS replica is withdrawn and returns
+(`credential_replica.rs:118-128`), and twice for every change on Windows, which empties the replica first
+and restores it if the change is not stored (`server.rs:166-173`, `:250-262`). Sessions therefore compare
+credentials. `Config` publishes a digest of the one in force, keyed with a random value of the process,
+under the lock that orders the changes. A session keeps the digest of the generation that keyed it.
+
+| Event | In force | Session of the former credential |
+| --- | --- | --- |
+| Another password stored, or its replica installed | another digest | ends |
+| Password removed | empty | ends |
+| Same password stored again, lease renewed | unchanged | continues |
+| macOS root service silent, lease ended | unknown | continues for 60 s after the lease, then ends |
+| macOS user no longer at the console | the service refuses this process | ends |
+| Windows change being stored | empty, with the transition flag set | continues; then as above |
+
+On Windows the flag is set before the replica is emptied and cleared after it is filled, and the session
+reads the flag while its read of the published value holds back the next publication. An empty value without
+the flag is therefore a removed password. The end of a transition to an empty credential is not published,
+so sessions look again every second.
+
+*macOS, when the server cannot learn of a change.* The first version let sessions continue whenever the lease
+had ended. The independent review found the case that defeats this: with user switching, the server of the
+former console user keeps running without a right to the credential, so a password changed by the new user never
+reached it, although the change was reported. The lease now says why it ended. A server whose user is not at
+the console revokes it, and its sessions end at the next renewal, about a second later. A silent service only
+lets the lease run out. Its end stays fixed however often the server asks again, and the sessions end 60
+seconds after it. An unreadable `/dev/console` counts as silence, because it does not show another user. The
+root service has `KeepAlive` and a `ThrottleInterval` of one second (`daemon.plist`). Rust 1.75 reads
+`CLOCK_UPTIME_RAW` for `Instant` on macOS, which stops during sleep, so neither the lease nor the 60 seconds
+run then. The viewer may reconnect by itself after these two endings.
+
+The session takes no further message from its peer. Its terminal, input, files and call are released before
+the host writes the reason, so a peer that stops reading delays its own socket only, for at most 5 seconds.
+The change is always stored first, because only a stored credential reaches the serving process. The local
+program that asked for it gets its own answer; if it ran in a terminal of the ending session it may not
+survive to print it, and the reason in the viewer is then the report.
+
+**2. The microphone reached every session (MEDIUM for the person at the computer, confirmed).** All
+subscribers shared one input, and an accepted call replaced it (`audio_service.rs:341-348`). In addition, on
+macOS without ScreenCaptureKit the default source of the system sound was the default input, which is the
+microphone (`:536`, `:572-575`), and on Windows and macOS a selected input that had disappeared was replaced
+by it (`:603-606`). So a session could hear the room without any call.
+
+Now two recordings exist. `Server::add_connection` subscribes a new session to every service that is not
+excluded by name (`server.rs:1011-1028`), so the microphone is not among them; only a call's lease can add
+the peer, and its drop removes it. The viewer's own calls still use the `audio` service of `CLIENT_SERVER`,
+which is created for the microphone; the one of a host is created for the system sound. The first version
+derived this from the subscribers. If the last session left between two reads, a host on Windows or macOS
+could have chosen the default input and kept it, as the independent review found.
+
+On Android one recorder serves both, and the connection manager switches it. The lease of a call is therefore
+released only after the message about its end is queued, and the system sound waits one more second. That is
+not a proof; the samples have to say what they are.
+
+**3. Privacy mode relied on the other viewers (MEDIUM, confirmed).** The capture loop sent them a notice
+(`video_service.rs:1834-1842`), only to subscribers whose video had started (`service.rs:254-262`), and only
+after it had noticed the change itself. Now the viewer that turned privacy mode on, before it reports success,
+marks every other `Remote` in the registry and waits until each has stopped.
+
+*Why none slips through.* The mode's owner is set before the registry is read. A login enters the registry
+before it looks at the mode. Both are ordered by their locks, so either the login is found or it finds the
+mode. *Why nothing follows the report.* A session gives up its receiver when it closes, after its loop has
+taken the last message from its queues, and the reporting session waits for that. What was handed to the
+socket before cannot be recalled. *Why this ends.* A session answers after its current message; if one takes
+longer than 5 seconds, privacy mode is turned off and reported as failed.
+
+**4. Terminal at the macOS login window (HIGH, reasoned from Apple's TN2083, not reproduced).** The agent
+loads there as root (`agent.plist:10-15`) and a terminal got the process owner's shell
+(`connection.rs:10727-10731`). It is refused at login and again where the launch authority is chosen.
+
+**Tests.** In the verifier VM, `--named-tests` compiled the library at `8edb94d5` with Rust 1.75 and
+`linux-pkg-config,unix-file-copy-paste`, and 61 tests passed, as did four `config_it` tests. The logs are in
+`evidence/session-policy/` on the SSD. The user switch and the silent service run through the code that macOS
+uses to apply a renewal, with a simulated console owner and clock.
+Not compiled: Windows, macOS, Android and the Flutter feature. The Windows and macOS recorder, the macOS
+terminal refusal, and the reading of the Windows transition flag outside a test are therefore supported by
+reasoning only, and so is privacy mode itself, which Linux does not have.
+
+## 2026-12-22 — Android clip ownership, Java exceptions and controlled input bounds
+
+Findings 1, 3, 5, 7 and 12 of `evidence/audit-android-2026-12-22.md`. Each was established again from the code
+at `93cde5cc`, whose Android files equal the audited `23537963`. All five hold. Line numbers below are from that
+commit. Platform behaviour was read in AOSP 11 to 15, jni 0.21.1 and Flutter engine 3.24.5.
+
+**1. A host receives older clips (HIGH, confirmed; wider than reported).** The path is `remote_page.dart:203`,
+`MainActivity.kt:460`, `RdClipboardManager.kt:207`, `ffi.rs:189`, `client.rs:749`, `flutter.rs:3058`. Kotlin
+started enabled (`RdClipboardManager.kt:49`) and so did Rust (`client.rs:842`), and nothing emptied
+`CLIPBOARDS_CLIENT`. Three more leaks had the same cause. `rustEnableClientClipboard` forgot the last handled clip
+(`RdClipboardManager.kt:204`), so a clip that was on the phone before the login was sent on the next return to
+the app, the opposite of what the comment at `:38-44` claimed. For the same reason a clip that host A had put on
+the phone went to host B. And `send_clipboard_msg` sent to every session, including one that was still
+connecting.
+
+*Model.* The owner of a clip is one connection round, identified by its command channel, with its permissions as
+they stand. It opens when the round is connected, has its login answer and allows text; it closes with any of
+these, and a later round or permission opens anew. `ViewerClip` (`src/clipboard/viewer_clip.rs`) holds the open
+sessions, for each the time after which a clip must have been copied, the copy time of the clip that was last visible,
+and at most one waiting clip with its owner.
+
+| Event | Waiting clip | What the session may get afterwards |
+| --- | --- | --- |
+| Failed login, or no login yet | none can exist; Kotlin does not read the content | nothing |
+| Login, reconnect, clipboard or view-only switched | that of the closed round is dropped | only clips copied after this moment |
+| Return to the app | replaces an older one | — |
+| Second session | belongs to the newest only | the other one never gets a clip that was seen |
+| Clipboard disabled, round ended | dropped at once; unreported changes within 333 ms | nothing |
+| Process restart | was only in memory | a new round starts with nothing |
+
+Android records the time of every copy (`ClipboardService.setPrimaryClipInternalNoClassifyLocked`) and keeps it
+in the clip's description. That time identifies a clip without its content, so a repeated copy of the same text
+counts as new. A clip belongs to a session only if it was copied after the session opened, and after every clip that
+was seen since. Being another clip than the last one does not suffice: from Android 14 on `ClipboardService` keeps one
+clipboard per virtual device, so an old password can come into sight when the app moves to another screen. A time in
+the future shows that the clock was set back, and such a clip is refused. So is the clip that was last visible,
+whatever its time: at the start of the connection, on a return before the login, or at the login. That covers a clock
+that was set back before the login. If nothing was visible at the login, the clipboard was empty or the app lacked
+the focus, and Android does not say which; the first clip after the login must still be sent in the first case, since
+Android 13 and later empty the clipboard after an hour. The residual is in `HARDENING_STATUS.md`.
+
+Sensitive clips (`android.content.extra.IS_SENSITIVE`, which apps also set before Android 13 gave it a name) are
+not sent unasked. The existing "Send clipboard keystrokes" still types them: the user picks the session and the
+moment, which is the same act as typing the password, and refusing it would only push users to unmarked copies.
+A clip that a peer put on the phone carries a mark and is never sent on. The desktops do the same with their owner
+format.
+
+**3. Exceptions from Java (HIGH, confirmed; one more trigger).** `setPrimaryClip` throws when the clip does not
+fit into the Binder buffer of the receiving process, 1 MiB less two pages for all its transactions. The viewer's
+I/O thread was attached only for the call, so detaching ended the process. The controlled side runs on Tokio
+workers that input calls had attached for good. There the exception stayed pending: every later jni-rs call on
+that worker returned `JavaException` without running the Java method. `remove_connection` was one of them, and its error went
+to the debug log, so `ControlledCaptureOwnerState` kept the connection and capture went on. The process then
+ended when the worker did. Another trigger needs no large clip: `MainService.kt` reports a failed voice-call
+update through `MethodChannel.invokeMethod` on the calling Rust thread, and Flutter throws there.
+
+`call_java` clears a leftover exception, opens a frame, runs the call, and clears and reports an exception. All
+ten calls from this repository into Java go through it. The start of the TLS verifier, a library call that did not, is
+gone from master. The oversized direct-buffer format between Rust and Kotlin, with a
+second copy of every limit, is replaced by two string arguments. `android_clip.rs` bounds the clip before the
+handoff: 512 KiB for the whole clip, 4 KiB of it reserved for everything but text and HTML, counted as `ClipData.writeToParcel` writes them
+since Android 11 (`Parcel.writeString8`: UTF-8, with two bytes for a zero character). HTML that does not fit is not dropped quietly; the whole clip is
+refused and the user is told. A failing `setPrimaryClip` is reported too, because half the buffer can still be
+taken by others.
+
+**7. Leaked references (MEDIUM, confirmed; one more).** Besides the array of each key event, each peer's clip on
+an attached worker leaked its byte array of up to 64 MiB. The frame frees both. The other attached threads were
+read: `android-wakelock` attaches its own thread per call and clears exceptions; `oboe` and `cpal` use the frames
+of `jni::Executor` but do not clear exceptions, which is why `call_java` also looks before the call.
+
+**5 and pointer overflow (confirmed; one more).** `validate_key_input` accepted any number for `Chr` and `Unicode`.
+Both must now be Unicode characters. In Map and Translate mode the number is a key code, which Android limits to
+16 bits now; no fork viewer sends more to a phone. Clamping single events would not have fixed the pointer:
+`InputService` adds touch movements to its own position without an upper bound, so enough of them reach the same
+overflow. The service therefore keeps its position on the screen as well.
+
+*Position of a press.* `InputService` pressed at the position that was last injected. Viewers send zeros with a
+button (`processEventToPeer` and `sendMouse` in `input_model.dart`), so the event cannot supply the place itself.
+When the phone drops a movement, as it will while a permission screen of the app is open, the next click without a
+movement would land at the old place, and with two peers at the place of the other one. `PeerPointer` in
+`libs/scrap/src/android/pointer_input.rs` belongs to one connection and keeps the newest position from its movements
+and touches. Every mouse event crosses JNI with that position, clamped to the current screen.
+
+**12. Hostile accessibility nodes (LOW, confirmed; one more).** Besides negative selections, a node that shows a
+hint could name any selection, because the editor is empty in that case. The search is limited to 512 requests, a
+depth of 64 and one second, and so is the sending, which checks this before each request and gives up when a node cannot
+be refreshed. Android itself waits up to 5 seconds for one request (`AccessibilityInteractionClient`), which only
+another thread could avoid. One key event can therefore hold the main thread for about 12 seconds.
+
+**Desktop viewers.** Read only. `send_clipboard_msg` sends a clip to every session whose flags allow it, also to one that
+is still connecting, where it leaves before the login is answered. Marks of password managers are ignored. A desktop
+viewer does not send what was on the clipboard at login, unless the setting `sync-init-clipboard` is on. R-S11ec states
+the rule for all viewers; the desktop is recorded as open.
+
+**Review.** The independent review of `1c21e96b` found that view-only mode did not stop clips: no permission flag changes
+with it, and the session list asked only the flags. Both viewers now share the predicate `text_clipboard_allowed`, and each session of
+the list is checked by `ClipboardSession::of`, which tests can call on Linux.
+The review also found the second clipboard of Android 14, a refused clip that was remembered for one session only, two
+more logs of typed characters in `KeyboardKeyEventMapper.kt`, the missing budget checks above, and a size count that
+refused plain text at half the stated limit. All are corrected.
+
+**What supports this.** Reasoning over the sources named above, and these runs in the verifier VM (`--named-tests`,
+Rust 1.75, Linux x86_64):
+
+- `ff457c43`: 59 tests of the main crate, among them the clip owner, the check of a session, the size limit, the notice
+  interval and the character check.
+- `e893af65`: 20 of these on a scratch commit, `ff457c43` plus a change that lets the JNI bridge of `scrap`, the
+  clipboard handlers and `android_viewer.rs` compile on Linux, so their types are checked there.
+- `3cf81737`: the pointer tests of `scrap`, on `7656df47` with an earlier form of that change.
+
+The change and the logs are in `evidence/android-jni-clipboard/` on the SSD. Not compiled at all: the Android branches
+in `client.rs`, `connection.rs` and `flutter.rs`, and all Kotlin. No test calls Java, and nothing ran on a device.
+
+## 2026-12-22 — Android: refused storage access, and leftovers of the four Android landings
+
+**A controlled phone without all-files access (R-X6, R-D7a).** Its login of a file transfer succeeded. The peer then
+saw the folders of the shared storage with only the files that the app itself had made there, and nothing said why.
+`rustHasFileAccess` now asks Android at each such login. Without the access `connection.rs` refuses it before
+`file_transfer` is set, so no directory is read, and the text of the refusal names the cause and the page where the
+person at the phone can change it. A viewer shows any refusal that starts with "No permission of" as final and does
+not retry (`src/client.rs`). An error of the call counts as refused. The person gets one notice, which a repeated
+attempt replaces. Only a peer that knows the password comes this far.
+
+The answer cannot go stale during a transfer: when the access is withdrawn, Android ends the process of the app
+(`StorageManagerService`, `killAppForOpChange`, 11 and 14). That ends the service too, and the notice after an
+unexpected end follows.
+
+**Dead code.** `getLocalOption`, `getBuildinOption` and `isServiceClipboardEnabled` had no caller in Kotlin, and
+`is_clipboard_service_ok` none but the last of them.
+
+**A lost report.** The page said that the port "is about to open" while a service waited for a listener whose report
+had been lost. That state has a name in Rust (`unreleased`), and the page now names it and what helps.
+
+**Limits.** The Kotlin code and the Android part of the Rust code are not compiled, and nothing ran on a device.

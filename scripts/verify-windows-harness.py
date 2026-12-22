@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import ast
-import json
 import os
 import pathlib
 import re
@@ -46,9 +45,6 @@ FILES = {
     "orchestrator": "build.py",
     "pe": "scripts/canonicalize-pe.py",
     "msi": "scripts/canonicalize-msi.py",
-    "watch": "scripts/native-codec-watch.sh",
-    "port": "res/vcpkg/libvpx/portfile.cmake",
-    "metadata": "res/vcpkg/libvpx/vcpkg.json",
     "verify": "scripts/verify.sh",
     "ipc": "src/ipc.rs",
     "windows": "src/platform/windows.rs",
@@ -262,45 +258,6 @@ def validate_powershell_lexically(source: str, name: str) -> None:
         raise VerificationError(f"{name}:{token_line}: unclosed {token}")
 
 
-def validate_port(source: str, metadata_source: str) -> None:
-    metadata = json.loads(metadata_source)
-    if type(metadata.get("port-version")) is not int or metadata["port-version"] != 1:
-        raise VerificationError("libvpx port-version is not integer 1")
-    lines = source.splitlines()
-    starts = [
-        index
-        for index, line in enumerate(lines)
-        if re.fullmatch(r"\s*vcpkg_extract_source_archive\s*\(\s*SOURCE_PATH\s*", line)
-    ]
-    if len(starts) != 1:
-        raise VerificationError("libvpx extraction block count is not one")
-    start = starts[0]
-    depth = 0
-    end = None
-    for index in range(start, len(lines)):
-        line = re.sub(r"#.*$", "", lines[index])
-        depth += line.count("(") - line.count(")")
-        if depth == 0:
-            end = index
-            break
-        if depth < 0:
-            raise VerificationError("libvpx extraction block is unbalanced")
-    if end is None:
-        raise VerificationError("libvpx extraction block is unterminated")
-    normalized = [line.strip() for line in lines[start : end + 1] if line.strip()]
-    expected = [
-        "vcpkg_extract_source_archive(SOURCE_PATH",
-        'ARCHIVE "${_libvpx_archive}"',
-        "PATCHES",
-        '"${_libvpx_security_patch}"',
-        "0003-add-uwp-v142-and-v143-support.patch",
-        "0004-remove-library-suffixes.patch",
-        ")",
-    ]
-    if normalized != expected:
-        raise VerificationError(f"libvpx extraction patch order is not exact: {normalized!r}")
-
-
 def validate_sources(sources: dict[str, str]) -> None:
     buildrs = sources["buildrs"]
     cargo = sources["cargo"]
@@ -338,7 +295,6 @@ def validate_sources(sources: dict[str, str]) -> None:
     orchestrator = sources["orchestrator"]
     pe = sources["pe"]
     msi = sources["msi"]
-    watch = sources["watch"]
     verify = sources["verify"]
     ipc = sources["ipc"]
     windows = sources["windows"]
@@ -455,17 +411,17 @@ def validate_sources(sources: dict[str, str]) -> None:
     )
     reject(
         buildrs,
-        r'#\[cfg\(all\(windows,\s*feature\s*=\s*"inline"\)\)\]\s*(?:fn build_manifest|build_manifest\(&version\)\?;)',
-        "feature-gated root Windows resource producer",
+        r'#\[cfg\([^\n]*\)\]\s*(?:fn build_manifest|if target_os == "windows"|build_manifest\(&version\)\?;)',
+        "root Windows resource producer that depends on a feature or on the building machine",
     )
     require(
         buildrs,
-        '#[cfg(windows)]\nfn build_manifest(version: &str) -> Result<(), Box<dyn Error>>',
+        '\nfn build_manifest(version: &str) -> Result<(), Box<dyn Error>>',
         "all-Windows root resource producer definition",
     )
     require(
         buildrs,
-        '#[cfg(windows)]\n    build_manifest(&version)?;',
+        'let target_os = env::var("CARGO_CFG_TARGET_OS")?;\n    if target_os == "windows" {\n        build_manifest(&version)?;',
         "all-Windows root resource producer invocation",
     )
     require(
@@ -2070,17 +2026,6 @@ def validate_sources(sources: dict[str, str]) -> None:
         "windows_credential_operation_bound_failures_remain_terminal_during_recovery",
         "operation-bound terminal recovery source gate",
     )
-    reject(build, r"\$installedVpxKey", "sidecar-authorized libvpx reuse")
-    require_order(
-        build,
-        (
-            "vcpkg.exe' remove --recurse 'libvpx:x64-windows-static'",
-            "stale compiled libvpx bytes remain after mandatory removal",
-            "libvpx --classic",
-            "Set-Content -LiteralPath $vpxInstalledKey",
-        ),
-        "mandatory clean libvpx rebuild",
-    )
     for option in ("--fork-version", "--source-commit", "--source-tree", "--target"):
         require(build, option, f"MSI identity option {option}")
         require(host, option, f"host MSI identity option {option}")
@@ -2762,16 +2707,6 @@ def validate_sources(sources: dict[str, str]) -> None:
     require(build, "$cabinetDigest -cne $cabinetContract.cabinet_sha256", "_Streams/cabinet digest comparison")
     require(build, "$viewClosed = $true", "successful COM view close proof")
 
-    for mutation in (
-        "patch-block-remove",
-        "patch-block-substitute",
-        "patch-block-reorder",
-        "port-version",
-        "guest-mingw-cache-name",
-    ):
-        require(watch, mutation, f"codec watcher mutation {mutation}")
-    validate_port(sources["port"], sources["metadata"])
-
 
 def load_sources(repo: pathlib.Path) -> dict[str, str]:
     sources = {}
@@ -2902,6 +2837,6 @@ def main(argv: list[str]) -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main(sys.argv[1:]))
-    except (VerificationError, json.JSONDecodeError) as exc:
+    except VerificationError as exc:
         print(f"verify-windows-harness: FAIL: {exc}", file=sys.stderr)
         raise SystemExit(1)

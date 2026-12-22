@@ -4,13 +4,11 @@ import android.Manifest
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Process
 import android.provider.Settings
 import android.util.Log
-import androidx.core.app.NotificationCompat
 
 /**
  * Tells a person at the phone that the service ended without Stop. Nothing starts it again (R-D7a),
@@ -24,6 +22,9 @@ internal object ServiceEndNotice {
     private const val KEY_BOOT_COUNT = "boot_count"
     private const val KEY_UPDATE_TIME = "update_time"
     private const val NOTIFY_ID = 2
+
+    /** Android ends the app at the start of an update and stamps the new version moments later. */
+    private const val UPDATE_MILLIS = 60_000L
 
     fun serviceRuns(context: Context) {
         preferences(context).edit()
@@ -46,14 +47,13 @@ internal object ServiceEndNotice {
                 return
             }
             val phoneRestarted = preferences.getInt(KEY_BOOT_COUNT, 0) != bootCount(context)
-            // Before Android 14 the record of an update looks as if a person had ended the process.
-            val appUpdated = preferences.getLong(KEY_UPDATE_TIME, 0L) != updateTime(context)
+            val updateBefore = preferences.getLong(KEY_UPDATE_TIME, 0L)
             preferences.edit().clear().apply()
             // BootReceiver starts the service again, but only with the battery exemption.
             val startsByItself = phoneRestarted && isPermissionGranted(
                 context, Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
             )
-            if (!startsByItself && (appUpdated || !endedByPerson(context, pid))) {
+            if (!startsByItself && !endedByPerson(context, pid, updateBefore)) {
                 show(context)
             }
         } catch (e: RuntimeException) {
@@ -66,35 +66,29 @@ internal object ServiceEndNotice {
      * Whether a person ended process [pid], for example in Android's list of active apps. Android
      * keeps few records for all processes of the app together, and other apps can fill them by
      * crashing the process of [LaunchActivity]. Without a record the end counts as unexpected.
+     *
+     * Before Android 14 the record of an update looks as if a person had ended the process. If the
+     * app was updated since [updateBefore], only an end well before the update counts as such.
      */
-    private fun endedByPerson(context: Context, pid: Int): Boolean {
+    private fun endedByPerson(context: Context, pid: Int, updateBefore: Long): Boolean {
         val record = context.getSystemService(ActivityManager::class.java)
             .getHistoricalProcessExitReasons(null, pid, 0)
             .firstOrNull { it.processName == context.applicationInfo.processName }
             ?: return false
+        val update = updateTime(context)
+        if (update != updateBefore && record.timestamp > update - UPDATE_MILLIS) {
+            return false
+        }
         return record.reason == ApplicationExitInfo.REASON_USER_REQUESTED ||
             record.reason == ApplicationExitInfo.REASON_USER_STOPPED
     }
 
-    private fun show(context: Context) {
-        val text = translate("The service ended unexpectedly. Open RustDesk to start it again.")
-        val openApp = PendingIntent.getActivity(
-            context,
-            0,
-            mainActivityIntent(context),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        // The service created the channel before it could end.
-        val notification = NotificationCompat.Builder(context, NOTIFY_CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_stat_logo)
-            .setContentTitle(DEFAULT_NOTIFY_TITLE)
-            .setContentText(text)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setAutoCancel(true)
-            .setContentIntent(openApp)
-            .build()
-        context.getSystemService(NotificationManager::class.java).notify(NOTIFY_ID, notification)
-    }
+    // The service created the notification channel before it could end.
+    fun show(context: Context) = showNotice(
+        context,
+        NOTIFY_ID,
+        translate("The service ended unexpectedly. Open RustDesk to start it again."),
+    )
 
     private fun preferences(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)

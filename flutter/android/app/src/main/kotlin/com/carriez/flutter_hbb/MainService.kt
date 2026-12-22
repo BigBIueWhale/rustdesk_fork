@@ -37,6 +37,8 @@ import androidx.annotation.Keep
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.google.protobuf.InvalidProtocolBufferException
+import hbb.MessageOuterClass.KeyEvent
 import kotlin.concurrent.thread
 import org.json.JSONException
 import org.json.JSONObject
@@ -51,6 +53,7 @@ const val DEFAULT_NOTIFY_TITLE = "RustDesk Hardened Fork"
 const val DEFAULT_NOTIFY_TEXT = "Service is running"
 const val DEFAULT_NOTIFY_ID = 1
 const val NOTIFY_CHANNEL_ID = "RustDesk"
+private const val FILE_ACCESS_NOTIFY_ID = 3
 private const val NOTIFY_ID_OFFSET = 100
 
 internal fun clientNotificationId(clientId: Int): Int = clientId + NOTIFY_ID_OFFSET
@@ -112,7 +115,14 @@ class MainService : Service() {
     @Synchronized
     fun rustKeyEventInput(connectionId: Int, input: ByteArray): Boolean {
         val owner = controlledInputOwner(connectionId) ?: return false
-        if (!mayInject(startsAction = true)) {
+        val key = try {
+            KeyEvent.parseFrom(input)
+        } catch (e: InvalidProtocolBufferException) {
+            Log.w(logTag, "Rejected malformed key input", e)
+            return false
+        }
+        // The release of a key that was pressed earlier closes nothing. Text comes without either.
+        if (!mayInject(startsAction = key.down || key.press || key.hasSeq())) {
             return true
         }
         val inputService = InputService.ctx ?: return false
@@ -268,6 +278,18 @@ class MainService : Service() {
         return true
     }
 
+    /** Whether peers can see the files of this phone. Only a person at the phone can change that. */
+    @Keep
+    fun rustHasFileAccess(): Boolean {
+        val granted = isPermissionGranted(this, Manifest.permission.MANAGE_EXTERNAL_STORAGE)
+        if (!granted) {
+            showNotice(this, FILE_ACCESS_NOTIFY_ID, translate(
+                "A device could not transfer files, because RustDesk may not access all files. " +
+                    "Open RustDesk and allow it on the page \"Share screen\"."))
+        }
+        return granted
+    }
+
     @Keep
     @Synchronized
     fun rustSetByName(name: String, arg1: String, arg2: String) {
@@ -286,21 +308,26 @@ class MainService : Service() {
                         "Rejected stale controlled connection removal: $id:$registryGeneration",
                     )
                 } else {
-                    val owner =
-                        ControlledInputOwner(nativeServerGeneration, id, registryGeneration)
-                    inputGuard.retire(owner)
-                    InputService.ctx?.retireInputOwner(owner)
-                    val voiceOwnerRemoved =
-                        VoiceCallAudioCoordinator.unregisterControlledConnection(
-                            nativeServerGeneration,
-                            id,
-                            registryGeneration,
-                        )
-                    if (!voiceOwnerRemoved) {
-                        Log.e(logTag, "Failed to retire controlled voice owner: $id")
-                    }
-                    reconcileControlledCaptureDemand()
-                    cancelNotification(id)
+                    // The capture first: it shows the most.
+                    endEach(
+                        { reconcileControlledCaptureDemand() },
+                        {
+                            val owner = ControlledInputOwner(
+                                nativeServerGeneration, id, registryGeneration,
+                            )
+                            inputGuard.retire(owner)
+                            InputService.ctx?.retireInputOwner(owner)
+                        },
+                        {
+                            if (!VoiceCallAudioCoordinator.unregisterControlledConnection(
+                                    nativeServerGeneration, id, registryGeneration,
+                                )
+                            ) {
+                                Log.e(logTag, "Failed to retire controlled voice owner: $id")
+                            }
+                        },
+                        { cancelNotification(id) },
+                    )
                 }
             }
             "update_voice_call_state" -> {
@@ -331,7 +358,7 @@ class MainService : Service() {
                         )
                     ) {
                         Log.e(logTag, "Failed to reconcile controlled voice-call owner: $id")
-                        MainActivity.flutterMethodChannel?.invokeMethod("msgbox", mapOf(
+                        callFlutter("msgbox", mapOf(
                             "type" to "custom-nook-nocancel-hasclose-error",
                             "title" to "Voice call",
                             "text" to "Failed to update voice-call audio."))
@@ -350,6 +377,17 @@ class MainService : Service() {
         }
     }
 
+    /** Runs every step, also after one that failed. Each takes something from a removed peer. */
+    private fun endEach(vararg steps: () -> Unit) {
+        for (step in steps) {
+            try {
+                step()
+            } catch (e: RuntimeException) {
+                Log.e(logTag, "Failed to end a part of a removed controlled connection", e)
+            }
+        }
+    }
+
     /**
      * The exact native listener worker calls this only after start_server() has returned and its
      * Tokio runtime has been destroyed. Keep the JNI callback itself non-blocking and finish the
@@ -358,7 +396,9 @@ class MainService : Service() {
     @Keep
     fun rustListenerWorkerStopped(generation: Long) {
         Handler(Looper.getMainLooper()).post {
+            listenerWorker.ended(generation)
             reconcileStoppedListenerWorker(generation)
+            current?.starts?.proceed()
         }
     }
 
@@ -401,7 +441,39 @@ class MainService : Service() {
     companion object {
         private val statusOwner = MainServiceStatusOwner()
 
-        internal fun currentStatus(): MainServiceStatus? = statusOwner.snapshot()
+        /** The service that Android runs now, also while it still waits for [ending]. */
+        @Volatile
+        private var current: MainService? = null
+
+        /** A destroyed service whose listener has not ended yet. It still owns the native side. */
+        private var ending: MainService? = null
+
+        private val listenerWorker = ListenerWorker()
+
+        internal val isRunning: Boolean
+            get() = current != null
+
+        /** The status of the current service only. A failed cleanup can leave that of an older one. */
+        internal fun currentStatus(): MainServiceStatus? =
+            statusOwner.snapshot()?.takeIf { it.generation == current?.nativeServerGeneration }
+
+        /** Repeats the cleanup of a stopped service. It has an effect only if the listener has ended. */
+        internal fun finishEnding() {
+            ending?.finishDestruction()
+        }
+
+        /** Tells the page whether a service runs, so that it can offer Stop. */
+        internal fun publishRunning() = publishState("service", isRunning)
+
+        private fun publishState(name: String, value: Boolean) =
+            callFlutter("on_state_changed", mapOf("name" to name, "value" to value.toString()))
+
+        /** Flutter throws if it is called on another thread, and Rust calls this service on its own. */
+        private fun callFlutter(method: String, arguments: Map<String, String>) {
+            Handler(Looper.getMainLooper()).post {
+                MainActivity.flutterMethodChannel?.invokeMethod(method, arguments)
+            }
+        }
 
         private val inputGuard = InjectedInputGuard()
 
@@ -432,6 +504,12 @@ class MainService : Service() {
     private var nativeCallbackContextReady = false
     @Volatile
     private var destroying = false
+    private var lastStartId = 0
+    private val starts = MainServiceStarts<Pair<Intent?, Int>>(
+        listenerWorker,
+        attempt = { (intent, startId) -> start(intent, startId) },
+        giveUp = { (_, startId) -> endWithoutStop(startId) },
+    )
     // JNI callbacks synchronize on this Service while native code holds a read lease on its
     // callback owner. Startup/retirement therefore use a distinct lock before taking native write
     // ownership; sharing the Service monitor would invert those locks during teardown.
@@ -513,12 +591,23 @@ class MainService : Service() {
 
     private fun quiesceControlledConnectionAdmission(generation: Long, reason: String) {
         acceptingControlledConnections = false
-        if (generation > 0L && !FFI.deactivateServer(this, generation)) {
+        if (generation > 0L && !requestListenerStop(generation)) {
             Log.e(logTag, "Could not quiesce controlled connection admission ($reason)")
         }
     }
 
+    private fun requestListenerStop(generation: Long): Boolean {
+        val accepted = FFI.deactivateServer(this, generation)
+        if (accepted) {
+            listenerWorker.stopRequested(generation)
+        }
+        return accepted
+    }
+
     private fun initializeControlledServiceGenerationLocked(): Boolean {
+        if (!nativeCallbackContextReady) {
+            nativeCallbackContextReady = FFI.init(this, applicationContext)
+        }
         if (!nativeCallbackContextReady) {
             Log.e(logTag, "Cannot start MainService without its exact native callback context")
             return false
@@ -626,6 +715,7 @@ class MainService : Service() {
             retireControlledServiceGeneration(generation, "listener activation failure")
             return false
         }
+        listenerWorker.started(generation)
         return true
     }
 
@@ -650,7 +740,7 @@ class MainService : Service() {
             return retireUnownedNativeGenerationLocked(generation, reason)
         }
 
-        if (!FFI.deactivateServer(this, retirement.generation)) {
+        if (!requestListenerStop(retirement.generation)) {
             Log.e(logTag, "Failed to deactivate the exact MainService listener ($reason)")
             return false
         }
@@ -674,6 +764,8 @@ class MainService : Service() {
             Log.e(logTag, "Failed to finalize the exact native MainService generation ($reason)")
             return false
         }
+        // The native side finalizes a generation only after its worker has ended.
+        listenerWorker.ended(retirement.generation)
         if (!serviceGenerationOwner.completeRetirement(retirement.generation)) {
             Log.e(logTag, "Failed to complete exact MainService generation retirement ($reason)")
             return false
@@ -684,48 +776,50 @@ class MainService : Service() {
         return true
     }
 
-    private fun reconcileStoppedListenerWorker(generation: Long) =
+    /** The listener of [generation] has ended: because of Stop, or by itself. */
+    private fun reconcileStoppedListenerWorker(generation: Long) {
+        if (generation <= 0L || nativeServerGeneration != generation) {
+            Log.d(logTag, "Ignored stale listener-worker terminal callback for generation $generation")
+            return
+        }
+        if (destroying) {
+            finishDestruction()
+            return
+        }
         synchronized(controlledServiceGenerationLock) {
-            if (generation <= 0L || nativeServerGeneration != generation) {
-                Log.d(
-                    logTag,
-                    "Ignored stale listener-worker terminal callback for generation $generation",
-                )
-                return@synchronized
-            }
             quiesceControlledConnectionAdmission(generation, "listener worker stopped")
-            if (!retireControlledConnectionResourcesForRetry(generation)) {
-                Log.e(
-                    logTag,
-                    "Could not retire controlled resources after listener worker $generation stopped",
-                )
-                return@synchronized
-            }
-            if (!retireControlledServiceGenerationLocked(
+            if (!retireControlledConnectionResourcesForRetry(generation) ||
+                !retireControlledServiceGenerationLocked(
                     generation,
                     "native listener worker terminal convergence",
                 )
             ) {
-                Log.e(
-                    logTag,
-                    "Could not reconcile terminal listener worker generation $generation",
-                )
-                return@synchronized
-            }
-            unregisterNetworkCallback()
-            releaseNetworkKeepaliveWakeLock()
-            publishControlledServiceStatus(false)
-            if (destroying && nativeCallbackContextReady) {
-                if (FFI.releaseService(this)) {
-                    nativeCallbackContextReady = false
-                } else {
-                    Log.e(
-                        logTag,
-                        "Could not release destroyed MainService callback authority after exact native convergence",
-                    )
-                }
+                Log.e(logTag, "Could not reconcile terminal listener worker generation $generation")
             }
         }
+        if (!starts.isWaiting) {
+            endWithoutStop(lastStartId)
+        }
+    }
+
+    /**
+     * Gives up the native side, so that the next service can start. This fails while the listener of
+     * this destroyed service runs. Its end, a further Stop and the next start repeat it.
+     */
+    private fun finishDestruction() {
+        val generation = nativeServerGeneration
+        if (generation > 0L &&
+            !retireControlledServiceGeneration(generation, "repeated MainService destruction")
+        ) {
+            return
+        }
+        if (!FFI.releaseService(this)) {
+            Log.e(logTag, "Could not release the callback authority of a destroyed MainService")
+            return
+        }
+        nativeCallbackContextReady = false
+        ending = null
+    }
 
     private fun retireUnownedNativeGenerationLocked(
         generation: Long,
@@ -786,13 +880,10 @@ class MainService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        current = this
         Log.d(logTag,"MainService onCreate, sdk int:${Build.VERSION.SDK_INT} reuseVirtualDisplay:$reuseVirtualDisplay")
         if (!VoiceCallAudioCoordinator.initialize(applicationContext)) {
             Log.e(logTag, "Failed to initialize process-wide audio capture ownership")
-        }
-        nativeCallbackContextReady = FFI.init(this, applicationContext)
-        if (!nativeCallbackContextReady) {
-            Log.e(logTag, "Failed to install the exact MainService native callback context")
         }
         if (!startServiceCallbackThread()) {
             Log.e(logTag, "Failed to start the exact MainService callback worker")
@@ -853,29 +944,26 @@ class MainService : Service() {
 
     override fun onDestroy() {
         destroying = true
+        current = null
         ServiceEndNotice.serviceStopped(this)
         PermissionRequestTransparentActivity.dismissAll()
         val generation = nativeServerGeneration
         quiesceControlledConnectionAdmission(generation, "MainService destruction")
-        publishControlledServiceStatus(false)
+        publishRunning()
         releaseControlledConnectionResources()
         stopServiceCallbackThread()
         val generationRetired = generation <= 0L ||
             retireControlledServiceGeneration(generation, "MainService destruction")
-        if (!generationRetired) {
-            Log.e(logTag, "MainService destruction retained incomplete generation authority")
-        }
         checkMediaPermission()
         unregisterNetworkCallback()
         releaseNetworkKeepaliveWakeLock()
-        if (generationRetired && nativeServerGeneration == 0L) {
-            if (FFI.releaseService(this)) {
-                nativeCallbackContextReady = false
-            } else {
-                Log.d(logTag, "MainService callback owner was already replaced or released")
-            }
-        } else {
-            Log.e(logTag, "Retaining MainService callback authority for exact cleanup retry")
+        if (nativeCallbackContextReady && generationRetired && FFI.releaseService(this)) {
+            nativeCallbackContextReady = false
+        }
+        if (nativeCallbackContextReady) {
+            // Usual after Stop: the listener needs a moment to end, and then calls back.
+            Log.i(logTag, "MainService destruction retained incomplete generation authority")
+            ending = this
         }
         super.onDestroy()
     }
@@ -972,26 +1060,25 @@ class MainService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.d("whichService", "this service: ${Thread.currentThread()}")
         super.onStartCommand(intent, flags, startId)
-        // A foreground-service start must publish its notification promptly. If the generation
-        // transaction cannot commit after complete cleanup, exact startId retirement below removes
-        // only this started request. Incomplete exact cleanup retains this foreground Service so a
-        // later explicit start can retry the same generation without process death.
+        // A foreground-service start must publish its notification promptly.
         createForegroundNotification()
-        val generationReady = initializeControlledServiceGeneration()
-        publishControlledServiceStatus(generationReady)
-        if (!generationReady) {
-            if (nativeServerGeneration > 0L) {
-                Log.e(
-                    logTag,
-                    "Retaining foreground MainService for explicit retry of incomplete generation cleanup",
-                )
-                return START_NOT_STICKY
-            }
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            if (!stopSelfResult(startId)) {
-                Log.d(logTag, "A newer MainService start request retained the started state")
-            }
-            return START_NOT_STICKY
+        lastStartId = startId
+        publishRunning()
+        finishEnding()
+        starts.add(Pair(intent, startId))
+        if (starts.isWaiting) {
+            Log.i(logTag, "Start $startId waits until the older listener has ended")
+            ServiceEndNotice.serviceRuns(this)
+        }
+        // Android must not restart the service: capture cannot come back without a person, and a
+        // hostile input that ended the process would be offered again. See ServiceEndNotice.
+        return START_NOT_STICKY
+    }
+
+    /** One attempt of a start, see [MainServiceStarts]. */
+    private fun start(intent: Intent?, startId: Int): Boolean {
+        if (!initializeControlledServiceGeneration()) {
+            return false
         }
         ServiceEndNotice.serviceRuns(this)
         acquireNetworkKeepaliveWakeLock()
@@ -1035,18 +1122,18 @@ class MainService : Service() {
                 }
             }
         }
-        // Android must not restart the service: capture cannot come back without a person, and a
-        // hostile input that ended the process would be offered again. See ServiceEndNotice.
-        return START_NOT_STICKY
+        return true
     }
 
-    private fun publishControlledServiceStatus(running: Boolean) {
-        Handler(Looper.getMainLooper()).post {
-            MainActivity.flutterMethodChannel?.invokeMethod(
-                "on_state_changed",
-                mapOf("name" to "service", "value" to running.toString()),
-            )
+    /** Ends a service that cannot accept connections. Nobody asked for that, so a person is told. */
+    private fun endWithoutStop(startId: Int) {
+        if (!stopSelfResult(startId)) {
+            Log.d(logTag, "A newer start decides about the service")
+            return
         }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        ServiceEndNotice.show(this)
+        publishState("service_failed", true)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {

@@ -54,16 +54,15 @@ static void select_external_pixel_buffer_renderer(FlDartProject* project) {
       dlsym(process, "fl_dart_project_get_enable_impeller"));
   const bool has_getter = dlerror() == nullptr && get_impeller != nullptr;
 
-  if (has_setter != has_getter) {
+  // R-F5: without this selection the engine would draw with its own default renderer.
+  if (!has_setter || !has_getter) {
     close_process_image(process);
-    g_error("The linked Flutter renderer API is incomplete");
+    g_error("The linked Flutter engine does not offer the Linux renderer selection");
   }
-  if (has_setter) {
-    set_impeller(project, FALSE);
-    if (get_impeller(project)) {
-      close_process_image(process);
-      g_error("Flutter refused the required Linux renderer selection");
-    }
+  set_impeller(project, FALSE);
+  if (get_impeller(project)) {
+    close_process_image(process);
+    g_error("Flutter refused the required Linux renderer selection");
   }
   close_process_image(process);
 }

@@ -5,12 +5,6 @@
 #![allow(dead_code)]
 #![allow(unused_imports)]
 
-impl Default for vpx_codec_enc_cfg {
-    fn default() -> Self {
-        unsafe { std::mem::zeroed() }
-    }
-}
-
 impl Default for vpx_codec_ctx {
     fn default() -> Self {
         unsafe { std::mem::zeroed() }

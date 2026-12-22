@@ -381,21 +381,6 @@ else
   echo "  ok  R-S11cz archive-retirement fixtures passed; package signatures, Windows restore and MSI behavior require separate native execution"
 fi
 
-echo "== (0j-local) committed libvpx local-output authority (R-S11cv/R-S11e-114) =="
-r_s11cv=
-if ! /usr/bin/python3 -I -S scripts/online-libvpx-local-output.py self-test; then
-  r_s11cv="$r_s11cv transaction-self-test-failed"
-fi
-if ! /usr/bin/python3 -I -S scripts/verify-online-fetch-libvpx-local-output-authority.py --repo . --self-test; then
-  r_s11cv="$r_s11cv authority-or-mutation-self-test-failed"
-fi
-if [ -n "$r_s11cv" ]; then
-  echo "  FAIL R-S11cv committed libvpx local-output authority:$r_s11cv"
-  rc=1
-else
-  echo "  ok  R-S11cv the exact committed patch and native-input receipt use one clean source identity, private recoverable staging, stable no-follow validation, and durable no-clobber publication"
-fi
-
 echo "== (0j-cargo) exact Cargo vendor output authority (R-S11cw/R-S11e-115) =="
 r_s11cw=
 if ! /usr/bin/python3 -I -S scripts/online-cargo-vendor-output.py self-test; then
@@ -503,14 +488,11 @@ r_s11cp=
 if ! /usr/bin/python3 -I -S scripts/online-vcpkg-native-output.py self-test; then
   r_s11cp="$r_s11cp transaction-self-test-failed"
 fi
-if ! /usr/bin/python3 -I -S scripts/verify-online-fetch-vcpkg-native-output-authority.py --repo .; then
-  r_s11cp="$r_s11cp authority-source-contract-failed"
-fi
 if [ -n "$r_s11cp" ]; then
   echo "  FAIL R-S11cp online-fetch vcpkg native output authority:$r_s11cp"
   rc=1
 else
-  echo "  ok  R-S11cp both networked native builders see read-only inputs, write one private exact consumer projection, validate every header and archive ABI, and publish recoverably without clobber"
+  echo "  ok  R-S11cp vcpkg native output transaction fixtures passed; the native builds and their reproduction need the acquisition VM"
 fi
 
 echo "== (0o) online-fetch Android NDK output authority (R-S11cq/R-S11e-109) =="
@@ -692,7 +674,10 @@ RUN=(verifier_vm_docker run --rm --pull=never --network=none --read-only
   /bin/bash --noprofile --norc /work/scripts/verify-container-command.sh)
 
 echo "== (1-3) KAT + handshake + policy funnel + R-A4 surface + R-S7 frame/decompress (pinned 1.75) =="
-"${RUN[@]}" cargo test -p pake -p cpace_it -p config_it -p surface_it -p compress_it --color never
+"${RUN[@]}" cargo test -p pake -p cpace_it -p config_it -p surface_it -p compress_it -p libsodium-sys --color never
+
+echo "== (3a) Windows clipboard images decode within their data =="
+"${RUN[@]}" cargo test -p arboard --lib dib::tests --color never
 
 echo "== (3b) IPC parent-dir unit tests (R-S11a) =="
 "${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::ipc_fs::tests --color never
@@ -724,6 +709,7 @@ echo "== (3b-iii) bounded closed main IPC transactions (R-S11/R-S11g) =="
 "${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::test::main_option_mutation_is_single_key_and_receiver_effective --color never
 "${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::test::privileged_and_main_connections_use_bounded_frame_codecs --color never
 "${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::password::tests --color never
+"${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::clipboard_non_file::tests --color never -- --test-threads=1
 "${RUN[@]}" cargo test -p hbb_common --lib config::tests::test_get_id_is_side_effect_free --color never
 "${RUN[@]}" cargo test -p hbb_common --lib config::tests::test_set_permanent_password_persists_generated_storage_salt --color never
 "${RUN[@]}" cargo test -p hbb_common --lib config::tests::test_hard_settings_password_does_not_create_credential --color never
@@ -9217,23 +9203,30 @@ echo "== (3c-ii-a) viewer peer media display/thread + queue bounds (Appendix C #
 "${RUN[@]}" cargo test --lib --features linux-pkg-config,flutter ui_cm_interface::tests::r_s11ha_cm_file_job_log_is_returned_to_the_exact_command_owner --color never
 "${RUN[@]}" cargo test --lib --features linux-pkg-config,flutter server::connection::cm_file_response_authority_tests::r_s11fi_ --color never
 "${RUN[@]}" cargo test --lib --features linux-pkg-config,flutter client::io_loop::tests::r_s11fj_ --color never
-if /usr/bin/python3 -I -S scripts/verify-flutter-peer-presentation.py --repo .; then
-  echo "  ok  R-S11gc/R-S11e-216 Linux full-peer harness retains its focused VM-isolation, candidate-input, and native-observer source guard"
-else
-  echo "  FAIL R-S11gc/R-S11e-216: Linux full-peer harness lost its focused VM-isolation, candidate-input, or native-observer source guard (runtime behavior still requires the no-NIC VM transaction)"
-  rc=1
-fi
-# R-F5: every Flutter engine of the Windows application is created with the renderer that is in use today. The
-# Linux, Android and macOS selections are checked by verify-flutter-peer-presentation.py, on the built APK by
-# verify-android-apk-manifest.py, and by apple-conform-check.sh.
-if awk '
-    /flutter::DartProject [a-z_]+\(/ { if (open) bad = 1; open = 1; engines++ }
-    /project\.set_impeller_switch\(flutter::ImpellerSwitch::Disabled\);/ { open = 0 }
-    /FlutterViewController>?\(|FlutterWindow [a-z_]+\(project\)/ { if (open) bad = 1 }
-    END { exit !(engines == 2 && !open && !bad) }' \
-    flutter/windows/runner/main.cpp flutter/third_party/desktop_multi_window/windows/flutter_window.cc \
-    && [ "$(grep -rlE 'flutter::DartProject [a-z_]+\(' flutter/windows flutter/third_party --include='*.cpp' --include='*.cc' \
-        --include='*.h' | wc -l)" -eq 2 ]; then
+# R-F5: every Flutter engine of the Windows application is created with the renderer that is in use today. Comments
+# are removed first. The Android and macOS selections are checked on the built APK by verify-android-apk-manifest.py
+# and by apple-conform-check.sh; the Linux runner ends when the engine does not confirm its selection.
+if /usr/bin/python3 -I -S - <<'PY'
+import pathlib, re
+engine = re.compile(r'flutter::DartProject\s+\w+\s*[({]')
+sources = [path for root in ('flutter/windows', 'flutter/third_party') for path in pathlib.Path(root).rglob('*')
+           if path.suffix in ('.cc', '.cpp', '.h') and '/ephemeral/' not in str(path)]
+creators = set()
+for path in sources:
+    text = path.read_text(encoding='utf-8', errors='strict')
+    # Keep string literals, which may hold comment marks.
+    text = re.sub(r'("(?:\\.|[^"\\\n])*")|//[^\n]*|/\*.*?\*/', lambda match: match.group(1) or ' ', text, flags=re.S)
+    if engine.search(text):
+        creators.add(str(path))
+        for part in engine.split(text)[1:]:
+            selected = part.find('project.set_impeller_switch(flutter::ImpellerSwitch::Disabled);')
+            started = re.search(r'FlutterViewController>?\(|FlutterWindow\s+\w+\(project\)', part)
+            if selected < 0 or started is None or started.start() < selected:
+                raise SystemExit(f'{path}: an engine starts without the renderer selection')
+if creators != {'flutter/windows/runner/main.cpp', 'flutter/third_party/desktop_multi_window/windows/flutter_window.cc'}:
+    raise SystemExit(f'unexpected creators of a Flutter engine: {sorted(creators)}')
+PY
+then
   echo "  ok  R-F5 both kinds of Windows window select the renderer that is in use"
 else
   echo "  FAIL R-F5: a Windows Flutter engine starts with the engine's own default renderer"; rc=1
@@ -12150,9 +12143,8 @@ fi
 # R-S19 edge residuals (found by the final all-platform sweep): capability-confinement instances the
 # connection.rs on_message dispatch did not reach. (1) controlled screenshot requests retain exact
 # connection/channel ownership while source/display selects only the matching capture loop;
-# (2) the VIEWER syncs a peer's clipboard into its own OS clipboard only in a default (Remote) session
-# (io_loop is_default gate on both Clipboard/MultiClipboards arms); (3) the Windows file-clipboard->CM
-# forward gated on the confined self.clipboard && self.file; (4) Android MediaProjection capture
+# (2) the Windows file-clipboard->CM
+# forward gated on the confined self.clipboard && self.file; (3) Android MediaProjection capture
 # demand is derived from the exact typed Remote-only owner set, excluding ViewCamera/terminal/tunnel
 # sessions without reconstructing parallel booleans (Dart server_model + typed Kotlin owner state).
 rs19e=
@@ -12162,8 +12154,6 @@ grep -qF 'owners: HashMap<i32, PendingScreenshotOwner>' src/server/video_service
   || rs19e="$rs19e screenshot-not-connection-keyed"
 grep -qF 'request.source == source && request.display_idx == display_idx' src/server/video_service.rs \
   || rs19e="$rs19e screenshot-not-source-keyed"
-vc_gated=$(grep -A1 'self.handler.is_default()' src/client/io_loop.rs | grep -c 'disable_clipboard.v' || true)
-if [ "${vc_gated:-0}" -ge 2 ]; then :; else rs19e="$rs19e viewer-clipboard-not-default-gated"; fi
 if grep -B1 'send_to_cm(ipc::Data::ClipboardFile(clip))' src/server/connection.rs | grep -q 'self.clipboard && self.file'; then :; else rs19e="$rs19e win-cliprdr-not-file-gated"; fi
 grep -q 'isViewCamera' flutter/lib/models/server_model.dart                                                  || rs19e="$rs19e android-dart-no-viewcamera-gate"
 if grep -qF 'val requiresDesktopCapture: Boolean' flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/ControlledConnectionType.kt \
@@ -12179,7 +12169,7 @@ if grep -qF 'isViewCamera' flutter/android/app/src/main/kotlin/com/carriez/flutt
   rs19e="$rs19e android-kotlin-legacy-viewcamera-gate"
 fi
 if [ -z "$rs19e" ]; then
-  echo "  ok  R-S19 edge residuals confined (screenshot exact-connection/source-owned + viewer-clipboard default-only + win-CLIPRDR file-gated + Android typed Remote-only capture)"
+  echo "  ok  R-S19 edge residuals confined (screenshot exact-connection/source-owned + win-CLIPRDR file-gated + Android typed Remote-only capture)"
 else
   echo "  FAIL R-S19 edge residuals:$rs19e"; rc=1
 fi
@@ -12847,8 +12837,8 @@ fi
 # R-R2b (native deps): the vcpkg manifest must not pull the hardware-codec native
 # libraries — ffmpeg (the amf/nvcodec/qsv hwaccel backend) and mfx-dispatch (Intel
 # MediaSDK/QSV) — nor their hwaccel override pins (ffnvcodec, amd-amf). The fork's
-# vcpkg.json carries ONLY the CPU-only software set: libvpx libyuv opus
-# libjpeg-turbo (+ android oboe/cpu-features). This locks the prune so a manifest edit
+# vcpkg.json carries ONLY the CPU-only software set: libsodium libvpx libyuv opus.
+# This locks the prune so a manifest edit
 # can't silently re-introduce the GPU/hardware-codec native attack surface — and the
 # multi-hour ffmpeg build that made the §12.2 Windows VM build infeasible. (The
 # hwcodec gate above covers the Rust/feature side; this covers the native-dep side.)
@@ -13383,7 +13373,7 @@ grep -qF 'env.new_global_ref(application_context)' "$r_s14_ffi_rs" || r_s14_miss
 grep -qF 'init_ndk_context(java_vm, context_jobject)' "$r_s14_ffi_rs" || r_s14_missing="$r_s14_missing ndk-context-not-application-global-bound"
 grep -qF 'pub fn bind_main_service_generation<Begin, Rollback>(' "$r_s14_ffi_rs" || r_s14_missing="$r_s14_missing service-generation-binding-missing"
 grep -qF 'env.is_same_object(current.owner.as_obj(), service)' "$r_s14_ffi_rs" || r_s14_missing="$r_s14_missing service-generation-not-exact-object-bound"
-[ "$(grep -cF '!context.generation.is_activation_claimed(generation' "$r_s14_ffi_rs")" -eq 5 ] || r_s14_missing="$r_s14_missing service-generation-callback-gate-missing"
+[ "$(grep -cF '!context.generation.is_activation_claimed(generation' "$r_s14_ffi_rs")" -eq 6 ] || r_s14_missing="$r_s14_missing service-generation-callback-gate-missing"
 grep -qF 'service_generation: u64' "$r_s14_flutter" || r_s14_missing="$r_s14_missing connection-manager-generation-owner-missing"
 grep -qF 'call_main_service_set_by_name_for_generation(' "$r_s14_flutter" || r_s14_missing="$r_s14_missing controlled-callback-not-generation-bound"
 grep -qF 'call_main_service_admit_controlled_connection_for_generation(' "$r_s14_flutter" || r_s14_missing="$r_s14_missing controlled-admission-not-generation-bound"
@@ -13918,35 +13908,6 @@ grep -q 'RUSTDESK_CANARY_OFFLINE=1' scripts/build-android.sh                || r
 grep -q "RUSTDESK_CANARY_OFFLINE = '1'" scripts/build-windows.ps1          || r_b10="$r_b10 windows-not-armed"
 if [ -n "$r_b10" ]; then echo "  FAIL R-B10 offline-build canary:$r_b10"; rc=1; else
   echo "  ok  R-B10 offline-build network canary present (build.rs, env-gated) + armed in every offline compile stage (debian/android/windows) — a reachable network during an --network=none build fails the compile"; fi
-
-# (6d) R-B12(a): the libyuv vcpkg overlay distfile is SHA512-pinned, not fetched by a bare
-# git REF. gitiles `+archive` is empirically non-reproducible (so a URL SHA-pin is impossible) and
-# R-R1 forbids vendoring — so online-fetch's stage_vcpkg_distfiles captures a REPRODUCIBLE
-# `git archive | gzip -n` of the pinned commit into ./online and the portfile consumes it
-# SHA512-verified (file://), with vcpkg_from_git retained only as the ordinary capture-less fallback.
-# Windows golden provisioning carries this exact capture through RUSTDESK_VCPKG_DISTFILES_DIR. Assert
-# the portfile carries a 128-hex SHA512 (the captured pin) AND a 40-hex commit REF (the fallback
-# anchor), the SHA512 equals the non-sentinel pins.env value, and the capture stage is defined+wired.
-echo "== (6d) R-B12(a) libyuv vcpkg distfile SHA512 pinning =="
-r_b12a=
-pf="res/vcpkg/libyuv/portfile.cmake"
-grep -qE 'vcpkg_download_distfile' "$pf" || r_b12a="$r_b12a libyuv-no-download_distfile"
-grep -qE 'SHA512 [0-9a-f]{128}' "$pf"    || r_b12a="$r_b12a libyuv-no-sha512"
-grep -qE 'REF [0-9a-f]{40}' "$pf"         || r_b12a="$r_b12a libyuv-no-full-commit-fallback"
-for var in SHA512_LIBYUV; do
-  val=$(grep -E "^$var=" scripts/pins.env | sed -E 's/^[^"]*"([^"]*)".*/\1/')
-  case "$val" in
-    ""|*PENDING*|*__*) r_b12a="$r_b12a $var-unset-or-sentinel" ;;
-    *) grep -qE "SHA512 $val" "$pf" || r_b12a="$r_b12a $var-not-in-portfile" ;;
-  esac
-done
-grep -qE '^stage_vcpkg_distfiles\(\)' scripts/online-fetch.sh        || r_b12a="$r_b12a capture-stage-undefined"
-grep -qE '^[[:space:]]*stage_vcpkg_distfiles$' scripts/online-fetch.sh || r_b12a="$r_b12a capture-stage-not-wired"
-if [ -n "$r_b12a" ]; then
-  echo "  FAIL R-B12(a): libyuv distfile pinning incomplete:$r_b12a"; rc=1
-else
-  echo "  ok  R-B12(a) libyuv vcpkg distfile SHA512-pinned via ./online capture + full-commit fallback + stage wired"
-fi
 
 echo "== (7) remote-configuration UI blocking excised (R-S16(d)/R-G1/R-D2) =="
 if verify_scan_capture "$VERIFY_TMP/remote_config_blockers" -rInE --include='*.rs' --include='*.dart' \

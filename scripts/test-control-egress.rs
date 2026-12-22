@@ -46,6 +46,9 @@ include!(env!("RECENT_DOCUMENT_MARKER_SOURCE"));
 #[path = "../libs/hbb_common/src/bytes_codec.rs"]
 pub mod bytes_codec;
 
+#[path = "../libs/hbb_common/src/connection_time.rs"]
+pub mod connection_time;
+
 #[path = "../libs/hbb_common/src/protos/mod.rs"]
 pub mod protos;
 pub use protos::message as message_proto;
@@ -66,7 +69,6 @@ use std::{
 use tokio::{sync::mpsc, time};
 
 include!(env!("CONTROL_EGRESS_SOURCE"));
-include!(env!("CONTROL_EGRESS_TESTS"));
 
 pub mod enigo {
     use serde_derive::{Deserialize, Serialize};
@@ -311,11 +313,6 @@ mod file_clipboard {
             println!("FILE_CLIP_QUEUE_ALLOC=pass refusals=3 healthy=4 payloads=released terminal=once fresh=usable probe=SIGABRT children=joined");
         }
     }
-}
-
-mod cm_egress_tests {
-    use super::*;
-    include!(env!("CM_EGRESS_TESTS"));
 }
 
 struct QueueAllocator;

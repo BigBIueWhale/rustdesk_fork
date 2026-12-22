@@ -300,6 +300,66 @@ private fun injectedInputNeverReachesConsent() {
     expectOwner(guard.continuesTouch(owner, starts = false, ends = false), "retiring one peer ended the touch of another")
 }
 
+private fun startsWaitOnlyForAnEndingListener() {
+    val worker = ListenerWorker()
+    var nativeSideIsFree = true
+    val started = mutableListOf<String>()
+    val givenUp = mutableListOf<String>()
+    val starts = MainServiceStarts<String>(
+        worker,
+        attempt = { nativeSideIsFree && started.add(it) },
+        giveUp = { givenUp.add(it) },
+    )
+
+    // Without an older listener every start is decided at once.
+    starts.proceed()
+    starts.add("first")
+    expectOwner(started == listOf("first") && givenUp.isEmpty(), "a possible start was not made at once")
+    nativeSideIsFree = false
+    starts.add("no listener")
+    expectOwner(givenUp == listOf("no listener") && !starts.isWaiting, "a start waited without a listener")
+
+    // A listener that nobody could stop will not report its end.
+    worker.started(1)
+    expectOwner(!worker.isEnding, "a running listener counted as ending")
+    worker.stopRequested(2)
+    expectOwner(!worker.isEnding, "the stop request of another generation counted")
+    starts.add("refused stop")
+    expectOwner(givenUp.last() == "refused stop" && !starts.isWaiting, "a start waited for a listener that runs on")
+
+    // Stop and an immediate start: the start waits, in order, for exactly this listener.
+    worker.stopRequested(1)
+    expectOwner(worker.isEnding, "an accepted stop request was forgotten")
+    started.clear()
+    givenUp.clear()
+    starts.add("second")
+    starts.add("third")
+    expectOwner(starts.isWaiting && started.isEmpty() && givenUp.isEmpty(), "a start did not wait for the ending listener")
+    worker.ended(7)
+    starts.proceed()
+    expectOwner(starts.isWaiting && givenUp.isEmpty(), "the report of another generation ended the wait")
+    worker.ended(1)
+    expectOwner(!worker.isEnding, "a listener was still ending after its report")
+    nativeSideIsFree = true
+    starts.proceed()
+    expectOwner(started == listOf("second", "third"), "waiting starts were lost, repeated or reordered")
+    expectOwner(!starts.isWaiting && givenUp.isEmpty(), "a waiting start was given up although it was possible")
+
+    // The listener has ended, but its service cannot give up the native side. Nothing continues that.
+    worker.started(3)
+    worker.stopRequested(3)
+    nativeSideIsFree = false
+    starts.add("blocked")
+    expectOwner(starts.isWaiting, "a start did not wait for the second listener")
+    worker.ended(3)
+    starts.proceed()
+    expectOwner(givenUp == listOf("blocked") && !starts.isWaiting, "a start went on waiting after the last report")
+
+    // A new listener is not ending because the one before it was.
+    worker.started(4)
+    expectOwner(!worker.isEnding, "a new listener inherited the stop request")
+}
+
 fun main() {
     connectionTypePolicyIsClosedAndExact()
     captureOwnersRejectStaleAndUnauthorizedDemand()
@@ -310,6 +370,7 @@ fun main() {
     serviceGenerationCommitsOnlyCompleteStartup()
     serviceGenerationRetirementPlansAreStableAndExact()
     injectedInputNeverReachesConsent()
-    check(ownerAssertions == 249) { "owner-state assertion inventory changed: $ownerAssertions" }
-    println("ANDROID_OWNER_STATE_TEST=pass scenarios=9 assertions=$ownerAssertions kotlin=2.2.21")
+    startsWaitOnlyForAnEndingListener()
+    check(ownerAssertions == 263) { "owner-state assertion inventory changed: $ownerAssertions" }
+    println("ANDROID_OWNER_STATE_TEST=pass scenarios=10 assertions=$ownerAssertions kotlin=2.2.21")
 }

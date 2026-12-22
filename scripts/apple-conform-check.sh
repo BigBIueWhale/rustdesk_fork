@@ -4335,7 +4335,8 @@ for system, places in (
               ("flutter/ios/Flutter/AppFrameworkInfo.plist", r"<key>MinimumOSVersion</key>\s*<string>([^<]+)</string>", 1))),
     ("12.0", (("flutter/macos/Runner.xcodeproj/project.pbxproj", r"MACOSX_DEPLOYMENT_TARGET = ([^;]+);", 6),
               ("flutter/macos/Podfile", r"platform :osx, '([^']+)'", 1),
-              ("build.py", r"MACOSX_DEPLOYMENT_TARGET=(\S+)", 1))),
+              ("build.py", r"MACOSX_DEPLOYMENT_TARGET=(\S+)", 1),
+              ("Cargo.toml", r'osx_minimum_system_version = "([^"]+)"', 1))),
 ):
     for path, pattern, count in places:
         found = re.findall(pattern, Path(path).read_text(encoding="utf-8"))

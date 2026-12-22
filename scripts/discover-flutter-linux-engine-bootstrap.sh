@@ -35,7 +35,11 @@ if [ "$MODE" = discovery ]; then
     ARGUMENTS=(--source-commit "$RUSTDESK_ONLINE_FETCH_VM_SOURCE_COMMIT"
         --framework-revision "$FLUTTER_FRAMEWORK_REVISION"
         --sdk-size "$SIZE_FLUTTER_LINUX"
-        --sdk-sha256 "$SHA256_FLUTTER_LINUX")
+        --sdk-sha256 "$SHA256_FLUTTER_LINUX"
+        --deps-sha256 "$SHA256_FLUTTER_DEPS"
+        --depot-revision "$FLUTTER_ENGINE_DEPOT_TOOLS_REVISION"
+        --cipd-version "$FLUTTER_ENGINE_CIPD_VERSION"
+        --cipd-sha256 "$SHA256_FLUTTER_ENGINE_CIPD_CLIENT")
 elif [ "$MODE" = sysroots ]; then
     INPUT_PARENT="$ENGINE_SOURCES/flutter-linux-engine-graph"
     INPUT="$INPUT_PARENT/manifest.json"

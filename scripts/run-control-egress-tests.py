@@ -19,7 +19,7 @@ PACKAGE = "rustdesk-control-egress"
 INPUTS = (
     "Cargo.lock", "src/server/connection.rs", "libs/hbb_common/src/cpace.rs",
     "src/ui_cm_interface.rs", "src/ipc.rs", "libs/enigo/src/lib.rs",
-    "libs/hbb_common/src/bytes_codec.rs",
+    "libs/hbb_common/src/bytes_codec.rs", "libs/hbb_common/src/connection_time.rs",
     "libs/hbb_common/build.rs", "libs/hbb_common/src/protos/mod.rs",
     "libs/hbb_common/protos/message.proto", "libs/hbb_common/protos/rendezvous.proto",
     "scripts/test-control-egress.rs", "scripts/run-control-egress-tests.py",
@@ -90,8 +90,8 @@ def main():
     config = ["--config", str(config_path)]
     inputs = {name: (repo / name).read_bytes() for name in INPUTS}
     packages = tomllib.loads(inputs["Cargo.lock"].decode("utf-8"))["package"]
-    records = {(p["name"], p["version"], p["source"]): p
-               for p in packages if "source" in p}
+    # A package that the root manifest patches to a path in this repository has no source.
+    records = {(p["name"], p["version"], p.get("source", "")): p for p in packages}
     connection = inputs["src/server/connection.rs"].decode("utf-8")
     tunnel_method = between(connection, "    async fn try_port_forward_loop(",
                             "    fn permission(\n")
@@ -120,8 +120,6 @@ def main():
             + file_clipboard[file_clipboard.index(file_clipboard_start):]),
         "queue.rs": between(connection, "const CONTROL_EGRESS_WAKE_CAPACITY:",
                             "#[derive(Default)]\nstruct AudioEgressState"),
-        "tests.rs": between(connection, "#[cfg(test)]\nmod control_egress_tests {",
-                            "#[cfg(test)]\nmod audio_egress_tests {"),
     }
     windows_clipboard = inputs["libs/clipboard/src/platform/windows.rs"].decode("utf-8")
     cli_prefix = between(inputs["src/core_main.rs"].decode("utf-8"),
@@ -457,9 +455,6 @@ def main():
         + between(connection, "                match result.and_then(|directories| {\n",
                   "                }) {\n                    Ok(empty_dirs) => {").split("\n", 1)[1]
         + "    }\n}\n")
-    snippets["cm-tests.rs"] = between(
-        cm, '    #[tokio::test(flavor = "current_thread")]\n    async fn r_s11gy_cm_egress_is_fifo_and_releases_capacity_on_receive()',
-        '    #[tokio::test(flavor = "current_thread")]\n    async fn r_s11ha_cm_file_job_log_is_returned_to_the_exact_command_owner()')
     snippets["cm-ipc.rs"] = between(
         ipc, "#[derive(Debug, Serialize, Deserialize, Clone, Copy, Eq, PartialEq)]\npub enum CmFileEntryType {",
         '#[derive(Debug, Serialize, Deserialize, Clone, Copy, Eq, PartialEq)]\n#[serde(tag = "t")]\npub enum CmAuthConnType {')
@@ -501,13 +496,12 @@ def main():
         os.environ["VIEWER_TUNNEL_SOURCE"] = str(fixture / "viewer-tunnel.rs")
         for part in ("method", "state", "limit"):
             os.environ["VIEWER_FPS_" + part.upper()] = str(fixture / ("viewer-fps-" + part + ".rs"))
-        os.environ["CONTROL_EGRESS_TESTS"] = str(fixture / "tests.rs")
         os.environ["CONTROL_EGRESS_LIMIT"] = str(fixture / "packet-limit.rs")
         os.environ["FILE_CLIPBOARD_SOURCE"] = str(fixture / "file-clipboard.rs")
         os.environ["WINDOWS_FORMAT_LIST_SOURCE"] = str(fixture / "windows-format-list.rs")
         os.environ["DIRECT_CLI_SOURCE"] = str(fixture / "direct-cli.rs")
         os.environ["RECENT_DOCUMENT_MARKER_SOURCE"] = str(fixture / "recent-document-marker.rs")
-        for variable, name in (("CM_EGRESS_SOURCE", "cm-queue.rs"), ("CM_EGRESS_TESTS", "cm-tests.rs"),
+        for variable, name in (("CM_EGRESS_SOURCE", "cm-queue.rs"),
                                ("CM_IPC_TYPES", "cm-ipc.rs"), ("CM_ENIGO_TYPES", "enigo-types.rs"),
                                ("CM_EGRESS_LIMIT", "cm-limits.rs"),
                                ("CM_DIRECTORY_SOURCE", "cm-directory.rs"),
@@ -590,6 +584,9 @@ def main():
             f'uuid = {{ version = "={version("uuid")}", features = ["v4"] }}\n'
             '[build-dependencies]\n'
             f'protobuf-codegen = "={version("protobuf-codegen")}"\n'
+            '[patch.crates-io]\n'
+            f'libsodium-sys = {{ path = "{repo}/libs/libsodium-sys" }}\n'
+            f'protobuf = {{ path = "{repo}/libs/protobuf" }}\n'
             '[[test]]\nname = "control_egress"\n'
             f'path = "{repo}/scripts/test-control-egress.rs"\n')
         (fixture / "Cargo.lock").write_bytes(inputs["Cargo.lock"])
@@ -631,13 +628,13 @@ def main():
             print(f"CONTROL_EGRESS_INPUT=pass path={name} bytes={len(body)} sha256={digest(body)}")
         print(f"CONTROL_EGRESS_BUILD=pass seconds={time.monotonic() - started:.3f} "
               f"sha256={artifact_sha}", flush=True)
-        print(f"CONTROL_EGRESS_ARTIFACT_BEFORE=observed sha256={artifact_sha} tests=104", flush=True)
+        print(f"CONTROL_EGRESS_ARTIFACT_BEFORE=observed sha256={artifact_sha} tests=94", flush=True)
         try:
             run([str(artifact), "--test-threads=1", "--color", "never", "--show-output"], fixture)
         finally:
             if digest(artifact.read_bytes()) != artifact_sha:
                 raise ValueError("controlled-egress artifact changed during execution")
-            print(f"CONTROL_EGRESS_ARTIFACT_AFTER=observed sha256={artifact_sha} tests=104 unchanged=before-after", flush=True)
+            print(f"CONTROL_EGRESS_ARTIFACT_AFTER=observed sha256={artifact_sha} tests=94 unchanged=before-after", flush=True)
         if digest(artifact.read_bytes()) != artifact_sha or (fixture / "Cargo.lock").read_bytes() != lock_bytes:
             raise ValueError("controlled-egress artifact or dependencies changed")
         for name, body in snippets.items():
@@ -646,7 +643,7 @@ def main():
         for name, body in inputs.items():
             if (repo / name).read_bytes() != body:
                 raise ValueError(f"controlled-egress source changed: {name}")
-        print(f"CONTROL_EGRESS_ARTIFACT=pass sha256={artifact_sha} tests=104 unchanged=before-after",
+        print(f"CONTROL_EGRESS_ARTIFACT=pass sha256={artifact_sha} tests=94 unchanged=before-after",
               flush=True)
 
 

@@ -38,6 +38,12 @@ use latency_probe::LatencyProbe;
 mod idle_timeout_tests;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod session_type_tests;
+mod host_end;
+use host_end::{HostEndRequest, HostEndRequests, HostEndWatch};
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod host_end_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod voice_call_tests;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod resolution_work;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -47,7 +53,11 @@ use video_peer::VideoPeer;
 use hbb_common::{
     config::{self, keys, Config},
     fs::{self, can_enable_overwrite_detection, JobType},
-    futures::{future::BoxFuture, stream::FuturesUnordered, FutureExt, SinkExt, StreamExt},
+    futures::{
+        future::{BoxFuture, OptionFuture},
+        stream::FuturesUnordered,
+        FutureExt, SinkExt, StreamExt,
+    },
     get_time, get_version_number,
     message_proto::{option_message::BoolOption, permission_info::Permission},
     sleep, timeout,
@@ -61,7 +71,8 @@ use hbb_common::{
 };
 #[cfg(target_os = "android")]
 use scrap::android::{
-    call_main_service_key_event_for_generation, call_main_service_pointer_input_for_generation,
+    call_main_service_has_file_access_for_generation, call_main_service_key_event_for_generation,
+    call_main_service_pointer_input_for_generation,
 };
 use scrap::camera;
 use serde_derive::Serialize;
@@ -1056,6 +1067,7 @@ mod final_remote_cleanup_state_tests {
                 name: "owner".to_owned(),
                 session_id: 1,
             },
+            host_end: hbb_common::tokio::sync::watch::channel(None).0,
             registry_generation,
             published: true,
             retiring: false,
@@ -1681,6 +1693,7 @@ mod cm_peer_identity_registry_tests {
                 name: String::new(),
                 session_id: 1,
             },
+            host_end: hbb_common::tokio::sync::watch::channel(None).0,
             registry_generation: 1,
             published: true,
             retiring: false,
@@ -2931,6 +2944,18 @@ fn validate_key_input(event: &KeyEvent) -> ResultType<usize> {
     if !structurally_valid {
         bail!("keyboard input mode and payload are inconsistent");
     }
+    // Legacy mode sends characters. Map and Translate send the codes of physical keys.
+    if let (
+        KeyboardMode::Legacy,
+        Some(key_event::Union::Chr(code) | key_event::Union::Unicode(code)),
+    ) = (mode, &event.union)
+    {
+        if char::from_u32(*code).is_none() {
+            bail!("keyboard input is not a Unicode character");
+        }
+    }
+    #[cfg(target_os = "android")]
+    validate_android_physical_key(mode, event)?;
     if let Some(key_event::Union::Win2winHotkey(code)) = &event.union {
         if event.press
             || (event.down && code & 0x0000_FFFF == 0)
@@ -2946,6 +2971,22 @@ fn validate_key_input(event: &KeyEvent) -> ResultType<usize> {
         bail!("keyboard sequence exceeds its structural limit");
     }
     validate_input_size(protobuf_input_size(event)?)
+}
+
+/// Android key codes are small positive numbers. On the desktops `validate_owned_key_event` checks
+/// the codes of physical keys.
+#[cfg(any(target_os = "android", test))]
+fn validate_android_physical_key(mode: KeyboardMode, event: &KeyEvent) -> ResultType<()> {
+    if let (
+        KeyboardMode::Map | KeyboardMode::Translate,
+        Some(key_event::Union::Chr(code)),
+    ) = (mode, &event.union)
+    {
+        if *code > u32::from(u16::MAX) {
+            bail!("physical key exceeds the Android key code range");
+        }
+    }
+    Ok(())
 }
 
 fn validate_pointer_input(event: &PointerDeviceEvent) -> ResultType<usize> {
@@ -4074,6 +4115,37 @@ mod desktop_input_queue_tests {
     }
 
     #[test]
+    fn key_validation_admits_only_unicode_characters_in_legacy_mode() {
+        let key = |mode: KeyboardMode, union| {
+            let mut event = KeyEvent::new();
+            event.mode = mode.into();
+            event.union = Some(union);
+            event
+        };
+        for union in [key_event::Union::Chr, key_event::Union::Unicode] {
+            for code in ['a' as u32, 0xd7ff, 0xe000, 0x1f600, 0x10_ffff] {
+                assert!(validate_key_input(&key(KeyboardMode::Legacy, union(code))).is_ok());
+            }
+            for code in [0xd800, 0xdfff, 0x11_0000, u32::MAX] {
+                assert!(validate_key_input(&key(KeyboardMode::Legacy, union(code))).is_err());
+            }
+        }
+        // A physical key has no character, so its code may be one that is not a character.
+        for mode in [KeyboardMode::Map, KeyboardMode::Translate] {
+            let accepted = |code| {
+                let event = key(mode, key_event::Union::Chr(code));
+                assert!(validate_key_input(&event).is_ok());
+                validate_android_physical_key(mode, &event).is_ok()
+            };
+            assert!(accepted(0));
+            assert!(accepted(0xd800));
+            assert!(accepted(0xffff));
+            assert!(!accepted(0x1_0000));
+            assert!(!accepted(u32::MAX));
+        }
+    }
+
+    #[test]
     fn desktop_scroll_validation_enforces_checked_protocol_bounds() {
         for event_type in [MOUSE_TYPE_WHEEL, MOUSE_TYPE_TRACKPAD] {
             for delta in [-INPUT_SCROLL_MAX_DELTA, INPUT_SCROLL_MAX_DELTA] {
@@ -5111,6 +5183,12 @@ impl AuthConnType {
     fn watches_video(self) -> bool {
         matches!(self, Self::Remote | Self::ViewCamera)
     }
+
+    /// Whether the host shows its screen to the session. A ViewCamera session gets cameras only
+    /// (`Connection::video_source`).
+    fn sees_screen(self) -> bool {
+        self == Self::Remote
+    }
 }
 
 fn login_video_frame_receipt_version_is_compatible(login: &LoginRequest) -> bool {
@@ -5195,6 +5273,7 @@ pub struct Connection {
     authorized: bool,
     connected_at: Option<hbb_common::connection_time::BootTime>,
     credential_generation: u64,
+    host_end: HostEndWatch,
     #[cfg(target_os = "android")]
     android_server_generation: u64,
     keyboard: bool,
@@ -5250,6 +5329,8 @@ pub struct Connection {
     options_in_login: Option<OptionMessage>,
     #[cfg(target_os = "android")]
     pressed_modifiers: HashSet<ControlKey>,
+    #[cfg(target_os = "android")]
+    peer_pointer: scrap::android::PeerPointer,
     #[cfg(target_os = "linux")]
     linux_headless_handle: LinuxHeadlessHandle,
     closed: bool,
@@ -6690,6 +6771,7 @@ impl Connection {
             authorized: false,
             connected_at: None,
             credential_generation,
+            host_end: HostEndWatch::new(credential_generation),
             #[cfg(target_os = "android")]
             android_server_generation: android_generation.unwrap_or_default(),
             keyboard: Self::permission(keys::OPTION_ENABLE_KEYBOARD, &control_permissions),
@@ -6741,6 +6823,8 @@ impl Connection {
             options_in_login: None,
             #[cfg(target_os = "android")]
             pressed_modifiers: Default::default(),
+            #[cfg(target_os = "android")]
+            peer_pointer: Default::default(),
             #[cfg(target_os = "linux")]
             linux_headless_handle,
             closed: false,
@@ -6827,6 +6911,16 @@ impl Connection {
             credential_generation,
             android_generation,
         );
+        conn.serve(mailboxes, addr, session_place.is_some(), cancellation).await;
+    }
+
+    async fn serve(
+        self,
+        mailboxes: ConnectionMailboxes,
+        addr: SocketAddr,
+        has_session_place: bool,
+        cancellation: hbb_common::tokio_util::sync::CancellationToken,
+    ) {
         let ConnectionMailboxes {
             tx_from_cm_holder: _tx_from_cm_holder,
             mut rx_from_cm,
@@ -6841,10 +6935,11 @@ impl Connection {
             tx_from_cm,
         } = mailboxes;
         // The connection is dropped before the mailboxes that its services still send to.
-        let mut conn = conn;
+        let mut conn = self;
+        let id = conn.inner.id();
         let mut rx_video = rx_video.with_connection_owner(id);
         let addr = hbb_common::try_into_v4(addr);
-        if !conn.on_open(addr, session_place.is_some()).await {
+        if !conn.on_open(addr, has_session_place).await {
             conn.closed = true;
             // sleep to ensure msg got received.
             sleep(1.).await;
@@ -6909,6 +7004,18 @@ impl Connection {
             }
         };
         loop {
+            if let Some(end) = conn.host_end.due() {
+                conn.end(end).await;
+                // The connection manager does not wait for the peer. On Android it still has to take
+                // the microphone away from the recorder.
+                let retire_cm = async {
+                    if let Some(Err(error)) = OptionFuture::from(cm_channel.take()).await {
+                        log::error!("#{id}: connection-manager cleanup failed: {error}");
+                    }
+                };
+                tokio::join!(conn.explain_end(end), retire_cm);
+                break;
+            }
             if let Some(error) = conn.cm_command_failure.take() {
                 conn.on_close(
                     &format!("connection-manager command publication failed: {error}"),
@@ -6939,6 +7046,7 @@ impl Connection {
             let restart_due = conn.video_peer().and_then(VideoPeer::restart_due);
 
             tokio::select! {
+                _ = conn.host_end.wait() => {}
                 completion = conn.file_confirmations.next() => {
                     match completion.job {
                         Ok(Some(job)) => {
@@ -7091,6 +7199,9 @@ impl Connection {
                                 break;
                             },
                             Ok(bytes) => {
+                                if conn.host_end.due().is_some() {
+                                    continue;
+                                }
                                 last_recv_time = Instant::now();
                                 let msg_in = match Message::parse_from_bytes(&bytes) {
                                     Ok(msg) => msg,
@@ -7211,6 +7322,9 @@ impl Connection {
                         conn.on_close("video egress mailbox retired", false).await;
                         break;
                     };
+                    if conn.host_end.due().is_some() {
+                        continue;
+                    }
                     match item {
                         VideoEgressItem::SwitchDisplay((_queued_at, value)) => {
                             if let Err(err) = conn.stream.send(&value as &Message).await {
@@ -7270,6 +7384,9 @@ impl Connection {
                         conn.on_close("controlled control egress retired", false).await;
                         break;
                     };
+                    if conn.host_end.due().is_some() {
+                        continue;
+                    }
                     let value = match item {
                         ControlEgressItem::Message(message) => message,
                         ControlEgressItem::Failed(failure) => {
@@ -7794,9 +7911,10 @@ impl Connection {
     }
 
     async fn check_privacy_mode_on(&mut self) -> bool {
-        if privacy_mode::is_in_privacy_mode() {
-            self.send_login_error("Someone turns on privacy mode, exit")
-                .await;
+        // Turning privacy mode on or off can hold its lock for seconds.
+        let on = tokio::task::spawn_blocking(privacy_mode::is_in_privacy_mode).await;
+        if on.unwrap_or(true) {
+            self.send_login_error(host_end::PRIVACY_MODE_IS_ON).await;
             false
         } else {
             true
@@ -7825,20 +7943,10 @@ impl Connection {
     // Authorizes the connection and returns the action that may run only after the CM login has
     // been queued. `None` closes the connection.
     async fn send_logon_response_and_keep_alive(&mut self) -> Option<CmLoginFollowup> {
-        #[cfg(target_os = "macos")]
-        if super::effective_permanent_password_credential_snapshot()
-            .await
-            .generation()
-            != self.credential_generation
-        {
-            self.send_login_error("Permanent password changed during authorization")
-                .await;
-            return None;
-        }
         if Config::with_current_permanent_password_generation(self.credential_generation, || ())
             .is_none()
         {
-            self.send_login_error("Permanent password changed during authorization")
+            self.send_login_error(host_end::PASSWORD_CHANGED_DURING_LOGIN)
                 .await;
             return None;
         }
@@ -7860,20 +7968,10 @@ impl Connection {
         if !self.connect_port_forward_if_needed().await {
             return None;
         }
-        #[cfg(target_os = "macos")]
-        if super::effective_permanent_password_credential_snapshot()
-            .await
-            .generation()
-            != self.credential_generation
-        {
-            self.send_login_error("Permanent password changed during authorization")
-                .await;
-            return None;
-        }
         if Config::with_current_permanent_password_generation(self.credential_generation, || ())
             .is_none()
         {
-            self.send_login_error("Permanent password changed during authorization")
+            self.send_login_error(host_end::PASSWORD_CHANGED_DURING_LOGIN)
                 .await;
             return None;
         }
@@ -7922,24 +8020,11 @@ impl Connection {
                 return None;
             }
         };
-        self.authed_conn_id = Some(authed_conn_id);
+        self.enter_registry(authed_conn_id);
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if auth_conn_type == AuthConnType::Remote && !self.start_input_worker().await {
             self.authorized = false;
             self.send_login_error("Remote input service is unavailable")
-                .await;
-            return None;
-        }
-        #[cfg(target_os = "macos")]
-        if super::effective_permanent_password_credential_snapshot()
-            .await
-            .generation()
-            != self.credential_generation
-        {
-            self.authorized = false;
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            self.stop_input_worker().await;
-            self.send_login_error("Permanent password changed during authorization")
                 .await;
             return None;
         }
@@ -7965,7 +8050,7 @@ impl Connection {
                 self.authorized = false;
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 self.stop_input_worker().await;
-                self.send_login_error("Permanent password changed during authorization")
+                self.send_login_error(host_end::PASSWORD_CHANGED_DURING_LOGIN)
                     .await;
                 return None;
             }
@@ -8002,6 +8087,13 @@ impl Connection {
             log::error!("Authenticated session resource publication failed: {error}");
             self.send_login_error("Authenticated session resources are unavailable")
                 .await;
+            return None;
+        }
+        // Privacy mode may have been turned on since the login began.
+        if auth_conn_type.sees_screen() && !self.check_privacy_mode_on().await {
+            self.authorized = false;
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            self.stop_input_worker().await;
             return None;
         }
         let decoding = self
@@ -8385,6 +8477,12 @@ impl Connection {
         Some(cm_login_followup)
     }
 
+    /// From here on, other sessions can end this one. A request made since the entry was added waits.
+    fn enter_registry(&mut self, mut owner: raii::AuthedConnID) {
+        self.host_end.follow(owner.take_end_requests());
+        self.authed_conn_id = Some(owner);
+    }
+
     #[cfg(target_os = "linux")]
     async fn prepare_camera_catalog(&mut self) -> ResultType<()> {
         let server = self.server.upgrade()
@@ -8449,7 +8547,7 @@ impl Connection {
                 if !self.can_sub_file_clipboard_service() {
                     noperms.push(super::clipboard_service::FILE_NAME);
                 }
-                if !self.audio_enabled() {
+                if !self.hears_system_sound() {
                     noperms.push(super::audio_service::NAME);
                 }
                 let mut s = s.write().unwrap();
@@ -8864,6 +8962,7 @@ impl Connection {
             let mut local_read_closed = false;
             let pending_write = None;
             tokio::pin!(pending_write);
+            let Self { stream, host_end, .. } = self;
             let mut last_recv_time = Instant::now();
             let mut idle_timer = crate::rustdesk_interval(time::interval(Duration::from_secs(1)));
             // Retain the same relay future across nonterminal CM messages so a pending
@@ -8888,12 +8987,12 @@ impl Connection {
                             if let Some(res) = res {
                                 last_recv_time = Instant::now();
                                 // local target -> seal on the keyed stream -> peer.
-                                self.stream.send_bytes(res?.into()).await?;
+                                stream.send_bytes(res?.into()).await?;
                             } else {
                                 local_read_closed = true;
                             }
                         },
-                        res = self.stream.next(), if local_writer.is_some() => {
+                        res = stream.next(), if local_writer.is_some() => {
                             if let Some(res) = res {
                                 last_recv_time = Instant::now();
                                 // peer -> decrypted frame -> local target.
@@ -8926,6 +9025,8 @@ impl Connection {
                     _ = cancellation.cancelled() => {
                         bail!("Server is shutting down");
                     }
+                    // The peer reads this stream as bytes of the target, so it cannot be told why.
+                    _ = host_end.wait() => bail!("The host ended the session"),
                     item = rx_from_cm.recv() => {
                         let data = match item {
                             Some(crate::ui_cm_interface::CmEgressItem::Data(data)) => data,
@@ -9107,6 +9208,23 @@ impl Connection {
                         sleep(1.).await;
                         return false;
                     }
+                    // Without this access the peer would see folders that only look empty.
+                    #[cfg(target_os = "android")]
+                    if !call_main_service_has_file_access_for_generation(
+                        self.android_server_generation,
+                    )
+                    .unwrap_or_else(|err| {
+                        log::error!("Cannot ask for the file access of this phone: {err}");
+                        false
+                    }) {
+                        self.send_login_error(
+                            "No permission of file transfer: RustDesk may not access all files \
+                             on the phone. Allow it there on the page \"Share screen\".",
+                        )
+                        .await;
+                        sleep(1.).await;
+                        return false;
+                    }
                     self.file_transfer = Some((ft.dir, ft.show_hidden));
                 }
                 Some(login_request::Union::ViewCamera(_vc)) => {
@@ -9172,10 +9290,10 @@ impl Connection {
                 return false;
             }
 
-            // R-S18: dropped the always-true `os_login.username is empty` clause (the field is
-            // deleted) — the prelogin guard now rests solely on terminal + is_prelogin().
-            #[cfg(target_os = "windows")]
-            if self.terminal && crate::platform::is_prelogin() {
+            // R-X8: nobody is logged in whose terminal this could be. On macOS the agent that serves
+            // the login window runs as root, so a terminal would be a root shell.
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            if self.terminal && Self::is_before_logon() {
                 self.send_login_error(
                     "No active console user logged on, please connect and logon first.",
                 )
@@ -9344,6 +9462,7 @@ impl Connection {
                         match call_main_service_pointer_input_for_generation(
                             self.android_server_generation,
                             self.inner.id(),
+                            &mut self.peer_pointer,
                             "mouse",
                             me.mask,
                             me.x,
@@ -9427,6 +9546,7 @@ impl Connection {
                                         call_main_service_pointer_input_for_generation(
                                             self.android_server_generation,
                                             self.inner.id(),
+                                            &mut self.peer_pointer,
                                             "touch",
                                             4,
                                             pan_start.x,
@@ -9437,6 +9557,7 @@ impl Connection {
                                         call_main_service_pointer_input_for_generation(
                                             self.android_server_generation,
                                             self.inner.id(),
+                                            &mut self.peer_pointer,
                                             "touch",
                                             5,
                                             pan_update.x,
@@ -9447,6 +9568,7 @@ impl Connection {
                                         call_main_service_pointer_input_for_generation(
                                             self.android_server_generation,
                                             self.inner.id(),
+                                            &mut self.peer_pointer,
                                             "touch",
                                             6,
                                             pan_end.x,
@@ -9511,15 +9633,10 @@ impl Connection {
                         }
                         (
                             Some(key_event::Union::Chr(code)),
-                            Ok(mode @ (KeyboardMode::Map | KeyboardMode::Translate)),
+                            Ok(KeyboardMode::Map | KeyboardMode::Translate),
                         ) => {
-                            let code = if mode == KeyboardMode::Translate {
-                                code & 0x0000_FFFF
-                            } else {
-                                *code
-                            };
                             // Android KeyEvent keycodes, independent of the viewer platform.
-                            match code {
+                            match *code {
                                 57 => Some(ControlKey::Alt),
                                 58 => Some(ControlKey::RAlt),
                                 59 => Some(ControlKey::Shift),
@@ -10746,10 +10863,31 @@ impl Connection {
         true
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    fn is_before_logon() -> bool {
+        crate::platform::is_prelogin()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn is_before_logon() -> bool {
+        // The user of this process cannot change under the check, but the console user can.
+        crate::platform::is_root() || crate::platform::is_prelogin()
+    }
+
+    #[cfg(target_os = "linux")]
     fn select_terminal_launch_authority(
         &self,
     ) -> ResultType<terminal_service::TerminalLaunchAuthority> {
+        Ok(terminal_service::process_owner_launch_authority())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn select_terminal_launch_authority(
+        &self,
+    ) -> ResultType<terminal_service::TerminalLaunchAuthority> {
+        if Self::is_before_logon() {
+            bail!("no user is logged in whose terminal this could be");
+        }
         Ok(terminal_service::process_owner_launch_authority())
     }
 
@@ -11432,15 +11570,7 @@ impl Connection {
                 )).await;
             }
             self.send(msg).await;
-            if self.is_authed_view_camera_conn() {
-                if let Some(s) = self.server.upgrade() {
-                    s.write().unwrap().subscribe(
-                        super::audio_service::NAME,
-                        self.inner.clone(),
-                        self.audio_enabled() && accepted,
-                    );
-                }
-            }
+            self.update_audio_subscriptions();
         } else {
             log::warn!("Possible a voice call attack.");
         }
@@ -11458,21 +11588,41 @@ impl Connection {
         {
             return false;
         }
-        drop(self.voice_call_input.take());
+        if let Some(call) = self.voice_call_input.as_mut() {
+            call.stop_listening();
+        }
         self.voice_call_request_timestamp = None;
         let call_id = std::mem::replace(&mut self.voice_call_id, 0);
-        self.send_to_cm(Data::VoiceCallEvent(
+        // The lease ends only once the connection manager will learn that the call is over, because on
+        // Android that is what switches the recorder back. If it cannot be told, this connection ends,
+        // and `on_close` releases the lease.
+        if self.send_to_cm(Data::VoiceCallEvent(
             ipc::CmVoiceCallEvent::Closed { call_id, reason: String::new() },
-        )).await;
-        if self.is_authed_view_camera_conn() {
-            if let Some(s) = self.server.upgrade() {
-                s.write()
-                    .unwrap()
-                    .subscribe(super::audio_service::NAME, self.inner.clone(), false);
-            }
+        )).await {
+            drop(self.voice_call_input.take());
+            self.update_audio_subscriptions();
         }
         self.stop_controlled_audio().await;
         true
+    }
+
+    fn hears_system_sound(&self) -> bool {
+        self.is_authed_remote_conn() && self.audio_enabled() && self.voice_call_input.is_none()
+    }
+
+    /// The peer of an accepted call hears the microphone, and any other Remote the system sound.
+    fn update_audio_subscriptions(&mut self) {
+        if let Some(s) = self.server.upgrade() {
+            s.write().unwrap().subscribe(
+                super::audio_service::NAME,
+                self.inner.clone(),
+                self.hears_system_sound(),
+            );
+        }
+        let listens = self.audio_enabled();
+        if let Some(call) = self.voice_call_input.as_mut() {
+            call.set_listener(self.inner.clone(), listens);
+        }
     }
 
     async fn update_options(&mut self, o: &OptionMessage) -> ResultType<()> {
@@ -11541,23 +11691,7 @@ impl Connection {
                 if self.disable_audio {
                     self.stop_controlled_audio().await;
                 }
-                if let Some(s) = self.server.upgrade() {
-                    if self.is_authed_view_camera_conn() {
-                        if self.voice_call_input.is_some() || !self.audio_enabled() {
-                            s.write().unwrap().subscribe(
-                                super::audio_service::NAME,
-                                self.inner.clone(),
-                                self.audio_enabled(),
-                            );
-                        }
-                    } else {
-                        s.write().unwrap().subscribe(
-                            super::audio_service::NAME,
-                            self.inner.clone(),
-                            self.audio_enabled(),
-                        );
-                    }
-                }
+                self.update_audio_subscriptions();
             }
         }
         #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -11766,18 +11900,24 @@ impl Connection {
                 self.cm_auth_token.clone(),
             )
             .await;
-            // Keep this order. First take the backend's name, because a failure below ends privacy mode
-            // and the name with it. Then check the capture. Only after that may anything happen to the
-            // other viewers, because a failed check takes privacy mode back. The report comes last.
+            // Keep this order. First take the backend's name, which every answer below carries: once a
+            // failure has ended this privacy mode, another session can replace the backend. Then check
+            // the capture. Only after that may anything happen to the other viewers, because a failed
+            // check takes privacy mode back. The report comes last.
             let impl_key = privacy_mode::chosen_impl_key(impl_key);
             match turn_on_res {
                 Some(Ok(res)) => {
                     if res {
-                        let err_msg = privacy_mode::check_privacy_mode_err(
+                        let mut err_msg = privacy_mode::check_privacy_mode_err(
                             self.inner.id,
                             self.display_idx,
                             5_000,
                         );
+                        if err_msg.is_empty()
+                            && !host_end::end_other_screen_viewers(self.inner.id).await
+                        {
+                            err_msg = "Another viewer of the screen could not be stopped.".to_owned();
+                        }
                         if err_msg.is_empty() {
                             crate::common::make_privacy_mode_msg(
                                 back_notification::PrivacyModeState::PrvOnSucceeded,
@@ -11981,6 +12121,7 @@ impl Connection {
     }
 
     async fn on_close(&mut self, reason: &str, lock: bool) {
+        self.host_end.stopped();
         if self.closed {
             return;
         }
@@ -11991,7 +12132,9 @@ impl Connection {
         if let Err(error) = self.clipboard_writes.close_and_wait().await {
             log::error!("Controlled clipboard write retirement failed: {error}");
         }
-        drop(self.voice_call_input.take());
+        if let Some(call) = self.voice_call_input.as_mut() {
+            call.stop_listening();
+        }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if let Some(work) = self.resolution_work.as_mut() {
             work.cancel_pending();
@@ -12005,7 +12148,6 @@ impl Connection {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.stop_input_worker().await;
         self.stop_controlled_audio().await;
-        log::info!("#{} Connection closed: {}", self.inner.id(), reason);
         if lock && self.lock_after_session_end && self.keyboard {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             Self::lock_screen_after_session().await;
@@ -12019,9 +12161,12 @@ impl Connection {
         #[cfg(any(target_os = "android", target_os = "ios"))]
         let terminal = crate::ui_cm_interface::CmConnectionTerminal::Close;
         self.publish_cm_terminal(terminal);
+        // As in `close_voice_call`, the connection manager learns of the end first.
+        drop(self.voice_call_input.take());
         // Set this only after the synchronous terminal publication. If this future
         // is cancelled while waiting for a worker above, Drop still publishes Close.
         self.closed = true;
+        log::info!("#{} Connection closed: {}", self.inner.id(), reason);
         // R-F1/R-S5: drop the dialed LOCAL target socket promptly on close (try_port_forward_loop
         // already took it for a running tunnel; this covers a tunnel that closed BEFORE relaying).
         self.port_forward_socket.take();
@@ -14948,6 +15093,7 @@ struct AuthedConn {
     pub conn_id: i32,
     pub conn_type: AuthConnType,
     pub session_key: SessionKey,
+    host_end: HostEndRequest,
     registry_generation: u64,
     published: bool,
     retiring: bool,
@@ -15110,6 +15256,7 @@ mod raii {
         conn_type: AuthConnType,
         registry_generation: u64,
         published: bool,
+        end_requests: Option<HostEndRequests>,
         video_peer: Option<VideoPeer>,
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
         final_remote_cleanup: Option<Arc<FinalRemoteCleanupLease>>,
@@ -15125,6 +15272,7 @@ mod raii {
             #[cfg(not(any(target_os = "android", target_os = "ios")))] cm_clipboard: bool,
         ) -> ResultType<Self> {
             let registry_generation = next_authed_conn_generation()?;
+            let (host_end, end_requests) = tokio::sync::watch::channel(None);
             let owner = {
                 let mut authed_conns = AUTHED_CONNS.lock().unwrap();
                 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
@@ -15138,6 +15286,7 @@ mod raii {
                     conn_id,
                     conn_type,
                     session_key,
+                    host_end,
                     registry_generation,
                     published: false,
                     retiring: false,
@@ -15153,6 +15302,7 @@ mod raii {
                     conn_type,
                     registry_generation,
                     published: false,
+                    end_requests: Some(end_requests),
                     video_peer: None,
                     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
                     final_remote_cleanup: None,
@@ -15165,6 +15315,38 @@ mod raii {
                 return Ok(owner);
             }
             Ok(owner)
+        }
+
+        /// A published session that holds none of the native resources of a Remote.
+        #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+        pub(super) fn published_for_test(conn_id: i32, conn_type: AuthConnType) -> Self {
+            let registry_generation = next_authed_conn_generation().unwrap();
+            let (host_end, end_requests) = tokio::sync::watch::channel(None);
+            AUTHED_CONNS.lock().unwrap().push(AuthedConn {
+                conn_id,
+                conn_type,
+                session_key: SessionKey {
+                    peer_id: String::new(),
+                    name: String::new(),
+                    session_id: conn_id as u64,
+                },
+                host_end,
+                registry_generation,
+                published: true,
+                retiring: false,
+                cm_auth_token: format!("test-{conn_id}"),
+                cm_file: false,
+                cm_clipboard: false,
+            });
+            Self {
+                conn_id,
+                conn_type,
+                registry_generation,
+                published: true,
+                end_requests: Some(end_requests),
+                video_peer: None,
+                final_remote_cleanup: None,
+            }
         }
 
         pub(super) fn commit_publication(&mut self) -> ResultType<()> {
@@ -15196,6 +15378,10 @@ mod raii {
                 shutdown_hooks::add_shutdown_hook(connection_shutdown_hook);
             });
             Ok(())
+        }
+
+        pub(super) fn take_end_requests(&mut self) -> Option<HostEndRequests> {
+            self.end_requests.take()
         }
 
         /// Gives a published Remote or ViewCamera session its share of the video state.

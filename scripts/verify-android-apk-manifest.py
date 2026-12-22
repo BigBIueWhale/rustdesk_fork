@@ -39,6 +39,7 @@ ALLOWED_USES_PERMISSIONS = {
     "android.permission.RECORD_AUDIO",
     "android.permission.WAKE_LOCK",
     "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.HIDE_OVERLAY_WINDOWS",
     f"{PACKAGE}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
 }
 
@@ -54,8 +55,10 @@ FORBIDDEN_COMPONENTS = {
 
 BOOT_ACTIONS = {
     "android.intent.action.BOOT_COMPLETED",
-    "android.intent.action.QUICKBOOT_POWERON",
 }
+
+# These let another app or the network into the process. Absent means false.
+FORBIDDEN_APPLICATION_FLAGS = ("debuggable", "testOnly", "usesCleartextTraffic")
 
 
 COMPONENT_TAGS = {"activity", "activity-alias", "service", "receiver", "provider"}
@@ -305,6 +308,8 @@ def validate_manifest(tree):
     package = manifest.attrs.get("package")
     if package != PACKAGE:
         errors.append(f"manifest package must be {PACKAGE}, got {package!r}")
+    if "sharedUserId" in manifest.attrs:
+        errors.append("manifest: a shared user ID would share the data and permissions of this app")
 
     uses_sdk = first_child(manifest, "uses-sdk")
     if uses_sdk is None:
@@ -327,6 +332,11 @@ def validate_manifest(tree):
         errors.append("application: fullBackupContent must be false")
     if type(app.attrs.get("dataExtractionRules")) is not int:
         errors.append("application: dataExtractionRules must reference the backup exclusion resource")
+    for name in FORBIDDEN_APPLICATION_FLAGS:
+        if app.attrs.get(name, False) is not False:
+            errors.append(f"application: {name} must be false")
+    if type(app.attrs.get("networkSecurityConfig")) is not int:
+        errors.append("application: networkSecurityConfig must reference the cleartext denial")
     if app.attrs.get("taskAffinity") != "":
         errors.append("application: taskAffinity must be empty")
     if [node.attrs.get("value") for node in children(app, "meta-data")
@@ -366,13 +376,36 @@ def validate_backup_rules(tree):
     return errors
 
 
+def validate_network_config(tree):
+    # One base policy without exceptions, and without the trust in user certificates or the debug
+    # overrides that its children could add.
+    roots = tree.children
+    if len(roots) == 1 and roots[0].tag == "network-security-config" and not roots[0].attrs:
+        policies = roots[0].children
+        if (len(policies) == 1 and policies[0].tag == "base-config" and not policies[0].children
+                and policies[0].attrs in ({"cleartextTrafficPermitted": "false"},
+                                          {"cleartextTrafficPermitted": False})):
+            return []
+    return ["network security: expected only a base-config that denies cleartext"]
+
+
 def validate_apk_backup(aapt2, apk, manifest_tree):
+    return validate_apk_xml(aapt2, apk, manifest_tree, "dataExtractionRules",
+                            "backup rules", validate_backup_rules)
+
+
+def validate_apk_network(aapt2, apk, manifest_tree):
+    return validate_apk_xml(aapt2, apk, manifest_tree, "networkSecurityConfig",
+                            "network security", validate_network_config)
+
+
+def validate_apk_xml(aapt2, apk, manifest_tree, attribute, what, validate):
     app = next(node for node in walk(manifest_tree) if node.tag == "application")
-    resource_id = app.attrs["dataExtractionRules"]
+    resource_id = app.attrs[attribute]
     proc = subprocess.run([str(aapt2), "dump", "resources", str(apk)],
                           check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if proc.returncode != 0:
-        return ["backup rules: cannot decode APK resource table: " + proc.stderr]
+        return [f"{what}: cannot decode APK resource table: " + proc.stderr]
     # Resolve the manifest's resource ID, including its complete configuration set.
     # Checking a file by name alone would also accept an unreferenced policy.
     entries = []
@@ -389,19 +422,19 @@ def validate_apk_backup(aapt2, apk, manifest_tree):
         elif selected is not None and text:
             entries[-1][1].append(text)
     if len(entries) != 1 or not entries[0][0].startswith("xml/") or len(entries[0][1]) != 1:
-        return ["backup rules: manifest must select one unqualified XML resource"]
+        return [f"{what}: manifest must select one unqualified XML resource"]
     # AAPT2 optimization may collapse names and shorten APK member paths. The
     # manifest ID and resource table, not the source filename, select the policy.
     match = re.fullmatch(r"\(\) \(file\) (res/\S+\.xml) type=XML", entries[0][1][0])
     if match is None:
-        return ["backup rules: selected resource must be an unconditional XML file"]
+        return [f"{what}: selected resource must be an unconditional XML file"]
     xml_file = match.group(1)
     if any(part in {"", ".", ".."} for part in xml_file.split("/")):
-        return ["backup rules: invalid compiled XML member path"]
+        return [f"{what}: invalid compiled XML member path"]
     proc = run_aapt2(aapt2, apk, xml_file)
     if proc.returncode != 0:
-        return ["backup rules: cannot decode compiled exclusions: " + proc.stderr]
-    return validate_backup_rules(parse_xmltree(proc.stdout))
+        return [f"{what}: cannot decode the compiled XML resource: " + proc.stderr]
+    return validate(parse_xmltree(proc.stdout))
 
 
 def main():
@@ -427,6 +460,7 @@ def main():
     errors = validate_manifest(tree)
     if not errors:
         errors.extend(validate_apk_backup(args.aapt2, args.apk, tree))
+        errors.extend(validate_apk_network(args.aapt2, args.apk, tree))
     if errors:
         for error in errors:
             print(error, file=sys.stderr)

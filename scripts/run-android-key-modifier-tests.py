@@ -55,7 +55,8 @@ def main():
     config = ["--config", str(config_path)]
     inputs = {name: (repo / name).read_bytes() for name in INPUTS}
     packages = tomllib.loads(inputs["Cargo.lock"].decode())["package"]
-    locked = {(p["name"], p["version"], p["source"]): p for p in packages if "source" in p}
+    # A package that the root manifest patches to a path in this repository has no source.
+    locked = {(p["name"], p["version"], p.get("source", "")): p for p in packages}
 
     def version(name):
         versions = {p["version"] for p in packages if p["name"] == name}
@@ -106,6 +107,7 @@ def main():
             f'protobuf = {{ version = "={version("protobuf")}", features = ["with-bytes"] }}\n'
             '[build-dependencies]\n'
             f'protobuf-codegen = "={version("protobuf-codegen")}"\n'
+            f'[patch.crates-io]\nprotobuf = {{ path = "{repo}/libs/protobuf" }}\n'
             '[lib]\nname = "android_key_modifiers"\npath = "lib.rs"\n')
         (fixture / "Cargo.lock").write_bytes(inputs["Cargo.lock"])
         run(["cargo", "metadata", "--offline", "--format-version=1", *config], fixture, 30)

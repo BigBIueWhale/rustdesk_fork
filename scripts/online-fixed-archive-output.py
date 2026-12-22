@@ -28,6 +28,9 @@ OUTPUT_NAME = "output"
 RENAME_NOREPLACE = 1
 MAX_STATE_BYTES = 128 * 1024
 MAX_REDIRECTS = 5
+MAX_ARCHIVE_BYTES = 2_000_000_000
+# The Build Tools layout is larger than every other archive.
+MAX_LAYOUT_BYTES = 3_000_000_000
 CHUNK_SIZE = 1024 * 1024
 DOWNLOAD_TIMEOUT_SECONDS = 120
 SYSTEMD_IMAGE_DOWNLOAD_TIMEOUT_SECONDS = 300
@@ -205,6 +208,9 @@ def validate_manifest_shape(specs: Sequence[ArchiveSpec]) -> None:
                 "flutter-3.47.9.tar.xz",
                 "rust-1.75.tar.xz",
                 "rust-std-1.75-x86_64-linux-android.tar.xz",
+                "rust-std-1.75-x86_64-pc-windows-msvc.tar.xz",
+                "vs-buildtools.layout.tar",
+                "win/vcpkg.exe",
             )
         ):
             fail("the one-entry fixed-archive manifest has a noncanonical destination")
@@ -299,14 +305,12 @@ def validate_manifest_shape(specs: Sequence[ArchiveSpec]) -> None:
                 "vcpkg/Xvfb/AT-SPI source"
             )
         return
-    if len(specs) == 33:
+    if len(specs) == 35:
         source_names = tuple(
             name
             for name in names
             if len(validate_name(name)) == 2
             and validate_name(name)[0] == "vcpkg-distfiles"
-            and validate_name(name)[1].startswith("libvpx-")
-            and validate_name(name)[1].endswith(".tar.gz")
         )
         tool_names = tuple(
             name
@@ -314,10 +318,17 @@ def validate_manifest_shape(specs: Sequence[ArchiveSpec]) -> None:
             if len(validate_name(name)) == 3
             and validate_name(name)[:2] == ("vcpkg-distfiles", "windows-tools")
         )
-        if len(source_names) != 1 or len(tool_names) != 32:
+        if (
+            len(source_names) != 3
+            or not all(
+                name.startswith(f"vcpkg-distfiles/{port}-") and name.endswith(".tar.gz")
+                for name, port in zip(source_names, ("libsodium", "libvpx", "opus"))
+            )
+            or len(tool_names) != 32
+        ):
             fail(
-                "the vcpkg distfile manifest must contain one libvpx archive "
-                "and exactly 32 windows-tools/ archives"
+                "the vcpkg distfile manifest must contain one libsodium, one libvpx "
+                "and one opus archive and exactly 32 windows-tools/ archives"
             )
         return
     fail(
@@ -328,7 +339,7 @@ def validate_manifest_shape(specs: Sequence[ArchiveSpec]) -> None:
         "nine Flutter candidate SDK/Maven/Gradle/Build Tools entries, "
         "an admitted ten-entry Linux full-peer source, "
         "14 toolchain entries, "
-        "or 33 vcpkg distfile entries, "
+        "or 35 vcpkg distfile entries, "
         f"got {len(specs)}"
     )
 
@@ -358,7 +369,8 @@ def parse_specs(raw_entries: Sequence[Sequence[str]]) -> tuple[ArchiveSpec, ...]
         if name in names:
             fail(f"duplicate archive destination: {name}")
         names.add(name)
-        if not size_raw.isdigit() or int(size_raw) <= 0 or int(size_raw) > 2_000_000_000:
+        limit = MAX_LAYOUT_BYTES if name == "vs-buildtools.layout.tar" else MAX_ARCHIVE_BYTES
+        if not size_raw.isdigit() or not 0 < int(size_raw) <= limit:
             fail(f"archive size is invalid or unbounded: {name}")
         if (
             len(digest) != 64
@@ -1447,10 +1459,11 @@ def test_specs() -> tuple[ArchiveSpec, ...]:
 
 def test_vcpkg_specs() -> tuple[ArchiveSpec, ...]:
     records: list[list[str]] = []
-    for index in range(33):
-        if index == 0:
-            name = "vcpkg-distfiles/libvpx-v1.2.3.tar.gz"
-        elif index == 1:
+    for index in range(35):
+        if index < 3:
+            port = ("libsodium", "libvpx", "opus")[index]
+            name = f"vcpkg-distfiles/{port}-v1.2.3.tar.gz"
+        elif index == 3:
             name = (
                 "vcpkg-distfiles/windows-tools/"
                 "mingw-w64-x86_64-pkgconf-1~2.4.3-1-any.pkg.tar.zst"
@@ -1587,6 +1600,32 @@ def test_rust_android_x86_archive_specs() -> tuple[ArchiveSpec, ...]:
             ]
         ]
     )
+
+
+def test_windows_archive_specs() -> None:
+    def parse(*entries: tuple[str, int]) -> tuple[ArchiveSpec, ...]:
+        return parse_specs(
+            [
+                [name, f"https://example.invalid/{name}", str(size), "0" * 64, "example.invalid"]
+                for name, size in entries
+            ]
+        )
+
+    parse(("vs-buildtools.layout.tar", MAX_LAYOUT_BYTES))
+    for name in ("win/vcpkg.exe", "rust-std-1.75-x86_64-pc-windows-msvc.tar.xz"):
+        parse((name, MAX_ARCHIVE_BYTES))
+    for entries in (
+        (("vs-buildtools.layout.tar", MAX_LAYOUT_BYTES + 1),),
+        (("win/vcpkg.exe", MAX_ARCHIVE_BYTES + 1),),
+        (("rust-std-1.75-x86_64-pc-windows-msvc.tar.xz", MAX_ARCHIVE_BYTES + 1),),
+        (("vs-buildtools.layout.tar", 1), ("win/vcpkg.exe", 1)),
+        (("win/other.exe", 1),),
+    ):
+        try:
+            parse(*entries)
+        except ContractError:
+            continue
+        fail("Windows-archive self-test accepted a wrong name or size")
 
 
 def test_android_emulator_archive_specs() -> tuple[ArchiveSpec, ...]:
@@ -1903,6 +1942,7 @@ def self_test() -> None:
         systemd_specs = test_systemd_image_specs()
         flutter_specs = test_flutter_archive_specs()
         flutter_model_specs = test_flutter_model_archive_specs()
+        test_windows_archive_specs()
         rust_android_x86_specs = test_rust_android_x86_archive_specs()
         android_emulator_specs = test_android_emulator_archive_specs()
         android_build_specs = test_android_build_archive_specs()

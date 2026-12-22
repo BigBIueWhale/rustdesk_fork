@@ -8356,6 +8356,10 @@ Evidence for the queue, from groups of real launchers with 2 GiB guests, in `evi
   subtracts a pretended shortage from MemAvailable, a second run waited until the memory for both was there.
   When both guests had grown and the value fell below the headroom, the younger guest was gone after 0.1 s and
   its launcher ended with 75; the older one passed.
+- `round-4/` (lane commit `62529eb2`): the fixture run passed with the cases for a run that cannot fit in front
+  of one that can, a stopped launcher, a PAKE timing profile and a queue lock that is never released. Its QEMU
+  had no mergeable mapping while KSM was active on the host. These rules were not tried with several real
+  launchers.
 - Overlapping runs took as long as single ones (44 s). One run in each group failed because of a race in the
   test fixture itself; both races are corrected.
 

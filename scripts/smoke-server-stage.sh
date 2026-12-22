@@ -87,7 +87,7 @@ start_server() {
 }
 
 case "$1" in
-  android-peer-build|linux-service-build|linux-service-artifact-build|cm-file-build)
+  linux-service-build|linux-service-artifact-build|cm-file-build)
     # Build the production peer and only the fixtures needed by the selected runtime replay.
     # The CM file replay also builds its production Session test artifact.
     verify_smoke_build_inputs

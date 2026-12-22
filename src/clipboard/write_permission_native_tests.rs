@@ -12,8 +12,7 @@ fn text(value: &str) -> Vec<Clipboard> {
 }
 
 fn change_permission(reenable: bool) {
-    assert_eq!(std::env::var("RUSTDESK_CLIPBOARD_WRITE_NATIVE").as_deref(), Ok("1"));
-    assert_eq!(std::env::var("HOME").as_deref(), Ok("/tmp/home"));
+    crate::require_native_test_vm();
     let mut login = LoginConfigHandler::default();
     let peer = if reenable { "127.0.0.1:21112" } else { "127.0.0.1:21111" };
     login.initialize(peer.to_owned(), ConnType::DEFAULT_CONN, None);
@@ -49,13 +48,13 @@ fn change_permission(reenable: bool) {
 }
 
 #[test]
-#[ignore = "requires the owned private X11 clipboard VM"]
+#[ignore = "presses keys or changes the clipboard: runs in the VM with --native-tests x11"]
 fn disabling_viewer_clipboard_retires_a_write_waiting_for_native_admission() {
     change_permission(false);
 }
 
 #[test]
-#[ignore = "requires the owned private X11 clipboard VM"]
+#[ignore = "presses keys or changes the clipboard: runs in the VM with --native-tests x11"]
 fn reenabling_viewer_clipboard_does_not_resurrect_an_old_queued_write() {
     change_permission(true);
 }

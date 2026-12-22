@@ -26,9 +26,9 @@ async fn wait_for(mut condition: impl FnMut() -> bool) {
 }
 
 #[tokio::test]
-#[ignore = "requires the isolated protected-provider input-lifetime profile"]
+#[ignore = "presses keys or changes the clipboard: runs in the VM with --native-tests x11"]
 async fn graceful_process_exit_retires_connection_workers() {
-    assert_eq!(std::env::var("DISPLAY").unwrap(), ":97");
+    crate::require_native_test_vm();
     let provider = unsafe { Library::new("/usr/lib/rustdesk-fork/libxdo.so.3").unwrap() };
     let init = unsafe { *provider.get::<unsafe extern "C" fn()>(b"cursor_recorder_init").unwrap() };
     let probe = unsafe { *provider.get::<unsafe extern "C" fn(i32) -> i32>(b"cursor_recorder_probe").unwrap() };
@@ -53,14 +53,12 @@ async fn graceful_process_exit_retires_connection_workers() {
         .into_iter().enumerate()
     {
         let late = session_owner(35001 + offset as i32, kind).await;
-        let accepted = late.is_ok();
-        println!("\nCONNECTION_ADMISSION_OBSERVED type={kind:?} accepted={accepted}");
-        late_admitted |= accepted;
+        late_admitted |= late.is_ok();
         drop(late);
     }
     unsafe { admission(i32::from(late_admitted)); }
     drop(owner);
-    println!("\nCONNECTION_WORKERS_ENTERED boundary=graceful-process-exit network_auth=false");
+    // The program ends in here. The provider looks at the remaining workers then, and gives the exit status.
     let retirement = crate::server::finish_graceful_shutdown();
     tokio::pin!(retirement);
     tokio::select! {

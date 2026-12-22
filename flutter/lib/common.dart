@@ -54,18 +54,18 @@ import 'package:flutter_hbb/native/common.dart'
 final globalKey = GlobalKey<NavigatorState>();
 final navigationBarKey = GlobalKey();
 
-final isAndroid = isAndroid_;
-final isIOS = isIOS_;
-final isWindows = isWindows_;
-final isMacOS = isMacOS_;
-final isLinux = isLinux_;
-final isDesktop = isDesktop_;
+bool get isAndroid => isAndroid_;
+bool get isIOS => isIOS_;
+bool get isWindows => isWindows_;
+bool get isMacOS => isMacOS_;
+bool get isLinux => isLinux_;
+bool get isDesktop => isDesktop_;
 final isWeb = isWeb_;
 final isWebDesktop = isWebDesktop_;
 final isWebOnWindows = isWebOnWindows_;
 final isWebOnLinux = isWebOnLinux_;
 final isWebOnMacOs = isWebOnMacOS_;
-var isMobile = isAndroid || isIOS;
+bool get isMobile => isAndroid || isIOS;
 var version = '';
 int androidVersion = 0;
 
@@ -1626,6 +1626,8 @@ FFI ffi(String? tag) {
 late FFI _globalFFI;
 
 FFI get gFFI => _globalFFI;
+@visibleForTesting
+set gFFI(FFI session) => _globalFFI = session;
 
 Future<void> initGlobalFFI() async {
   debugPrint("_globalFFI init");
@@ -1959,6 +1961,12 @@ typedef WindowKey = ({WindowType type, int? windowId});
 
 LastWindowPosition? _lastWindowPosition = null;
 final Debouncer _saveWindowDebounce = Debouncer(delay: Duration(seconds: 1));
+
+@visibleForTesting
+void forgetWindowPosition() {
+  _saveWindowDebounce.cancel();
+  _lastWindowPosition = null;
+}
 
 /// Save window position and size on exit
 /// Note that windowId must be provided if it's subwindow

@@ -18,8 +18,8 @@ fn prs_is_deterministic_and_base64_of_32_bytes() {
 
 #[test]
 fn prs_has_the_bytes_that_libargon2_derives() {
-    // Fixed results of the independent run that libs/hbb_common/tests/prs_derivation.rs describes. Both ends
-    // and every stored credential depend on them, whatever libsodium version or CPU computes them.
+    // Fixed results of libargon2, which shares no code with libsodium. Both ends and every stored credential
+    // depend on them, whatever libsodium version or CPU computes them.
     for (password, expected) in [
         ("Password", "L/qN1Nnhb7by8J0S11pNJIreHl0sUf/K7TN317S8dwg="),
         ("Caf\u{e9}", "Frw5NS9/T/5NOfL20AtdW0OvA6aw+JB2cOBS3B5UOmQ="),

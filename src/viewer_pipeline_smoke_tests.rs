@@ -51,6 +51,7 @@ fn assert_file_absent(path: &str) {
 
 #[derive(Clone, Debug, Default)]
 struct ViewerPipelineState {
+    voice_events: Vec<String>,
     connects_again: bool,
     connected: bool,
     peer_info: bool,
@@ -132,6 +133,12 @@ impl ViewerPipelineUi {
 
     pub(crate) fn file_transfer_with_size(size: u64) -> Self {
         Self { file_size: Some(size), ..Self::file_transfer() }
+    }
+
+    fn voice_event(&self, event: String) { self.state.0.lock().unwrap().voice_events.push(event); }
+
+    pub(crate) fn take_voice_events(&self) -> Vec<String> {
+        std::mem::take(&mut self.state.0.lock().unwrap().voice_events)
     }
 
     pub(crate) fn file_completion_count(&self) -> usize {
@@ -458,9 +465,9 @@ impl InvokeUiSession for ViewerPipelineUi {
             }
         });
     }
-    fn on_voice_call_started(&self) {}
-    fn on_voice_call_closed(&self, _reason: &str) {}
-    fn on_voice_call_waiting(&self) {}
+    fn on_voice_call_started(&self) { self.voice_event("started".to_owned()); }
+    fn on_voice_call_closed(&self, reason: &str) { self.voice_event(format!("closed: {reason}")); }
+    fn on_voice_call_waiting(&self) { self.voice_event("waiting".to_owned()); }
     fn on_voice_call_incoming(&self) {}
     fn set_multiple_windows_session(&self, _sessions: Vec<WindowsSession>) {}
     fn set_current_display(&self, _display: i32) {}

@@ -18,6 +18,8 @@
 //!
 //! In line, an address of a flood goes to the end after its turn, and the owner was not there before,
 //! or longer ago. So each address is ahead of him at most once. A thousand of them take a second.
+//! One provider has 65,536 IPv6 networks, so each new one stands behind the last new one of the same
+//! provider.
 
 use super::guesses::Guesser;
 use hbb_common::tokio::{
@@ -69,23 +71,32 @@ impl Room {
 /// Who a connection counts for. An IPv4-mapped address is its IPv4 host. Any local process may use any
 /// loopback address, so all of them are one source.
 ///
-/// With IPv6, anybody can get a /48 for nothing, which has 65,536 networks of the usual size. If each
-/// of them counted for itself, he could guess that much faster than with one IPv4 address, and fill
-/// the line with sources that were never there before. The neighbours in a /48 share a source, as
-/// those behind one IPv4 address do.
+/// With IPv6, anybody can get a /48 for nothing, which has 65,536 networks of the usual size, so all of
+/// them are one source, as those behind one IPv4 address are. See `guesses` for the exceptions.
 ///
 /// A translator between the two families writes the address of an IPv4 host behind `64:ff9b::`. All
 /// who come through it would be one source otherwise.
 fn source_of(address: IpAddr) -> IpAddr {
-    let address = match address.to_canonical() {
+    match host_of(address) {
+        host if host.is_loopback() => Ipv4Addr::LOCALHOST.into(),
+        IpAddr::V6(host) => Guesser::network(host, 48).into(),
+        host => host,
+    }
+}
+
+/// The part of an IPv6 /48 that one household has.
+fn home_of(address: IpAddr) -> Option<Guesser> {
+    match host_of(address) {
+        IpAddr::V6(host) if !host.is_loopback() => Some(Guesser::Home(Guesser::network(host, 56))),
+        _ => None,
+    }
+}
+
+fn host_of(address: IpAddr) -> IpAddr {
+    match address.to_canonical() {
         IpAddr::V6(host) if u128::from(host) >> 32 == 0x0064_ff9b << 64 => {
             Ipv4Addr::from(u128::from(host) as u32).into()
         }
-        address => address,
-    };
-    match address {
-        host if host.is_loopback() => Ipv4Addr::LOCALHOST.into(),
-        IpAddr::V6(host) => Ipv6Addr::from(u128::from(host) >> 80 << 80).into(),
         host => host,
     }
 }
@@ -158,10 +169,17 @@ struct Visitor {
     waiting: usize,
 }
 
+struct Waiting {
+    source: Guesser,
+    /// The provider of a source that was not there before.
+    newcomer_of: Option<Guesser>,
+    notice: Notice,
+}
+
 #[derive(Default)]
 struct Line {
-    waiting: BTreeMap<Rank, (Guesser, Notice)>,
-    /// The sources that wait or had one of the last turns.
+    waiting: BTreeMap<Rank, Waiting>,
+    /// The sources that wait or had one of the last turns. A provider stands for its newcomers.
     visitors: HashMap<Guesser, Visitor>,
     /// The number of turns that were given.
     turn: u64,
@@ -176,52 +194,72 @@ impl Line {
         notice: Notice,
         room: usize,
     ) -> (Rank, Option<Guesser>) {
-        let visitor = self.visitors.entry(source).or_default();
-        let after = match source {
-            // While one of a source waits, its others stand behind every source that had a turn by now.
-            _ if visitor.waiting > 0 => self.turn + 2,
-            // A viewer that is known comes before everybody else.
-            Guesser::Viewer(_) => 0,
-            Guesser::Address(_) => visitor.last_turn + 1,
-        };
-        visitor.waiting += 1;
+        let is_new = !self.visitors.contains_key(&source);
+        let newcomer_of = source.provider().filter(|_| is_new);
+        let after = self.rank_after_its_last(newcomer_of.unwrap_or(source));
+        for visitor in [Some(source), newcomer_of].into_iter().flatten() {
+            self.visitors.entry(visitor).or_default().waiting += 1;
+        }
         let rank = (after, age);
-        self.waiting.insert(rank, (source, notice));
+        let waiting = Waiting {
+            source,
+            newcomer_of,
+            notice,
+        };
+        self.waiting.insert(rank, waiting);
         let mut displaced = None;
         if self.waiting.len() > room {
-            if let Some((last, (source, _))) = self.waiting.last_key_value() {
+            if let Some((last, waiting)) = self.waiting.last_key_value() {
                 let last = *last;
-                displaced = Some(*source);
+                displaced = Some(waiting.source);
                 self.leave(last);
             }
         }
         (rank, displaced)
     }
 
+    fn rank_after_its_last(&self, source: Guesser) -> u64 {
+        let (last_turn, waiting) = self
+            .visitors
+            .get(&source)
+            .map_or((0, 0), |visitor| (visitor.last_turn, visitor.waiting));
+        match source {
+            // While one of a source waits, its others stand behind every source that had a turn by now.
+            _ if waiting > 0 => self.turn + 2,
+            // A viewer that is known comes before everybody else.
+            Guesser::Viewer(_) => 0,
+            _ => last_turn + 1,
+        }
+    }
+
     /// Whoever leaves without a turn owes nothing. Somebody behind the same router could otherwise
     /// send the owner's address to the end by coming and going.
-    fn leave(&mut self, rank: Rank) -> Option<(Guesser, Notice)> {
-        let (source, notice) = self.waiting.remove(&rank)?;
-        if let Some(visitor) = self.visitors.get_mut(&source) {
-            visitor.waiting -= 1;
-            if visitor.waiting == 0 && visitor.last_turn == 0 {
-                self.visitors.remove(&source);
+    fn leave(&mut self, rank: Rank) -> Option<Waiting> {
+        let left = self.waiting.remove(&rank)?;
+        for source in [Some(left.source), left.newcomer_of].into_iter().flatten() {
+            if let Some(visitor) = self.visitors.get_mut(&source) {
+                visitor.waiting -= 1;
+                if visitor.waiting == 0 && visitor.last_turn == 0 {
+                    self.visitors.remove(&source);
+                }
             }
         }
-        Some((source, notice))
+        Some(left)
     }
 
     /// Gives the next connection its turn. Returns false if none waits.
     fn serve(&mut self) -> bool {
         while let Some((&next, _)) = self.waiting.first_key_value() {
-            let Some((source, notice)) = self.leave(next) else {
+            let Some(left) = self.leave(next) else {
                 return false;
             };
-            if notice.send(()).is_err() {
+            if left.notice.send(()).is_err() {
                 continue;
             }
             self.turn += 1;
-            self.visitors.entry(source).or_default().last_turn = self.turn;
+            for source in [Some(left.source), left.newcomer_of].into_iter().flatten() {
+                self.visitors.entry(source).or_default().last_turn = self.turn;
+            }
             if self.visitors.len() > 2 * REMEMBERED_TURNS as usize {
                 // Whoever is forgotten comes first, as he would for being the longest ago.
                 let turn = self.turn;
@@ -353,6 +391,11 @@ impl Stranger {
         self.source
     }
 
+    /// The household that the connection comes from, if its address says one.
+    pub fn home(&self) -> Option<Guesser> {
+        home_of(self.address)
+    }
+
     /// Waits in line until the connection may be answered. Returns false if it had to give way.
     pub async fn turn(&mut self, source: Guesser) -> bool {
         self.leave();
@@ -399,6 +442,7 @@ impl Stranger {
         if let Some(displaced) = displaced {
             let address = match displaced {
                 Guesser::Address(address) => address,
+                Guesser::Home(network) | Guesser::Provider(network) => network.into(),
                 Guesser::Viewer(_) => self.address,
             };
             crate::server::note_security_event(crate::server::SecurityEvent::Shed, address);
@@ -615,6 +659,36 @@ mod tests {
     }
 
     #[test]
+    fn the_new_networks_of_one_provider_stand_in_line_one_behind_the_other() {
+        let network = |provider: u16, index: u16| {
+            let address = Ipv6Addr::new(0x2a01, provider, index, 0, 0, 0, 0, 1);
+            Guesser::Address(source_of(address.into()))
+        };
+        let mut line = Line::default();
+        let mut notices = Vec::new();
+        let mut age = 0;
+        let mut enter = |line: &mut Line, source| {
+            let (notice, turn) = oneshot::channel();
+            notices.push(turn);
+            age += 1;
+            line.enter(source, age, notice, 8).0
+        };
+        // A provider with many networks has filled the line, and the owner comes from another one.
+        let flood: Vec<_> = (0..8).map(|index| enter(&mut line, network(1, index))).collect();
+        let owner = enter(&mut line, network(2, 1));
+        assert!(flood[0] < owner && flood[1..].iter().all(|rank| owner < *rank));
+        assert!(line.waiting.contains_key(&owner), "the owner had to give way");
+        // Those who had a turn are known, and the next new one stands behind them.
+        while line.serve() {}
+        let known = enter(&mut line, network(2, 1));
+        let new = enter(&mut line, network(1, 100));
+        let first_of_another = enter(&mut line, network(3, 1));
+        assert!(first_of_another < known && known < new);
+        while line.serve() {}
+        assert!(line.visitors.values().all(|visitor| visitor.waiting == 0));
+    }
+
+    #[test]
     fn coming_and_going_sends_nobody_at_the_same_address_to_the_end() {
         let all = Strangers::new(ROOM);
         for n in 1..=5 {
@@ -685,6 +759,12 @@ mod tests {
         assert_eq!(parse("64:ff9b::198.51.100.7"), IpAddr::from(host));
         assert_ne!(parse("64:ff9b::198.51.100.7"), parse("64:ff9b::198.51.100.8"));
         assert_eq!(parse("64:ff9b:1::1"), parse("64:ff9b:1:2::2"));
+        let home = |address: &str| home_of(address.parse().unwrap());
+        assert_eq!(home("2001:db8:1:2::1"), home("2001:db8:1:ff::9"));
+        assert_ne!(home("2001:db8:1:2::1"), home("2001:db8:1:100::1"));
+        for address in ["198.51.100.7", "::ffff:198.51.100.7", "64:ff9b::198.51.100.7", "::1"] {
+            assert_eq!(home(address), None);
+        }
         assert_ne!(parse("2001:db8:1:2::1"), parse("2001:db8:2:2::1"));
     }
 

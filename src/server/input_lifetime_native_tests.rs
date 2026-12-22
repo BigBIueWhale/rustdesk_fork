@@ -2,7 +2,6 @@ use super::*;
 use crate::input::{MOUSE_BUTTON_LEFT, MOUSE_TYPE_DOWN};
 use hbb_common::libloading::Library;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 
 struct Worker {
     queue: InputQueue,
@@ -87,9 +86,9 @@ fn resources(path: &str) -> usize {
 }
 
 #[test]
-#[ignore = "requires the isolated protected-provider input-lifetime profile"]
+#[ignore = "presses keys or changes the clipboard: runs in the VM with --native-tests x11"]
 fn input_workers_retire_pending_text_before_the_global_display() {
-    assert_eq!(std::env::var("DISPLAY").unwrap(), ":97");
+    crate::require_native_test_vm();
     let fault = std::env::var("INPUT_LIFETIME_FAULT").unwrap();
     assert!(fault == "map" || fault == "key");
     let panic_hook = std::panic::take_hook();
@@ -142,9 +141,6 @@ fn input_workers_retire_pending_text_before_the_global_display() {
             let native = unsafe { observe(4) };
             let fds = resources("/proc/self/fd");
             let tasks = resources("/proc/self/task");
-            println!("INPUT_LIFETIME_OBSERVED fault={fault} generation={generation} native={native:#x} fd_delta={} task_delta={}",
-                fds as isize - baseline_fds as isize - 1,
-                tasks as isize - baseline_tasks as isize);
             (native, fds, tasks)
         });
         // Restore only this fixture's private X server state, including on the
@@ -156,7 +152,4 @@ fn input_workers_retire_pending_text_before_the_global_display() {
         assert_eq!(tasks, baseline_tasks, "input worker was retained");
         assert_eq!(resources("/proc/self/fd"), baseline_fds);
     }
-    let mut receipt = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
-        .open(format!("/tmp/input-lifetime-{fault}.receipt")).unwrap();
-    writeln!(receipt, "INPUT_LIFETIME_NATIVE=pass fault={fault} generations=16 workers=2 producer=typed-queue worker=production loader=protected keys=exact-owner foreign=preserved pending=retired mapping=restored child_before_display=true descriptors=retired tasks=retired network_auth=false").unwrap();
 }

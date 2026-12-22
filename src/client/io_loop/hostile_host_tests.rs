@@ -282,6 +282,25 @@ async fn files_copied_too_early_are_announced_once_as_soon_as_the_host_may_know(
                 );
             }
         }
+
+        // Text that was copied after the files is what the host keeps.
+        close(&mut remote, true);
+        let copied = clipboard::ClipboardFile::FormatList {
+            format_list: vec![(FILEDESCRIPTOR_FORMAT_ID, "older".to_owned())],
+        };
+        remote.handle_local_clipboard_msg(&mut viewer, copied).await;
+        let mut text = Message::new();
+        text.set_clipboard(Clipboard {
+            content: b"text".to_vec().into(),
+            ..Default::default()
+        });
+        remote.send_clip(text.clone(), &mut viewer).await.unwrap();
+        close(&mut remote, false);
+        remote.announce_waiting_files(&mut viewer).await;
+        tokio::time::sleep(Duration::from_millis(550)).await;
+        remote.announce_waiting_files(&mut viewer).await;
+        let sent = exchange(&mut remote, &mut viewer, &mut host, &unrelated).await;
+        assert_eq!(sent, [text]);
     }
 }
 

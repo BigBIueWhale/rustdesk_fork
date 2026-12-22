@@ -1,5 +1,6 @@
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::clipboard::clipboard_listener;
+use crate::clipboard::wire;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::ui_session_interface::{RdpLaunchCommand, SavedPortForwardRequest};
 use async_trait::async_trait;
@@ -690,8 +691,6 @@ impl Client {
             .spawn(move || {
                 let mut handler = ClientClipboardHandler {
                     ctx: None,
-                    #[cfg(feature = "unix-file-copy-paste")]
-                    unannounced_files: None,
                     #[cfg(not(feature = "flutter"))]
                     client_clip_ctx: context,
                 };
@@ -720,11 +719,6 @@ impl Client {
                             log::error!("Clipboard listener stopped with error: {}", err);
                             break;
                         }
-                        #[cfg(feature = "unix-file-copy-paste")]
-                        None => {
-                            handler.announce_files();
-                        }
-                        #[cfg(not(feature = "unix-file-copy-paste"))]
                         None => {}
                     }
                 }
@@ -863,9 +857,6 @@ impl ClipboardState {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 struct ClientClipboardHandler {
     ctx: Option<crate::clipboard::ClipboardContext>,
-    /// The files on the clipboard, until a session may be told about them.
-    #[cfg(feature = "unix-file-copy-paste")]
-    unannounced_files: Option<Vec<String>>,
     #[cfg(not(feature = "flutter"))]
     client_clip_ctx: Option<ClientClipboardContext>,
 }
@@ -901,35 +892,25 @@ impl ClientClipboardHandler {
         }
     }
 
-    /// Returns whether the files on the clipboard were announced.
-    #[cfg(feature = "unix-file-copy-paste")]
-    fn announce_files(&mut self) -> bool {
-        if self.unannounced_files.is_none() || !self.is_file_required() {
-            return false;
-        }
-        let Some(urls) = self.unannounced_files.take() else {
-            return false;
-        };
-        match clipboard::platform::unix::serv_files::list_local_files(&urls) {
-            Ok(files) => {
-                clipboard::announce_files_to_viewers(files, unix_file_clip::get_format_list())
-            }
-            Err(e) => log::error!("Failed to list clipboard files: {}", e),
-        }
-        true
-    }
-
     fn check_clipboard(&mut self) {
         #[cfg(feature = "unix-file-copy-paste")]
-        {
-            self.unannounced_files = None;
-            if let Some(urls) = check_clipboard_files(&mut self.ctx, ClipboardSide::Client, false) {
+        if let Some(urls) = check_clipboard_files(&mut self.ctx, ClipboardSide::Client, false) {
+            if !urls.is_empty() {
                 #[cfg(target_os = "macos")]
                 if crate::clipboard::is_file_url_set_by_rustdesk(&urls) {
                     return;
                 }
-                self.unannounced_files = Some(urls);
-                if self.announce_files() {
+                if self.is_file_required() {
+                    crate::clipboard::found_copy();
+                    match clipboard::platform::unix::serv_files::list_local_files(&urls) {
+                        Ok(files) => clipboard::announce_files_to_viewers(
+                            files,
+                            unix_file_clip::get_format_list(),
+                        ),
+                        Err(e) => {
+                            log::error!("Failed to list clipboard files: {}", e);
+                        }
+                    }
                     return;
                 }
             }
@@ -2484,6 +2465,7 @@ impl LoginConfigHandler {
             } else {
                 0
             },
+            clipboard_parts_version: wire::CLIPBOARD_PARTS_VERSION,
             ..Default::default()
         };
         match self.conn_type {
@@ -4149,6 +4131,8 @@ pub enum Data {
     ResetDecoder(Option<usize>),
     DisplaySelection(DisplaySelectionCommand),
     KeyboardInput(KeyboardInputCommand),
+    /// The clip in `ViewerCommandControl` is ready.
+    LargeClip,
     RenameFile((i32, String, String, bool)),
     TakeScreenshot((i32, String)),
 }
@@ -4193,6 +4177,9 @@ impl KeyboardInputCommand {
 // continuing could strand remote input state or corrupt a multi-step operation. Clean close uses
 // the same out-of-band terminal plane, so it cannot wait behind a full command queue.
 const VIEWER_COMMAND_QUEUE_CAPACITY: usize = 256;
+/// Up to this size a clip keeps its place before the input that follows it, so that a paste right
+/// after the copy brings the new clip. The input does not wait for a larger one.
+pub(crate) const WHOLE_CLIP_BYTES: usize = 8 * 1024 * 1024;
 const VIEWER_COMMAND_MAX_PAYLOAD_BYTES: usize =
     hbb_common::cpace::MAX_SESSION_PACKET - hbb_common::sodiumoxide::crypto::secretbox::MACBYTES;
 const VIEWER_COMMAND_QUEUE_MAX_BYTES: usize = hbb_common::cpace::MAX_SESSION_PACKET * 2
@@ -4293,6 +4280,8 @@ enum ViewerCommandTerminal {
 }
 
 struct ViewerCommandControl {
+    /// The newest clip that is too large for the queue, whose overflow ends the session.
+    large_clip: Mutex<Option<Message>>,
     keyboard_round: uuid::Uuid,
     restart_requested: AtomicBool,
     terminal: Mutex<ViewerCommandTerminal>,
@@ -4329,6 +4318,7 @@ fn viewer_command_channel_with_limits(
     let (changed, changed_receiver) =
         hbb_common::tokio::sync::watch::channel(ViewerCommandTerminal::Open);
     let control = Arc::new(ViewerCommandControl {
+        large_clip: Mutex::new(None),
         keyboard_round: uuid::Uuid::new_v4(),
         restart_requested: AtomicBool::new(false),
         terminal: Mutex::new(ViewerCommandTerminal::Open),
@@ -4372,6 +4362,7 @@ impl Data {
             | Self::RecordScreen(_)
             | Self::NewVoiceCall
             | Self::CloseVoiceCall
+            | Self::LargeClip
             | Self::ResetDecoder(_) => Some(0),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             Self::RequestRdpLaunch(_) => Some(0),
@@ -4423,6 +4414,17 @@ impl ViewerCommandSender {
     }
 
     pub(crate) fn send(&self, data: Data) -> Result<(), ViewerCommandAdmissionError> {
+        let data = match data {
+            Data::Message(clip)
+                if wire::is_clip(&clip) && clip.compute_size() > WHOLE_CLIP_BYTES as u64 =>
+            {
+                return self.send_with_commit(Data::LargeClip, || {
+                    *self.control.large_clip.lock().unwrap() = Some(clip);
+                    true
+                });
+            }
+            data => data,
+        };
         self.send_with_commit(data, || true)
     }
 
@@ -4612,6 +4614,10 @@ impl ViewerCommandSender {
 }
 
 impl ViewerCommandReceiver {
+    pub(crate) fn take_large_clip(&self) -> Option<Message> {
+        self.control.large_clip.lock().unwrap().take()
+    }
+
     fn mark_producers_gone(&self) {
         let mut terminal = self.control.terminal.lock().unwrap();
         if *terminal == ViewerCommandTerminal::Open {
@@ -5299,6 +5305,33 @@ mod tests {
             receiver.recv().await,
             Some(Ok(Data::CancelJob(13)))
         ));
+    }
+
+    /// A clip larger than a message may be ended the session here.
+    #[tokio::test(flavor = "current_thread")]
+    async fn viewer_clip_of_any_size_waits_until_a_newer_one_replaces_it() {
+        let clip = |bytes| {
+            let mut message = Message::new();
+            message.set_multi_clipboards(MultiClipboards {
+                clipboards: vec![Clipboard {
+                    content: vec![0; bytes].into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+            message
+        };
+        let (sender, mut receiver) = viewer_command_channel();
+        let new = clip(100 * 1024 * 1024);
+        sender.send(Data::Message(clip(40 * 1024 * 1024))).unwrap();
+        sender.send(Data::Message(new.clone())).unwrap();
+        sender.send(Data::Message(clip(10))).unwrap();
+        assert!(matches!(receiver.recv().await, Some(Ok(Data::LargeClip))));
+        assert!(receiver.take_large_clip() == Some(new));
+        assert!(matches!(receiver.recv().await, Some(Ok(Data::LargeClip))));
+        assert!(receiver.take_large_clip().is_none());
+        // A small one keeps its place among the input.
+        assert!(matches!(receiver.recv().await, Some(Ok(Data::Message(_)))));
     }
 
     #[tokio::test(flavor = "current_thread")]

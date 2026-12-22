@@ -3,7 +3,11 @@ use hbb_common::{log, message_proto::*};
 
 pub(crate) const MAX_NATIVE_CLIPRDR_FORMATS: usize = 32;
 pub(crate) const MAX_NATIVE_CLIPRDR_FORMAT_NAME_BYTES: usize = 256;
-pub(crate) const MAX_NATIVE_CLIPRDR_FORMAT_DATA_BYTES: usize = 16 * 1024 * 1024;
+#[cfg(target_os = "windows")]
+const MAX_FILE_LIST_BYTES: usize = clipboard::MAX_NATIVE_FILE_LIST_BYTES;
+/// All that a peer can send.
+#[cfg(not(target_os = "windows"))]
+const MAX_FILE_LIST_BYTES: usize = usize::MAX;
 pub(crate) const MAX_NATIVE_CLIPRDR_FILE_CONTENTS_BYTES: usize = 8 * 1024 * 1024;
 
 pub(crate) fn cliprdr_format_list_within_native_limit(formats: &[CliprdrFormat]) -> bool {
@@ -12,6 +16,8 @@ pub(crate) fn cliprdr_format_list_within_native_limit(formats: &[CliprdrFormat])
             .iter()
             .all(|f| f.format.len() <= MAX_NATIVE_CLIPRDR_FORMAT_NAME_BYTES)
 }
+
+const RESPONSE_FAIL: i32 = 0x2;
 
 #[inline]
 fn cliprdr_payload_within_native_limit(label: &str, len: usize, max: usize) -> bool {
@@ -30,7 +36,6 @@ pub(crate) fn cliprdr_file_request_within_native_limit(cb_requested: i32) -> boo
 /// Ends the wait of a peer whose request this computer will not serve.
 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
 pub(crate) fn refusal_msg(clip: &ClipboardFile) -> Option<Message> {
-    const RESPONSE_FAIL: i32 = 0x2;
     let refusal = match clip {
         ClipboardFile::FormatDataRequest { .. } => ClipboardFile::FormatDataResponse {
             msg_flags: RESPONSE_FAIL,
@@ -247,18 +252,20 @@ pub fn msg_2_clip(msg: Cliprdr) -> Option<ClipboardFile> {
         Some(cliprdr::Union::FormatDataRequest(data)) => Some(ClipboardFile::FormatDataRequest {
             requested_format_id: data.requested_format_id,
         }),
-        Some(cliprdr::Union::FormatDataResponse(data)) => Some(ClipboardFile::FormatDataResponse {
-            msg_flags: data.msg_flags,
-            format_data: if cliprdr_payload_within_native_limit(
-                "format data",
-                data.format_data.len(),
-                MAX_NATIVE_CLIPRDR_FORMAT_DATA_BYTES,
-            ) {
-                data.format_data.into()
-            } else {
-                return None;
-            },
-        }),
+        Some(cliprdr::Union::FormatDataResponse(data)) => {
+            if data.format_data.len() > MAX_FILE_LIST_BYTES {
+                log::error!("too many files to paste: their list has {} bytes", data.format_data.len());
+                // The paste waits for an answer.
+                return Some(ClipboardFile::FormatDataResponse {
+                    msg_flags: RESPONSE_FAIL,
+                    format_data: vec![],
+                });
+            }
+            Some(ClipboardFile::FormatDataResponse {
+                msg_flags: data.msg_flags,
+                format_data: data.format_data.into(),
+            })
+        }
         Some(cliprdr::Union::FileContentsRequest(data)) => {
             if !cliprdr_file_request_within_native_limit(data.cb_requested) {
                 log::warn!(
@@ -369,6 +376,8 @@ pub mod unix_file_clip {
         FILEDESCRIPTORW_FORMAT_NAME, FILEDESCRIPTOR_FORMAT_ID,
     };
     use hbb_common::log;
+    #[cfg(target_os = "linux")]
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     lazy_static::lazy_static! {
@@ -459,20 +468,28 @@ pub mod unix_file_clip {
                 }
 
                 log::debug!("parsing file descriptors");
-                if let Err(error) = fuse::init_fuse_context(side == ClipboardSide::Client) {
-                    log::error!("failed to initialize clipboard FUSE: {error}");
-                    return vec![];
-                }
-                match fuse::format_data_response_to_urls(
-                    side == ClipboardSide::Client,
-                    format_data,
-                    conn_id,
-                ) {
+                let is_client = side == ClipboardSide::Client;
+                let files = fuse::init_fuse_context(is_client).and_then(|()| {
+                    fuse::format_data_response_to_urls(is_client, format_data, conn_id)
+                });
+                // Every copy asks for its list, pasted or not, so the user hears of a fault once.
+                static TOLD: AtomicBool = AtomicBool::new(false);
+                match files {
                     Ok(files) => {
+                        TOLD.store(false, Ordering::Relaxed);
                         update_clipboard_files(files, side);
                     }
-                    Err(e) => {
-                        log::error!("failed to parse file descriptors: {:?}", e);
+                    Err(error) => {
+                        log::error!("the copied files cannot be pasted here: {error}");
+                        if !TOLD.swap(true, Ordering::Relaxed) {
+                            // The viewer shows it, whichever side this is.
+                            let notice = ClipboardFile::NotifyCallback {
+                                r#type: "nook-nocancel-hasclose".to_owned(),
+                                title: "Clipboard".to_owned(),
+                                text: format!("The copied files cannot be pasted: {error}"),
+                            };
+                            hbb_common::allow_err!(clipboard::send_data(conn_id, notice));
+                        }
                     }
                 }
             }

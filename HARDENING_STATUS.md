@@ -5858,6 +5858,10 @@ requirement and verifier traceability; it does not upgrade source evidence into 
   child then learns it at the next status query or at its next start.
 - The three sockets of the service refuse other accounts by the kernel's peer UID before a place is taken, and
   clients wait while the queue is full. Before, any local account could stop logins and the start of the child.
+- The child starts with `fs.suid_dumpable=2`, which Ubuntu's crash handler sets at every start. Before, the service
+  never ran on an ordinary Ubuntu desktop.
+- When logind names no display, as in GNOME sessions on Xorg, the X server is found on kernels before 6.5 too, and
+  also when it runs outside of the session's own cgroup. Before, Debian 12 and Ubuntu 22.04 showed no picture.
 - Open: `--linux-service-owner-access-tests` on an installed service (logins under a flood by another account, `sudo`,
   a mount that the desktop sees); a real paste into a desktop; the package does not ask for `fuse3`, without which
   files cannot be pasted; a program that runs as the desktop's own account can still occupy the places of the
@@ -13585,14 +13589,12 @@ sandbox implementation and checker-repair history remain in Git.
   `rustdesk-service-child` is a byte-identical root:root 0711 image. Before privilege
   drop, root opens the fixed running primary and no-follow child objects, proves
   protected ancestry, owner/mode/length, streaming byte equality and selected child
-  inode, and requires `fs.suid_dumpable=0`. A root-owned execute-only manual service
-  may use its current inode. The final image verifies it began nondumpable, reasserts
+  inode, and requires `fs.suid_dumpable` 0 or 2. A root-owned execute-only manual service
+  may use its current inode. The final image verifies it began closed to its user, sets
   and reads back `PR_SET_DUMPABLE(0)`, emits a bounded readiness marker and stops.
   Root durably publishes its exact child record before resuming it; root-principal
   children share this stop/publication boundary. Metadata, policy, marker, identity,
-  record, resume and cleanup failures refuse launch. The systemd unit excludes the
-  `ptrace` syscall and `@debug`; retained `CAP_SYS_PTRACE` permits root's exact-child
-  proof and does not replace nondumpability. The unsupervised fixture is debug-only,
+  record, resume and cleanup failures refuse launch. The unsupervised fixture is debug-only,
   false in release, and absent from the supervisor's cleared environment. Native
   same-UID inspection denial and installed startup/change/restart convergence remain
   unproved by the historical compiler and component tests.

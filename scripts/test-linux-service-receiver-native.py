@@ -2441,7 +2441,8 @@ def network_shutdown(value, record, probe_sha):
             os.close(fd)
 
 
-def installed_desktop(scenario, close_session=False, settings=False, session_controller=False):
+def installed_desktop(scenario, close_session=False, settings=False, session_controller=False,
+                      display_in_logind=True):
     pam = pam_module()
     confdir = WORK / "pam"
     confdir.mkdir(mode=0o700)
@@ -2465,7 +2466,8 @@ def installed_desktop(scenario, close_session=False, settings=False, session_con
             "uid": account.pw_uid, "name": account.pw_name, "shell": account.pw_shell,
         }, sort_keys=True), flush=True)
         actor = subprocess.Popen(["/usr/bin/python3", "-B", "-I", "-S", str(Path(__file__)),
-                                  "--settings-pam-actor" if settings else "--pam-actor"],
+                                  "--settings-pam-actor" if settings else "--pam-actor" if display_in_logind
+                                  else "--unnamed-display-pam-actor"],
                                  env=ENV, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         opened = pam.reply(actor)
         session = opened["session"]
@@ -3493,13 +3495,17 @@ def flood_service_sockets():
 
 
 def service_owner_access(commit, binary_sha, probe_sha):
-    """While another account floods the service, it starts, the owner logs in and has a whole terminal."""
+    """An ordinary computer: logind names no display, as with GNOME on Xorg, fs.suid_dumpable is 2, as on Ubuntu,
+    and another account floods the service. It starts, the owner logs in and has a whole terminal."""
     unit = Path("/etc/systemd/system/rustdesk.service")
     sudoers = Path("/etc/sudoers.d/rustdesk-owner-access")
     if any(os.path.lexists(p) for p in (unit, sudoers, Path("/run/rustdesk"))) or os.path.ismount("/mnt/owner"):
         raise RuntimeError("owner access requires absent service state")
     shutil.copyfile(MEDIA / "repo/res/rustdesk.service", unit)
     run(["/usr/bin/systemctl", "daemon-reload"])
+    dump_setting = Path("/proc/sys/fs/suid_dumpable")
+    dump_setting_before = dump_setting.read_text()
+    dump_setting.write_text("2\n")
     os.mkdir("/mnt/owner")
     sudoers.touch(mode=0o440)
     sudoers.write_text("rdreceiver4001 ALL=(ALL) NOPASSWD: ALL\n")
@@ -3545,6 +3551,8 @@ def service_owner_access(commit, binary_sha, probe_sha):
                 if (status["Seccomp"].strip() != "0" or status["CapBnd"] != first["CapBnd"]
                         or (proc / "ns/mnt").stat().st_ino != Path("/proc/1/ns/mnt").stat().st_ino):
                     raise RuntimeError("the unit still limits the owner's programs")
+                if b"DISPLAY=:77" not in (proc / "environ").read_bytes().split(b"\0"):
+                    raise RuntimeError("the service did not find the display that logind does not name")
                 path = dict(entry.split(b"=", 1) for entry in Path(
                     f"/proc/{record['supervisor']}/environ").read_bytes().split(b"\0") if b"=" in entry)[b"PATH"]
                 expected = f"owner:0:0:0:0:{path.decode()}:end"
@@ -3563,7 +3571,7 @@ def service_owner_access(commit, binary_sha, probe_sha):
             flood.terminate()
             counts.append(json.loads(flood.communicate(timeout=10)[0]))
         print("LINUX_SERVICE_OWNER_ACCESS_OBSERVED=" + json.dumps(
-            {"flood": counts, "login_seconds": logins}, sort_keys=True), flush=True)
+            {"flood": counts, "login_seconds": logins, "kernel": os.uname().release}, sort_keys=True), flush=True)
         if any(count["connected"] < 1000 for count in counts) or max(logins) > 10:
             raise RuntimeError("the flood did not reach the service or a login was slow")
     except BaseException:
@@ -3579,8 +3587,9 @@ def service_owner_access(commit, binary_sha, probe_sha):
             run(["/usr/bin/umount", "/mnt/owner"])
         os.rmdir("/mnt/owner")
         sudoers.unlink()
+        dump_setting.write_text(dump_setting_before)
     print(f"LINUX_SERVICE_OWNER_ACCESS_NATIVE=pass starts=3 logins=15 sudo=root mount=visible-on-desktop "
-          f"netlink=allowed ipv6=allowed flood=4 source={commit} binary_sha256={binary_sha} "
+          f"netlink=allowed ipv6=allowed flood=4 suid_dumpable=2 display=found source={commit} binary_sha256={binary_sha} "
           f"probe_sha256={probe_sha} fixture=installed-layout unit=shipped cleanup=joined", flush=True)
 
 
@@ -4681,7 +4690,8 @@ def tests(args, convergence_failure=False, notification_failure=False, network_d
         raise RuntimeError("network probe runtime dependency is missing")
     run(["/usr/bin/systemctl", "is-active", "systemd-logind.service", "polkit.service"])
     if owner_access:
-        installed_desktop(lambda: service_owner_access(commit, spec["sha256"], probe_spec["sha256"]))
+        installed_desktop(lambda: service_owner_access(commit, spec["sha256"], probe_spec["sha256"]),
+                          display_in_logind=False)
         return
     if limiter:
         installed_desktop(lambda: service_limiter(commit, spec["sha256"], probe_spec["sha256"]))
@@ -4995,7 +5005,7 @@ def tests(args, convergence_failure=False, notification_failure=False, network_d
           "fixture=installed-layout polkit=actual logind=actual child=supervised cleanup=joined", flush=True)
 
 
-def actor(uid=4001, display=77, settings=False):
+def actor(uid=4001, display=77, settings=False, display_in_logind=True):
     guard()
     # pam_systemd creates the user's runtime directory during open_session. The desktop
     # command creates its authority file after that session is registered.
@@ -5006,7 +5016,8 @@ def actor(uid=4001, display=77, settings=False):
         application = ["/usr/bin/setpriv", "--reuid=4001", "--regid=4001", "--clear-groups",
                        "--inh-caps=-all", "--ambient-caps=-all", "/usr/bin/python3", "-B", "-I", "-S",
                        str(MEDIA / "repo/scripts/test-linux-installed-settings.py"), "--session-graphical"]
-    pam_module().pam_actor(f"rdreceiver{uid}", "x11", WORK / "pam", display=f":{display}",
+    pam_module().pam_actor(f"rdreceiver{uid}", "x11", WORK / "pam",
+                          display=f":{display}" if display_in_logind else None,
                           desktop_command=command, application_command=application)
 
 
@@ -5050,6 +5061,8 @@ if __name__ == "__main__":
         install_polkit(*sys.argv[2:])
     elif sys.argv[1:] == ["--pam-actor"]:
         actor()
+    elif sys.argv[1:] == ["--unnamed-display-pam-actor"]:
+        actor(display_in_logind=False)
     elif sys.argv[1:] == ["--settings-pam-actor"]:
         actor(settings=True)
     elif sys.argv[1:] == ["--settings-desktop"]:

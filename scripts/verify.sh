@@ -3996,7 +3996,7 @@ grep -Fq 'child_metadata.mode() & 0o7777 != 0o711' src/platform/linux.rs ||
   r_s11b2="$r_s11b2 linux-service-runtime-image-mode-proof-missing"
 grep -Fq 'files_have_exact_contents(&mut running, &mut child, running_metadata.len())' src/platform/linux.rs ||
   r_s11b2="$r_s11b2 linux-service-runtime-image-byte-proof-missing"
-grep -Fq 'suid_dumpable.trim() != "0"' src/platform/linux.rs ||
+grep -Fq 'require_private_suid_dumpable()?;' src/platform/linux.rs ||
   r_s11b2="$r_s11b2 linux-service-suid-dumpable-proof-missing"
 if grep -Eq 'SYS_ptrace|PTRACE_TRACEME' src/platform/linux.rs; then
   r_s11b2="$r_s11b2 linux-service-ptrace-boundary-retained"
@@ -4732,46 +4732,6 @@ for binding in \
   grep -qF "$binding" <<<"$x11_logind_authority" || r_s11e42="$r_s11e42 exact-session-display-binding-missing"
 done
 for binding in \
-  '.filter(|parsed| parsed.to_string() == uid)' \
-  'fn canonical_x11_socket_display_number(name: &OsStr) -> Option<u32>' \
-  'fn cgroup_v2_path_has_exact_session_scope(bytes: &[u8], scope: &str) -> bool' \
-  '!path.ends_with(" (deleted)") && path.rsplit('\''/'\'').next() == Some(scope)' \
-  'hbb_common::libc::SO_PEERCRED' \
-  '            LINUX_SO_PEERPIDFD,' \
-  'if rc != 0 || len as usize != std::mem::size_of::<c_int>() || pidfd < 0 {' \
-  'if rc == 0 && len as usize == std::mem::size_of::<hbb_common::libc::ucred>() {' \
-  'fn x11_server_uid_is_admissible(server_uid: u32, selected_uid: u32) -> bool {' \
-  'server_uid == selected_uid || server_uid == 0' \
-  '|| cred.uid != server_uid' \
-  '|| !x11_server_uid_is_admissible(cred.uid, selected_uid)' \
-  'if !poll_descriptor_is_live(pidfd.as_raw_fd()) {' \
-  'let process_dir = PathBuf::from("/proc").join(cred.pid.to_string());' \
-  'hbb_common::libc::O_NOFOLLOW' \
-  'if !metadata.is_dir() || metadata.uid() != cred.uid {' \
-  'let deadline = Instant::now().checked_add(X11_SOCKET_DISCOVERY_TIMEOUT)?;' \
-  'if Instant::now() >= deadline {' \
-  'if candidates.len() == X11_SOCKET_MAX_CANDIDATES {' \
-  'let Some(socket) = connect_x11_socket(&path, deadline) else {' \
-  'pollfd.revents & hbb_common::libc::POLLOUT == 0' \
-  'hbb_common::libc::POLLHUP' \
-  'hbb_common::libc::SOCK_CLOEXEC' \
-  'hbb_common::libc::SOCK_NONBLOCK' \
-  'hbb_common::libc::SO_ERROR' \
-  'tmp_metadata.uid() != 0' \
-  'tmp_metadata.mode() & 0o1000 == 0' \
-  'directory_metadata.uid() != 0' \
-  'directory_metadata.mode() & 0o1000 == 0' \
-  'let server_uid = metadata.uid();' \
-  '|| !x11_server_uid_is_admissible(server_uid, uid)' \
-  '|| !x11_socket_peer_is_in_session(&socket, uid, server_uid, scope)' \
-  'metadata.uid() != server_uid' \
-  'metadata.dev() != device' \
-  'metadata.ino() != inode' \
-  'first == second && poll_descriptor_is_live(pidfd.as_raw_fd())' \
-  'unique_x11_socket_display(validated)'; do
-  grep -qF "$binding" <<<"$x11_socket_authority" || r_s11e42="$r_s11e42 exact-session-socket-fallback-missing"
-done
-for binding in \
   'const X11_SOCKET_MAX_CANDIDATES: usize = 64;' \
   'const X11_SOCKET_CONNECT_TIMEOUT_MS: c_int = 25;' \
   'const X11_SOCKET_DISCOVERY_TIMEOUT: Duration = Duration::from_millis(500);' \
@@ -4824,7 +4784,7 @@ for fixture in scripts/smoke-service-loginctl.sh scripts/smoke-debian-systemd-lo
     || r_s11e42="$r_s11e42 ${fixture##*/}:scope-result-missing"
 done
 if [ -n "$r_s11e42" ]; then echo "  FAIL R-S11e-42 Linux selected X11 session display authority:$r_s11e42"; rc=1; else
-  echo "  ok  R-S11e-42/R-S11hs X11 DISPLAY is either the exact selected logind value or one unique kernel-pinned selected-user-or-root X server in that session Scope, with exact pathname/peer/process UID agreement; process Xauthority hints describe only that endpoint"; fi
+  echo "  ok  R-S11e-42/R-S11hs X11 DISPLAY is either the exact selected logind value or the one X server of that session or else of its user; process Xauthority hints describe only that endpoint"; fi
 
 # (3b-iii-d9c2) R-S11ac/R-S11e-43: RustDesk no longer owns an
 # Xorg child, so process-table text cannot mint root signal authority or

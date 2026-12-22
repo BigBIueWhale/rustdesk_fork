@@ -18,30 +18,40 @@ async fn session_owner(id: i32, conn_type: AuthConnType) -> raii::AuthedConnID {
         .unwrap()
 }
 
-/// A connection that was keyed with the credential in force and has not logged in, and its peer's end.
-pub(super) async fn connection(id: i32) -> (Connection, ConnectionMailboxes, FramedStream) {
+/// Both ends of a keyed connection, first the viewer's. They take messages of up to so many bytes.
+pub(super) async fn keyed_pair(longest: usize) -> (FramedStream, FramedStream) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    connection_over(id, listener, addr, 4_096).await
+    keyed_pair_by(listener, addr, longest).await
 }
 
-/// The same with a peer that connects to `addr`, from where the way leads to the listener.
-pub(super) async fn connection_over(
-    id: i32,
+/// The same with a viewer that connects to `addr`, from where the way leads to the listener.
+pub(super) async fn keyed_pair_by(
     listener: TcpListener,
     addr: SocketAddr,
-    longest_frame: usize,
-) -> (Connection, ConnectionMailboxes, FramedStream) {
+    longest: usize,
+) -> (FramedStream, FramedStream) {
     let (peer, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
     let mut peer = FramedStream::from(peer.unwrap(), addr);
     let mut stream = FramedStream::from(accepted.unwrap().0, addr);
     for (stream, send, recv) in [(&mut peer, 1, 2), (&mut stream, 2, 1)] {
-        stream.set_max_packet_length(longest_frame);
+        stream.set_max_packet_length(longest);
         stream.set_session_keys(DirectionalKeys {
             send: [send; 32],
             recv: [recv; 32],
         });
     }
+    (peer, stream)
+}
+
+/// A connection that was keyed with the credential in force and has not logged in, and its peer's end.
+pub(super) async fn connection(id: i32) -> (Connection, ConnectionMailboxes, FramedStream) {
+    let (peer, stream) = keyed_pair(4_096).await;
+    let (conn, mailboxes) = connection_over(stream, id);
+    (conn, mailboxes, peer)
+}
+
+pub(super) fn connection_over(stream: FramedStream, id: i32) -> (Connection, ConnectionMailboxes) {
     let (mut conn, mailboxes) = Connection::new(
         super::super::Stream::Tcp(stream),
         id,
@@ -51,7 +61,7 @@ pub(super) async fn connection_over(
         None,
     );
     conn.session_place = SessionPlace::reserve(id);
-    (conn, mailboxes, peer)
+    (conn, mailboxes)
 }
 
 pub(super) async fn next_message(peer: &mut FramedStream) -> Option<Message> {

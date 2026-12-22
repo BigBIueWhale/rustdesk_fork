@@ -1,4 +1,4 @@
-use super::session_type_tests::{connection, connection_over, next_message};
+use super::session_type_tests::{connection, connection_over, keyed_pair, keyed_pair_by, next_message};
 use super::*;
 use hbb_common::tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -65,10 +65,8 @@ async fn only_the_next_receipt_of_this_session_counts() {
 
 #[tokio::test]
 async fn a_clip_beside_the_pictures_is_noticed_and_not_measured() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let longest = hbb_common::cpace::MAX_SESSION_PACKET;
-    let (mut conn, mailboxes, mut peer) = connection_over(5_500_004, listener, address, longest).await;
+    let (mut peer, stream) = keyed_pair(hbb_common::cpace::MAX_SESSION_PACKET).await;
+    let (mut conn, mailboxes) = connection_over(stream, 5_500_004);
     let mut pictures = VideoDelivery::new(5_500_004);
     let mut generation = 0;
     let mut asks = Vec::new();
@@ -148,7 +146,8 @@ async fn watch(id: i32, first_display: usize, displays: usize, delay: Duration, 
     const SECONDS: f64 = 4.0;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = line(listener.local_addr().unwrap(), delay, speed).await;
-    let (mut conn, mailboxes, mut peer) = connection_over(id, listener, address, hbb_common::cpace::MAX_SESSION_PACKET).await;
+    let (mut peer, stream) = keyed_pair_by(listener, address, hbb_common::cpace::MAX_SESSION_PACKET).await;
+    let (mut conn, mailboxes) = connection_over(stream, id);
     conn.authorized = true;
     conn.enter_registry(raii::AuthedConnID::published_for_test(id, AuthConnType::Remote));
     let subscriber = conn.inner.clone();

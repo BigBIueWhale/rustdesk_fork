@@ -56,7 +56,7 @@ fn convert_native_images(warmed: bool) {
                 } else {
                     assert!(!unused_refusal);
                     let error = result.unwrap_err();
-                    assert!(matches!(error.downcast_ref(), Some(crate::Error::NoMemory { .. })));
+                    assert!(matches!(error.downcast_ref(), Some(crate::Error::NoMemory { .. })), "{error}");
                     assert_eq!(refusals(), before + 1);
                     // The old picture was given up for the new one, and says so.
                     assert_eq!((destination.w, destination.h), (0, 0));

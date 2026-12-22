@@ -27,9 +27,13 @@ needs servers in between, and this fork has none. The original RustDesk does tha
 ## State
 
 **There is no release of the present state yet.** The Linux package builds and works between two computers. The Windows installer and the
-Android app of the present source are not finished, and macOS and iOS exist as source only. Linux desktops can be controlled on Xorg, not
-yet on Wayland. Older packages lack all of this work;
+Android app of the present source are not finished, and macOS and iOS exist as source only. Linux desktops can be
+controlled on Xorg and, with GNOME, on Wayland, which has only been tried in virtual machines. Older packages lack all of this work;
 replace them as soon as there is a new release.
+
+To find out in a few seconds whether RustDesk can show and control a Wayland desktop with your graphics card, open a terminal on that
+computer and run `sudo /usr/share/rustdesk/rustdesk-screen test`: it says for each monitor whether it works, or why not, and leaves nothing
+behind.
 
 No independent expert has reviewed the cryptography.
 

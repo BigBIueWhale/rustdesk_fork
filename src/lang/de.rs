@@ -169,6 +169,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enter your password", "Geben Sie Ihr Passwort ein"),
         ("Logging in...", "Anmelden …"),
         ("Enable RDP session sharing", "RDP-Sitzungsfreigabe aktivieren"),
+        ("Administrator rights are needed for this.", "Dafür sind Administratorrechte nötig."),
         ("Enable direct IP access", "Direkten IP-Zugang aktivieren"),
         ("Rename", "Umbenennen"),
         ("Space", "Speicherplatz"),
@@ -288,7 +289,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Restart remote device", "Entferntes Gerät neu starten"),
         ("Are you sure you want to restart", "Möchten Sie das entfernte Gerät wirklich neu starten?"),
         ("Restarting remote device", "Entferntes Gerät wird neu gestartet"),
-        ("remote_restarting_tip", "Entferntes Gerät startet neu, bitte schließen Sie diese Meldung und verbinden Sie sich mit dem permanenten Passwort erneut."),
         ("Copied", "Kopiert"),
         ("Exit Fullscreen", "Vollbild beenden"),
         ("Fullscreen", "Vollbild"),
@@ -653,6 +653,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("No picture", "Kein Bild"),
         ("The resolution of display {} is too high to be shown. Choose a lower one.", "Die Auflösung von Bildschirm {} ist zu hoch, um angezeigt zu werden. Wählen Sie eine niedrigere."),
         ("There is not enough memory to show display {}. Show fewer displays, or choose a lower resolution.", "Der Speicher reicht nicht, um Bildschirm {} anzuzeigen. Zeigen Sie weniger Bildschirme an oder wählen Sie eine niedrigere Auflösung."),
+        ("The remote computer is restarting. This window connects again as soon as it is back.", "Der entfernte Computer startet neu. Dieses Fenster verbindet sich von selbst wieder, sobald er zurück ist."),
         ("The connections in the tunnel have ended, because the remote computer was away for too long or has restarted. New ones work as soon as it answers.", "Die Verbindungen im Tunnel sind beendet, weil der entfernte Computer zu lange weg war oder neu gestartet hat. Neue funktionieren, sobald er antwortet."),
     ].iter().cloned().collect();
 }

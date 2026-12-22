@@ -146,7 +146,7 @@ fn a_display_that_is_refused_leaves_nothing_behind() {
         let registry = listener.subscribers.lock().unwrap();
         assert!(registry.subscribers.is_empty() && registry.terminal.is_none());
     }
-    assert_eq!(resources(), baseline);
+    assert_resources_retired(baseline);
     let (connection, selection, windows) = native_selection_driver();
     let native_baseline = resources();
     let children = root_children(&connection);
@@ -155,7 +155,7 @@ fn a_display_that_is_refused_leaves_nothing_behind() {
     drop(receiver);
     drop(owner);
     assert_native_window_retired(&connection, &children);
-    assert_eq!(resources(), native_baseline);
+    assert_resources_retired(native_baseline);
 }
 
 #[test]
@@ -193,7 +193,7 @@ fn a_thread_that_is_refused_leaves_nothing_behind() {
             let registry = listener.subscribers.lock().unwrap();
             assert!(registry.subscribers.is_empty() && registry.terminal.is_none());
         }
-        assert_eq!(resources(), baseline);
+        assert_resources_retired(baseline);
     }
     drop(limit);
     let (connection, selection, windows) = native_selection_driver();
@@ -204,7 +204,7 @@ fn a_thread_that_is_refused_leaves_nothing_behind() {
     drop(receiver);
     drop(owner);
     assert_native_window_retired(&connection, &children);
-    assert_eq!(resources(), native_baseline);
+    assert_resources_retired(native_baseline);
 }
 
 #[test]
@@ -532,7 +532,7 @@ fn the_listener_can_start_again() {
         drop(registry);
         drop(listener);
         assert_native_window_retired(&connection, &children);
-        assert_eq!(resources(), baseline);
+        assert_resources_retired(baseline);
         for change in 0..1000 {
             connection.set_selection_owner(windows[change % 2], selection, x11rb::CURRENT_TIME)
                 .unwrap();

@@ -2,7 +2,6 @@ use super::{filetime_to_system_time, FLAGS_FD_ATTRIBUTES, FLAGS_FD_LAST_WRITE, F
 use crate::CliprdrError;
 use hbb_common::{
     bytes::{Buf, Bytes},
-    log,
     path_style::{storable_paths, PathStyle},
 };
 use serde_derive::{Deserialize, Serialize};
@@ -11,7 +10,6 @@ use std::{
     path::{Component, Path, PathBuf},
     time::SystemTime,
 };
-use utf16string::WStr;
 
 #[cfg(target_os = "linux")]
 pub type Inode = u64;
@@ -76,10 +74,13 @@ impl FileDescription {
         bytes.advance(520);
 
         let block = &block[..520];
-        let wstr = WStr::from_utf16le(block).map_err(|e| {
-            log::error!("cannot convert file descriptor path: {:?}", e);
-            CliprdrError::ConversionFailure
-        })?;
+        let units: Vec<u16> = block
+            .chunks_exact(2)
+            .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+            .take_while(|unit| *unit != 0)
+            .collect();
+        // Half of a surrogate pair is replaced like any other character that has no meaning.
+        let name = String::from_utf16_lossy(&units);
 
         let from_unix = flags & FLAGS_FD_UNIX_MODE != 0;
 
@@ -137,8 +138,8 @@ impl FileDescription {
             SystemTime::UNIX_EPOCH
         };
 
-        let name = wstr.to_utf8().replace('\\', "/");
-        let name = PathBuf::from(name.trim_end_matches('\0'));
+        // Unix separates the names with a slash, and a backslash is a character of a name there.
+        let name = PathBuf::from(if from_unix { name } else { name.replace('\\', "/") });
 
         let desc = FileDescription {
             conn_id,
@@ -189,8 +190,8 @@ impl FileDescription {
         Ok(files)
     }
 
-    /// Rejects names that try to leave the paste target directory (absolute, parent/current-dir, NUL
-    /// or separator), and gives the others one that this system can store. Windows counts characters,
+    /// Rejects names that try to leave the paste target directory (absolute, parent/current-dir or NUL),
+    /// and gives the others one that this system can store. Windows counts characters,
     /// so its names in many scripts are longer than Linux allows.
     pub fn sanitize_relative_names(mut files: Vec<Self>) -> Result<Vec<Self>, CliprdrError> {
         let mut names = Vec::with_capacity(files.len());
@@ -226,9 +227,6 @@ impl FileDescription {
                     }
                     if bytes.contains(&0) {
                         return Err(unsafe_name_error(name, "embedded NUL byte"));
-                    }
-                    if bytes.contains(&b'\\') {
-                        return Err(unsafe_name_error(name, "platform separator"));
                     }
                     normalized.push(part);
                     parts += 1;
@@ -323,7 +321,6 @@ mod tests {
             "../escape",
             "safe/../escape",
             "/absolute",
-            "safe\\windows",
             "bad\0name",
         ];
 
@@ -344,5 +341,31 @@ mod tests {
                 .expect("a colon is valid in a Unix file name"),
             PathBuf::from("logs/12:30.txt")
         );
+    }
+
+    #[test]
+    fn a_backslash_separates_only_the_names_of_windows() {
+        let paste = |flags: u32, name: &[u16]| {
+            let mut pdu = vec![0; 4 + 592];
+            pdu[0] = 1;
+            pdu[4..8].copy_from_slice(&flags.to_le_bytes());
+            for (unit, slot) in name.iter().zip(pdu[76..].chunks_exact_mut(2)) {
+                slot.copy_from_slice(&unit.to_le_bytes());
+            }
+            FileDescription::parse_file_descriptors(pdu, 71)
+                .and_then(FileDescription::sanitize_relative_names)
+                .map(|files| files[0].name.clone())
+        };
+        let units = |name: &str| name.encode_utf16().collect::<Vec<_>>();
+        const WINDOWS: u32 = super::FLAGS_FD_ATTRIBUTES;
+        const UNIX: u32 = WINDOWS | super::FLAGS_FD_UNIX_MODE;
+        assert_eq!(paste(WINDOWS, &units("a\\b\\c")).unwrap(), Path::new("a/b/c"));
+        for name in ["a\\b", "a\\b/c\\d", "\\", "..\\up", "12:30", "CON", "end.", "end ", "a\nb\u{1}"] {
+            assert_eq!(paste(UNIX, &units(name)).unwrap(), Path::new(name), "{name:?}");
+        }
+        // One name without a meaning does not end the paste of all the others.
+        assert_eq!(paste(WINDOWS, &[u16::from(b'a'), 0xd800]).unwrap(), Path::new("a\u{fffd}"));
+        for name in ["..\\up", "a\\..\\..\\up", "\\up", ""] { assert!(paste(WINDOWS, &units(name)).is_err(), "{name:?}"); }
+        for name in ["../up", "a\\/../../up", "/up", ""] { assert!(paste(UNIX, &units(name)).is_err(), "{name:?}"); }
     }
 }

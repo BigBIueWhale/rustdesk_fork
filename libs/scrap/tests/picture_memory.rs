@@ -1,7 +1,7 @@
 //! All decoders share one budget. This is a process of its own, because the test uses the budget up.
 
 use scrap::codec::{EncoderApi, EncoderCfg};
-use scrap::picture_memory::{room, taken, Held};
+use scrap::picture_memory::{next_try_below, room, taken, Held};
 use scrap::vpxcodec::{VpxDecoder, VpxDecoderConfig, VpxEncoder, VpxEncoderConfig, VpxVideoCodecId};
 use scrap::{Error, GoogleImage, ImageFormat, ImageRgb};
 use VpxVideoCodecId::{VP8, VP9};
@@ -54,10 +54,14 @@ fn decoders_stay_inside_of_one_budget_and_give_it_back() {
         let error = decode(&mut second, &large, &mut second_rgb).unwrap_err();
         let Error::NoMemory { missing } = error else { panic!("{:?}: {}", codec, error) };
         assert!(missing > 0 && missing < used, "{}", missing);
+        // It asks again when others have given back what it lacks, and not because something else has ended.
+        let next_try = next_try_below(missing);
+        assert!(taken() >= next_try);
         // It fits after a smaller resolution was chosen, and the first one never noticed.
         assert_eq!(decode(&mut second, &small, &mut second_rgb).unwrap(), (640, 480));
         assert_eq!(decode(&mut first, &large, &mut rgb).unwrap(), (3840, 2160));
         drop(other);
+        assert!(taken() < next_try);
         assert_eq!(decode(&mut second, &large, &mut second_rgb).unwrap(), (3840, 2160));
 
         // A smaller picture takes less, not what the largest one took.

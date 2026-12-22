@@ -6832,6 +6832,9 @@ impl Connection {
                     pictures.begin_anew();
                     rx_video.forget();
                     conn.latency_probe.begin_anew(Instant::now());
+                    if let Some(video) = conn.video_peer() {
+                        video.update_qos(|qos, id| qos.user_moved(id));
+                    }
                     conn.release_input().await;
                     if !conn.refresh_video_display(None) {
                         conn.on_close("video service retired before refresh", false).await;

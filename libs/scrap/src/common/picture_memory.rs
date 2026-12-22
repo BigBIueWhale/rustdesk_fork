@@ -58,7 +58,13 @@ pub fn taken() -> usize {
     BUDGET.lock().unwrap().taken
 }
 
-/// How many bytes are left at the moment. That changes with everything else on this computer.
+/// When a picture that lacked `missing` bytes is worth another try: as soon as `taken` is below this. The memory that is free
+/// at the moment is no sign, because it rises and falls with everything else on this computer.
+pub fn next_try_below(missing: usize) -> usize {
+    taken().saturating_sub(missing) + 1
+}
+
+/// How many bytes are left at the moment.
 pub fn room() -> usize {
     let mut budget = BUDGET.lock().unwrap();
     budget.look();

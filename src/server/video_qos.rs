@@ -363,6 +363,14 @@ impl VideoQoS {
         }
     }
 
+    /// The session goes on with another connection, and the way there is another one: what a round trip took on the old one
+    /// says nothing about it.
+    pub fn user_moved(&mut self, id: i32) {
+        if let Some(user) = self.users.get_mut(&id) {
+            user.delay = UserDelay { fps: user.delay.fps, ..Default::default() };
+        }
+    }
+
     pub fn user_network_delay(&mut self, id: i32, delay: u32) {
         let sending_fps = self.fps.min(self.highest_fps());
         let target_ratio = self.latest_quality().ratio();
@@ -766,7 +774,6 @@ struct RttCalculator {
 
 impl RttCalculator {
     const WINDOW_SAMPLES: usize = 60; // Keep last 60 samples
-    const MIN_SAMPLES: usize = 10; // Require at least 10 samples
     const ALPHA: f32 = 0.5; // Smoothing factor for weighted average
 
     /// Update RTT estimates with a new sample
@@ -802,15 +809,9 @@ impl RttCalculator {
     /// Get current RTT estimate
     /// Returns None if no valid estimation is available
     pub fn get_rtt(&self) -> Option<u32> {
-        if let Some(rtt) = self.smoothed_rtt {
-            return Some(rtt);
-        }
-        if self.samples.len() >= Self::MIN_SAMPLES {
-            if let Some(rtt) = self.min_rtt {
-                return Some(rtt);
-            }
-        }
-        None
+        // The first probe goes out before the first picture, so already that one shows how long the way is. Otherwise
+        // the distance would count as congestion until there are more of them.
+        self.smoothed_rtt.or(self.min_rtt)
     }
 }
 
@@ -1536,6 +1537,28 @@ mod tests {
     }
 
     #[test]
+    fn a_long_way_is_no_congestion_neither_at_the_start_nor_after_a_move() {
+        let mut qos = healthy_controller();
+        qos.on_connection_open(8);
+        qos.on_connection_close(7);
+        qos.new_user_instant = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
+        let rates = |qos: &mut VideoQoS, delay| -> Vec<u32> {
+            (0..12).map(|_| { qos.user_network_delay(8, delay); qos.fps() }).collect()
+        };
+        let new = rates(&mut qos, 300);
+        assert!(new[0] >= INIT_FPS && new[11] == FPS, "{new:?}");
+        // The same way, and now there is a queue in it.
+        assert!(rates(&mut qos, 700)[11] < 10);
+        assert_eq!(rates(&mut qos, 300)[11], FPS);
+        qos.user_moved(8);
+        assert_eq!(rates(&mut qos, 600), [FPS; 12]);
+        // Back at a near place, a queue is seen at once.
+        qos.user_moved(8);
+        assert_eq!(rates(&mut qos, 20), [FPS; 12]);
+        assert!(rates(&mut qos, 320)[2] <= 10);
+    }
+
+    #[test]
     fn completed_probe_reply_retires_pending_congestion() {
         let mut qos = healthy_controller();
         qos.user_delay_response_elapsed(7, 2500);
@@ -1834,6 +1857,8 @@ mod tests {
     #[test]
     fn delay_average_accepts_the_full_u32_measurement_domain() {
         let mut delay = UserDelay::default();
+        // The round trip, which is subtracted.
+        delay.add_delay(0);
         delay.add_delay(u32::MAX);
         delay.add_delay(u32::MAX - 2);
         let average = delay.avg_delay();

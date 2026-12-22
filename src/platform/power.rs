@@ -24,6 +24,8 @@ pub fn restart_computer() {
 
 #[cfg(target_os = "linux")]
 use linux::restart;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::session_bus;
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -67,7 +69,7 @@ mod linux {
     }
 
     /// The bus of the desktop, if there is one. Without this question libdbus would start a new bus.
-    fn session_bus() -> Option<Connection> {
+    pub(crate) fn session_bus() -> Option<Connection> {
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default();
         if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none()
             && !Path::new(&runtime).join("bus").exists()

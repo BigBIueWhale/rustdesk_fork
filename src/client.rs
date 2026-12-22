@@ -3431,9 +3431,9 @@ struct NoPicture<'a, T: InvokeUiSession> {
     session: &'a Session<T>,
     display: usize,
     text: Option<String>,
-    /// How much of `scrap::picture_memory` has to be free before the display is worth another try, or zero.
+    /// The display is worth another try when `scrap::picture_memory::taken` is below this. Zero: it needs none.
     /// The viewer's loop then asks for a new frame.
-    wanted_memory: Arc<AtomicUsize>,
+    next_try: Arc<AtomicUsize>,
 }
 
 impl<T: InvokeUiSession> NoPicture<'_, T> {
@@ -3461,14 +3461,14 @@ impl<T: InvokeUiSession> NoPicture<'_, T> {
             self.session.msgbox(Self::TYPE, Self::TITLE, &text, "");
             self.text = Some(text);
         }
-        let wanted = missing.map_or(0, |missing| scrap::picture_memory::room().saturating_add(missing));
-        self.wanted_memory.store(wanted, Ordering::Relaxed);
+        let wanted = missing.map_or(0, scrap::picture_memory::next_try_below);
+        self.next_try.store(wanted, Ordering::Relaxed);
         true
     }
 
     /// There is a picture again, or the display starts anew.
     fn end(&mut self) {
-        self.wanted_memory.store(0, Ordering::Relaxed);
+        self.next_try.store(0, Ordering::Relaxed);
         if let Some(text) = self.text.take() {
             self.session.ui_handler.cancel_msgbox(&format!("{}-{}-{text}-", Self::TYPE, Self::TITLE));
         }
@@ -3487,7 +3487,7 @@ pub(crate) fn start_video_thread<F, T>(
     video_receiver: VideoMailboxReceiver,
     fps: Arc<RwLock<Option<usize>>>,
     chroma: Arc<RwLock<Option<Chroma>>>,
-    wanted_memory: Arc<AtomicUsize>,
+    next_try: Arc<AtomicUsize>,
     video_callback: F,
 ) -> std::thread::JoinHandle<()>
 where
@@ -3503,7 +3503,7 @@ where
         let mut decode_rate = DecodeRate::default();
         let mut decoder_generation = None;
         let mut independent_stage_reported = false;
-        let mut no_picture = NoPicture { session: &session, display, text: None, wanted_memory };
+        let mut no_picture = NoPicture { session: &session, display, text: None, next_try };
         loop {
             if let Some(data) = video_receiver.recv() {
                 match data {

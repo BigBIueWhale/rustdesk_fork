@@ -58,8 +58,7 @@ flutter/web/
 *.qcow2
 # Built artifacts from scripts/build-*.sh (the .deb/.apk/.exe + their SHA-256).
 /dist/
-# The android JNI .so copies — build-android.sh / ndk_arm64.sh stage librustdesk.so
-# + libc++_shared.so into jniLibs at build time (mkdir -p'd, never committed).
+# scripts/build puts librustdesk.so and libc++_shared.so here for Gradle, in its own copy of the source.
 /flutter/android/app/src/main/jniLibs/
 # Private VM/build lifecycle state and retained evidence, separate from input caches.
 /.harness-state/

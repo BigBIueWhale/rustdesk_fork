@@ -25,13 +25,17 @@ struct Failure {
 
 fn short(text: &str) -> String { text.chars().take(150).collect() }
 
+/// The most that a list may have. It has to fit into an error message, however many files there are.
+const LIST: usize = 2048;
+
 impl Report {
     pub(super) fn add(&mut self, file_num: i32, name: &str, reason: &str) {
-        let failure = Failure { file_num, name: short(name), reason: short(reason) };
+        // Without a name, it is a list of the sender.
+        let reason = if name.is_empty() { reason.chars().take(LIST).collect() } else { short(reason) };
+        let failure = Failure { file_num, name: short(name), reason };
         // A file that is tried again after a lost connection fails again.
         if self.failures.iter().any(|known| known.name == failure.name && known.reason == failure.reason) { return; }
-        // The text has to fit into an error message, however many files there are.
-        if self.length > 2048 {
+        if self.length > LIST {
             self.more += 1;
             return;
         }
@@ -74,15 +78,19 @@ impl Report {
         self.renamed.push_str(&saved.renamed);
     }
 
+    /// The files and the reasons, without an introduction.
+    pub(super) fn list(&self) -> Option<String> {
+        if self.failures.is_empty() { return None; }
+        let failures: Vec<_> = self.failures.iter().map(|failure| {
+            if failure.name.is_empty() { failure.reason.clone() } else { format!("{}: {}", failure.name, failure.reason) }
+        }).collect();
+        let more = if self.more > 0 { format!("; and {} more", self.more) } else { String::new() };
+        Some(format!("{}{more}", failures.join("; ")))
+    }
+
     pub(super) fn message(&self) -> Option<String> {
         let mut parts = Vec::new();
-        if !self.failures.is_empty() {
-            let failures: Vec<_> = self.failures.iter().map(|failure| {
-                if failure.name.is_empty() { failure.reason.clone() } else { format!("{}: {}", failure.name, failure.reason) }
-            }).collect();
-            let more = if self.more > 0 { format!("; and {} more", self.more) } else { String::new() };
-            parts.push(format!("not transferred: {}{more}", failures.join("; ")));
-        }
+        if let Some(list) = self.list() { parts.push(format!("not transferred: {list}")); }
         if !self.renamed.is_empty() {
             parts.push(format!("saved under another name, because another file has got the name meanwhile: {}",
                 self.renamed));
@@ -129,5 +137,24 @@ impl Recent {
     pub(super) fn first(&self) -> Option<&(i32, String)> {
         if self.0.len() < Self::FILES { return None; }
         self.0.front()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_of_the_sender_is_kept_whole_and_introduced_once() {
+        let mut sender = Report::default();
+        for file in 0..20 { sender.add(-1, &format!("folder/pipe {file}"), "it is a device, a pipe or a socket"); }
+        let mut receiver = Report::default();
+        receiver.add(-1, "", &sender.list().unwrap());
+        receiver.add(3, "a:b", "the file name is not allowed on this drive");
+        let message = receiver.message().unwrap();
+        assert!(message.starts_with("not transferred: folder/pipe 0: it is"));
+        assert_eq!(message.matches("not transferred").count(), 1);
+        assert!(message.contains("folder/pipe 19: ") && message.ends_with("a:b: the file name is not allowed on this drive"));
+        assert_eq!((Report::default().list(), Report::default().message()), (None, None));
     }
 }

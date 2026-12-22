@@ -2117,18 +2117,6 @@ pub async fn start_ipc<T: InvokeUiCM>(cm: ConnectionManager<T>) {
                             log::warn!("Rejected unauthorized _cm IPC peer");
                             continue;
                         }
-                        #[cfg(any(
-                            target_os = "linux",
-                            target_os = "macos",
-                            target_os = "windows"
-                        ))]
-                        if let Err(err) = ipc::answer_cm_endpoint_challenge(&mut stream).await {
-                            log::warn!(
-                                "Rejected _cm IPC peer without launch-bound endpoint proof: {}",
-                                err
-                            );
-                            continue;
-                        }
                         tokio::spawn(ipc_task(stream, cm.clone()));
                     }
                     Err(err) => {

@@ -337,7 +337,7 @@ if [ "$generated_password" -eq 1 ]; then
     warn "created the matching random password at $PASS_FILE — back it up; losing it loses the Android identity"
 fi
 if [ "$OUT_JKS" = "$DEFAULT_ANDROID_KEYSTORE" ] && [ "$PASS_FILE" = "$DEFAULT_ANDROID_KEYSTORE_PASS_FILE" ]; then
-    log "The identity is at the default protected location used by build-android.sh."
+    log "The identity is at the default protected location."
 else
     log "For release builds, set ANDROID_KEYSTORE='$OUT_JKS' and ANDROID_KEYSTORE_PASS_FILE='$PASS_FILE'."
 fi

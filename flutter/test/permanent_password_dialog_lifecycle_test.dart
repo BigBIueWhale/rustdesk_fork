@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/permanent_password_dialog.dart';
 import 'package:flutter_hbb/generated_bridge.dart' show PasswordMutationOutcome;
 import 'package:flutter_test/flutter_test.dart';
@@ -172,6 +173,33 @@ void main() {
     await tester.tap(find.text('OK'));
     await tester.pump();
     expect(writes, ['violet anchor tulip']);
+  });
+
+  testWidgets('Enter submits after Tab, but on a button it belongs to the button',
+      (tester) async {
+    final writes = <String>[];
+    await tester.pumpWidget(_harness(
+      writePassword: (password) async {
+        writes.add(password);
+        return PasswordMutationOutcome.Failed;
+      },
+      mutationCoordinator: PermanentPasswordMutationCoordinator(),
+      close: () {},
+    ));
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'sunflowers walk to town');
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    await tester.enterText(fields.at(1), 'sunflowers walk to town');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(writes, ['sunflowers walk to town']);
+
+    Focus.of(tester.element(find.text('Cancel'))).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(writes, hasLength(1));
   });
 
   testWidgets('retired dialog ignores its outstanding completion',

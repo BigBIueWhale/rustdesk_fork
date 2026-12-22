@@ -3782,6 +3782,7 @@ struct InputWorkerCleanup {
 struct InputBlockState {
     owners: HashSet<i32>,
     applied: bool,
+    released_at: Option<Instant>,
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -3789,6 +3790,10 @@ struct InputBlockState {
 struct InputBlockOwnerRegistry {
     state: StdMutex<InputBlockState>,
 }
+
+/// Ctrl+Alt+Del lifts a block on Windows. The person at the machine then has this long to end privacy
+/// mode before the peer can block again, because the peer must first release its own block.
+const NO_NEW_INPUT_BLOCK_FOR: Duration = Duration::from_secs(15);
 
 #[cfg(target_os = "windows")]
 fn apply_block_input(blocked: bool) -> (bool, String) {
@@ -3807,6 +3812,16 @@ fn apply_block_input(blocked: bool) -> (bool, String) {
 impl InputBlockOwnerRegistry {
     fn set(&self, conn_id: i32, blocked: bool) -> (bool, String) {
         self.set_with(conn_id, blocked, apply_block_input)
+    }
+
+    fn was_released_within(&self, time: Duration) -> bool {
+        let state = match self.state.lock() {
+            Ok(state) => state,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        state
+            .released_at
+            .map_or(false, |released_at| released_at.elapsed() < time)
     }
 
     fn set_with(
@@ -3841,6 +3856,7 @@ impl InputBlockOwnerRegistry {
             let result = apply(false);
             if result.0 {
                 state.applied = false;
+                state.released_at = Some(Instant::now());
             }
             return result;
         }
@@ -4771,6 +4787,19 @@ mod desktop_input_queue_tests {
                 .0
         );
         assert_eq!(*transitions.lock().unwrap(), vec![true, false]);
+    }
+
+    #[test]
+    fn desktop_block_input_remembers_only_a_real_release() {
+        let registry = InputBlockOwnerRegistry::default();
+        let hour = Duration::from_secs(3_600);
+        assert!(registry.set_with(1, true, |_| (true, String::new())).0);
+        assert!(!registry.was_released_within(hour));
+        assert!(!registry.set_with(1, false, |_| (false, String::new())).0);
+        assert!(!registry.was_released_within(hour));
+        assert!(registry.set_with(1, false, |_| (true, String::new())).0);
+        assert!(registry.was_released_within(hour));
+        assert!(!registry.was_released_within(Duration::ZERO));
     }
 
     #[test]
@@ -7090,30 +7119,6 @@ impl Connection {
                                 }
                             }
                         }
-                        #[cfg(target_os = "windows")]
-                        ipc::Data::PrivacyModeState((state, impl_key)) => {
-                            let msg_out = match state {
-                                privacy_mode::PrivacyModeState::OffSucceeded => {
-                                    crate::common::make_privacy_mode_msg(
-                                        back_notification::PrivacyModeState::PrvOffSucceeded,
-                                        impl_key,
-                                    )
-                                }
-                                privacy_mode::PrivacyModeState::OffByPeer => {
-                                    crate::common::make_privacy_mode_msg(
-                                        back_notification::PrivacyModeState::PrvOffByPeer,
-                                        impl_key,
-                                    )
-                                }
-                                privacy_mode::PrivacyModeState::OffUnknown => {
-                                     crate::common::make_privacy_mode_msg(
-                                        back_notification::PrivacyModeState::PrvOffUnknown,
-                                        impl_key,
-                                    )
-                                }
-                            };
-                            conn.send(msg_out).await;
-                        }
                         // R-X9 (slices 2-4): the CM `DataPortableService::RequestStart` ->
                         // start_portable_service handler is excised — the portable SYSTEM
                         // helper is gone. Such a message now falls through to the catch-all
@@ -7758,6 +7763,19 @@ impl Connection {
                             MessageInput::Pointer((msg, id)) => cleanup
                                 .keys
                                 .dispatch_pointer(&msg, |event| handle_owned_pointer(event, id)),
+                            MessageInput::BlockOn
+                                if cfg!(target_os = "windows")
+                                    && INPUT_BLOCK_OWNERS
+                                        .was_released_within(NO_NEW_INPUT_BLOCK_FOR) =>
+                            {
+                                Self::send_block_input_error(
+                                    &tx,
+                                    back_notification::BlockInputState::BlkOnFailed,
+                                    "Local input was released a moment ago. Try again later."
+                                        .to_owned(),
+                                );
+                                Ok(())
+                            }
                             MessageInput::BlockOn => {
                                 let (ok, msg) = INPUT_BLOCK_OWNERS.set(conn_id, true);
                                 if !ok {
@@ -8087,6 +8105,11 @@ impl Connection {
         }
         #[cfg(target_os = "windows")]
         {
+            // Only a Remote session can use the offer. A tunnel, a file transfer or a terminal neither
+            // waits for a trial nor starts one.
+            if auth_conn_type == AuthConnType::Remote {
+                privacy_mode::settle_offer().await;
+            }
             platform_additions.insert(
                 "is_installed".into(),
                 json!(crate::platform::is_installed()),
@@ -11764,7 +11787,7 @@ impl Connection {
             return;
         }
 
-        let msg_out = if !privacy_mode::is_privacy_mode_supported() {
+        let msg_out = if !privacy_mode::is_privacy_mode_requestable() {
             crate::common::make_privacy_mode_msg_with_details(
                 back_notification::PrivacyModeState::PrvNotSupported,
                 "Unsupported. 1 Multi-screen is not supported. 2 Please confirm the license is activated.".to_string(),
@@ -11792,6 +11815,10 @@ impl Connection {
                 self.cm_auth_token.clone(),
             )
             .await;
+            // Keep this order. First take the backend's name, because a failure below ends privacy mode
+            // and the name with it. Then check the capture. Only after that may anything happen to the
+            // other viewers, because a failed check takes privacy mode back. The report comes last.
+            let impl_key = privacy_mode::chosen_impl_key(impl_key);
             match turn_on_res {
                 Some(Ok(res)) => {
                     if res {
@@ -11847,7 +11874,7 @@ impl Connection {
                         );
                     }
                     crate::common::make_privacy_mode_msg_with_details(
-                        back_notification::PrivacyModeState::PrvOnFailed,
+                        privacy_mode::state_of_failed_request(&e),
                         e.to_string(),
                         impl_key,
                     )

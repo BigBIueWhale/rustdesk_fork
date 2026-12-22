@@ -75,7 +75,7 @@ def certificate(apk: pathlib.Path, apksigner: pathlib.Path, stable: str) -> str:
             "verify",
             "-Werr",
             "--min-sdk-version",
-            "24",
+            "30",
             "--print-certs",
             str(apk),
         ]
@@ -113,7 +113,7 @@ def manifest(apk: pathlib.Path, aapt2: pathlib.Path) -> None:
     launchable = [
         line for line in output.splitlines() if line.startswith("launchable-activity:")
     ]
-    if len(launchable) != 1 or f"name='{PACKAGE}.MainActivity'" not in launchable[0]:
+    if len(launchable) != 1 or f"name='{PACKAGE}.LaunchActivity'" not in launchable[0]:
         fail("runtime-test APK launcher activity differs")
 
 

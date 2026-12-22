@@ -108,6 +108,8 @@ These limits come from the former releases, and end when that computer is update
 - **Windows: `rustdesk-setup.exe` installs.** The former one also ran the program without installing it when you just opened it. That is gone for now.
 - **Linux without a desktop and without a login screen,** for example after a failed update of a graphics driver: after 30 seconds the terminal and
   the files are there, with the rights of **root**.
+- **A sleeping computer can be woken:** "Wake up" in its menu, through another of your computers that is awake there. Both need the new version, and
+  you have to have been connected to the sleeping one with it before. [How to set it up](WAKE-ON-LAN.md).
 - **The port can be chosen:** `rustdesk --port`, or *Security* in the settings. The former one stays open until you have come in by the new one.
 - **Copied folders** now bring what their links lead to, wherever that is, so they can be larger than you expect. What cannot be read is named at the end.
 - **Names that a drive refuses,** such as `12:30.log` on a USB stick, are adapted, and the job list says so.

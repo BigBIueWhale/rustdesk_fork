@@ -857,7 +857,8 @@ def main():
                                  'linux-service-receiver', 'linux-flutter-build', 'linux-flutter-replay', 'installer-package',
                                  'linux-flutter-engine-prepare', 'linux-flutter-engine-build',
                                  'android-storage-key', 'android-app', 'android-replay', 'linux-flutter-suspend', 'media-kernel-tests', 'media-nokhwa',
-                                 'debian-package-tests', 'protobuf-parser', 'tcp-key-transition'),
+                                 'debian-package-tests', 'protobuf-parser', 'tcp-key-transition',
+                                 'gradle-discovery', 'engine-sources'),
                         default='standard')
     parser.add_argument('--slot-fd', type=int)
     parser.add_argument('--root-fd', type=int)

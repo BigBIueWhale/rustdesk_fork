@@ -1342,6 +1342,8 @@ for profile, memory, scratch, overlay in (
         ('clipboard-response', 2048, 6, 4),
         ('debian-package-tests', 2048, 6, 4),
         ('xrandr-acquisition', 4096, 6, 4),
+        ('gradle-discovery', 6144, 18, 16),
+        ('engine-sources', 4096, 16, 14),
         ('authority-smoke', 2048, 4, 1),
         ('fixed-archive-tests', 2048, 4, 1),
         ('media-kernel-tests', 2048, 4, 3),
@@ -1371,6 +1373,8 @@ for profile, memory in (('ledger-token-count', 2049), ('ledger-token-count', 409
                         ('android-replay', 18431), ('android-replay', 24576),
                         ('linux-resolution-lifetime', 2047), ('linux-resolution-lifetime', 4096),
                         ('xrandr-acquisition', 2048), ('xrandr-acquisition', 8192),
+                        ('gradle-discovery', 4096), ('gradle-discovery', 8192),
+                        ('engine-sources', 2048), ('engine-sources', 6144),
                         ('linux-service-receiver', 4095), ('linux-service-receiver', 8192),
                         ('authority-smoke', 2047), ('authority-smoke', 4096),
                         ('fixed-archive-tests', 2047), ('fixed-archive-tests', 4096),
@@ -1453,6 +1457,17 @@ if mount.exists() or mount.parent.exists():
     raise SystemExit('a refused operation created the storage path')
 print(f'VM_TRANSIENT_ABSENT_STORAGE=pass operations={len(operations)} mount=absent created=none')
 shell = Path(sys.argv[2])
+# Every profile that a launcher can select must get past the command line of the helper.
+profiles = set(re.findall(r'\bVM_STORAGE_PROFILE=([a-z][a-z0-9-]*)', shell.read_text()))
+if len(profiles) < 40:
+    raise SystemExit('VM storage profile inventory differs')
+for profile in sorted(profiles):
+    cli = subprocess.run([sys.executable, '-B', '-I', '-S', sys.argv[1], 'locate',
+                          '--memory-mib', '2048', '--storage-profile', profile],
+                         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+    if cli.returncode != 1 or f'ValueError: VM refused: {mount} is not mounted;' not in cli.stderr:
+        raise SystemExit(f'the storage helper does not know the profile {profile}: {cli.stderr[:4096]}')
+print(f'VM_TRANSIENT_PROFILE_NAMES=pass selected={len(profiles)} parser=accepted')
 modes = set()
 for caller in ('smoke-verifier-vm-authority.sh', 'online-fetch-vm.sh'):
     modes.update(re.findall(r'\bMODE=([a-z][a-z0-9-]*)', shell.with_name(caller).read_text()))
@@ -1485,6 +1500,9 @@ cases.extend([('hbb-common-fs', {'HBB_LOGIND_NATIVE': '1'}, 'linux-logind'),
               ('x11-display-tests', {'X11_KEY_INPUT_ONLY': '1'}, 'x11-key-input'),
               ('x11-display-tests', {'X11_FOCUS_ONLY': '1'}, 'x11-focus'),
               ('host-network-tests', {'X11_KEY_INPUT_ONLY': '1'}, 'standard'),
+              ('transaction', {'REQUEST': '--maintenance-stage-xrandr-runtime-candidate'}, 'xrandr-acquisition'),
+              ('transaction', {'REQUEST': '--maintenance-discover-gradle-dependencies'}, 'gradle-discovery'),
+              ('transaction', {'REQUEST': '--maintenance-stage-next-engine-sources'}, 'engine-sources'),
               ('flutter-model-tests', {'FLUTTER_TEST_PROFILE': 'hold-drag'}, 'flutter-credential-dialog'),
               ('flutter-model-tests', {'FLUTTER_TEST_PROFILE': 'combo-box'}, 'flutter-credential-dialog'),
               ('flutter-model-tests', {'FLUTTER_TEST_PROFILE': 'image-quality'}, 'flutter-credential-dialog'),

@@ -1,9 +1,14 @@
 //! The keyboard grab of the Linux viewer.
 //!
-//! While the pointer is in a remote picture, all keys belong to that session, also those that the
-//! window manager would take. A window only writes down which session that is and never waits.
-//! One thread does everything else: it owns the X11 connection that holds the grab, reads the
-//! keys and sends them, so none of these steps can overtake another.
+//! While the pointer is in a remote picture and its window has the focus, all keys belong to that
+//! session, also those that the window manager would take. A window only writes down where the
+//! pointer is and never waits. One thread does everything else: it owns the X11 connection that
+//! holds the grab, reads the keys and sends them, so none of these steps can overtake another.
+//!
+//! The pointer alone is not enough. An editor or a password dialog can open beside it and get the
+//! focus, and what is typed then is meant for that window. The X11 server reports a change of the
+//! focus before the keys that follow it. The thread ends the grab at that report and drops every
+//! key that was typed until then, and it asks for the focus again before each key that it sends.
 //!
 //! Every change has its own generation. The thread compares it again right before it sends a
 //! key, so a key that is typed after the pointer left never reaches the session that it left.
@@ -28,11 +33,15 @@ use x11rb_listener::{
     connection::Connection,
     protocol::{
         xinput::{self, ConnectionExt as _, XIEventMask},
-        xproto::{ConnectionExt, GrabMode, GrabStatus, Window},
+        xproto::{
+            ChangeWindowAttributesAux, ConnectionExt, EventMask, GrabMode, GrabStatus, InputFocus,
+            NotifyMode, Window,
+        },
         Event as X11Event,
     },
+    errors::ReplyError,
     rust_connection::RustConnection,
-    CURRENT_TIME,
+    CURRENT_TIME, NONE,
 };
 
 #[cfg(test)]
@@ -52,6 +61,9 @@ const PRESS_REPORT: Duration = Duration::from_millis(200);
 /// How long a press outside the pictures can still correct a window that reports an older one.
 /// [`event_time`] can only be compared within half an hour.
 const PRESS_MEMORY: Duration = Duration::from_secs(60);
+/// How often to look whether the window under a resting pointer has got the focus. Its arrival is
+/// reported at once; this is for what no report covers, such as a pointer that has moved on.
+const FOCUS_RETRY: Duration = Duration::from_millis(250);
 
 #[derive(Default)]
 struct Wanted {
@@ -201,6 +213,8 @@ enum Input {
     Key(Event),
     /// A button or a finger went down anywhere on the desktop, at this [`event_time`].
     Press(u32),
+    /// The focus has moved.
+    Focus,
 }
 
 /// The local keyboard.
@@ -209,6 +223,8 @@ trait Keyboard {
     fn grab(&mut self) -> ResultType<bool>;
     /// Gives the keyboard back and forgets the keys that were typed before that.
     fn ungrab(&mut self) -> ResultType<()>;
+    /// Whether the window under the pointer has the focus.
+    fn has_focus(&mut self) -> ResultType<bool>;
     /// What came next, if there is something.
     fn next(&mut self) -> ResultType<Option<Input>>;
     /// Waits for input, a new wish or the end of the time.
@@ -239,6 +255,8 @@ struct Grabber<'a, K, S: Sessions> {
     /// The keys that are down on the peer of `held_by`.
     held: HashMap<Key, Event>,
     held_by: Option<S::Session>,
+    /// Whether the window of the owner has the focus. `None` if that is not known any more.
+    focus: Option<bool>,
     grabbed_at: Option<Instant>,
     released_at: Option<Instant>,
     /// The pause before the next attempt, if the last one was refused.
@@ -264,6 +282,7 @@ impl<'a, K: Keyboard, S: Sessions> Grabber<'a, K, S> {
             generation: 0,
             held: HashMap::new(),
             held_by: None,
+            focus: None,
             grabbed_at: None,
             released_at: None,
             retry: None,
@@ -275,9 +294,11 @@ impl<'a, K: Keyboard, S: Sessions> Grabber<'a, K, S> {
     fn turn(&mut self) -> ResultType<()> {
         self.follow_route();
         let press_timeout = self.follow_press();
+        let focus_timeout = self.follow_focus()?;
         let grab_timeout = self.follow_grab()?;
         match self.keyboard.next()? {
-            Some(Input::Key(event)) => self.deliver(event),
+            Some(Input::Key(event)) => self.deliver(event)?,
+            Some(Input::Focus) => self.focus_moved()?,
             Some(Input::Press(time)) => {
                 let now = self.keyboard.now();
                 self.press = Some(Press {
@@ -287,8 +308,8 @@ impl<'a, K: Keyboard, S: Sessions> Grabber<'a, K, S> {
                 });
             }
             None => {
-                let timeout = press_timeout.into_iter().chain(grab_timeout).min();
-                self.keyboard.wait(timeout)?;
+                let timeouts = [press_timeout, focus_timeout, grab_timeout];
+                self.keyboard.wait(timeouts.into_iter().flatten().min())?;
             }
         }
         Ok(())
@@ -303,6 +324,7 @@ impl<'a, K: Keyboard, S: Sessions> Grabber<'a, K, S> {
             self.release_held();
             self.owner = session;
             self.generation = generation;
+            self.focus = None;
             let now = self.keyboard.now();
             let is_recent = |press: &Press| now.duration_since(press.read_at) < PRESS_MEMORY;
             // Without a pointer event the window itself says that the pointer is in its picture.
@@ -336,8 +358,39 @@ impl<'a, K: Keyboard, S: Sessions> Grabber<'a, K, S> {
         None
     }
 
+    /// Learns whether the owner has the focus. Returns when to look again without a report.
+    fn follow_focus(&mut self) -> ResultType<Option<Duration>> {
+        if self.owner.is_none() || self.focus == Some(true) {
+            return Ok(None);
+        }
+        self.focus = Some(self.keyboard.has_focus()?);
+        Ok((self.focus == Some(false)).then_some(FOCUS_RETRY))
+    }
+
+    /// Whatever is typed from now on may be meant for another window, so this does not wait for
+    /// anything. A window that still has the focus gets the keyboard again in the next turn.
+    fn focus_moved(&mut self) -> ResultType<()> {
+        self.focus = None;
+        self.release_held();
+        self.release_grab()
+    }
+
+    fn release_grab(&mut self) -> ResultType<()> {
+        if self.grabbed_at.take().is_some() {
+            self.keyboard.ungrab()?;
+            self.released_at = Some(self.keyboard.now());
+            log::debug!("[grab] released");
+        }
+        Ok(())
+    }
+
     /// Makes the grab match the owner. Returns when to look again without a new wish.
     fn follow_grab(&mut self) -> ResultType<Option<Duration>> {
+        if self.owner.is_some() && self.focus == Some(false) {
+            self.release_held();
+            self.release_grab()?;
+            return Ok(None);
+        }
         match (self.owner, self.grabbed_at) {
             (Some(owner), None) => {
                 if self.keyboard.grab()? {
@@ -362,10 +415,7 @@ impl<'a, K: Keyboard, S: Sessions> Grabber<'a, K, S> {
                 if is_loop && grabbed_for < LOOP_BRAKE {
                     return Ok(Some(LOOP_BRAKE - grabbed_for));
                 }
-                self.keyboard.ungrab()?;
-                log::debug!("[grab] released");
-                self.grabbed_at = None;
-                self.released_at = Some(now);
+                self.release_grab()?;
                 Ok(None)
             }
             (Some(_), Some(_)) => Ok(None),
@@ -377,37 +427,40 @@ impl<'a, K: Keyboard, S: Sessions> Grabber<'a, K, S> {
     }
 
     /// Sends a key to the session that has the keyboard at this moment, or to nobody.
-    fn deliver(&mut self, event: Event) {
+    fn deliver(&mut self, event: Event) -> ResultType<()> {
         let (key, is_press) = match event.event_type {
             EventType::KeyPress(key) => (key, true),
             EventType::KeyRelease(key) => (key, false),
-            _ => return,
+            _ => return Ok(()),
         };
         if let Key::Unknown(_) = key {
             log::error!("Unsupported key from keyboard capture");
-            return;
+            return Ok(());
         }
         loop {
             self.follow_route();
             let Some(owner) = self.owner else {
-                return;
+                return Ok(());
             };
+            if is_press && !self.keyboard.has_focus()? {
+                return self.focus_moved();
+            }
             let Some(session) = self.sessions.find(owner) else {
                 self.route.revoke(self.generation);
                 continue;
             };
             if self.sessions.intercept(owner, key, is_press) {
-                return;
+                return Ok(());
             }
             // The key went down somewhere else.
             if !is_press && !self.held.contains_key(&key) {
-                return;
+                return Ok(());
             }
             let messages = match self.sessions.encode(&session, &event) {
                 Ok(messages) => messages,
                 Err(error) => {
                     log::error!("Could not construct keyboard event: {error}");
-                    return;
+                    return Ok(());
                 }
             };
             if self.route.wanted().1 != self.generation {
@@ -422,7 +475,7 @@ impl<'a, K: Keyboard, S: Sessions> Grabber<'a, K, S> {
             } else {
                 self.held.remove(&key);
             }
-            return;
+            return Ok(());
         }
     }
 
@@ -456,6 +509,8 @@ struct X11Keyboard<'a, T> {
     translate: T,
     /// A press that was read while the keyboard was given back.
     press: Option<u32>,
+    /// The focused window that reports when it loses the focus.
+    focus: Window,
 }
 
 impl<'a, T: FnMut(u8, bool) -> Event> X11Keyboard<'a, T> {
@@ -474,13 +529,47 @@ impl<'a, T: FnMut(u8, bool) -> Event> X11Keyboard<'a, T> {
         if let Err(error) = watch_presses(&connection, root) {
             log::warn!("A touch outside a picture will not give the keyboard back: {error}");
         }
+        // The root window reports when the focus goes to no window at all, or comes from there.
+        watch_focus(&connection, root)?;
         Ok(Self {
             route,
             connection,
             root,
             translate,
             press: None,
+            focus: root,
         })
+    }
+
+    /// The focused window. From now on it reports when it loses the focus.
+    fn focused_window(&mut self) -> ResultType<Window> {
+        loop {
+            let focus = self.connection.get_input_focus()?.reply()?.focus;
+            // The focus can move before the window is watched, so ask again afterwards.
+            if focus == self.focus {
+                return Ok(focus);
+            }
+            if focus > u32::from(InputFocus::POINTER_ROOT) && focus != self.root {
+                watch_focus(&self.connection, focus)?;
+            }
+            self.focus = focus;
+        }
+    }
+
+    /// The child of the root window that contains a window: its frame, if it has one.
+    fn top_level(&self, mut window: Window) -> ResultType<Option<Window>> {
+        loop {
+            let parent = match self.connection.query_tree(window)?.reply() {
+                Ok(tree) => tree.parent,
+                // The window has just gone.
+                Err(ReplyError::X11Error(_)) => return Ok(None),
+                Err(error) => return Err(error.into()),
+            };
+            if parent == self.root || parent == NONE {
+                return Ok((parent == self.root).then_some(window));
+            }
+            window = parent;
+        }
     }
 
     fn read(&mut self) -> ResultType<Option<Input>> {
@@ -498,6 +587,12 @@ impl<'a, T: FnMut(u8, bool) -> Event> X11Keyboard<'a, T> {
                 }
                 X11Event::XinputRawTouchBegin(touch) => {
                     return Ok(Some(Input::Press(event_time(touch.time))))
+                }
+                // A grab moves the focus as well, but nothing else gets it then.
+                X11Event::FocusIn(event) | X11Event::FocusOut(event)
+                    if ![NotifyMode::GRAB, NotifyMode::UNGRAB].contains(&event.mode) =>
+                {
+                    return Ok(Some(Input::Focus))
                 }
                 X11Event::Error(error) => log::error!("X11 refused a keyboard request: {error:?}"),
                 _ => {}
@@ -526,6 +621,15 @@ fn watch_presses(connection: &RustConnection, root: Window) -> ResultType<()> {
     Ok(())
 }
 
+/// Asks for each change of the focus of a window. It may be gone already.
+fn watch_focus(connection: &RustConnection, window: Window) -> ResultType<()> {
+    let events = ChangeWindowAttributesAux::new().event_mask(EventMask::FOCUS_CHANGE);
+    match connection.change_window_attributes(window, &events)?.check() {
+        Ok(()) | Err(ReplyError::X11Error(_)) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 impl<T: FnMut(u8, bool) -> Event> Keyboard for X11Keyboard<'_, T> {
     fn grab(&mut self) -> ResultType<bool> {
         // The connection selects no keys, so it gets them only while it has the grab.
@@ -552,6 +656,19 @@ impl<T: FnMut(u8, bool) -> Event> Keyboard for X11Keyboard<'_, T> {
             }
         }
         Ok(())
+    }
+
+    fn has_focus(&mut self) -> ResultType<bool> {
+        let focus = self.focused_window()?;
+        // Without a window manager the focus can simply follow the pointer.
+        if focus == u32::from(InputFocus::POINTER_ROOT) {
+            return Ok(true);
+        }
+        if focus == NONE || focus == self.root {
+            return Ok(false);
+        }
+        let pointer = self.connection.query_pointer(self.root)?.reply()?;
+        Ok(pointer.child != NONE && self.top_level(focus)? == Some(pointer.child))
     }
 
     fn next(&mut self) -> ResultType<Option<Input>> {

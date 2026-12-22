@@ -60,6 +60,8 @@ enum Step {
     Pointer(u8, u32),
     /// The same for a movement with a button or finger down, which may be outside.
     Drag(u8, u32),
+    /// The focus goes to the window of a session or to another program.
+    Focus(Option<u8>),
 }
 use Step::*;
 
@@ -74,6 +76,8 @@ struct World<'a> {
     now: Instant,
     refusals: usize,
     grabbed: bool,
+    /// `None` as long as the focus follows the pointer.
+    focus: Option<Option<u8>>,
     alive: [bool; 2],
     /// Typed while grabbed and not read yet, with the step that typed it.
     typed: VecDeque<(Input, usize)>,
@@ -104,8 +108,19 @@ impl World<'_> {
             Press(time) => self.typed.push_back((Input::Press(time), self.next)),
             Pointer(session, time) => self.route.pointer(id(session), time, false),
             Drag(session, time) => self.route.pointer(id(session), time, true),
+            Focus(window) => {
+                self.focus = Some(window);
+                self.typed.push_back((Input::Focus, self.next));
+            }
         }
         self.next += 1;
+    }
+
+    /// Whether the session with the pointer has the focus as well.
+    fn is_focused(&self) -> bool {
+        let owner = self.route.wanted().0;
+        self.focus
+            .map_or(true, |window| window.map(id) == owner && owner.is_some())
     }
 
     /// A point where the thread can be overtaken.
@@ -150,6 +165,12 @@ impl Keyboard for &Shared<'_> {
         Ok(())
     }
 
+    fn has_focus(&mut self) -> ResultType<bool> {
+        let mut world = self.borrow_mut();
+        world.race();
+        Ok(world.is_focused())
+    }
+
     fn next(&mut self) -> ResultType<Option<Input>> {
         let mut world = self.borrow_mut();
         world.race();
@@ -169,11 +190,14 @@ impl Keyboard for &Shared<'_> {
             }
             if let Some(timeout) = timeout {
                 world.now += timeout;
-                return Ok(());
+                // Without the focus the thread looks again and again, but does nothing else.
+                if timeout != FOCUS_RETRY {
+                    return Ok(());
+                }
             }
             // The thread sleeps. It must have done everything that was asked of it.
-            let (owner, _) = world.route.wanted();
-            assert_eq!(world.grabbed, owner.is_some(), "{:?}", world.script);
+            let wants = world.route.wanted().0.is_some() && world.is_focused();
+            assert_eq!(world.grabbed, wants, "{:?}", world.script);
             if world.next == world.script.len() {
                 bail!("nothing is left to do");
             }
@@ -244,8 +268,22 @@ fn owners(script: &[Step]) -> Vec<Option<u8>> {
     owners
 }
 
+/// Where the focus is before each step.
+fn focuses(script: &[Step]) -> Vec<Option<Option<u8>>> {
+    let mut focus = None;
+    let mut focuses = Vec::new();
+    for step in script {
+        focuses.push(focus);
+        if let Focus(window) = step {
+            focus = Some(*window);
+        }
+    }
+    focuses
+}
+
 fn check(world: &World) {
     let owners = owners(&world.script);
+    let focuses = focuses(&world.script);
     let mut down: Vec<(u8, Key)> = Vec::new();
     for (session, key, is_press, step) in &world.sent {
         let entry = (*session, *key);
@@ -257,6 +295,13 @@ fn check(world: &World) {
             assert!(
                 owners[*step..].contains(&Some(*session)),
                 "{session} got {key:?} of step {step} in {:?}: {:?}",
+                world.script,
+                world.sent
+            );
+            // What was typed into another window stays there, even if the focus comes back.
+            assert!(
+                focuses[*step].map_or(true, |window| window == Some(*session)),
+                "{session} got {key:?} of another window in {:?}: {:?}",
                 world.script,
                 world.sent
             );
@@ -296,6 +341,7 @@ fn explore(script: &[Step], refusals: usize, end: Option<Option<u8>>) -> usize {
             now: Instant::now(),
             refusals,
             grabbed: false,
+            focus: None,
             alive: [true; 2],
             typed: VecDeque::new(),
             read: 0,
@@ -310,7 +356,10 @@ fn explore(script: &[Step], refusals: usize, end: Option<Option<u8>>) -> usize {
         if let Some(end) = end {
             assert_eq!(owner, end.map(id), "{script:?}: {:?}", world.borrow().sent);
         }
-        let expected = match owner.filter(|id| Sessions::find(&&world, *id).is_some()) {
+        let is_focused = world.borrow().is_focused();
+        let expected = match owner
+            .filter(|id| is_focused && Sessions::find(&&world, *id).is_some())
+        {
             Some(owner) => vec![(owner, true), (owner, false)],
             None => Vec::new(),
         };
@@ -391,6 +440,7 @@ fn a_short_visit_ends_at_once_but_a_loop_is_slowed_down() {
         now: Instant::now(),
         refusals: 0,
         grabbed: false,
+        focus: None,
         alive: [true; 2],
         typed: VecDeque::new(),
         read: 0,
@@ -470,20 +520,70 @@ fn a_left_alt_key_is_pressed_once_more_and_released() {
 
 const QUERY_EXTENSION: u8 = 98;
 const XINPUT: u8 = 131;
+/// The pointer rests in the picture of A while other windows get the focus.
+#[test]
+fn a_key_for_another_window_never_reaches_the_session() {
+    use Key::{ControlLeft, KeyX, KeyY};
+    let scripts: [&[Step]; 6] = [
+        // An editor opens beside the pointer.
+        &[Enter(A), Down(KeyX), Focus(None), Down(KeyY), Up(KeyX)],
+        // It closes again.
+        &[Enter(A), Focus(None), Down(KeyY), Focus(Some(A)), Down(KeyX), Up(KeyX)],
+        // The pointer crosses a window that is not in use, and the user clicks into it later.
+        &[Focus(None), Enter(A), Down(KeyY), Focus(Some(A)), Down(KeyX)],
+        // The other session has the focus, and the pointer is only passing here.
+        &[Focus(Some(B)), Enter(A), Down(KeyX), Leave(A), Enter(B), Down(KeyY)],
+        // A modifier is down when the focus goes.
+        &[Enter(A), Down(ControlLeft), Focus(Some(B)), Down(KeyX), Focus(Some(A)), Down(KeyY)],
+        // A finger touches the picture, then a dialog opens.
+        &[Press(10), Pointer(A, 10), Down(KeyX), Focus(None), Down(KeyY)],
+    ];
+    for script in scripts {
+        assert!(explore(script, 0, None) > 1);
+    }
+}
+
+const CHANGE_WINDOW_ATTRIBUTES: u8 = 2;
+const QUERY_TREE: u8 = 15;
+const QUERY_POINTER: u8 = 38;
 const GRAB: u8 = 31;
 const UNGRAB: u8 = 32;
 const GET_INPUT_FOCUS: u8 = 43;
 const ROOT: u32 = 0x123;
 
-/// An X11 server that knows only what the grab asks for.
-struct Server {
+/// The window of the session inside its frame, and an editor.
+const FRAME: u32 = 0x500;
+const WINDOW: u32 = 0x501;
+const EDITOR: u32 = 0x600;
+
+struct Wire {
     stream: UnixStream,
     sequence: u16,
+    focus: u32,
+}
+
+impl Wire {
+    fn packet(&mut self, kind: u8, detail: u8, body: &[u8]) {
+        let mut packet = [0; 32];
+        packet[0] = kind;
+        packet[1] = detail;
+        packet[2..4].copy_from_slice(&self.sequence.to_ne_bytes());
+        packet[8..8 + body.len()].copy_from_slice(body);
+        self.stream.write_all(&packet).unwrap();
+    }
+}
+
+/// An X11 server that knows only what the grab asks for. Its own thread answers.
+struct Server {
+    wire: Arc<Mutex<Wire>>,
+    /// The grab requests and releases.
+    seen: mpsc::Receiver<u8>,
+    /// The answers to the grab requests. The server hangs until there is one.
+    answers: mpsc::Sender<u8>,
 }
 
 impl Server {
-    fn accept(mut stream: UnixStream) -> Self {
-        stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    fn start(mut stream: UnixStream) -> Self {
         let mut head = [0; 12];
         stream.read_exact(&mut head).unwrap();
         let length = |at: usize| (u16::from_ne_bytes([head[at], head[at + 1]]) as usize + 3) / 4 * 4;
@@ -504,61 +604,100 @@ impl Server {
         let words = ((setup.len() - 8) / 4) as u16;
         setup[6..8].copy_from_slice(&words.to_ne_bytes());
         stream.write_all(&setup).unwrap();
-        Self {
-            stream,
+        let wire = Arc::new(Mutex::new(Wire {
+            stream: stream.try_clone().unwrap(),
             sequence: 0,
+            focus: InputFocus::POINTER_ROOT.into(),
+        }));
+        let (sees, seen) = mpsc::channel();
+        let (answers, answer) = mpsc::channel();
+        std::thread::spawn({
+            let wire = wire.clone();
+            move || Self::serve(stream, &wire, &sees, &answer)
+        });
+        Self {
+            wire,
+            seen,
+            answers,
         }
     }
 
-    fn request(&mut self) -> u8 {
+    fn serve(
+        mut stream: UnixStream,
+        wire: &Mutex<Wire>,
+        sees: &mpsc::Sender<u8>,
+        answer: &mpsc::Receiver<u8>,
+    ) {
+        let pair = |first: u32, second: u32| [first.to_ne_bytes(), second.to_ne_bytes()].concat();
         let mut head = [0; 4];
-        self.stream.read_exact(&mut head).unwrap();
-        let words = u16::from_ne_bytes([head[2], head[3]]) as usize;
-        self.stream.read_exact(&mut vec![0; words * 4 - 4]).unwrap();
-        self.sequence += 1;
-        head[0]
+        while stream.read_exact(&mut head).is_ok() {
+            let words = u16::from_ne_bytes([head[2], head[3]]) as usize;
+            let mut body = vec![0; words * 4 - 4];
+            stream.read_exact(&mut body).unwrap();
+            let mut detail = 0;
+            wire.lock().unwrap().sequence += 1;
+            if head[0] == GRAB || head[0] == UNGRAB {
+                sees.send(head[0]).unwrap();
+            }
+            if head[0] == GRAB {
+                // The test has ended when nobody can answer any more.
+                let Ok(status) = answer.recv() else { return };
+                detail = status;
+            }
+            let mut wire = wire.lock().unwrap();
+            let reply = match (head[0], head[1]) {
+                (QUERY_EXTENSION, _) => vec![1, XINPUT, 80, 160],
+                (XINPUT, 47) => vec![2, 0, 2, 0],
+                (GRAB, _) => vec![],
+                (GET_INPUT_FOCUS, _) => wire.focus.to_ne_bytes().to_vec(),
+                (QUERY_POINTER, _) => pair(ROOT, FRAME),
+                (QUERY_TREE, _) if body == WINDOW.to_ne_bytes() => pair(ROOT, FRAME),
+                (QUERY_TREE, _) => pair(ROOT, ROOT),
+                (UNGRAB | CHANGE_WINDOW_ATTRIBUTES | XINPUT, _) => continue,
+                other => panic!("unexpected request {other:?}"),
+            };
+            wire.packet(1, detail, &reply);
+        }
     }
 
-    fn packet(&mut self, kind: u8, detail: u8, body: &[u8]) {
-        let mut packet = [0; 32];
-        packet[0] = kind;
-        packet[1] = detail;
-        packet[2..4].copy_from_slice(&self.sequence.to_ne_bytes());
-        packet[8..8 + body.len()].copy_from_slice(body);
-        self.stream.write_all(&packet).unwrap();
+    fn expect(&self, request: u8) {
+        let seen = self.seen.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(seen, request);
     }
 
-    fn reply(&mut self, detail: u8) {
-        self.packet(1, detail, &[]);
+    fn key(&self, code: u8, is_press: bool) {
+        let kind = if is_press { 2 } else { 3 };
+        self.wire.lock().unwrap().packet(kind, code, &[]);
     }
 
-    fn key(&mut self, code: u8, is_press: bool) {
-        self.packet(if is_press { 2 } else { 3 }, code, &[]);
-    }
-
-    fn press(&mut self, button: u8, time: u32) {
+    fn press(&self, button: u8, time: u32) {
         let mut body = [0; 12];
         body[..2].copy_from_slice(&15u16.to_ne_bytes());
         body[4..8].copy_from_slice(&time.to_ne_bytes());
         body[8] = button;
-        self.packet(35, XINPUT, &body);
+        self.wire.lock().unwrap().packet(35, XINPUT, &body);
     }
 
-    /// The thread asks for presses.
-    fn offer_xinput(&mut self) {
-        assert_eq!(self.request(), QUERY_EXTENSION);
-        self.packet(1, 0, &[1, XINPUT, 80, 160]);
-        assert_eq!(self.request(), XINPUT);
-        self.packet(1, 0, &[2, 0, 2, 0]);
-        assert_eq!(self.request(), XINPUT);
-        assert_eq!(self.request(), GET_INPUT_FOCUS);
-        self.reply(0);
+    /// The focus goes from one window to another, and a key follows at once.
+    fn focus(&self, from: u32, to: u32, next_key: u8) {
+        const WHILE_GRABBED: u8 = 3;
+        let mut wire = self.wire.lock().unwrap();
+        wire.focus = to;
+        // The window is in the bytes 4 to 7 and the mode in byte 8.
+        let mut packet = [0; 32];
+        packet[0] = 10;
+        packet[2..4].copy_from_slice(&wire.sequence.to_ne_bytes());
+        packet[4..8].copy_from_slice(&from.to_ne_bytes());
+        packet[8] = WHILE_GRABBED;
+        wire.stream.write_all(&packet).unwrap();
+        if next_key != 0 {
+            wire.packet(2, next_key, &[]);
+        }
     }
 
-    fn ungrab(&mut self) {
-        assert_eq!(self.request(), UNGRAB);
-        assert_eq!(self.request(), GET_INPUT_FOCUS);
-        self.reply(0);
+    fn stop(self) {
+        let wire = self.wire.lock().unwrap();
+        wire.stream.shutdown(std::net::Shutdown::Both).unwrap();
     }
 }
 
@@ -612,11 +751,9 @@ impl Running {
                 while grabber.turn().is_ok() {}
             }
         });
-        let mut server = Server::accept(server);
-        server.offer_xinput();
         Self {
             route,
-            server,
+            server: Server::start(server),
             peers,
             thread,
         }
@@ -629,7 +766,7 @@ impl Running {
 
     /// The connection ends, and the thread notices it.
     fn stop(self) {
-        drop(self.server);
+        self.server.stop();
         self.thread.join().unwrap();
         assert!(self.peers.recv().is_err());
     }
@@ -639,13 +776,13 @@ impl Running {
 fn keys_follow_the_pointer_over_an_x11_connection() {
     const KEY_A: u8 = 38;
     const KEY_S: u8 = 39;
-    let mut running = Running::start();
+    let running = Running::start();
     running.route.enter(id(A));
-    assert_eq!(running.server.request(), GRAB);
     // Another program has the keyboard at first.
-    running.server.reply(1);
-    assert_eq!(running.server.request(), GRAB);
-    running.server.reply(0);
+    running.server.answers.send(1).unwrap();
+    running.server.expect(GRAB);
+    running.server.answers.send(0).unwrap();
+    running.server.expect(GRAB);
     running.server.key(KEY_A, true);
     running.expect(A, Key::KeyA, true);
 
@@ -662,17 +799,17 @@ fn keys_follow_the_pointer_over_an_x11_connection() {
     running.route.leave(id(B));
     // This key arrives after the leave and before the end of the grab.
     running.server.key(KEY_A, true);
-    running.server.ungrab();
+    running.server.expect(UNGRAB);
     running.stop();
 }
 
 #[test]
 fn a_finger_that_goes_elsewhere_gives_the_keyboard_back() {
-    let mut running = Running::start();
+    let running = Running::start();
     running.server.press(1, 50);
     running.route.pointer(id(A), event_time(50), false);
-    assert_eq!(running.server.request(), GRAB);
-    running.server.reply(0);
+    running.server.answers.send(0).unwrap();
+    running.server.expect(GRAB);
     // The picture has reported this press, so nothing happens when the time for that is over. It
     // need not report the wheel or a side button.
     running.server.press(5, 60);
@@ -682,16 +819,40 @@ fn a_finger_that_goes_elsewhere_gives_the_keyboard_back() {
     running.expect(A, Key::KeyA, true);
     running.server.press(1, 5_000_000);
     running.expect(A, Key::KeyA, false);
-    running.server.ungrab();
+    running.server.expect(UNGRAB);
+    running.stop();
+}
+
+#[test]
+fn an_editor_that_gets_the_focus_gets_the_keys() {
+    let running = Running::start();
+    running.server.wire.lock().unwrap().focus = WINDOW;
+    running.route.enter(id(A));
+    running.server.answers.send(0).unwrap();
+    running.server.expect(GRAB);
+    running.server.key(38, true);
+    running.expect(A, Key::KeyA, true);
+    // The pointer does not move. The second key is typed before the grab can end.
+    running.server.focus(WINDOW, EDITOR, 39);
+    running.expect(A, Key::KeyA, false);
+    running.server.expect(UNGRAB);
+    // The editor closes.
+    running.server.answers.send(0).unwrap();
+    running.server.focus(EDITOR, WINDOW, 0);
+    running.server.expect(GRAB);
+    running.server.key(40, true);
+    running.expect(A, Key::KeyD, true);
+    running.server.key(40, false);
+    running.expect(A, Key::KeyD, false);
     running.stop();
 }
 
 #[test]
 fn an_x11_server_that_hangs_delays_no_window() {
-    let mut running = Running::start();
+    let running = Running::start();
     running.route.enter(id(A));
     // From here on the thread waits for an answer.
-    assert_eq!(running.server.request(), GRAB);
+    running.server.expect(GRAB);
     let mut longest = Duration::ZERO;
     let started = Instant::now();
     for round in 0..10_000u32 {
@@ -710,8 +871,8 @@ fn an_x11_server_that_hangs_delays_no_window() {
     assert!(all < Duration::from_secs(2), "{all:?}");
     running.route.enter(id(B));
     running.route.leave(id(B));
-    running.server.reply(0);
+    running.server.answers.send(0).unwrap();
     running.server.key(38, true);
-    running.server.ungrab();
+    running.server.expect(UNGRAB);
     running.stop();
 }

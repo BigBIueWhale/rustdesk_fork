@@ -11,6 +11,7 @@ import android.content.SharedPreferences
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import kotlin.concurrent.thread
 
 /**
  * Brings the service back when it ended without Stop: after a crash, a kill for memory or an update of
@@ -35,6 +36,12 @@ internal object ServiceKeeper {
     private const val REPEATING_ALARM = 0
     private const val SECOND_START_ALARM = 1
     private const val ANY_PID = 0
+
+    /** Not in the preferences above, which Android opens only after the first unlocking. */
+    private const val NEW_STARTS = "new_starts"
+    private const val KEY_COUNT = "count"
+    private const val MOST_NEW_STARTS = 6
+    private const val FIRST_NEW_START_MILLIS = 5_000L
 
     /**
      * Whether the service belongs on this phone: it ran before, and no person has stopped it since.
@@ -104,6 +111,52 @@ internal object ServiceKeeper {
             Log.e(TAG, "Could not check how the service ended", e)
         }
     }
+
+    /**
+     * The key store of the phone fails, and without it nobody can connect. If the service belongs on this
+     * phone, this ends the process, and an alarm starts the next one, after pauses of 5 seconds to 3 minutes.
+     * After [MOST_NEW_STARTS] in a row it returns, so that a person can open the app in any case. From then on
+     * this process looks from time to time whether the key store [works] again.
+     */
+    fun keyStoreFails(context: Context, works: () -> Boolean) {
+        startAnew(context)
+        thread(name = "key store", isDaemon = true) {
+            do {
+                Thread.sleep(INTERVAL_MILLIS)
+            } while (!works())
+            keyStoreWorks(context)
+            startAnew(context)
+        }
+    }
+
+    fun keyStoreWorks(context: Context) {
+        if (newStarts(context).contains(KEY_COUNT)) {
+            newStarts(context).edit().remove(KEY_COUNT).commit()
+        }
+    }
+
+    private fun startAnew(context: Context) {
+        val count = newStarts(context).getInt(KEY_COUNT, 0)
+        try {
+            if (count >= MOST_NEW_STARTS || !comesBack(context)) {
+                return
+            }
+            newStarts(context).edit().putInt(KEY_COUNT, count + 1).commit()
+            context.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                SystemClock.elapsedRealtime() + (FIRST_NEW_START_MILLIS shl count),
+                alarm(context, SECOND_START_ALARM),
+            )
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "Could not prepare the next start", e)
+            return
+        }
+        Log.w(TAG, "The key store fails. The app starts anew")
+        Process.killProcess(Process.myPid())
+    }
+
+    private fun newStarts(context: Context): SharedPreferences =
+        context.createDeviceProtectedStorageContext().getSharedPreferences(NEW_STARTS, Context.MODE_PRIVATE)
 
     /** Whether the service was running when the last process or the phone ended. */
     private fun comesBack(context: Context): Boolean {

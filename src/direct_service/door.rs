@@ -14,7 +14,7 @@
 //!
 //! When an administrator chooses another port, the new one is opened first and stored then, so a port
 //! that does not open changes nothing. The former one stays open too, by the same rules, until
-//! somebody has proved the password on the new one from another computer: a firewall or a router may
+//! somebody has proved the password on the new one from the internet: a firewall or a router may
 //! block that, and the owner can be far away (`Config::public_ports`).
 //!
 //! A server without a service holds its port in the same way.

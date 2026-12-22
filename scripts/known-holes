@@ -34,6 +34,7 @@ COPIES = [
     ("libs/arboard", "crates.io", "arboard", "3.4.0"),
     ("libs/enigo", "crates.io", "enigo", "0.0.14"),
     ("libs/libsodium-sys", "crates.io", "libsodium-sys", "0.2.7"),
+    ("libs/mio", "crates.io", "mio", "1.0.3"),
     ("libs/nokhwa-bindings-linux", "crates.io", "nokhwa-bindings-linux", "0.1.1"),
     ("libs/portable_pty", "crates.io", "portable-pty", "0.8.1"),
     ("libs/protobuf", "crates.io", "protobuf", "3.7.2"),

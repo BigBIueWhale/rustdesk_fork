@@ -1,4 +1,5 @@
-use super::session_type_tests::connection;
+use super::session_type_tests::{connection, next_message};
+use hbb_common::tcp::FramedStream;
 use super::*;
 use crate::server::{audio_service, EmptyExtraFieldService, ServerPtr};
 
@@ -25,7 +26,15 @@ fn hears_the_microphone(id: i32) -> bool {
 }
 
 async fn session(server: &ServerPtr, id: i32, conn_type: AuthConnType) -> Connection {
-    let (mut conn, mailboxes, _peer) = connection(id).await;
+    session_and_peer(server, id, conn_type).await.0
+}
+
+async fn session_and_peer(
+    server: &ServerPtr,
+    id: i32,
+    conn_type: AuthConnType,
+) -> (Connection, FramedStream) {
+    let (mut conn, mailboxes, peer) = connection(id).await;
     // The connection manager and the peer are not part of this test.
     drop(mailboxes);
     conn.authorized = true;
@@ -33,7 +42,7 @@ async fn session(server: &ServerPtr, id: i32, conn_type: AuthConnType) -> Connec
     conn.enter_registry(raii::AuthedConnID::published_for_test(id, conn_type));
     conn.confine_capabilities_to_conn_type(conn_type);
     conn.update_audio_subscriptions();
-    conn
+    (conn, peer)
 }
 
 async fn answer_call(conn: &mut Connection, accepted: bool) {
@@ -114,6 +123,33 @@ async fn a_call_gives_up_the_microphone_before_anything_that_can_wait() {
     assert!(hears_the_microphone(id));
     caller.on_close("test", false).await;
     assert!(!hears_the_microphone(id));
+}
+
+/// The window in which a person could hang up is gone.
+#[tokio::test]
+async fn a_call_ends_with_the_connection_manager() {
+    let server = server();
+    let id = 6_200_004;
+    let (mut caller, mut peer) = session_and_peer(&server, id, AuthConnType::Remote).await;
+
+    caller.on_cm_lost().await;
+    assert!(next_message(&mut peer).await.is_none(), "there was no call");
+
+    answer_call(&mut caller, true).await;
+    assert!(next_message(&mut peer).await.unwrap().voice_call_response().accepted);
+    assert!(hears_the_microphone(id));
+    caller.on_cm_lost().await;
+    assert!(!hears_the_microphone(id) && hears_system_sound(&server, id));
+    let end = next_message(&mut peer).await.unwrap();
+    assert!(end.has_voice_call_request() && !end.voice_call_request().is_connect);
+
+    // It rings, and nobody can answer it.
+    caller.voice_call_request_timestamp = NonZeroI64::new(2);
+    caller.voice_call_id = 2;
+    caller.on_cm_lost().await;
+    let answer = next_message(&mut peer).await.unwrap();
+    assert!(answer.has_voice_call_response() && !answer.voice_call_response().accepted);
+    assert!(caller.voice_call_request_timestamp.is_none() && !hears_the_microphone(id));
 }
 
 fn call_request(id: i64) -> Message {

@@ -115,8 +115,16 @@ pub(super) mod desktop {
         })
     }
 
+    async fn belongs_to_service() -> bool {
+        #[cfg(target_os = "linux")]
+        if ipc::own_server::stands_in().await {
+            return false;
+        }
+        crate::platform::is_installed()
+    }
+
     async fn read() -> ResultType<IncomingRecordingSetting> {
-        if crate::platform::is_installed() {
+        if belongs_to_service().await {
             #[cfg(target_os = "linux")]
             { return ipc::recording_policy::client_setting().await; }
             #[cfg(not(target_os = "linux"))]
@@ -127,7 +135,7 @@ pub(super) mod desktop {
 
     async fn change(enabled: bool) -> RecordingSettingChange {
         // Select ownership before testing whether the owner is available.
-        if crate::platform::is_installed() {
+        if belongs_to_service().await {
             #[cfg(target_os = "linux")]
             { return ipc::recording_policy::client_change(enabled).await; }
             #[cfg(not(target_os = "linux"))]

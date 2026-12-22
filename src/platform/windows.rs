@@ -2644,10 +2644,8 @@ impl WindowsServerChild {
         stop_latched: &AtomicBool,
         status_transition: &Mutex<()>,
     ) {
-        if let Some(port) = self.tree.as_ref().and_then(|tree| tree.page.take_login()) {
-            if let Err(err) = Config::confirm_public_port(port) {
-                log::error!("The former public port stays open: {err}");
-            }
+        for (port, family) in self.tree.iter().flat_map(|tree| tree.page.take_logins()) {
+            crate::direct_service::confirm_public_port(port, family);
         }
         let mut tried = self.door.ports();
         let reserved = &mut self.reserved;
@@ -3474,8 +3472,10 @@ fn windows_whiteboard_launch_environment(postfix: &str) -> Vec<(OsString, OsStri
 fn windows_connection_manager_launch_environment(
     parent: ipc::WindowsProcessIdentityKey,
     parent_handle: Option<HANDLE>,
+    endpoint: &str,
 ) -> ResultType<Vec<(OsString, OsString)>> {
     let mut environment = vec![
+        (OsString::from(crate::common::CM_ENDPOINT_ENV), OsString::from(endpoint)),
         (
             OsString::from(crate::common::CM_LAUNCH_PARENT_ENV),
             OsString::from(parent.pid.to_string()),
@@ -3547,11 +3547,15 @@ mod process_launch_tests {
 
         let parent_identity = ipc::current_windows_process_identity_key().unwrap();
         let environment =
-            windows_connection_manager_launch_environment(parent_identity, None)
+            windows_connection_manager_launch_environment(parent_identity, None, "_cm_1")
                 .unwrap();
         assert_eq!(
             environment,
             vec![
+                (
+                    OsString::from(crate::common::CM_ENDPOINT_ENV),
+                    OsString::from("_cm_1"),
+                ),
                 (
                     OsString::from(crate::common::CM_LAUNCH_PARENT_ENV),
                     OsString::from(parent_identity.pid.to_string()),
@@ -3570,6 +3574,7 @@ mod process_launch_tests {
         let inherited_environment = windows_connection_manager_launch_environment(
             parent_identity,
             Some(inherited_parent),
+            "_cm_1",
         )
         .unwrap();
         assert_eq!(
@@ -3604,16 +3609,22 @@ struct WindowsLaunchedProcess {
 }
 
 struct WindowsConnectionManagerProcessHandle {
-    _job: ServiceOwnedWindowsHandle,
+    job: ServiceOwnedWindowsHandle,
     process: ServiceOwnedWindowsHandle,
 }
 
 pub(crate) struct WindowsConnectionManagerProcess {
     handle: WindowsConnectionManagerProcessHandle,
     identity: ipc::WindowsProcessIdentityKey,
+    endpoint: String,
 }
 
 impl WindowsConnectionManagerProcess {
+    /// The name of its pipe.
+    pub(crate) fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
     pub(crate) fn identity(&self) -> ipc::WindowsProcessIdentityKey {
         self.identity
     }
@@ -3632,6 +3643,13 @@ impl WindowsConnectionManagerProcess {
                 self.identity.pid
             ),
         }
+    }
+
+    pub(crate) fn end(&mut self) -> ResultType<()> {
+        if unsafe { TerminateJobObject(self.handle.job.raw(), 1) } == FALSE {
+            return Err(io::Error::last_os_error().into());
+        }
+        Ok(())
     }
 }
 
@@ -3830,11 +3848,13 @@ pub(crate) fn run_connection_manager_user_helper() -> ResultType<WindowsConnecti
     } else {
         None
     };
+    let endpoint = ipc::new_windows_cm_endpoint();
     let envs = windows_connection_manager_launch_environment(
         parent,
         inherited_parent
             .as_ref()
             .map(ServiceOwnedWindowsHandle::raw),
+        &endpoint,
     )
     .map_err(|err| {
         anyhow!("Failed to prepare the Windows connection-manager launch proof: {err:#}")
@@ -3905,8 +3925,9 @@ pub(crate) fn run_connection_manager_user_helper() -> ResultType<WindowsConnecti
         ServiceOwnedWindowsHandle::new(launched.process, "connection-manager child process")?;
     let identity = windows_process_identity(launched.process_id, process.raw())?;
     Ok(WindowsConnectionManagerProcess {
-        handle: WindowsConnectionManagerProcessHandle { _job: job, process },
+        handle: WindowsConnectionManagerProcessHandle { job, process },
         identity,
+        endpoint,
     })
 }
 

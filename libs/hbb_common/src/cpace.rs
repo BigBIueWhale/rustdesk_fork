@@ -31,7 +31,10 @@ use pake::{
 };
 use protobuf::Message as _;
 use sodiumoxide::crypto::secretbox::{self, Key, Nonce};
-use std::time::{Duration, Instant};
+use std::{
+    future::{ready, Future},
+    time::{Duration, Instant},
+};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Per-step bounded I/O deadline (R-P14b). Matches the inherited
@@ -471,7 +474,7 @@ pub async fn run_responder_with_transcript(
 /// Drive the initiator handshake and return only the keys — a convenience over
 /// [`run_initiator_with_transcript`] for callers that need no transcript.
 pub async fn run_initiator(stream: &mut FramedStream, password: &str) -> HResult<DirectionalKeys> {
-    initiate(stream, password, None, &mut || true)
+    initiate(stream, password, None, ready(true))
         .await
         .map(|(keys, ..)| keys)
 }
@@ -483,16 +486,16 @@ pub async fn run_initiator_with_ticket(
     password: &str,
     ticket: Option<Ticket>,
 ) -> HResult<(DirectionalKeys, Option<Ticket>)> {
-    run_viewer(stream, password, ticket, &mut || true).await
+    run_viewer(stream, password, ticket, ready(true)).await
 }
 
-/// The same, but asks `may_prove` before the other side gets a proof of the password. Each of them lets
-/// it try one password, also if it answers nothing afterwards.
+/// The same, but waits for `may_prove` before the other side gets a proof of the password. Each of them
+/// lets it try one password, also if it answers nothing afterwards.
 pub async fn run_viewer(
     stream: &mut FramedStream,
     password: &str,
     ticket: Option<Ticket>,
-    may_prove: &mut (dyn FnMut() -> bool + Send),
+    may_prove: impl Future<Output = bool>,
 ) -> HResult<(DirectionalKeys, Option<Ticket>)> {
     initiate(stream, password, ticket, may_prove)
         .await
@@ -506,7 +509,7 @@ pub async fn run_initiator_with_transcript(
     stream: &mut FramedStream,
     password: &str,
 ) -> HResult<(DirectionalKeys, Transcript)> {
-    initiate(stream, password, None, &mut || true)
+    initiate(stream, password, None, ready(true))
         .await
         .map(|(keys, transcript, _)| (keys, transcript))
 }
@@ -515,7 +518,7 @@ async fn initiate(
     stream: &mut FramedStream,
     password: &str,
     ticket: Option<Ticket>,
-    may_prove: &mut (dyn FnMut() -> bool + Send),
+    may_prove: impl Future<Output = bool>,
 ) -> HResult<(DirectionalKeys, Transcript, Option<Ticket>)> {
     stream.set_max_packet_length(MAX_CPACE_PACKET);
     // The responder starts its deadline when it accepts, and its close takes a flight to reach us.
@@ -532,7 +535,7 @@ async fn initiate(
         _ => return Err(HandshakeError::Protocol),
     };
     let (initiator, step3) = initiator.recv_step2(&step2)?;
-    if !may_prove() {
+    if !may_prove.await {
         return Err(HandshakeError::Io);
     }
     send_cpace(stream, from_step3(&step3)).await?;

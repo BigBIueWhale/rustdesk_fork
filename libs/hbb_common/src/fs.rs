@@ -43,6 +43,8 @@ use report::{Recent, Report};
 pub use report::SavedReport;
 use walk::{Found, FoundFile, Limits, Walk};
 use file_block::SIZE as FILE_TRANSFER_BLOCK_SIZE;
+#[cfg(test)]
+pub(crate) use file_block::tests::peak_memory;
 
 static NEXT_JOB_ID: AtomicI32 = AtomicI32::new(1);
 

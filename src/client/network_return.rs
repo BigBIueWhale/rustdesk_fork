@@ -22,8 +22,8 @@ use hbb_common::{
     },
     tokio::{
         self,
-        sync::{Notify, Semaphore},
-        time::{interval, sleep, timeout, Duration, Instant, Interval, MissedTickBehavior},
+        sync::{Notify, Semaphore, SemaphorePermit},
+        time::{interval, sleep, sleep_until, timeout, Duration, Instant, Interval, MissedTickBehavior},
     },
     ResultType, Stream,
 };
@@ -45,6 +45,8 @@ const KEY_LIMIT: Duration = Duration::from_secs(4);
 /// One attempt of each search waits longer, for a host that is flooded by strangers or a network that is
 /// slower still. The handshake has limits of its own.
 const PATIENT_KEY_LIMIT: Duration = Duration::from_secs(30);
+/// The limits of the handshake end it before.
+const HANDSHAKE_LIMIT: Duration = Duration::from_secs(60);
 /// So long the others wait for the first answer to the password. If it is wrong, one mistake is enough:
 /// after five of them the host lets this address wait.
 const FIRST_PROOF: Duration = Duration::from_secs(1);
@@ -53,6 +55,8 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(4);
 /// Between two attempts to look up a name. The system asks for several seconds itself, and one thread at a
 /// time waits for it.
 const BETWEEN_LOOKUPS: Duration = Duration::from_secs(2);
+/// Between two attempts of a search that others have woken.
+const BETWEEN_WOKEN: Duration = Duration::from_millis(100);
 
 /// Between two attempts of `others` and this one, when the computer has been away for so long. It may be
 /// switched off until tomorrow.
@@ -66,77 +70,195 @@ fn pause(away: Duration, others: u32) -> Duration {
     alone + alone / 4 * others.saturating_sub(3)
 }
 
-/// Those that look for the same computer with the same password. A tunnel can have a hundred connections.
-/// Together they do not make many more attempts than one session, and as soon as one succeeds the others
-/// try at once.
-struct Searchers {
-    count: AtomicUsize,
-    /// One has reached the computer, or has learned that the password is wrong.
+/// Those that prove the same password to the same computer: the connections of a tunnel, of which there can be a hundred,
+/// and other windows. Each session keeps it, so what the computer has answered is known to its next connection.
+#[derive(Debug)]
+pub(super) struct Provers {
+    /// How many search. Together they do not make many more attempts than one session, and as soon as one succeeds the others
+    /// try at once.
+    searching: AtomicUsize,
+    /// One has a connection or has proved the password, or a refusal is believed.
     news: Notify,
-    is_wrong: AtomicBool,
-    /// Whoever proves the password first. It is closed when the password is right.
-    first_proof: Semaphore,
+    answers: Mutex<Answers>,
+    /// Whoever has it proves the password, and the others wait for the answer.
+    turn: Semaphore,
+}
+
+/// Nobody can prove a refusal, because whoever refuses does not know this password. It may be a false computer
+/// that stands at the address for a moment. So a session that has proved the password already believes only the
+/// last of so many, each on a connection of its own, and some time after the one before.
+const REFUSALS: usize = 3;
+const BETWEEN_REFUSALS: Duration = Duration::from_secs(2);
+/// On a bad line a connection can end without a word at the wrong moment. A few of these in an hour are no refusals. This
+/// is twice the longest pause of a host.
+const REFUSALS_FORGOTTEN: Duration = Duration::from_secs(1200);
+/// The same is true if the computer says that it takes no password for a while.
+const LONGEST_PAUSE: Duration = Duration::from_secs(5);
+/// After a right proof the connections of a tunnel do not wait for each other for so long.
+const TRUSTED: Duration = Duration::from_secs(30);
+
+/// What the computer has said to a password.
+#[derive(Debug, Default)]
+struct Answers {
+    right: Option<Instant>,
+    refusals: Vec<Instant>,
+    /// Nobody proves the password before.
+    not_before: Option<Instant>,
+    /// Whoever began before this has his answer. Whoever comes later may try once.
+    believed: Option<(Instant, ViewerKeyingError)>,
+}
+
+impl Answers {
+    fn was_right(&mut self, now: Instant) {
+        *self = Self { right: Some(now), ..Default::default() };
+    }
+
+    /// Whether `error` is believed now.
+    fn was_refused(&mut self, error: ViewerKeyingError, now: Instant) -> bool {
+        self.right = None;
+        if !self.must_wait(now) {
+            self.refusals.retain(|at| now.duration_since(*at) < REFUSALS_FORGOTTEN);
+            self.refusals.push(now);
+            self.not_before = Some(now + BETWEEN_REFUSALS);
+        }
+        let is_believed = self.refusals.len() >= REFUSALS;
+        if is_believed {
+            self.believed = Some((now, error));
+        }
+        is_believed
+    }
+
+    fn wait(&mut self, seconds: u32, now: Instant) {
+        let pause = Duration::from_secs(seconds.into()).min(LONGEST_PAUSE);
+        self.not_before = self.not_before.max(Some(now + pause));
+    }
+
+    fn must_wait(&self, now: Instant) -> bool {
+        self.not_before.map_or(false, |at| now < at)
+    }
+
+    /// Each wrong proof is a mistake for the host, and after five of them it lets this address wait. So only one at a time
+    /// tries it.
+    fn is_doubtful(&self, now: Instant) -> bool {
+        self.refusals.iter().any(|at| now.duration_since(*at) < REFUSALS_FORGOTTEN)
+    }
+
+    fn is_trusted(&self, now: Instant) -> bool {
+        self.right.map_or(false, |at| now.duration_since(at) < TRUSTED)
+    }
+
+    fn believed_since(&self, begun: Instant) -> Option<ViewerKeyingError> {
+        self.believed.filter(|(at, _)| *at >= begun).map(|(_, error)| error)
+    }
+}
+
+/// Whether the other side has refused the password, or answers like nobody who knows it.
+fn is_refusal(error: ViewerKeyingError) -> bool {
+    use HandshakeError::{Confirmation, Pake, PeerConfirmationUnavailable, Protocol};
+    matches!(
+        error,
+        ViewerKeyingError::Handshake(Confirmation | PeerConfirmationUnavailable | Protocol | Pake)
+    )
 }
 
 type Target = (String, sha256::Digest);
 
-static SEARCHERS: Mutex<BTreeMap<Target, Weak<Searchers>>> = Mutex::new(BTreeMap::new());
+static PROVERS: Mutex<BTreeMap<Target, Weak<Provers>>> = Mutex::new(BTreeMap::new());
 
-struct Searching(Arc<Searchers>);
+struct Searching(Arc<Provers>);
 
 impl Searching {
     fn begin(target: &str, password: &str) -> Self {
-        let target = (target.to_owned(), sha256::hash(password.as_bytes()));
-        let mut all = SEARCHERS.lock().unwrap();
-        all.retain(|_, searchers| searchers.strong_count() > 0);
-        let known = all.get(&target).and_then(Weak::upgrade);
-        let searchers = known.unwrap_or_else(|| {
-            let new = Arc::new(Searchers {
-                count: AtomicUsize::new(0),
-                news: Notify::new(),
-                is_wrong: AtomicBool::new(false),
-                first_proof: Semaphore::new(1),
-            });
-            all.insert(target, Arc::downgrade(&new));
-            new
-        });
-        searchers.count.fetch_add(1, Ordering::Relaxed);
-        Self(searchers)
+        let provers = Provers::of(target, password);
+        if provers.searching.fetch_add(1, Ordering::Relaxed) == 0 {
+            // The password may have been changed while the network was away.
+            provers.answers.lock().unwrap().right = None;
+        }
+        Self(provers)
     }
 
     fn pause(&self, started: Instant) -> Duration {
-        let others = self.0.count.load(Ordering::Relaxed).saturating_sub(1);
+        let others = self.0.searching.load(Ordering::Relaxed).saturating_sub(1);
         pause(started.elapsed(), others as u32)
     }
 }
 
 impl Drop for Searching {
     fn drop(&mut self) {
-        self.0.count.fetch_sub(1, Ordering::Relaxed);
+        self.0.searching.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
-impl Searchers {
-    /// Proves the password on a new connection. `None` if that takes too long, or is of no use any more.
+/// The right to prove the password now. Alone, if nothing speaks for it.
+struct Turn<'a> {
+    _alone: Option<SemaphorePermit<'a>>,
+    /// How long the others wait for the answer.
+    lasts: Duration,
+}
+
+impl Provers {
+    pub(super) fn of(target: &str, password: &str) -> Arc<Self> {
+        let target = (target.to_owned(), sha256::hash(password.as_bytes()));
+        let mut all = PROVERS.lock().unwrap();
+        all.retain(|_, provers| provers.strong_count() > 0);
+        if let Some(known) = all.get(&target).and_then(Weak::upgrade) {
+            return known;
+        }
+        let new = Arc::new(Self {
+            searching: AtomicUsize::new(0),
+            news: Notify::new(),
+            answers: Default::default(),
+            turn: Semaphore::new(1),
+        });
+        all.insert(target, Arc::downgrade(&new));
+        new
+    }
+
+    /// `None` if a proof is of no use now.
+    async fn turn(&self) -> Option<Turn<'_>> {
+        let mut alone = None;
+        if !self.answers.lock().unwrap().is_trusted(Instant::now()) {
+            alone = timeout(FIRST_PROOF, self.turn.acquire()).await.ok().and_then(Result::ok);
+        }
+        let (answers, now) = (self.answers.lock().unwrap(), Instant::now());
+        if answers.must_wait(now) || answers.is_doubtful(now) && alone.is_none() {
+            return None;
+        }
+        if answers.is_trusted(now) {
+            alone = None;
+        }
+        let lasts = if answers.is_doubtful(now) { KEY_LIMIT } else { FIRST_PROOF };
+        Some(Turn { _alone: alone, lasts })
+    }
+
+    /// Proves the password on a new connection. `None` if that takes too long, is of no use any more, or is refused and the
+    /// refusal not believed yet.
     async fn prove<F>(&self, proof: F, limit: Duration) -> Option<(Stream, Keyed)>
     where
         F: std::future::Future<Output = (Stream, Keyed)>,
     {
-        let mut turn = Some(timeout(FIRST_PROOF, self.first_proof.acquire()).await);
-        if self.is_wrong.load(Ordering::Acquire) {
-            return None;
-        }
+        let turn = self.turn().await?;
+        let lasts = turn.lasts;
         tokio::pin!(proof);
-        let mut proved = timeout(FIRST_PROOF, &mut proof).await;
+        let mut proved = timeout(lasts, &mut proof).await;
+        // The next one does not begin before the answer is known.
+        let turn = proved.is_ok().then_some(turn);
         if proved.is_err() {
-            turn = None;
-            proved = timeout(limit - FIRST_PROOF, proof).await;
+            proved = timeout(limit.saturating_sub(lasts), proof).await;
         }
         let proved = proved.ok()?;
         match &proved.1 {
-            Ok(_) => self.first_proof.close(),
-            Err(WRONG) => {
-                self.is_wrong.store(true, Ordering::Release);
+            Ok(_) => {
+                self.was_right();
+                self.news.notify_waiters();
+            }
+            Err(ViewerKeyingError::Handshake(HandshakeError::Paused(seconds))) => {
+                self.answers.lock().unwrap().wait(*seconds, Instant::now());
+            }
+            Err(error) if is_refusal(*error) => {
+                if !self.answers.lock().unwrap().was_refused(*error, Instant::now()) {
+                    return None;
+                }
                 self.news.notify_waiters();
             }
             Err(_) => {}
@@ -144,9 +266,57 @@ impl Searchers {
         drop(turn);
         Some(proved)
     }
+
+    pub(super) fn was_right(&self) {
+        self.answers.lock().unwrap().was_right(Instant::now());
+    }
+
+    /// Waits until a new connection is of use. Returns a refusal that is believed meanwhile.
+    async fn wait(&self, begun: Instant) -> Option<ViewerKeyingError> {
+        let mut is_free = false;
+        loop {
+            let (believed, not_before, is_doubtful) = {
+                let (answers, now) = (self.answers.lock().unwrap(), Instant::now());
+                let not_before = answers.not_before.filter(|_| answers.must_wait(now));
+                (answers.believed_since(begun), not_before, answers.is_doubtful(now))
+            };
+            if believed.is_some() {
+                return believed;
+            }
+            if let Some(not_before) = not_before {
+                sleep_until(not_before).await;
+            } else if is_doubtful && !is_free {
+                is_free = timeout(KEY_LIMIT, self.turn.acquire()).await.is_ok();
+            } else {
+                return None;
+            }
+        }
+    }
+
+    /// Connects once more, for example for a program that uses a tunnel. The session has proved the password before.
+    pub(super) async fn connect<C, D, K, F>(&self, connect: C, key: K) -> ResultType<Found>
+    where
+        C: Fn() -> D,
+        D: std::future::Future<Output = ResultType<Stream>>,
+        K: Fn(Stream) -> F,
+        F: std::future::Future<Output = (Stream, Keyed)>,
+    {
+        let begun = Instant::now();
+        loop {
+            if let Some(refusal) = self.wait(begun).await {
+                return Ok(Err(refusal));
+            }
+            let stream = connect().await?;
+            if let Some((stream, keyed)) = self.prove(key(stream), HANDSHAKE_LIMIT).await {
+                return Ok(keyed.map(|ticket| (stream, ticket)));
+            }
+        }
+    }
 }
 
 pub(super) type Keyed = Result<Option<Ticket>, ViewerKeyingError>;
+/// A connection on which the password is proved.
+type Found = Result<(Stream, Option<Ticket>), ViewerKeyingError>;
 
 /// Connects as soon as the computer can be reached, and returns the first connection on which `key`
 /// has proved `password`. `last` is where the computer was.
@@ -155,13 +325,13 @@ pub(super) async fn find<K, F>(
     password: &str,
     last: Option<SocketAddr>,
     key: K,
-) -> Result<(Stream, Option<Ticket>), ViewerKeyingError>
+) -> Found
 where
     K: Fn(Stream) -> F,
     F: std::future::Future<Output = (Stream, Keyed)>,
 {
     let searching = Searching::begin(target, password);
-    let searchers = &*searching.0;
+    let provers = &*searching.0;
     let started = Instant::now();
     // Where else the computer could be now.
     let mut others = Vec::new();
@@ -171,46 +341,40 @@ where
     };
     let lookup = look_up(Duration::ZERO);
     tokio::pin!(lookup);
-    // An old version closes the connection without a word if the password is wrong, and so does a
-    // network that goes away again.
-    let without_a_word = AtomicUsize::new(0);
     // The attempts that have a connection.
     let connected = AtomicUsize::new(0);
     let has_patient_one = AtomicBool::new(false);
     let mut attempts = FuturesUnordered::new();
     let mut turn = 0;
     let attempt = |address| {
-        let (key, without_a_word) = (&key, &without_a_word);
+        let key = &key;
         let (connected, has_patient_one) = (&connected, &has_patient_one);
         async move {
             let limit = CONNECT_LIMIT.as_millis() as u64;
             let stream = FramedStream::new(address, None, limit).await.ok()?;
             connected.fetch_add(1, Ordering::Relaxed);
-            searchers.news.notify_waiters();
+            provers.news.notify_waiters();
             let is_patient = !has_patient_one.swap(true, Ordering::Relaxed);
             let limit = if is_patient { PATIENT_KEY_LIMIT } else { KEY_LIMIT };
-            let proved = searchers.prove(key(Stream::Tcp(stream)), limit).await;
+            let proved = provers.prove(key(Stream::Tcp(stream)), limit).await;
             if is_patient {
                 has_patient_one.store(false, Ordering::Relaxed);
             }
             connected.fetch_sub(1, Ordering::Relaxed);
             let (stream, keyed): (Stream, Keyed) = proved?;
-            match keyed {
-                Err(ViewerKeyingError::Handshake(HandshakeError::Io)) => None,
-                Err(ViewerKeyingError::Handshake(HandshakeError::PeerConfirmationUnavailable)) => {
-                    let before = without_a_word.fetch_add(1, Ordering::Relaxed);
-                    (before > 0).then_some((stream, keyed))
-                }
-                keyed => Some((stream, keyed)),
-            }
+            let goes_on = matches!(keyed, Err(ViewerKeyingError::Handshake(HandshakeError::Io | HandshakeError::Paused(_))));
+            (!goes_on).then_some((stream, keyed))
         }
     };
     let next = sleep(Duration::ZERO);
     tokio::pin!(next);
+    // When others have woken this search since its own last turn.
+    let mut woken: Option<Instant> = None;
     loop {
-        let news = searchers.news.notified();
-        if searchers.is_wrong.load(Ordering::Acquire) {
-            return Err(WRONG);
+        let news = provers.news.notified();
+        let believed = provers.answers.lock().unwrap().believed_since(started);
+        if let Some(refusal) = believed {
+            return Err(refusal);
         }
         let begins = tokio::select! {
             found = attempts.next(), if !attempts.is_empty() => match found {
@@ -228,9 +392,22 @@ where
                 lookup.set(look_up(BETWEEN_LOOKUPS.max(searching.pause(started))));
                 attempts.is_empty()
             }
-            _ = &mut next => true,
-            // The news may be from an attempt of this search.
-            _ = news => connected.load(Ordering::Relaxed) == 0,
+            _ = &mut next => {
+                woken = None;
+                true
+            }
+            _ = news => {
+                let (answers, now) = (provers.answers.lock().unwrap(), Instant::now());
+                // Each connection wakes the others. If it ends at once, because nobody may prove the password now or
+                // because a router accepts for a computer that is away, they would wake each other without end.
+                let is_due = woken.map_or(true, |at| answers.is_trusted(now) && now.duration_since(at) >= BETWEEN_WOKEN);
+                // The news may be from an attempt of this search.
+                let begins = is_due && !answers.must_wait(now) && connected.load(Ordering::Relaxed) == 0;
+                if begins {
+                    woken = Some(now);
+                }
+                begins
+            }
         };
         if begins {
             // One that waits for an answer to the password does not keep others from connecting.

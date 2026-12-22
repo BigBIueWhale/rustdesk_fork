@@ -653,5 +653,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("There is not enough memory to show display {}. Show fewer displays, or choose a lower resolution.", "La memoria non basta per mostrare lo schermo {}. Mostra meno schermi o scegli una risoluzione più bassa."),
         ("The remote computer is restarting. This window connects again as soon as it is back.", "Il computer remoto si sta riavviando. Questa finestra si ricollegherà appena sarà di nuovo raggiungibile."),
         ("The connections in the tunnel have ended, because the remote computer was away for too long or has restarted. New ones work as soon as it answers.", "Le connessioni nel tunnel sono terminate, perché il computer remoto è rimasto assente troppo a lungo o si è riavviato. Le nuove funzioneranno appena risponde."),
+        ("Each line runs as soon as it is pasted.", "Ogni riga viene eseguita non appena viene incollata."),
+        ("Lines: {}", "Righe: {}"),
     ].iter().cloned().collect();
 }

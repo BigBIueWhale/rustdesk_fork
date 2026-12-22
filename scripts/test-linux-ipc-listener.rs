@@ -8,16 +8,15 @@ pub use tokio;
 pub use tokio_util;
 use anyhow::bail;
 use std::{fs, path::{Path, PathBuf}, os::fd::{AsRawFd, RawFd}, os::unix::fs::PermissionsExt};
-use parity_tokio_ipc::{Connection as Conn, ConnectionClient as ConnClient, Endpoint, Incoming, SecurityAttributes};
-use tokio::io::{AsyncRead, AsyncWrite};
+use parity_tokio_ipc::{ConnectionClient as ConnClient, Endpoint};
+use tokio::{io::{AsyncRead, AsyncWrite}, net::UnixStream as Conn};
 mod framed;
 use framed::IpcFrameReader;
-use futures_util::StreamExt;
 use serde::{Serialize, Deserialize};
 use bytes::Bytes;
 mod bytes_codec;
 mod cli_option_read;
-pub(crate) use cli_option_read::{get_options, platform, set_option};
+pub(crate) use cli_option_read::{get_options, set_option};
 use bytes_codec::BytesCodec;
 type ResultType<T> = anyhow::Result<T>;
 const POSTFIX_SERVICE: &str = "_service";
@@ -30,6 +29,23 @@ include!("connection.rs");
 include!("main_responses.rs");
 mod incoming_recording_status {
     include!("incoming_recording_status.rs");
+}
+mod platform {
+    pub(crate) use super::cli_option_read::platform::*;
+    pub(crate) mod linux {
+        use std::{mem::size_of_val, os::fd::{AsRawFd as _, BorrowedFd}};
+        include!("descriptors.rs");
+    }
+}
+mod public_port_change {
+    use serde as serde_derive;
+    include!("public_port_change.rs");
+}
+mod public_port {
+    use super::*;
+    include!("public_port.rs");
+    // Changing the port is outside the listener fixture.
+    pub(super) async fn answer(_: &Connection, _: &ServiceIpcRequest) -> Option<ServiceIpcResponse> { None }
 }
 mod recording_policy {
     use super::*;
@@ -78,7 +94,7 @@ type ServiceIpcRequesterAuthorization = ();
 use ipc::ipc_fs::*;
 
 mod config {
-    use std::path::PathBuf;
+    use std::{fs, path::PathBuf};
     use hbb_common::libc;
     static APP_NAME: std::sync::RwLock<&str> = std::sync::RwLock::new("RustDesk");
     include!("config.rs");
@@ -90,6 +106,8 @@ mod password {
 }
 mod common {
     pub const CM_LAUNCH_PARENT_ENV: &str = "UNUSED_CM_PARENT";
+    // The one that takes the place of another server has a test in src/ipc/fs.rs.
+    pub fn is_service_owned_server_process() -> bool { false }
 }
 fn whiteboard_ipc_postfix_is_valid(_: &str) -> bool { false }
 fn linux_whiteboard_endpoint_address(_: &str) -> ResultType<String> { panic!("outside fixture") }
@@ -1073,8 +1091,8 @@ async fn wire_fixture(scenario: &str) {
         }
     }
 
-    async fn transfer<S: AsyncRead + AsyncWrite + Unpin + AsRawFd>(
-        scenario: &str, sender: S, mut receiver: S,
+    async fn transfer<S: AsyncRead + AsyncWrite + Unpin + AsRawFd, R: AsyncRead + AsyncWrite + Unpin + AsRawFd>(
+        scenario: &str, sender: S, mut receiver: R,
     ) -> Result<(), String> {
         for fd in [sender.as_raw_fd(), receiver.as_raw_fd()] {
             assert_eq!(peer_uid_from_fd(fd), Some(unsafe { libc::geteuid() }));

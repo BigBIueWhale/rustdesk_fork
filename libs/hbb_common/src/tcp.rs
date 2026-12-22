@@ -309,6 +309,25 @@ impl KeyedStream {
     }
 }
 
+/// The program at one end of a tunnel. When its connection ends it gets a reset, because it would take a regular
+/// end for the end of what was sent, and a cut transfer for a whole one. Declare this before what uses the socket.
+pub struct ProgramEnd(socket2::Socket);
+
+impl ProgramEnd {
+    pub fn of(program: &tokio::net::TcpStream) -> io::Result<Self> {
+        let socket = socket2::SockRef::from(program).try_clone()?;
+        socket.set_linger(Some(std::time::Duration::ZERO))?;
+        Ok(Self(socket))
+    }
+
+    /// The other end has said that this was all, or has everything from here. So the end is a regular one.
+    pub fn is_whole(&self) {
+        if let Err(error) = self.0.set_linger(None) {
+            crate::log::warn!("A program sees a reset instead of the end of its connection: {error}");
+        }
+    }
+}
+
 /// Lets a socket end at once when it is closed, and forget what it has not sent.
 #[derive(Clone, Copy, Default)]
 struct Reset(#[cfg(unix)] Option<std::os::fd::RawFd>, #[cfg(windows)] Option<usize>);

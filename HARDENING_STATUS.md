@@ -53,6 +53,9 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
 - copies of 4,000 small files and a large one in both directions at once: with 50 seconds without a network, a closed window, a killed
   viewer and a killed server process in the middle; a file that is edited and a copy that is cancelled meanwhile; a stick that fills up
 - a video while every processor of the remote computer is busy: 0.2 seconds behind, 0.7 at worst
+- typing with US, German, Hebrew and Russian layouts on either side, with AltGr, dead keys, the lock keys, held modifiers and
+  shortcuts, in all three keyboard modes, and Ctrl+C in the terminal with each layout
+- the viewer's own pointer on the remote screen
 - five wrong passwords, the pause after them, and a viewer that knows the password during that pause
 - a second and a third monitor, plugged in and out
 
@@ -192,11 +195,15 @@ while input still worked is corrected: it needed a slow viewer without texture r
 focus. What is typed into another window stays there. Touch screens and viewers inside of a virtual machine work. View-only
 sessions take no keys.
 
+- Mode "map", the default, presses the same keys there: what appears depends on the layout of the remote computer. "Translate" and
+  "legacy" send the characters, for computers with different layouts. In "map", the remote Caps Lock follows the viewer's.
+
 **Open.**
 
 - On Windows and macOS the same rule is written but only type-checked or read. If the new window reports first, keys that are
   held down are released on the wrong session.
 - A modifier that is held while the pointer changes between two sessions has to be pressed again.
+- In "legacy", dead keys and AltGr of a layout that the remote computer does not have give wrong characters, as in the original.
 - Once, a test that created several input contexts at the same moment with Debian's `libxdo` ended with a double free. It was not
   explained and did not come back in later runs.
 - On the MATE desktop the grab itself may cause a loop of leave and enter events, as reported upstream. A brake limits it to

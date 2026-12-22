@@ -874,6 +874,30 @@ impl Subscriber for MouseCursorSub {
     }
 }
 
+/// How Caps Lock has to stand for this key, and whether for this key only.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn caps_lock_for(evt: &KeyEvent) -> Option<(bool, bool)> {
+    use crate::keyboard::{is_letter_rdev_key, is_letter_rdev_key_ex, keycode_to_rdev_key};
+    let at_viewer = evt.modifiers.contains(&ControlKey::CapsLock.into());
+    match &evt.union {
+        // Text is final. Caps Lock would change it again.
+        Some(key_event::Union::Unicode(..)) | Some(key_event::Union::Seq(..)) => Some((false, true)),
+        // On Windows, characters do not pass the keyboard.
+        Some(key_event::Union::Chr(..)) if is_legacy_mode(evt) => {
+            Some((cfg!(target_os = "windows") && at_viewer, true))
+        }
+        // A letter says how Caps Lock stands at the viewer. It stays like that here, or every key
+        // would have to switch it to and fro.
+        Some(key_event::Union::Chr(code)) if evt.mode == KeyboardMode::Map.into() => {
+            let key = keycode_to_rdev_key(*code);
+            (is_letter_rdev_key(&key) || is_letter_rdev_key_ex(&key)).then_some((at_viewer, false))
+        }
+        // The others do not depend on it, and Caps Lock itself is one of them.
+        _ => None,
+    }
+}
+
+/// What has to be undone after the key.
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 struct LockModesHandler {
     caps_lock_changed: bool,
@@ -911,9 +935,9 @@ impl LockModesHandler {
 
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     fn new(key_event: &KeyEvent, is_numpad_key: bool, state: &KeyboardState) -> ResultType<Self> {
-        let event_caps_enabled = Self::is_modifier_enabled(key_event, ControlKey::CapsLock);
-        let local_caps_enabled = state.caps_lock_enabled();
-        let caps_lock_changed = event_caps_enabled != local_caps_enabled;
+        let caps_lock = caps_lock_for(key_event);
+        let caps_lock_changed =
+            caps_lock.map_or(false, |(enabled, _)| enabled != state.caps_lock_enabled());
         let local_num_enabled = match state.num_lock() {
             NumLockState::Off => false,
             NumLockState::On => true,
@@ -945,7 +969,8 @@ impl LockModesHandler {
         }
 
         Ok(Self {
-            caps_lock_changed,
+            caps_lock_changed: caps_lock_changed
+                && caps_lock.map_or(false, |(_, only_for_this_key)| only_for_this_key),
             num_lock_changed,
         })
     }
@@ -1565,6 +1590,34 @@ mod input_state_tests {
         let threads = threads.lock().unwrap();
         assert_eq!(threads.len(), 3);
         assert!(threads.iter().all(|thread| *thread == threads[0]));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn caps_lock_follows_the_letters_of_the_viewer_and_spares_text() {
+        let event = |mode: KeyboardMode, union, at_viewer| {
+            let mut event = KeyEvent { mode: mode.into(), union: Some(union), ..Default::default() };
+            if at_viewer {
+                event.modifiers.push(ControlKey::CapsLock.into());
+            }
+            event
+        };
+        let code = |key| key_event::Union::Chr(rdev::linux_keycode_from_key(key).unwrap());
+        for at_viewer in [false, true] {
+            let letter = event(KeyboardMode::Map, code(RdevKey::KeyA), at_viewer);
+            assert_eq!(caps_lock_for(&letter), Some((at_viewer, false)));
+            // What was typed as "A" is an "A".
+            let character = event(KeyboardMode::Legacy, key_event::Union::Chr('A' as u32), at_viewer);
+            assert_eq!(caps_lock_for(&character), Some((false, true)));
+            let text = event(KeyboardMode::Translate, key_event::Union::Seq("A".to_owned()), at_viewer);
+            assert_eq!(caps_lock_for(&text), Some((false, true)));
+        }
+        // Its own key switches it, and nothing may switch it back.
+        for key in [RdevKey::CapsLock, RdevKey::F1, RdevKey::LeftArrow] {
+            assert_eq!(caps_lock_for(&event(KeyboardMode::Map, code(key), false)), None);
+        }
+        let control = key_event::Union::ControlKey(ControlKey::CapsLock.into());
+        assert_eq!(caps_lock_for(&event(KeyboardMode::Legacy, control, false)), None);
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -2771,6 +2824,8 @@ fn legacy_keyboard_mode(
                 if has_hotkey_modifiers(evt) {
                     bail!("Legacy Unicode hotkeys require a physical keyboard mode");
                 }
+                #[cfg(target_os = "linux")]
+                release_shift_for_char_input(state, preserve_modifiers)?;
                 process_unicode(en, chr)?;
             }
             Ok(())
@@ -2893,7 +2948,7 @@ fn translate_process_code(code: u32, down: bool) -> ResultType<()> {
 
 fn translate_keyboard_mode(
     en: &mut Enigo,
-    _state: &KeyboardState,
+    _state: &mut KeyboardState,
     evt: &KeyEvent,
     preserve_modifiers: &[ControlKey],
     #[cfg(windows)] semantic_keys: &[WindowsSemanticKey],
@@ -2911,7 +2966,11 @@ fn translate_keyboard_mode(
                 process_seq(en, seq)?;
             }
             #[cfg(target_os = "linux")]
-            process_seq(en, seq)?;
+            {
+                // The character needs another Shift here, or none, if the layouts differ.
+                release_shift_for_char_input(_state, preserve_modifiers)?;
+                process_seq(en, seq)?;
+            }
             #[cfg(target_os = "windows")]
             {
                 if has_hotkey_modifiers(evt) {
@@ -2990,6 +3049,7 @@ fn is_numpad_control_key(key: &ControlKey) -> bool {
             | ControlKey::Numpad7
             | ControlKey::Numpad8
             | ControlKey::Numpad9
+            | ControlKey::Decimal
             | ControlKey::NumpadEnter
     )
 }
@@ -3079,7 +3139,7 @@ fn handle_key_with_preserved_modifiers(
             set_last_legacy_mode(en, false);
             translate_keyboard_mode(
                 en,
-                &state,
+                &mut state,
                 evt,
                 preserve_modifiers,
                 #[cfg(windows)]

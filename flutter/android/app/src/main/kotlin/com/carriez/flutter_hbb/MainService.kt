@@ -295,21 +295,26 @@ class MainService : Service() {
                         "Rejected stale controlled connection removal: $id:$registryGeneration",
                     )
                 } else {
-                    val owner =
-                        ControlledInputOwner(nativeServerGeneration, id, registryGeneration)
-                    inputGuard.retire(owner)
-                    InputService.ctx?.retireInputOwner(owner)
-                    val voiceOwnerRemoved =
-                        VoiceCallAudioCoordinator.unregisterControlledConnection(
-                            nativeServerGeneration,
-                            id,
-                            registryGeneration,
-                        )
-                    if (!voiceOwnerRemoved) {
-                        Log.e(logTag, "Failed to retire controlled voice owner: $id")
-                    }
-                    reconcileControlledCaptureDemand()
-                    cancelNotification(id)
+                    // The capture first: it shows the most.
+                    endEach(
+                        { reconcileControlledCaptureDemand() },
+                        {
+                            val owner = ControlledInputOwner(
+                                nativeServerGeneration, id, registryGeneration,
+                            )
+                            inputGuard.retire(owner)
+                            InputService.ctx?.retireInputOwner(owner)
+                        },
+                        {
+                            if (!VoiceCallAudioCoordinator.unregisterControlledConnection(
+                                    nativeServerGeneration, id, registryGeneration,
+                                )
+                            ) {
+                                Log.e(logTag, "Failed to retire controlled voice owner: $id")
+                            }
+                        },
+                        { cancelNotification(id) },
+                    )
                 }
             }
             "update_voice_call_state" -> {
@@ -340,7 +345,7 @@ class MainService : Service() {
                         )
                     ) {
                         Log.e(logTag, "Failed to reconcile controlled voice-call owner: $id")
-                        MainActivity.flutterMethodChannel?.invokeMethod("msgbox", mapOf(
+                        callFlutter("msgbox", mapOf(
                             "type" to "custom-nook-nocancel-hasclose-error",
                             "title" to "Voice call",
                             "text" to "Failed to update voice-call audio."))
@@ -355,6 +360,17 @@ class MainService : Service() {
                 }
             }
             else -> {
+            }
+        }
+    }
+
+    /** Runs every step, also after one that failed. Each takes something from a removed peer. */
+    private fun endEach(vararg steps: () -> Unit) {
+        for (step in steps) {
+            try {
+                step()
+            } catch (e: RuntimeException) {
+                Log.e(logTag, "Failed to end a part of a removed controlled connection", e)
             }
         }
     }
@@ -436,12 +452,13 @@ class MainService : Service() {
         /** Tells the page whether a service runs, so that it can offer Stop. */
         internal fun publishRunning() = publishState("service", isRunning)
 
-        private fun publishState(name: String, value: Boolean) {
+        private fun publishState(name: String, value: Boolean) =
+            callFlutter("on_state_changed", mapOf("name" to name, "value" to value.toString()))
+
+        /** Flutter throws if it is called on another thread, and Rust calls this service on its own. */
+        private fun callFlutter(method: String, arguments: Map<String, String>) {
             Handler(Looper.getMainLooper()).post {
-                MainActivity.flutterMethodChannel?.invokeMethod(
-                    "on_state_changed",
-                    mapOf("name" to name, "value" to value.toString()),
-                )
+                MainActivity.flutterMethodChannel?.invokeMethod(method, arguments)
             }
         }
 

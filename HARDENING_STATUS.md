@@ -12437,11 +12437,10 @@ sandbox implementation and checker-repair history remain in Git.
     one to the front. Nothing binds to `MainService` any more, so no instance can keep it alive after Stop.
   - A recreated `MainActivity`, or one opened from Recents, no longer offers its first link again. A link that
     arrives while a dialog is open is refused with a message, instead of replacing that dialog.
-  - From Android 12 `MainActivity` hides the overlays of other apps while it shows. Accepting a voice call and
-    connecting by a link refuse a tap that passed through a foreign window, on Android 11 also one while such a
-    window covers another part of the app, and say so. Every other control works as before, above all Stop and
-    Disconnect. *Gap:* on Android 11 an overlay can still guide a person through the dialog that sets the permanent
-    password; that dialog needs the same question.
+  - From Android 12 `MainActivity` hides the overlays of other apps while it shows. Setting the permanent password,
+    accepting a voice call, connecting by a link, and switching auto-disconnect off or to a longer time refuse a tap
+    that passed through a foreign window, on Android 11 also one while such a window covers another part of the app,
+    and say so. Every other control works as before, above all Stop, Disconnect and removing the password.
   - Refusing or dismissing the capture prompt changes nothing. It used to stop the service, and was the only
     way to stop one without capture. The Share page now has a Stop button whenever the service runs.
   - `MainService.onTaskRemoved` ends viewer sessions only when the task of the running instance is gone. The
@@ -12457,8 +12456,9 @@ sandbox implementation and checker-repair history remain in Git.
   all sent to `LaunchActivity`, leave the main process and the service unchanged; `am start -n` on
   `MainActivity` is refused; a link is offered once across recreation and Recents; open by link, Back, open by
   icon leaves one Recents card; a link leaves an open dialog alone; an overlay with a hole over "Accept" of a
-  voice call or "OK" of a link gets no tap through on Android 11 and disappears on 12; on Android 11 the volume
-  panel, a toast, the preview of a screenshot and a chat head leave a viewer session, Stop and Disconnect usable;
+  voice call, "OK" of a link or "OK" of the password dialog gets no tap through on Android 11 and disappears on
+  12; on Android 11 the volume panel, a toast, the preview of a screenshot and a chat head leave a viewer
+  session, Stop and Disconnect usable;
   a second instance, forced on Android 11 or 12, closes and leaves
   the sessions
   and Stop intact; leaving or refusing the capture prompt keeps service, listener and viewer
@@ -12518,6 +12518,9 @@ sandbox implementation and checker-repair history remain in Git.
     Stop cancels it. Any other obstacle ends the start at once with a notice, because nothing would continue it. The
     JVM test `startsWaitOnlyForAnEndingListener` covers the wait. A process that ends during it leaves a notice.
   - An outgoing voice call without microphone access no longer keeps the service from starting or ending.
+  - When a peer leaves, the capture is reconciled first, and a failure while its input, voice call or notification
+    ends no longer keeps the other steps from running. The message about failed voice-call audio is sent on the main
+    thread; from a Rust thread Flutter throws, which also lost the notification of an incoming call.
   - A service that cannot listen ends itself and says so, on the page and in a notification. That covers the health
     check, whose failure only closed the capture prompt.
   - After Stop the page waits up to ten seconds for the listener. It then names what is left, the open port or the

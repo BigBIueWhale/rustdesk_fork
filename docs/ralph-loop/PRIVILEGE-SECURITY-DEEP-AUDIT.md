@@ -155170,15 +155170,24 @@ the loop keeps trying, and the page now names it.
 
 **Covered touches.** The first version turned every covered touch into a cancel. On Android 11 that also hit the volume
 panel, toasts, the screenshot preview, chat heads and screen filters, and one tiny overlay could block Stop. Now
-`dispatchTouchEvent` only remembers when a covered touch came. Accepting a voice call and connecting by a link ask for
-it and refuse within three seconds; nothing else does. "Start screen sharing" and the permission buttons lead to
-screens of the system, which protects them itself. The dialog for the permanent password should ask as well.
+`dispatchTouchEvent` only remembers when a covered touch came. What gives access without a screen of the system behind
+it asks for that and refuses within three seconds: setting the permanent password, accepting a voice call, connecting
+by a link, and switching auto-disconnect off or to a longer time. The Share and Settings pages hold no other such
+control: "Start screen sharing", the permission buttons and input control lead to screens of the system, the one-time
+password and the choice of approval do not exist in this fork, and no page shows a credential.
 The input dispatcher marks a touch that passed through a visible window of another process, and,
 since Android 10, one while such a window covers another part of ours. The keyboard, system bars, the divider of split
 screen and accessibility overlays do not count (`InputDispatcher.cpp:2081-2101`, `InputWindow.cpp:46-57`, Android 11).
 The message is drawn by Flutter: Android's own toasts are windows of another process and would cover the next tap. From
 Android 12 `setHideOverlayWindows` removes overlays and toasts of other apps, but not picture-in-picture, which would
 mark every touch. There only the first mark counts. Nothing else in the app has a page of its own; the system protects its own dialogs.
+
+**A peer that leaves.** `remove_connection` ended the input and the voice call before it reconciled the capture, so an
+exception in between left the capture running for nobody. The capture now comes first, and each step runs whatever
+happened to the others. The same callback runs on a Rust thread. A failed voice-call update there called Flutter
+directly, and `FlutterJNI.dispatchPlatformMessage` throws outside the main thread (3.24.5). The other nine calls of a
+method channel in the app already run on the main thread: those in `MainService` are posted, and those in
+`MainActivity` run in the channel's own handler, a lifecycle callback or `runOnUiThread`.
 
 **Two corrections to the notice and the input rule.** Android ends the app at the start of an update and stamps
 `lastUpdateTime` in the same step (`PackageManagerService.java:16855-16893`, `17611`, Android 11). A person's force stop is

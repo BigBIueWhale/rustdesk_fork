@@ -9701,7 +9701,22 @@ impl Connection {
                 }
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
                 Some(message::Union::Cliprdr(clip)) => {
-                    if let Some(clip) = msg_2_clip(clip) {
+                    #[cfg(target_os = "windows")]
+                    let is_served = self.is_authed_remote_conn() && self.clipboard && self.file;
+                    #[cfg(feature = "unix-file-copy-paste")]
+                    let is_served = self.can_sub_file_clipboard_service()
+                        && crate::is_support_file_copy_paste(&self.lr.version);
+                    let clip = msg_2_clip(clip);
+                    let refusal = match &clip {
+                        Ok(clip) if !is_served => refusal_msg(clip),
+                        Ok(_) => None,
+                        Err(refusal) => refusal.clone(),
+                    };
+                    // The viewer pastes, and without an answer it waits for one.
+                    if let Some(refusal) = refusal.filter(|_| self.is_authed_remote_conn()) {
+                        allow_err!(self.send_clip(refusal).await);
+                    }
+                    if let Ok(clip) = clip {
                         if matches!(clip, clipboard::ClipboardFile::FormatList { .. })
                             && self.is_authed_remote_conn()
                             && self.clipboard_enabled()
@@ -9714,7 +9729,7 @@ impl Connection {
                         // (that toggle can lag the first handshake message); the CM applies it to
                         // non-beginning messages.
                         #[cfg(target_os = "windows")]
-                        if self.is_authed_remote_conn() && self.clipboard && self.file {
+                        if is_served {
                             self.send_to_cm(ipc::Data::ClipboardFile(clip)).await;
                         }
                         // R-A2 / R-S16 policy parity: gate inbound clipboard-FILE processing on the SAME
@@ -9725,9 +9740,7 @@ impl Connection {
                         // inject file:// URLs into the host clipboard even with file-transfer disabled
                         // (one-way-file-transfer=Y / enable-file-transfer=N). Close that asymmetry.
                         #[cfg(feature = "unix-file-copy-paste")]
-                        if self.can_sub_file_clipboard_service()
-                            && crate::is_support_file_copy_paste(&self.lr.version)
-                        {
+                        if is_served {
                             let mut out_msgs = vec![];
 
                             #[cfg(target_os = "macos")]

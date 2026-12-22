@@ -1,4 +1,4 @@
-use clipboard::ClipboardFile;
+use clipboard::{ClipboardFile, RESPONSE_FAIL};
 use hbb_common::{log, message_proto::*};
 
 pub(crate) const MAX_NATIVE_CLIPRDR_FORMATS: usize = 32;
@@ -8,7 +8,7 @@ const MAX_FILE_LIST_BYTES: usize = clipboard::MAX_NATIVE_FILE_LIST_BYTES;
 /// All that a peer can send.
 #[cfg(not(target_os = "windows"))]
 const MAX_FILE_LIST_BYTES: usize = usize::MAX;
-pub(crate) const MAX_NATIVE_CLIPRDR_FILE_CONTENTS_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_NATIVE_CLIPRDR_FILE_CONTENTS_BYTES: usize = clipboard::MAX_FILE_CONTENTS_BYTES;
 
 pub(crate) fn cliprdr_format_list_within_native_limit(formats: &[CliprdrFormat]) -> bool {
     formats.len() <= MAX_NATIVE_CLIPRDR_FORMATS
@@ -16,8 +16,6 @@ pub(crate) fn cliprdr_format_list_within_native_limit(formats: &[CliprdrFormat])
             .iter()
             .all(|f| f.format.len() <= MAX_NATIVE_CLIPRDR_FORMAT_NAME_BYTES)
 }
-
-const RESPONSE_FAIL: i32 = 0x2;
 
 #[inline]
 fn cliprdr_payload_within_native_limit(label: &str, len: usize, max: usize) -> bool {
@@ -36,21 +34,7 @@ pub(crate) fn cliprdr_file_request_within_native_limit(cb_requested: i32) -> boo
 /// Ends the wait of a peer whose request this computer will not serve.
 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
 pub(crate) fn refusal_msg(clip: &ClipboardFile) -> Option<Message> {
-    let refusal = match clip {
-        ClipboardFile::FormatDataRequest { .. } => ClipboardFile::FormatDataResponse {
-            msg_flags: RESPONSE_FAIL,
-            format_data: vec![],
-        },
-        ClipboardFile::FileContentsRequest { stream_id, .. } => {
-            ClipboardFile::FileContentsResponse {
-                msg_flags: RESPONSE_FAIL,
-                stream_id: *stream_id,
-                requested_data: vec![],
-            }
-        }
-        _ => return None,
-    };
-    Some(clip_2_msg(refusal))
+    clip.refusal().map(clip_2_msg)
 }
 
 pub fn clip_2_msg(clip: ClipboardFile) -> Message {
@@ -232,50 +216,44 @@ pub fn clip_2_msg(clip: ClipboardFile) -> Message {
     }
 }
 
-pub fn msg_2_clip(msg: Cliprdr) -> Option<ClipboardFile> {
-    match msg.union {
-        Some(cliprdr::Union::Ready(_)) => Some(ClipboardFile::MonitorReady),
+/// What a peer sent about files. In place of a message that is not handled comes the answer to it, if the peer waits
+/// for one.
+pub fn msg_2_clip(msg: Cliprdr) -> Result<ClipboardFile, Option<Message>> {
+    let clip = match msg.union {
+        Some(cliprdr::Union::Ready(_)) => ClipboardFile::MonitorReady,
         Some(cliprdr::Union::FormatList(data)) => {
             if !cliprdr_format_list_within_native_limit(&data.formats) {
                 log::warn!("dropping oversized CLIPRDR format list before native handoff");
-                return None;
+                return Err(None);
             }
             let mut format_list: Vec<(i32, String)> = Vec::new();
             for v in data.formats.iter() {
                 format_list.push((v.id, v.format.clone()));
             }
-            Some(ClipboardFile::FormatList { format_list })
+            ClipboardFile::FormatList { format_list }
         }
-        Some(cliprdr::Union::FormatListResponse(data)) => Some(ClipboardFile::FormatListResponse {
+        Some(cliprdr::Union::FormatListResponse(data)) => ClipboardFile::FormatListResponse {
             msg_flags: data.msg_flags,
-        }),
-        Some(cliprdr::Union::FormatDataRequest(data)) => Some(ClipboardFile::FormatDataRequest {
+        },
+        Some(cliprdr::Union::FormatDataRequest(data)) => ClipboardFile::FormatDataRequest {
             requested_format_id: data.requested_format_id,
-        }),
+        },
         Some(cliprdr::Union::FormatDataResponse(data)) => {
             if data.format_data.len() > MAX_FILE_LIST_BYTES {
                 log::error!("too many files to paste: their list has {} bytes", data.format_data.len());
                 // The paste waits for an answer.
-                return Some(ClipboardFile::FormatDataResponse {
+                return Ok(ClipboardFile::FormatDataResponse {
                     msg_flags: RESPONSE_FAIL,
                     format_data: vec![],
                 });
             }
-            Some(ClipboardFile::FormatDataResponse {
+            ClipboardFile::FormatDataResponse {
                 msg_flags: data.msg_flags,
                 format_data: data.format_data.into(),
-            })
+            }
         }
         Some(cliprdr::Union::FileContentsRequest(data)) => {
-            if !cliprdr_file_request_within_native_limit(data.cb_requested) {
-                log::warn!(
-                    "dropping oversized CLIPRDR file-content request before local file read: {} > {}",
-                    data.cb_requested,
-                    MAX_NATIVE_CLIPRDR_FILE_CONTENTS_BYTES
-                );
-                return None;
-            }
-            Some(ClipboardFile::FileContentsRequest {
+            let request = ClipboardFile::FileContentsRequest {
                 stream_id: data.stream_id,
                 list_index: data.list_index,
                 dw_flags: data.dw_flags,
@@ -284,7 +262,16 @@ pub fn msg_2_clip(msg: Cliprdr) -> Option<ClipboardFile> {
                 cb_requested: data.cb_requested,
                 have_clip_data_id: data.have_clip_data_id,
                 clip_data_id: data.clip_data_id,
-            })
+            };
+            if !cliprdr_file_request_within_native_limit(data.cb_requested) {
+                log::warn!(
+                    "refusing oversized CLIPRDR file-content request before local file read: {} > {}",
+                    data.cb_requested,
+                    MAX_NATIVE_CLIPRDR_FILE_CONTENTS_BYTES
+                );
+                return Err(request.refusal().map(clip_2_msg));
+            }
+            request
         }
         Some(cliprdr::Union::FileContentsResponse(data)) => {
             if !cliprdr_payload_within_native_limit(
@@ -292,17 +279,23 @@ pub fn msg_2_clip(msg: Cliprdr) -> Option<ClipboardFile> {
                 data.requested_data.len(),
                 MAX_NATIVE_CLIPRDR_FILE_CONTENTS_BYTES,
             ) {
-                return None;
+                // The paste waits for an answer.
+                return Ok(ClipboardFile::FileContentsResponse {
+                    msg_flags: RESPONSE_FAIL,
+                    stream_id: data.stream_id,
+                    requested_data: vec![],
+                });
             }
-            Some(ClipboardFile::FileContentsResponse {
+            ClipboardFile::FileContentsResponse {
                 msg_flags: data.msg_flags,
                 stream_id: data.stream_id,
                 requested_data: data.requested_data.into(),
-            })
+            }
         }
-        Some(cliprdr::Union::TryEmpty(_)) => Some(ClipboardFile::TryEmpty),
-        _ => None,
-    }
+        Some(cliprdr::Union::TryEmpty(_)) => ClipboardFile::TryEmpty,
+        _ => return Err(None),
+    };
+    Ok(clip)
 }
 
 #[cfg(test)]
@@ -312,7 +305,7 @@ mod tests {
         MAX_NATIVE_CLIPRDR_FILE_CONTENTS_BYTES, MAX_NATIVE_CLIPRDR_FORMATS,
         MAX_NATIVE_CLIPRDR_FORMAT_NAME_BYTES,
     };
-    use hbb_common::message_proto::CliprdrFormat;
+    use super::*;
 
     #[test]
     fn cliprdr_format_list_limit_is_bounded() {
@@ -349,6 +342,36 @@ mod tests {
             ..Default::default()
         }];
         assert!(!cliprdr_format_list_within_native_limit(&too_long));
+    }
+
+    #[test]
+    fn a_paste_does_not_wait_for_what_is_too_large() {
+        let sent = |clip| {
+            let Some(message::Union::Cliprdr(clip)) = clip_2_msg(clip).union else { panic!() };
+            msg_2_clip(clip)
+        };
+        let request = |cb_requested| ClipboardFile::FileContentsRequest {
+            stream_id: 5, list_index: 0, dw_flags: 2, n_position_low: 0, n_position_high: 0, cb_requested,
+            have_clip_data_id: false, clip_data_id: 0,
+        };
+        let refused = |stream_id| clip_2_msg(ClipboardFile::FileContentsResponse {
+            msg_flags: RESPONSE_FAIL, stream_id, requested_data: vec![],
+        });
+        let limit = MAX_NATIVE_CLIPRDR_FILE_CONTENTS_BYTES;
+        assert!(sent(request(limit as i32)).is_ok());
+        for bytes in [limit as i32 + 1, i32::MAX, -1] {
+            assert_eq!(sent(request(bytes)).err(), Some(Some(refused(5))), "{bytes}");
+        }
+        for (length, flags) in [(limit, 1), (limit + 1, RESPONSE_FAIL)] {
+            let answer = ClipboardFile::FileContentsResponse {
+                msg_flags: 1, stream_id: 5, requested_data: vec![7; length] };
+            let Ok(ClipboardFile::FileContentsResponse { msg_flags, stream_id, requested_data }) = sent(answer)
+                else { panic!() };
+            assert_eq!((msg_flags, stream_id, requested_data.len()), (flags, 5, if flags == 1 { length } else { 0 }));
+        }
+        // Nobody waits for an answer to a list of formats.
+        let formats = ClipboardFile::FormatList { format_list: vec![(1, "a".to_owned()); 100] };
+        assert_eq!(sent(formats).err(), Some(None));
     }
 
     #[test]

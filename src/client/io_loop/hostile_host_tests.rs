@@ -592,6 +592,22 @@ async fn a_listing_with_an_escaping_name_ends_its_download() {
     assert_eq!(remote.write_jobs[0].files().len(), names.len());
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn a_request_for_too_much_of_a_file_has_an_answer() {
+    let (mut viewer, mut host) = keyed_pair().await;
+    let request = |cb_requested| clip(clipboard::ClipboardFile::FileContentsRequest {
+        stream_id: 5, list_index: 0, dw_flags: 2, n_position_low: 0, n_position_high: 0, cb_requested,
+        have_clip_data_id: false, clip_data_id: 0,
+    });
+    let refused = clip(clipboard::ClipboardFile::FileContentsResponse {
+        msg_flags: clipboard::RESPONSE_FAIL, stream_id: 5, requested_data: vec![] });
+    for (conn_type, answers) in [(ConnType::DEFAULT_CONN, vec![refused]), (ConnType::FILE_TRANSFER, vec![])] {
+        let mut remote = remote(conn_type);
+        let sent = exchange(&mut remote, &mut viewer, &mut host, &request(100_000_000)).await;
+        assert_eq!(sent, answers, "{conn_type:?}");
+    }
+}
+
 fn asks(action: file_action::Union) -> Data {
     let mut message = Message::new();
     message.set_file_action(FileAction { union: Some(action), ..Default::default() });

@@ -5318,9 +5318,15 @@ impl<T: InvokeUiSession> Remote<T> {
         peer: &mut Stream,
     ) {
         log::debug!("handling cliprdr msg from server peer");
-        let Some(clip) = crate::clipboard_file::msg_2_clip(clip) else {
-            log::warn!("failed to decode cliprdr msg from server peer");
-            return;
+        let clip = match crate::clipboard_file::msg_2_clip(clip) {
+            Ok(clip) => clip,
+            Err(refusal) => {
+                log::warn!("a clipboard message of the host is not handled");
+                if let Some(refusal) = refusal.filter(|_| self.handler.is_default()) {
+                    allow_err!(peer.send(&refusal).await);
+                }
+                return;
+            }
         };
 
         // Every message is subject to the live session: the kinds that answer or read are as

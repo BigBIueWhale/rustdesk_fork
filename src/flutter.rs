@@ -3036,14 +3036,26 @@ fn try_send_close_event(event_stream: &Option<StreamSink<EventToUI>>) {
     }
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn update_text_clipboard_required() {
     let is_required = sessions::get_sessions()
         .iter()
         .any(|s| s.is_text_clipboard_required());
-    #[cfg(target_os = "android")]
-    let _ = scrap::android::ffi::call_clipboard_manager_enable_client_clipboard(is_required);
     Client::set_is_text_clipboard_required(is_required);
+}
+
+#[cfg(target_os = "android")]
+pub fn update_text_clipboard_required() {
+    crate::clipboard::android_viewer::sessions_changed();
+}
+
+/// The connection rounds that are logged in and may get what the user copies.
+#[cfg(target_os = "android")]
+pub(crate) fn clipboard_sessions() -> Vec<crate::clipboard::clipboard_session::ClipboardSession> {
+    sessions::get_sessions()
+        .iter()
+        .filter_map(|session| crate::clipboard::clipboard_session::ClipboardSession::of(session))
+        .collect()
 }
 
 #[cfg(feature = "unix-file-copy-paste")]
@@ -3054,7 +3066,7 @@ pub fn update_file_clipboard_required() {
     Client::set_is_file_clipboard_required(is_required);
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn send_clipboard_msg(msg: Message, _is_file: bool) {
     for s in sessions::get_sessions() {
         #[cfg(feature = "unix-file-copy-paste")]
@@ -3152,7 +3164,8 @@ pub mod connection_manager {
                     Some(&id),
                     Some(&registry_generation),
                 ) {
-                    log::debug!("call_main_service_set_by_name fail,{}", e);
+                    // The service still counts this connection, so it may go on capturing the screen.
+                    log::error!("could not remove connection {id} from the Android service: {e}");
                 }
             }
             self.push_event(

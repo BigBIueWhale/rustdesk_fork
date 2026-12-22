@@ -187,8 +187,6 @@ elif [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:control
 elif [[ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:file-block \
     || "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:android-key-modifiers ]]; then
     readonly VM_STORAGE_PROFILE=file-block
-elif [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:clipboard-response ]; then
-    readonly VM_STORAGE_PROFILE=clipboard-response
 else
     case "${MODE:-}" in
         android-emulator-boot|android-emulator-runtime|\
@@ -206,8 +204,8 @@ else
     esac
 fi
 
-# The cache is shared by every worktree. Two overlapping builds may both be admitted as the
-# last generation; the next one is refused. Retire classified obsolete artifacts before
+# The cache is shared by every worktree. Overlapping builds may be admitted together as
+# the last generation; the next one is refused. Retire classified obsolete artifacts before
 # admitting a seventeenth generation. Never silently archive or discard a replay input.
 vm_artifact_cache_admit() {
     /usr/bin/python3 -B -I -S - "$1" "$2" <<'PY'

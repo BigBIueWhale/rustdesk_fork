@@ -32,6 +32,10 @@ mod android_frame_raw_generation_tests;
 #[path = "android/main_service_generation.rs"]
 mod android_main_service_generation_tests;
 
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "android/pointer_input.rs"]
+mod android_pointer_input_tests;
+
 mod common;
 
 #[cfg(all(test, target_os = "linux"))]

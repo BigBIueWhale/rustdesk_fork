@@ -1456,7 +1456,8 @@ elif [ "$MODE" = linux-flutter-engine-build ]; then
 elif [ "$MODE" = android-peer-build ]; then
     readonly OVERLAY_SIZE=40G
     if [ "$PEER_BUILD_PROFILE" = bounded ]; then
-        readonly VM_TIMEOUT_SECONDS=600
+        # The compiler alone takes more than eight minutes beside three other VMs.
+        readonly VM_TIMEOUT_SECONDS=1500
         readonly VM_MEMORY=8192
     else
         readonly VM_TIMEOUT_SECONDS=2400

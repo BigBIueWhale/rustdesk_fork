@@ -1660,6 +1660,7 @@ impl<T: InvokeUiSession> Remote<T> {
 
         // The network is gone, and the session with it. The viewer logs in again by itself.
         let mut lost = None;
+        let mut silent_since = Instant::now();
         let again = self.handler.again.lock().unwrap().take();
         let terminal_output = self.handler.terminal_output.clone();
         terminal_output.restart();
@@ -2134,6 +2135,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                     }
                 }
+                silent_since = last_recv_time;
                 if lost.is_none() {
                     // Otherwise the host waits for this viewer to come back.
                     if let Err(error) = peer.flush_writer().await {
@@ -2173,7 +2175,7 @@ impl<T: InvokeUiSession> Remote<T> {
         // set_disconnected_ok is used to check if new connection round is started.
         let _set_disconnected_ok = self.handler.connection_round_owner.finish(round);
         if let Some(last) = lost {
-            self.handler.go_on_after(round, last);
+            self.handler.go_on_after(round, last, silent_since);
         }
 
         #[cfg(not(target_os = "ios"))]

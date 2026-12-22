@@ -6567,7 +6567,7 @@ offered, the non-default one is always the Amyuni virtual display, so the settin
 effect was to send a request naming no backend to a driver whose peer toggle R-S16 pins
 off. The authenticated Remote request can still name either offered backend; a
 service-owned write would have added privileged IPC for the unnamed case alone. Packaging
-is not a reason for the removal: the release stages no backend's native files (next entry).
+was not a reason for the removal: the release then staged no backend's native files.
 The card, its default-value FFI getter and both option reads are deleted; a value left in
 a configuration file is inert. A named backend is used exactly or refused, and an unnamed
 request gets the platform default. The Remote activation path, the advertised backends
@@ -6582,28 +6582,61 @@ backend. The rendered
 settings fixture returns an empty backend list (`settings_navigation_cases.dart.inc`), so no
 test renders the pinned "Enable privacy mode" row. Installed Windows activation, refusal and restart evidence remains OPEN.
 
-**Windows privacy mode has no working backend on a clean install — R-S0 defect OPEN.**
-Both default backends, exclude-from-capture and magnifier, share
-`win_topmost_window.rs`, whose activation returns `Ok(false)` when `WindowInjection.dll`
-is not beside the executable. Nothing in `build.py`, `scripts/`, `res/msi` or
-`flutter/windows` builds or stages that DLL; the inherited workflow that built it was
-already disabled when `a2e2180b` deleted it. Turning privacy mode on therefore answers
-`PrvOnFailedPlugin` ("Please install plugins"). The virtual display needs an Amyuni driver
-that is not staged either, and cannot run before Windows 10 build 19041. The host still
-advertises these backends and reports privacy mode as supported, because neither check
-looks for the DLL or the driver. This is source evidence, not an installed Windows run.
+**Windows privacy mode covers the screens without code injection — corrected in source; compile and
+installed Windows evidence OPEN (R-S0, R-S11v).** On a clean install no backend worked: the only one that
+could start needed `WindowInjection.dll`, which nothing built or staged, yet the host advertised privacy
+mode. The DLL and its injection into a copy of `RuntimeBroker.exe` are gone. Privacy mode now starts
+`rustdesk-privacy-cover.exe`, built from `libs/privacy_cover` and installed beside the service
+executable. The process is the cover: it is started to blank the screens and ended to show them.
 
-**Viewer privacy-mode state and saved backend — R-S0 defect OPEN.** There are two causes.
-The viewer stores a host's backend name only if its own `get_supported_privacy_mode_impl()`
-lists it (`src/client/io_loop.rs`). That list is empty on Linux, Android and iOS, holds
-only the macOS backend on macOS, and on Windows depends on that machine's OS version and
-installed service. Separately, for a request that names no backend the host echoes the
-empty name instead of the backend it chose, and the viewer substitutes
-`privacy_mode_impl_mag`, which may be wrong. When no name is stored, the toolbar shows
-privacy mode off while it is on and cannot turn it off, and a reconnect loses the chosen
-backend. R-S15 prescribes this viewer check and calls that machine-dependent list a
-compile-time set, so the correction must change the requirement text as well as the code.
-This is source evidence; no viewer has been run.
+- *Authority.* It runs on a copy of the server's LocalSystem token, without privileges, with Administrators
+  only to deny, and with the UIAccess flag. That flag puts its topmost windows in the highest window band,
+  above the Start menu, notifications, Task Manager and the touch keyboard. No token of the logged-on user
+  gets the flag, because any program of that user could copy it and drive elevated windows. Its job admits
+  one process, and extension points are off.
+- *Reach.* It covers every screen on the user's desktop and on the secure desktop (UAC, lock screen,
+  Ctrl+Alt+Del) before it reports ready, follows screen changes, and covers other desktops when they
+  appear. It checks its place ten times a second and ends when it was not in place for two seconds, for
+  more than a fifth of a longer time, or ten separate times within a minute. It also ends when one of its
+  threads hangs.
+- *Report.* The server tells the owning connection directly over that connection's control channel. The old
+  path through the connection manager, a process of the logged-on user, is deleted. The viewer then shows
+  privacy mode as off and does not ask for it again in that session; the saved choice stays (R-S15).
+- *Way out.* Ctrl+P is handled in the cover, so it works while the server hangs. If the remote user blocks
+  the keyboard, Windows accepts only Ctrl+Alt+Del, so the cover always shows both ways, and the peer cannot
+  block again for 15 seconds after a release.
+- *Offer.* The server advertises privacy mode only after a trial with invisible covers has succeeded on
+  that machine. After five failures in about half a minute it tries again only when the login of a Remote
+  session or a request asks, and those wait briefly for the result. Tunnels, file transfers and terminals
+  neither wait nor start a trial. A real cover that fails because of the band, the capture
+  exclusion or the entry to a desktop withdraws the offer until the server restarts. Windows that share the
+  cover's band, such as the On-Screen Keyboard, end the cover but do not withdraw the offer. A portable run
+  never offers it.
+- *Virtual display.* This backend is deleted. Its driver is not shipped, R-S16 pins that driver off, and
+  a crash left the physical screens detached.
+
+The Linux compile (`--linux-service-artifact-build`) covers almost none of this slice: only the shared parts
+of `privacy_mode.rs`, `ipc.rs`, `ui_cm_interface.rs`, `connection.rs`, `client.rs` and `io_loop.rs`. The cover,
+`win_topmost_window.rs`, `win_mag.rs`, the Windows parts of the shared files and the packaging still need the
+Windows build. The shared code compiles and its 17 matching tests pass on Linux at `e5f761d6`; the cover has
+not been compiled or run. Installed Windows evidence for all of the above is OPEN; the audit lists what only
+a native run can settle. Known limits: a new screen is bare for up to 100 ms, Ctrl+P needs the
+user's desktop, screen readers still speak, Keyboard Filter on some Windows editions can suppress
+Ctrl+Alt+Del, and a Ctrl+P typed by the remote user is expected to end privacy mode too, as before. Older
+viewers of this fork ignore the answer that a request came too early: they show the dialog "Turned off" and
+leave the switch on, although privacy mode is off.
+
+**Viewer privacy-mode state and saved backend — corrected in source; no viewer has been run (R-S0, R-S15).**
+The viewer stored a host's backend name only if its own machine's list held it. That list was empty on
+Linux, Android and iOS, so the switch showed "off" while privacy mode was on and could not turn it off. The
+viewer now checks one compile-time set of names that is the same everywhere. A host now answers a request
+that names no backend with the one it chose, instead of an empty name that the viewer replaced by
+`privacy_mode_impl_mag`. The switch is shown whenever privacy mode is on, also when the host had offered
+nothing at login, and turning it off no longer needs Display 1. The switch says "on" only after the host has
+confirmed it on this connection; until then the saved choice is asked for and not shown. A request that
+comes before the host knows its answer leaves the saved choice alone, the dialog says to reconnect, and the
+next connection asks again. OPEN: the Dart change has not been analyzed or run, and no real
+viewer has met a host.
 
 **Desktop About metadata (`199d5fd7`).** The empty custom-server metadata getter,
 its native/web bridge methods and the About request are removed. Version, build
@@ -12829,8 +12862,8 @@ sandbox implementation and checker-repair history remain in Git.
   build inputs are absent. No migration, current-user-only, reduced-fingerprint, or
   best-effort scanner replaces them. The current package has no certificate-creation or
   ownership operation; a future such feature needs a reviewed exact ownership/rollback model.
-  R-S11bx governs the sole exact declarative runtime-broker `RemoveFile` row: there is no
-  RustDesk-authored cleanup custom-action DLL, not a remaining one-action DLL.
+  Under R-S11bx the package authors no cleanup at all: neither a `RemoveFile` row nor a
+  RustDesk-authored cleanup custom-action DLL.
   R-S11e-20's current source invariants guard absence and the declarative component boundary.
   Historical source/XML checks at `73098ba9` and later DLL deletion at `15c79658` are
   provenance only; superseded action inventories and old requirements digests are not current status.
@@ -12852,8 +12885,8 @@ sandbox implementation and checker-repair history remain in Git.
   The current release's empty `build.py` resource catalog and plain `build.py --flutter`
   invocation stage no Amyuni payload. A future removal operation needs durable exact
   current-product/device-instance ownership; shared hardware ID, INF, name, presence,
-  driver, or a narrower enumeration is insufficient. R-S11bx requires complete
-  RustDesk-authored cleanup-DLL absence and the exact declarative runtime-broker row.
+  driver, or a narrower enumeration is insufficient. R-S11bx requires the absence of
+  RustDesk-authored cleanup DLLs and rows.
   Focused R-S11e-20 source invariants bind both removal absence and the retained install/use
   surface. Historical source/XML/component cross-checks are archived at `3db2ca3b`;
   the full Windows-library cross-check failed on missing cross-build dependencies and
@@ -12866,18 +12899,16 @@ sandbox implementation and checker-repair history remain in Git.
   **OPEN:** current native MSI-table attribution and install/repair/upgrade/uninstall
   behavior with independently owned devices preserved; exact signed artifacts, cold
   R-B2/R-B10 equality, bounded resources, and independent review.
-- **R-S11bx/R-S11e-90 — Windows runtime-broker cleanup is declarative — SOURCE IMPLEMENTED;
-  NATIVE MSI TABLE, INSTALLED LIFECYCLE, AND CURRENT ARTIFACT EVIDENCE OPEN UNDER R-B2/R-B10.** The package-owned
-  `App.exe` component contains exactly one non-wildcard
-  `<RemoveFile Id="Remove.RuntimeBroker" Name="RuntimeBroker_rustdesk.exe" On="uninstall" />`. The standard
-  Windows Installer `RemoveFiles` action therefore owns deletion of that exact sibling when the component is removed.
+- **R-S11bx/R-S11e-90 — No runtime-generated Windows executable and no cleanup authoring — SOURCE IMPLEMENTED;
+  NATIVE MSI TABLE, INSTALLED LIFECYCLE, AND CURRENT ARTIFACT EVIDENCE OPEN UNDER R-B2/R-B10.** The runtime copy
+  `RuntimeBroker_rustdesk.exe` no longer exists, so its `RemoveFile` row is deleted. An upgrade from an older package
+  still removes a copy it left, because Windows Installer evaluates the old package's own row when it removes it.
   `res/msi/CustomActions` and `Package/Fragments/CustomActions.wxs` are absent; source and build metadata contain no
   RustDesk-authored cleanup property, schedule, `CustomActionData`, native cleanup binary/export/project, preprocessing
   hook, project reference, or DUtil/WcaUtil dependency. The exact WiX 4.0.5 SDK, Firewall, Heat, Netfx, UI, and Util
   inputs are individually size/digest pinned in `scripts/pins.env` and acquired as one verified transaction.
 
-  R-S11f, R-S11bx, and Appendix C #39 define the current authoring boundary. Focused shared and independent checks bind
-  the exact row and component ownership, retired surface absence, and locked WiX inputs. These source checks do not
+  R-S11f, R-S11bx, and Appendix C #39 define the current authoring boundary. Source checks do not
   establish the contents of a native MSI or installed behavior. R-B2/R-B10 still require native action/binary-table
   enumeration and attribution, install/repair/major-upgrade/uninstall execution, a clean exact-commit Windows build,
   and artifact identity. Typed pinned WiX extensions may contribute expected extension-owned actions; no final empty
@@ -21111,31 +21142,25 @@ independent reproduction; and external review.
 ### R-S11it/R-S11e-283 — terminal CM stream and route-setup ownership
 
 **PRE-LOGIN SOURCE DEFECT CORRECTED; PORTABLE ROUTE-COLLISION CONTROL PASSES;
-SIX WINDOWS RUNNER TESTS AND EXACT INSTALLED CM/ROUTE EVIDENCE REMAIN OPEN.** Review
+FIVE WINDOWS RUNNER TESTS AND EXACT INSTALLED CM/ROUTE EVIDENCE REMAIN OPEN.** Review
 disproved the former source-closure claim: before Login, `PrivacyModeState`,
 `FileTransferLog`, and `ClipboardFileEnabled` could mutate UI state, and Windows
 `ClipboardFile` could stop the global clipboard context before its late `conn_id` check.
 The inherited unused `ClickTime` request/response and its process-global replica are now
 deleted end to end instead of being retained behind an ownership guard. The first correction
-also incorrectly treated the legitimate
-Windows privacy teardown callback as an ordinary pre-Login client effect and therefore
-made that callback unreachable. The runner now distinguishes one activated client stream
+had a Windows privacy callback on this path; it is deleted, because the server now tells the
+owner of privacy mode directly (R-S11v). The runner distinguishes one activated client stream
 from independently authorized one-shot actions. Before activation it accepts only Login,
-close/disconnect, Windows' server-validated non-file clipboard read, and the typed Windows
-privacy callback. The callback carries the originating connection's CM token, fixes its
-connection type to Remote at the receiver, repeats live connection validation, then under
-the registry lock requires the same token on the exact current owner before it publishes
-only the response form and terminates its auxiliary stream. The old bare-ID callback and
-broadcast helper are absent. Response-only clipboard and privacy messages are terminal.
+close/disconnect and Windows' server-validated non-file clipboard read. Response-only
+clipboard messages are terminal.
 Production `ipc_task` still invokes the
 same whole-stream runner exactly once and binds its private validation seam to
 `validate_cm_connection_authority`; there is no retry or alternate authority path.
 
-Six Windows Rust tests drive that runner through the real framed `ConnectionTmpl`
+Five Windows Rust tests drive that runner through the real framed `ConnectionTmpl`
 transport with an in-memory duplex endpoint. They cover inert pre-Login refusal,
 malformed framing, first-Login activation and repeated-Login finality, route collision,
-readiness-send failure, a token-validated one-shot privacy callback delivered to the exact
-activated owner without auxiliary client admission, no client commit on refusal, and
+readiness-send failure, no client commit on refusal, and
 observation that exact client removal occurs while the route remains occupied. A
 clipboard-crate regression drives the real controlled-route registry with test-only mint
 accounting and proves a

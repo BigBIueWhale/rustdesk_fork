@@ -4215,6 +4215,11 @@ impl<T: InvokeUiSession> Remote<T> {
                                 };
                             self.handle_job_status(d.id, d.file_num, err);
                         }
+                        Some(file_response::Union::Error(FileTransferError {
+                            folder: Some(folder),
+                            error,
+                            ..
+                        })) => self.handler.folder_error(&folder, &error),
                         Some(file_response::Union::Error(e)) if e.transfer_continues => {
                             if self.write_confirmations.contains(e.id) {
                                 self.write_confirmations.cancel(e.id);

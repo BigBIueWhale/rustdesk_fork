@@ -4,7 +4,6 @@ use std::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex,
     },
-    time::Instant,
 };
 
 #[cfg(feature = "hwcodec")]
@@ -43,7 +42,6 @@ lazy_static::lazy_static! {
     // The live video peers, ordered by when each last changed what it can decode.
     static ref PEER_DECODINGS: Arc<Mutex<Vec<PeerDeclaration>>> = Default::default();
     static ref ENCODE_CODEC_FORMAT: Arc<Mutex<CodecFormat>> = Arc::new(Mutex::new(CodecFormat::VP9));
-    static ref THREAD_LOG_TIME: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
     static ref USABLE_ENCODING: Arc<Mutex<Option<SupportedEncoding>>> = Arc::new(Mutex::new(None));
 }
 
@@ -1052,61 +1050,20 @@ pub fn base_bitrate(width: u32, height: u32) -> u32 {
     bitrate
 }
 
-pub fn codec_thread_num(limit: usize) -> usize {
-    let max: usize = num_cpus::get();
-    let mut res;
-    let info;
-    let mut s = System::new();
-    s.refresh_memory();
-    let memory = s.available_memory() / 1024 / 1024 / 1024;
-    #[cfg(windows)]
-    {
-        res = 0;
-        let percent = hbb_common::platform::windows::cpu_uage_one_minute();
-        info = format!("cpu usage: {:?}", percent);
-        if let Some(pecent) = percent {
-            if pecent < 100.0 {
-                res = ((100.0 - pecent) * (max as f64) / 200.0).round() as usize;
-            }
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        s.refresh_cpu_usage();
-        // https://man7.org/linux/man-pages/man3/getloadavg.3.html
-        let avg = s.load_average();
-        info = format!("cpu loadavg: {}", avg.one);
-        res = (((max as f64) - avg.one) * 0.5).round() as usize;
-    }
-    res = std::cmp::min(res, max / 2);
-    res = std::cmp::min(res, memory as usize / 2);
-    //  Use common thread count
-    res = match res {
-        _ if res >= 64 => 64,
-        _ if res >= 32 => 32,
-        _ if res >= 16 => 16,
-        _ if res >= 8 => 8,
-        _ if res >= 4 => 4,
-        _ if res >= 2 => 2,
-        _ => 1,
+/// How many threads VP9 gets for a picture of this many pixels.
+///
+/// More of them hardly make a picture ready sooner. What the computer does at the moment does not count, because the number stays
+/// for the whole session. On a busy computer the threads take no more from other programs than a single one would: they share the
+/// same work, and sleep while they wait for each other. A thread takes about 4 MiB.
+pub fn codec_thread_num(pixels: usize) -> usize {
+    let useful = match pixels {
+        0..=1_100_000 => 2,  // up to 1366x768
+        ..=4_200_000 => 4,   // up to 2560x1600
+        _ => 8,
     };
-    // https://chromium.googlesource.com/webm/libvpx/+/refs/heads/main/vp8/vp8_cx_iface.c#148
-    // https://chromium.googlesource.com/webm/libvpx/+/refs/heads/main/vp9/vp9_cx_iface.c#190
-    // https://github.com/FFmpeg/FFmpeg/blob/7c16bf0829802534004326c8e65fb6cdbdb634fa/libavcodec/pthread.c#L65
-    // https://github.com/FFmpeg/FFmpeg/blob/7c16bf0829802534004326c8e65fb6cdbdb634fa/libavcodec/pthread_internal.h#L26
-    // libvpx: MAX_NUM_THREADS = 64
-    // ffmpeg: MAX_AUTO_THREADS = 16
-    res = std::cmp::min(res, limit);
-    // avoid frequent log
-    let log = match THREAD_LOG_TIME.lock().unwrap().clone() {
-        Some(instant) => instant.elapsed().as_secs() > 1,
-        None => true,
-    };
-    if log {
-        log::info!("cpu num: {max}, {info}, available memory: {memory}G, codec thread: {res}");
-        *THREAD_LOG_TIME.lock().unwrap() = Some(Instant::now());
-    }
-    res
+    // Half of a phone's cores are slow ones, and all of them use its battery.
+    let most = if cfg!(target_os = "android") { 4 } else { 8 };
+    useful.min(num_cpus::get() / 2).clamp(1, most)
 }
 
 pub fn av1_supported_by_policy() -> bool {

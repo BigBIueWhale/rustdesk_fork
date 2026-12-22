@@ -36,6 +36,8 @@ fn words(error: &io::Error, task: Task) -> Option<&'static str> {
         (ErrorKind::NotFound, Task::Write) => "the file or folder no longer exists",
         (ErrorKind::AlreadyExists, _) => "something with this name exists already",
         (ErrorKind::OutOfMemory, _) => "this computer has not enough memory",
+        // What Linux says when a stick or a network drive cannot store a name such as "12:30".
+        (ErrorKind::InvalidInput, Task::Write) => NAME,
         _ => return None,
     })
 }
@@ -102,6 +104,8 @@ mod tests {
             (io::Error::from_raw_os_error(full), Task::Write, "the drive is full"),
             (ErrorKind::PermissionDenied.into(), Task::Write, "no permission to write here"),
             (ErrorKind::PermissionDenied.into(), Task::Read, "no permission to read this"),
+            #[cfg(unix)]
+            (io::Error::from_raw_os_error(crate::libc::EINVAL), Task::Write, NAME),
             (io::Error::new(ErrorKind::PermissionDenied, "a text"), Task::Write, "a text"),
         ] {
             assert_eq!(explain(&error.into(), task), words);

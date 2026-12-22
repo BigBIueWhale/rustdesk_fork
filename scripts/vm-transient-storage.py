@@ -9,6 +9,7 @@ import json
 import math
 import os
 from pathlib import Path
+import pwd
 import re
 import select
 import signal
@@ -59,9 +60,20 @@ NOT_ADMITTED = 75
 # As for other wrong usage: nothing was tested, and a retry cannot succeed.
 WRONG_USAGE = 2
 
-# The only definition of where VM storage lives; the shell reads it through `locate`.
+def chosen_place():
+    """The file that names the folder for everything large, and that folder, or None if there is no such file."""
+    try:
+        file = Path(pwd.getpwuid(os.getuid()).pw_dir) / '.config/rustdesk-build-folder'
+        return file, Path(file.read_text().strip())
+    except (KeyError, FileNotFoundError, NotADirectoryError, PermissionError):
+        return None, None
+
+
+# The only definition of where everything large lives; the shell reads it through `locate`. Without a file that names a
+# folder, it is the disk of the computer on which this fork is made.
+PLACE_FILE, PLACE = chosen_place()
 STORAGE_MOUNT = Path('/media/user/EDK8')
-STORAGE_PROJECT = STORAGE_MOUNT / 'rustdesk_fork'
+STORAGE_PROJECT = PLACE or STORAGE_MOUNT / 'rustdesk_fork'
 WORKSPACE_ROOT = STORAGE_PROJECT / 'vm/workspaces'
 RUN_ROOT = STORAGE_PROJECT / 'vm/runs'
 HEAVY_SLOT = STORAGE_PROJECT / 'locks/heavy.lock'
@@ -317,16 +329,24 @@ def available_storage(descriptor):
 
 
 def storage_device():
-    """Return the mounted SSD's device number, or refuse.
+    """Return the device number of the disk for everything large, or refuse.
 
-    Nothing here creates the mount point, so an absent disk can never be replaced by a
+    Nothing here creates the folder or the mount point, so an absent disk can never be replaced by a
     directory on the root filesystem.
     """
     require(os.geteuid() != 0 and os.getegid() != 0, 'host root is forbidden')
+    if PLACE:
+        require(PLACE.is_absolute() and PLACE.is_dir() and PLACE.resolve() == PLACE,
+                f'refused: {PLACE_FILE} has to name a folder that exists, with its whole path and without links: {PLACE}')
+        metadata = PLACE.stat()
+        require((metadata.st_uid, stat.S_IMODE(metadata.st_mode)) == (os.geteuid(), 0o700),
+                f'refused: only you may have access to {PLACE} (chmod 700)')
+        return metadata.st_dev
     mounts = [line.split() for line in Path('/proc/self/mountinfo').read_text().splitlines()]
     mounts = [fields for fields in mounts if fields[4] == str(STORAGE_MOUNT)]
-    require(mounts, f'VM refused: {STORAGE_MOUNT} is not mounted; '
-            'no other filesystem may hold VM storage')
+    require(mounts, f'VM refused: {STORAGE_MOUNT} is not mounted; no other filesystem may hold VM storage. '
+            'On another computer, write the path of your own folder into ~/.config/rustdesk-build-folder '
+            '(scripts/README.md, "The first time")')
     # The last record is the topmost mount; the device comparison below confirms it.
     fields = mounts[-1]
     filesystem, _, super_options = fields[fields.index('-') + 1:]
@@ -338,6 +358,14 @@ def storage_device():
     require(STORAGE_MOUNT.lstat().st_dev == device != Path('/').stat().st_dev,
             f'VM refused: {STORAGE_MOUNT} does not resolve to its own filesystem')
     return device
+
+
+def check_storage():
+    """For the programs that a person starts."""
+    try:
+        storage_device()
+    except ValueError as error:
+        sys.exit(str(error))
 
 
 def private_directory(path, device, expected=None):
@@ -848,7 +876,7 @@ def reserve(args):
         retained = sorted(set(os.listdir(WORKSPACE_ROOT)) - live)
         require(not retained,
                 f'VM refused: an earlier workspace remains in {WORKSPACE_ROOT}: {retained[:4]}. '
-                'Its run did not finish its cleanup; see "Interrupted runs" in scripts/README.md')
+                'Its run did not finish its cleanup; see "Interrupted runs" in scripts/VMS.md')
         workspace = WORKSPACE_ROOT / ('run.' + name.partition('.')[2])
         workspace.mkdir(mode=0o700)
     metadata = workspace.stat()
@@ -1404,3 +1432,5 @@ if __name__ == '__main__':
     except NotAdmitted as refusal:
         print(refusal, file=sys.stderr)
         sys.exit(refusal.status)
+    except ValueError as refusal:
+        sys.exit(str(refusal))

@@ -64,8 +64,8 @@ fn describe_ports(report: &crate::ipc::public_port::Report) -> String {
     }];
     for former in others {
         lines.push(format!(
-            "Port {former} stays open too until somebody has logged in on port {chosen} from another \
-             computer, because a firewall or a router may block that."
+            "Port {former} stays open too until somebody has logged in on port {chosen} from the \
+             internet, because a firewall or a router may block that."
         ));
         let administrator = if cfg!(windows) { "" } else { "sudo " };
         lines.push(format!(

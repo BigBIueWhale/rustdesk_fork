@@ -116,7 +116,10 @@ directions.
   address and 720,000 from 5,000 addresses. An IPv6 network of the size /48 counts as one address, and
   so does the rest of a whole provider when 200 of its networks guess. A household (/56) keeps two guesses a day when its
   neighbours use up all others. A viewer that has proved the password once has a ticket: it comes first in
-  line, and only its own mistakes count against it. The ticket opens nothing, and it ends with the password. (tested)
+  line, and the wrong passwords of others at its address do not count against it. The ticket opens nothing, and it ends with the
+  password. It crosses the network in the clear. Whoever has seen it can use up its guesses, and the viewer counts for its address
+  then. A flood with it does not keep the owner out: a ticket goes ahead of the others 16 times at once and then once in 64 turns,
+  and otherwise its connections wait like those without one. (tested)
 - A new password that strangers try first is refused, with the reason and an offer of a random one: common words with a
   year or a few digits, rows of keys, the name of the computer or its user (`src/password_rules.rs`). Nothing but the
   dialog, `--password` and `--password-stdin` applies this, so a weak password in use keeps working. The desktop
@@ -136,8 +139,8 @@ directions.
 - An administrator chooses another port with `--port` or on the page "Security" of the settings; polkit asks for his password
   and names the port. It is opened first and stored then, so a port that another program has changes nothing. It takes a second,
   no restart, and sessions go on. The former port stays open too, by the same rules, until somebody has proved the password on
-  the new one from another computer, also over a restart: a firewall that blocks the new port locks nobody out. The window and `--port` say so, and
-  the same number once more closes the former one. There is no time limit, because an owner who comes back after a week would
+  the new one from the internet, also over a restart: a firewall that blocks the new port locks nobody out. A login from the same
+  network, a VPN or a container does not count. The window and `--port` say so, and the same number once more closes the former one. There is no time limit, because an owner who comes back after a week would
   stand before a closed door. The number lies beside the password in both files of the settings, so damage does not bring
   21118 back. (used between two Debian computers with the finished package: over IPv4 and IPv6, with a packet filter that dropped the
   new port, over a restart of the service and of the computer, with damaged settings, a taken port, open sessions, updates with
@@ -147,9 +150,11 @@ directions.
   families is tried in turns, ten of them at most, so a network without IPv6 costs a quarter of a second. Looking up a
   name counts against the 18 seconds of a connection and ends with the session. A saved computer is found again however its
   address is written. (tested without a real name server)
-- A false computer learns no more from a forgotten window than a stranger from a host: some 2,900 guesses a day. A window has
-  a store of 20 proofs of the password that may lead to nothing, and gets one more every 30 seconds. On a train, where the
-  network often goes away in the middle of the exchange, it does not stand still. (tested)
+- A false computer learns no more from a forgotten window than a stranger from a host: some 2,900 guesses a day, and some
+  5,800 if it sits on the line and lets the right computer answer now and then. A window has a store of 20 proofs of the
+  password that may lead to nothing, and gets one more every 30 seconds. A right proof gives back only itself, and fills the
+  store every ten minutes at most. On a train, where the network often goes away in the middle of the exchange, it does not
+  stand still, and the hundred connections of a tunnel wait for each other for a moment. (tested)
 - The viewer says in plain words why a connection failed and how long to wait, and tries again by itself when the reason
   was the network.
 - A changed password ends every session of the former one, tunnels included. Its terminals stop after ten minutes. (tested
@@ -160,6 +165,10 @@ directions.
 - On macOS, any local account can occupy two sockets of the service (`run_service_ipc` in `src/ipc.rs`) and so delay a
   change of the password. The account has to be checked before a place is taken, as on Linux.
 - If the disk is full when the second copy of a new password is written, there is none until the next start.
+- Somebody who has seen the ticket of a viewer and floods from the same address, behind the same router for example, can still
+  keep it waiting.
+- Two computers with the same password can be exchanged by somebody on the line: the viewer proves the password to the
+  other one and cannot notice it. Each needs a password of its own.
 - A new viewer, or any after a change of the password, shares the pause with somebody who guesses from the same address.
 - No installed service has met a flood of thousands of strangers. The test (`src/direct_service/flood_tests.rs`) floods the
   listener inside of one test process and does not show the limits of a service: its descriptors (`LimitNOFILE`,
@@ -478,6 +487,12 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   controlled stays when another account logs in through xrdp or VNC, and only its user can change the password and the
   recording in the program. (tested) It also stays when somebody uses or logs in on the text console. (only the rule is
   tested)
+- Another account cannot become the desktop with an SSH login that it calls one. Nor can it hide the desktop with thousands of
+  short logins, or with files where X servers have theirs. A second X server in the session, Xephyr for example, changes
+  nothing. (tested without an installed service)
+- Root sets the password and the port also where polkit does not run, in a container for example. (tested) Only the server
+  process itself can say that somebody has logged in on a new port, which closes the former one. (tested; on macOS every program
+  of the user can)
 - The server process starts as root and gives root up as its first step. Programs of the desktop's user cannot stop it before
   that, which would have held up the service for good. Stopped later, it goes on after ten seconds. (tested as root with a
   second account; installed services start it this way)
@@ -506,7 +521,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   A dark monitor lights up when somebody connects. Without any monitor, one connector of the graphics card pretends to have one while a
   viewer is there. Two small processes read the picture from the kernel and type through it, each with one right of root and a short
   list of system calls, and only while their session is on display. A key brings the desktop back from an empty text console. (used with
-  GNOME 48 on Debian 13, and most of it with GNOME 46 on Ubuntu 24.04, in virtual machines)
+  GNOME 48 on Debian 13, and most of it with GNOME 46 and 50 on Ubuntu 24.04 and 26.04, in virtual machines)
 - Wayland: several monitors, turned and scaled ones, one that is plugged in or pulled out during a session, also the last one, changing the
   resolution, files and folders by copy and paste in both directions. (used in the same way)
 - "Restart remote device" restarts at once, also when a program with an unsaved document holds the shutdown up. The service does it. If the
@@ -525,8 +540,10 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - **First, Wayland:** real graphics cards. Their buffers have layouts of their own, which the card itself has to turn into a picture
   (`libs/screen/src/gpu.rs`), in a process of its own. That has only been tried with a driver that computes on the processor. If it fails,
   the viewer and the log say which card, driver and format it was.
-- Wayland, not tried yet: GNOME 50, KDE and others. Changing the resolution is built for GNOME only.
+- Wayland, not tried yet: KDE and others. Changing the resolution is built for GNOME only.
 - Wayland: letters that the keyboard layout of the desktop lacks are left out when they are typed. Copy and paste brings them over.
+  GNOME 50 has a call that could add such letters (`SetKeymap` of `org.gnome.Mutter.RemoteDesktop`), but in the one attempt GNOME Shell 50.1
+  crashed, and with it the whole desktop. It is not used.
 - A viewer on GNOME with Wayland: at the first connection of all, GNOME asks whether RustDesk may have the shortcuts of the desktop, in front of
   RustDesk's question for the password. What is typed then goes to GNOME. It remembers the answer.
 - Wayland: a monitor that is switched on while a viewer is connected, at the socket that pretends to have one, shows 1920x1080 until half a
@@ -540,6 +557,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - Before Linux 6.16, such a program can also stop changes of the password, and the end of the service, for as long as it runs: it
   sends the service a file of a file system that it serves itself, and does not answer when the service closes it. Newer kernels
   refuse such a message. (read)
+- While nobody uses the screen of a computer with xrdp or VNC sessions, the desktop of whoever logs in there first is served, whichever
+  account that is. The owner then sees that desktop. (read)
 - When a desktop ends, another account can take the number of its X display. Until the service notices, within a second or
   two, the server process could connect there and show that account's desktop.
 - With OpenRC and SysV nobody starts the service again after a crash, because their templates have no supervisor for it. OpenRC

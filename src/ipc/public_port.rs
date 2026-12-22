@@ -50,11 +50,18 @@ pub(crate) async fn answer(
             };
             Some(ServiceIpcResponse::PublicPortSet { outcome })
         }
-        // The server says this. Any other program of its user could, too, and all it would get is that
-        // the former port closes. It can just as well end the server again and again.
+        // Only the server knows this. Another program of its user could close the former port for good, and
+        // whoever is on the way with that one would stand before a closed door.
         #[cfg(not(target_os = "windows"))]
         ServiceIpcRequest::LoginOnPublicPort { port } => {
-            match tokio::task::spawn_blocking(move || Config::confirm_public_port(port)).await {
+            let sender = stream.peer_pid();
+            let confirm = move || {
+                if !is_own_server(sender) {
+                    bail!("a login on port {port} was reported by another program: {sender:?}");
+                }
+                Config::confirm_public_port(port)
+            };
+            match tokio::task::spawn_blocking(confirm).await {
                 Ok(Ok(())) => {}
                 failed => log::error!("The former public port stays open: {failed:?}"),
             }
@@ -62,6 +69,17 @@ pub(crate) async fn answer(
         }
         _ => None,
     }
+}
+
+#[cfg(target_os = "linux")]
+fn is_own_server(pid: Option<u32>) -> bool {
+    pid.is_some_and(crate::platform::linux::is_current_child)
+}
+
+/// launchd has started it, and not the service, which only knows its account and its program.
+#[cfg(target_os = "macos")]
+fn is_own_server(_pid: Option<u32>) -> bool {
+    true
 }
 
 #[cfg(not(target_os = "macos"))]

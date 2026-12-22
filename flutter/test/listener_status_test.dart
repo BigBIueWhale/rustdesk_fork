@@ -106,7 +106,7 @@ void main() {
     (
       'true',
       '{"ports":[443,21118],"open":[443,21118]}',
-      'Reachable on port 443. Port 21118 stays open too until somebody has logged in on the new one from another computer.',
+      'Reachable on port 443. Port 21118 stays open too until somebody has logged in on the new one from the internet.',
       true
     ),
     (

@@ -7678,13 +7678,6 @@ impl Connection {
             self.ask_to_retry(session_place::NO_PLACE).await;
             return false;
         }
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        if crate::is_server() && Config::get_option("allow-only-conn-window-open") == "Y" {
-            if !crate::check_process("", !crate::platform::is_root()) {
-                self.send_login_error("The main window is not open").await;
-                return false;
-            }
-        }
         self.ip = addr.ip().to_string();
         // R-T15c: the server no longer sends a `Hash` challenge here -- under CPace the viewer sends its
         // login proactively (Client::start) the moment the stream is keyed.
@@ -14083,8 +14076,10 @@ async fn connect_authenticated_cm_inner(
     expected_arg: &'static str,
 ) -> ResultType<ipc::ConnectionTmpl<parity_tokio_ipc::ConnectionClient>> {
     let generation = lease_existing_cm_process(&OWNED_CM_PROCESS, expected_arg)?;
+    let endpoint = generation.process.lock().unwrap().endpoint().to_owned();
     crate::ipc::connect_authenticated_windows_cm(
         ms_timeout,
+        &endpoint,
         expected_arg,
         generation.identity,
     )

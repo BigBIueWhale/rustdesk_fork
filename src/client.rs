@@ -3148,7 +3148,9 @@ where
     std::thread::spawn(move || {
         let mut video_handler = None;
         let mut recording: Option<recording::RecordingWriter> = None;
-        let mut decode_rate = DecodeRate::default();
+        let mut count = 0;
+        let mut duration = std::time::Duration::ZERO;
+        let mut skip_beginning = 0;
         let mut decoder_generation = None;
         let mut independent_stage_reported = false;
         loop {
@@ -3214,6 +3216,18 @@ where
                             match decoded {
                                 Ok(rendered) => {
                                     let decoded_at = std::time::Instant::now();
+                                    if !video_frame_is_fresh(received_at, std::time::Instant::now()) {
+                                        if video_receiver.invalidate_generation(generation) {
+                                            if let Err(err) = session.refresh_video(display as _) {
+                                                log::error!(
+                                                    "failed to admit stale-frame recovery for display {display}: {err}"
+                                                );
+                                                break;
+                                            }
+                                        }
+                                        decoder_generation = None;
+                                        continue;
+                                    }
                                     if !video_receiver.generation_is_current(generation) {
                                         continue;
                                     }
@@ -3264,15 +3278,14 @@ where
                                         }
 
                                         // fps calculation
-                                        let decoded_in = start.elapsed();
-                                        if format_changed {
-                                            decode_rate = DecodeRate::default();
-                                        }
-                                        if let Some(rate) =
-                                            decode_rate.add(decoded_in, std::time::Instant::now())
-                                        {
-                                            *fps.write().unwrap() = Some(rate);
-                                        }
+                                        fps_calculate(
+                                            &mut skip_beginning,
+                                            &fps,
+                                            format_changed,
+                                            start.elapsed(),
+                                            &mut count,
+                                            &mut duration,
+                                        );
                                     }
                                 }
                                 Err(e) => {
@@ -3364,41 +3377,35 @@ pub fn start_audio_thread() -> OwnedMediaThread {
     OwnedMediaThread::new("audio decoder", audio_sender, thread)
 }
 
-/// How many frames per second the decoder could do, measured over the last few frames.
-#[derive(Default)]
-struct DecodeRate {
-    skipped: usize,
-    frames: usize,
-    busy: Duration,
-    since: Option<std::time::Instant>,
-}
-
-impl DecodeRate {
-    /// The first frames of a decoder are slow, which says nothing about the next ones.
-    const SKIPPED_FRAMES: usize = 3;
-    const FRAMES: usize = 10;
-    /// The host may be sending only one frame per second because an earlier rate was low. The rate
-    /// must then not wait for many frames before it can rise again.
-    const LONGEST: Duration = Duration::from_secs(1);
-
-    /// Returns a new rate when there is one.
-    fn add(&mut self, decoded_in: Duration, now: std::time::Instant) -> Option<usize> {
-        if self.skipped < Self::SKIPPED_FRAMES {
-            self.skipped += 1;
-            self.since = Some(now);
-            return None;
-        }
-        self.frames += 1;
-        self.busy += decoded_in;
-        let elapsed = now.saturating_duration_since(*self.since.get_or_insert(now));
-        if self.frames < Self::FRAMES && elapsed < Self::LONGEST {
-            return None;
-        }
-        let rate = self.frames as f64 / self.busy.as_secs_f64().max(0.001);
-        self.frames = 0;
-        self.busy = Duration::ZERO;
-        self.since = Some(now);
-        Some(rate as usize)
+#[inline]
+fn fps_calculate(
+    skip_beginning: &mut usize,
+    fps: &Arc<RwLock<Option<usize>>>,
+    format_changed: bool,
+    elapsed: std::time::Duration,
+    count: &mut usize,
+    duration: &mut std::time::Duration,
+) {
+    if format_changed {
+        *count = 0;
+        *duration = std::time::Duration::ZERO;
+        *skip_beginning = 0;
+    }
+    // // The first frame will be very slow
+    if *skip_beginning < 3 {
+        *skip_beginning += 1;
+        return;
+    }
+    *duration += elapsed;
+    *count += 1;
+    let ms = duration.as_millis();
+    if *count % 10 == 0 && ms > 0 {
+        *fps.write().unwrap() = Some((*count as usize) * 1000 / (ms as usize));
+    }
+    // Clear to get real-time fps
+    if *count >= 30 {
+        *count = 0;
+        *duration = Duration::ZERO;
     }
 }
 
@@ -5946,7 +5953,7 @@ mod tests {
     }
 
     #[test]
-    fn r_s11ev_a_frame_may_wait_one_second_for_the_decoder() {
+    fn r_s11ev_video_freshness_budget_includes_decode_time() {
         let received_at = std::time::Instant::now();
         assert!(video_frame_is_fresh(
             received_at,
@@ -5956,29 +5963,6 @@ mod tests {
             received_at,
             received_at + MAX_VIDEO_FRAME_QUEUE_AGE + Duration::from_nanos(1)
         ));
-    }
-
-    #[test]
-    fn a_low_decode_rate_rises_again_within_a_second() {
-        let start = std::time::Instant::now();
-        let mut rate = DecodeRate::default();
-        for _ in 0..3 {
-            assert_eq!(rate.add(Duration::from_secs(5), start), None);
-        }
-        // 30 frames per second, of which one takes very long.
-        let mut now = start;
-        for index in 1..=10 {
-            let decoded_in = Duration::from_millis(if index == 1 { 910 } else { 10 });
-            now += Duration::from_millis(33);
-            let expected = (index == 10).then_some(10);
-            assert_eq!(rate.add(decoded_in, now), expected);
-        }
-        // The host now sends one frame per second, and each one is decoded quickly.
-        now += Duration::from_secs(1);
-        assert_eq!(rate.add(Duration::from_millis(10), now), Some(100));
-        // A decoder that needs longer than a second for each frame.
-        now += Duration::from_millis(1500);
-        assert_eq!(rate.add(Duration::from_millis(1500), now), Some(0));
     }
 
     fn recording_control(start: bool) -> VideoControl {

@@ -38,6 +38,8 @@ class _DirectListenerStatusWidgetState
   // main IPC; only an unreachable listener needs the password fact to select its explanation.
   // Keep this asynchronous because the cross-process read can wait for the IPC timeout.
   static const _reachable = 'Reachable on :21118';
+  static const _onlyThisDesktop =
+      'Only this desktop is reachable, with the password of the old version. Set a new one for the whole computer';
   // Unknown until the service has answered.
   String? _status;
   bool _polling = false;
@@ -75,7 +77,7 @@ class _DirectListenerStatusWidgetState
                 // Green means the direct TCP listener is actually bound, not merely configured.
                 color: _status == null
                     ? Colors.grey
-                    : _status == _reachable
+                    : _status == _reachable || _status == _onlyThisDesktop
                         ? Color.fromARGB(255, 50, 190, 166)
                         : kColorWarn,
               ),
@@ -115,6 +117,8 @@ class _DirectListenerStatusWidgetState
       if (!mounted) return;
       if (listener == 'true') {
         status = _reachable;
+      } else if (listener == 'former-password') {
+        status = _onlyThisDesktop;
       } else if (listener == 'port-in-use') {
         status = 'Not reachable — another program uses port 21118';
       } else {

@@ -56,6 +56,7 @@ pub(crate) fn is_wanted() -> bool {
 pub(crate) struct Door {
     listener: Option<Arc<TcpListener>>,
     has_password: bool,
+    is_begun: bool,
     next_attempt: Option<Instant>,
     next_report: Option<Instant>,
     /// Until then, every call of `follow` tries again.
@@ -95,6 +96,10 @@ impl Door {
         now: Instant,
         open: impl FnOnce() -> io::Result<TcpListener>,
     ) -> bool {
+        if !has_password && (self.has_password || !self.is_begun) {
+            log::warn!("Nobody can connect, because no password is set. Set one: rustdesk --password");
+        }
+        self.is_begun = true;
         self.has_password = has_password;
         if !has_password {
             self.next_attempt = None;

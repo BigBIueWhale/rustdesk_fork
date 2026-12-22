@@ -865,6 +865,14 @@ fn try_start_server_(
     child
 }
 
+/// See `former_passwords` in `hbb_common`.
+pub(crate) fn former_password_for(account: hbb_common::libc::uid_t) -> Option<String> {
+    Config::former_password(account, || {
+        hbb_common::users::get_user_by_uid(account)
+            .is_some_and(|user| is_non_login_shell(user.shell()))
+    })
+}
+
 /// Whether this is the child that the service starts when there is no desktop.
 pub fn serves_without_desktop() -> bool {
     let is_empty = |name| std::env::var_os(name).map_or(true, |value| value.is_empty());
@@ -1213,10 +1221,13 @@ pub fn start_os_service() -> ResultType<()> {
             // A login screen that fails after an update of a driver leaves only a text prompt. Then
             // the owner needs the terminal and his files, and these work without a desktop.
             // Somebody who logs in there does not end the owner's session.
-            let served = if desktop.is_only_text() { &nobody } else { &desktop };
+            // The passwords of an older version open neither, but the session of their own account.
+            let is_former = Config::has_former_passwords();
+            let served = if desktop.is_only_text() && !is_former { &nobody } else { &desktop };
             let principal = match selected_service_child_principal(served)? {
-                None if without_desktop.get_or_insert_with(Instant::now).elapsed()
-                    >= WITHOUT_DESKTOP_LIMIT =>
+                None if !is_former
+                    && without_desktop.get_or_insert_with(Instant::now).elapsed()
+                        >= WITHOUT_DESKTOP_LIMIT =>
                 {
                     Some(ServiceChildPrincipal::RootService)
                 }

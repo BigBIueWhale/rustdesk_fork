@@ -78,15 +78,24 @@ These versions end everything in their own terminal when they are updated, `apt`
 restart. So over a RustDesk connection, update the host once like this, with the full path of the file:
 
 ```sh
-sudo systemd-run --collect --unit=rustdesk-update apt-get install --yes /home/me/rustdesk-x86_64.deb
+sudo systemd-run --collect --unit=rustdesk-update sh -c 'dpkg --configure -a; apt-get install --yes /home/me/rustdesk-x86_64.deb'
 ```
 
-The connection breaks and comes back after a few seconds. If the old version still runs then, `sudo journalctl -u rustdesk-update` says why.
+A viewer of the new version shows this command as well, in every terminal that it opens on such a computer. The first part repairs what an
+update that has ended itself leaves behind.
 
-The password goes with the update. In these versions it belonged to the account at the desktop, and now it belongs to the service and opens
-the whole computer. So it is taken over by itself only from an administrator (group `sudo`, `admin` or `wheel`). For another account, for
-example of a kiosk, the update stops, the old version goes on running, and the message names the command that allows it. The old value stays
-in the settings of the account, where its programs can read it. A new password after the update makes it useless.
+The connection breaks and comes back after a few seconds. `sudo journalctl -u rustdesk-update` shows what the update has said.
+
+The passwords go with the update. In these versions, each account had one of its own, which opened only the desktop of this account. They go
+on like that: at the desktop of an account, connect with its password. At the login screen, use the password of the administrator (group
+`sudo`, `admin` or `wheel`) who has set one last. Set a new password as soon as you can:
+
+```sh
+sudo rustdesk --password
+```
+
+It opens the whole computer, also when no desktop runs, and ends the former ones. All programs of an account can read the old value in its
+settings, and only a new password makes that useless.
 
 There are no automatic updates. An older version does not install over a newer one; [VERSIONING.md](VERSIONING.md#going-back) says how to
 go back.

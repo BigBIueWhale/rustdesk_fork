@@ -5027,21 +5027,27 @@ async fn update_linux_service_child() -> ResultType<()> {
 /// out, and without a password that can be read, nobody gets in.
 #[cfg(target_os = "linux")]
 pub(crate) fn read_linux_service_child_state(
+    account: hbb_common::libc::uid_t,
 ) -> ResultType<crate::platform::linux::ServiceChildState> {
     let record_incoming = Config::read_incoming_recording_enabled().unwrap_or_else(|err| {
         log::error!("The recording setting cannot be read, so nothing is recorded: {err}");
         false
     });
-    let prs = service_owned_runtime_prs_replica("Linux").map_or_else(
-        |err| {
-            log::error!("The stored password cannot be read, set it again: {err}");
-            SensitivePassword::new(String::new())
-        },
-        |replica| replica.value,
-    );
+    let former = crate::platform::linux::former_password_for(account);
+    let is_former = former.is_some();
+    let prs = former.map(SensitivePassword::new).unwrap_or_else(|| {
+        service_owned_runtime_prs_replica("Linux").map_or_else(
+            |err| {
+                log::error!("The stored password cannot be read, set it again: {err}");
+                SensitivePassword::new(String::new())
+            },
+            |replica| replica.value,
+        )
+    });
     Ok(crate::platform::linux::ServiceChildState {
         prs,
         record_incoming,
+        is_former,
     })
 }
 
@@ -5052,6 +5058,7 @@ pub(crate) fn follow_linux_service() -> ResultType<()> {
         // The setting goes first: a session with the new password already finds it.
         recording_policy::install_for_server(state.record_incoming);
         ServiceOwnedRuntimePrsReplica { value: state.prs }.install_for_runtime()?;
+        crate::direct_service::note_former_password(state.is_former);
         Ok(())
     })
 }
@@ -7320,6 +7327,7 @@ pub fn get_direct_listener_state() -> &'static str {
     match get_config("direct-listener-bound") {
         Ok(Some(state)) if state == "true" => "true",
         Ok(Some(state)) if state == "port-in-use" => "port-in-use",
+        Ok(Some(state)) if state == "former-password" => "former-password",
         _ => "false",
     }
 }

@@ -120,6 +120,9 @@ impl Config {
             keep_copy_of(former);
             return Err(err);
         }
+        // Only now: a crash in between must not leave the computer without any password.
+        #[cfg(target_os = "linux")]
+        super::former_passwords::forget()?;
         keep_copy_of(self.readable_password());
         Ok(())
     }
@@ -179,14 +182,14 @@ fn keep_copy_of(prs: Option<String>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::{super::*, *};
     use crate::config::tests::{
         ConfigFileRestoreGuard, ConfigStateTestGuard, CONFIG_STATE_TEST_LOCK,
     };
 
     /// Runs with an empty folder for the settings as far as the password is concerned.
-    fn with_empty_settings(test: impl FnOnce(&Path)) {
+    pub(in crate::config) fn with_empty_settings(test: impl FnOnce(&Path)) {
         let _lock = CONFIG_STATE_TEST_LOCK.lock().unwrap();
         let settings = Config::file();
         let _guards = [&settings, &file()].map(|file| {
@@ -208,7 +211,7 @@ mod tests {
         CONFIG.read().unwrap().readable_password()
     }
 
-    fn prs(password: &str) -> Option<String> {
+    pub(in crate::config) fn prs(password: &str) -> Option<String> {
         permanent_password::derive_cpace_prs(password)
     }
 

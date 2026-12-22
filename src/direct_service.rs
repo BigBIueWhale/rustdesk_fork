@@ -93,11 +93,22 @@ fn note_listener_closed(because: &str) {
     because.clone_into(&mut *LISTENER_CLOSED_BECAUSE.lock().unwrap());
 }
 
+/// In the server child on Linux: whether its password is one of an older version, which opens only
+/// this desktop.
+static FORMER_PASSWORD: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "linux")]
+pub(crate) fn note_former_password(is_former: bool) {
+    FORMER_PASSWORD.store(is_former, Ordering::Relaxed);
+}
+
 /// What the desktop shows about the port: "true" while it is open, "port-in-use" if another program
 /// has it, and otherwise "false".
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn desktop_listener_state() -> &'static str {
-    if is_direct_listener_bound() {
+    if is_direct_listener_bound() && FORMER_PASSWORD.load(Ordering::Relaxed) {
+        "former-password"
+    } else if is_direct_listener_bound() {
         "true"
     } else if *LISTENER_CLOSED_BECAUSE.lock().unwrap() == "port-in-use" {
         "port-in-use"

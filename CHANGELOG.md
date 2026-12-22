@@ -31,8 +31,8 @@ finished yet.
 
 **Updating to it.** Over a RustDesk connection, update a Linux computer this time only with the command from
 [Update](docs/DEPLOYMENT.md#update): the usual `apt install` in the RustDesk terminal ends itself, and the computer can be reached again only
-after a restart. The password is taken over. If it belongs to an account that is no administrator, the update stops and says what to do.
-Then update the viewer as well: for the picture, both sides need this version.
+after a restart. The passwords go on, each only for the desktop of its account. Set a new one afterwards, which opens the whole computer:
+`sudo rustdesk --password`. Then update the viewer as well: for the picture, both sides need this version.
 
 ## 1.4.7-hardened.6 - 2026-07-14
 

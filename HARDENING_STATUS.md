@@ -106,6 +106,11 @@ directions.
   one that was set lies in a second file beside the settings and repairs them at the next start. A former password never
   comes back that way, and a change that fails leaves both files as they were. (tested on Linux; not with a full disk or a
   power cut)
+- An update on Linux from `hardened.6` or older keeps the passwords. Each account had one of its own there, and each goes on
+  opening only the desktop of its account, until a new password is set. The login screen takes the newest one of an
+  administrator. Without a desktop, nobody is served until then. The window, the log and the update say so.
+- That update cannot run in the RustDesk terminal of the old version, which ends everything in it. The viewer shows the
+  right command in every terminal that it opens on such a computer.
 - The viewer takes an IPv4 or IPv6 address or a host name, each with or without a port. A name with addresses of both
   families is tried in turns, ten of them at most, so a network without IPv6 costs a quarter of a second. Looking up a
   name counts against the 18 seconds of a connection and ends with the session. A saved computer is found again however its

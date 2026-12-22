@@ -9,9 +9,13 @@ use crate::{
         door::{self, Door},
         get_direct_port,
     },
-    platform::restarts::Silence,
+    platform::{linux::former_password_for, restarts::Silence},
 };
-use hbb_common::{config::Config, log, public_port::is_right};
+use hbb_common::{
+    config::{self, Config},
+    log,
+    public_port::is_right,
+};
 use std::{
     io,
     net::TcpListener,
@@ -32,6 +36,15 @@ pub(super) struct PublicPort {
     silence: Silence,
     next_look: Instant,
     next_search: Instant,
+}
+
+/// With the passwords of an older version, it depends on whose desktop it is.
+fn is_wanted(child: Option<&ServiceChild>) -> bool {
+    match child.and_then(|child| former_password_for(child.account)) {
+        Some(prs) => !prs.is_empty() && !config::is_outgoing_only(),
+        // Between two children, connections wait for the next one.
+        None => door::is_wanted() || Config::has_former_passwords() && !config::is_outgoing_only(),
+    }
 }
 
 impl PublicPort {
@@ -72,7 +85,7 @@ impl PublicPort {
         let state = self.door.state();
         if self
             .door
-            .follow(door::is_wanted(), now, door::open_public_port)
+            .follow(is_wanted(child), now, door::open_public_port)
         {
             self.port_changed(systemd);
         }

@@ -8,85 +8,94 @@ if [ "$1" = upgrade ] && dpkg --compare-versions "$2" gt "$3"; then
     exit 1
 fi
 
-# Prints when the settings of an account were changed, and the sealed password in them. Anything can lie there, so they
-# are read with the rights of the account, up to a limit, and nobody waits for longer than five seconds.
-stored_password() {
-    out=$work/$1
-    : >"$out"
-    {
-        setpriv --reuid "$1" --regid "$2" --clear-groups sh -c 'stat -c %Y "$1" && head -c 65536 "$1"' sh \
-            "$3/.config/rustdesk/RustDesk.toml" | head -c 70000 >"$out"
-        : >"$out.read"
-    } </dev/null >/dev/null 2>&1 &
-    tries=0
-    until [ -e "$out.read" ] || [ "$tries" -ge 50 ]; do
-        sleep 0.1
-        tries=$((tries + 1))
-    done
-    changed=$(sed -n '1s/^\([0-9]\{1,10\}\)$/\1/p' "$out")
-    sealed=$(sed -n "s/^password_prs = ['\"]\([A-Za-z0-9+/=]\{1,500\}\)['\"]\$/\1/p" "$out" | head -n 1)
-    [ -n "$changed" ] && [ -n "$sealed" ] && echo "$changed $sealed"
-}
-is_administrator() { id -nG -- "$1" | tr ' ' '\n' | grep -qxE 'sudo|admin|wheel'; }
-
-# Up to hardened.6, the password lay in the settings of whoever was at the desktop, and opened only that desktop. The
-# service has a password of its own now, which opens the whole computer. It is sealed in the same way, so it can be
-# taken over: from the account that is at the desktop, or else from the administrator who has set one last. If only an
-# account without these rights has one, the owner has to decide, because its programs know the sealed password too.
-settings=/root/.config/rustdesk
-decision=/etc/rustdesk-password-from
-take_password() {
-    decided=$(head -n 1 "$decision" 2>/dev/null) || decided=
-    [ "$decided" != nobody ] || return 0
-    session=$(loginctl show-seat seat0 --property=ActiveSession --value 2>/dev/null) || session=
-    active=
-    [ -z "$session" ] || active=$(loginctl show-session "$session" --property=Name --value 2>/dev/null) || active=
-    best=0 from= password=
+# Up to hardened.6, each account had a password of its own in its own settings, which opened only its own desktop. The
+# service has one password now, which opens the whole computer. So it keeps the former ones apart, and each goes on
+# opening what it has opened before, until a new one is set. What they are sealed with is the same.
+#
+# Anything can lie in the settings of an account. So they are read with its rights, without a terminal, up to a limit,
+# and whoever has not answered after five seconds is left out, for example a network drive that is not there.
+former_passwords() {
+    work=$1
+    readers=
     while IFS=: read -r name _ uid gid _ home _; do
-        [ "$uid" != 65534 ] && { [ "$uid" -ge 1000 ] || { [ "$name" = "$active" ] && [ "$uid" != 0 ]; }; } || continue
-        found=$(stored_password "$uid" "$gid" "$home") || continue
-        if [ "$name" = "$decided" ]; then rank=4
-        elif [ "$name" = "$active" ]; then rank=3
-        elif is_administrator "$name"; then rank=2
-        else rank=1; fi
-        rank=$((rank * 10000000000 + ${found%% *}))
-        if [ "$rank" -gt "$best" ]; then best=$rank from=$name password=${found#* }; fi
+        case "$uid" in '' | 0 | *[!0-9]*) continue ;; esac
+        [ ! -e "$work/$uid" ] || continue
+        printf '%s\n' "$name" >"$work/$uid"
+        # shellcheck disable=SC2016 # The inner shells expand these.
+        setsid env -i PATH="$PATH" sh -c '
+            setpriv --reuid "$2" --regid "$3" --clear-groups --no-new-privs \
+                sh -c "stat -c %Y \"\$1\" && head -c 65536 \"\$1\"" sh "$4/.config/rustdesk/RustDesk.toml" |
+                head -c 70000 >>"$1/$2"
+            : >"$1/$2.read"
+        ' sh "$work" "$uid" "$gid" "$home" </dev/null >/dev/null 2>&1 &
+        readers="$readers $!:$uid"
     done <<EOF
-$(cat /etc/passwd; [ -z "$active" ] || getent passwd "$active")
+$(awk -F: '$3 >= 1000' /etc/passwd
+loginctl list-users --no-legend 2>/dev/null | awk '{ print $1 }' | timeout 5 xargs -r getent passwd)
 EOF
-    if [ -z "$password" ]; then
-        if ! grep -qs "^password_prs = ['\"][^'\"]" "$settings/RustDesk.toml"; then
-            echo 'rustdesk: no password of the old version was found. Without one, nobody can connect: sudo rustdesk --password' >&2
+    tries=0
+    for reader in $readers; do
+        until [ -e "$work/${reader#*:}.read" ] || [ "$tries" -ge 50 ]; do
+            sleep 0.1
+            tries=$((tries + 1))
+        done
+        # What it has started belongs to the same group of processes.
+        kill -KILL -- "-${reader%:*}" 2>/dev/null || true
+    done
+
+    newest=0 at_login=
+    # Only root could write there. This one opened the login screen, and the desktop of root.
+    sealed=$(sealed_password "$settings/RustDesk.toml")
+    if [ -n "$sealed" ]; then
+        printf "0 = '%s'\n" "$sealed"
+        at_login=$sealed
+    fi
+    for reader in $readers; do
+        uid=${reader#*:}
+        name=$(head -n 1 "$work/$uid")
+        changed=$(sed -n '2s/^\([0-9]\{1,10\}\)$/\1/p' "$work/$uid")
+        sealed=$(sealed_password "$work/$uid")
+        [ -n "$changed" ] && [ -n "$sealed" ] || continue
+        printf "%s = '%s'\n" "$uid" "$sealed"
+        # Without one of root, the login screen gets the newest one of an administrator.
+        if [ -z "$at_login" ] && [ "$changed" -gt "$newest" ] &&
+            timeout 5 id -Gnz -- "$name" | tr '\0' '\n' | grep -qxE 'sudo|admin|wheel'; then
+            newest=$changed newest_sealed=$sealed
         fi
-        return 0
-    fi
-    if [ "$from" != "$decided" ] && ! is_administrator "$from"; then
-        printf '%s\n' \
-            "rustdesk: not updated, and the old version goes on running. The password lies with the account \"$from\", which is no" \
-            'rustdesk: administrator, and from this version on it opens the whole computer. To allow that, run this and update again:' \
-            "rustdesk:     echo $from | sudo tee $decision" \
-            'rustdesk: With "nobody" instead of the name, the new version begins without a password.' >&2
-        return 1
-    fi
-    if (umask 077 && mkdir -p "$settings" && printf "password_prs = '%s'\n" "$password" >"$settings/password.new" \
-        && { [ ! -e "$settings/RustDesk.toml" ] || sed -i '/^password/d' "$settings/RustDesk.toml"; } \
-        && mv -f "$settings/password.new" "$settings/RustDesk_password.toml"); then
-        echo "rustdesk: the service has taken over the password of \"$from\"."
-    else
-        echo 'rustdesk: not updated, because the password cannot be stored. Is the disk full?' >&2
-        return 1
-    fi
+    done
+    if [ "$newest" != 0 ]; then at_login=$newest_sealed; fi
+    [ -z "$at_login" ] || printf "login = '%s'\n" "$at_login"
+}
+sealed_password() {
+    sed -n "s/^password_prs = ['\"]\([A-Za-z0-9+/=]\{1,500\}\)['\"]\$/\1/p" "$1" 2>/dev/null | head -n 1
 }
 
 from_old=
+settings=/root/.config/rustdesk
 if [ "$1" = upgrade ] && [ -e /usr/share/rustdesk/files/systemd/rustdesk.service ]; then
     from_old=yes
     # The prerm script of these versions has just stopped the service, and deleted its unit and the command. With their own
-    # postinst script they serve again. So whatever goes wrong from here on, the computer can be reached.
-    "$(dpkg-query --control-path "$DPKG_MAINTSCRIPT_PACKAGE" postinst)" configure "$2" || true
-    work=$(mktemp -d)
-    trap 'rm -rf "$work"' EXIT
-    take_password || exit 1
+    # postinst script they serve again. So whatever goes wrong from here on, the computer can be reached. That script would
+    # delete a unit of the owner, who may have masked the service.
+    if [ ! -e /etc/systemd/system/rustdesk.service ]; then
+        "$(dpkg-query --control-path "$DPKG_MAINTSCRIPT_PACKAGE" postinst)" configure "$2" ||
+            echo 'rustdesk: the old version could not be started again' >&2
+    fi
+    former=$settings/RustDesk_former_passwords.toml
+    rm -f "$former"
+    # Only a newer version makes this copy. Then the service has a password of its own already.
+    if [ ! -e "$settings/RustDesk_password.toml" ]; then
+        work=$(mktemp -d)
+        trap 'rm -rf "$work"' EXIT
+        mkdir "$work/accounts"
+        former_passwords "$work/accounts" >"$work/passwords"
+        if [ -s "$work/passwords" ] && ! (umask 077 && mkdir -p "$settings" && cp "$work/passwords" "$former.new" &&
+            sync "$former.new" && mv "$former.new" "$former"); then
+            rm -f "$former.new"
+            echo 'rustdesk: not updated, because the passwords of the old version cannot be stored. Is the disk full?' >&2
+            exit 1
+        fi
+    fi
 fi
 
 dpkg-maintscript-helper rm_conffile /etc/rustdesk/startwm.sh -- "$@"

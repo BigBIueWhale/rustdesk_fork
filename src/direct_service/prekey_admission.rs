@@ -18,6 +18,8 @@
 //!
 //! In line, an address of a flood goes to the end after its turn, and the owner was not there before,
 //! or longer ago. So each address is ahead of him at most once. A thousand of them take a second.
+//! A ticket goes over the network in the clear, and whoever has seen it can flood with it. So a viewer goes
+//! ahead only so often. Beyond that, its connections stand in line for their addresses.
 //! One provider has 65,536 IPv6 networks, so each new one stands behind the last new one of the same
 //! provider.
 
@@ -39,6 +41,10 @@ use std::{
 const PROOF_SECONDS: usize = 4;
 /// So many turns may come at once. The timer of the runtime is not finer than a millisecond.
 const TURN_BURST: Duration = Duration::from_millis(16);
+/// A viewer with a ticket goes ahead of the others so many times at once, for the connections of a tunnel,
+/// and once more after so many turns.
+const TIMES_AHEAD: u64 = 16;
+const AHEAD_AGAIN_AFTER: u64 = 64;
 /// A source is remembered for so many turns, which is half a minute at the full rate.
 const REMEMBERED_TURNS: u64 = 1 << 15;
 
@@ -167,6 +173,8 @@ struct Visitor {
     /// 0 if the source had none, or none that is remembered.
     last_turn: u64,
     waiting: usize,
+    /// For a viewer: the turn from which on it can go ahead as often as ever.
+    ahead_again: u64,
 }
 
 struct Waiting {
@@ -186,6 +194,18 @@ struct Line {
 }
 
 impl Line {
+    /// Whether a viewer goes ahead of all addresses this time.
+    fn goes_ahead(&mut self, viewer: Guesser) -> bool {
+        let turn = self.turn;
+        let ahead_again = self.visitors.get(&viewer).map_or(0, |visitor| visitor.ahead_again);
+        let ahead_again = ahead_again.max(turn) + AHEAD_AGAIN_AFTER;
+        let goes_ahead = ahead_again - turn <= TIMES_AHEAD * AHEAD_AGAIN_AFTER;
+        if goes_ahead {
+            self.visitors.entry(viewer).or_default().ahead_again = ahead_again;
+        }
+        goes_ahead
+    }
+
     /// Returns the rank of the new connection, and the source of the one that had to give way.
     fn enter(
         &mut self,
@@ -224,10 +244,10 @@ impl Line {
             .get(&source)
             .map_or((0, 0), |visitor| (visitor.last_turn, visitor.waiting));
         match source {
-            // While one of a source waits, its others stand behind every source that had a turn by now.
-            _ if waiting > 0 => self.turn + 2,
             // A viewer that is known comes before everybody else.
             Guesser::Viewer(_) => 0,
+            // While one of a source waits, its others stand behind every source that had a turn by now.
+            _ if waiting > 0 => self.turn + 2,
             _ => last_turn + 1,
         }
     }
@@ -396,14 +416,19 @@ impl Stranger {
         home_of(self.address)
     }
 
-    /// Waits in line until the connection may be answered. Returns false if it had to give way.
-    pub async fn turn(&mut self, source: Guesser) -> bool {
-        self.leave();
-        self.source = source;
+    /// Waits in line until the connection may be answered. Returns false if it had to give way. Its
+    /// guess counts for `guesser` in any case.
+    pub async fn turn(&mut self, guesser: Guesser) -> bool {
+        let address = self.source;
+        let mut source = guesser;
         self.enter(|state, age, notice, room| {
+            if matches!(guesser, Guesser::Viewer(_)) && !state.line.goes_ahead(guesser) {
+                source = address;
+            }
             let (rank, displaced) = state.line.enter(source, age, notice, room.in_line);
             (Place::InLine(rank), displaced)
         });
+        self.source = source;
         self.all.greeted.notify_one();
         let granted = match self.held.as_mut() {
             Some(held) => (&mut held.notice).await.is_ok(),
@@ -488,6 +513,49 @@ mod tests {
 
     fn source(index: u32) -> IpAddr {
         Ipv4Addr::from(0xc633_6400 + index).into()
+    }
+
+    /// Whoever has seen the ticket of the owner comes with it from everywhere.
+    #[test]
+    fn a_ticket_that_others_have_seen_keeps_its_owner_waiting_no_longer_than_none() {
+        const TICKET: u32 = 1_000_000;
+        let all = Strangers::new(Room {
+            silent: 64,
+            in_line: 64,
+            answered: 64,
+        });
+        let greet_from = |address: u32| {
+            let mut stranger = all.admit(source(address));
+            assert!(matches!(stranger.turn(who(TICKET)).now_or_never(), None | Some(false)));
+            (address, stranger)
+        };
+        let mut flood = Vec::new();
+        let greet_all = |flood: &mut Vec<(u32, Stranger)>| {
+            flood.extend((0..200).map(greet_from));
+            flood.retain_mut(|(_, stranger)| still_waits(stranger));
+        };
+        // Until each address has had a turn.
+        for _ in 0..400 {
+            greet_all(&mut flood);
+            assert!(serve(&all));
+        }
+        for owner in 1000..1020 {
+            let (_, mut owner) = greet_from(owner);
+            let mut turns = 0;
+            while owner.held.as_mut().unwrap().notice.try_recv().is_err() {
+                assert!(still_waits(&mut owner), "the owner had to give way");
+                greet_all(&mut flood);
+                assert!(serve(&all));
+                turns += 1;
+            }
+            assert!(turns <= 5, "{turns}");
+        }
+        // Without them, he is soon ahead of the others again.
+        drop(flood);
+        all.state.lock().unwrap().line.turn += TIMES_AHEAD * AHEAD_AGAIN_AFTER;
+        let mut waiting: Vec<_> = [1, 2].map(|n| greet(&all, n)).into();
+        waiting.push(greet_from(2000));
+        assert_eq!(turns(&all, &mut waiting), [2000, 1, 2]);
     }
 
     /// From a million on they have a ticket.
@@ -646,7 +714,7 @@ mod tests {
         const VIEWER: u32 = 1_000_000;
         let all = Strangers::new(ROOM);
         let mut waiting: Vec<_> = [1, 2, VIEWER, 3, VIEWER].map(|n| greet(&all, n)).into();
-        assert_eq!(turns(&all, &mut waiting), [VIEWER, 1, 2, 3, VIEWER]);
+        assert_eq!(turns(&all, &mut waiting), [VIEWER, VIEWER, 1, 2, 3]);
         let mut waiting: Vec<_> = [1, VIEWER].map(|n| greet(&all, n)).into();
         assert_eq!(turns(&all, &mut waiting), [VIEWER, 1]);
         // Also after a long flood, in which it has had a turn already.

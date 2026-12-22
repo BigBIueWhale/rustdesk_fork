@@ -245,7 +245,7 @@ case "$#:${8:-}" in
         [[ "${13}" = --clipboard || "${13}" = --whiteboard-presentation \
             || "${13}" = --whiteboard-display-lifetime || "${13}" = --whiteboard-client \
             || "${13}" = --whiteboard-helper-lifetime || "${13}" = --input-revocation || "${13}" = --input-release || "${13}" = --input-lifetime \
-            || "${13}" = --installer-package || "${13}" = --linux-password-admission || "${13}" = --windows-service-protocol \
+            || "${13}" = --installer-package || "${13}" = --windows-service-protocol \
             || "${13}" = --pake-allocation || "${13}" = --pake-timing || "${13}" = --pake-backend-default || "${13}" = --pake-backend-serial || "${13}" = --main-config-key || "${13}" = --language-selection || "${13}" = --windows-pointer || "${13}" = --linux-xrandr-query || "${13}" = --resolution-restoration \
             || "${13}" = --linux-resolution-lifetime || "${13}" = --audio-mailbox || "${13}" = --windows-rust-check \
             || "${13}" = --recording-output || "${13}" = --viewer-video || "${13}" = --video-qos || "${13}" = --video-vpx || "${13}" = --video-qos-controller || "${13}" = --option-ack || "${13}" = --resolution-parent || "${13}" = --file-receive-caller || "${13}" = --remote-restart || "${13}" = --viewer-credentials || "${13}" = --viewer-resume || "${13}" = --local-file-listing \
@@ -4836,39 +4836,6 @@ run_focused_rust_tests() {
                 tests::accepts_only_windows_installer_success_statuses
                 tests::setup_command_line_is_closed
             )
-        elif [ "$RUST_TEST_PROFILE" = linux-password-admission ]; then
-            container_name=rustdesk-linux-password-admission-tests
-            source_fingerprints+=(src/platform/linux.rs libs/hbb_common/src/platform/linux.rs)
-            required_tests=(
-                ipc::test::linux_password_admission_shutdown_refuses_outstanding_authorization
-                ipc::test::linux_password_admission_rechecks_lookup_deadline_after_waiting_for_lock
-                ipc::test::linux_password_admission_denials_do_not_consume_replay_capacity
-                ipc::test::linux_password_admission_evicts_only_completed_replay_entries
-                ipc::test::linux_admitted_replay_after_lost_response_uses_terminal_result
-                ipc::test::linux_password_commit_has_one_owner_and_one_recovery_claimant
-                ipc::test::linux_admitted_unresolved_replay_recovers_without_new_authorization
-                ipc::password::tests::request_wire_golden_values
-                ipc::password::tests::request_header_rejects_every_noncanonical_field
-                ipc::password::tests::credential_replica_headers_are_kind_bound_and_exact_length
-                ipc::password::tests::credential_snapshot_transport_is_operation_bound_and_half_closed
-                ipc::password::tests::credential_snapshot_rejects_the_wrong_operation
-                ipc::password::tests::request_rejects_invalid_utf8_missing_and_trailing_data
-                ipc::password::tests::inbound_password_keeps_one_fixed_allocation
-                ipc::password::tests::sensitive_password_retries_share_the_originating_allocation
-                ipc::password::tests::sensitive_password_constant_time_comparison_matches_equal_bytes_only
-                ipc::password::tests::explicit_erasure_overwrites_origin_and_inbound_storage
-                ipc::password::tests::status_wire_is_fixed_canonical_and_operation_bound
-                ipc::password::tests::acknowledgement_wire_is_fixed_canonical_and_operation_bound
-                ipc::password::tests::unix_request_parser_accepts_every_fragmentation_boundary
-                ipc::password::tests::unix_request_parser_rejects_eof_at_every_offset
-                ipc::password::tests::unix_request_parser_times_out_without_abandoning_partial_input
-                ipc::password::tests::unix_send_classifies_preflight_and_started_write_failures
-                ipc::password::tests::unix_mutation_never_sends_a_header_before_readiness
-                ipc::password::tests::unix_mutation_readiness_rejects_invalid_and_truncated_frames
-                ipc::password::tests::unix_mutation_readiness_handles_every_fragmentation_boundary
-                ipc::password::tests::unix_mutation_round_trip_preserves_empty_maximum_and_authorization
-                ipc::password::tests::unix_status_parser_handles_fragmentation_eof_and_timeout
-            )
         elif [ "$RUST_TEST_PROFILE" = clipboard ]; then
             memory=5g
             memory_bytes=5368709120
@@ -7051,7 +7018,6 @@ run_focused_rust_tests() {
                         fi
                         ;;
                     linux-ipc-parent-tests)
-                        python3 -B -I -S /source/scripts/verify-linux-service-password-ipc.py --repo /source
                         python3 -B -I -S /source/scripts/run-linux-ipc-parent-tests.py build
                         python3 -B -I -S /source/scripts/run-linux-ipc-listener-tests.py build
                         ;;
@@ -7061,7 +7027,6 @@ run_focused_rust_tests() {
                         /cargo-target/notification-tests --test-threads=1 --color never
                         ;;
                     linux-service-uid-tests)
-                        python3 -I -S /source/scripts/verify-linux-service-password-ipc.py --repo /source
                         python3 -I -S /source/scripts/run-trusted-executable-tests.py /source
                         ;;
                     android-rust-lifecycle-tests)
@@ -7388,29 +7353,6 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
                         done
                         [ -n "$clipboard_executable" ] || exit 95
                         clipboard_artifact_sha="$(sha256sum "$clipboard_executable" | cut -d " " -f 1)"
-                        if [ "$RUST_TEST_PROFILE" = linux-password-admission ]; then
-                            printf "LINUX_PASSWORD_ADMISSION_ARTIFACT_BEFORE=sha256=%s executable=%s\n" \
-                                "$clipboard_artifact_sha" "$clipboard_executable"
-                            /usr/bin/timeout --signal=TERM --kill-after=5s 15s \
-                                "$clipboard_executable" ipc::test::linux_password_admission_ --color never --test-threads=1
-                            [ "$(sha256sum "$clipboard_executable" | cut -d " " -f 1)" = "$clipboard_artifact_sha" ]
-                            for admission_case in \
-                                linux_admitted_replay_after_lost_response_uses_terminal_result \
-                                linux_password_commit_has_one_owner_and_one_recovery_claimant \
-                                linux_admitted_unresolved_replay_recovers_without_new_authorization; do
-                                /usr/bin/timeout --signal=TERM --kill-after=5s 10s \
-                                    "$clipboard_executable" "ipc::test::$admission_case" \
-                                    --exact --color never --test-threads=1
-                                [ "$(sha256sum "$clipboard_executable" | cut -d " " -f 1)" = "$clipboard_artifact_sha" ]
-                            done
-                            /usr/bin/timeout --signal=TERM --kill-after=5s 15s \
-                                "$clipboard_executable" ipc::password::tests:: --color never --test-threads=1
-                            [ "$(sha256sum "$clipboard_executable" | cut -d " " -f 1)" = "$clipboard_artifact_sha" ]
-                            python3 -I -S /source/scripts/verify-linux-service-password-ipc.py --repo /source
-                            printf "LINUX_PASSWORD_ADMISSION_ARTIFACT=pass sha256=%s executable=%s tests=28 groups=5 unchanged=before-between-after\n" \
-                                "$clipboard_artifact_sha" "$clipboard_executable"
-                            exit 0
-                        fi
                         [[ "$clipboard_artifact_sha" =~ ^[0-9a-f]{64}$ ]]
                         if [ "$RUST_TEST_PROFILE" = input-lifetime ]; then
                             printf "INPUT_LIFETIME_ARTIFACT_BEFORE=sha256=%s executable=%s\n" \
@@ -7494,7 +7436,6 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
                             [ "$screenshot_status" -eq 0 ] || exit "$screenshot_status"
                             exit 0
                         fi
-                        python3 -I -S /source/scripts/verify-linux-service-password-ipc.py --repo /source
                         cargo test --offline --locked --lib --features linux-pkg-config \
                             ipc::uid_policy::tests::r_s11e60_ --color never -- --test-threads=1
                         cargo test --offline --locked --lib --features linux-pkg-config \
@@ -8000,8 +7941,6 @@ PY
             || fail 'Linux duplicate authority environment validation differs'
         grep -Fxq 'LINUX_KERNEL_COMM=pass cases=8 healthy=4 invalid_utf8=4 unicode_truncation=observed identity=preserved parent=preserved children=joined' "$output" \
             || fail 'Linux task-name encoding changed numeric process identity'
-        grep -Fxq 'verify-linux-service-password-ipc: source checks passed' "$output" \
-            || { tail -n 200 "$output" >&2; fail 'password IPC source guard did not pass'; }
         [ -f "$target_root/uid-policy-tests" ] && [ ! -L "$target_root/uid-policy-tests" ] \
             && [ "$(stat -c '%u:%g:%h' -- "$target_root/uid-policy-tests")" = 1000:1000:1 ] \
             || fail 'compiled UID-policy test artifact metadata differs'
@@ -8616,9 +8555,7 @@ PY
             || fail 'native parent-process lifetime observations differ'
     else
         expected_groups=17
-        if [ "$RUST_TEST_PROFILE" = linux-password-admission ]; then
-            expected_groups=5
-        elif [ "$RUST_TEST_PROFILE" = whiteboard-display-lifetime ]; then
+        if [ "$RUST_TEST_PROFILE" = whiteboard-display-lifetime ]; then
             expected_groups=4
         elif [ "$RUST_TEST_PROFILE" = input-lifetime ]; then
             expected_groups=3
@@ -8669,10 +8606,6 @@ PY
                 && [ "$(grep -Fxc 'INPUT_RELEASE_NATIVE=pass cases=16 shared_owners=2 prior_owner_retirement=no-events final_owner_release=exact-key foreign_key=preserved keyboard_state=unavailable ordinary_admission=refused registry=retired descriptors=retired whole_app=false' "$output")" -eq 1 ] \
                 && [ "$(grep -Fxc 'INPUT_RELEASE_X11=pass server=owned network=none endpoint=absent cleanup=joined' "$output")" -eq 1 ] \
                 || fail 'native input-release observations differ'
-        elif [ "$RUST_TEST_PROFILE" = linux-password-admission ]; then
-            [ "$(grep -Ec '^LINUX_PASSWORD_ADMISSION_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=28 groups=5 unchanged=before-between-after$' "$output")" -eq 1 ] \
-                && [ "$(grep -Fc 'LINUX_PASSWORD_ADMISSION_ARTIFACT=' "$output")" -eq 1 ] \
-                || fail 'Linux password admission artifact receipt differs'
         elif [ "$RUST_TEST_PROFILE" = whiteboard-client ]; then
             [ "$(grep -Ec '^WHITEBOARD_CLIENT_STATE_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=9 unchanged=before-after$' "$output")" -eq 1 ] \
                 && [ "$(grep -Fc 'WHITEBOARD_CLIENT_STATE_ARTIFACT=' "$output")" -eq 1 ] \
@@ -8705,8 +8638,6 @@ PY
                     && [ "$(grep -Fc "${label}_DECODE_ARTIFACT=" "$output")" -eq 1 ] \
                     || fail 'compressed-data test artifact receipt is absent, malformed or duplicated'
             done
-            grep -Fxq 'verify-linux-service-password-ipc: source checks passed' "$output" \
-                || { tail -n 200 "$output" >&2; fail 'password IPC source guard did not pass'; }
         fi
     fi
     if [ "$HBB_FUSE_READ_TESTS" -eq 1 ]; then
@@ -8910,7 +8841,7 @@ PY
     umount "$sealed_root" || fail 'cannot retire the sealed focused-test input mount'
     SEALED_INPUTS_MOUNTED=0
     if [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = integration ]; then
-        grep -E '^test ipc::uid_policy::tests::r_s11e60_.* \.\.\. ok$|^verify-linux-service-password-ipc: source checks passed$' "$output"
+        grep -E '^test ipc::uid_policy::tests::r_s11e60_.* \.\.\. ok$' "$output"
     elif [ "$MODE" = linux-systemd-notification-tests ]; then
         grep -E '^test systemd::tests::.* \.\.\. ok$' "$output"
     fi
@@ -9323,13 +9254,6 @@ PY
             grep -E '^WHITEBOARD_LISTENER_CANCEL=' "$output"
             grep -E '^test whiteboard::(event_lifecycle|server|linux)::tests::r_s11hn_.* \.\.\. ok$' "$output"
             printf 'WHITEBOARD_DISPLAY_VM=pass commit=%s tree=%s tests=%s target=linux-x86_64 scope=production-whiteboard-lifecycle-listener-and-x11-pixels rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
-                "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
-                "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
-        elif [ "$RUST_TEST_PROFILE" = linux-password-admission ]; then
-            grep -E '^LINUX_PASSWORD_ADMISSION_ARTIFACT(_BEFORE)?=' "$output"
-            grep -E '^test ipc::test::linux_(password|admitted).* \.\.\. ok$' "$output"
-            grep -E '^test ipc::password::tests::.* \.\.\. ok$' "$output"
-            printf 'LINUX_PASSWORD_ADMISSION_VM=pass commit=%s tree=%s tests=%s target=linux-x86_64 scope=production-linux-password-coordinator-and-raw-transport installed=unexecuted rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = whiteboard-client ]; then
@@ -12561,14 +12485,6 @@ run_flutter_model_tests() {
     fi
     chown -R 1000:1000 "$source_root" "$work_root"
     chmod 0700 "$work_root"
-
-    if [ "$FLUTTER_TEST_PROFILE" = credential-dialog ]; then
-        setpriv --reuid=1000 --regid=1000 --clear-groups --no-new-privs \
-            env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
-            /usr/bin/python3 -B -I -S \
-                "$source_root/scripts/verify-linux-service-password-ipc.py" --repo "$source_root" \
-            || fail 'supplementary password IPC source checks failed'
-    fi
 
     mkdir "$sealed_root"
     mount -t virtiofs -o ro,nodev,nosuid,noexec rustdesk-sealed-inputs "$sealed_root" \

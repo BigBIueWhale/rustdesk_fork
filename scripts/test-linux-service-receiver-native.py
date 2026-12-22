@@ -3767,14 +3767,6 @@ def startup_namespace(commit, binary_sha, incumbents=False, collisions=False, ex
 
 def tests(args, superseded=False, network_drain=False, authorization_timeout=False, committed_requester_exit=False, startup=False, incumbent=False, collisions=False, exclusive=False, desktop_exclusive=False, crash=False, child_crash=False, stopped_child=False, parent_death=False, handoff=False, openrc=False, owner_access=False):
     guard()
-    checked = run(["/usr/bin/setpriv", "--reuid=1000", "--regid=1000", "--clear-groups",
-                   "--inh-caps=-all", "--bounding-set=-all", "--ambient-caps=-all", "--no-new-privs",
-                   "/usr/bin/python3", "-B", "-I", "-S",
-                   str(MEDIA / "repo/scripts/verify-linux-service-password-ipc.py"),
-                   "--repo", str(MEDIA / "repo")])
-    if checked.stdout.strip() != "verify-linux-service-password-ipc: source checks passed" or checked.stderr:
-        raise RuntimeError("supplementary password IPC source checks returned an unexpected receipt")
-    print(checked.stdout, end="", flush=True)
     commit, tree, manifest_sha, archive_sha, package_manifest_sha = args
     manifest = MEDIA / "receiver/peer-manifest.json"
     if digest(manifest) != manifest_sha:

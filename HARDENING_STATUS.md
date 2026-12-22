@@ -27,7 +27,7 @@ computers and in an emulator. Nobody has used it on real devices yet. macOS and 
 | macOS | read | read | The source is kept in step. No computer to build it on. |
 | iOS | not offered | read | As macOS. |
 
-The next steps are, in this order: the update from the published releases `hardened.1` and `.5` on Linux and Windows with the password kept; the
+The next steps are, in this order: the update from the published releases `hardened.1` and `.5` on Windows with the password kept; the
 finished packages of one commit once more on every system; real devices; the open points marked **first** below; the lost functions that
 have been decided; then everything else.
 
@@ -65,6 +65,9 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
 - 20 connections a second to the public port during an update from this version on, a killed service, a killed server process and a
   restart of the service: none was refused
 - the chat in both directions with long, Hebrew and multi-line messages, copying out of it, and the restart from the viewer
+- the update from the published `hardened.1` and `.5`, also in the RustDesk terminal: the connection was back after 5 to 10 seconds, and the
+  former passwords went on opening the desktop of their accounts. With the power cut from 0.05 seconds after the start of the unpacking on, the
+  old or the new version ran after the boot.
 
 A Windows 11 and a Debian 12 computer, each controlling the other:
 
@@ -271,8 +274,10 @@ while input still worked is corrected: it needed a slow viewer without texture r
   (read)
 - With a version up to `hardened.6` at the other end there is a picture too, in both directions, one frame per round trip. An old host
   waits for a plain sign that a picture has arrived. An old viewer returns a small question that is sent behind each picture.
-  Everything that protects a viewer from a hostile host stays the same. (tested for the messages of both sides; not yet between the
-  finished programs)
+  Everything that protects a viewer from a hostile host stays the same. (used with the published `hardened.1` and `.5` on Debian: as viewers
+  of the new version with picture, typing, clipboard, files, terminal and camera, `.5` also with two displays and 944 MB of files.) What does
+  not work comes from the old versions: as viewers they send no text of 2 MB or more, the file manager stays empty for a host with `.5`, and a
+  host with `.1` breaks off remote control after the first picture.
 
 **Open.**
 

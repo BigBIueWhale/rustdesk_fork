@@ -398,10 +398,6 @@ pub fn set_voice_call_input_device(device: String) {
 pub fn acquire_voice_call_input(
     default_device: Option<String>,
 ) -> ResultType<VoiceCallInputLease> {
-    // PulseAudio makes the monitor of the output the default input of a computer without a microphone.
-    // That is the system sound, which not every caller may hear.
-    #[cfg(target_os = "linux")]
-    let default_device = default_device.filter(|device| !device.ends_with(".monitor"));
     let restart_required = match VOICE_CALL_INPUT_STATE
         .lock()
         .unwrap()
@@ -957,15 +953,7 @@ mod test {
             let (ended, ()) = tokio::join!(recording, script);
             assert!(ended.is_err(), "the capture process left");
         }
-
-        // Without a microphone nothing is requested, because an empty name asks for the system sound.
         VOICE_CALL_INPUT_STATE.lock().unwrap().device = None;
-        assert_eq!(system_sound, "");
-        let service = EmptyExtraFieldService::new(NAME.to_owned(), true).sp;
-        let _listener = listener(&service, 42);
-        let (recording, _capture) = open(&service, Recording::AcceptedCalls);
-        let refused = recording.await.unwrap_err();
-        assert!(refused.to_string().contains("no microphone"), "{refused}");
     }
 
     /// The peer of a second call gets nothing from a recording that began before that call, also not what
@@ -1116,11 +1104,6 @@ mod test {
         assert_eq!(Recording::SystemSound.device(), device);
         drop(call);
         assert_eq!(Recording::AcceptedCalls.device(), device);
-
-        // The default input of a computer without a microphone is the sound of its output.
-        let call = acquire_voice_call_input(Some("speakers.monitor".to_owned())).unwrap();
-        assert_eq!(get_voice_call_input_device(), None);
-        drop(call);
     }
 
     #[test]

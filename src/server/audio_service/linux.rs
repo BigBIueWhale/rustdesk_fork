@@ -36,10 +36,6 @@ where
     // Read before the device, so that a change in between is seen below.
     let mut revision = DEVICE_REVISION.load(Ordering::SeqCst);
     let device = recording.device();
-    if recording.is_microphone() && device.is_empty() {
-        // An empty name asks for the system sound.
-        bail!("this computer has no microphone");
-    }
     admit_listeners(sp)?;
     let authority = install_pa_capture_authority(sp)?;
     ensure_pa_endpoint_matches_authority(&stream, &authority)?;

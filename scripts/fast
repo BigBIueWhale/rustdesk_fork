@@ -264,7 +264,7 @@ def prepare_image(tree):
     recipe = "".join([*archives.values(), UNPACK, FINISH_FLUTTER])
     image = STORE / f"image-{hashlib.sha256(recipe.encode()).hexdigest()[:12]}"
     if image.exists():
-        return image
+        return image, pub
     held = lock(STORE / "images")
     if not image.exists():
         print("fast: unpacking the tools, once for all worktrees", flush=True)

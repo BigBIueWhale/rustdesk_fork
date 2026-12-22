@@ -1206,8 +1206,8 @@ impl ClipboardContext {
                 // does not work on KDE Plasma for the installed version.
 
                 #[cfg(target_os = "linux")]
-                let is_kde_x11 = hbb_common::platform::linux::is_kde_session()
-                    && crate::platform::linux::is_x11();
+                let is_kde_x11 = std::env::var_os("WAYLAND_DISPLAY").is_none()
+                    && hbb_common::platform::linux::is_kde_session();
                 #[cfg(target_os = "macos")]
                 let is_kde_x11 = false;
                 let clear_holder_text = if is_kde_x11 {

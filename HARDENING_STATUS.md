@@ -278,8 +278,9 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 **Works by reading and type check only.** Nothing of this has run.
 
-- The service ends only when it is stopped. A server process that ends, hangs or cannot be started is replaced after 1 to 30
-  seconds, and Windows restarts the service itself.
+- The service ends only when it is stopped. A server process that ends, cannot be started or whose network has not
+  turned for a minute is replaced after 1 to 30 seconds. One whose sessions may still work, because only its local IPC is
+  silent, gets ten minutes. If the service itself fails or its loop is stuck for five minutes, Windows starts it again.
 - The service puts the protection of its folder in `ProgramData` right at each start and does not trust a password file that
   another account could have put there. Its pipes are below a prefix that only administrators can create.
 - Whether a local program is ours is decided by the names that the kernel gives, without opening its file.
@@ -304,7 +305,6 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 Known limits:
 
 - A package that is given to `msiexec` by hand in the RustDesk terminal depends on the terminal, which ends with the service.
-- A listener that hangs while the rest of its process answers is not noticed.
 - A user who creates the folder in `ProgramData` before the first installation and keeps it open can make that installation
   fail. He gains nothing else.
 - In privacy mode a new screen is bare for up to 0.1 seconds, screen readers still speak, and a Ctrl+P that the remote user

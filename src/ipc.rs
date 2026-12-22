@@ -3351,6 +3351,9 @@ pub(crate) const WINDOWS_SERVICE_SUPERVISOR_PID_ENV: &str =
 #[cfg(target_os = "windows")]
 pub(crate) const WINDOWS_SERVICE_SUPERVISOR_CREATION_ENV: &str =
     "RUSTDESK_WINDOWS_SERVICE_SUPERVISOR_CREATION";
+/// The event that the child sets as long as its network runtime turns.
+#[cfg(target_os = "windows")]
+pub(crate) const WINDOWS_SERVICE_HEARTBEAT_ENV: &str = "RUSTDESK_WINDOWS_SERVICE_HEARTBEAT";
 
 #[cfg(any(target_os = "windows", test))]
 #[derive(Debug, Serialize, Deserialize, Clone, Eq, PartialEq)]

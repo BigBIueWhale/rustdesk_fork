@@ -805,6 +805,14 @@ pub async fn start_direct_only(
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let server = if config::is_outgoing_only() {
+            // Without a listener nothing else says that this runtime turns.
+            #[cfg(windows)]
+            tokio::spawn(async {
+                loop {
+                    crate::platform::windows::note_network_turn();
+                    sleep(1.).await;
+                }
+            });
             None
         } else {
             #[cfg(not(target_os = "android"))]
@@ -1125,6 +1133,8 @@ async fn direct_server(
     let mut parked_no_password = false;
     let mut connection_tasks = tokio::task::JoinSet::<DirectConnectionTaskResult>::new();
     'admission: loop {
+        #[cfg(windows)]
+        crate::platform::windows::note_network_turn();
         reap_ready_direct_connection_tasks(&mut connection_tasks);
         // R-T9 (§20): on graceful shutdown, leave admission. The common tail drops the listener,
         // cancels every task admitted by this owner, and joins the complete set before returning to

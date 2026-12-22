@@ -11,6 +11,16 @@ enum PasswordMutationOutcome { Applied, Denied, Failed, Uncertain }
 
 enum PublicPortChange { Open, Taken, Refused, NoPassword, Saved, Denied, Failed }
 
+enum WakeOutcome {
+  Sent,
+  NoCards,
+  NoNetwork,
+  PasswordNeeded,
+  HelperNotReached,
+  HelperTooOld,
+  Failed
+}
+
 enum RecordingSettingOutcome { Applied, Denied, Failed, Uncertain }
 
 class RecordingSettingChange {
@@ -1479,6 +1489,27 @@ class RustdeskImpl {
 
   Future<PublicPortChange> mainSetPublicPort({required int port, dynamic hint}) {
     throw UnimplementedError("mainSetPublicPort");
+  }
+
+  Future<WakeAnswer> mainWakeComputer(
+      {required String id,
+      required String helper,
+      required String password,
+      required bool remember,
+      dynamic hint}) {
+    throw UnimplementedError("mainWakeComputer");
+  }
+
+  Future<bool> mainComputerAnswers({required String id, dynamic hint}) {
+    throw UnimplementedError("mainComputerAnswers");
+  }
+
+  Future<String> mainWakeHelpers({required String id, dynamic hint}) {
+    throw UnimplementedError("mainWakeHelpers");
+  }
+
+  Future<String> mainWakeReadiness({required String id, dynamic hint}) {
+    return Future.value('{"cards":0,"isReady":null}');
   }
 
   String mainPeerIdOf({required String address, dynamic hint}) {

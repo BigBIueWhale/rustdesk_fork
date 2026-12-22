@@ -442,6 +442,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   resolution, files and folders by copy and paste in both directions. (used in the same way)
 - "Restart remote device" restarts at once, also when a program with an unsaved document holds the shutdown up. The service does it. If the
   computer is still there after 90 seconds, the viewer says so. (used on Wayland; on X11 the part of the service was tried)
+- Only an update by `apt` or `dpkg` is not cut off: the restart waits for it, ten minutes at most, and the viewer says so. (tested)
+- Whoever has taken over the server process can restart the computer in this way, as the owner can.
 - `sudo /usr/share/rustdesk/rustdesk-screen test` tells an owner in a few seconds whether a Wayland desktop can be shown and controlled with
   his graphics card. (used in a virtual machine)
 - The package can be removed and installed again, and the service runs as before. (used)
@@ -455,7 +457,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   (`libs/screen/src/gpu.rs`), in a process of its own. That has only been tried with a driver that computes on the processor. If it fails,
   the viewer and the log say which card, driver and format it was.
 - Wayland, not tried yet: GNOME 46 and 50, KDE and others. Changing the resolution is built for GNOME only.
-- Wayland: letters that the keyboard layout of the desktop lacks are left out.
+- Wayland: letters that the keyboard layout of the desktop lacks are left out when they are typed. Copy and paste brings them over.
 - Wayland: a monitor that is switched on while a viewer is connected, at the socket that pretends to have one, shows 1920x1080 until half a
   minute after the viewer has left.
 - At a login screen, on X11 and on Wayland, a terminal has only the rights of the account of the login screen, and files wait until somebody

@@ -3336,8 +3336,8 @@ Linux unit tests pass; other compiles and native acceptance OPEN (R-F5, R-T1(a),
 At `8194ea8e` the library compiled for Linux with the file clipboard and without Flutter, and 153 tests of this
 area and its neighbours passed in the verifier VM. They cover the silence of a peer, the takeover with two
 session loops over loopback sockets, the rate next to a silent viewer, an encoder whose capture stops, requests
-for vanished displays, and the ten minutes of a terminal. No test loses a real network, unplugs a display or logs
-in through the connection manager. The Android capture state and the Windows route, with its test, have not been
+for vanished displays, and the ten minutes of a terminal. The Linux server built there too, but nothing ran it. No
+test loses a real network, unplugs a display or logs in through the connection manager. The Android capture state and the Windows route, with its test, have not been
 compiled.
 
 **Still required:** Windows, macOS, Android and Flutter compiles; a viewer that loses its network at the session

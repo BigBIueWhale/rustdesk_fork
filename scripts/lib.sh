@@ -180,10 +180,10 @@ verify_online_pinned_archives() {
         "android-cmdline-tools.zip" "$SHA256_ANDROID_CMDLINE_TOOLS" \
         "vcpkg-${VCPKG_BASELINE}.tar.gz" "$SHA256_VCPKG_120DEAC3" \
         "frb-${FLUTTER_RUST_BRIDGE_VERSION}.tar.gz" "$SHA256_FRB_1_80_1" \
-        "win11.iso" "$SHA256_WIN11_ISO" \
         "vs-buildtools.layout.tar" "$SHA256_VS_BUILDTOOLS" \
         "win/rust-${RUST_VERSION}.0-x86_64-pc-windows-msvc.msi" "$SHA256_RUST_MSVC_1_75" \
         "win/Git-2.45.2-64-bit.exe" "$SHA256_GIT_WIN_2_45_2" \
+        "win/vcpkg.exe" "$SHA256_VCPKG_TOOL_WINDOWS" \
         "rust-std-${RUST_VERSION}-x86_64-pc-windows-msvc.tar.xz" "$SHA256_RUST_STD_WINDOWS_1_75" \
         "dart-audit-inputs/Pub-all.zip" "$OSV_DB_PUB_SHA256" \
         "dart-audit-inputs/osv-scanner" "$OSV_SCANNER_SHA256"

@@ -606,6 +606,31 @@ mapfile -t acquisition_interfaces < <(
 [ "${#acquisition_interfaces[@]}" -eq 1 ] \
     || fail 'fixed acquisition NIC is absent or ambiguous'
 readonly ACQUISITION_INTERFACE="${acquisition_interfaces[0]}"
+# QEMU passes connections to its gateway address on to the host's loopback, and connections to
+# private addresses on to the host's networks. An acquisition needs neither, only the name server.
+/usr/sbin/iptables --wait -N HOST-NETWORKS \
+    && /usr/sbin/iptables --wait -A HOST-NETWORKS -d 10.0.2.3/32 -p tcp -m tcp --dport 53 -j RETURN \
+    && /usr/sbin/iptables --wait -A HOST-NETWORKS \
+        -d 0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16,224.0.0.0/3 \
+        -j REJECT --reject-with icmp-port-unreachable \
+    && /usr/sbin/iptables --wait -I OUTPUT 2 -o "$ACQUISITION_INTERFACE" -j HOST-NETWORKS \
+    || fail 'cannot deny guest-originated connections to the host and its networks'
+HOST_NETWORKS_FILTER="$(/usr/sbin/iptables -S HOST-NETWORKS)"
+readonly HOST_NETWORKS_FILTER
+[ "$(/usr/bin/grep -c -- '-j REJECT' <<<"$HOST_NETWORKS_FILTER")" -eq 8 ] \
+    || fail 'the filter for the host and its networks differs'
+
+acquisition_filter_is_exact() {
+    local chain expected
+    for chain in OUTPUT DOCKER-USER FORWARD; do
+        expected="-A $chain -p udp -j REJECT --reject-with icmp-port-unreachable"
+        [ "$chain" = DOCKER-USER ] \
+            || expected+=$'\n'"-A $chain -o $ACQUISITION_INTERFACE -j HOST-NETWORKS"
+        [ "$(/usr/sbin/iptables -S "$chain" | /usr/bin/awk -v rules="$(/usr/bin/wc -l <<<"$expected")" \
+              'NR > 1 && NR <= rules + 1')" = "$expected" ] || return 1
+    done
+    [ "$(/usr/sbin/iptables -S HOST-NETWORKS)" = "$HOST_NETWORKS_FILTER" ]
+}
 /usr/sbin/ip link set dev "$ACQUISITION_INTERFACE" down
 /usr/sbin/ip address flush dev "$ACQUISITION_INTERFACE"
 /usr/sbin/ip link set dev "$ACQUISITION_INTERFACE" up
@@ -771,12 +796,9 @@ verify_buildkit_daemon_generation "$buildkit_start" \
 /usr/sbin/iptables --wait -I FORWARD 1 -p udp -j REJECT \
     --reject-with icmp-port-unreachable \
     || fail 'cannot deny BuildKit-worker UDP'
-[ "$(/usr/sbin/iptables -S OUTPUT | /usr/bin/awk 'NR == 2')" = \
-  '-A OUTPUT -p udp -j REJECT --reject-with icmp-port-unreachable' ] \
-    && [ "$(/usr/sbin/iptables -S DOCKER-USER | /usr/bin/awk 'NR == 2')" = \
-         '-A DOCKER-USER -p udp -j REJECT --reject-with icmp-port-unreachable' ] \
-    && [ "$(/usr/sbin/iptables -S FORWARD | /usr/bin/awk 'NR == 2')" = \
-         '-A FORWARD -p udp -j REJECT --reject-with icmp-port-unreachable' ] \
+/usr/sbin/iptables --wait -I FORWARD 2 -o "$ACQUISITION_INTERFACE" -j HOST-NETWORKS \
+    || fail 'cannot deny container connections to the host and its networks'
+acquisition_filter_is_exact \
     || fail 'TCP-only acquisition filter differs'
 /usr/bin/printf 'version=2 uid=%s gid=%s commit=%s tree=%s udp=denied docker_pid=%s docker_start=%s docker_daemon_sha256=%s docker_client_sha256=%s buildkit_pid=%s buildkit_start=%s buildkitd_sha256=%s buildkit_runc_sha256=%s buildkit_cni_bridge_sha256=%s buildkit_cni_firewall_sha256=%s buildkit_cni_host_local_sha256=%s buildkit_cni_loopback_sha256=%s buildkit_config_sha256=%s\n' \
     "$ACQUISITION_UID" "$ACQUISITION_GID" "$EXPECTED_SOURCE_COMMIT" \
@@ -1092,12 +1114,7 @@ fi
     /usr/bin/env -i PATH=/usr/bin:/bin HOME="$WORK_ROOT" LC_ALL=C \
     "${INNER_ENV[@]}" "$REPO/scripts/verify-online-fetch-vm-entry.sh" \
     >/dev/null || fail 'online-fetch VM authority changed after the transaction'
-[ "$(/usr/sbin/iptables -S OUTPUT | /usr/bin/awk 'NR == 2')" = \
-  '-A OUTPUT -p udp -j REJECT --reject-with icmp-port-unreachable' ] \
-    && [ "$(/usr/sbin/iptables -S DOCKER-USER | /usr/bin/awk 'NR == 2')" = \
-         '-A DOCKER-USER -p udp -j REJECT --reject-with icmp-port-unreachable' ] \
-    && [ "$(/usr/sbin/iptables -S FORWARD | /usr/bin/awk 'NR == 2')" = \
-         '-A FORWARD -p udp -j REJECT --reject-with icmp-port-unreachable' ] \
+acquisition_filter_is_exact \
     || fail 'TCP-only acquisition filter changed during the transaction'
 verify_docker_daemon_generation "$docker_daemon_start" \
     || fail 'live guest Docker daemon executable generation changed during the transaction'

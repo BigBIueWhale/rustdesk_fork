@@ -879,6 +879,8 @@ function Preflight {
     if (Test-Path (Join-Path $SRC '.gitmodules')) { Die "hbb_common must be absorbed in-tree, not a submodule (R-R1)" }
     Assert-Version $RUST_VERSION    (rustc --version)              'rustc'
     Assert-Version $RUST_VERSION    (cargo --version)              'cargo'
+    # Flutter takes its engine from the server that this variable names.
+    if (Test-Path Env:FLUTTER_STORAGE_BASE_URL) { Die 'FLUTTER_STORAGE_BASE_URL must not redirect the Flutter engine' }
     Assert-Version $FLUTTER_VERSION (flutter --version)            'flutter'
     Assert-Version $LLVM_VERSION    (clang --version)              'clang/LLVM'
     if (Test-Path Env:RUSTDESK_LLVM_RC) {

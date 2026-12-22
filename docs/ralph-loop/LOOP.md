@@ -82,6 +82,8 @@ work well:
 
 - builder lanes that bring back lost functions, or finished, working programs nearer;
 - builder lanes, each on a separate real defect;
+- lanes that each take one library that handles foreign data, and remove it, replace it, or make its input strict
+  (`PROMPT.md`, "Where the real danger is");
 - an adversarial reviewer for every slice that is ready for review;
 - a design or proof lane where an open question holds up a builder;
 - lanes that reduce the documents and delete dead checks;
@@ -215,6 +217,9 @@ the archive.
 ## 7. Decisions and the user
 
 The user, on 2026-12-21: "You have to be autonomous. It's good for you to make autonomous decisions."
+
+The user, on 2026-12-22: "all decisions made are completely your responsibility to get to a good product that is
+truly secure."
 
 **You make the decisions.** That covers product behavior, security trade-offs, defaults, design, naming,
 versions, priorities, scope, and what `requirements.html` should say where it is silent, wrong or

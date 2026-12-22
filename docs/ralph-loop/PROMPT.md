@@ -50,6 +50,31 @@ root or SYSTEM authority, protected credentials or unauthorized privileged effec
 helpers, loaders, installation, process or session identity, or races. Never accept a known escalation to keep a
 feature: find the design that keeps the feature without it.
 
+## Where the real danger is: the libraries
+
+The user, on 2026-12-22:
+
+> The number one reason for things not to be secure nowadays is dependencies of libraries that we have and
+> non-defensive correctness, non-strictness surrounding the input validations and stuff like that of these
+> libraries. Essentially, our code is much more likely to be secure than the libraries we are using.
+
+So the best work goes to every library that receives data from somebody else, in this order: what a stranger reaches
+before the login; what a hostile computer sends to the viewer; what a logged-in peer sends; what the clipboard and
+files bring in; then what the build downloads and runs.
+
+- **Fewer.** Delete libraries and switch off features that no required function needs. A few lines of our own beat a
+  library for a small job.
+- **Strict validation in front.** Our code checks type, length, count, dimensions, nesting and encoding before a
+  library sees foreign data, accepts one correct form, and sets a limit on memory and time. Every ordinary input
+  passes: strict means malformed data, not unusual use.
+- **Read the library, not its version number.** Follow malformed input through its real code: sizes, offsets, integer
+  overflow, recursion, allocation, error paths, aborts. Fix it in our copy if upstream has not.
+- **Better kinds.** Prefer memory-safe parsers. Build C libraries from pinned source with only the parts we use, and
+  follow their advisories.
+- **A wall behind it**, where it costs no function and no noticeable speed: a parser of foreign data runs with as few
+  rights as possible.
+- **A bad input ends that input.** It never ends the program, the service or the reachability of the computer.
+
 ## Engineering
 
 Design it correctly from the start; do not paper over a wrong design with special cases.
@@ -115,7 +140,7 @@ internet. Assume every non-loopback interface is hostile. No router, LAN or fire
 1. What the user has just said.
 2. Lost functions, and faults that lock the owner out or lose data.
 3. Whatever brings finished, working programs of the current code nearer.
-4. Real security defects, by severity and reach.
+4. Real security defects, by severity and reach, the libraries that handle foreign data first.
 5. Open requirements, and deleting what only gets in the way.
 
 Finish what is started and land it before opening something new. New audits and hardening ideas come after working

@@ -43,9 +43,10 @@ const MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 const SMALL: usize = if MOBILE { 64 * 1024 } else { 256 * 1024 };
 const LARGE: usize = if MOBILE { 2 << 20 } else { 8 << 20 };
 const SHARED: usize = if MOBILE { 8 << 20 } else { 56 << 20 };
-/// What cannot wait, such as a key or an answer, may exceed `LARGE` by this. A session that needs more
-/// is broken.
-const RESERVE: usize = 1 << 20;
+/// What cannot wait, such as a key or an answer, may exceed `LARGE` by this: some small messages, and one
+/// that is as long as any can be, such as the list of a large folder. A session that needs more is
+/// broken.
+const RESERVE: usize = (1 << 20) + crate::cpace::MAX_SESSION_PACKET;
 
 struct Pool(AtomicUsize);
 
@@ -444,18 +445,35 @@ impl FramedStream {
         Some(whole(ask))
     }
 
+    /// Leaves a connection on which this side has asked, and has no answer. The host may have agreed. A
+    /// regular end would then be the end of the session.
+    pub fn abandon(self) {
+        if let StreamState::Keyed(connection) = self.into_state() {
+            connection.retire();
+        }
+    }
+
     pub fn answered(&mut self, connection: FramedStream, answer: &[u8]) -> Result<Answer, Broken> {
         let moving = self.moving.as_mut().ok_or(Broken)?;
+        let answer = Frame::parse(Bytes::copy_from_slice(answer)).and_then(|answer| {
+            let refused = match answer {
+                Frame::Refused(on_purpose) => Some(on_purpose),
+                _ => None,
+            };
+            let generation = moving.half.asked().ok_or(Broken)?;
+            moving.half.receive(generation, answer)?;
+            Ok(refused)
+        });
+        let refused = match answer {
+            Ok(refused) => refused,
+            Err(broken) => {
+                connection.abandon();
+                return Err(broken);
+            }
+        };
         let StreamState::Keyed(connection) = connection.into_state() else {
             return Err(Broken);
         };
-        let answer = Frame::parse(Bytes::copy_from_slice(answer))?;
-        let refused = match answer {
-            Frame::Refused(on_purpose) => Some(on_purpose),
-            _ => None,
-        };
-        let generation = moving.half.asked().ok_or(Broken)?;
-        moving.half.receive(generation, answer)?;
         if let Some(on_purpose) = refused {
             // The peer may be another computer. It must not get what was meant for the first one.
             self.moving = None;

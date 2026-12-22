@@ -236,7 +236,14 @@ impl Keeper {
                     self.question = None;
                     let (connection, answer) = answer;
                     let Stream::Tcp(connection) = connection;
-                    match answer.map(|answer| peer.tcp().answered(connection, &answer)) {
+                    let answer = match answer {
+                        Some(answer) => Some(peer.tcp().answered(connection, &answer)),
+                        None => {
+                            connection.abandon();
+                            None
+                        }
+                    };
+                    match answer {
                         Some(Ok(Answer::Moved)) => {
                             self.away_since = None;
                             self.silence.is_back();

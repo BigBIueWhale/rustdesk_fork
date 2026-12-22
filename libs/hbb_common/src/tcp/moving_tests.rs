@@ -241,6 +241,44 @@ async fn a_peer_that_names_a_wrong_count_loses_its_connection_and_not_the_sessio
     assert_eq!(next(&mut viewer, &mut host).await, "one");
 }
 
+/// On a very slow network the answer comes when the viewer has stopped waiting for it.
+#[tokio::test]
+async fn an_abandoned_question_does_not_end_the_session() {
+    set_password(10);
+    let (mut viewer, mut host) = session(CONTROL).await;
+    host.send(&text("one")).await.unwrap();
+    let (mut connection, mut accepted) = keyed().await;
+    let question = viewer.ask(&connection).unwrap();
+    connection.send_bytes(question).await.unwrap();
+    let question = accepted.next().await.unwrap().unwrap();
+    assert!(hand_over(accepted, &question, generation()).is_ok());
+    let a_while = Duration::from_millis(50);
+    assert!(tokio::time::timeout(a_while, host.keep_up()).await.is_err());
+    assert!(!host.is_lost(), "the host has agreed");
+    connection.abandon();
+    assert!(tokio::time::timeout(a_while, host.keep_up()).await.is_err());
+    assert!(host.is_lost(), "and it goes on waiting");
+    assert!(matches!(ask(&mut viewer, &mut host).await, Ok(Answer::Moved)));
+    assert_eq!(next(&mut viewer, &mut host).await, "one");
+}
+
+#[tokio::test]
+async fn a_small_message_can_follow_the_longest_one() {
+    set_password(11);
+    let (mut viewer, mut host) = session(FILES).await;
+    host.lose();
+    let longest = crate::cpace::MAX_SESSION_PACKET - 64;
+    host.send_bytes(vec![1; longest].into()).await.unwrap();
+    host.send(&text("small")).await.unwrap();
+    assert!(matches!(ask(&mut viewer, &mut host).await, Ok(Answer::Moved)));
+    let long = tokio::select! {
+        long = viewer.next() => long.unwrap().unwrap(),
+        _ = host.keep_up() => unreachable!("the host has given up"),
+    };
+    assert_eq!(long.len(), longest);
+    assert_eq!(next(&mut viewer, &mut host).await, "small");
+}
+
 #[tokio::test]
 async fn a_source_waits_for_room_and_goes_on_when_the_peer_has_taken_enough() {
     set_password(7);

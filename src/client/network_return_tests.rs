@@ -253,7 +253,6 @@ struct Outcome {
     picture: Duration,
     key: Duration,
     moved: bool,
-    most_keys_twice: usize,
 }
 
 /// A host, a network and a viewer.
@@ -335,15 +334,17 @@ async fn outage(conn_type: ConnType, outage: Duration, delay: Duration) -> Outco
     let mut keys = interval(Duration::from_millis(50));
     let mut moved = true;
     let (mut picture, mut key) = (None, None);
-    let mut answered = std::collections::HashMap::<String, usize>::new();
+    // Every key has a number, and is answered once and in its order, as long as the session lives.
+    let (mut typed, mut expected) = (0u64, 0u64);
     while picture.is_none() || key.is_none() {
         let last = stream.remote_addr();
         let find = || -> Search { Box::pin(Client::find_again(viewer.clone(), last)) };
         let next = tokio::select! {
             next = keeper.next(&mut stream, true, find) => next,
             _ = keys.tick() => {
-                let typed = begun.elapsed().as_millis().to_string();
-                stream.send(&chat(typed)).await.unwrap();
+                let text = format!("{} {typed}", begun.elapsed().as_millis());
+                typed += 1;
+                stream.send(&chat(text)).await.unwrap();
                 continue;
             }
             _ = &mut change => unreachable!(),
@@ -359,6 +360,7 @@ async fn outage(conn_type: ConnType, outage: Duration, delay: Duration) -> Outco
                     _ = &mut change => unreachable!(),
                 };
                 keeper = Keeper::new(conn_type);
+                expected = typed;
                 continue;
             }
             Next::Read(end) => panic!("the session has ended: {end:?}"),
@@ -374,18 +376,18 @@ async fn outage(conn_type: ConnType, outage: Duration, delay: Duration) -> Outco
             receipt.set_video_frame_receipt(VideoFrameReceipt::new());
             stream.send(&receipt).await.unwrap();
         } else {
-            let typed = text_of(&message).to_owned();
-            if typed.parse().map_or(false, after) {
+            let (millis, number) = text_of(&message).split_once(' ').unwrap();
+            if after(millis.parse().unwrap()) {
                 key.get_or_insert_with(|| back.elapsed());
             }
-            *answered.entry(typed).or_default() += 1;
+            assert_eq!(number.parse(), Ok(expected), "missing, twice or in another order");
+            expected += 1;
         }
     }
     Outcome {
         picture: picture.unwrap(),
         key: key.unwrap(),
         moved,
-        most_keys_twice: answered.values().filter(|times| **times > 1).count(),
     }
 }
 
@@ -418,7 +420,6 @@ fn measure(conn_type: ConnType, seconds: u64, delay: u64, times: usize) -> (Dura
         keys[times / 2].as_secs_f32(),
         keys[times - 1].as_secs_f32(),
     );
-    assert!(outcomes.iter().all(|outcome| outcome.most_keys_twice == 0));
     (pictures[times - 1], keys[times - 1], moved == times)
 }
 
@@ -504,5 +505,11 @@ fn how_long_it_takes() {
     }
     measure(ConnType::DEFAULT_CONN, 300, 50, 20);
     measure(ConnType::TERMINAL, 60, 50, 20);
+}
+
+/// The host waits almost five minutes, and gets everything that was typed meanwhile.
+#[test]
+#[ignore = "takes five minutes"]
+fn a_terminal_goes_on_after_a_very_long_outage() {
     measure(ConnType::TERMINAL, 280, 50, 20);
 }

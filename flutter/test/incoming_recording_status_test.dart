@@ -46,6 +46,19 @@ void main() {
     expect(find.byType(LinearProgressIndicator), findsNothing);
   });
 
+  testWidgets('who may not change the recording reads the command for it', (tester) async {
+    final model = IncomingRecordingSettingModel(
+        (_) async => const IncomingRecordingChange(IncomingRecordingChangeOutcome.denied, null));
+    model.update(const IncomingRecordingSetting(false, false));
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: IncomingRecordingSettingView(
+      model: model, translate: (value) => value, fixed: false, commandFor: (enabled) => 'record $enabled',
+    ))));
+    expect(find.text('record true'), findsNothing);
+    await tester.tap(find.byType(Checkbox));
+    await tester.pump();
+    expect(find.text('record true'), findsOneWidget);
+  });
+
   testWidgets('incoming recording setting distinguishes denied failed and uncertain outcomes', (tester) async {
     var next = IncomingRecordingChangeOutcome.denied;
     final model = IncomingRecordingSettingModel((_) async => IncomingRecordingChange(next, null));

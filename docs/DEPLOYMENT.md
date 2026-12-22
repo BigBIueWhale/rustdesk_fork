@@ -3,7 +3,9 @@
 This guide covers computers. For a phone that is to be controlled, see [ANDROID-SERVER.md](ANDROID-SERVER.md). Before you install a
 package, [check it](RELEASE-VERIFICATION.md).
 
-The same package is needed on both sides. The computer that you want to reach is called *host* here, the one in front of you *viewer*.
+The program is needed on both sides, best in the same version; `hardened.1` and later ones work together
+[with some limits](RELEASE-NOTES.md#while-not-all-are-updated). The computer that you want to reach is called *host* here, the one in front of
+you *viewer*.
 
 ## Debian and Ubuntu
 
@@ -89,6 +91,9 @@ Install the new package in the same way, also in the RustDesk terminal over a co
 finished; a few seconds later the new one starts and the viewer connects again. If the connection breaks on the way, repeat the command.
 After a power cut, `apt` may ask for `sudo dpkg --configure -a` first.
 
+On Ubuntu, a double click on the package only installs RustDesk where it is not there yet. It does not update: the App Center shows the number of
+the new version and "Installed", and the old one stays. Use `apt`.
+
 **From 1.4.7-hardened.6 or older.** These versions end everything in their own terminal when they are updated. `apt` notices that and starts
 the update once more outside of it; `sudo journalctl -u rustdesk-update` shows what it has said. `dpkg -i`, or `apt` on a system without
 `apt-utils`, would die halfway, and nobody could connect until a restart. After such an attempt, or to avoid it, with the full path of the file:
@@ -98,7 +103,8 @@ sudo systemd-run --collect --unit=rustdesk-update sh -c 'dpkg --configure -a; ap
 ```
 
 The passwords go with the update. In these versions, each account had one of its own, which opened only the desktop of this account. They go
-on like that: at the desktop of an account, connect with its password. Set a new one as soon as you can:
+on like that: at the desktop of an account, connect with its password. After a restart, mostly nobody can connect until somebody has logged in
+at the computer itself. So set a new one before that:
 
 ```sh
 sudo rustdesk --password

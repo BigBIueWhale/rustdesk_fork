@@ -4955,11 +4955,11 @@ impl ConnectionTmpl<parity_tokio_ipc::Connection> {
         let peer_is_system = authority.map(|value| value.is_local_system);
         let authorized = peer_pid.is_some()
             && authority.is_some()
-            && is_allowed_windows_session_scoped_peer(
+            && (is_allowed_windows_session_scoped_peer(
                 peer_is_system.unwrap_or(false),
                 peer_session_id,
                 expected_active_session_id,
-            );
+            ) || authority.is_some_and(|value| value.is_administrator));
         if !authorized {
             if let Err(err) = authority_result {
                 log::debug!(

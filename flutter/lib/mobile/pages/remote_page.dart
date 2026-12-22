@@ -27,6 +27,7 @@ import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../models/presentation_recovery.dart';
 import '../../utils/image.dart';
+import '../widgets/orientation_follower.dart';
 import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
 
@@ -60,7 +61,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   bool _showBar = !isWebDesktop;
   bool _showGestureHelp = false;
   String _value = '';
-  Orientation? _currentOrientation;
+  late final _orientation = OrientationFollower(
+      fit: () => gFFI.canvasModel.updateViewStyle(
+          owner: gFFI.canvasModel
+              .captureUpdateOwner(expectedSessionId: sessionId)),
+      isWanted: () => mounted && gFFI.isCurrentSession(sessionId),
+      onFitted: () =>
+          gFFI.dialogManager.resetMobileActionsOverlay(ffi: gFFI));
   final _uniqueKey = UniqueKey();
   Timer? _iosKeyboardWorkaroundTimer;
   final _presentationRecovery = PresentationRecovery();
@@ -149,6 +156,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   Future<void> dispose() async {
+    _orientation.dispose();
     final route = _routeOwner;
     if (route != null) _viewFfi.unbindMobileConnectionRoute(route);
     WidgetsBinding.instance.removeObserver(this);
@@ -492,20 +500,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     ? getBodyForDesktopWithListener()
                     : SafeArea(
                         child: OrientationBuilder(builder: (ctx, orientation) {
-                          if (_currentOrientation != orientation) {
-                            final canvas = gFFI.canvasModel;
-                            final owner = canvas.captureUpdateOwner(
-                                expectedSessionId: sessionId);
-                            Timer(const Duration(milliseconds: 200), () {
-                              if (!mounted || owner?.isCurrent != true) {
-                                return;
-                              }
-                              gFFI.dialogManager
-                                  .resetMobileActionsOverlay(ffi: gFFI);
-                              _currentOrientation = orientation;
-                              canvas.updateViewStyle(owner: owner);
-                            });
-                          }
+                          _orientation.follow(orientation);
                           return Container(
                             color: MyTheme.canvasColor,
                             child: RawTouchGestureDetectorRegion(

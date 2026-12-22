@@ -32,9 +32,23 @@ class _TerminalParent implements FFI {
   }
 }
 
+/// The terminal writes for some milliseconds and leaves the rest to a timer. On a busy computer that
+/// could happen after any write in these tests.
+class _StandingClock implements Stopwatch {
+  @override
+  void start() {}
+
+  @override
+  Duration get elapsed => Duration.zero;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 TerminalModel _install(_TerminalParent parent,
     {Future<void> Function(String data)? sendInput}) {
-  final model = TerminalModel(parent, 7, sendInput: sendInput);
+  final model = TerminalModel(parent, 7,
+      sendInput: sendInput, stopwatch: _StandingClock.new);
   parent.terminalModels[7] = model;
   return model;
 }

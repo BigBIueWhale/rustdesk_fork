@@ -1,5 +1,5 @@
 use super::{
-    restarts::{Restarts, Silence},
+    restarts::{ChosenSession, Restarts, Silence},
     CursorData, ResultType,
 };
 use crate::{
@@ -158,7 +158,7 @@ mod server_page;
 pub(crate) use ipc_listener::WindowsIpcListener;
 use server_page::ServerPage;
 pub(crate) use server_page::{
-    has_other_public_ports, note_login, note_network_turn, take_public_ports,
+    ask_for_session, has_other_public_ports, note_login, note_network_turn, take_public_ports,
 };
 
 pub const FLUTTER_RUNNER_WIN32_WINDOW_CLASS: &'static str = "FLUTTER_RUNNER_WIN32_WINDOW";
@@ -1775,6 +1775,10 @@ async fn handle_windows_service_ipc_request(
                 )
                 .await;
             }
+            ipc::ServiceIpcRequest::SetOption(option) => {
+                let answer = ipc::windows_settings::answer(&stream, option).await;
+                send_windows_service_ipc_response(&mut stream, &answer).await;
+            }
             ipc::ServiceIpcRequest::SetShareRdp { enabled } => {
                 ipc::handle_windows_service_owned_share_rdp_request(enabled, &mut stream).await;
             }
@@ -2590,6 +2594,7 @@ struct WindowsServerChild {
     door: Door,
     reserved: ReservedPorts,
     tree: Option<WindowsServiceProcessTree>,
+    chosen_session: ChosenSession,
     restarts: Restarts,
     next_question: Instant,
     next_heartbeat: Instant,
@@ -2601,10 +2606,23 @@ impl WindowsServerChild {
             door: Door::default(),
             reserved: ReservedPorts::default(),
             tree: None,
+            chosen_session: ChosenSession::default(),
             restarts: Restarts::default(),
             next_question: Instant::now(),
             next_heartbeat: Instant::now(),
         }
+    }
+
+    /// The session to serve: the one that a viewer has chosen, or else the one of the desktop.
+    fn wanted_session(&mut self) -> Option<DWORD> {
+        let now = Instant::now();
+        if let Some(chosen) = self.tree.as_ref().and_then(|tree| tree.page.take_session()) {
+            self.chosen_session.choose(chosen, now);
+        }
+        let served = self.tree.as_ref().map(|tree| tree.session_id);
+        self.chosen_session.or(current_service_session_id(), served, now, |id| {
+            is_share_rdp() && get_available_sessions(false).iter().any(|session| session.sid == id)
+        })
     }
 
     fn session_changed(&mut self) {
@@ -2661,6 +2679,7 @@ impl WindowsServerChild {
         }
         if let Some(tree) = self.tree.as_mut() {
             tree.page.tell(&self.door);
+            tree.page.tell_settings(ipc::windows_settings::stored());
             let moved = session_id.is_some_and(|session_id| session_id != tree.session_id);
             let is_running = tree.main_process_is_running().unwrap_or_else(|err| {
                 log::error!("{err}");
@@ -2718,6 +2737,7 @@ impl WindowsServerChild {
             }
             // Leaving a session is no failure.
             if !moved {
+                self.chosen_session.give_up();
                 let pause = self.restarts.failed(Instant::now());
                 log::info!("The next server child starts in {pause:?}");
             }
@@ -2739,6 +2759,7 @@ impl WindowsServerChild {
                 self.next_heartbeat = now + WINDOWS_SERVICE_HEARTBEAT_INTERVAL;
             }
             Err(err) => {
+                self.chosen_session.give_up();
                 let pause = self.restarts.failed(now);
                 log::error!(
                     "Could not start the server in session {session_id}, trying again in {pause:?}: {err}"
@@ -3070,7 +3091,7 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                 server.retire(retired).await;
             }
             _ = service_tick.tick() => {
-                let current_session_id = current_service_session_id();
+                let current_session_id = server.wanted_session();
                 if current_session_id != desired_session_id {
                     log::info!(
                         "Windows service target session changed from {:?} to {:?}",

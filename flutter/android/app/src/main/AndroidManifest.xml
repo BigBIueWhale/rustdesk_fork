@@ -127,12 +127,21 @@
             android:exported="false"
             android:theme="@style/Transparent" />
 
+        <!-- Opens the pad of the lock screen when the owner types the PIN, see PinPad.kt. -->
+        <activity
+            android:name=".PinPadActivity"
+            android:directBootAware="true"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@style/Transparent" />
+
+        <!-- Without the type "microphone" a voice call records only silence while another app is in front. -->
         <service
             android:name=".MainService"
             android:directBootAware="true"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="mediaProjection"
+            android:foregroundServiceType="mediaProjection|microphone"
             android:stopWithTask="false" />
 
         <receiver

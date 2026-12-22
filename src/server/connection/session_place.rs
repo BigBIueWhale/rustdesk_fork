@@ -23,7 +23,7 @@ pub(super) const MAX_WAITING: usize = 128;
 /// How long a login waits for the session that it replaces to stop.
 const TAKE_OVER_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The viewer tries again by itself (`client::check_if_retry`).
+/// The viewer tries again by itself (`client::host_reason_passes`).
 pub(super) const NO_PLACE: &str = "Too many sessions are open on the remote computer.";
 
 /// So it does if a session that is ending still holds what the login needs.
@@ -70,6 +70,15 @@ pub(super) fn may_make_way(holder: i32, viewer: &SessionKey) -> bool {
         .map_or(true, |session| {
             session.belongs_to(AuthConnType::Remote, viewer)
         })
+}
+
+/// Whether `viewer` controls the computer in a session besides `id`. After an outage its new session
+/// can begin before the former one ends.
+pub(super) fn has_another_session(id: i32, viewer: &SessionKey) -> bool {
+    let sessions = AUTHED_CONNS.lock().unwrap();
+    sessions
+        .iter()
+        .any(|session| session.conn_id != id && session.belongs_to(AuthConnType::Remote, viewer))
 }
 
 /// What a peer holds from its keying until its connection has ended.

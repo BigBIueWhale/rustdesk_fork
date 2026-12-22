@@ -109,8 +109,6 @@ directions.
   carry the listener. Without a password nothing may listen, so the service has to open and close the port with the
   password. The counts of wrong passwords (`GUESSES`) also end with the process, and each address gets its five free ones
   again.
-- `check_if_retry` in `src/client.rs` decides by the text of an error, and never retries one that contains "handshake". It
-  should look at the kind of the error.
 - A dead tunnel keeps its place for a minute or longer. `TCP_USER_TIMEOUT` on the accepted socket would bound that.
 - The viewer looks up a host name without a time limit and without a way to cancel it
   (`libs/hbb_common/src/socket_client.rs`). The system's resolver may use UDP for it.
@@ -123,6 +121,10 @@ control only. (tested on Linux; read elsewhere)
 
 - Sixteen sessions at a time, four of them kept for remote control. Tunnels count separately, 256 connections.
 - A viewer that lost its network gets its place back at once: its silent former session ends when it logs in again.
+- When nothing has come from the host for 3 seconds, the window says since when, and that keys and clicks are not sent. The
+  host lets go of a silent viewer's keys after 3 to 4 seconds and carries out nothing that was typed before or during the
+  silence. (tested on Linux with the parts, not in the finished program)
+- When the sound server hangs, a session has no sound but begins, ends and reconnects as usual. (tested)
 - A request for a display that has just been unplugged waits for it and does not end the session.
 - A failed clean-up after a session, such as a resolution that cannot be restored, refuses nobody. It is logged and tried
   again.
@@ -268,9 +270,6 @@ sessions take no keys.
 
 - A terminal size of zero or above 65,535 is cut without a check (`src/server/terminal_service.rs`).
 - An older viewer cannot tell a new host how far its window is, so a slow network can still end its terminal connection.
-- **First, viewer on Linux:** when the sound server of the viewer's computer hangs, ending or reconnecting a session hangs with it,
-  because it waits for the thread that plays the sound (`shutdown_workers` in `src/client/io_loop.rs`). The thread writes and connects
-  without a time limit.
 - A tunnel ends as soon as the local program has finished sending, although the other side may still answer. Programs that close one
   direction first lose the answer (`run_forward` in `src/port_forward.rs`).
 - On Linux a microphone that is unplugged leaves a call silent until it returns or another one is chosen.
@@ -300,6 +299,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 - Ordinary desktops of Debian and Ubuntu with GDM, LightDM or SDDM and Xorg. A session for which the system names no display is
   found through its X server. (tested; used with LightDM)
+- The settings are found and saved when the home folder or `~/.config` is a link to another disk. A folder that cannot be
+  synchronized gives an entry in the log; the settings count as saved. (tested)
 - Neither the unit nor the service takes rights from the owner's programs: `sudo`, mounts, network tools and services work in
   the terminal.
 - Another local account can neither stop logins nor the start of the server, nor read the password. The server process cannot
@@ -313,8 +314,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 - The service leaves a record of its child in `/run/rustdesk/service-child.record`. If another process gets the same number in
   the same boot, the service refuses to start until a restart or until the file is deleted.
-- **First.** The settings are not found when `/home` or `~/.config` is a link (`libs/hbb_common/src/config.rs`), and the program
-  ends when the folder cannot be synchronized.
+- A settings *file* that is itself a link is still refused; a linked folder on the way to it is followed.
 - When a slow computer does not answer `loginctl` within a second, the server process and with it the connection end.
 - Hiding the wallpaper works by tests only, on GNOME and Xfce. After a crash it stays hidden until the next session.
 - Services that are installed and flooded by another account: the test exists (`--linux-service-owner-access-tests`) and has

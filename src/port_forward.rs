@@ -665,7 +665,6 @@ async fn connect_and_login(
                 Ok(Some(Ok(bytes))) => {
                     if !received {
                         received = true;
-                        interface.update_received(true);
                     }
                     let msg_in = Message::parse_from_bytes(&bytes)?;
                     match msg_in.union {

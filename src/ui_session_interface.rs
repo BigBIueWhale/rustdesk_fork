@@ -47,7 +47,7 @@ use crate::client::io_loop::{
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::client::PortForwardTarget;
 use crate::client::{
-    check_if_retry, handle_login_error, handle_login_from_ui, handle_test_delay, send_mouse,
+    handle_login_error, handle_login_from_ui, handle_test_delay, send_mouse,
     send_pointer_device_event, viewer_command_channel, DisplaySelectionCommand,
     DisplaySelectionRefresh, DisplaySelectionSwitch, FileManager, Key, LoginConfigHandler,
     QualityStatus, ViewerCommandAdmissionError, ViewerCommandSender, KEY_MAP,
@@ -2211,6 +2211,8 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn cancel_msgbox(&self, tag: &str);
     // R-X9 (slices 2-4): `portable_service_running` (the viewer-side portable-service
     // status callback for the excised proto field 20) is removed from the Interface.
+    /// The remote computer has not answered for so many seconds, or answers again.
+    fn show_silence(&self, _seconds: Option<u32>) {}
     /// A short hint that goes away by itself.
     fn toast(&self, _text: &str) {}
     fn on_voice_call_started(&self);
@@ -2294,9 +2296,11 @@ impl<T: InvokeUiSession> Interface for Session<T> {
     }
 
     fn msgbox(&self, msgtype: &str, title: &str, text: &str, link: &str) {
-        let received = self.lc.read().unwrap().received;
-        let retry = check_if_retry(msgtype, title, text, !received);
-        self.ui_handler.msgbox(msgtype, title, text, link, retry);
+        self.ui_handler.msgbox(msgtype, title, text, link, false);
+    }
+
+    fn connection_error(&self, text: &str, passes: bool) {
+        self.ui_handler.msgbox("error", "Connection Error", text, "", passes);
     }
 
     fn handle_login_error(&self, err: &str) -> bool {

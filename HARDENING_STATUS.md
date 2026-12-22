@@ -508,7 +508,7 @@ if it does not make the program much larger or easier to attack.
 
 | Function | Decision |
 | --- | --- |
-| Controlling a Linux computer with Wayland | Back, through the portal of the desktop. Large. |
+| Controlling a Linux computer with Wayland | Back. A small root process reads the displayed picture from the kernel and types through it, because GNOME ends every remote control of its own at the lock and login screens. |
 | A Windows computer without a monitor shows nothing | Back: ship the signed driver and use it only when there is no display. |
 | IPv6, for host and viewer | Back |
 | A port of one's own, set by an administrator | Back. Today a program that takes 21118 first locks the owner out. |

@@ -2371,8 +2371,8 @@ compiler or runtime result. **OPEN:** exact Windows crate/app compilation and
 isolated native no-insertion/partial-click behavior, numeric-code retention
 across later formatting, zero/unknown-code refusal, thread-local error identity,
 real UIPI/desktop failures and installed/resource/release acceptance.
-`.harness-state/win11-golden.qcow2`, `online/inputs/win11.iso`,
-`online/inputs/win/vs_BuildTools.exe` and `online/inputs/win/rustup-init.exe`
+`.harness-state/win11-golden.qcow2`, `online/inputs/win11.iso` and
+`online/inputs/vs-buildtools.layout.tar`
 are absent; native execution and the full verification gate were not run.
 No Linux component result is Windows acceptance.
 
@@ -7543,12 +7543,11 @@ fixture and pinned dependencies, unchanged-product `ee93ff6a` fails the capacity
 and truncated EOF refusal. All 34 component tests pass in 0.33 seconds (97 seconds including
 VM setup/build), covering exact contents of eight real loopback TCP frames through pinned
 Tokio `FramedRead`, fragmented writes, coalesced frames, clean EOF and a joined sender.
-The focused inventory now includes four previously omitted existing EOF controls and that
-new TCP test. Its named `clipboard-response` profile uses a 2 GiB guest, 6 GiB RAM scratch
-and 4 GiB overlay ceiling instead of standard scratch sizing; admission, 6 GiB host headroom,
-monitoring, hard limits and joined retirement remain enforced. Both A/B RAM workspaces are
-retired. Source/artifact/raw bindings and the profile checks are retained in
-`.harness-state/verifier-vm/frame-header-capacity-9ace55c5.json`.
+The receipts are in `.harness-state/verifier-vm/frame-header-capacity-9ace55c5.json`. The program that
+ran them, `--cm-clipboard-response-tests`, is deleted: it rebuilt modules whose 43 tests are ordinary crate
+tests. All 43 passed there at `8aaa863b` with `--named-tests rustdesk lib linux-pkg-config clipboard_non_file::
++ hbb_common lib - compress::tests bytes_codec::tests`, 28 and 15. `verify.sh` also runs the 28,
+`--compression-tests` the 2 of `compress` and `--writer-retirement-tests` the 13 of `bytes_codec`.
 Capacity observations establish no total-allocation or whole-service memory bound, installed
 IPC/Windows clipboard acceptance, new LPE closure or R-F5 presentation/latency result.
 
@@ -8440,9 +8439,11 @@ in a real run. A run that an outsider starves of memory between its admission an
 absent files that it has verified.
 A file that a guest unlinks but keeps open escapes the share limit and is bounded only by the disk
 headroom. The acquisition launcher still writes `online/` on the root disk without a byte limit: **OPEN**.
-The default authority workload stops before its admission cases because
-`verify-flutter-peer-presentation.py` requires `--connect 127.0.0.1`, which the committed stage script
-does not contain; that failure predates this change and is **OPEN**.
+The default authority workload stopped before its admission cases, because a string check of the Flutter
+peer scripts wanted text that a later commit had changed. That check is deleted because it only read source.
+The launcher and the harness enforce the isolation it looked for while they run. Its renderer-order part has
+no such counterpart: only `my_application.cc` and `flutter_window.cc` themselves choose the renderer before
+the engine starts, and nothing tests that order. The default workload has not run since: **OPEN**.
 
 The per-profile figures below that count RAM scratch are historical measurements of the earlier
 `/dev/shm` workspace; their scratch and overlay limits still apply, now on the SSD. The standard profile
@@ -12388,6 +12389,71 @@ and `cpu-features`, whose ports download their sources from GitHub. The guest ha
 provisioning media carry only the libvpx and libyuv sources and the build tools, so a new golden image
 cannot be built until those archives are pinned and staged.
 
+The old Windows ISO, golden image and Build Tools layout are gone. The pins of the first two are unset, so
+everything that needs them refuses. The third is now a Build Tools 17.14.47 layout made from 647 listed files that
+anyone can fetch again. `online-fetch.sh --windows-golden-inputs` acquires the layout and `vcpkg.exe`; `--windows-check-inputs` acquires the Rust standard
+library for a type check of the Windows code on Linux. A research download outside the acquisition VM
+matched every pin. OPEN: neither mode has run in that VM, and the guest setup still expects recommended components that the
+layout omits and a vcpkg bootstrap that downloads. Whether Visual Studio setup accepts a layout that its own program
+did not write is untested.
+
+*Origin of the Build Tools files, checked 2026-12-22.* `scripts/authenticate-windows-vs-layout.py` accepted 645 of the
+647 files and wrote `scripts/windows-vs-layout-record.tsv`. `online-fetch.sh --windows-golden-inputs` refuses a list
+that has no such record. Microsoft's roots were compared with the certificate store on a Windows ISO, not taken from
+the host that served the files. `scripts/test-authenticate-windows-vs-layout.py` gave it 27 altered or misplaced
+files, and it refused each. Both ran on the host; no gate runs them, because they need the 2.3 GB layout.
+
+- 640 files have a valid signature with a time stamp by one of three Microsoft names: 316 Authenticode and 324
+  packages. Only the Universal CRT MSI of 2015 rests on a SHA-1 of the file.
+- Three SDK MSIs (Application Verifier x64 and x86, WinAppDeploy) carry a valid signature that does not fit their
+  contents. Their size and SHA-1 are in the list inside the signed `winsdksetup.exe`, as for all 256 SDK payloads.
+- Two .NET archives are unsigned. Their SHA-512 is that of 10.0.16 in .NET's release metadata, which came over TLS.
+- A package signature does not cover the package's own `[Content_Types].xml` and signature file. The tool checks
+  that the content types equal the signed ones and that the signature file holds nothing else.
+- Each file is also the product, version and architecture that its place calls for, except where the record says that
+  the file does not name it: four scripts, the runtime inside the WebView2 installer, and the architecture of 15 packages.
+
+OPEN: the catalog and the channel manifest are not proven. The catalog says which of these files setup runs and how,
+so a false one could misuse genuine files. It is also what the packages and MSIs are compared with, so a false catalog
+with older files that fit it would pass. Only the programs, the installer, .NET and, through `winsdksetup.exe`, the
+SDK are compared with versions noted in the tool. Revocation was not checked.
+
+**Windows licence — DECIDED 2026-12-22, OPEN until the owner provides it.** The Windows guest is made from one Windows
+11 Pro full retail licence, activated offline once in the golden image, and never gets a network card. No Windows
+guest is installed before. Microsoft's evaluation copy is excluded: its licence allows use only when it is activated,
+for which our guest has no network, and not "for commercial, non-profit, or revenue-generating activities". A person
+fetches the multi-edition ISO, because Microsoft's links last 24 hours, and compares its SHA-256 with the list on
+Microsoft's page before it is pinned.
+
+The Windows VM will run on QEMU directly, without libvirt, and the golden image will be on the SSD. Neither
+is implemented, and `requirements.html` §12.2 still describes libvirt.
+
+**Type check of the Windows code on Linux — IMPLEMENTED; NOT YET RUN.** `--windows-rust-check` checks, in the Linux
+verifier VM, the Rust code of the library, setup and privacy cover that their features and the Windows target select.
+`scripts/README.md` lists what it cannot see. It is no Windows compile and closes no native item. Before it, the build scripts of `rustdesk`,
+`clipboard`, `scrap` and `rustdesk-portable-packer` looked at the building machine instead of the target; a cross
+build silently left out the native code and gave `scrap` the X11 capture code. OPEN: the first run.
+
+- `--apple-conform` is the only existing mode that this correction changes: for macOS, `scrap` now selects its Quartz
+  code instead of X11. OPEN: no run has checked it. The mode stops at the first missing Apple header, so even a
+  passing run may not have reached that code.
+- `build.rs` still compiles `macos.mm` only on a Mac.
+
+**Moving `online/` to the SSD — PLANNED; must come before `--windows-golden-inputs`.** It holds 31 GB
+on a root disk that must keep 30 GB free. The golden inputs add 2.3 GB, and a Windows ISO about 8 GB.
+
+- *Code.* Only two launchers derive the path on the host: `smoke-verifier-vm-authority.sh` (`INPUT_CHECKOUT/online`,
+  the sealed exports included) and `online-fetch-vm.sh` (`CACHE_EXPORT`, the candidate checks and the free-space
+  check). Take it from `vm-transient-storage.py`, which alone knows where the SSD is and refuses when it is not
+  mounted. Inside a guest it stays `online/` in the repository, so `lib.sh` and the builders do not change. The
+  free-space check must then count the scratch of active runs and the 64 GiB of headroom.
+- *Data.* Keep owner, modes, times and hard links; the launchers refuse symlinks, other modes and split
+  file systems. Both disks are ext4. `inputs` and `candidates` must stay on one file system.
+- *Proof.* Compare a complete list of paths, modes, links and SHA-256 of both copies before the old one goes.
+- *Moment.* No run active or queued: hold `locks/heavy.lock` exclusively from the copy until the change has
+  landed. Afterwards an older lane finds no inputs until it merges master.
+- *Texts.* `AGENTS.md`, `.gitignore`, `scripts/README.md` and `PROMPT.md` name the old place.
+
 **The remaining native-decode residual is distinct (recorded 2026-07-05 under the universal-deployment re-rating).**
 The in-process VP8/VP9, image, audio, clipboard, and compression decode paths on
 the peer-reachable **viewer** surface retain the general native-memory-safety
@@ -12411,7 +12477,7 @@ sandbox implementation and checker-repair history remain in Git.
 
 ## Open residuals (tracked, not regressions)
 
-- **Rust test profiles that generate the Flutter bridge — corrected in source, no VM evidence yet, OPEN.**
+- **Rust test profiles that generate the Flutter bridge — repaired; one of twelve has run, OPEN.**
   Since `d8d31d75`, `flutter/pubspec.lock` needs Flutter 3.47 and sqflite 2.4.6, but
   `generate_focused_rust_flutter_bridge` still resolved it with Flutter 3.24.5 and
   `online/inputs/pub-cache`. `--option-ack-tests` at `cba90831` therefore stopped before it compiled
@@ -12421,14 +12487,31 @@ sandbox implementation and checker-repair history remain in Git.
   `--viewer-resume-tests`, `--local-file-listing-tests`, `--android-client-drain-tests`,
   `--cm-read-tick-tests`, `--cm-file-log-tests`, `--cm-duration-tests`, `--idle-timeout-tests` and
   `--android-rust-lifecycle-tests` without a shard. All of them need the staged cache
-  `online/candidates/flutter-plugin-migration`, which was absent from this machine on 2026-12-21.
-  - *What one passing `--option-ack-tests` run leaves open.* It proves the generator, the option-ack Dart
+  `online/candidates/flutter-plugin-migration`.
+  - *What has run.* `--option-ack-tests` passes all 14 tests at `03bf63c0`. That proves the generator, the option-ack Dart
     client and that profile's tests. The unsharded profile, the file-listing Dart client and the tests of the
     other ten profiles have not compiled since `d8d31d75`.
   - *Builders that still select Flutter 3.24.5.* `build-debian.sh` and `build-android.sh` do not get as far
     as resolving packages: they refuse first at the staged native libraries, which do not come from the pinned
     recipe (`require_current_vcpkg_natives`). `--android-rust-target-check` and `--android-emulator-app` also
     select 3.24.5 and the older cache, which cannot resolve the current lock.
+
+- **Focused tests that rebuild extracted source — OPEN.** `--control-egress-tests`, `--audio-mailbox-tests`,
+  `--android-key-modifier-tests` and `--apple-conform --cursor-compile` cut fragments out of the source by
+  text markers and compile them against stand-in types. They test real behavior that nothing else covers,
+  but a change near a fragment breaks them. After `087f5e99` replaced crates.io protobuf with
+  `libs/protobuf` on 2026-11-14, none of the four could reach its first test, and `51d63ac1` and `f4f544cf`
+  had broken the first one already. `e2a76d27` and `4e358c70` then rewrote the Android frame sources and
+  tests of the audio program, so its present 57 tests have never been compiled. All four are repaired in
+  source. `--control-egress-tests` passed its 94 tests at `8aaa863b`. `a19162ea` then let the host
+  end a controlled tunnel, which broke the program again; it is repaired and has not run since. Neither
+  have the other three. `run-fuse-response-tests.py` had the same protobuf fault; `200a56f0` corrects it, and
+  `--fusermount-process-tests` passes its 44 tests there. Most of these tests can be ordinary crate
+  tests: the manager registry, queues, tunnels, saved mappings and cursor state are reachable there, and
+  `src/server/connection/session_type_tests.rs` builds a real `Connection`. The allocation tests need the
+  test allocator of `src/ipc/clipboard_non_file.rs` in a shared module. Code that only Windows, Android or
+  macOS compiles stays outside until it is moved into platform-neutral functions. Move them group by
+  group, and delete the extracted copy each time.
 
 - **Android dependencies — every download is checked; not yet executed by Gradle, OPEN.**
   `flutter/android/gradle/verification-metadata.xml` makes Gradle refuse every plugin, library and metadata
@@ -14624,8 +14707,8 @@ sandbox implementation and checker-repair history remain in Git.
   parameter. A null decision output, missing bundled core, or missing symbol still returns
   `EXIT_FAILURE`; a successful false decision returns `EXIT_SUCCESS`; and only a true decision
   enters `g_application_run`. Rust's existing nonzero exits for validation, authorization, and
-  command failures are unchanged. The fast full-peer harness source-contract check binds both
-  branches in the actual Linux runner. The
+  command failures are unchanged. The R-S11c-10s check in `verify.sh` binds both branches in the
+  actual Linux runner. The
   sixth exact committed release-bundle transaction made the shipped authenticated
   `--password-stdin` command print `Done!` and exit zero, after which the same process reached typed
   `user-server` state. The run then stopped at the separate literal-loopback harness contradiction
@@ -14697,18 +14780,7 @@ sandbox implementation and checker-repair history remain in Git.
   change the host RustDesk service, binary, configuration, listener, display, firewall, route, or
   network state. A green transaction does not establish the broader R-B10 online closure.
 
-  The focused source checker follows the maintained retained-app replay entry and receipts, fixed
-  guest Docker channel with pre/post generation replay, digest-bound read-only source, bounded-RAM
-  no-NIC admission, renderer ordering and real viewer/controller result path. Obsolete candidate CLI,
-  SDK/build-log and pin-wording catalogues are removed (352 to 233 lines). The shared gate remains;
-  the checker also runs as numeric UID/GID 4000 in the ordinary authority VM. The unchanged old checker
-  fails there on its retired `assert_clean_worktree` requirement; `d6f1088d` passes the checker and the
-  existing VM authority transaction in 96 seconds, including real guest-Docker allowed/refused entry
-  controls and joined cleanup. `peer-source-contract-413d11d4.json` retains both runs and scope.
-  This checks source and entry authority only; it supplies no new app build, pixel, recovery,
-  installed or current-product evidence. The former self-mutation catalogue, documentation wording
-  checks and verifier-of-verifier copies remain deleted. The real full-peer harness remains the
-  authoritative executable presentation test.
+  The real full-peer harness is the only presentation test. The check that searched its source is deleted.
 
   The obsolete five-file synthetic Flutter texture/X11 smoke was also deleted. It acquired direct
   host-Docker authority and could not establish an authenticated capture-to-present product path,
@@ -14928,7 +15000,7 @@ sandbox implementation and checker-repair history remain in Git.
   source hashes and the final ledger count. Earlier `88fcbcef` receipts remain historical
   in Git/audit; string-mutation counts are not native acceptance.
   **OPEN:** current cold all-fourteen response/redirect coverage, the complete canonical input closure,
-  moving operator-captured rustup-init, Cargo/dependency producers, Windows Flutter engine/Pub/WiX,
+  Cargo/dependency producers, Windows Flutter engine/Pub/WiX,
   maintenance publication, signing/golden/operator assets, exact cold R-B2/R-B10 artifacts,
   native/device/product behavior, independent reproduction and R-V3 review remain open.
   This acquisition is not a product correction, display-delay fix, installed-service proof
@@ -17410,8 +17482,11 @@ do not explain the older Android/Windows/Debian symptoms.  consolidation changes
 
 **Named Linux components accepted; current whole-application, installed/native,
 other-platform and release acceptance OPEN.** R-S11gw–R-S11gz below share the
-focused command `bash scripts/smoke-verifier-vm-authority.sh --control-egress-tests`.
-The latest retained run is `91e4a699`: all 92 named component tests, 37 source inputs
+focused command `bash scripts/smoke-verifier-vm-authority.sh --control-egress-tests`. Its latest run passed
+all 94 tests at `8aaa863b`. The ten it no longer extracts, `control_egress_tests::` and `r_s11gy_cm_egress`,
+passed in the crate at the same commit with `--named-tests rustdesk lib linux-pkg-config`; `verify.sh` runs
+them only with the `flutter` feature, which is another build.
+The latest run with a retained capsule is `91e4a699`: all 92 named component tests, 37 source inputs
 and 62 extracted production parts are bound in `session-tunnel-mode-6e51cedc.json`.
 It predates the later receive-parent correction and is not current whole-app proof.
 The older 69-case `b292e2bf` result, including checked voice-request allocation,

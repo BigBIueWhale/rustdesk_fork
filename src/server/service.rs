@@ -682,6 +682,13 @@ mod rest_tests {
         }
     }
 
+    #[test]
+    fn a_viewer_has_only_the_service_for_the_sound_of_its_calls() {
+        let viewer = crate::server::new_client_server();
+        let viewer = viewer.read().unwrap();
+        assert_eq!(viewer.services.keys().collect::<Vec<_>>(), [audio_service::NAME]);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn the_services_of_a_host_without_a_session_rest() {

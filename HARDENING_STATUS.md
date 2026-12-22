@@ -447,15 +447,15 @@ The original has them and this program does not. "Back" means that it is decided
 | A Windows computer without a monitor shows nothing | Back: ship the signed driver and use it only when there is no display. |
 | IPv6, for host and viewer | Back |
 | A port of one's own, set by an administrator | Back. Today a program that takes 21118 first locks the owner out. |
-| Video coding by the graphics hardware | Back for encoding, and for decoding with the decoders of the system. AV1 stays out. |
+| Video coding by the graphics hardware | Back for encoding. Decoding with the decoders of the system is proposed. AV1 stays out. |
 | Wake on LAN | Back: the host tells its hardware address inside of the encrypted session. |
 | Using it on Windows without installation | Back as a portable viewer. |
-| A terminal with administrator rights on Windows | Back, with the user's own elevated token. |
-| Sending a stored system password by a click | Back, only by a click. |
+| A terminal with administrator rights on Windows | Undecided. Proposed: with the user's own elevated token. |
+| Sending a stored system password by a click | Undecided. Proposed: only by a click, never by itself. |
 | Files and pictures from the host to an iOS viewer | Back, with a limit of size. |
 | Permissions per connection; "Stop service" in the window | Undecided |
 | Remote printing, switching sides, SOCKS proxy, other Linux packages | Undecided |
-| Finding computers in the local network | Stays out: it answers strangers over UDP. |
+| Finding computers in the local network | Stays out. |
 | Servers, relays and accounts of others, address books, automatic updates, host-key fingerprints, one-time passwords | Removed by the owner on purpose |
 
 ## Accepted risks

@@ -238,11 +238,10 @@ trackers.
 - `online-fetch.sh --vcpkg-distfiles` captures the release archives of libsodium, libvpx and opus, and the Windows
   build tools. libyuv is captured from its Git commit. The ports check each SHA-512 again.
 - `scripts/build-native-libraries.sh` builds the four libraries for x64 Linux and for Android from these archives and the
-  patches in `res/vcpkg`, in the builder container and without network. `build-debian.sh`, `android-apk-build.sh` and
-  `dart-verify.sh` run it on every build, so there is no stored copy that could be out of date.
+  patches in `res/vcpkg`, without network. `scripts/build` and `android-apk-build.sh` run it on every build, so there is no stored copy that could be out of date.
 - `build-windows.ps1` deletes the libraries in the golden image and builds all four ports on every build. The golden image
   no longer builds any.
-- `build-debian.sh`, `build-android.sh` and `build-windows.ps1` fail if the finished `librustdesk` lacks one of the two messages of the
+- `scripts/build`, `build-android.sh` and `build-windows.ps1` fail if the finished `librustdesk` lacks one of the two messages of the
   decoder limit, because then it does not contain this libvpx.
 - `linux-pkg-config` builds use Debian's packages instead (`scripts/Dockerfile.devcheck`), and that image sets
   `SODIUM_USE_PKG_CONFIG` to say so for libsodium. No result from one says anything about these ports.

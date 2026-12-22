@@ -274,6 +274,8 @@ still hold. When something is outside those limits, leave it undone and work on 
 - A message from the user comes first. Answer it directly and briefly, delegate any investigation it
   needs, apply the direction, and continue the loop. "Authorization" in `PROMPT.md` says how to read
   topic switches and permissions.
+- Do not stop a running lane to serve a new message. Its wish gets the next slot that becomes free, unless the user
+  calls it urgent or the lane does harm. A lane that had to be stopped comes back before anything new starts.
 - Problems of test runs, such as licences, tools and storage, are yours to solve. Do not send them to the user.
 - A few things are physically impossible without the user: entering a credential, a physical action, or
   reopening a remote connection. Send one notification with the specific request, record it in the ledger,

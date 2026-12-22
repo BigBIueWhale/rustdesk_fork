@@ -46,7 +46,10 @@ not finished.
 - **Every protection has to name the attack it stops**, in the owner's real situation: one owner, unattended
   computers of their own, reachable from the whole internet, perhaps with other accounts and programs on them. A
   protection that stops nobody only pretends: delete it, with its tests, checks and texts. One that stops a real
-  attack is crucial: it stays, and it deserves our best work.
+  attack is crucial: it stays, and it deserves our best work. Nothing is deleted on one opinion: a second reader
+  first tries to attack the product without it, and if that works, it stays.
+- **Security is not a joke** (the user, the same day). These computers are open to the whole internet and nobody sits
+  in front of them. Whoever gets in has everything. A good product is secure and complete, never one of the two.
 - This holds for old decisions too. Reductions made in earlier sessions are examined in the same way and undone when
   their reason does not hold.
 
@@ -143,9 +146,9 @@ internet. Assume every non-loopback interface is hostile. No router, LAN or fire
 ## Choosing work
 
 1. What the user has just said.
-2. Lost functions, and faults that lock the owner out or lose data.
+2. Confirmed security holes, by reach and severity; lost functions; faults that lock the owner out or lose data.
 3. Whatever brings finished, working programs of the current code nearer.
-4. Real security defects, by severity and reach, the libraries that handle foreign data first.
+4. The libraries that handle foreign data, and other suspected weaknesses.
 5. Open requirements, and deleting what only gets in the way.
 
 Finish what is started and land it before opening something new. New audits and hardening ideas come after working

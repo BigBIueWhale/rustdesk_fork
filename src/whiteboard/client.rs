@@ -291,7 +291,6 @@ enum WhiteboardOwnerAdmission {
 
 struct WhiteboardGeneration {
     generation: u64,
-    launch_token: String,
     postfix: String,
     launch: Option<tokio::task::JoinHandle<ResultType<WhiteboardLaunch>>>,
     helper: Option<WhiteboardHelperProcess>,
@@ -523,14 +522,14 @@ fn poll_whiteboard_generation(state: &mut WhiteboardClientState, cx: &mut Contex
     }
     if state.lifecycle.phase == (WhiteboardWorkerPhase::Starting { generation }) {
         if owner.helper.is_none() && owner.launch.is_none() && now >= owner.launch_not_before {
-            let launch_token = owner.launch_token.clone();
-            owner.launch = Some(tokio::task::spawn_blocking(move || launch_whiteboard_helper(generation, &launch_token)));
+            let postfix = owner.postfix.clone();
+            owner.launch = Some(tokio::task::spawn_blocking(move || launch_whiteboard_helper(generation, &postfix)));
         } else if let Some(helper) = owner.helper.as_ref().filter(|_| owner.launch.is_none()) {
             if owner.worker.is_none() {
                 match helper.id() {
                     Ok(pid) => {
                         owner.worker = Some(tokio::spawn(run_whiteboard_worker(generation,
-                            owner.launch_token.clone(), owner.postfix.clone(), pid, owner.cancellation.clone())));
+                            owner.postfix.clone(), pid, owner.cancellation.clone())));
                     }
                     Err(err) => {
                         state.lifecycle.retire_generation(generation);
@@ -639,10 +638,9 @@ fn reserve_whiteboard_generation(
     if state.owner != WhiteboardOwnerAdmission::Serving {
         bail!("whiteboard controlled-server owner is unavailable");
     }
-    let launch_token = crate::encode64(hbb_common::rand::random::<[u8; 32]>());
-    let postfix = ipc::whiteboard_endpoint_postfix(&launch_token)?;
+    let postfix = ipc::new_whiteboard_endpoint_postfix();
     state.generation = Some(WhiteboardGeneration {
-        generation, launch_token, postfix, launch: None, helper: None, worker: None,
+        generation, postfix, launch: None, helper: None, worker: None,
         worker_joined: false, cancellation: CancellationToken::new(),
         launch_not_before: tokio::time::Instant::now(), retirement_deadline: None,
         launch_uncertain: false, retirement_error_logged: false,
@@ -672,14 +670,14 @@ fn finish_whiteboard_worker(generation: u64) {
     WHITEBOARD_OWNER_WAKE.notify_one();
 }
 
-async fn run_whiteboard_worker(generation: u64, launch_token: String, postfix: String,
+async fn run_whiteboard_worker(generation: u64, postfix: String,
     helper_pid: u32, cancellation: CancellationToken) {
     let _terminal = WhiteboardClientWorkerGuard { generation };
     let result = async {
         tokio::select! {
             biased;
             _ = cancellation.cancelled() => bail!("whiteboard generation {generation} cancelled"),
-            result = start_whiteboard_(generation, &launch_token, &postfix, helper_pid) => result,
+            result = start_whiteboard_(generation, &postfix, helper_pid) => result,
         }
     };
     match AssertUnwindSafe(result)
@@ -883,12 +881,9 @@ fn close_whiteboard_if_idle(generation: u64) -> bool {
     true
 }
 
-fn whiteboard_launch_env(launch_token: &str) -> Vec<(&'static str, String)> {
+fn whiteboard_launch_env(postfix: &str) -> Vec<(&'static str, String)> {
     vec![
-        (
-            crate::common::WHITEBOARD_LAUNCH_TOKEN_ENV,
-            launch_token.to_owned(),
-        ),
+        (crate::common::WHITEBOARD_ENDPOINT_ENV, postfix.to_owned()),
         (
             crate::common::WHITEBOARD_LAUNCH_PARENT_ENV,
             std::process::id().to_string(),
@@ -897,9 +892,9 @@ fn whiteboard_launch_env(launch_token: &str) -> Vec<(&'static str, String)> {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn whiteboard_helper_command(launch_token: &str) -> ResultType<std::process::Command> {
+pub(crate) fn whiteboard_helper_command(postfix: &str) -> ResultType<std::process::Command> {
     let mut command = std::process::Command::new(std::env::current_exe()?);
-    command.arg("--whiteboard").envs(whiteboard_launch_env(launch_token));
+    command.arg("--whiteboard").envs(whiteboard_launch_env(postfix));
     hbb_common::platform::linux::configure_command_close_nonstdio_on_exec(&mut command)?;
     Ok(command)
 }
@@ -907,25 +902,22 @@ pub(crate) fn whiteboard_helper_command(launch_token: &str) -> ResultType<std::p
 async fn connect_whiteboard_endpoint(
     ms_timeout: u64,
     postfix: &str,
-    launch_token: &str,
     helper_pid: u32,
 ) -> ResultType<ipc::ConnectionTmpl<parity_tokio_ipc::ConnectionClient>> {
-    let mut stream = ipc::connect(ms_timeout, postfix).await?;
-    #[cfg(target_os = "linux")]
-    if stream.peer_pid() != Some(helper_pid) { bail!("whiteboard endpoint is not the retained helper"); }
-    #[cfg(not(target_os = "linux"))]
-    let _ = helper_pid;
-    ipc::authenticate_whiteboard_endpoint_launch_proof(&mut stream, launch_token).await?;
+    let stream = ipc::connect(ms_timeout, postfix).await?;
+    if !ipc::whiteboard_endpoint_belongs_to(&stream, helper_pid) {
+        bail!("whiteboard endpoint is not the retained helper");
+    }
     Ok(stream)
 }
 
-fn launch_whiteboard_helper(generation: u64, launch_token: &str) -> ResultType<WhiteboardLaunch> {
+fn launch_whiteboard_helper(generation: u64, postfix: &str) -> ResultType<WhiteboardLaunch> {
     let headless_service_user = crate::platform::is_headless_no_console_user();
     if !headless_service_user && crate::platform::is_prelogin() {
         return Ok(WhiteboardLaunch::WaitingForUser);
     }
     #[cfg(target_os = "windows")]
-    let mut helper = crate::platform::launch_whiteboard_user_helper(launch_token)?;
+    let mut helper = crate::platform::launch_whiteboard_user_helper(postfix)?;
     #[cfg(not(target_os = "windows"))]
     let mut helper = {
     if crate::platform::is_root() && !headless_service_user {
@@ -935,11 +927,11 @@ fn launch_whiteboard_helper(generation: u64, launch_token: &str) -> ResultType<W
         bail!("Refusing unsupported root-to-user whiteboard launch");
     }
     #[cfg(target_os = "linux")]
-    let child = whiteboard_helper_command(launch_token)?.spawn()?;
+    let child = whiteboard_helper_command(postfix)?.spawn()?;
     #[cfg(all(target_os = "linux", feature = "linux-whiteboard-lifecycle-probe"))]
     probe_hold_whiteboard_launch(child.id());
     #[cfg(not(target_os = "linux"))]
-    let child = crate::run_me_with_env(vec!["--whiteboard"], whiteboard_launch_env(launch_token))?;
+    let child = crate::run_me_with_env(vec!["--whiteboard"], whiteboard_launch_env(postfix))?;
     WhiteboardHelperProcess { child, exit_success: None }
     };
     match WHITEBOARD_CLIENT.lock() {
@@ -985,11 +977,11 @@ fn launch_whiteboard_helper(generation: u64, launch_token: &str) -> ResultType<W
     }
 }
 
-async fn start_whiteboard_(generation: u64, launch_token: &str, postfix: &str, helper_pid: u32) -> ResultType<()> {
+async fn start_whiteboard_(generation: u64, postfix: &str, helper_pid: u32) -> ResultType<()> {
     let mut stream = None;
     for _ in 0..20 {
         sleep(0.3).await;
-        match connect_whiteboard_endpoint(1000, postfix, launch_token, helper_pid).await {
+        match connect_whiteboard_endpoint(1000, postfix, helper_pid).await {
             Ok(s) => {
                 stream = Some(s);
                 break;

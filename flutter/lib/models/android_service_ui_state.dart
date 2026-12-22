@@ -123,6 +123,8 @@ class AndroidServiceUiState {
         'The port on :21118 is closed: Android refused to open it. The service keeps trying.',
       'closing' =>
         'The port on :21118 is closed: earlier connections are still ending. It opens when they have ended.',
+      'unreleased' =>
+        'The port on :21118 is closed: the earlier service has not been released yet. If this lasts, stop the service and start it again.',
       _ => 'The port on :21118 is about to open.',
     };
   }

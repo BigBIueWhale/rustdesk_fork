@@ -5975,7 +5975,6 @@ mod tests {
                 ipc::CmAuthConnType::Remote,
                 "peer".to_owned(),
                 "owner".to_owned(),
-                String::new(),
                 true,
                 Some(hbb_common::connection_time::BootTime::now().unwrap()),
                 true,

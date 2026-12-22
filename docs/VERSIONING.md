@@ -61,7 +61,7 @@ uninstall the first when you try builds.
    [NATIVE-CODEC-WATCH.md](NATIVE-CODEC-WATCH.md).
 3. Raise `FORK_VERSION` and add the heading with today's date to `CHANGELOG.md`.
 4. Run `scripts/fast check` and the tests, commit, and push.
-5. Build from that commit: `scripts/build deb` for Debian, `scripts/build apk` for Android.
+5. Build from that commit: `scripts/build deb` for Debian, `scripts/build apk --final-key` for Android.
 6. Install the finished packages in test computers and use them.
 7. `scripts/release` checks the packages and shows the text of the release and the checksums. `scripts/release --draft` puts the same on
    GitHub as a draft, which only the owner sees. Read it there. The button *Publish release* publishes it and makes the tag.

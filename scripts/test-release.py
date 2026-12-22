@@ -18,7 +18,7 @@ import unittest.mock
 
 SCRIPTS = Path(__file__).resolve().parent
 VERSION, TODAY = "1.4.7-hardened.7", datetime.date.today().isoformat()
-CHANGELOG = f"# What changed\n\n## {VERSION} - {TODAY}\n\nNews.\n\n## 1.4.7-hardened.6 - 2026-07-14\n\nOld.\n"
+CHANGELOG = f"# What changed\n\n## {VERSION} - {TODAY}\n\nNews: [notes](docs/N.md#a), [page](https://example.org/p).\n\n## 1.4.7-hardened.6 - 2026-07-14\n\nOld.\n"
 # Knows the list of releases and "create" of a draft. Whatever else it is asked fails.
 GITHUB = """#!/usr/bin/env python3
 import hashlib, json, pathlib, sys
@@ -118,7 +118,8 @@ class Release(unittest.TestCase):
                          (f"v{VERSION}", True, self.git("rev-parse", "HEAD")))
         names = [f"rustdesk-{VERSION}.deb", f"rustdesk-{VERSION}-setup.exe"]
         self.assertEqual([asset["name"] for asset in draft["assets"]], [*names, "SHA256SUMS"])
-        self.assertIn("News.", draft["body"])
+        notes = f"https://github.com/owner/fork/blob/{self.git('rev-parse', 'HEAD')}/docs/N.md#a"
+        self.assertIn(f"News: [notes]({notes}), [page](https://example.org/p).", draft["body"])
         self.assertNotIn("Old.", draft["body"])
         self.assertRegex(draft["body"], r"\.deb` \| twice")
         self.assertRegex(draft["body"], r"-setup\.exe` \| once")

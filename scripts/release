@@ -83,6 +83,8 @@ def finished(folder, version, digest):
 
 
 def describe(text, packages, missing, version, commit, page):
+    # A link from CHANGELOG.md to another file of the source leads nowhere on the page of a release.
+    text = re.sub(r"\]\((?!https?:|#)([^)\s]+)\)", rf"]({page}/blob/{commit}/\1)", text)
     lines = [text, "", "## Packages", "", "| System | Package | Built |", "| --- | --- | --- |"]
     lines += [f"| {system} | `{file.name}` | {'twice from nothing, with the same result' if builds > 1 else 'once'} |"
               for system, file, _, builds in packages]

@@ -118,6 +118,7 @@ class CmFileModel {
         data.isRemote ? CmFileAction.remoteToLocal : CmFileAction.localToRemote;
     job.fileName = data.path;
     job.totalSize = data.totalSize;
+    job.listGoesOn = data.listGoesOn;
     job.finishedSize = data.finishedSize;
     if (job.finishedSize > data.totalSize) {
       job.finishedSize = data.totalSize;
@@ -316,6 +317,7 @@ class CmFileLog {
   var speed = 0.0;
   var finishedSize = 0;
   var totalSize = 0;
+  var listGoesOn = false;
   CmFileAction action = CmFileAction.none;
   var fileName = "";
   var err = "";
@@ -346,6 +348,8 @@ class TransferJobSerdeData {
   bool isRemote;
   int totalSize;
   int finishedSize;
+  // More files follow, so `totalSize` is not the total yet.
+  bool listGoesOn;
   int transferred;
   bool done;
   bool cancel;
@@ -358,6 +362,7 @@ class TransferJobSerdeData {
     required this.isRemote,
     required this.totalSize,
     required this.finishedSize,
+    this.listGoesOn = false,
     required this.transferred,
     required this.done,
     required this.cancel,
@@ -372,6 +377,7 @@ class TransferJobSerdeData {
           isRemote: d['isRemote'] ?? false,
           totalSize: d['totalSize'] ?? 0,
           finishedSize: d['finishedSize'] ?? 0,
+          listGoesOn: d['listGoesOn'] ?? false,
           transferred: d['transferred'] ?? 0,
           done: d['done'] ?? false,
           cancel: d['cancel'] ?? false,

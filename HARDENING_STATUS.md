@@ -52,8 +52,6 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
 
 What was found there and is still wrong:
 
-- **First.** A network loss during a file transfer ends the transfer with an error instead of continuing it. Started
-  again, it asks for each file that is there already.
 
 Corrected since, and not used again yet: every tab after the first in a session window stayed black, and the list of suggestions
 covered the Connect button.
@@ -236,8 +234,18 @@ sessions take no keys.
 
 - Receiving into every place that the account may write to: any file system, sticks, network drives, linked folders. A file
   arrives under a temporary name beside its destination and gets its name when it is complete.
-- Folders of any size and depth. A file that cannot be read or saved is skipped and named at the end; the rest arrives.
-- An interrupted file continues where it stopped, after a comparison of its content.
+- Folders of any size and depth, also whole drives: they are listed in pieces while they are copied, so the first file moves
+  at once, and the display says "10000+" until the total is known. An older version still sends one list of at most about
+  325,000 files. A file that cannot be read or saved is skipped and named at the end; the rest arrives.
+- A transfer goes on by itself after a lost network, a closed window, a crash or a restart, also when files at the source
+  come, change and disappear meanwhile. A test breaks 200 transfers at random places, by either side: each file that was
+  there all the time arrives whole and once, or is named. What has arrived of an unfinished file stays beside its
+  destination for up to 14 days. Only cancelling the transfer, or an error of the file itself, removes it. (tested, not yet
+  used)
+- Small files are written to the drive in groups. After a power failure, a file that has its name has its content.
+- A file that appears under the same name during a transfer stays, and the new one becomes `name (1)`. A transfer that goes on
+  by itself does not replace what was changed at the destination since it began, also after "overwrite all": such a file
+  stays and is named at the end. (tested)
 - A file replaces another one only after a confirmation. A hostile computer cannot choose where a file lands, and it can read
   only files that the user has offered.
 - A transfer as root is safe beside other local accounts: links and temporary files of others are not used.
@@ -252,7 +260,11 @@ sessions take no keys.
 
 **Open.**
 
-- Folders with more than about 325,000 files do not fit into the one message that lists them.
+- The window cannot show a single folder with more than about 325,000 entries, but it can copy one.
+- A file that a program rewrites in place while it is sent arrives as a mix of both versions, as in any copy.
+- If the receiving computer has an older version, a file that goes on in its middle can replace one that appeared there
+  meanwhile. That version does not tell that there is one.
+- A transfer that is cancelled while there is no connection leaves its unfinished file for up to 14 days.
 - Links inside of a folder are not sent, and nothing says so. The report at the end should count them.
 - A stick or network drive on a Linux computer can refuse names such as `12:30.log`. These files are left out and named. They
   should get another name, as on Windows.

@@ -111,6 +111,8 @@ message ChatMessage { string text = 1; }
 message Features {
   bool privacy_mode = 1;
   bool terminal = 2;
+  // Takes and sends the list of the files of a transfer in pieces, with `FileListPiece`.
+  bool file_list_pieces = 3;
 }
 
 message CodecAbility {
@@ -408,6 +410,27 @@ message FileDirectory {
   int32 id = 1;
   string path = 2;
   repeated FileEntry entries = 3;
+  FileListPiece piece = 4;
+}
+
+// The entries beside this are a piece of a list. The sender of the files announces the next piece, in a
+// FileResponse with a FileDirectory, when it has sent the files of this one.
+message FileListPiece {
+  // The number of the first entry in the whole list, and the size of all files before it.
+  int32 first = 1;
+  uint64 size_before = 2;
+  bool more = 3;
+  // Directories in which there is nothing, relative to the path of the transfer.
+  repeated string empty_dirs = 4;
+  // The sender gives the names that the receiver can store.
+  ChangedNames changed_names = 5;
+}
+
+message ChangedNames {
+  int32 count = 1;
+  // One of them, and what it became.
+  string name = 2;
+  string stored = 3;
 }
 
 message ReadDir {
@@ -429,6 +452,8 @@ message ReadAllFiles {
   int32 id = 1;
   string path = 2;
   bool include_hidden = 3;
+  // Only the first piece is wanted.
+  bool piece = 4;
 }
 
 message FileRename {
@@ -478,6 +503,7 @@ message FileTransferDigest {
                                // `is_resume` can let the controlled side know whether to check the `.digest` file.
                                // When `is_resume` is false, `.digest` exists, the same file does not exist,
                                // the controlled side should not check `.digest`, it should confirm with a new transfer request.
+  bool exists = 9;             // Beside the part that can be continued, there is a file with this name.
 }
 
 message FileTransferBlock {
@@ -513,6 +539,12 @@ message FileTransferSendRequest {
     reserved 1;
   }
   FileType file_type = 5;
+  // The receiver takes the list in pieces.
+  bool pieces = 6;
+  // With pieces: the receiver stores the files on Windows, and the first file that it wants, if an earlier
+  // attempt has had those before it. `file_num` is only its number then.
+  bool for_windows = 7;
+  string start_at = 8;
 }
 
 message FileTransferSendConfirmRequest {
@@ -543,6 +575,10 @@ message FileTransferReceiveRequest {
   repeated FileEntry files = 3;
   int32 file_num = 4;
   uint64 total_size = 5;
+  FileListPiece piece = 6;
+  // For a job that goes on by itself: how many milliseconds ago it began. What has changed at the receiver
+  // since then is not replaced.
+  uint64 age = 7;
 }
 
 message FileRemoveDir {

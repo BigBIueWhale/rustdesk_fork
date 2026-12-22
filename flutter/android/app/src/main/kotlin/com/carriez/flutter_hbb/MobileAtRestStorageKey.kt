@@ -3,7 +3,6 @@ package com.carriez.flutter_hbb
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.security.keystore.StrongBoxUnavailableException
 import android.util.Base64
 import android.util.Log
 import java.security.KeyStore
@@ -24,8 +23,24 @@ object MobileAtRestStorageKey {
     private const val GCM_TAG_BITS = 128
     private const val STORAGE_KEY_BYTES = 32
 
+    /** Whether settings were saved with a key, so that [getOrCreate] never makes another one. */
+    fun exists(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).let {
+            it.getString(PREF_CIPHERTEXT, null) != null || it.getString(PREF_IV, null) != null
+        }
+
+    /** Returns null if the key store still fails after some patience. Then nothing has changed. */
     @Synchronized
     fun getOrCreate(context: Context): ByteArray? {
+        var key: ByteArray? = null
+        KeyStorePatience.ask {
+            key = attempt(context)
+            key != null
+        }
+        return key
+    }
+
+    private fun attempt(context: Context): ByteArray? {
         return try {
             val appContext = context.applicationContext
             val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -47,7 +62,7 @@ object MobileAtRestStorageKey {
                     Log.e(TAG, "Android at-rest wrapping key is unavailable for the stored envelope")
                     return null
                 }
-                else -> createWrappingKey(keyStore)
+                else -> createWrappingKey()
             }
 
             if (storedCiphertext != null && storedIv != null) {
@@ -68,6 +83,8 @@ object MobileAtRestStorageKey {
                 .commit()
             if (!stored) {
                 Log.e(TAG, "Failed to persist Android at-rest key envelope")
+                // In this process it is there all the same. The next attempt must not take it for stored.
+                prefs.edit().remove(PREF_CIPHERTEXT).remove(PREF_IV).commit()
                 return null
             }
 
@@ -89,19 +106,14 @@ object MobileAtRestStorageKey {
         }
     }
 
-    private fun createWrappingKey(keyStore: KeyStore): SecretKey {
-        check(!keyStore.containsAlias(WRAPPING_KEY_ALIAS)) { "Android wrapping-key alias is occupied" }
+    /** Nothing is wrapped yet. So a phone whose separate security chip fails, for whatever reason, does without it. */
+    private fun createWrappingKey(): SecretKey =
         try {
-            return generateWrappingKey(strongBox = true)
+            generateWrappingKey(strongBox = true)
         } catch (e: Exception) {
-            if (e !is StrongBoxUnavailableException || keyStore.containsAlias(WRAPPING_KEY_ALIAS)) {
-                throw e
-            }
-            Log.i(TAG, "StrongBox AndroidKeyStore key unavailable; using ordinary AndroidKeyStore", e)
+            Log.i(TAG, "No key from StrongBox; using the ordinary AndroidKeyStore", e)
+            generateWrappingKey(strongBox = false)
         }
-        check(!keyStore.containsAlias(WRAPPING_KEY_ALIAS)) { "Android wrapping-key alias is occupied" }
-        return generateWrappingKey(strongBox = false)
-    }
 
     private fun generateWrappingKey(strongBox: Boolean): SecretKey {
         val keyGenerator = KeyGenerator.getInstance(

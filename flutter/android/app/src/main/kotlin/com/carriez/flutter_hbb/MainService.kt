@@ -106,6 +106,10 @@ class MainService : Service() {
                 1 -> { // mouse
                     inputService.onMouseInput(owner, mask, x, y)
                 }
+                2 -> { // wheel; mask holds the steps
+                    inputService.onWheelInput(owner, x, y, mask shr 16, mask.toShort().toInt())
+                    true
+                }
                 else -> false
             }
         }

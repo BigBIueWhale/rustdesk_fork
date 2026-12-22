@@ -47,8 +47,6 @@ const val RIGHT_UP = 18
 const val BACK_UP = 66
 const val WHEEL_BUTTON_DOWN = 33
 const val WHEEL_BUTTON_UP = 34
-const val WHEEL_DOWN = 523331
-const val WHEEL_UP = 963
 
 const val TOUCH_SCALE_START = 1
 const val TOUCH_SCALE = 2
@@ -57,11 +55,12 @@ const val TOUCH_PAN_START = 4
 const val TOUCH_PAN_UPDATE = 5
 const val TOUCH_PAN_END = 6
 
-const val WHEEL_STEP = 120
 const val WHEEL_DURATION = 50L
 const val LONG_TAP_DELAY = 200L
-private const val MAX_PENDING_WHEEL_ACTIONS = 32
 private const val MAX_PENDING_KEY_ACTIONS = 64
+
+/** Only for keys that are let go. The app on the screen must not take a key for held because others repeat. */
+private const val RESERVED_KEY_ACTIONS = 16
 private const val MAX_NODE_REQUESTS = 512
 private const val MAX_NODE_DEPTH = 64
 private const val MAX_NODE_MILLIS = 1000L
@@ -97,11 +96,9 @@ class InputService : AccessibilityService() {
     private var mouseY = 0
     private val mainHandler = Handler(Looper.getMainLooper())
     private val activeInputOwners = mutableSetOf<ControlledInputOwner>()
-    private val wheelActions =
-        ExactOwnerBoundedQueue<GestureDescription>(MAX_PENDING_WHEEL_ACTIONS)
+    private val wheelSwipes = WheelSwipes()
     private val keyActions = ExactOwnerBoundedQueue<KeyEvent>(MAX_PENDING_KEY_ACTIONS)
-    private var wheelActionInFlight: OwnedControlledInput<GestureDescription>? = null
-    private var wheelDrainPosted = false
+    private var wheelSwipeInFlight: Swipe? = null
     private var keyDrainPosted = false
     private var destroyed = false
     private var pointerOwner: ControlledInputOwner? = null
@@ -140,7 +137,7 @@ class InputService : AccessibilityService() {
         TOUCH,
     }
 
-    private val wheelDrain = Runnable { drainWheelAction() }
+    private val nextWheelSwipe = Runnable { swipeForWheel() }
     private val keyDrain = Runnable { drainKeyAction() }
 
     @Synchronized
@@ -155,7 +152,7 @@ class InputService : AccessibilityService() {
     @Synchronized
     internal fun retireInputOwner(owner: ControlledInputOwner) {
         activeInputOwners.remove(owner)
-        wheelActions.removeOwner(owner)
+        wheelSwipes.removeOwner(owner)
         keyActions.removeOwner(owner)
         cancelLongPress(owner)
         cancelRecentAction(owner)
@@ -279,40 +276,6 @@ class InputService : AccessibilityService() {
             }
             return true
         }
-
-        if (mask == WHEEL_DOWN) {
-            if (mouseY < WHEEL_STEP) {
-                return true
-            }
-            val path = Path()
-            path.moveTo(mouseX.toFloat(), mouseY.toFloat())
-            path.lineTo(mouseX.toFloat(), (mouseY - WHEEL_STEP).toFloat())
-            val stroke = GestureDescription.StrokeDescription(
-                path,
-                0,
-                WHEEL_DURATION
-            )
-            val builder = GestureDescription.Builder()
-            builder.addStroke(stroke)
-            return enqueueWheelAction(owner, builder.build())
-        }
-
-        if (mask == WHEEL_UP) {
-            if (mouseY < WHEEL_STEP) {
-                return true
-            }
-            val path = Path()
-            path.moveTo(mouseX.toFloat(), mouseY.toFloat())
-            path.lineTo(mouseX.toFloat(), (mouseY + WHEEL_STEP).toFloat())
-            val stroke = GestureDescription.StrokeDescription(
-                path,
-                0,
-                WHEEL_DURATION
-            )
-            val builder = GestureDescription.Builder()
-            builder.addStroke(stroke)
-            return enqueueWheelAction(owner, builder.build())
-        }
         return true
     }
 
@@ -367,74 +330,60 @@ class InputService : AccessibilityService() {
         mouseY = y.coerceIn(0, max(0, SCREEN_INFO.height * SCREEN_INFO.scale - 1))
     }
 
-    private fun enqueueWheelAction(
-        owner: ControlledInputOwner,
-        gesture: GestureDescription,
-    ): Boolean {
-        if (!wheelActions.offer(owner, gesture)) {
-            Log.w(logTag, "Rejecting Android input owner after wheel queue saturation")
-            return false
-        }
-        if (scheduleWheelDrain()) {
-            return true
-        }
-        wheelActions.removeOwner(owner)
-        return false
-    }
-
+    /** The wheel of a viewer whose pointer is at [_x], [_y]. Nothing here can end the session. */
     @Synchronized
-    private fun scheduleWheelDrain(): Boolean {
-        if (destroyed || wheelActionInFlight != null || wheelDrainPosted || wheelActions.size == 0) {
-            return !destroyed
-        }
-        wheelDrainPosted = true
-        if (mainHandler.post(wheelDrain)) {
-            return true
-        }
-        wheelDrainPosted = false
-        return false
-    }
-
-    private fun drainWheelAction() {
-        synchronized(this) {
-            wheelDrainPosted = false
-            if (destroyed || wheelActionInFlight != null) {
-                return
-            }
-            var next = wheelActions.poll()
-            while (next != null && next.owner !in activeInputOwners) {
-                next = wheelActions.poll()
-            }
-            val admitted = next ?: return
-            wheelActionInFlight = admitted
-            val callback = object : GestureResultCallback() {
-                override fun onCompleted(gestureDescription: GestureDescription) {
-                    completeWheelAction(admitted)
-                }
-
-                override fun onCancelled(gestureDescription: GestureDescription) {
-                    completeWheelAction(admitted)
-                }
-            }
-            val dispatched = try {
-                dispatchGesture(admitted.value, callback, mainHandler)
-            } catch (e: RuntimeException) {
-                Log.e(logTag, "Dropped a wheel gesture that failed", e)
-                false
-            }
-            if (!dispatched) {
-                completeWheelAction(admitted)
-            }
-        }
-    }
-
-    @Synchronized
-    private fun completeWheelAction(completed: OwnedControlledInput<GestureDescription>) {
-        if (wheelActionInFlight !== completed) {
+    internal fun onWheelInput(owner: ControlledInputOwner, _x: Int, _y: Int, stepsX: Int, stepsY: Int) {
+        if (destroyed || owner !in activeInputOwners || pointerOwner != null) {
             return
         }
-        wheelActionInFlight = null
-        scheduleWheelDrain()
+        movePointerTo(_x * SCREEN_INFO.scale, _y * SCREEN_INFO.scale)
+        wheelSwipes.turn(owner, mouseX, mouseY, stepsX, stepsY)
+        mainHandler.removeCallbacks(nextWheelSwipe)
+        mainHandler.post(nextWheelSwipe)
+    }
+
+    @Synchronized
+    private fun swipeForWheel() {
+        if (destroyed || wheelSwipeInFlight != null) {
+            return
+        }
+        if (pointerOwner != null) {
+            // A button was pressed meanwhile. A swipe would end its gesture.
+            wheelSwipes.clear()
+            return
+        }
+        val swipe = wheelSwipes.next(
+            SCREEN_INFO.width * SCREEN_INFO.scale, SCREEN_INFO.height * SCREEN_INFO.scale,
+        ) ?: return
+        pinPad?.touched()
+        val path = Path().apply {
+            moveTo(swipe.fromX.toFloat(), swipe.fromY.toFloat())
+            lineTo(swipe.toX.toFloat(), swipe.toY.toFloat())
+        }
+        val callback = object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription) = wheelSwipeEnded(swipe)
+
+            override fun onCancelled(gestureDescription: GestureDescription) = wheelSwipeEnded(swipe)
+        }
+        wheelSwipeInFlight = swipe
+        val dispatched = try {
+            val stroke = GestureDescription.StrokeDescription(path, 0, WHEEL_DURATION)
+            dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), callback, mainHandler)
+        } catch (e: RuntimeException) {
+            Log.e(logTag, "Dropped a wheel gesture that failed", e)
+            false
+        }
+        if (!dispatched) {
+            wheelSwipeInFlight = null
+        }
+    }
+
+    @Synchronized
+    private fun wheelSwipeEnded(swipe: Swipe) {
+        if (wheelSwipeInFlight === swipe) {
+            wheelSwipeInFlight = null
+            swipeForWheel()
+        }
     }
 
     private fun nextDelayedActionSequence(): Long? {
@@ -597,10 +546,14 @@ class InputService : AccessibilityService() {
         stroke = null
     }
 
+    /**
+     * An event that does not fit is dropped: on Android 11 and 12 the app on the screen can be slower than
+     * a held key repeats. False ends the session.
+     */
     @Synchronized
     internal fun onKeyEvent(owner: ControlledInputOwner, data: ByteArray): Boolean {
         if (destroyed || owner !in activeInputOwners) {
-            return false
+            return true
         }
         val keyEvent = try {
             KeyEvent.parseFrom(data)
@@ -608,15 +561,15 @@ class InputService : AccessibilityService() {
             Log.w(logTag, "Rejected malformed Android key input", e)
             return false
         }
-        if (!keyActions.offer(owner, keyEvent)) {
-            Log.w(logTag, "Rejecting Android input owner after key queue saturation")
-            return false
+        val isRelease = !keyEvent.getDown() && !keyEvent.getPress()
+        val hasRoom = isRelease || keyActions.size < MAX_PENDING_KEY_ACTIONS - RESERVED_KEY_ACTIONS
+        if (!hasRoom || !keyActions.offer(owner, keyEvent)) {
+            Log.w(logTag, "Dropped a key event: the app on the screen does not keep up")
         }
-        if (scheduleKeyDrain()) {
-            return true
+        if (!scheduleKeyDrain()) {
+            keyActions.removeOwner(owner)
         }
-        keyActions.removeOwner(owner)
-        return false
+        return true
     }
 
     @Synchronized
@@ -1073,10 +1026,9 @@ class InputService : AccessibilityService() {
         synchronized(this) {
             destroyed = true
             activeInputOwners.clear()
-            wheelActions.clear()
+            wheelSwipes.clear()
             keyActions.clear()
-            wheelActionInFlight = null
-            wheelDrainPosted = false
+            wheelSwipeInFlight = null
             keyDrainPosted = false
             cancelLongPress(null)
             cancelRecentAction(null)
@@ -1087,7 +1039,7 @@ class InputService : AccessibilityService() {
             stroke = null
             touchPath.reset()
             fakeEditTextForTextStateCalculation = null
-            mainHandler.removeCallbacks(wheelDrain)
+            mainHandler.removeCallbacks(nextWheelSwipe)
             mainHandler.removeCallbacks(keyDrain)
         }
         momentOfFocus.end()

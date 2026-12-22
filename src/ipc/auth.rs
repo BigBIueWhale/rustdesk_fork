@@ -1015,6 +1015,21 @@ pub(crate) fn windows_ipc_listener_sddl(postfix: &str) -> ResultType<String> {
 }
 
 #[cfg(windows)]
+impl WindowsSensitivePipeSecurity {
+    /// The password of the service may come from any administrator in the session at the screen. When a standard
+    /// user is logged on there and somebody enters the name of an administrator, our program runs as that one.
+    fn admits(&self, client: &WindowsLiveTokenProof, require_elevated: bool) -> bool {
+        self.expected_client_principal.as_ref().map_or(false, |logged_on| {
+            if require_elevated {
+                client.authority.is_elevated && client.principal.session_id == logged_on.session_id
+            } else {
+                client.principal == *logged_on
+            }
+        })
+    }
+}
+
+#[cfg(windows)]
 pub(crate) fn windows_sensitive_pipe_security(
     postfix: &str,
 ) -> ResultType<WindowsSensitivePipeSecurity> {
@@ -1421,16 +1436,6 @@ fn windows_restricted_ipc_sddl(sids: &WindowsIpcDaclSids) -> String {
     sddl
 }
 
-/// In the process with administrator rights: the program that hands it the password is ours as well.
-#[cfg(windows)]
-pub(crate) fn ensure_windows_password_pipe_is_ours(pipe: HANDLE) -> ResultType<()> {
-    let process = WindowsPeerProcess::open(windows_named_pipe_server_pid_from_handle(pipe)?)?;
-    let identity = process.immutable_identity()?;
-    ensure_windows_identity_matches_fixed_service(&identity, "password")?;
-    require_windows_sensitive_password_client_role(&identity)?;
-    process.require_running("The program with the password")
-}
-
 #[cfg(windows)]
 pub(crate) fn windows_user_sid() -> ResultType<String> {
     token_user_sid_string(current_process_token()?.0)
@@ -1617,17 +1622,8 @@ impl WindowsSensitivePipeClientProof {
         if current_security != self.security {
             bail!("Windows sensitive IPC endpoint principal or session changed before admission");
         }
-        let expected_principal = current_security
-            .expected_client_principal
-            .as_ref()
-            .ok_or_else(|| {
-                anyhow::anyhow!("Windows sensitive IPC endpoint has no active principal")
-            })?;
-        let authority_allowed = process_token.principal == *expected_principal
-            && pipe_token.principal == *expected_principal
-            && process_token == pipe_token
-            && (!self.require_elevated
-                || (process_token.authority.is_elevated && pipe_token.authority.is_elevated));
+        let authority_allowed =
+            process_token == pipe_token && current_security.admits(&process_token, self.require_elevated);
         if process_token != self.process_token
             || pipe_token != self.pipe_token
             || !authority_allowed
@@ -1686,16 +1682,10 @@ pub(crate) fn preauthorize_windows_sensitive_pipe_client(
             "Windows sensitive IPC endpoint principal or session changed before preauthorization"
         );
     }
-    let expected_principal = security
-        .expected_client_principal
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("Windows sensitive IPC endpoint has no active principal"))?;
     let process = WindowsPeerProcess::open(windows_named_pipe_client_pid(pipe)?)?;
     // First who asks. Only then the command line, which the process can keep in a file that hangs.
     let process_token = process.live_token_proof()?;
-    if process_token.principal != *expected_principal
-        || (require_elevated && !process_token.authority.is_elevated)
-    {
+    if !security.admits(&process_token, require_elevated) {
         bail!("Windows sensitive IPC client process token is not authorized for the endpoint");
     }
     let identity = process.fresh_identity()?;
@@ -1721,21 +1711,13 @@ pub(crate) fn authorize_windows_sensitive_pipe_client(
     if windows_sensitive_pipe_security_at_deadline(postfix, deadline)? != *security {
         bail!("Windows sensitive IPC endpoint principal or session changed before authorization");
     }
-    let expected_principal = security
-        .expected_client_principal
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("Windows sensitive IPC endpoint has no active principal"))?;
     let process = WindowsPeerProcess::open(windows_named_pipe_client_pid(pipe)?)?;
     let identity = process.immutable_identity()?;
     ensure_windows_identity_matches_current(&identity, postfix)?;
     require_windows_sensitive_password_client_role(&identity)?;
     let process_token = process.live_token_proof()?;
     let pipe_token = windows_named_pipe_client_token_proof(pipe, deadline)?;
-    let authority_allowed = process_token.principal == *expected_principal
-        && pipe_token.principal == *expected_principal
-        && process_token == pipe_token
-        && (!require_elevated
-            || (process_token.authority.is_elevated && pipe_token.authority.is_elevated));
+    let authority_allowed = process_token == pipe_token && security.admits(&process_token, require_elevated);
     if !authority_allowed {
         bail!("Windows sensitive IPC client token does not match the endpoint DACL principal");
     }
@@ -5197,6 +5179,29 @@ mod tests {
             valid, 8
         ));
         assert!(!super::windows_token_authority_matches_sas_session(user, 7));
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn windows_service_password_comes_from_any_administrator_at_the_screen() {
+        let client = |user: &str, session_id, is_elevated| super::WindowsLiveTokenProof {
+            authority: super::WindowsLiveTokenAuthority { is_local_system: false, is_elevated, session_id },
+            principal: super::WindowsTokenPrincipal { user_sid: user.to_owned(), logon_sid: None, session_id },
+        };
+        let mut security = super::WindowsSensitivePipeSecurity {
+            sddl: String::new(),
+            expected_client_principal: Some(client("logged on", 2, false).principal),
+            expected_session_id: Some(2),
+        };
+        assert!(security.admits(&client("logged on", 2, true), true));
+        assert!(security.admits(&client("administrator", 2, true), true));
+        assert!(!security.admits(&client("logged on", 2, false), true));
+        assert!(!security.admits(&client("administrator", 3, true), true));
+        // The password of a server that belongs to a user comes from this user only.
+        assert!(security.admits(&client("logged on", 2, false), false));
+        assert!(!security.admits(&client("administrator", 2, true), false));
+        security.expected_client_principal = None;
+        assert!(!security.admits(&client("administrator", 2, true), true));
     }
 
     #[test]

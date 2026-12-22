@@ -113,7 +113,8 @@ async fn exit_code(process: &WindowsSensitiveHandle) -> ResultType<u32> {
     }
 }
 
-/// The process that Windows has started. Returns its exit code.
+/// The process that Windows has started. Returns its exit code. It does not check who gives it the password: a
+/// program that can start it can also control our window.
 pub(crate) fn run(name: &str) -> i32 {
     let outcome = take(name).and_then(ipc::set_permanent_password_sensitive).unwrap_or_else(|err| {
         log::error!("Failed to set the password as administrator: {err}");
@@ -131,7 +132,6 @@ fn take(name: &str) -> ResultType<SensitivePassword> {
         // The other side has fewer rights, and must not borrow ours.
         .security_qos_flags(SECURITY_IDENTIFICATION.0)
         .open(pipe_path(Uuid::parse_str(name)?))?;
-    ipc::ensure_windows_password_pipe_is_ours(HANDLE(pipe.as_raw_handle()))?;
     let mut length = [0; 4];
     pipe.read_exact(&mut length)?;
     let length = u32::from_le_bytes(length) as usize;

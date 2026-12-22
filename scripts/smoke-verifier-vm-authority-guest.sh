@@ -4081,6 +4081,7 @@ run_focused_rust_tests() {
                 fs::tests::receive_goes_on_after_files_that_cannot_be_transferred
                 fs::tests::receive_ignores_the_rest_of_a_file_that_failed_here
                 fs::tests::receive_job_cannot_initialize_a_send_source
+                fs::tests::receive_replaces_nothing_without_a_confirmation
                 fs::tests::receive_list_continues_after_a_lost_connection
                 fs::tests::receive_starts_over_if_the_earlier_part_is_gone
                 fs::tests::receive_write_commits_only_the_exact_terminal_index

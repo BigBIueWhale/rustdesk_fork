@@ -185,6 +185,8 @@ fn stalled_retirement_retains_owner_and_keeps_other_connection_responsive() {
             command(&mut peer, ipc::FS::NewWrite { path: get_string(&temp.path), id: 17,
                 file_num: 0, files: vec![ipc::CmReceiveFile { name: "incoming".to_owned(), size: 8, modified_time: 19 }],
                 overwrite_detection: false, total_size: 8, conn_id: id, generation: 4 }).await;
+            command(&mut peer, ipc::FS::SendConfirm { id: 17, file_num: 0, conn_id: id,
+                confirmation: Some(ipc::CmFileConfirmation::Offset(0)), generation: 4 }).await;
             command(&mut peer, ipc::FS::WriteBlock { id: 17, file_num: 0, conn_id: id,
                 data: bytes::Bytes::new(), compressed: false, generation: 4 }).await;
             peer.send_raw(bytes::Bytes::from_static(b"abc")).await.unwrap();
@@ -292,6 +294,8 @@ async fn saturated_pool_preserves_admitted_transfer_and_teardown() {
         command(&mut peer, ipc::FS::NewWrite { path: get_string(&temp.path), id: 17,
             file_num: 0, files: vec![ipc::CmReceiveFile { name: "incoming".to_owned(), size: 8, modified_time: 19 }],
             overwrite_detection: false, total_size: 8, conn_id: id, generation: 4 }).await;
+        command(&mut peer, ipc::FS::SendConfirm { id: 17, file_num: 0, conn_id: id,
+            confirmation: Some(ipc::CmFileConfirmation::Offset(0)), generation: 4 }).await;
         command(&mut peer, ipc::FS::WriteBlock { id: 17, file_num: 0, conn_id: id,
             data: bytes::Bytes::new(), compressed: false, generation: 4 }).await;
         peer.send_raw(bytes::Bytes::from_static(b"abc")).await.unwrap();

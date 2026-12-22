@@ -2793,6 +2793,7 @@ impl TransferJob {
         if block.file_num != self.file_num {
             self.finish_current_write_file().await?;
             self.file_num = block.file_num;
+            self.file_confirmed = false;
         }
         if self.receive_failed { return Ok(()); }
         if let Err(error) = self.write_received(&bytes).await {
@@ -2808,6 +2809,17 @@ impl TransferJob {
         if self.data_stream.is_none() {
             if self.incoming.is_some() {
                 bail!("a received file is open without its data stream");
+            }
+            // A confirmation opens the file, so nobody has agreed to this one. Senders from before 1.1.10
+            // do not announce their files, and every sender can claim to be one of them. Such a file may
+            // be new here, but replaces nothing.
+            let target = self.target()?;
+            let (_, existing) = tokio::task::spawn_blocking(move || {
+                receive::inspect(&target, &FileDigest::default())
+            }).await??;
+            if existing.is_some() {
+                bail!("a file with this name is here already, and the other computer sent its own without \
+                       asking whether to replace it");
             }
             // Without the sender's digest, a later attempt could not recognize the part.
             self.start_receiving(FileDigest::default()).await?;
@@ -3386,6 +3398,9 @@ impl TransferJob {
         }
         if self.file_confirmed() {
             bail!("file {} is already confirmed", self.file_num());
+        }
+        if self.receive_failed {
+            bail!("file {} has already failed", self.file_num());
         }
         Ok(())
     }
@@ -6100,6 +6115,50 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn receive_replaces_nothing_without_a_confirmation() {
+        let tmp = TestTempDir::new("rustdesk_unconfirmed");
+        std::fs::create_dir_all(&tmp.path).unwrap();
+        for claims_old_version in [false, true] {
+            let start = |files| {
+                let mut job = receive_job(&tmp.path, files);
+                job.enable_overwrite_detection = !claims_old_version;
+                job
+            };
+            std::fs::write(tmp.join("mine"), b"mine").unwrap();
+            // The question whether to replace the file is open.
+            let mut job = start(&[("mine", 6)]);
+            assert!(matches!(job.inspect_receive_digest(&receive_digest(0, 6), false).await.unwrap().0,
+                DigestCheckResult::NeedConfirm(_)));
+            assert_err_contains(job.write(receive_block(0, b"theirs")).await.unwrap_err(), "without asking");
+            assert!(job.finalize_write(1).await.is_err());
+
+            // The confirmation of one file is none for the next.
+            let mut job = start(&[("first", 6), ("mine", 6), ("last", 6)]);
+            job.inspect_receive_digest(&receive_digest(0, 6), false).await.unwrap();
+            job.confirm_with_offset(0, 0).await.unwrap();
+            for file_num in 0..2 { job.write(receive_block(file_num, b"theirs")).await.unwrap(); }
+            // An answer that comes now is too late.
+            assert!(job.confirm_with_offset(1, 0).await.is_err());
+            job.write(receive_block(2, b"theirs")).await.unwrap();
+            assert_err_contains(job.finalize_write(3).await.unwrap_err(), "not transferred: mine: a file with this name");
+            assert_eq!(std::fs::read(tmp.join("mine")).unwrap(), b"mine");
+            for name in ["first", "last"] {
+                assert_eq!(std::fs::read(tmp.join(name)).unwrap(), b"theirs");
+                std::fs::remove_file(tmp.join(name)).unwrap();
+            }
+
+            // With it, the file is replaced.
+            let mut job = start(&[("mine", 6)]);
+            job.inspect_receive_digest(&receive_digest(0, 6), false).await.unwrap();
+            job.confirm_with_offset(0, 0).await.unwrap();
+            job.write(receive_block(0, b"theirs")).await.unwrap();
+            job.finalize_write(1).await.unwrap();
+            assert_eq!(std::fs::read(tmp.join("mine")).unwrap(), b"theirs");
+            assert_eq!(std::fs::read_dir(&tmp.path).unwrap().count(), 1);
+        }
+    }
+
     #[test]
     fn report_of_missing_files_has_a_limit() {
         let mut files = NotTransferred::default();
@@ -7103,6 +7162,7 @@ mod tests {
         assert_eq!(job.finished_size(), 0);
         assert_eq!(job.transferred(), 0);
         assert_eq!(std::fs::read(&destination).unwrap(), b"old");
+        job.confirm_with_offset(0, 0).await.unwrap();
         job.write(FileTransferBlock {
             id: 223, file_num: 0, data: b"new".to_vec().into(),
             ..Default::default()

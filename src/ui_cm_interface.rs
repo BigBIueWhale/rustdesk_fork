@@ -2921,9 +2921,11 @@ async fn handle_fs(
                     ..Default::default()
                 };
                 match job.job.inspect_receive_digest(&digest, is_resume).await {
-                    Ok((DigestCheckResult::NoSuchFile, _)) => {
-                        ipc::CmWriteDigestResult::SendConfirm { skip: false }
-                    }
+                    // Nobody has to be asked. The file is opened before the sender starts.
+                    Ok((DigestCheckResult::NoSuchFile, _)) => match job.job.confirm_with_offset(file_num, 0).await {
+                        Ok(confirmation) => ipc::CmWriteDigestResult::SendConfirm { skip: confirmation.skip() },
+                        Err(error) => ipc::CmWriteDigestResult::Error(fs::explain(&error, fs::Task::Write)),
+                    },
                     Ok((DigestCheckResult::Refused, _)) => {
                         ipc::CmWriteDigestResult::SendConfirm { skip: true }
                     }
@@ -6815,6 +6817,50 @@ mod tests {
         assert!(write_jobs.is_empty());
         assert!(!temp.join("failed.bin").exists());
         assert!(crate::receive_test::part(&temp.path, "failed.bin").is_none());
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test(flavor = "current_thread")]
+    async fn r_s11c_4d_cm_new_file_is_confirmed_and_another_is_not_replaced() {
+        let temp = CmFileTestDir::new("unconfirmed");
+        fs::write(temp.join("mine"), b"mine").unwrap();
+        let (tx, mut rx) = cm_egress_channel();
+        let responder = CmFileResponder { tx: &tx, conn_id: 55, cm_auth_token: "token-55" };
+        let (mut write_jobs, mut read_jobs) = (Vec::new(), Vec::new());
+        for (id, name) in [(76, "new"), (77, "new"), (78, "mine")] {
+            let block = ipc::FS::WriteBlock { id, file_num: 0, conn_id: 55,
+                data: bytes::Bytes::from_static(b"abc"), compressed: false, generation: 15 };
+            for command in [
+                ipc::FS::NewWrite { path: get_string(&temp.path), id, file_num: 0,
+                    files: vec![ipc::CmReceiveFile { name: name.to_owned(), size: 6, modified_time: 19 }],
+                    overwrite_detection: true, total_size: 6, conn_id: 55, generation: 15 },
+                ipc::FS::CheckDigest { id, file_num: 0, conn_id: 55, file_size: 6, last_modified: 19,
+                    is_upload: true, is_resume: true, generation: 15, request_id: id as u64 },
+                block,
+            ] {
+                handle_fs(command, &mut write_jobs, &mut read_jobs, responder, false).await.unwrap();
+            }
+            match next_cm_file_test_response(&mut rx).await {
+                ipc::CmFileResponseKind::WriteDigest { result, .. } => match (id, result) {
+                    (76, ipc::CmWriteDigestResult::SendConfirm { skip: false }) => {}
+                    // The connection was lost after three bytes.
+                    (77, ipc::CmWriteDigestResult::Digest { is_identical: true, transferred_size: 3, .. }) => {}
+                    (78, ipc::CmWriteDigestResult::Digest { file_size: 4, transferred_size: 0, .. }) => {}
+                    (_, result) => panic!("{name}: {result:?}"),
+                },
+                response => panic!("{name}: {response:?}"),
+            }
+            if id == 78 {
+                match next_cm_file_test_response(&mut rx).await {
+                    ipc::CmFileResponseKind::WriteFailed { id: 78, error, .. } =>
+                        assert!(error.contains("without asking"), "{error}"),
+                    response => panic!("{name}: {response:?}"),
+                }
+            }
+            write_jobs.clear();
+        }
+        assert_eq!(fs::read(temp.join("mine")).unwrap(), b"mine");
+        assert!(!temp.join("new").exists() && crate::receive_test::part(&temp.path, "mine").is_none());
     }
 
     #[cfg(not(target_os = "ios"))]

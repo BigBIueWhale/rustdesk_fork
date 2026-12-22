@@ -326,7 +326,6 @@ fn admission_refusal_preserves_the_original_receive_owner() {
         for reason in ["closed", "file", "capacity"] {
             let fixture = Fixture::new();
             let target = fixture.0.join("received.zip");
-            std::fs::write(&target, b"original").unwrap();
             let mut job = TransferJob::new_write(730, JobType::Generic, String::new(),
                 fixture.0.clone(), 0, false, false, false)
                 .with_files(vec![FileEntry { name: "received.zip".into(), size: 6,
@@ -334,6 +333,8 @@ fn admission_refusal_preserves_the_original_receive_owner() {
             job.write(FileTransferBlock { id: 730, file_num: 0,
                 data: b"abc".to_vec().into(), ..Default::default() }).await.unwrap();
             assert!(!job.file_confirmed());
+            // Somebody else saves a file with this name meanwhile.
+            std::fs::write(&target, b"original").unwrap();
             let part = ReceiveFixture::part(&fixture.0).unwrap();
             let parent = std::fs::metadata(&fixture.0).unwrap();
             let expected_meta = serde_json::to_value(job.gen_meta()).unwrap();

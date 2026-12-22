@@ -19959,6 +19959,11 @@ guard only against another local account that changes names while a privileged r
    transfer into that directory removes parts of an earlier version of the same file, parts older
    than one day, and the `.rustdesk-receive-…` directories of earlier versions if they hold nothing
    else and nobody uses them.
+6. *Consent.* Only a confirmation lets a file replace another one. Data that comes without it, also
+   while the question to the user is still open, may create a new file, as from senders before 1.1.10,
+   which announce nothing. If the name is taken, the file is left out and named. The version that a
+   sender claims does not matter. The connection manager now confirms a new file itself; until then an
+   upload of a new file could not be resumed.
 
 Missing permissions, owners, locks, directory synchronization and times are no reason to refuse. The
 file gets the permissions of any new file of this user, as with `cp` and as in the original; the
@@ -19974,7 +19979,7 @@ user's link to a directory that is not his, or that he cannot reach. In both cas
 *Evidence.* With `scripts/fast` (Rust 1.75, one unprivileged account, no VM) the main crate compiles for
 Linux with and without Flutter, Windows and Android. All `fs::` tests of `hbb_common` pass, among them a
 folder of 10,101 files with 200 levels, a folder with nine kinds of failure, resume after a lost
-connection, exchanged and planted parts, and links. So do the viewer, connection-manager and server
+connection, exchanged and planted parts, links, and data without a confirmation. So do the viewer, connection-manager and server
 tests.
 Not run yet: the root receiver against another account and the FAT volumes
 (`libs/hbb_common/tests/receive_authority.rs`, `--file-metadata-tests` in the VM), the replay between

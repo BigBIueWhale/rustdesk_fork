@@ -45,15 +45,19 @@ internal object ServiceKeeper {
         if (BeforeUnlock.isActive) {
             return BeforeUnlock.isPrepared(context)
         }
+        return wasStarted(context) || !preferences(context).getBoolean(KEY_STOPPED, false) &&
+            isPermissionGranted(context, Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+    }
+
+    /** Whether the service has run, and no person has stopped it since. */
+    fun wasStarted(context: Context): Boolean {
         val preferences = preferences(context)
-        return !preferences.getBoolean(KEY_STOPPED, false) &&
-            (preferences.contains(KEY_PID) ||
-                isPermissionGranted(context, Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS))
+        return !preferences.getBoolean(KEY_STOPPED, false) && preferences.contains(KEY_PID)
     }
 
     fun serviceRuns(context: Context) {
         if (!BeforeUnlock.isActive) {
-            preferences(context).edit().putInt(KEY_PID, Process.myPid()).remove(KEY_STOPPED).apply()
+            noteStart(context)
             BeforeUnlock.serviceRuns(context)
         }
         // Repeating, so that it goes on when the app crashes before it could set the next one.
@@ -66,13 +70,17 @@ internal object ServiceKeeper {
         context.getSystemService(NotificationManager::class.java).cancel(NOTIFY_ID)
     }
 
+    private fun noteStart(context: Context) =
+        preferences(context).edit().putInt(KEY_PID, Process.myPid()).remove(KEY_STOPPED).apply()
+
     /** A person has stopped the service. That holds until a person starts it, also over a restart. */
     fun serviceStopped(context: Context) {
-        // On the disk before anything else can end the process.
+        // On the disk before anything else can end the process. The file of BeforeUnlock comes first: if
+        // the power fails, it decides (see comesBack).
+        BeforeUnlock.serviceStopped(context)
         if (!preferences(context).edit().putBoolean(KEY_STOPPED, true).remove(KEY_PID).commit()) {
             Log.e(TAG, "Could not store that a person has stopped the service")
         }
-        BeforeUnlock.serviceStopped(context)
         val alarms = context.getSystemService(AlarmManager::class.java)
         alarms.cancel(alarm(context, REPEATING_ALARM))
         alarms.cancel(alarm(context, SECOND_START_ALARM))
@@ -115,7 +123,12 @@ internal object ServiceKeeper {
         }
         val pid = preferences(context).getInt(KEY_PID, 0)
         if (pid == 0) {
-            return false
+            if (!BeforeUnlock.hasValue(context)) {
+                return false
+            }
+            Log.i(TAG, "The power failed right after a person had started the service")
+            noteStart(context)
+            return true
         }
         if (endedByPerson(context, pid)) {
             serviceStopped(context)

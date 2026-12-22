@@ -168,6 +168,9 @@ impl Door {
         now: Instant,
         open: &mut impl FnMut(u16) -> io::Result<TcpListener>,
     ) {
+        if !has_password && (self.has_password || self.places.is_empty()) {
+            log::warn!("Nobody can connect, because no password is set. Set one: rustdesk --password");
+        }
         self.has_password = has_password;
         let mut former = std::mem::take(&mut self.places);
         for port in ports {

@@ -59,6 +59,10 @@ internal object BeforeUnlock {
     /** Whether the phone shall be reachable now. */
     fun isPrepared(context: Context): Boolean = file(context).length() > STOPPED.size
 
+    /** Whether the service was started and not stopped since. A value without its key does not count. */
+    @Synchronized
+    fun hasValue(context: Context): Boolean = load(context)?.also { it.fill(0) } != null
+
     /** When that was decided last. */
     fun changedAt(context: Context): Long = file(context).lastModified()
 
@@ -136,7 +140,7 @@ internal object BeforeUnlock {
             // The password that could be read now may be the former one in a moment.
             return
         }
-        val value = if (ServiceKeeper.shouldRun(context)) FFI.passwordValue() else null
+        val value = if (ServiceKeeper.wasStarted(context)) FFI.passwordValue() else null
         val stored = load(context)
         if (value == null) {
             revoke(context)

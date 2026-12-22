@@ -4035,7 +4035,10 @@ async fn handle_main_ipc_request(request: MainIpcRequest, stream: &Connection) -
                 MainConfigKey::DirectListenerBound {} => {
                     Some(crate::direct_service::desktop_listener_state().to_owned())
                 }
-                MainConfigKey::PublicPort {} => Some(public_port::state_of_this_server()),
+                // The server of a service does not know the port.
+                MainConfigKey::PublicPort {} => (MainIpcAuthority::for_current_process()
+                    == MainIpcAuthority::UserOwned)
+                    .then(public_port::state_of_this_server),
             };
             if value
                 .as_ref()
@@ -5066,21 +5069,28 @@ async fn update_linux_service_child() -> ResultType<()> {
 /// out, and without a password that can be read, nobody gets in.
 #[cfg(target_os = "linux")]
 pub(crate) fn read_linux_service_child_state(
+    was_of_root: bool,
 ) -> ResultType<crate::platform::linux::ServiceChildState> {
     let record_incoming = Config::read_incoming_recording_enabled().unwrap_or_else(|err| {
         log::error!("The recording setting cannot be read, so nothing is recorded: {err}");
         false
     });
-    let prs = service_owned_runtime_prs_replica("Linux").map_or_else(
-        |err| {
-            log::error!("The stored password cannot be read, set it again: {err}");
-            SensitivePassword::new(String::new())
-        },
-        |replica| replica.value,
-    );
+    let is_former = Config::has_former_passwords();
+    let prs = if is_former && !was_of_root {
+        SensitivePassword::new(String::new())
+    } else {
+        service_owned_runtime_prs_replica("Linux").map_or_else(
+            |err| {
+                log::error!("The stored password cannot be read, set it again: {err}");
+                SensitivePassword::new(String::new())
+            },
+            |replica| replica.value,
+        )
+    };
     Ok(crate::platform::linux::ServiceChildState {
         prs,
         record_incoming,
+        is_former,
     })
 }
 
@@ -5090,7 +5100,10 @@ pub(crate) fn follow_linux_service() -> ResultType<()> {
     crate::platform::linux::follow_supervisor(|state| {
         // The setting goes first: a session with the new password already finds it.
         recording_policy::install_for_server(state.record_incoming);
-        ServiceOwnedRuntimePrsReplica { value: state.prs }.install_for_runtime()?;
+        crate::direct_service::note_former_password(state.is_former);
+        if !state.is_former || !state.prs.as_str().is_empty() {
+            ServiceOwnedRuntimePrsReplica { value: state.prs }.install_for_runtime()?;
+        }
         Ok(())
     })
 }
@@ -7373,6 +7386,7 @@ pub fn get_direct_listener_state() -> &'static str {
     match get_config("direct-listener-bound") {
         Ok(Some(state)) if state == "true" => "true",
         Ok(Some(state)) if state == "port-in-use" => "port-in-use",
+        Ok(Some(state)) if state == "former-password" => "former-password",
         _ => "false",
     }
 }

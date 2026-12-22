@@ -297,9 +297,7 @@ case "$REQUEST" in
     --maintenance-build-win-helper-certified-candidate|\
     --maintenance-promote-win-helper-certified-candidate|\
     --maintenance-discover-devcheck-image|--maintenance-stage-pa-runtime-candidate|\
-    --maintenance-stage-polkit-runtime-candidate|--maintenance-stage-polkit-agent-candidate|--maintenance-stage-ledger-tokenizer|\
-    --maintenance-stage-debian-runtime-candidate|--maintenance-stage-heaptrack-candidate|\
-    --maintenance-stage-xrandr-runtime-candidate|--maintenance-stage-window-manager-candidate|\
+    --maintenance-stage-polkit-runtime-candidate|\
     --maintenance-build-devcheck-image-candidate|\
     --maintenance-promote-devcheck-image-candidate|\
     --maintenance-build-apple-check-image-candidate|\

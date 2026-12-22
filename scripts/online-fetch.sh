@@ -2668,171 +2668,17 @@ maintenance_discover_devcheck_image() {
     printf 'discovery_image_id=%s\n' "$image_id"
 }
 
-maintenance_stage_ledger_tokenizer() {
-    require_android_builder_image_pins
-    require_image_pin LEDGER_TOKENIZER_WHEEL_URL
-    require_image_pin SHA256_LEDGER_TOKENIZER_WHEEL
-    require_image_pin LEDGER_TOKENIZER_RANKS_URL
-    require_image_pin SHA256_LEDGER_TOKENIZER_RANKS
-    local output="$ONLINE_FETCH_TMP/ledger-tokenizer-output"
-    local parent="$ONLINE_CANDIDATE_ROOT/ledger-tokenizer"
-    local part="$parent/.ledger-tokenizer-inputs.tar.gz.part"
-    local candidate="$parent/ledger-tokenizer-inputs.tar.gz"
-    local archive_size archive_sha
-    for directory in "$ONLINE_CANDIDATE_ROOT" "$parent"; do
-        if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
-            /usr/bin/install -d -m 0700 -- "$directory"
-        fi
-        [ -d "$directory" ] && [ ! -L "$directory" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a' "$directory")" \
-                = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-            || die "ledger tokenizer directory authority differs: $directory"
-    done
-    [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
-        && [ ! -e "$part" ] && [ ! -L "$part" ] \
-        || die 'ledger tokenizer candidate or staging already exists'
-    /usr/bin/install -d -m 0700 -- "$output"
-    verify_or_load_android_builder_image
-    online_docker_run_archive_acquisition \
-        --mount "type=bind,source=$SCRIPT_DIR/stage-ledger-tokenizer.sh,target=/stage-ledger-tokenizer.sh,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$output,target=/outputs,bind-recursive=disabled" \
-        --env "TOKENIZER_UID=$ONLINE_FETCH_UID" \
-        --env "TOKENIZER_GID=$ONLINE_FETCH_GID" \
-        --env "TOKENIZER_WHEEL_URL=$LEDGER_TOKENIZER_WHEEL_URL" \
-        --env "TOKENIZER_WHEEL_SHA256=$SHA256_LEDGER_TOKENIZER_WHEEL" \
-        --env "TOKENIZER_RANKS_URL=$LEDGER_TOKENIZER_RANKS_URL" \
-        --env "TOKENIZER_RANKS_SHA256=$SHA256_LEDGER_TOKENIZER_RANKS" \
-        "$ANDROID_BUILDER_IMAGE_ID" \
-        /bin/bash --noprofile --norc /stage-ledger-tokenizer.sh /outputs \
-        || die 'ledger tokenizer candidate acquisition failed'
-    [ "$(/usr/bin/find "$output" -mindepth 1 -maxdepth 1 -printf x)" = xx ] \
-        && [ -z "$(/usr/bin/find "$output" -mindepth 1 ! -type f -print -quit)" ] \
-        || die 'ledger tokenizer output inventory differs'
-    (
-        cd "$output"
-        /usr/bin/tar --sort=name --format=gnu \
-            --mtime="@$DEV_CHECK_SOURCE_DATE_EPOCH" \
-            --owner=0 --group=0 --numeric-owner \
-            -cf - tiktoken-0.12.0-cp311-cp311-manylinux_2_28_x86_64.whl cl100k_base.tiktoken
-    ) | /usr/bin/gzip -n >"$part" \
-        || die 'ledger tokenizer candidate archive creation failed'
-    archive_size="$(/usr/bin/stat -c '%s' "$part")"
-    [ "$archive_size" -gt 0 ] && [ "$archive_size" -le 8388608 ] \
-        || die 'ledger tokenizer archive exceeds its bound'
-    archive_sha="$(/usr/bin/sha256sum "$part" | /usr/bin/cut -d' ' -f1)"
-    /usr/bin/chmod 0400 -- "$part"
-    online_image_provenance maintenance-rename-noreplace \
-        --source "$part" --destination "$candidate" \
-        || die 'ledger tokenizer candidate publication failed'
-    printf 'LEDGER_TOKENIZER_CANDIDATE=staged files=2 bytes=%s sha256=%s execution=absent path=%s\n' \
-        "$archive_size" "$archive_sha" "$candidate"
-}
-
-maintenance_stage_debian_runtime_candidate() {
-    require_devcheck_image_pins
-    local kind=${1:-debian-runtime} limit=536870912 receipt=DEBIAN_RUNTIME_CANDIDATE
-    local -a source_mounts=() profiler_pins=()
-    case "$kind" in
-        debian-runtime)
-            source_mounts=(
-                --mount "type=bind,source=$REPO_ROOT/build.py,target=/source/build.py,readonly,bind-recursive=disabled"
-                --mount "type=bind,source=$REPO_ROOT/Cargo.toml,target=/source/Cargo.toml,readonly,bind-recursive=disabled")
-            ;;
-        heaptrack)
-            require_image_pin HEAPTRACK_VERSION
-            require_image_pin HEAPTRACK_SIZE
-            require_image_pin HEAPTRACK_SHA256
-            profiler_pins=(--env "HEAPTRACK_VERSION=$HEAPTRACK_VERSION"
-                --env "HEAPTRACK_SIZE=$HEAPTRACK_SIZE" --env "HEAPTRACK_SHA256=$HEAPTRACK_SHA256")
-            limit=134217728 receipt=HEAPTRACK_CANDIDATE
-            ;;
-        *) die 'unknown Debian dependency closure' ;;
-    esac
-    local output="$ONLINE_FETCH_TMP/$kind-output"
-    local parent="$ONLINE_CANDIDATE_ROOT/$kind"
-    local part="$parent/.$kind-candidate.tar.gz.part"
-    local candidate="$parent/$kind-candidate.tar.gz"
-    local archive_size archive_sha package_count directory
-    for directory in "$ONLINE_CANDIDATE_ROOT" "$parent"; do
-        if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
-            /usr/bin/install -d -m 0700 -- "$directory"
-        fi
-        [ -d "$directory" ] && [ ! -L "$directory" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a' "$directory")" = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-            || die "Debian runtime candidate directory authority differs: $directory"
-    done
-    [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
-        && [ ! -e "$part" ] && [ ! -L "$part" ] \
-        || die 'Debian runtime candidate already exists; inspect it before another acquisition'
-    /usr/bin/install -d -m 0700 -- "$output"
-    verify_or_load_devcheck_image
-    online_docker_run_archive_acquisition \
-        --mount "type=bind,source=$SCRIPT_DIR/stage-debian-runtime-candidate.py,target=/stage-debian-runtime-candidate.py,readonly,bind-recursive=disabled" \
-        "${source_mounts[@]}" "${profiler_pins[@]}" \
-        --mount "type=bind,source=$output,target=/outputs,bind-recursive=disabled" \
-        --env "RUNTIME_KIND=$kind" \
-        --env "RUNTIME_UID=$ONLINE_FETCH_UID" --env "RUNTIME_GID=$ONLINE_FETCH_GID" \
-        --env "RUNTIME_BASE=$DEV_CHECK_IMAGE_ID" \
-        --env "RUNTIME_DEBIAN_SNAPSHOT=$DEV_CHECK_DEBIAN_SNAPSHOT" \
-        --env "RUNTIME_SECURITY_SNAPSHOT=$DEV_CHECK_SECURITY_SNAPSHOT" \
-        "$DEV_CHECK_IMAGE_ID" \
-        /usr/bin/python3 -B -I -S /stage-debian-runtime-candidate.py /outputs \
-        || die 'signed Debian runtime dependency acquisition failed'
-    for name in contract control manifest.tsv plan.json; do
-        [ -f "$output/$name" ] && [ ! -L "$output/$name" ] \
-            || die 'Debian runtime candidate metadata is absent or ambiguous'
-    done
-    [ -d "$output/packages" ] && [ ! -L "$output/packages" ] \
-        || die 'Debian runtime candidate package directory differs'
-    package_count="$(/usr/bin/find "$output/packages" -maxdepth 1 -type f -name '*.deb' | /usr/bin/wc -l)"
-    [ "$package_count" -gt 0 ] && [ "$package_count" -le 512 ] \
-        && [ "$package_count" -eq "$(/usr/bin/wc -l < "$output/manifest.tsv")" ] \
-        || die 'Debian runtime candidate cardinality differs'
-    (
-        cd "$output"
-        /usr/bin/tar --sort=name --format=gnu --mtime="@$DEV_CHECK_SOURCE_DATE_EPOCH" \
-            --owner=0 --group=0 --numeric-owner -cf - contract control manifest.tsv plan.json packages/*.deb
-    ) | /usr/bin/gzip -n >"$part" || die 'Debian runtime candidate archive creation failed'
-    archive_size="$(/usr/bin/stat -c '%s' "$part")"
-    [ "$archive_size" -gt 0 ] && [ "$archive_size" -le "$limit" ] \
-        || die 'Debian dependency candidate archive exceeds its bound'
-    archive_sha="$(/usr/bin/sha256sum "$part" | /usr/bin/cut -d ' ' -f 1)"
-    /usr/bin/chmod 0400 -- "$part"
-    online_image_provenance maintenance-rename-noreplace --source "$part" --destination "$candidate" \
-        || die 'Debian runtime candidate publication failed'
-    printf '%s=staged base=%s packages=%s bytes=%s sha256=%s path=%s\n' \
-        "$receipt" "$DEV_CHECK_IMAGE_ID" "$package_count" "$archive_size" "$archive_sha" "$candidate"
-}
-
 maintenance_stage_polkit_runtime_candidate() {
     require_devcheck_image_pins
-    local kind=${1:-runtime} package version size sha limit receipt=POLKIT_RUNTIME_CANDIDATE
-    case "$kind" in
-        runtime)
-            require_image_pin POLKIT_RUNTIME_VERSION
-            require_image_pin POLKIT_RUNTIME_SIZE
-            require_image_pin POLKIT_RUNTIME_SHA256
-            package=polkitd version=$POLKIT_RUNTIME_VERSION size=$POLKIT_RUNTIME_SIZE sha=$POLKIT_RUNTIME_SHA256
-            limit=134217728
-            [ "$size" = 112024 ] || die 'polkitd size differs from publisher discovery'
-            ;;
-        agent)
-            require_image_pin POLKIT_AGENT_VERSION
-            require_image_pin POLKIT_AGENT_SIZE
-            require_image_pin POLKIT_AGENT_SHA256
-            package=policykit-1-gnome version=$POLKIT_AGENT_VERSION size=$POLKIT_AGENT_SIZE sha=$POLKIT_AGENT_SHA256
-            limit=1048576
-            receipt=POLKIT_AGENT_CANDIDATE
-            [ "$size" = 64908 ] || die 'polkit agent size differs from publisher discovery'
-            ;;
-        *) die 'unknown polkit candidate kind' ;;
-    esac
-    local output="$ONLINE_FETCH_TMP/polkit-$kind-output"
-    local parent="$ONLINE_CANDIDATE_ROOT/polkit-$kind"
-    local part="$parent/.polkit-$kind-candidate.tar.gz.part"
-    local candidate="$parent/polkit-$kind-candidate.tar.gz"
+    require_image_pin POLKIT_RUNTIME_VERSION
+    require_image_pin POLKIT_RUNTIME_SIZE
+    require_image_pin POLKIT_RUNTIME_SHA256
+    local output="$ONLINE_FETCH_TMP/polkit-runtime-output"
+    local parent="$ONLINE_CANDIDATE_ROOT/polkit-runtime"
+    local part="$parent/.polkit-runtime-candidate.tar.gz.part"
+    local candidate="$parent/polkit-runtime-candidate.tar.gz"
     local archive_size archive_sha package_count
-    [[ "$version" =~ ^[0-9A-Za-z.+:~\-]+$ ]] \
+    [[ "$POLKIT_RUNTIME_VERSION" =~ ^[0-9A-Za-z.+:~\-]+$ ]] \
         || die 'polkit package version or size pin differs from publisher discovery'
     for directory in "$ONLINE_CANDIDATE_ROOT" "$parent"; do
         if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
@@ -2856,10 +2702,10 @@ maintenance_stage_polkit_runtime_candidate() {
         --env "POLKIT_DEV_CHECK_IMAGE_ID=$DEV_CHECK_IMAGE_ID" \
         --env "POLKIT_DEBIAN_SNAPSHOT=$DEV_CHECK_DEBIAN_SNAPSHOT" \
         --env "POLKIT_SECURITY_SNAPSHOT=$DEV_CHECK_SECURITY_SNAPSHOT" \
-        --env "POLKIT_PACKAGE=$package" \
-        --env "POLKIT_VERSION=$version" \
-        --env "POLKIT_SIZE=$size" \
-        --env "POLKIT_SHA256=$sha" \
+        --env "POLKIT_PACKAGE=polkitd" \
+        --env "POLKIT_VERSION=$POLKIT_RUNTIME_VERSION" \
+        --env "POLKIT_SIZE=$POLKIT_RUNTIME_SIZE" \
+        --env "POLKIT_SHA256=$POLKIT_RUNTIME_SHA256" \
         "$DEV_CHECK_IMAGE_ID" \
         /bin/bash --noprofile --norc /stage-polkit-runtime-candidate.sh /outputs \
         || die 'signed polkit package candidate acquisition failed'
@@ -2872,8 +2718,6 @@ maintenance_stage_polkit_runtime_candidate() {
     [ "$package_count" -gt 0 ] && [ "$package_count" -le 96 ] \
         && [ "$package_count" -eq "$(/usr/bin/wc -l < "$output/manifest.tsv")" ] \
         || die 'polkit candidate manifest cardinality differs'
-    [ "$kind" = runtime ] || [ "$package_count" -eq 1 ] \
-        || die 'polkit agent candidate contains more than its fixed package'
     (
         cd "$output"
         /usr/bin/tar --sort=name --format=gnu \
@@ -2883,143 +2727,14 @@ maintenance_stage_polkit_runtime_candidate() {
     ) | /usr/bin/gzip -n >"$part" \
         || die 'polkit candidate archive creation failed'
     archive_size="$(/usr/bin/stat -c '%s' "$part")"
-    [ "$archive_size" -gt 0 ] && [ "$archive_size" -le "$limit" ] \
+    [ "$archive_size" -gt 0 ] && [ "$archive_size" -le 134217728 ] \
         || die 'polkit candidate archive size is outside its bound'
     archive_sha="$(/usr/bin/sha256sum "$part" | /usr/bin/cut -d' ' -f1)"
     /usr/bin/chmod 0400 -- "$part"
     online_image_provenance maintenance-rename-noreplace \
         --source "$part" --destination "$candidate" \
         || die 'polkit candidate publication failed'
-    /usr/bin/printf '%s=staged base=%s packages=%s bytes=%s sha256=%s path=%s\n' \
-        "$receipt" "$DEV_CHECK_IMAGE_ID" "$package_count" "$archive_size" "$archive_sha" "$candidate"
-}
-
-maintenance_stage_window_manager_candidate() {
-    require_devcheck_image_pins
-    require_image_pin WINDOW_MANAGER_VERSION
-    require_image_pin WINDOW_MANAGER_SIZE
-    require_image_pin WINDOW_MANAGER_SHA256
-    local output="$ONLINE_FETCH_TMP/window-manager-output"
-    local parent="$ONLINE_CANDIDATE_ROOT/window-manager"
-    local part="$parent/.window-manager-candidate.tar.gz.part"
-    local candidate="$parent/window-manager-candidate.tar.gz"
-    local archive_size archive_sha package_count directory
-    for directory in "$ONLINE_CANDIDATE_ROOT" "$parent"; do
-        if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
-            /usr/bin/install -d -m 0700 -- "$directory"
-        fi
-        [ -d "$directory" ] && [ ! -L "$directory" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a' "$directory")" = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-            || die "window-manager candidate directory authority differs: $directory"
-    done
-    [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
-        && [ ! -e "$part" ] && [ ! -L "$part" ] \
-        || die 'window-manager candidate already exists; inspect it before another acquisition'
-    /usr/bin/install -d -m 0700 -- "$output"
-    verify_or_load_devcheck_image
-    online_docker_run_archive_acquisition \
-        --mount "type=bind,source=$SCRIPT_DIR/stage-window-manager-candidate.sh,target=/stage-window-manager-candidate.sh,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$output,target=/outputs,bind-recursive=disabled" \
-        --env "WM_UID=$ONLINE_FETCH_UID" --env "WM_GID=$ONLINE_FETCH_GID" \
-        --env "WM_BASE=$DEV_CHECK_IMAGE_ID" \
-        --env "WM_DPKG_MANIFEST_SHA256=$SHA256_DEV_CHECK_DPKG_MANIFEST" \
-        --env "WM_DEBIAN_SNAPSHOT=$DEV_CHECK_DEBIAN_SNAPSHOT" \
-        --env "WM_SECURITY_SNAPSHOT=$DEV_CHECK_SECURITY_SNAPSHOT" \
-        --env "WM_VERSION=$WINDOW_MANAGER_VERSION" \
-        --env "WM_SIZE=$WINDOW_MANAGER_SIZE" \
-        --env "WM_SHA256=$WINDOW_MANAGER_SHA256" \
-        "$DEV_CHECK_IMAGE_ID" \
-        /bin/bash --noprofile --norc /stage-window-manager-candidate.sh /outputs \
-        || die 'signed window-manager candidate acquisition failed'
-    [ -f "$output/manifest.tsv" ] && [ ! -L "$output/manifest.tsv" ] \
-        && [ -f "$output/contract" ] && [ ! -L "$output/contract" ] \
-        && [ -d "$output/packages" ] && [ ! -L "$output/packages" ] \
-        || die 'window-manager candidate output differs'
-    package_count="$(/usr/bin/find "$output/packages" -maxdepth 1 -type f -name '*.deb' | /usr/bin/wc -l)"
-    [ "$package_count" -gt 0 ] && [ "$package_count" -le 64 ] \
-        && [ "$package_count" -eq "$(/usr/bin/wc -l < "$output/manifest.tsv")" ] \
-        || die 'window-manager candidate manifest cardinality differs'
-    (
-        cd "$output"
-        /usr/bin/tar --sort=name --format=gnu --mtime="@$DEV_CHECK_SOURCE_DATE_EPOCH" \
-            --owner=0 --group=0 --numeric-owner -cf - contract manifest.tsv packages/*.deb
-    ) | /usr/bin/gzip -n >"$part" || die 'window-manager archive creation failed'
-    archive_size="$(/usr/bin/stat -c '%s' "$part")"
-    [ "$archive_size" -gt 0 ] && [ "$archive_size" -le 67108864 ] \
-        || die 'window-manager candidate archive exceeds its bound'
-    archive_sha="$(/usr/bin/sha256sum "$part" | /usr/bin/cut -d ' ' -f 1)"
-    /usr/bin/chmod 0400 -- "$part"
-    online_image_provenance maintenance-rename-noreplace --source "$part" --destination "$candidate" \
-        || die 'window-manager candidate publication failed'
-    printf 'WINDOW_MANAGER_CANDIDATE=staged base=%s packages=%s bytes=%s sha256=%s path=%s\n' \
-        "$DEV_CHECK_IMAGE_ID" "$package_count" "$archive_size" "$archive_sha" "$candidate"
-}
-
-maintenance_stage_xrandr_runtime_candidate() {
-    require_devcheck_image_pins
-    require_image_pin XRANDR_RUNTIME_VERSION
-    require_image_pin XRANDR_RUNTIME_SIZE
-    require_image_pin XRANDR_RUNTIME_SHA256
-    require_image_pin XRANDR_RUNTIME_SNAPSHOT
-    require_image_pin XRANDR_XEPHYR_VERSION
-    require_image_pin XRANDR_XEPHYR_SIZE
-    require_image_pin XRANDR_XEPHYR_SHA256
-    local output="$ONLINE_FETCH_TMP/xrandr-runtime-output"
-    local parent="$ONLINE_CANDIDATE_ROOT/xrandr-runtime"
-    local part="$parent/.xrandr-rotation-candidate.tar.gz.part"
-    local candidate="$parent/xrandr-rotation-candidate.tar.gz"
-    local archive_size archive_sha package_count directory
-    for directory in "$ONLINE_CANDIDATE_ROOT" "$parent"; do
-        if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
-            /usr/bin/install -d -m 0700 -- "$directory"
-        fi
-        [ -d "$directory" ] && [ ! -L "$directory" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a' "$directory")" = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-            || die "xrandr candidate directory authority differs: $directory"
-    done
-    [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
-        && [ ! -e "$part" ] && [ ! -L "$part" ] \
-        || die 'xrandr candidate already exists; inspect it before another acquisition'
-    /usr/bin/install -d -m 0700 -- "$output"
-    verify_or_load_devcheck_image
-    online_docker_run_archive_acquisition \
-        --mount "type=bind,source=$SCRIPT_DIR/stage-xrandr-runtime-candidate.sh,target=/stage-xrandr-runtime-candidate.sh,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$output,target=/outputs,bind-recursive=disabled" \
-        --env "XRANDR_UID=$ONLINE_FETCH_UID" --env "XRANDR_GID=$ONLINE_FETCH_GID" \
-        --env "XRANDR_BASE=$DEV_CHECK_IMAGE_ID" \
-        --env "XRANDR_DPKG_MANIFEST_SHA256=$SHA256_DEV_CHECK_DPKG_MANIFEST" \
-        --env "XRANDR_DEBIAN_SNAPSHOT=$XRANDR_RUNTIME_SNAPSHOT" \
-        --env "XRANDR_SECURITY_SNAPSHOT=$XRANDR_RUNTIME_SNAPSHOT" \
-        --env "XRANDR_VERSION=$XRANDR_RUNTIME_VERSION" \
-        --env "XRANDR_SIZE=$XRANDR_RUNTIME_SIZE" \
-        --env "XRANDR_SHA256=$XRANDR_RUNTIME_SHA256" \
-        --env "XEPHYR_VERSION=$XRANDR_XEPHYR_VERSION" \
-        --env "XEPHYR_SIZE=$XRANDR_XEPHYR_SIZE" \
-        --env "XEPHYR_SHA256=$XRANDR_XEPHYR_SHA256" \
-        "$DEV_CHECK_IMAGE_ID" \
-        /bin/bash --noprofile --norc /stage-xrandr-runtime-candidate.sh /outputs \
-        || die 'signed xrandr package candidate acquisition failed'
-    [ -f "$output/manifest.tsv" ] && [ ! -L "$output/manifest.tsv" ] \
-        && [ -f "$output/contract" ] && [ ! -L "$output/contract" ] \
-        && [ -d "$output/packages" ] && [ ! -L "$output/packages" ] \
-        || die 'xrandr candidate output differs'
-    package_count="$(/usr/bin/find "$output/packages" -maxdepth 1 -type f -name '*.deb' | /usr/bin/wc -l)"
-    [ "$package_count" -ge 2 ] && [ "$package_count" -le 64 ] \
-        && [ "$package_count" -eq "$(/usr/bin/wc -l < "$output/manifest.tsv")" ] \
-        || die 'xrandr candidate manifest cardinality differs'
-    (
-        cd "$output"
-        /usr/bin/tar --sort=name --format=gnu --mtime="@$DEV_CHECK_SOURCE_DATE_EPOCH" \
-            --owner=0 --group=0 --numeric-owner -cf - contract manifest.tsv packages/*.deb
-    ) | /usr/bin/gzip -n >"$part" || die 'xrandr candidate archive creation failed'
-    archive_size="$(/usr/bin/stat -c '%s' "$part")"
-    [ "$archive_size" -gt 0 ] && [ "$archive_size" -le 67108864 ] \
-        || die 'xrandr candidate archive exceeds its bound'
-    archive_sha="$(/usr/bin/sha256sum "$part" | /usr/bin/cut -d ' ' -f 1)"
-    /usr/bin/chmod 0400 -- "$part"
-    online_image_provenance maintenance-rename-noreplace --source "$part" --destination "$candidate" \
-        || die 'xrandr candidate publication failed'
-    printf 'XRANDR_RUNTIME_CANDIDATE=staged base=%s packages=%s bytes=%s sha256=%s path=%s\n' \
+    /usr/bin/printf 'POLKIT_RUNTIME_CANDIDATE=staged base=%s packages=%s bytes=%s sha256=%s path=%s\n' \
         "$DEV_CHECK_IMAGE_ID" "$package_count" "$archive_size" "$archive_sha" "$candidate"
 }
 
@@ -7178,44 +6893,14 @@ main() {
             maintenance_discover_devcheck_image
             return 0
             ;;
-        --maintenance-stage-window-manager-candidate)
-            [ "$#" -eq 1 ] || die "--maintenance-stage-window-manager-candidate takes no arguments"
-            maintenance_stage_window_manager_candidate
-            return 0
-            ;;
-        --maintenance-stage-xrandr-runtime-candidate)
-            [ "$#" -eq 1 ] || die "--maintenance-stage-xrandr-runtime-candidate takes no arguments"
-            maintenance_stage_xrandr_runtime_candidate
-            return 0
-            ;;
         --maintenance-stage-pa-runtime-candidate)
             [ "$#" -eq 1 ] || die "--maintenance-stage-pa-runtime-candidate takes no arguments"
             maintenance_stage_pa_runtime_candidate
             return 0
             ;;
-        --maintenance-stage-debian-runtime-candidate)
-            [ "$#" -eq 1 ] || die "--maintenance-stage-debian-runtime-candidate takes no arguments"
-            maintenance_stage_debian_runtime_candidate
-            return 0
-            ;;
-        --maintenance-stage-heaptrack-candidate)
-            [ "$#" -eq 1 ] || die "--maintenance-stage-heaptrack-candidate takes no arguments"
-            maintenance_stage_debian_runtime_candidate heaptrack
-            return 0
-            ;;
         --maintenance-stage-polkit-runtime-candidate)
             [ "$#" -eq 1 ] || die "--maintenance-stage-polkit-runtime-candidate takes no arguments"
             maintenance_stage_polkit_runtime_candidate
-            return 0
-            ;;
-        --maintenance-stage-polkit-agent-candidate)
-            [ "$#" -eq 1 ] || die "--maintenance-stage-polkit-agent-candidate takes no arguments"
-            maintenance_stage_polkit_runtime_candidate agent
-            return 0
-            ;;
-        --maintenance-stage-ledger-tokenizer)
-            [ "$#" -eq 1 ] || die "--maintenance-stage-ledger-tokenizer takes no arguments"
-            maintenance_stage_ledger_tokenizer
             return 0
             ;;
         --maintenance-discover-osv-pub-database)

@@ -3236,6 +3236,20 @@ pub(super) fn authorize_linux_service_connection(
 }
 
 #[cfg(target_os = "linux")]
+/// The program at the other end of the service's endpoint, which root or the user of the desktop runs.
+/// What it may do is not decided here.
+pub(super) fn authenticate_linux_service_requester(
+    stream: &impl std::os::unix::io::AsRawFd,
+    lookup: &mut hbb_common::platform::linux::LoginctlLookup<'_>,
+) -> ResultType<PeerProcessIdentity> {
+    let identity = peer_process_identity_from_stream(stream, crate::POSTFIX_SERVICE)?;
+    if !peer_process_identity_is_live(&identity, crate::POSTFIX_SERVICE, lookup) {
+        bail!("the sender has ended or may not use the service");
+    }
+    Ok(identity)
+}
+
+#[cfg(target_os = "linux")]
 pub(super) fn authenticate_linux_recording_policy_requester<T>(
     stream: &T,
     lookup: &mut hbb_common::platform::linux::LoginctlLookup<'_>,
@@ -3243,10 +3257,8 @@ pub(super) fn authenticate_linux_recording_policy_requester<T>(
 where
     T: std::os::unix::io::AsRawFd,
 {
-    let identity = peer_process_identity_from_stream(stream, crate::POSTFIX_SERVICE)?;
-    if !process_argv_is_exact(&identity.argv, &[])
-        || !peer_process_identity_is_live(&identity, crate::POSTFIX_SERVICE, lookup)
-    {
+    let identity = authenticate_linux_service_requester(stream, lookup)?;
+    if !process_argv_is_exact(&identity.argv, &[]) {
         bail!("Incoming recording policy requires the live installed settings process");
     }
     Ok(identity)
@@ -4256,6 +4268,12 @@ pub(crate) fn authorize_windows_service_owned_sas_requester(
         return None;
     }
     Some(process_key)
+}
+
+/// Whether whoever connected runs with the rights of an administrator.
+#[cfg(windows)]
+pub(super) fn windows_ipc_client_is_administrator(stream: &Connection) -> ResultType<bool> {
+    Ok(stream.windows_pipe_client_authority()?.is_elevated)
 }
 
 #[cfg(windows)]

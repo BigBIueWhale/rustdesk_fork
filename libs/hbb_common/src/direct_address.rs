@@ -55,7 +55,7 @@ pub fn is_direct_address(address: &str) -> bool {
     DirectAddress::parse(address).is_some()
 }
 
-fn parse_port(port: &str) -> Option<u16> {
+pub fn parse_port(port: &str) -> Option<u16> {
     let is_number = (1..=5).contains(&port.len()) && port.bytes().all(|byte| byte.is_ascii_digit());
     port.parse().ok().filter(|port| is_number && *port != 0)
 }

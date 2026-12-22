@@ -1754,6 +1754,11 @@ async fn handle_windows_service_ipc_request(
             log::warn!("Rejected malformed request on protected Windows _service IPC channel");
         }
         Ok(Some(request)) => match request {
+            ipc::ServiceIpcRequest::PublicPort {} | ipc::ServiceIpcRequest::SetPublicPort { .. } => {
+                if let Some(answer) = ipc::public_port::answer(&stream, &request).await {
+                    send_windows_service_ipc_response(&mut stream, &answer).await;
+                }
+            }
             ipc::ServiceIpcRequest::LivenessProbe {} => {
                 send_windows_service_ipc_response(
                     &mut stream,

@@ -9,6 +9,7 @@ pub enum MainConfigKey {
     HideConnectionManager {},
     VoiceCallInput {},
     DirectListenerBound {},
+    PublicPort {},
 }
 
 #[cfg(test)]
@@ -24,6 +25,7 @@ mod tests {
             (MainConfigKey::HideConnectionManager {}, "HideConnectionManager"),
             (MainConfigKey::VoiceCallInput {}, "VoiceCallInput"),
             (MainConfigKey::DirectListenerBound {}, "DirectListenerBound"),
+            (MainConfigKey::PublicPort {}, "PublicPort"),
         ] {
             let wire = format!(r#"{{"t":"{tag}"}}"#);
             assert_eq!(serde_json::to_string(&key).unwrap(), wire);
@@ -50,6 +52,7 @@ mod tests {
             "HideConnectionManager",
             "VoiceCallInput",
             "DirectListenerBound",
+            "PublicPort",
         ] {
             invalid.extend([
                 format!(r#"{{"t":"{tag}","future":true}}"#),

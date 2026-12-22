@@ -2052,15 +2052,10 @@ const PERMANENT_PASSWORD_STORAGE_SALT_CHARS: &[char] = &[
 pub const RS_PUB_KEY: &str = "OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=";
 
 // Upstream's RELAY_PORT (21117) / WS_RENDEZVOUS_PORT (21118) / WS_RELAY_PORT (21119) are REMOVED:
-// the rendezvous, relay, and WebSocket transports are excised. Only the pinned DIRECT_PORT
-// listener remains.
-// R-F4: the serverless direct-IP listener binds a SINGLE pinned compile-time
-// constant. Deliberately a literal, NOT a rendezvous-port-plus-two derivation —
-// that would silently shift the port (and desync the §10.4 CPace `CI` KAT,
-// be16(21118)=527e) if the rendezvous port ever changed. Never a runtime option,
-// env var, or config key (the direct-port config read is removed); an operator who
-// needs a different port changes this constant and rebuilds (a build-time choice,
-// never a runtime mode). It folds into the PAKE channel binding `CI` (R-P1).
+// the rendezvous, relay, and WebSocket transports are excised.
+/// The port that a host listens on and a viewer connects to unless somebody names another one (R-F4).
+/// See `Config::public_port`. The key exchange always uses this number (`CI`, R-P1), because a viewer
+/// cannot know the port behind a router.
 pub const DIRECT_PORT: i32 = 21118;
 
 #[inline]
@@ -5292,6 +5287,18 @@ impl Config {
         option2bool(k, &Self::get_option(k))
     }
 
+    /// The port that this host listens on. An administrator can choose another one.
+    pub fn public_port() -> u16 {
+        let stored = Self::get_option(keys::OPTION_PUBLIC_PORT);
+        crate::direct_address::parse_port(&stored).unwrap_or(DIRECT_PORT as u16)
+    }
+
+    pub fn set_public_port(port: u16) -> crate::ResultType<()> {
+        let is_usual = i32::from(port) == DIRECT_PORT;
+        let value = if is_usual { String::new() } else { port.to_string() };
+        Self::set_option(keys::OPTION_PUBLIC_PORT.to_owned(), value)
+    }
+
     pub fn read_incoming_recording_enabled() -> crate::ResultType<bool> {
         let stored: Config2 = read_config_view(&Config2::file())?;
         let key = keys::OPTION_ALLOW_AUTO_RECORD_INCOMING;
@@ -7031,6 +7038,7 @@ pub mod keys {
     pub const OPTION_AUTO_DISCONNECT_TIMEOUT: &str = "auto-disconnect-timeout";
     pub const OPTION_ALLOW_ONLY_CONN_WINDOW_OPEN: &str = "allow-only-conn-window-open";
     pub const OPTION_ALLOW_AUTO_RECORD_INCOMING: &str = "allow-auto-record-incoming";
+    pub const OPTION_PUBLIC_PORT: &str = "public-port";
     pub const OPTION_ALLOW_AUTO_RECORD_OUTGOING: &str = "allow-auto-record-outgoing";
     pub const OPTION_VIDEO_SAVE_DIRECTORY: &str = "video-save-directory";
     pub const OPTION_ENABLE_ABR: &str = "enable-abr";
@@ -7197,6 +7205,7 @@ pub mod keys {
         OPTION_AUTO_DISCONNECT_TIMEOUT,
         OPTION_ALLOW_ONLY_CONN_WINDOW_OPEN,
         OPTION_ALLOW_AUTO_RECORD_INCOMING,
+        OPTION_PUBLIC_PORT,
         OPTION_ENABLE_ABR,
         OPTION_ALLOW_REMOVE_WALLPAPER,
         OPTION_ALLOW_ALWAYS_SOFTWARE_RENDER,

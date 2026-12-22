@@ -25,6 +25,76 @@ fn password_cli_input(args: &[String]) -> Result<PasswordCliInput, &'static str>
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+/// `--port` alone shows the public port, and with a number it changes it.
+fn port_cli_input(args: &[String]) -> Result<Option<u16>, &'static str> {
+    const USAGE: &str = "usage: rustdesk --port [NUMBER], with a number from 1 to 65535";
+    match args {
+        [_] => Ok(None),
+        [_, port] => hbb_common::direct_address::parse_port(port)
+            .map(Some)
+            .ok_or(USAGE),
+        _ => Err(USAGE),
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+/// Returns the exit code: 0 if the port was shown, or if it was changed and nothing stands in its way.
+fn run_port_cli(args: &[String]) -> i32 {
+    use crate::{ipc::public_port, public_port_change::PublicPortChange};
+
+    let port = match port_cli_input(args) {
+        Ok(port) => port,
+        Err(usage) => {
+            eprintln!("{usage}");
+            return 2;
+        }
+    };
+    let Some(port) = port else {
+        return match public_port::current() {
+            Ok(port) => {
+                println!("{port}");
+                0
+            }
+            Err(err) => {
+                eprintln!("The public port is not known: {err}");
+                1
+            }
+        };
+    };
+    if is_cli_setting_change_disabled() {
+        eprintln!("Settings are disabled!");
+        return 1;
+    }
+    match public_port::change(port) {
+        Ok(PublicPortChange::Open) => println!("Done! Port {port} is open."),
+        Ok(PublicPortChange::Closed) => println!(
+            "Saved. Port {port} is not open yet. Without a password nothing listens. \
+             The start page of the program says what is missing."
+        ),
+        Ok(PublicPortChange::Taken) => {
+            eprintln!(
+                "Saved, but another program uses port {port}. The former port stays open until \
+                 that program gives it up."
+            );
+            return 1;
+        }
+        Ok(PublicPortChange::Denied) => {
+            eprintln!("Only an administrator can change the port.");
+            return 1;
+        }
+        Ok(PublicPortChange::Failed) => {
+            eprintln!("The port could not be saved.");
+            return 1;
+        }
+        Err(err) => {
+            eprintln!("The port was not changed: {err}");
+            return 1;
+        }
+    }
+    0
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn validate_unattended_password(password: &str) -> Result<(), String> {
     if password.len() > crate::ipc::UNATTENDED_PASSWORD_MAX_BYTES {
         return Err(format!(
@@ -530,6 +600,11 @@ pub fn core_main() -> Option<Vec<String>> {
         // R-X4: the `--set-id` (rendezvous-ID change), `--config` (trust-anchor +
         // server adoption), `--assign`, and `--deploy` account/control-plane CLI
         // paths are excised from this serverless direct-IP fork.
+        } else if args[0] == "--port" {
+            match run_port_cli(&args) {
+                0 => return None,
+                code => std::process::exit(code),
+            }
         } else if args[0] == "--option" {
             if args.len() != 2 && args.len() != 3 {
                 eprintln!("usage: rustdesk --option <name> [<value>]");
@@ -772,6 +847,21 @@ mod tests {
     fn r_s11e46_linux_tray_requires_non_root_principal() {
         assert!(linux_user_session_ui_allowed(false));
         assert!(!linux_user_session_ui_allowed(true));
+    }
+
+    #[test]
+    fn port_cli_takes_one_port_or_none() {
+        assert_eq!(port_cli_input(&args(&["--port"])), Ok(None));
+        assert_eq!(port_cli_input(&args(&["--port", "443"])), Ok(Some(443)));
+        for wrong in [
+            &["--port", "0"][..],
+            &["--port", "65536"],
+            &["--port", "+443"],
+            &["--port", ""],
+            &["--port", "443", "444"],
+        ] {
+            assert!(port_cli_input(&args(wrong)).is_err(), "{wrong:?}");
+        }
     }
 
     #[test]

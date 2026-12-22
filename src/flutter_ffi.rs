@@ -30,6 +30,7 @@ use std::{
 // dart-sys's canonical opaque handle instead of declaring a second, incompatible C pointer type.
 pub use dart_sys::Dart_Handle;
 pub use crate::password_mutation::PasswordMutationOutcome;
+pub use crate::public_port_change::PublicPortChange;
 pub use crate::incoming_recording_status::{RecordingSettingChange, RecordingSettingOutcome};
 
 pub type SessionID = uuid::Uuid;
@@ -1815,6 +1816,18 @@ pub fn main_password_weakness(password: String) -> SyncReturn<String> {
     SyncReturn(weakness(&password, &names()).unwrap_or_default().to_owned())
 }
 
+pub fn main_set_public_port(port: i32) -> PublicPortChange {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Some(port) = u16::try_from(port).ok().filter(|port| *port != 0) {
+        return crate::ipc::public_port::change(port).unwrap_or_else(|err| {
+            log::warn!("The public port was not changed: {err}");
+            PublicPortChange::Failed
+        });
+    }
+    let _ = port;
+    PublicPortChange::Denied
+}
+
 pub fn main_suggest_password() -> SyncReturn<String> {
     SyncReturn(crate::password_rules::suggestion())
 }
@@ -2432,6 +2445,18 @@ pub fn main_get_common(key: String) -> String {
         return crate::ipc::get_direct_listener_state().to_owned();
         #[cfg(any(target_os = "android", target_os = "ios"))]
         return false.to_string();
+    } else if key == "public-port" {
+        // Empty if nobody says it.
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        return crate::ipc::public_port::current().map_or_else(
+            |err| {
+                log::trace!("The public port is not known: {err}");
+                String::new()
+            },
+            |port| port.to_string(),
+        );
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        return hbb_common::config::DIRECT_PORT.to_string();
     } else if key == "direct-listener-state" {
         // R-D7a / R-G1: Android runs the listener in this process, so this is the state of the
         // socket itself and, while the port is closed, the reason.

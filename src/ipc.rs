@@ -104,7 +104,8 @@ use ipc_auth::{
 pub(crate) use ipc_auth::{
     authenticate_windows_sensitive_pipe_server, authorize_windows_sensitive_pipe_client,
     authorize_windows_service_control_requester, authorize_windows_service_credential_requester,
-    ensure_windows_ipc_server_matches_current, ensure_windows_service_main_server_pid,
+    ensure_windows_ipc_server_matches_current, ensure_windows_password_pipe_is_ours,
+    ensure_windows_service_main_server_pid, windows_user_sid,
     preauthorize_windows_sensitive_pipe_client, windows_ipc_admits_logged_on_user,
     windows_ipc_listener_sddl, windows_named_pipe_client_access_mask,
     windows_sensitive_pipe_security, WindowsSensitivePipeClientProof, WindowsSensitivePipeSecurity,
@@ -2762,8 +2763,16 @@ fn windows_ipc_owner(postfix: &str, main_is_service_owned: bool) -> WindowsIpcOw
 /// Windows lets only administrators and LocalSystem create pipe names below this prefix. Who may
 /// connect is still decided by each pipe's own ACL.
 #[cfg(any(target_os = "windows", test))]
+const WINDOWS_ADMINISTRATORS_PIPES: &str = r"\\.\pipe\ProtectedPrefix\Administrators\";
+
+#[cfg(any(target_os = "windows", test))]
 fn windows_service_pipe_path(app_name: &str, postfix: &str) -> String {
-    format!(r"\\.\pipe\ProtectedPrefix\Administrators\{app_name}\query{postfix}")
+    format!(r"{WINDOWS_ADMINISTRATORS_PIPES}{app_name}\query{postfix}")
+}
+
+#[cfg(target_os = "windows")]
+fn is_windows_service_pipe(path: &str) -> bool {
+    path.starts_with(WINDOWS_ADMINISTRATORS_PIPES)
 }
 
 #[cfg(target_os = "windows")]
@@ -6028,7 +6037,7 @@ async fn connect_with_path(
     #[cfg(windows)]
     {
         let client = timeout(ms_timeout, connect_windows_named_pipe(path)).await??;
-        ensure_windows_ipc_server_matches_current(&client, postfix)?;
+        ensure_windows_ipc_server_matches_current(&client, path, postfix)?;
         let mut connection = if config::is_service_ipc_postfix(postfix)
             || postfix == WINDOWS_SERVICE_CREDENTIAL_IPC_POSTFIX
             || postfix == WINDOWS_SERVICE_MAIN_CONTROL_IPC_POSTFIX
@@ -7402,6 +7411,9 @@ fn set_windows_service_owned_unattended_password(
     // indeterminate buffered-pipe write and enter the admitted-operation
     // recovery loop even though this image can never be authorized.
     crate::platform::windows::require_current_exe_is_fixed_service_runtime()?;
+    if !crate::platform::windows::is_elevated(None)? {
+        return crate::platform::windows::elevated_password::change(&v);
+    }
     set_windows_service_owned_unattended_password_with_ack(v)
 }
 

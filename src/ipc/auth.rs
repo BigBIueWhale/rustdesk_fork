@@ -1421,11 +1421,32 @@ fn windows_restricted_ipc_sddl(sids: &WindowsIpcDaclSids) -> String {
     sddl
 }
 
+/// In the process with administrator rights: the program that hands it the password is ours as well.
+#[cfg(windows)]
+pub(crate) fn ensure_windows_password_pipe_is_ours(pipe: HANDLE) -> ResultType<()> {
+    let process = WindowsPeerProcess::open(windows_named_pipe_server_pid_from_handle(pipe)?)?;
+    let identity = process.immutable_identity()?;
+    ensure_windows_identity_matches_fixed_service(&identity, "password")?;
+    require_windows_sensitive_password_client_role(&identity)?;
+    process.require_running("The program with the password")
+}
+
+#[cfg(windows)]
+pub(crate) fn windows_user_sid() -> ResultType<String> {
+    token_user_sid_string(current_process_token()?.0)
+}
+
 #[cfg(windows)]
 pub(crate) fn ensure_windows_ipc_server_matches_current(
     client: &parity_tokio_ipc::ConnectionClient,
+    path: &str,
     postfix: &str,
 ) -> ResultType<()> {
+    // Only administrators can look at the process behind a pipe of the service, and only they can create a name
+    // where these pipes are. So for everybody else the name is the proof.
+    if super::is_windows_service_pipe(path) && !crate::platform::windows::is_elevated(None)? {
+        return Ok(());
+    }
     let server_pid = windows_named_pipe_server_pid(client)?;
     let process = WindowsPeerProcess::open(server_pid)?;
     let identity = process.immutable_identity()?;
@@ -4466,6 +4487,7 @@ fn windows_identity_is_sensitive_password_client(
     windows_process_argv_is_exact(&identity.argv, &[])
         || windows_identity_has_exact_role(identity, &["--password"])
         || windows_identity_has_exact_role(identity, &["--password-stdin"])
+        || matches!(&identity.argv[..], [_, role, _] if role == crate::platform::windows::elevated_password::ARGUMENT)
 }
 
 #[cfg(target_os = "windows")]

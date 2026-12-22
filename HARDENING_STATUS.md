@@ -16384,6 +16384,11 @@ sandbox implementation and checker-repair history remain in Git.
   | arboard passed CF_DIBV5 data to GDI at the offset and size that its header claims | Any program that can set the Windows clipboard; the pixels go to the peer | Fixed: decoded in safe Rust in `libs/arboard/src/dib.rs`, at most 64 MiB |
   | clipboard-win 5.4.0 copies an HTML fragment from an unchecked start offset (upstream issue 42) | The same programs; the text goes to the peer | Needs clipboard-win 5.4.3: follow-up commit |
 
+  Tests in the networkless verifier VM at `9882ef7b`: twelve decoder tests of hbb_common and the sixteen tests of the
+  separate file-block crate pass. With the legacy decoders compiled in again (`f9fdedbc`, not landed), the same test
+  fails because a v0.7 frame that declares a 128 MiB window decodes. Peers of earlier fork versions stay compatible
+  by reasoning only: the frame format is unchanged, and for a file block both compressors declare at most 128 KiB.
+
   On an installed Windows machine the clipboard is read by the `--cm` process with the logged-on user's token from
   `WTSQueryUserToken` (`run_connection_manager_user_helper`, `windows.cc:90`); without such a token it is not
   started. The LocalSystem `--server` asks it over IPC and would read the clipboard itself only if

@@ -1697,8 +1697,13 @@ impl<T: InvokeUiSession> Session<T> {
 
     /// Logs in again by itself after `lost_round` has lost the network, unless the person has done
     /// something else meanwhile.
-    pub(crate) fn go_on_after(&self, lost_round: u64, last: Option<std::net::SocketAddr>) {
-        let since = Instant::now();
+    /// The computer was at `last` and has said nothing `since`.
+    pub(crate) fn go_on_after(
+        &self,
+        lost_round: u64,
+        last: Option<std::net::SocketAddr>,
+        since: Instant,
+    ) {
         *self.again.lock().unwrap() = Some(Again { last, since });
         let session = self.clone();
         // The new round waits for the end of the thread that calls this.

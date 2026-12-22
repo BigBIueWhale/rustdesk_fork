@@ -4,12 +4,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/models/input_model.dart';
+import 'package:flutter_hbb/common/mobile_connection_navigation.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/session_event_queue.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:uuid/uuid.dart';
 
 class _Input implements InputModel {
+  Future<void> keyboard = Future.value();
+  @override
+  Future<void> resumeKeyboardInput() => keyboard;
+
   @override
   bool setRelativeMouseMode(bool enabled) {
     expect(enabled, isFalse);
@@ -36,14 +41,18 @@ class _Session implements FFI {
   @override
   final clientOwnerId = const Uuid().v4obj();
   @override
-  final connType = ConnType.portForward;
+  var connType = ConnType.portForward;
   @override
-  final inputModel = _Input();
+  final _Input inputModel = _Input();
   @override
   final imageModel = _Images();
   @override
   late final dialogManager = OverlayDialogManager(translateText: (text) => text);
   bool current = true;
+  @override
+  VoidCallback viewCloseCallback(SessionID expectedSessionId,
+          {MobileConnectionRoute? mobileRoute}) =>
+      () {};
   late final model = FfiModel(WeakReference<FFI>(this));
 
   @override
@@ -140,6 +149,27 @@ void main() {
       expect(find.text('Remote desktop is offline'), findsOneWidget);
       await tester.pump(const Duration(seconds: 31));
       expect(tester.takeException(), isNull);
+    } finally {
+      await fixture.close(tester);
+    }
+  });
+
+  testWidgets('a connection that fails while the keyboard is still prepared is tried again',
+      (tester) async {
+    final fixture = _Fixture();
+    await fixture.mount(tester);
+    try {
+      final session = fixture.session..connType = ConnType.defaultConn;
+      final keyboard = Completer<void>();
+      session.inputModel.keyboard = keyboard.future;
+      final ready = session.model.startEventListener(session.sessionId, 'reconnect-test')(
+          {'name': 'connection_ready', 'stream_type': 'TCP'});
+      final retry = fixture.message(retry: true).single;
+      keyboard.complete();
+      await ready;
+      expect(retry.timer.isActive, isTrue);
+      await tester.pump();
+      expect(find.text('Reconnect (1s)'), findsOneWidget);
     } finally {
       await fixture.close(tester);
     }

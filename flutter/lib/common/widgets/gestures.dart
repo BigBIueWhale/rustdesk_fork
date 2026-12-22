@@ -422,6 +422,7 @@ class DoubleFinerTapGestureRecognizer extends GestureRecognizer {
   TapDownDetails? _pairDetails;
   final Set<int> _upTap = {};
   final Map<int, ({PointerDownEvent down, GestureArenaEntry entry})> _trackers = {};
+  bool _held = false;
   bool _finishing = false;
   bool _disposed = false;
 
@@ -447,7 +448,12 @@ class DoubleFinerTapGestureRecognizer extends GestureRecognizer {
       down: event,
       entry: GestureBinding.instance.gestureArena.add(event.pointer, this),
     );
-    GestureBinding.instance.gestureArena.hold(event.pointer);
+    // All recognizers share one hold per pointer, and whoever releases it ends it for the others too. The double
+    // tap needs it after the first finger is up, so this one never touches it before there are two fingers.
+    if (_trackers.length == 2) {
+      _held = true;
+      _trackers.keys.forEach(GestureBinding.instance.gestureArena.hold);
+    }
     GestureBinding.instance.pointerRouter.addRoute(
         event.pointer, _handleEvent, event.transform);
     if (_trackers.length == 1) {
@@ -472,7 +478,7 @@ class DoubleFinerTapGestureRecognizer extends GestureRecognizer {
     if (event is PointerUpEvent) {
       GestureBinding.instance.pointerRouter.removeRoute(event.pointer, _handleEvent);
       _upTap.add(event.pointer);
-      if (_trackers.length == 2 && _upTap.length == 2) _finish(true);
+      if (_upTap.length == _trackers.length) _finish(_trackers.length == 2);
     } else if (event is PointerCancelEvent ||
         (event is PointerMoveEvent &&
             (event.position - tracker.down.position).distance > kDoubleTapTouchSlop)) {
@@ -495,6 +501,8 @@ class DoubleFinerTapGestureRecognizer extends GestureRecognizer {
   void _finish(bool accepted) {
     if (_trackers.isEmpty) return;
     _finishing = true;
+    final held = _held;
+    _held = false;
     final trackers = _trackers.values.toList(growable: false);
     final details = _pairDetails;
     _firstTapTimer?.cancel();
@@ -514,8 +522,10 @@ class DoubleFinerTapGestureRecognizer extends GestureRecognizer {
             ? GestureDisposition.accepted : GestureDisposition.rejected);
       }
     } finally {
-      for (final tracker in trackers) {
-        GestureBinding.instance.gestureArena.release(tracker.down.pointer);
+      if (held) {
+        for (final tracker in trackers) {
+          GestureBinding.instance.gestureArena.release(tracker.down.pointer);
+        }
       }
       _finishing = false;
     }

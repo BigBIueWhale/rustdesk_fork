@@ -127,10 +127,6 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (permissionRequest == null) {
-            // This Activity is on top of its task again, so no permission screen is above it.
-            MainService.permissionScreenClosed()
-        }
         val inputPer = InputService.isOpen
         activity.runOnUiThread {
             flutterMethodChannel?.invokeMethod(
@@ -162,7 +158,6 @@ class MainActivity : FlutterActivity() {
             finishPermissionRequest()
             return true
         }
-        MainService.permissionScreenOpens()
         when (type) {
             Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS ->
                 requestPermissions(arrayOf(type), REQ_PERMISSION)
@@ -170,6 +165,7 @@ class MainActivity : FlutterActivity() {
                 openPermissionScreen(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
             Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS ->
                 openPermissionScreen(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+            Intent.ACTION_AUTO_REVOKE_PERMISSIONS -> openPermissionScreen(type)
             else -> finishPermissionRequest()
         }
         return true
@@ -191,7 +187,6 @@ class MainActivity : FlutterActivity() {
     private fun finishPermissionRequest() {
         val request = permissionRequest ?: return
         permissionRequest = null
-        MainService.permissionScreenClosed()
         activityFlutterMethodChannel?.invokeMethod(
             "on_android_permission_result",
             mapOf(
@@ -506,6 +501,7 @@ class MainActivity : FlutterActivity() {
                     Log.d(logTag, "Stop service")
                     // A capture prompt from before Stop must not start the service again.
                     PermissionRequestTransparentActivity.dismissAll()
+                    ServiceKeeper.serviceStopped(this)
                     // The service is only ever started, never bound, so this ends it. onDestroy is
                     // MainService's sole resource-teardown owner. Without a service this repeats
                     // the cleanup of the last one, in case its listener has not ended.
@@ -543,7 +539,6 @@ class MainActivity : FlutterActivity() {
                             result.success(requestPermission(type, id))
                         } catch (e: RuntimeException) {
                             permissionRequest = null
-                            MainService.permissionScreenClosed()
                             Log.e(logTag, "Failed to dispatch Android permission request", e)
                             result.error(
                                 "PERMISSION_REQUEST_FAILED",

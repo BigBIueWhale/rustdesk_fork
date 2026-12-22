@@ -650,6 +650,5 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The password of this computer is one of the first that strangers try. Please choose another one.", "Das Passwort dieses Computers gehört zu den ersten, die Fremde ausprobieren. Bitte wählen Sie ein anderes."),
         ("No answer from the remote computer for {} seconds.", "Seit {} Sekunden keine Antwort vom entfernten Computer."),
         ("Keys and clicks are not sent meanwhile.", "Tasten und Klicks werden solange nicht gesendet."),
-        ("A password with fewer than 16 characters also needs:", "Ein Passwort mit weniger als 16 Zeichen braucht außerdem:"),
     ].iter().cloned().collect();
 }

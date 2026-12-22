@@ -1,4 +1,4 @@
-use std::{fmt, slice::Iter, str::FromStr};
+use std::{fmt, str::FromStr};
 
 use crate::protos::message::KeyboardMode;
 
@@ -23,17 +23,5 @@ impl FromStr for KeyboardMode {
             "auto" => Ok(KeyboardMode::Auto),
             _ => Err(()),
         }
-    }
-}
-
-impl KeyboardMode {
-    pub fn iter() -> Iter<'static, KeyboardMode> {
-        static KEYBOARD_MODES: [KeyboardMode; 4] = [
-            KeyboardMode::Legacy,
-            KeyboardMode::Map,
-            KeyboardMode::Translate,
-            KeyboardMode::Auto,
-        ];
-        KEYBOARD_MODES.iter()
     }
 }

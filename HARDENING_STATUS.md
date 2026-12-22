@@ -16,19 +16,19 @@ becomes a sentence under "works" or disappears.
 ## Current verdict
 
 No current version is ready for release on any system. The Linux package builds, installs and works between two
-computers. For Windows and Android there is no finished current program yet, and nobody has tried a current one on
-macOS or iOS.
+computers. The Android app builds and works in an emulator, in both roles. For Windows there is no finished current program
+yet, and nobody has tried a current one on macOS or iOS.
 
 | System | Being controlled | As viewer | What exists |
 | --- | --- | --- | --- |
 | Linux, x86_64, Xorg | used | used | A Debian package. Two builds from the same source are equal. |
 | Linux, Wayland | does not work | read | No capture and no input of a Wayland desktop. |
 | Windows, x86_64 | compiled (type check of the Rust code) | the same | No linked program, no installer. A Windows for tests is installed. |
-| Android, arm64 | compiled (type check of the Rust code) | the same | The Kotlin and Dart parts built once without the native library. No complete app. |
+| Android, arm64 | used in an emulator (x86_64) | the same | An app with a test signature. Two builds from the same source are equal. Not yet on a real phone. |
 | macOS | read | read | The source is kept in step. No computer to build it on. |
 | iOS | not offered | read | As macOS. |
 
-The next steps are, in this order: a Windows installer and an Android app of the current source; the open points marked
+The next steps are, in this order: a Windows installer of the current source, and the Android app on a real phone; the open points marked
 **first** below; the lost functions that have been decided; then everything else.
 
 ## What has been used
@@ -47,11 +47,18 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
   Ctrl+C, fast typing, and Korean with its input method
 - a folder of 20,000 files opened over 800 kbit/s, a home folder with odd names sent to an SMB drive and to a FAT stick
 - a photo of 42 MB pasted right after it was copied, and Esc while a larger one was on its way
+- the installed service: a fresh installation, updates over the running one and inside the RustDesk terminal, a restart, login and
+  logout, another user, a text console and back, a killed and a stopped server process, a crash of the service, a password that is
+  changed or removed during a session, and damaged, empty and missing settings
+- copies of 4,000 small files and a large one in both directions at once: with 50 seconds without a network, a closed window, a killed
+  viewer and a killed server process in the middle; a file that is edited and a copy that is cancelled meanwhile; a stick that fills up
+- a video while every processor of the remote computer is busy: 0.2 seconds behind, 0.7 at worst
 - five wrong passwords, the pause after them, and a viewer that knows the password during that pause
 - a second and a third monitor, plugged in and out
 
 What was found there and is still wrong:
 
+- While a text console is in front on the remote computer, its picture is black, without a word.
 
 Corrected since, and not used again yet: every tab after the first in a session window stayed black, and the list of suggestions
 covered the Connect button.
@@ -329,24 +336,25 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - Ordinary desktops of Debian and Ubuntu with GDM, LightDM or SDDM and Xorg. A session for which the system names no display is
   found through its X server. (tested; used with LightDM)
 - A changed password is in use within 4 seconds, also when an intruder with the old one stops the server process or removes its
-  sockets: a server process that does not confirm the change is replaced. (tested with real processes of one account; an
-  installed service has not run with this)
+  sockets: a server process that does not confirm the change is replaced. (tested with an installed service)
 - When the login manager answers late, everything stays as it was. Without somebody at the screen, the desktop that is
   controlled stays when another account logs in through xrdp or VNC, and only its user can change the password and the
-  recording in the program. It also stays behind a text console where nobody has logged in. (tested)
+  recording in the program. (tested) It also stays when somebody uses or logs in on the text console. (only the rule is
+  tested)
 - The server process starts as root and gives root up as its first step. Programs of the desktop's user cannot stop it before
   that, which would have held up the service for good. Stopped later, it goes on after ten seconds. (tested as root with a
-  second account; an installed service has not run with this)
+  second account; installed services start it this way)
 - Root can always change the password, also while somebody holds every other place with prompts that he does not answer.
   (tested for the places, not with real prompts)
 - A user without a home folder can be controlled; his settings are not kept. (type check only)
-- The kernel ends the server process when the service ends, however that happens. (tested)
+- The kernel ends the server process when the service ends, however that happens. After a crash, the next one starts and
+  lets its owner in. (tested with an installed service)
 - The settings are found and saved when the home folder or `~/.config` is a link to another disk. A folder that cannot be
   synchronized gives an entry in the log; the settings count as saved. (tested)
 - Neither the unit nor the service takes rights from the owner's programs: `sudo`, mounts, network tools and services work in
   the terminal.
 - Another local account can neither stop logins nor the start of the server, nor read the password. The server process cannot
-  be inspected by programs of the desktop's account. (tested)
+  be inspected by programs of the desktop's account. (tested; logins also while another account floods an installed service)
 - An update does not interrupt itself, also when it is started in the RustDesk terminal and the connection breaks. A service
   that was running runs again afterwards. (tested with the real `dpkg`, `apt` and systemd; used)
 - An administrator's own unit, a mask or another service manager (SysV, OpenRC, runit) stays untouched. The templates for
@@ -356,8 +364,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 - A settings *file* that is itself a link is still refused; a linked folder on the way to it is followed.
 - Hiding the wallpaper works by tests only, on GNOME and Xfce. After a crash it stays hidden until the next session.
-- Services that are installed and flooded by another account: the test exists (`--linux-service-owner-access-tests`) and has
-  not run.
+- A program of the desktop's own account that acts as the server holds a socket which the real server process needs. As long
+  as it runs, that process cannot start again. (read in the code, not tried)
 - A program of the desktop's own account can occupy the places of the settings sockets. That does not affect a login.
 - When a desktop ends, another account can take the number of its X display. Until the service notices, within a second or
   two, the server process could connect there and show that account's desktop.
@@ -428,36 +436,56 @@ Everything here is read only. A legitimate Apple computer is needed.
 
 ## Android
 
-**Works by reading, with the Rust code compiled.** Nothing of the current app has run.
+**Used** in an emulator with Android 14, as a viewer of a Linux computer: first start, connecting with address and password,
+typing with the keyboard on the screen and with a connected one, tap, double tap, long press and two fingers, text by copy and
+paste in both directions, and receiving a folder and a file. Installing it over an older test version keeps the settings.
+
+**Works by reading, with the code compiled, except where it says "used":**
 
 - *Safe against other apps.* Only one small entry is exported. It takes a link of at most 512 characters, runs in its own
   process and holds nothing. Links and dangerous buttons refuse taps through a foreign window.
-- *Safe against a peer.* Without a granted screen capture a peer can neither see nor type, so it cannot tap through Android's
-  own consent. A peer writes only to shared storage, not to the private files of the app.
+- *Without anybody beside it.* After a restart, a crash, a kill or an update of the app the service comes back by itself.
+  After repeated crashes the pauses grow. Only a person ends it, with Stop or in Android's list of active apps, and that holds over
+  a restart and an update. While Android gives no screen capture, Input Control shows the screen,
+  about three pictures per second (one on Android 11) and without sound. Connecting turns the screen on; without input it gets dim. So the owner can
+  unlock the phone and answer Android's question about the capture from afar. (used on Android 14 in an emulator, controlled
+  from Linux: restart, crashes, update, a locked phone with a PIN; changes were visible after 0.2 to 0.8 seconds. A kill for
+  memory, the dimming and that Stop holds are only read.)
+- *A peer is the owner.* Whoever has proved the password may tap whatever he sees. A peer writes only to shared storage, not to
+  the private files of the app.
 - *Private.* Recordings and logs are in the app's own folder, with "Save all to a folder" for the recordings. Typed text and tap
   positions are not logged. The stored settings are encrypted with a key of the Android key store and excluded from backups.
-- *Service.* The page shows the real state of the port and the reason when it is closed. Stop, a quick Start afterwards and the
-  end of a session each finish on their own. If the service ends without being asked to, a notice says so.
+- *Service.* The permanent notification names who is connected. The page shows the real state of the port and the reason when it is closed. Stop, a quick Start afterwards and the
+  end of a session each finish on their own. If Android does not let the service start again, a notice says so.
 - *Video.* The codecs use the NEON instructions of the processor, which takes a third to a sixth of the work of before. How fast
   a phone is with them has not been measured.
 - *As viewer.* The clip of the phone goes to every open session, whenever it was copied.
 
-**Open: a complete app, and then in an emulator and on a phone** connecting in both directions, swiping the app away, changing
-the network, restarting, Stop during a transfer, a call beside a second session, saving recordings, typing on Android 11 to 16,
-and files without the permission for all files. And the attacks: a peer that taps while Android's question is shown, broken data
-sent to the exported entry, a window of another app over a dangerous button, and twenty crashes of the entry in a row.
+**Open: in an emulator and on a phone** sending files, swiping the app away, changing
+the network, Stop during a transfer, a call beside a second session, saving recordings, typing on Android 11 to 16,
+and files without the permission for all files. And the attacks: broken data sent to the exported entry, a window of another
+app over a dangerous button, and twenty crashes of the entry in a row.
 
 **Open, missing for an unattended phone:**
 
-- **First.** After a restart, a crash and, from Android 15 on, after the screen was locked, the picture comes back only when
-  somebody at the phone answers Android's question. The rule that keeps a peer away from that question stops only somebody who
-  has the password already. Whether the owner may answer it remotely has to be weighed again.
-- **First.** After a crash the service does not start again by itself; only a restart of the phone or a person brings it back.
-  With the exemption from battery saving, which the app asks for, Android would allow it.
-- The screen of a controlled phone stays on only while RustDesk is in front.
+- **First.** After a restart, a phone with a PIN cannot be reached until somebody has unlocked it once. Android allows a program
+  to run before that (direct boot). The stored value of the password would then have to lie where the PIN does not protect it.
+- From Android 16 on, only a person at the phone can allow the fast capture: Android ignores the tap of an accessibility
+  service on that button. A notice on the phone offers it. From Android 15 on, locking the screen ends the capture. Without a screen lock it goes on. (read)
+- From Android 13 on, the field for the PIN is black in every picture, and typed digits probably do not reach it. The owner has to
+  tap the digits without seeing them. (read; the emulator shows the field, because it is a test version of Android)
+- Android's Advanced Protection on Android 17 switches Input Control off. (read)
+- Without the exemption from battery saving, the service comes back only after a restart or an update. Without Input Control,
+  Android turns the app off when nobody has opened it for some months, unless a person allows otherwise. The page asks for both.
+  Some makers end apps in ways of their own. (read)
+- Not tried yet: a consent that is used only hours later (Android 14 and later let it expire after five minutes, unless the app
+  prepares for it, which it now does), two crashes of a library in a row, and whether Stop holds.
 - A call from an app in the background records silence, because the service lacks the type `microphone`.
 - The service holds the processor awake all the time, also without a connection.
 - An app with hostile controls can hold the main thread for about 12 seconds for one key on Android 11 and 12.
+- The app counts a touch that another program makes, such as Android's service for remote control, as two fingers
+  (`AccessibilityListener` in `flutter/lib/common.dart`). Whoever controls a phone and uses RustDesk on it to control a third
+  computer gets a right click for each tap. It was made for an old fault of Flutter; if that is gone, delete it.
 
 ## Data on the disk
 
@@ -536,14 +564,16 @@ measured.
 - `scripts/fast` compiles and tests a worktree in seconds, without a VM and without a network: Rust for Linux, Windows and Android,
   the bridge to Dart, and the Flutter tests. The tests that open ports, install or start the program run in VMs
   ([`scripts/README.md`](scripts/README.md)).
-- `scripts/build deb` builds the Debian package from a commit and compares two builds.
+- `scripts/build deb` and `scripts/build apk` build the Debian package and the Android app from a commit and compare two builds.
 - libsodium, libvpx, libyuv and opus are compiled from pinned source in about a minute, for Linux and Android.
 - Every download is pinned by its SHA-256. Gradle refuses files that are not in its list.
 - Package versions grow with each release, so updates install and older ones are refused.
 
 **Open.**
 
-- **First.** The Android build stops in Gradle. The Windows build has not been started.
+- **First.** The Windows build has not been started.
+- The modes of the VM launcher for the Android emulator and for the Kotlin tests read an old Gradle cache and cannot run. An emulator
+  runs in a VM of 6 GiB; they should use the app of `scripts/build apk-x86_64` and the downloads of `scripts/fetch-android-inputs`.
 - The patched Flutter engine for Linux is not built with the present Flutter version, so the package uses the stock one. Its faults
   are listed under "Windows of the program".
 - The programs can be built on one computer only, because the scripts expect their files at a fixed place

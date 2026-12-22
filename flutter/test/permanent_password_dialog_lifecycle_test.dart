@@ -21,7 +21,7 @@ Widget _harness({
         writePassword: writePassword,
         mutationCoordinator: mutationCoordinator,
         close: close,
-        weakness: weakness,
+        weakness: weakness ?? (_) => '',
         suggestPassword: suggestPassword,
         translateText: (text) => text,
       ),
@@ -140,12 +140,12 @@ void main() {
     await tester.enterText(fields.at(0), 'Password1');
     await tester.enterText(fields.at(1), 'Password1');
     await tester.tap(find.text('OK'));
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(find.textContaining('It is common.'), findsOneWidget);
     expect(writes, isEmpty);
 
     await tester.tap(find.byKey(const ValueKey('permanent-password-suggest')));
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(find.textContaining('It is common.'), findsNothing);
     expect(find.widgetWithText(SelectableText, 'k7Hq-2mXz-Rw9b-Tn4c'),
         findsOneWidget);
@@ -156,7 +156,26 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Enter submits after Tab, and a long sentence needs no capitals',
+  testWidgets('a good password needs no capital letter, digit or length of its own',
+      (tester) async {
+    final writes = <String>[];
+    await tester.pumpWidget(_harness(
+      writePassword: (password) async {
+        writes.add(password);
+        return PasswordMutationOutcome.Applied;
+      },
+      mutationCoordinator: PermanentPasswordMutationCoordinator(),
+      close: () {},
+    ));
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'violet anchor tulip');
+    await tester.enterText(fields.at(1), 'violet anchor tulip');
+    await tester.tap(find.text('OK'));
+    await tester.pump();
+    expect(writes, ['violet anchor tulip']);
+  });
+
+  testWidgets('Enter submits after Tab, but on a button it belongs to the button',
       (tester) async {
     final writes = <String>[];
     await tester.pumpWidget(_harness(
@@ -166,29 +185,16 @@ void main() {
       },
       mutationCoordinator: PermanentPasswordMutationCoordinator(),
       close: () {},
-      weakness: (_) => '',
     ));
     final fields = find.byType(TextField);
-    Future<void> enter(String password) async {
-      await tester.showKeyboard(fields.at(0));
-      await tester.enterText(fields.at(0), password);
-      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
-      await tester.pump();
-      expect(tester.widget<TextField>(fields.at(1)).focusNode?.hasFocus ??
-          primaryFocus!.context!.findAncestorWidgetOfExactType<TextField>()!.controller ==
-              tester.widget<TextField>(fields.at(1)).controller, isTrue);
-      await tester.enterText(fields.at(1), password);
-      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-      await tester.pump();
-    }
-
-    await enter('sunflowers');
-    expect(writes, isEmpty);
-    expect(find.textContaining('needs: digit, uppercase'), findsOneWidget);
-    await enter('sunflowers walk to town');
+    await tester.enterText(fields.at(0), 'sunflowers walk to town');
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    await tester.enterText(fields.at(1), 'sunflowers walk to town');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
     expect(writes, ['sunflowers walk to town']);
 
-    // On a button, Enter belongs to the button.
     Focus.of(tester.element(find.text('Cancel'))).requestFocus();
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);

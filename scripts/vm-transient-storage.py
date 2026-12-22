@@ -788,24 +788,24 @@ class Shortage:
         self.since = self.urgent_since = None
 
     def look(self, now):
-        """Note which younger guests hold memory, and how much."""
-        try:
-            with queue_lock(0):
-                active = running(read_tickets())
-        except NotAdmitted:
-            # The monitor must not wait for another process. Go on with what is known; if
-            # nothing is, some younger guest may still end the shortage.
-            known = self.younger or {None: (math.inf, now)}
-            self.younger = {name: (amount, now) for name, (amount, _) in known.items()}
-            return
-        self.younger.pop(None, None)
-        names = [run['name'] for run in active]
-        self.guest = resident(active[names.index(self.name)]) > 0
-        for run in active[names.index(self.name) + 1:]:
-            amount = resident(run)
-            if amount:
-                known, _ = self.younger.get(run['name'], (0, now))
-                self.younger[run['name']] = max(known, amount), now
+        """Note which younger guests hold memory, and how much.
+
+        This needs no queue lock. Whoever had to wait for it could miss a guest that is just ending,
+        and stop one run too many. The record of a run does not change once its guest runs.
+        """
+        guests = {}
+        for name in os.listdir(QUEUE_ROOT):
+            try:
+                record = json.loads((QUEUE_ROOT / name).read_bytes())
+            except (FileNotFoundError, ValueError):
+                continue  # gone, or not written completely yet
+            if record['started'] is not None and (amount := resident(record)):
+                guests[name] = (record['started'], name), amount
+        self.guest = self.name in guests
+        for name, (age, amount) in guests.items():
+            if self.guest and age > guests[self.name][0]:
+                known, _ = self.younger.get(name, (0, now))
+                self.younger[name] = max(known, amount), now
 
     def must_stop(self, memory, storage):
         now = time.monotonic()

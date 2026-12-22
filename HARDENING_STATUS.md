@@ -458,7 +458,8 @@ The candidate lock requires Dart >=3.11.0-0, so this needs coherent Android/Wind
 input migration as well. Candidate Android first-pin provenance now passes at
 `8ebb6205`, TUF `YlFxrmrMzM`: all six embedding/ARM64/x86_64 JAR/POM objects match
 the exact Google object generations, publisher metadata size/MD5, and SHA-256 of
-the separately operated CFUG mirror. Metadata remains stable, POM coordinates,
+CFUG's server. (2026-12-22: that server passes on Google's own objects, so it was not a
+second source.) Metadata remains stable, POM coordinates,
 eleven embedding dependencies, archive CRC/inventory and ELF architecture pass.
 The hashes also equal the earlier direct Google discovery at `2fad6b89`.
 The publisher's SHA-1 sidecars are absent; the accepted provenance uses object
@@ -507,8 +508,9 @@ Screenshot saving and recording-directory selection use the new API; Windows/mac
 secondary windows register the selector, and macOS imports sqflite_darwin.
 Resolution/API evidence is in `flutter-plugin-migration-2aa4157d.json`;
 `flutter-plugin-archives-ba16484a.json` binds all fourteen changed archives to
-publisher metadata, exact pub.dev bytes, independently served CFUG bytes and the
-lock (767,477 bytes). Both new Android plugins use `flutter.compileSdkVersion`
+publisher metadata, exact pub.dev bytes, the bytes that CFUG serves and the
+lock (767,477 bytes). CFUG passes on the storage objects of pub.dev, so a second source
+for these archives is still OPEN. Both new Android plugins use `flutter.compileSdkVersion`
 (36 in the candidate SDK) and declare AGP 8.13.1; the selector declares Kotlin
 2.3.0. The earlier Gradle fixture does not resolve this new plugin closure.
 The separately published 272-package cache has pinned digest
@@ -12329,14 +12331,24 @@ sandbox implementation and checker-repair history remain in Git.
   timer-thread hang fix and newer BoringSSL. Its tools lock equals that of 3.47.5, no `pubspec` changed, and
   nothing that `res/flutter/linux-accessibility-retirement.patch` touches changed.
   - *Acquisition, not run yet* (`NEXT_FLUTTER_*` pins). All three run from the main checkout, which must not move
-    meanwhile: `--maintenance-stage-next-flutter` (both SDKs, 3.5 GB; 9 GiB of host memory),
+    meanwhile: `--maintenance-stage-next-flutter` (both SDKs, 3.5 GB; 9 GiB of host memory; under
+    `online/candidates/flutter-sdk`, because the builders accept only one Flutter archive in `online/inputs`),
     `--maintenance-discover-gradle-dependencies` (needs the first and `online/candidates/flutter-plugin-migration`;
     13 GiB) and `--maintenance-stage-next-engine-sources` (needs the first; 8 GB, 11 GiB).
+  - The first and the third keep files on the root disk and refuse to start unless 30 GiB stay free there. The
+    second keeps only two lists. Its build container has 5 GiB, which is an estimate. If that is too little, the kernel stops the build, the run fails and
+    publishes nothing; the next size is an 8 GiB guest with a 7 GiB container, which needs 15 GiB of host memory.
+  - *Engine files for Gradle.* Google Storage gives only an MD5, and CFUG's server passes on the same objects. The second
+    source is the pinned SDK archive: its `flutter.jar` files hold every class and library, and its generator writes the
+    same POM files. This held for the six files of 3.47.9 on 2026-12-22, and an added class and a changed POM were
+    refused. The SDK archive itself still has only Google as its source.
+  - The engine run compares each CIPD package whose version is unchanged with the package of the present engine.
+  - A firewall rule in the acquisition guest denies the host's loopback and private networks. No run has tested it yet.
   - *Engine.* `--linux-flutter-engine-build` runs from any landed commit. The 3.47.5 build took 724 seconds on
     another machine with a 16 GiB guest and four jobs, which needs 23 GiB of free host memory and up to 16 GiB of
     scratch on the SSD. A build with less memory has not been tried.
   - *Android.* Gradle 8.14.7, AGP 8.11.1, Kotlin 2.2.21, Build Tools 35.0.0. The application keeps compile SDK 34:
-    `package_info_plus` 4.2.0 does not compile against 35, and no library of the new embedding needs more. Each
+    no library of the new embedding needs more. Each
     plugin keeps the level it declares; `sqflite_android` and `file_selector_android` need platform 36. Target
     SDK 33 stays, which AGP 8.11.1's lint accepts, so no runtime behaviour changes with it. The pinned NDK must
     appear inside the SDK directory, or Flutter configures a CMake build to download one.

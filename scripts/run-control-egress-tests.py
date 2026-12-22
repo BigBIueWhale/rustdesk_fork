@@ -402,7 +402,7 @@ def main():
     ipc = inputs["src/ipc.rs"].decode("utf-8")
     enigo = inputs["libs/enigo/src/lib.rs"].decode("utf-8")
     snippets["cm-queue.rs"] = between(cm, "const CM_EGRESS_WAKE_CAPACITY:",
-                                    "/// Default maximum number of files allowed per transfer request.")
+                                    "#[cfg(not(any(target_os = \"ios\")))]\nconst MAX_CONCURRENT_FILE_METADATA_SCANS")
     snippets["cm-directory.rs"] = between(
         cm, '#[cfg(not(any(target_os = "ios")))]\nfn cm_file_entry_type(',
         'lazy_static::lazy_static! {\n    static ref CLIENTS:')
@@ -421,8 +421,6 @@ def main():
                   "                self.send(fs::new_block(block)).await;")
         + "    block\n}\n")
     fs_source = inputs["libs/hbb_common/src/fs.rs"].decode("utf-8")
-    config_source = inputs["libs/hbb_common/src/config.rs"].decode("utf-8")
-    common = inputs["src/common.rs"].decode("utf-8")
     shared = inputs["libs/hbb_common/src/lib.rs"].decode("utf-8")
     def declaration(source, expression):
         matches = re.findall(expression, source, re.MULTILINE)
@@ -430,24 +428,11 @@ def main():
             raise ValueError("CM directory helper declaration is absent or ambiguous")
         return matches[0] + "\n"
     snippets["cm-proto-fs.rs"] = (
-        declaration(fs_source, r"^pub const DEFAULT_FILE_TRANSFER_MAX_FILES: usize = [0-9_]+;$")
-        + between(fs_source, "pub fn validate_file_name_no_traversal(",
-                  "#[inline]\nfn validate_fs_path_argument(")
-        + between(fs_source, "fn is_symlink_or_reparse_point(", "fn join_validated_path("))
-    snippets["cm-proto-config.rs"] = (
-        "lazy_static::lazy_static! {\n"
-        + declaration(config_source, r"^    pub static ref BUILTIN_SETTINGS: RwLock<HashMap<String, String>> = Default::default\(\);$")
-        + "}\npub mod keys {\n"
-        + declaration(config_source, r'^    pub const OPTION_FILE_TRANSFER_MAX_FILES: &str = "file-transfer-max-files";$')
-        + "}\n")
-    snippets["cm-proto-count.rs"] = (
-        declaration(cm, r"^const DEFAULT_MAX_VALIDATED_FILES: usize = fs::DEFAULT_FILE_TRANSFER_MAX_FILES;$")
-        + declaration(cm, r"^static MAX_VALIDATED_FILES: std::sync::OnceLock<usize> = std::sync::OnceLock::new\(\);$")
-        + between(cm, "pub fn get_max_validated_files()", '#[cfg(not(any(target_os = "ios")))]\npub fn file_transfer_enumeration_budget(')
-        + between(cm, "pub fn check_file_count_limit(", "#[derive(Serialize, Clone)]\npub struct Client {"))
-    snippets["cm-proto-getter.rs"] = (
-        declaration(shared, r"^pub type ResultType<F, E = anyhow::Error> = anyhow::Result<F, E>;$")
-        + between(common, "pub fn get_builtin_option(", "#[inline]\npub fn is_custom_client("))
+        between(fs_source, "pub fn validate_file_name_no_traversal(", "fn validate_single_file_name(")
+        + between(fs_source, "pub fn validate_transfer_file_list(",
+                  "#[inline]\nfn validate_fs_path_argument("))
+    snippets["cm-proto-result.rs"] = (
+        declaration(shared, r"^pub type ResultType<F, E = anyhow::Error> = anyhow::Result<F, E>;$"))
     snippets["cm-proto-conversion.rs"] = (
         "struct DirectoryConnection;\nimpl DirectoryConnection {\n"
         + between(connection, "    fn cm_file_directory_to_proto(", "    fn active_cm_write_generation(")
@@ -509,9 +494,7 @@ def main():
                                ("CM_DIRECTORY_ENUM_LIMIT", "cm-directory-enum-limit.rs"),
                                ("CM_READ_BLOCK_SOURCE", "cm-read-block.rs"),
                                ("CM_PROTO_FS", "cm-proto-fs.rs"),
-                               ("CM_PROTO_CONFIG", "cm-proto-config.rs"),
-                               ("CM_PROTO_COUNT", "cm-proto-count.rs"),
-                               ("CM_PROTO_GETTER", "cm-proto-getter.rs"),
+                               ("CM_PROTO_RESULT", "cm-proto-result.rs"),
                                ("CM_PROTO_CONVERSION", "cm-proto-conversion.rs"),
                                ("CURSOR_ECHO_STATE", "cursor-state.rs"),
                                ("CURSOR_ECHO_INPUT", "cursor-input.rs"),

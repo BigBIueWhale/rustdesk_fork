@@ -30,10 +30,11 @@ import threading
 import time
 
 GIB = 1024 ** 3
-NEED = 4 * GIB      # what one run usually takes
+NEED = 4 * GIB      # what the tests of the main crate or all Flutter tests take; other runs take about half
 LIMIT = 8 * GIB     # what it can take at most
 SPARE = 7 * GIB     # stays free on the machine: below 6 GiB the VM queue begins to stop its runs
 SECONDS = 1800
+ARRIVAL = time.time_ns()
 SCRIPTS = Path(__file__).resolve().parent
 SLICE = Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/fast.slice")
 TOOLCHAIN = "/usr/local/rustup/toolchains/1.75.0-x86_64-unknown-linux-gnu"
@@ -117,13 +118,15 @@ STORE = queue.STORAGE_PROJECT / "build/fast"
 ONLINE = queue.STORAGE_PROJECT / "online"
 
 
-def lock(path):
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+def lock(path, create=0):
+    if not create:
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | create, 0o600)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        print(f"fast: waiting for another run that uses {path}", flush=True)
+        if path.name != "waiting":
+            print(f"fast: waiting for another run that uses {path}", flush=True)
         fcntl.flock(descriptor, fcntl.LOCK_EX)
     return descriptor
 
@@ -141,16 +144,41 @@ def room():
     gives the memory back as soon as the machine runs short of it."""
     free = queue.available_memory() - SPARE
     for scope in scopes():
+        need = int(scope.stem.split("-")[2]) * GIB if scope.stem.count("-") == 2 else NEED
         try:
-            free -= max(NEED - int((scope / "memory.current").read_text()), 0)
+            free -= max(need - int((scope / "memory.current").read_text()), 0)
         except OSError:
             pass  # It has just ended.
     return free
 
 
-def start(command):
+def earlier(ticket):
+    """What the waiting runs need that came before this one. A ticket is locked while its owner lives."""
+    for path in sorted(ticket.parent.iterdir()):
+        if path == ticket:
+            return
+        with open(path) as other:
+            try:
+                fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                path.unlink()
+            except BlockingIOError:
+                yield int(path.name.split("-")[1]) * GIB
+
+
+def start(command, need):
     """Wait for memory, then start the command in a scope of its own. Return the process and its scope."""
-    held, told = lock(STORE / "start"), False
+    line = STORE / "waiting"
+    held, told = lock(line), False
+    ticket = line / f"{ARRIVAL}-{need // GIB}"
+    mine = lock(ticket, os.O_CREAT)
+    # The oldest run that fits goes first.
+    while (free := room()) < need or any(free >= older for older in earlier(ticket)):
+        os.close(held)
+        if not told:
+            print(f"fast: waiting for memory, {need // GIB} GiB needed, {max(free, 0) / GIB:.1f} left", flush=True)
+        told = True
+        time.sleep(1)
+        held = lock(line)
     (STORE / "state").mkdir(exist_ok=True)
     shims = STORE / "idmap"
     if not shims.exists():
@@ -160,15 +188,10 @@ def start(command):
         (shims / "newgidmap").write_text('#!/bin/sh\necho deny >"/proc/$1/setgroups"\necho "$2 $3 1" >"/proc/$1/gid_map"\n')
         for shim in shims.iterdir():
             shim.chmod(0o755)
-    while (free := room()) < NEED:
-        if not told:
-            print(f"fast: waiting for memory, {NEED // GIB} GiB needed, {max(free, 0) / GIB:.1f} left", flush=True)
-        told = True
-        time.sleep(2)
     for old in (STORE / "state").glob("fast-*"):
         if not (SLICE / f"{old.name}.scope").exists():
             remove(old)
-    name = f"fast-{time.time_ns()}"
+    name = f"fast-{time.time_ns()}-{need // GIB}"
     limits = [f"MemoryMax={LIMIT}", "MemorySwapMax=0", "TasksMax=4096", "CPUWeight=50", "OOMPolicy=kill",
               f"RuntimeMaxSec={SECONDS}"]
     process = subprocess.Popen(
@@ -180,11 +203,13 @@ def start(command):
     scope = SLICE / f"{name}.scope"
     while not scope.exists() and process.poll() is None:
         time.sleep(0.01)
+    ticket.unlink()
+    os.close(mine)
     os.close(held)
     return process, scope
 
 
-def sandbox(setup, mounts, script, *arguments, show=print):
+def sandbox(setup, mounts, script, *arguments, show=print, need=2 * GIB):
     """Run a bash script in the sandbox and return its status. `setup` runs before, outside the sandbox."""
     command = ["bash", "-euc", f'ulimit -c 0; umask 022; {setup}\n"$@" || echo "fast: status $?"', "bash", "bwrap",
                "--unshare-all", "--unshare-user", "--disable-userns", "--uid", "1000", "--gid", "1000",
@@ -192,7 +217,7 @@ def sandbox(setup, mounts, script, *arguments, show=print):
                *(word for key, value in ENVIRONMENT.items() for word in ("--setenv", key, value)),
                "bash", "-euo", "pipefail", "-c", script, "fast", *arguments]
     while True:
-        process, scope = start(command)
+        process, scope = start(command, need)
         yielded = threading.Event()
 
         def stop():
@@ -329,7 +354,9 @@ def main():
             tests.append(match[1])
 
     def run(script, *words):
-        if status := sandbox(setup, mounts, "cd /source; " + script, *words, show=show):
+        large = kind == "rustdesk" or kind == "flutter" and not any(word.endswith(".dart") for word in rest)
+        need = NEED if large else 2 * GIB
+        if status := sandbox(setup, mounts, "cd /source; " + script, *words, show=show, need=need):
             sys.exit(f"fast: failed with status {status}")
 
     if kind in ("bridge", "flutter") or set(checks) - {"linux"} or testing and "flutter" in rest[1].split(","):
@@ -343,7 +370,7 @@ def main():
     failed = []
     for name in checks:
         print(f"fast: check {name}", flush=True)
-        if sandbox(setup, mounts, "cd /source; " + CHECKS[name], show=show):
+        if sandbox(setup, mounts, "cd /source; " + CHECKS[name], show=show, need=3 * GIB):
             failed.append(name)
     if failed:
         sys.exit(f"fast: failed: {', '.join(failed)}")

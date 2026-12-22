@@ -1017,12 +1017,6 @@ OPEN after read-only preparation. The completed bounds correction and its
 native initializer evidence remain; no authenticated expiry/activity-reset fixture
 or run follows the pivot.
 
-**Checkpoint (2026-11-01):** CM filesystem-action outcome logging remains
-OPEN. Preparation `40d5f993` reproduces zero receiver action logs for ten
-completed native operations; the existing transfer-log test passes. QEMU joined,
-RAM scratch retired and all listener deltas were zero. No product correction or
-Dart run followed.   Exact evidence is retained in the audit journal.
-
 **Checkpoint (2026-11-01):** Android long-session/presentation follow-ups remain
 OPEN. The two-hour run was stopped after five passing minute windows;
 its exact VM exited and RAM scratch retired. This is partial evidence, not
@@ -6523,15 +6517,6 @@ successful per-case JSON and compiled images are not retained. Actual native
 FFI/storage faults, complete settings-page/device interaction, cross-control/process
 writers and other target platforms remain OPEN.
 
-**Edge-scroll restoration — OPEN at the user's pivot.** Preparation `e59f932b`
-adds two regressions, with no product correction. The already-started disposable-VM
-run `0CdmIpFIMg` reports both failures: all five controlled error/null/mismatch
-scenarios drop the explicit restore. The existing 330 cases pass. The raw serial
-is `flutter-model-tests-run.0CdmIpFIMg.serial.log`; its bounded diagnostics are
-retained as `edge-restore-baseline.0CdmIpFIMg`. QEMU and its RAM workspace are gone,
-and all four listener snapshots have zero additions/removals. The 332-case shard
-therefore remains red; no rerun or edge-scroll implementation is claimed.
-
 **unfinished verifier item.** The CPace integration lane's fixed case counts remain
 OPEN pending reconciliation with the compiled inventory. Its last RAM-admission
 refusal created no VM or scratch workspace.
@@ -11538,8 +11523,8 @@ independent-reproduction/external-review obligations remain OPEN.
 **CM/file finality — historical Linux component/replay evidence; current installed/native and release acceptance OPEN.**
 
 Current source makes CM filesystem work post-login and connection/generation scoped.
-Each receive destination has an exact-owner claim, nonblocking lease, exclusive sidecars,
-fallible cleanup and size-checked publication. Direct-send errors are terminal; the
+Each received file arrives in its own exclusively created part, with fallible cleanup and
+size-checked publication. Direct-send errors are terminal; the
 production viewer owns its download and error-to-next-session progression. The receive/
 commit model and platform limits are detailed under R-S11c-4d below. A digest-refused
 write remains in `Cancelling` until the exact CM cleanup acknowledgement, and the
@@ -17887,11 +17872,10 @@ observations do not prove RSS, global exhaustion or every interleaving.
 
 All four CM/connection directory entry and batch vectors reserve fallibly. Mapping,
 order, count/name/time validation, protocol fields and the legitimate single-empty-name
-case remain; full u64 encoded size is checked against 16 MiB without serializing a
+case remain; full u64 encoded size is checked against 31 MiB without serializing a
 disposable copy. Complete converter/batch bodies, real validators and generated messages
-cover ten single/five batch controls at the 10,000-entry/directory limits, eighteen
-name/Linux drive/time/count/size and
-batch-position refusals, and nine output-allocation refusals with fresh recovery.
+cover ten single/five batch controls with up to 10,001 entries, fourteen
+name/Linux drive/size and batch-position refusals, and nine output-allocation refusals with fresh recovery.
 `cm-proto-allocation-920a4229.json` retains that A/B. Earlier entry/batch/size evidence
 remains in `cm-directory-allocation-77d5ab6a.json`,
 `cm-directory-batch-allocation-26af6d15.json` and `cm-directory-size-d023a678.json`.
@@ -18836,15 +18820,15 @@ ID and exact `(session, operation, 0)` result owner instead of reusing the displ
 identity; local removal uses its direct fallible result. The former recursive sink re-resolved
 every child and final root by pathname after one advisory metadata check. Current file,
 nonrecursive-directory, and recursive empty-directory deletion instead acquire every parent
-component no-follow and retain the admitted parent/directory authority. Unix enumeration and
+component as under "Receiving a file" in R-S11c-4d and retain the admitted parent/directory authority. Unix enumeration and
 recursion use directory descriptors plus `fdopendir`/`fstatat(AT_SYMLINK_NOFOLLOW)`/
 `openat(O_NOFOLLOW)`/`unlinkat`; Windows enumeration and recursion use parent-relative no-follow
 NT handles and `FileDispositionInformationEx` POSIX disposition on the exact admitted handle.
-Directory enumeration classifies NTFS junctions and every other reparse point as links rather
-than ordinary directories, so Flutter cannot recursively enumerate their targets. Nested links
-and reparse points are deleted as leaves, a stable link/reparse root is refused,
-observable replacement or uncertain absence is an error, and recursion is capped at 64 levels,
-10,000 directories, and 10,000 total entries. POSIX has no portable unlink-by-open-inode
+Directory enumeration classifies NTFS junctions as links rather than ordinary directories, so
+Flutter cannot recursively enumerate their targets. Other reparse points, such as the directories
+of OneDrive, are ordinary. Nested links and reparse points are deleted as leaves, a stable
+link/reparse root is refused, and observable replacement or uncertain absence is an error.
+Neither the number of entries nor the depth is limited. POSIX has no portable unlink-by-open-inode
 primitive: the final `unlinkat` remains a name operation after immediate retained-parent identity
 revalidation, so a principal already able to mutate that exact parent can still exchange the
 name in that syscall window; it cannot redirect traversal through a substitute or another parent.
@@ -19944,409 +19928,92 @@ PRIOR CROSS-PROCESS/PROCESS-DEATH AND SYSCALL-TRACED DURABILITY
 EVIDENCE RETAINED; CURRENT NATIVE INTEGRATION, INSTALLED AND PHYSICAL POWER-LOSS
 EVIDENCE OPEN.**
 A transfer job has one immutable send or receive role.
-Only receive jobs may write, own receive sidecars, clean them, or commit them; only send jobs may
-read. File-list admission rejects invalid initial indexes and aggregate-size overflow. Confirmation
+Only receive jobs may write, clean up or commit; only send jobs may read. File-list admission
+rejects invalid initial indexes and aggregate-size overflow. Confirmation
 requires the exact job and active file and, for filesystem jobs, a present admitted list entry before
 any action, refuses duplicates, and publishes a resumed stream only
-after the correct source or receive sidecar is opened, its actual length admits the offset, the seek
+after the correct source or part is opened, its actual length admits the offset, the seek
 succeeds, and byte accounting remains representable. Malformed or over-limit zstd input is an
 explicit write failure rather than a successful empty block.
 
-**Receive-artifact authority — Linux opening/finalization components ACCEPTED; installed/platform acceptance OPEN.**
-Unix receive-owned artifacts use retained-descriptor owner, single-link and permission
-admission. `268b8cdd` distinguishes payload privacy from digest/lock integrity;
-`e3e6ec88` reuses the payload and digest validators at the beginning of finalization,
-before file-time changes, digest removal or publication. A visible invalid state
-refuses with `PermissionDenied` without those commit effects. Read-only final-target
-inspection and ordinary consuming cancellation retain their separate policies.
+**Receiving a file — SIMPLE DESIGN IN SOURCE; EVIDENCE BELOW; installed, network-filesystem, macOS,
+Android and Windows runs OPEN.**
+The user's order is that every place the receiving account may write to can receive. The earlier
+layouts (private containers with leases, records and digests) refused FAT, exFAT, NTFS and SMB, and
+every path through a link. They are deleted, with their tests.
 
-At unchanged-product preparation `e6a1ae69`, both new finalization regressions fail
-with 54 other named passes: 20 invalid cases falsely succeed, and two hard-linked
-digest cases fail only after changing file state. Ten valid controls pass. The
-complete test module is identical for correction. All 137 required
-`--file-metadata-tests` cases pass in 34 groups/193 VM seconds. The new
-32-scenario matrix covers 24 permission states and eight hard-link/control states:
-all 22 invalid cases now refuse before commit changes; ten valid cases retain exact
-bytes/inode/mode/mtime and sidecar retirement. Explicit cancellation preserves the
-final target; an extra hard link remains reported as cleanup uncertainty. All 135
-earlier cases, including the 72 opening/resume permission scenarios, remain required
-and pass. Evidence: `.harness-state/verifier-vm/receive-finalization-authority-e21b422a.json`.
-The earlier opening comparisons remain in `receive-file-modes-a0ea097b.json` and
-`receive-private-payload-d6169800.json`. R-S8 requires admission and finalization checks.
+`libs/hbb_common/src/fs/receive.rs` and `fs/folder.rs` now do what an ordinary program does, and
+guard only against another local account that changes names while a privileged receiver works:
 
-These are nonroot Linux library/filesystem observations with staged same-principal
-metadata changes, not concurrent mutation after the last check or a foreign-principal/
-root-service transaction. Installed authorized/refused actors, ACL/non-local-filesystem
-and native other-platform owner/DACL acceptance, application/peer effects, namespace
-races, R-S0/R-F5 and release acceptance remain OPEN.
+1. *The directory* is opened once, component by component. In the path that the user selected, links
+   of root and of the receiving user are followed. A link of another user is followed only to a
+   directory of that user which he can reach himself. In the names that the peer sends, no link is
+   followed. On Windows, a process without administrator rights opens the selected path as the system
+   does, including shares, junctions and mapped drives; one with these rights follows no link.
+2. *The part* `<name>.<key>.rustdesk.part` is created exclusively in this directory and written only
+   through its descriptor. The key is a hash of the name, size and time that the sender states. The
+   name is in front so that a filesystem refuses a character it does not allow before the first byte
+   arrives. A file that the filesystem cannot hold (4 GiB on FAT) is refused then, too.
+3. *Publication* is a synchronization, a rename in the same directory, and the check that the final
+   name is the received file. If not, the transfer reports failure. Whoever can exchange the part's
+   name can, by the same permission, exchange the finished file.
+4. *Resume* takes the part with the same key if nobody else has it open, it has one name, and it
+   belongs to this account or to the one owner that all files there have. The sender compares a hash
+   of the content. Everything else starts over.
+5. *Leftovers.* Failure, cancellation and the deliberate end of a session remove the part. A lost
+   connection, a crash and a pulled stick leave it, so that the transfer can continue. The next
+   transfer into that directory removes parts of an earlier version of the same file, parts older
+   than one day, and the `.rustdesk-receive-…` directories of earlier versions if they hold nothing
+   else and nobody uses them.
+6. *Consent.* Only a confirmation lets a file replace another one. Data that comes without it, also
+   while the question to the user is still open, may create a new file, as from senders before 1.1.10,
+   which announce nothing. If the name is taken, the file is left out and named. The version that a
+   sender claims does not matter. The connection manager now confirms a new file itself; until then an
+   upload of a new file could not be resumed.
 
-**Root receive authority — cross-UID Linux library cases ACCEPTED; installed/namespace acceptance OPEN.**
-`dd3ccbd9` adds an opt-in native Cargo target driven by the canonical VM lane.
-It calls the production `TransferJob` API as UID 0, then runs 16 joined UID/GID 4001
-actors with cleared supplementary groups, zero capabilities, no-new-privileges and
-no inherited fixture descriptors. Privileged kernel-read/write controls prove that
-foreign-owned artifact refusals come from receiver admission, rather than ordinary
-root I/O being denied. The same artifact covers authorized fresh/resumed writes,
-foreign-owned final inspection/overwrite, foreign lease/data/digest refusal,
-read-shared payload and writable-digest refusal, data/digest replacement and
-cancellation uncertainty, and retained-parent publication after an actor replaces
-the parent name with a symlink. All 12 cases pass; private root payloads remain
-unreadable/unwritable to the actor and refused/replacement objects are preserved.
+Missing permissions, owners, locks, directory synchronization and times are no reason to refuse. The
+file gets the permissions of any new file of this user, as with `cp` and as in the original; the
+earlier layouts forced 0600. Two transfers of one file at the same time both arrive, and the last one
+stays. Creating, renaming and removing in the file manager use the same rule for links. Where a
+filesystem cannot rename without replacing (NFS, many FUSE mounts), a file that is there already is
+still refused, but in two steps. On Windows, removal and rename also work on FAT and on shares.
 
-All 137 existing nonroot tests also pass in the 214-second VM transaction. Production
-Rust, dependencies/lockfile and requirements are unchanged; the shared unit artifact
-still equals `43a33b95…`. The new root driver artifact is `952ec5ed…`. The first run
-is retained as a rejected fixture attempt: the guest umask masked the intended unsafe
-mode, so that control never existed. Fixture creation now sets and verifies its own
-new file descriptor's exact mode. Evidence: `.harness-state/verifier-vm/receive-root-principals-b52ed4ae.json`.
+*Still refused.* A privileged Windows process and a path through a junction or symbolic link: other
+accounts can usually change these, because directories inherit that permission. On Unix, another
+user's link to a directory that is not his, or that he cannot reach. In both cases the real path works.
 
-This exercises actual UID separation through the library API inside the disposable
-VM; no installed service, authenticated peer, GUI or service credential action ran.
-Concurrent changes after the final namespace check, private staging-layout/locking
-replacement, ACL/non-local filesystems, other platforms, R-S0/R-F5 and release
-acceptance remain OPEN. The native cases provide controls for that next correction;
-they do not establish immunity to the remaining namespace race.
+*Evidence.* With `scripts/fast` (Rust 1.75, one unprivileged account, no VM) the main crate compiles for
+Linux with and without Flutter, Windows and Android. All `fs::` tests of `hbb_common` pass, among them a
+folder of 10,101 files with 200 levels, a folder with nine kinds of failure, resume after a lost
+connection, exchanged and planted parts, links, and data without a confirmation. So do the viewer, connection-manager and server
+tests.
+Not run yet: the root receiver against another account and the FAT volumes
+(`libs/hbb_common/tests/receive_authority.rs`, `--file-metadata-tests` in the VM), the replay between
+real processes (`--cm-file-replay`), and anything on NTFS, SMB, NFS, macOS, Android or Windows.
+**Folders of any size, and files that cannot be transferred — SOURCE; evidence as above.**
+A folder with more than 10,000 entries or 64 levels could not be listed, sent, received or emptied, and
+one file that was unreadable, locked, growing, or not allowed by its name ended the whole transfer. On
+the viewer, a local error such as a full disk even closed the connection.
 
-**Receive namespace — protected-parent lifecycle checkpoint accepted; shared-parent layout OPEN.**
-**Creation-time substitution — reproduced, OPEN/STOP-SHIP.** At `2eba3a32`,
-TUF `Z8ZchYadlO` passes the prior 43 native cases but fails both new mkdir-to-open
-cases. A UID4001 actor substitutes an unrelated root-owned mode0700 directory
-after successful mkdirat. The root receiver adopts it, creates or extends its
-mode0600 `identity` file to 50 bytes, confirms admission and reports cleanup success.
-The actor's direct private reads/writes remain denied; the original final survives.
-All 45 observations/22 actors join before the failing verdict. Evidence and cleanup:
-`receive-setup-substitution-2eba3a32.json`. This demonstrates unauthorized marker
-mutation through root library admission; installed execution and broader exploit
-effects are unproved. Creation/recovery must establish exact namespace authority
-while preserving full filesystem access, resume and replacement safety.
+- The only limit of a list is the message that carries it: 31 MiB, about 325,000 files with names of
+  60 characters. The session frame bounds what a hostile peer can send.
+- A listing shows sockets, pipes, entries that cannot be examined, and names that are not valid
+  Unicode. They do not end it.
+- A file that the sender cannot read, or that became shorter, is reported with
+  `FileTransferError.transfer_continues`, and the job goes on. A growing file is sent up to the size that
+  was listed. What is not in the list at all (sockets, unreadable folders, names that are not valid
+  Unicode) is reported the same way.
+- A file that the receiver cannot save (name, permission, size, or an error while writing) is skipped,
+  or its remaining blocks are ignored. A full or read-only disk ends the job, because the other files
+  would fail, too.
+- The job then ends with an error that names what was not transferred. The other files are in place.
+  A job of one file ends with its error, as before.
+- An error of one download ends that job, not the connection. A finished upload or deletion is no
+  longer reported as "unknown receive-write job".
 
-`bc81bb84` extends that native driver with three syscall-entry cases. A root
-receiver uses the unchanged production `TransferJob` API; a separate UID/GID 4001
-actor, with zero capabilities, no-new-privileges and no inherited fixture
-file descriptors, replaces the source entry after the last receiver check.
-The controller observes syscall information and memory without changing
-arguments, registers, return values or production source. It runs on one
-blocking thread, follows child threads, and joins every tracee and actor.
+An older peer ends the job at the first such file.
 
-All twelve earlier cases pass. Each new case fails its safety oracle: payload
-rename publishes the actor-owned replacement and reports success; digest unlink
-removes the replacement before reporting uncertainty; lease unlink does the same
-after publishing the valid payload. All three actual syscalls return zero.
-The original root-owned objects remain private under the actor-renamed entry.
-The driver completes all fifteen observations/nineteen actors and retires its
-fixtures, then fails with `0/3 safe`. The canonical `--file-metadata-tests`
-lane requires these cases to pass and correctly failed on that baseline.
-No new unit-suite pass is claimed: that failure path does not export its unit
-logs or outer success receipt. The first attempt is rejected compile evidence
-(missing Rust 2018 `TryFrom` import), not a behavioral run. Both disposable VMs
-and RAM workspaces are joined and retired. Evidence:
-`.harness-state/verifier-vm/receive-namespace-window-d6cee89c.json`.
-
-**Specifically resumed by the user; Linux library checkpoint accepted.**
-The user answered "Resume this file-receive fix" on October 30. The old
-`263bbb965d97c3113658b6cf0e3c2d330568ffa7` stash remains preserved; its draft is
-rebased and revised in `6e938933`/`83463c45`.
-Linux receive artifacts now live in private effective-owner directories, with
-NSS-derived protected coordination, retained destination/staging descriptors,
-per-file leases and cross-process namespace-generation exclusion. Publication
-syncs both affected directories. Missing staging authority remains an error.
-
-At `1b46d528`, TUF `v1Yicpqclj` passes all **140 focused tests** and **19 native
-root/UID-4001 scenarios with 20 joined actors** in 202.634 VM seconds. Each of
-the three actual syscall-entry replacement attempts is denied by the kernel;
-authorized publication and retirement succeed with exact bytes/mode/mtime.
-Moving the complete private container cannot admit a competing generation,
-and the retained original claim finishes without modifying the replacement.
-Ordinary fresh/resumed writes, calibrated foreign-artifact/mode refusals,
-cancellation, parent replacement, process-death resume, independent file claims
-and maximum-length native filenames retain their named controls. The first
-candidate compiled but stopped at an obsolete directory-count fixture; its
-failure and the corrected runs are retained in the audit and raw VM logs.
-
-**Enrollment crash recovery (`1b46d528`).** Setup publishes protected preparing
-intent before creating a staging container and uses one recoverable temporary
-record per destination. Recovery completes only private identity-marker prefixes;
-unexpected contents are refused unchanged. At unchanged-product baseline
-`2bf1fdde`, three real SIGKILL/restart cases each leave two containers, and the
-record-publication case also leaves a temporary record. The identical observers
-now finish with one container, no added temporary record and exact output. The
-eight setup controls cover missing/empty/partial/complete markers and wrong,
-unrelated, symlinked and read-shared contents. This establishes process-death
-recovery at the three selected boundaries, not physical power-loss durability.
-
-**Completed-destination lifecycle — protected-directory checkpoint; full layout OPEN/STOP-SHIP.**
-At unchanged product `fe9c5667`, TUF `x3PR4RTdN0`, the nineteen earlier native
-scenarios still pass, but all three new lifecycle cases fail. After a completed
-transfer, hidden-file listing exposes the internal staging directory. After the
-received file is deleted, both production empty-directory removal APIs fail with
-`ENOTEMPTY`. Thirty-two completed transfers to retained distinct destinations add
-64 coordinator files / 131,072 allocated bytes. Fixtures and child processes retire
-before the failing verdict. This is production-library behavior; the installed UI
-did not run. The retained staging design must change before full receive acceptance:
-completed destinations must support ordinary listing/deletion, and coordination
-must track live/resumable work rather than completed destination history. Preserve
-the accepted race/crash controls and full authorized access across mounts; hiding
-the directory or unlinking it from an attacker-mutable parent is not a correction.
-
-`1907f250` / `8353da7f` retire an empty receive container and its protected
-record under the enrollment gate after the last generation owner releases it,
-only when the retained destination parent is protected from other users. Saved
-partials and live claims preserve their namespaces. Retirement intent uses a
-non-replacing rename of the existing record, followed by directory synchronization;
-recovery repeats that barrier before destructive cleanup. This replaces the first
-candidate's record rewrite, which caused EFBIG during cleanup under an existing
-three-byte file-size limit. Replacement objects and lost parent protection refuse.
-
-At `47d36d7e`, TUF `MQFP7oQdzo`, the canonical `--file-metadata-tests` command
-exits zero: **156 library tests in 39 groups and 32 native root/UID-4001 cases
-with 20 joined actors pass**. The three original lifecycle observers now pass:
-hidden and ordinary listings contain only the received file, both empty-directory
-removal APIs succeed, and 32 retained completed destinations add zero records,
-locks or allocated coordination bytes. The prior 21 authority/crash cases and
-four filesystem-full controls retain their passes. Cleanup after the real partial
-write succeeds while the three-byte limit remains active. Four existing neighboring
-tests join the profile; old leftover-directory counts and stale harness inventories
-are corrected without weakening content, ownership or failure checks.
-
-Four real SIGKILL cases now cover successful retirement-intent rename, identity
-unlink, container removal and record unlink. Every traced child is joined before
-a fresh receiver recovers. The exact published inode, bytes, ownership, permissions,
-link count and mtime survive, and coordination returns to its pre-case inventory.
-These complement five constructed recovery/refusal states; they prove process-death
-recovery on the tested Linux filesystem, not physical power-loss durability.
-The shared mutable-parent/mount-root layout still retains containers and records,
-while all four full-application resume tests pass at `fbcfa5b8` / `1epyE9D598`
-after this change. The admission corrections are recorded below; complete
-viewer/CM/installed acceptance remains OPEN.
-ACL/non-local filesystems, coordinator exhaustion, physical power loss and other
-platforms remain OPEN. No cleanup exception is accepted. The audit retains the
-failed attempts, exact artifacts, raw logs and joined RAM/listener cleanup.
-
-**Read-only destination inspection — Linux correction accepted.** `9d6bcbb8`
-does not create staging when the retained destination has no coordination state.
-The enrollment gate excludes writers through the no-follow final-file open;
-existing records and preparation/generation remnants retain ordinary lease
-admission, recovery, saved-partial validation and explicit retirement. At baseline
-`f90e03cf` / `0zQlULqVIi`, all eight ordinary/resume, absent/existing cases fail:
-mode-0777 directories gain residue, and readable mode-0555 directories return
-EACCES with coordination residue. The unchanged regression now passes without
-changing final bytes/metadata, parent modes or either directory inventory.
-TUF `T2xAoQUQ4K` passes all 48 focused tests; the canonical run above retains
-all crash, concurrent-authority and disk-full controls. Fixtures create staging
-through explicit write admission. Shared-parent write cleanup remains OPEN.
-
-**Refused initial write enrollment — Linux correction accepted; later stages OPEN.**
-At unchanged product `729bebe0`, TUF `FzrnRFqFOi`, sixteen attempts across eight
-read-only tmpfs destinations returned EROFS but retained sixteen coordination files /
-32,768 allocated bytes. `316cb5d5` explicitly retires unused generation membership
-after failed namespace admission. A newly published preparing record is retained
-by descriptor and removed only after failed mkdir and observed entry absence;
-prior intent, partial setup and other live owners remain protected. Cleanup errors
-are returned alongside the primary failure. The same last-owner operation serves
-normal retirement; no read-only preflight or destination cleanup shortcut is added.
-
-At `dba19678`, TUF `IG2hPib9Me`, the unchanged root observer now records zero
-retained entries and zero coordination bytes after every rejected attempt. Original
-files, counters and destination entries remain unchanged; writable retries complete
-all eight transfers with exact output and full coordination cleanup. All **157
-library tests / 39 groups and 33 native receive cases / 20 actors pass**. The new
-ordinary-user test covers EACCES with fresh/prior intent and refusal while an old
-generation is active, followed by exact successful retries. Existing crash,
-partial-setup, disk-full and replacement controls retain their passes. The first
-candidate's test-only compile error and exact artifacts/cleanup are retained in
-the audit. The inode and descriptor handoff evidence follows; shared-parent/mount-root
-layout, non-local filesystems and installed acceptance remain OPEN.
-
-**Namespace-to-lease enrollment — inode-pressure correction accepted.** At test-only
-`7b6280da`, TUF `fx9VTUKTgw`, bounded tmpfs inode limits reproduce two later leaks:
-failed per-file-directory creation retains the empty container and one record;
-failed lease creation retains the per-file directory and two coordination entries.
-Each retains 4,096 coordination bytes after both attempts. Payload/digest creation
-failures already clean up. Originals and counters survive every case.
-
-`8f725796` retains namespace cleanup ownership through per-file admission and
-constructs the exclusive lease owner before fallible preparation. Failed admission
-retires only empty private directories; failed preparation explicitly retires its
-owned lease. Normal and failed paths share identity checks, last-owner exclusion
-and directory barriers. Saved artifacts, malformed objects and other live leases
-remain protected; cleanup errors accompany the primary failure.
-
-The unchanged root driver at TUF `zrWxyYlVEj` now passes all four inode limits /
-eight attempts with zero residue and exact free-inode restoration before capacity
-is increased. All four subsequent transfers complete exactly. **157 library tests /
-39 groups and 37 native cases / 20 actors pass**; the existing malformed-preparation
-test additionally proves its own lease retires while a competing live lease remains.
-Both VMs, children, fixtures and bounded RAM workspaces retire with zero host-listener
-deltas. Exact artifacts, failing comparison and cleanup are in the audit. The
-descriptor-pressure cases below extend this Linux library acceptance; actual
-synchronization-failure coverage at the admission handoff remains OPEN.
-
-**Descriptor-pressure admission — six Linux cases accepted; product unchanged.**
-At test-only `e424d8ea`, TUF `W9z03m71BV`, the real per-file directory open,
-parent-descriptor duplication and lease-file open each return kernel `EMFILE`.
-The exact disposable receiver's soft limit is lowered from 128 to 4 after proving
-descriptors 0–3 occupied; its hard limit stays 128. In three cases capacity returns
-at syscall exit; all staging and coordination state retires. In three others the
-limit remains through admission failure and cleanup: both errors are returned,
-one record and generation marker remain with an empty per-file directory, and
-no false completion is reported. All six preserve originals/counters, restore the
-receiver's descriptor count from 10 to 10, and complete exact fresh transfers with
-restored coordination inventory after capacity returns.
-
-The canonical run passes **157 library tests / 39 groups and 43 native cases /
-20 actors**. The library artifact remains byte-identical to `8f725796`. Two rejected
-fixture attempts and their corrections, exact artifacts, primary references and
-joined RAM/listener cleanup are retained in the audit. This establishes the named
-admission/failure/retry boundaries, not installed-peer outcomes, automatic recovery
-of every abandoned marker, general resource-pressure immunity or release readiness.
-The next substantive correction remains protected staging and exact retirement in
-shared destination parents and mount roots, under the existing full-filesystem and
-cleanup requirements; no persistent-directory exception is accepted.
-
-**Replacement prerequisite — native mount/object observations.** The guest-only
-probe at `44030710`, TUF `O0tIK6FXlb`, exercises ext4, tmpfs, a bind alias and
-default overlayfs under root and UID 4001 on Linux 6.1.0-50. Same-mount publication
-succeeds; separate tmpfs and writable/read-only bind aliases return `EXDEV` with
-source bytes preserved. Ext4/bind and overlay reuse an inode within the bounded
-experiment; several replacements also have the original birth timestamp. Those
-metadata fields therefore cannot establish durable destination identity. Opaque
-handles distinguish the observed ext4 generations and exist on tmpfs, but default
-overlayfs returns `EOPNOTSUPP`. UID 4001 writes its owned destination while anchor
-creation in the root-owned parent returns `EACCES`. This excludes home-only staging,
-inode/birth-time identity and a universal handle requirement as complete solutions.
-Root reopens the supported handles; UID 4001 receives `EPERM`. All fourteen
-primitive observations finish with joined children and retired mounts/fixtures.
-The audit retains the first attempt's descriptor correction. No complete
-shared-parent product design is accepted. The protected-parent correction above
-passes the three lifecycle cases; shared-parent cleanup remains OPEN.
-Next resolve same-mount protected placement and resumable destination identity
-together, including these ordinary-user and unsupported-handle cases, before
-replacing the retained per-destination layout. Existing receive oracles remain binding.
-
-**Final-container retirement — primitive checkpoint; layout still OPEN.** At
-`e8d3123d`, TUF `ewqpXFgR8j`, the guest-only experiment completes 23 observations,
-including nine new removal/authority controls. UID 4001 can rename/remove root-owned
-empty directories in a writable nonsticky parent or its own sticky parent, even
-while root holds an exclusive directory flock. Root-owned protected/sticky parents
-refuse both operations. After an ordered substitution, root `rmdir` removes the
-replacement empty directory and leaves the retained original linked; regular,
-symlink and nonempty replacements survive. Empty-path and dot removal return
-`EINVAL`; an unlinked directory descriptor cannot create new children (`ENOENT`).
-These observations rule out treating successful named removal as exact retirement.
-
-The actor's empty-directory removal control establishes ordinary DAC authority in
-this fixture only. Linux SELinux has distinct rename and rmdir permission checks;
-that source-reviewed distinction prevents generalizing the control into authority
-to remove replacements. No SELinux policy scenario or new product escalation was
-executed. Timed delegations also do not provide indefinite namespace ownership.
-The audit retains primary references. No cleanup exception or product change is
-accepted. The nineteen existing authority/crash cases and twenty actors retain
-their outcomes; all three lifecycle cases still fail, with zero added locks but
-31 retained records / 126,976 allocated bytes. The command exits one; no complete
-unit-suite acceptance receipt is exported. Raw receipt:
-`hbb-common-fs-run.ewqpXFgR8j.serial.log`. QEMU and bounded RAM scratch retire,
-all four host listener deltas are zero, and diagnostic scratch is removed after
-evidence verification. The next layout must resolve protected publication and
-exact retirement across the already-observed mount/principal cases; a public
-empty-container deletion is not a substitute.
-
-**Shared mount-root placement — native prerequisite; design remains OPEN.** At
-`ca323a35`, TUF `krOdmzaMOJ`, the primitive experiment completes 25 observations.
-Both root and UID 4002 can write legitimate output in a UID-4001-owned writable
-bind-mount root. UID 4001 can rename their private containers within that root,
-but cannot read them or move them to another parent; exact private bytes survive.
-Its own-directory cross-parent control succeeds. Publication from each receiver's
-protected location outside the bind mount returns `EXDEV`, despite equal devices.
-These observations distinguish directory movement authority and demonstrate the
-remaining protected-placement problem; they do not implement a replacement layout.
-
-A proposed exception would allow one persistent private staging directory per
-effective OS user and shared mount root lacking a protected parent, while retiring
-completed data and per-destination records. Ordinary destination folders, full
-filesystem reach and the existing race protections would remain required. This
-would change the cleanup acceptance condition above; no exception is accepted or
-implemented. Continue the authorized design work under the existing requirements;
-the historical proposal is not a permission barrier to that work. At that earlier
-source, the nineteen authority/crash cases and twenty actors retained their outcomes;
-all three lifecycle cases failed with 31 retained records / 126,976 allocated bytes.
-Its serial also exports the accepted retirement-sync retry observation. That command exited one
-without a complete unit-suite acceptance receipt. Raw evidence and joined cleanup
-are recorded in the audit;
-
-**Protected staging through a bind mount — privileged primitive accepted; layout OPEN.**
-At `e929feab`, TUF `yvY8C7QqzY`, the existing shared-mount experiment now decodes
-the protected staging directory's opaque handle using the destination mount.
-On the tested ext4/Linux 6.1 mount, root obtains the same directory inode in that
-mount view and replaces the final file with the exact staged inode; both directory
-syncs succeed. The retained old final preserves its bytes with zero links.
-UID 4002 receives EPERM and preserves both files. Both principals' ordinary writes
-still succeed, and the original cross-mount rename still returns EXDEV.
-All 25 primitive observations, 157 library tests and 43 native receive cases pass;
-product and library/native-driver artifacts are unchanged. This removes the bind
-alias obstacle for this privileged, handle-capable case only. Ordinary users,
-unsupported filesystems, protected placement, durable resume identity and complete
-shared-parent retirement still require a coherent design. Do not make export
-handles a universal prerequisite or accept persistent residue. Exact source,
-primary references, raw evidence and joined cleanup are retained in the audit.
-
-**Explicit fresh receive (`df25069a` / `ddab13c9`) — Linux library accepted; application OPEN.**
-At unchanged-product baseline `8eca613c`, all eight saved-partial cases fail with
-EEXIST after successful zero-offset confirmation; four absent-partial controls pass.
-Both confirmation directions, matching/nonmatching metadata and absent/present
-prior finals are covered. Linux fresh confirmation now owns one destination lease
-through saved-artifact validation, exact private-namespace retirement and its
-durability barrier, old-handle closure and exclusive new-pair creation. The job
-retains the new stream/claim before its first block. Raw writes without explicit
-confirmation still refuse occupied artifacts. Active receive state cannot be reset;
-failed/interrupted preparation prevents job reuse. Other-platform behavior is unchanged.
-
-At exact final product `ddab13c9`, TUF `JbC6jf3LD9` passes all **44 focused tests**:
-the twelve unchanged restart scenarios now succeed, ten active-owner/shared/linked/
-malformed-artifact controls refuse without changing saved state or prior output,
-and the existing unconfirmed-write collision test passes. The root/UID-4001 run
-`qRipXM9q1J` preserves all nineteen authority/crash scenarios, twenty joined actors
-and four filesystem-full controls. Digest exhaustion now occurs before confirmation,
-where setup moved; refusal, cleanup and later recovery still pass. Its three known
-completed-layout cases fail unchanged, so the canonical metadata command exits one.
-The audit retains exact source/artifact/raw identities and joined bounded-RAM cleanup.
-Full application/CM scheduling, interrupted fresh-confirmation integration, other
-platforms and installed/release acceptance remain OPEN. The user-authorized receive
-resumption includes necessary full-parent/viewer verification; staging acceptance
-still requires correction without a cleanup exception.
-
-At `6a2ef48e`, TUF `JDWctIBQpW` passes all **45 focused tests** without another
-product change. Eight fresh-confirmation interruption cases cover both confirmation
-directions, explicit cancellation and owner drop, at native namespace enrollment
-and the old-pair retirement barrier. A held directory fsync remains on a worker;
-TCP ping/pong takes 94–143 microseconds. A cancelled collection wait preserves the
-owner and charged permit. Explicit cancellation excludes checkpoint metadata and
-returns neither job nor confirmation; owner drop retains drain responsibility.
-After native completion, all permits return, receive artifacts/handles retire,
-the previous final remains exact and destination-lease reacquisition succeeds.
-The observer continues original syscalls without changing arguments/results.
-These are Linux library observations, not generic file-job cancellation, full
-application/CM or installed acceptance. QEMU and bounded RAM scratch retire; all
-four listener deltas are zero. Exact raw and artifact identities are in the audit.
-
-**Receive metadata setup recovery (`18836642`) — Linux library accepted.**
-At unchanged-product baseline `5b831c60`, two root SIGKILL cases interrupt setup
-after successful payload fsync, with and without an earlier saved partial. Both
-leave an empty published digest: resume inspection and fresh restart fail parsing
-it, while the prior final remains intact. Metadata now writes and synchronizes
-under one private temporary name, then publishes by non-replacing atomic rename
-and directory synchronization. Only an exclusive per-file lease may retire an
-interrupted private, single-link regular temporary. Existing malformed published
-digests remain refused unchanged; this does not migrate already-corrupt metadata.
-
-TUF `d2O6NpGVMW` passes all **46 focused tests**, including seven temporary-file
-recovery/refusal cases and the prior restart/cancellation controls. On the same
-product, `n3m2DzsqZW` passes both unchanged root crash/recovery cases, all nineteen
-prior authority/crash scenarios and four filesystem-full controls, with twenty
-joined actors. All three known layout cases still fail with 31 retained records /
-126,976 allocated bytes and zero added locks; the canonical metadata command exits
-one. Raw identities and joined RAM/diagnostic cleanup are in the audit. Physical
-power-loss durability, full application/CM, installed and other-platform acceptance
-remain OPEN. Necessary full-parent receive verification is resumed;
+The resume runs below were made with the earlier layouts, whose leases and digest files they mention.
 
 **Resume content binding — library correction accepted; caller acceptance OPEN/STOP-SHIP.**
 Baseline `640a9680`, TUF `ZoWbc47wT7`, accepts staged `abc` against source `XYZdef`
@@ -20431,7 +20098,7 @@ caller shutdown and complete CM flows still need bounded lifetime and slow-stora
 evidence. Library refusal preservation does not prove full application
 retry or final retirement. The live-thread checkpoint below covers completion across
 the inactivity window and joined shutdown during active hashing; stalled-storage/reconnect validation
-and the independently reproduced staging-layout lifecycle correction remain required.
+remains required.
 
 **Resume application checkpoint — Linux live completion and shutdown; broader flow OPEN.**
 At `fbcfa5b8`, TUF `1epyE9D598`, the full Linux application library
@@ -20475,14 +20142,13 @@ QEMU and bounded RAM scratch retire, and all four listener deltas are zero.
 Two tests execute refusal handlers; two execute the production connection loop
 and thread owner against a controlled peer with a test UI. Neither live scenario
 executes a controlled-side CM IPC transaction. Stalled storage, explicit job cancel,
-reconnect, installed/root-service behavior, shared-parent/mount-root staging cleanup, other platforms
+reconnect, installed/root-service behavior, other platforms
 and release acceptance remain OPEN. The audit retains failed builds, environment
 failures and exact raw/cleanup identities.
 
 The earlier 64.668-second library preparation motivated this live test; exceeding
 30 seconds alone does not establish a disconnect when keepalives continue.
-Slow/stalled-storage and complete-peer resume acceptance, together with the
-shared-parent/mount-root staging-layout lifecycle failures, remain OPEN/STOP-SHIP.
+Slow/stalled-storage and complete-peer resume acceptance remain OPEN/STOP-SHIP.
 
 **Concurrent source mutation — resumed-content correction accepted in the library.** At
 `652c83c3`, TUF `eDljAufR5T` extends the existing paired-file regression without
@@ -20514,136 +20180,6 @@ preparation read, not an atomic snapshot against arbitrary concurrent writers.
 Fresh-transfer mutation, preparation-time source consistency, slow-source/app/CM
 integration, installed and other-platform acceptance remain OPEN. The audit retains
 artifact/raw identities and joined RAM/diagnostic cleanup.
-
-**Generation-lock retirement (`edddaf7b`) — component accepted.** Completed claims
-release their shared membership under the private enrollment gate. Only exclusive
-ownership permits exact lock-name removal and synchronization; live owners retain
-the name, and retries through unlinked old descriptors cannot delete a replacement.
-Two real-file cases pass under UID 1000, covering independent claims, completed
-objects kept alive, fresh generations, stale retries, removal refusal, exclusion
-release and successful cleanup retry. TUF `fo9e1BpNpc` preserves all nineteen earlier
-native scenarios/twenty actors. Thirty-two completed destinations add zero generation
-locks, but still add 31 directory records / 126,976 allocated bytes; an earlier
-lookup key was reused. The unchanged three overall lifecycle oracles still fail.
-The audit retains the failing baseline and exact candidate receipts; the failure
-path does not export a new complete unit-suite acceptance receipt.
-
-**Filesystem exhaustion (`7cf00a08`) — four native library cases accepted.** TUF
-`XCJsv92Ll1` exercises the root receiver on a real 64-KiB tmpfs with zero or one
-free page. An 8-KiB block returns ENOSPC after writing exactly zero or 4 KiB;
-progress counters stay unchanged, finalization refuses and the prior final's
-identity/bytes survive. Per-file retirement succeeds before the filler is removed.
-After space returns, a fresh job reacquires the same destination and publishes
-exact bytes. Identity enrollment and resume-digest setup also refuse ENOSPC,
-preserve counters and the prior final, leave no per-file artifacts, and recover
-after capacity returns. A fresh owner retry while still full retains the same
-preparing identity/bytes and coordination inventory. All four mounts/fixtures
-retire before their receipts. This extends the two write cases at `9f47d5b0`
-alongside the existing RLIMIT_FSIZE/EFBIG evidence; product code is unchanged.
-All nineteen prior authority/crash cases and twenty
-actors retain their outcomes. The three layout regressions still fail, so the
-canonical command exits one. Exact source/artifact/raw identities and joined
-cleanup are retained in the audit. Coordinator-filesystem/inode exhaustion,
-quota/device writeback/power-loss faults, installed callers and other platforms
-remain OPEN.
-
-**Retirement sync retry (`6835e68f`) — component accepted.** An already-unlinked
-per-file directory still requires synchronization of its retained containing
-directory before lease retirement can succeed. Baseline `9a60b101` reports success
-on retry despite a persistent kernel-reported sync failure; the unchanged test now
-retains failure, preserves a successor using the old child name, and recovers after
-restoring the sync-capable descriptor. Exact successor and published bytes remain.
-TUF `CVWwb8XCqe` passes all 41 focused tests in 39 groups. This O_PATH/EBADF fixture
-tests real namespace operations and error propagation, not hardware writeback or
-power-loss recovery. The audit retains source/artifact identities and the success
-log's namespace-detail omission; its export filter is corrected afterward. The
-three completed-destination layout failures and installed acceptance remain OPEN.
-
-Successful per-file retirement also removes the final generation lock. Interrupted
-or failed admission before lease construction can still leave a lock for recovery.
-The protected-parent correction above retires empty completed namespaces and
-records. Shared mutable destinations still retain a container, identity file and
-record; saved resumable work also retains its namespace. Broader crash/fault
-boundaries, long-term coordination retention/cleanup, remount/filesystem identity,
-ACL/non-local filesystems, other platforms, installed/authenticated-peer
-integration, physical power-loss durability, R-S0/R-F5 and release acceptance
-remain OPEN. The filesystem-ID hash is a lookup key, not a portable durable
-identity guarantee. This checkpoint closes the three reproduced Linux library
-windows; it does not close the complete receive requirement.
-
-**Native receive-path identity — Linux file transactions ACCEPTED; caller/platform acceptance OPEN.**
-`c1df5d00` preserves native bytes when appending receive staging suffixes.
-`e8bb5a19` keeps a native `PathBuf` through digest admission, blocking destination/resume
-inspection and its result; the read-only inspector accepts native paths directly.
-The viewer converts only the dialog label to text. Confirmation still addresses the
-owning session/job/file, and never reparses that label as a filesystem destination.
-This removes empty-string fallback from both staging and inspection address selection.
-
-`receive-native-path-1eb71c10.json` retains the eight write/resume comparisons: the old
-helper reported success with wrong destination/cwd effects on four non-UTF-8 cases;
-UTF-8 controls passed. `receive-inspection-path-746ef804.json` retains eight inspection
-comparisons. At unchanged-product baseline `d2b70906`, both new tests fail with 50
-other named passes: non-UTF-8 existing-file inspection refuses, while resume inspection
-accepts unrelated cwd partial metadata and commits the incoming cache. Inspected file
-identities and bytes are preserved, and UTF-8 controls pass. The identical test block returns exact
-native paths and expected metadata, commits the cache after successful inspection,
-preserves destination/partial/digest identities and bytes, and retires the lease in all
-eight cases. That exact-source comparison passes 133 selected cases in 34 groups/203 VM seconds,
-including all 131 preceding tests. The four path tests cover sixteen scenarios in joined
-children of the same source-bound artifact with private working directories. Writes use
-`TransferJob::write`/`finalize_write`; inspection uses `inspect_receive_digest`; the
-standalone resume cases use production `ReceiveWriteClaim`.
-
-This is nonroot Linux library/filesystem evidence. The viewer label/type change is
-source-reviewed only; full-parent execution stays open. CM source and unfinished receive
-helpers are unchanged. No GUI/FFI or installed privileged-service reachability is
-established, and non-UTF-8 wire names are not enabled. Application/peer, installed/wrong-
-principal and other-platform acceptance, component-length limits, namespace races,
-physical durability, R-S0/R-F5 and release acceptance remain OPEN.
-
-**Default send enumeration — Linux library A/B ACCEPTED; application/platform evidence OPEN.**
-`TransferJob::new_read`, used by viewer local SendFiles/AddJob, now selects the existing
-finite standard budget before collecting or publishing its file list: 10,000 scanned entries,
-10,000 directories, depth 64 and a 16-MiB serialized-size estimate. The old convenience
-constructor selected unlimited enumeration even though controlled/CM sends were bounded.
-At `35fdf3f0`, two real-filesystem tests failed because 10,001 files and depth 65 were admitted;
-the exact 10,000-entry/depth-64 controls and 162 other executed cases passed. The baseline
-receipt is `.harness-state/verifier-vm/send-budget-baseline-35fdf3f0.json`.
-Correction `f1bdad44` changes only that budget argument; the complete test module is identical.
-At `ce8cb2c1`, all **177 focused Linux tests passed in 179 VM seconds**, including 125 filesystem
-cases and both new boundary/refusal/content-preservation/retry regressions. Executed library
-artifact SHA-256 `b7917eec75236622c61c7abf2f6841cc075a5eba6c8393bdd9e1c044ab04d7a7`
-remained unchanged before, between and after execution. The filesystem lane now excludes the
-unrelated unfinished DNS diagnostic; its implementation and OPEN status are unchanged.
-`.harness-state/verifier-vm/send-budget-accepted-ce8cb2c1.json` binds the A/B sources, artifacts,
-raw results, matching controls/endpoints, unchanged resource limits and joined RAM/VM cleanup.
-It references the retained admission refusal and interrupted retry; neither is a passing run.
-Application/caller/UI/peer integration, other platforms, installed/release acceptance and
-whole-application aggregate resource bounds remain OPEN.
-
-**Default local enumeration — Linux library A/B ACCEPTED; application/platform evidence OPEN.**
-`read_dir`, `get_recursive_files` and `get_empty_dirs_recursive` now use the standard
-10,000-entry/10,000-directory, depth-64 and 16-MiB estimated serialized-size budget before
-returning a list. Source `63410c67` removes the unlimited-budget constructor and both private
-unlimited recursive wrappers. Local Flutter listing and pre-removal enumeration use these APIs;
-explicit-budget callers retain their behavior. At `19ab1bfe`, all five new real-filesystem
-regressions failed because the defaults admitted entry 10,001, including an excluded hidden
-entry, or depth 65. Exact 10,000-entry/depth-64 controls passed before those failures.
-The bounded failure tail retains 125 filesystem and 20 other passes; two earlier group summaries
-are absent. `.harness-state/verifier-vm/local-enumeration-baseline-19ab1bfe.json` retains the
-artifact-start digest, raw results, controls, limits and joined cleanup; no after digest was
-exported on failure. The complete test module is unchanged for the correction.
-At `ac0cff0e`, all **182 focused Linux tests passed in 214 VM seconds**, including 130
-filesystem cases and all five new entry/depth boundary, refusal, preserved-content and retry
-regressions. Executed library artifact SHA-256
-`42c1e06fb138ccecd118a0ab532c7f6892f52ac84c11a82fcb93cefbae3dcb48`
-remained unchanged before, between and after execution.
-`.harness-state/verifier-vm/local-enumeration-accepted-ac0cff0e.json` binds the baseline,
-source/artifact/raw results, matching controls/endpoints, unchanged resource limits and joined
-RAM/VM cleanup. It references the historical admission refusals without crediting them as runs.
-The exported-function error component is covered below. Caller/UI/peer, installed/platform/
-release evidence, filesystem I/O deadlines/cancellation and application-wide aggregate
-resource limits remain OPEN.
 
 **File listing request admission — Dart owner-state A/B ACCEPTED; native drain/aggregate/UI integration OPEN.**
 `FileFetcher` uses one exact-owner registry for its shared request limit (default 64),
@@ -21020,7 +20556,7 @@ three actual exported-function tests (0.26 seconds). Two unchanged earlier funct
 from `419f04b0` execute with the same current filesystem/JSON helpers. Missing, non-directory,
 permission-denied and 10,001-entry inputs reproduce eight earlier empty successes versus
 the exact native errors now; removing the owned excess entry permits exact 10,000-entry
-recovery. Empty/hidden success shapes and payload bytes are preserved. This is a controlled
+recovery (that limit no longer exists). Empty/hidden success shapes and payload bytes are preserved. This is a controlled
 earlier-function comparison in one artifact, not a historical whole-application A/B.
 Artifact SHA-256 `1a1d3440b0cce6ebf6f295b555b9925317ef05f8824cf3818dc2b92555ed2873`
 is stable before/after; fresh generated bridges are read-only and unchanged. The fixed
@@ -21061,28 +20597,6 @@ canonical command are in the audit entry “native file-browser link and filenam
 transport”. No product correction was needed. This establishes these two native
 exports' Linux behavior, not rendered navigation, remote-peer, concurrent namespace,
 installed or other-platform acceptance; those obligations remain OPEN.
-
-**Default receive-list admission — Linux library A/B ACCEPTED; caller/platform integration OPEN.**
-`TransferJob::set_files` and its `with_files` builder now use the shared 10,000-entry
-default instead of `usize::MAX`. The viewer's peer-directory receive path uses this
-default; controlled/CM callers retain their explicit limit. Count refusal precedes
-name/path validation and list/total/admission-state mutation. Explicit caller-supplied
-limits keep their existing semantics.
-Baseline `13bac8d3` failed both 10,001-entry setter/builder regressions while the
-exact-boundary and explicit-limit control passed. At `88e55451`, the identical full
-filesystem test module and runner passed **185 focused Linux tests in 204 VM seconds**,
-including all 133 filesystem cases. The three required new cases cover refusal with
-unchanged job state and unowned partial/digest bytes, a valid four-byte receive/publication
-after refusal with sidecar retirement, the inclusive 10,000 boundary, and explicit larger
-and smaller limits. Executed library artifact SHA-256
-`e7304899a65d0762fe28b9f3b4e935e228376be5cf23340f581acb4799dddffa`
-is stable before/between/after. `.harness-state/verifier-vm/receive-default-limit-accepted-88e55451.json`
-binds baseline/correction, exact source/artifact/pins, unchanged controls/endpoints and
-joined bounded-RAM/private-root cleanup. Resource limits are unchanged; the initial RAM
-refusal started no VM, and admission followed changed authoritative availability.
-This is real common-library receive behavior, not viewer/CM/UI or installed-principal
-execution. Predecode allocation, complete serialized-response/copy memory ceilings,
-aggregate resources, other platforms and all broader native/release obligations remain OPEN.
 
 **Send-source acquisition — Linux metadata-first library A/B ACCEPTED; installed/root/platform evidence OPEN.**
 Linux initial acquisition and first resume use one `open_send_file` primitive: acquire

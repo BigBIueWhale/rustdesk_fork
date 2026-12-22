@@ -6,7 +6,7 @@ use std::{
 };
 use tokio::sync::oneshot;
 
-// Linux x86_64 timing observer: continue the original fsync, without changing
+// Linux x86_64 timing observer: continue the original unlinkat, without changing
 // its arguments or result. The observer starts before the per-thread filter.
 #[repr(C)]
 #[derive(Default)]
@@ -91,13 +91,13 @@ impl Observer {
                 if ready == 0 { continue; }
                 let mut notification = Notification::default();
                 assert_eq!(unsafe { libc::ioctl(fd.as_raw_fd(), 0xc050_2100u64, &mut notification) }, 0);
-                assert_eq!((notification.data.nr, notification.data.arch), (libc::SYS_fsync as i32, 0xc000_003e));
+                assert_eq!((notification.data.nr, notification.data.arch), (libc::SYS_unlinkat as i32, 0xc000_003e));
                 let mut report = None;
                 if let Some(active) = &gate {
                     let meta = fs::metadata(format!("/proc/thread-self/fd/{}", notification.data.args[0])).unwrap();
                     if (meta.dev(), meta.ino()) == active.identity {
                         let active = gate.take().unwrap();
-                        // Observe before releasing fsync even if the runtime is blocked.
+                        // Observe before releasing the removal even if the runtime is blocked.
                         let ownership = HeldOwnership::observe(active.owner, &active.ui);
                         let _ = active.held.send((notification.pid, ownership));
                         // Release a stalled baseline without depending on its executor.
@@ -119,7 +119,7 @@ impl Observer {
             libc::sock_filter { code: 0x15, jt: 1, jf: 0, k: 0xc000_003e },
             stmt(0x06, 0x8000_0000),
             stmt(0x20, 0),
-            libc::sock_filter { code: 0x15, jt: 0, jf: 1, k: libc::SYS_fsync as u32 },
+            libc::sock_filter { code: 0x15, jt: 0, jf: 1, k: libc::SYS_unlinkat as u32 },
             stmt(0x06, 0x7fc0_0000),
             stmt(0x06, 0x7fff_0000),
         ];
@@ -130,7 +130,7 @@ impl Observer {
             let error = io::Error::last_os_error();
             drop(send_fd);
             thread.join().unwrap();
-            panic!("cannot observe native fsync: {error}");
+            panic!("cannot observe the native removal: {error}");
         }
         send_fd.send(unsafe { fs::File::from_raw_fd(fd as i32) }).unwrap();
         Self { commands, stop, thread: Some(thread) }
@@ -185,18 +185,15 @@ fn stalled_retirement_retains_owner_and_keeps_other_connection_responsive() {
             command(&mut peer, ipc::FS::NewWrite { path: get_string(&temp.path), id: 17,
                 file_num: 0, files: vec![ipc::CmReceiveFile { name: "incoming".to_owned(), size: 8, modified_time: 19 }],
                 overwrite_detection: false, total_size: 8, conn_id: id, generation: 4 }).await;
+            command(&mut peer, ipc::FS::SendConfirm { id: 17, file_num: 0, conn_id: id,
+                confirmation: Some(ipc::CmFileConfirmation::Offset(0)), generation: 4 }).await;
             command(&mut peer, ipc::FS::WriteBlock { id: 17, file_num: 0, conn_id: id,
                 data: bytes::Bytes::new(), compressed: false, generation: 4 }).await;
             peer.send_raw(bytes::Bytes::from_static(b"abc")).await.unwrap();
             listing(&mut peer, id, &temp.path).await;
-            let namespaces: Vec<_> = fs::read_dir(&temp.path).unwrap().map(|e| e.unwrap().path())
-                .filter(|p| p.is_dir()).collect();
-            assert_eq!(namespaces.len(), 1);
-            let artifacts: Vec<_> = fs::read_dir(&namespaces[0]).unwrap().map(|e| e.unwrap().path())
-                .filter(|p| p.is_dir()).collect();
-            assert_eq!(artifacts.len(), 1);
-            assert_eq!(fs::read(artifacts[0].join("payload.download")).unwrap(), b"abc");
-            let meta = fs::metadata(&artifacts[0]).unwrap();
+            let part = crate::receive_test::part(&temp.path, "incoming").unwrap();
+            assert_eq!(fs::read(&part).unwrap(), b"abc");
+            let meta = fs::metadata(&temp.path).unwrap();
             let (armed, ready) = oneshot::channel();
             let (held, notification) = oneshot::channel();
             let (release, released) = std_mpsc::sync_channel(1);
@@ -260,7 +257,7 @@ fn stalled_retirement_retains_owner_and_keeps_other_connection_responsive() {
             }).await.unwrap();
             assert_eq!(*lock_cm_egress_test(&ui.removed), vec![(id, generation, exit != Exit::Disconnected)]);
             assert_eq!(fs::read(temp.join("incoming")).unwrap(), b"original");
-            assert!(!namespaces[0].exists());
+            assert!(!part.exists());
             listing(&mut other_peer, id + 10, &temp.path).await;
             other_peer.send(&Data::Close).await.unwrap();
             tokio::time::timeout(Duration::from_secs(3), &mut other_task).await.unwrap().unwrap();
@@ -277,7 +274,7 @@ fn stalled_retirement_retains_owner_and_keeps_other_connection_responsive() {
             successor_peer.send(&Data::Close).await.unwrap();
             tokio::time::timeout(Duration::from_secs(3), &mut successor).await.unwrap().unwrap();
             assert_eq!(lock_cm_egress_test(&successor_ui.removed).len(), 1);
-            println!("CM_RECEIVE_SYNC=observed exit={exit:?} responsive={responsive} held_us={} explicit_release={explicit} held_owner={ownership:?} owner=retired permits=returned original=preserved staging=absent successor=usable", elapsed.as_micros());
+            println!("CM_RECEIVE_REMOVAL=observed exit={exit:?} responsive={responsive} held_us={} explicit_release={explicit} held_owner={ownership:?} owner=retired permits=returned original=preserved part=absent successor=usable", elapsed.as_micros());
             observations.push(responsive && explicit && ownership.retained());
         }
         observations
@@ -297,11 +294,13 @@ async fn saturated_pool_preserves_admitted_transfer_and_teardown() {
         command(&mut peer, ipc::FS::NewWrite { path: get_string(&temp.path), id: 17,
             file_num: 0, files: vec![ipc::CmReceiveFile { name: "incoming".to_owned(), size: 8, modified_time: 19 }],
             overwrite_detection: false, total_size: 8, conn_id: id, generation: 4 }).await;
+        command(&mut peer, ipc::FS::SendConfirm { id: 17, file_num: 0, conn_id: id,
+            confirmation: Some(ipc::CmFileConfirmation::Offset(0)), generation: 4 }).await;
         command(&mut peer, ipc::FS::WriteBlock { id: 17, file_num: 0, conn_id: id,
             data: bytes::Bytes::new(), compressed: false, generation: 4 }).await;
         peer.send_raw(bytes::Bytes::from_static(b"abc")).await.unwrap();
         listing(&mut peer, id, &temp.path).await;
-        let [partial, _, _] = crate::receive_test::artifact_paths(&temp.path, "incoming");
+        let partial = crate::receive_test::part(&temp.path, "incoming").unwrap();
         assert_eq!(fs::read(&partial).unwrap(), b"abc");
         assert_eq!(CM_FILE_OPERATION_LIMIT.available_permits(), CM_FILE_OPERATION_DRAIN_CAPACITY - 1);
         let reserved = CM_FILE_OPERATION_LIMIT.clone()

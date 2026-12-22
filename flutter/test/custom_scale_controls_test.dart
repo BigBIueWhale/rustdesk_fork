@@ -180,6 +180,17 @@ Widget _root(_Session session, {Key key = const ValueKey('controls'), ValueChang
             failureText: failureText, retryText: retryText))))));
 
 String _percent(WidgetTester tester) => tester.widget<Text>(find.byKey(const ValueKey('percent'))).data!;
+// Some Flutter versions put the value on a node below the one of the widget itself.
+SemanticsNode _sliderNode(WidgetTester tester) {
+  SemanticsNode? found;
+  bool visit(SemanticsNode node) {
+    if (node.getSemanticsData().value.isNotEmpty) found = node;
+    if (found == null) node.visitChildren(visit);
+    return found == null;
+  }
+  visit(tester.getSemantics(find.byType(Slider)));
+  return found!;
+}
 Future<void> _flush(WidgetTester tester) async { await tester.pump(); await tester.pump(); }
 Future<void> _debounce(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 301));
@@ -433,7 +444,7 @@ void main() {
         try {
           await tester.pumpWidget(_root(session));
           await _flush(tester);
-          final node = tester.getSemantics(find.byType(Slider));
+          final node = _sliderNode(tester);
           final predicted = increase ? node.getSemanticsData().increasedValue
               : node.getSemanticsData().decreasedValue;
           tester.binding.pipelineOwner.semanticsOwner!.performAction(node.id,
@@ -442,7 +453,7 @@ void main() {
           final percent = int.parse(_percent(tester));
           expect(percent, increase ? greaterThan(100) : lessThan(100));
           expect(predicted, '$percent%');
-          expect(tester.getSemantics(find.byType(Slider)).getSemanticsData().value, '$percent%');
+          expect(_sliderNode(tester).getSemanticsData().value, '$percent%');
           expect(session.writer.calls, [percent]);
         } finally {
           await _finish(tester, [session]);
@@ -461,7 +472,7 @@ void main() {
         try {
           await tester.pumpWidget(_root(session));
           await _flush(tester);
-          expect(tester.getSemantics(find.byType(Slider)).getSemanticsData().value, '$percent%');
+          expect(_sliderNode(tester).getSemanticsData().value, '$percent%');
           expect(session.writer.calls, isEmpty);
         } finally {
           await _finish(tester, [session]);

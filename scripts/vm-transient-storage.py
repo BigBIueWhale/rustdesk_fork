@@ -6,6 +6,7 @@ import ctypes
 import errno
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -35,16 +36,21 @@ SHARE_ENTRIES = 16384
 OVERLAY_RATE = 128 * 1024 ** 2
 # Runs that may overlap, how long a run may wait for its turn, and how long later runs may
 # pass the first one in the queue while it does not fit.
-MAX_RUNS = 2
+MAX_RUNS = 4
 WAIT_SECONDS = 6 * 3600
-PASS_SECONDS = 15 * 60
+PASS_SECONDS = 10 * 60
 # How long a waiting run still counts as fitting after it stopped to fit. The use of other
 # projects changes all the time, and an ended guest's memory comes back after its process is gone.
 FIT_SECONDS = 60
 # How long a step that has no other limit waits for the queue lock.
 LOCK_SECONDS = 30
-# How long an older run lets a younger one give its memory back.
-YIELD_SECONDS = 10
+# How long memory or disk may run short before a run stops, unless half of the headroom is gone;
+# how much longer a run waits for each younger guest that can end the shortage, normally and
+# with half of the headroom gone; and how long the memory of an ended guest takes to come back.
+SHORTAGE_SECONDS = 3
+TURN_SECONDS = 10
+URGENT_TURN_SECONDS = 2
+RETURN_SECONDS = 2
 POLL_SECONDS = 1
 # These compare timings to find leaks. The noise of a second guest could hide one unnoticed.
 ALONE_PROFILES = ('pake-timing',)
@@ -348,8 +354,9 @@ def private_directory(path, device, expected=None):
 
 
 def allowance(profile, memory_mib):
-    """Seconds that writing the whole overlay to the SSD may add to a workload's deadline."""
-    return storage_limits(profile, memory_mib)[1] // OVERLAY_RATE
+    """Seconds that writing the whole overlay to the SSD and sharing the processor with other
+    guests may add to a workload's deadline, which is there to end a run that hangs."""
+    return storage_limits(profile, memory_mib)[1] // OVERLAY_RATE + 300
 
 
 def private_root(path, device):
@@ -460,15 +467,18 @@ def read_tickets():
     return sorted(tickets, key=lambda ticket: (ticket['arrived'], ticket['name']))
 
 
+def save_ticket(ticket):
+    descriptor = os.open(QUEUE_ROOT / ticket['name'], os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        write_ticket(descriptor, ticket)
+    finally:
+        os.close(descriptor)
+
+
 def update_ticket(path, **changes):
     with queue_lock():
         record = next(ticket for ticket in read_tickets() if ticket['name'] == Path(path).name)
-        record.update(changes)
-        descriptor = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
-        try:
-            write_ticket(descriptor, record)
-        finally:
-            os.close(descriptor)
+        save_ticket(record | changes)
 
 
 def running(tickets):
@@ -541,8 +551,10 @@ def misfit(ticket, tickets, used, available, free):
         return 'a run that must be alone is active'
     if ticket['writer'] and active:
         return 'it must run alone'
-    if len(active) >= MAX_RUNS:
-        return f'{MAX_RUNS} runs are active'
+    # A launcher of an older commit does not start beside more than one run.
+    limit = ticket.get('max_runs', 2)
+    if len(active) >= limit:
+        return f'{limit} runs are active'
     spare = available - sum(unclaimed(run, used) for run in active) - HEADROOM
     if spare < ticket['memory']:
         return (f"it needs {ticket['memory'] // MIB} MiB; {max(spare, 0) // MIB} MiB are left after "
@@ -576,10 +588,10 @@ def stopped(ticket):
     return False
 
 
-def ahead(ticket, tickets):
-    """The waiting runs that came earlier. A stopped one keeps its place but holds up nobody."""
-    return [other for other in tickets if other['started'] is None
-            and other['arrived'] < ticket['arrived'] and not stopped(other)]
+def line(ticket, tickets):
+    """The waiting runs, in order of arrival. A stopped one keeps its place but holds up nobody."""
+    return [other for other in tickets
+            if other['started'] is None and (other is ticket or not stopped(other))]
 
 
 def slot_is_stuck(tickets):
@@ -593,19 +605,25 @@ def obstacle(ticket, tickets, used, available, free, outside, now):
     """Why this run may not start now, or None."""
     if stopped(ticket):
         return 'its launcher is stopped'
-    if any(arrived < ticket['arrived'] for arrived, _ in outside):
+    first_outside = min((arrived for arrived, _ in outside), default=math.inf)
+    if first_outside < ticket['arrived']:
         return 'an earlier job is waiting for the whole machine'
     reason = misfit(ticket, tickets, used, available, free)
     if reason is not None:
         return reason
-    waiting = ahead(ticket, tickets)
-    if any(misfit(other, tickets, used, available, free) is None for other in waiting):
-        return 'an earlier run starts first'
-    first = next((other for other in waiting
-                  if fits_lately(other, used, available, free, now)), None)
-    if first is not None and first['first_since'] is not None \
-            and now - first['first_since'] > PASS_SECONDS:
+    waiting = [other for other in line(ticket, tickets) if other['arrived'] <= first_outside]
+    first = next(other for other in waiting if fits_lately(other, used, available, free, now))
+    overdue = first['first_since'] is not None and now - first['first_since'] > PASS_SECONDS
+    if overdue and first is not ticket:
         return 'an earlier run has been passed for long enough'
+    ready = [other for other in waiting if misfit(other, tickets, used, available, free) is None]
+    if not overdue:
+        # A run that must be alone is ready only while nothing is active. It goes first then,
+        # because the others would have to finish for it once more. Launchers of older commits
+        # do not know this rule, and yielding to one of them would leave both waiting.
+        ready.sort(key=lambda other: not (other['writer'] and 'max_runs' in other))
+    if ready[0] is not ticket:
+        return 'another run starts first'
     return None
 
 
@@ -647,16 +665,15 @@ def try_start(name, slot):
                 return OUTSIDE_JOB
         else:
             fcntl.flock(slot, fcntl.LOCK_UN)
+        # Not every launcher of an older commit notes this for itself, so anybody does it.
+        first = next((other for other in line(ticket, tickets)
+                      if fits_lately(other, used, available, free, now)), ticket)
+        if first['first_since'] is None:
+            first['first_since'] = now
+            save_ticket(first)
         if reason is None:
             ticket['started'] = now
-        elif ticket['first_since'] is None and fits and not any(
-                fits_lately(other, used, available, free, now) for other in ahead(ticket, tickets)):
-            ticket['first_since'] = now
-        descriptor = os.open(QUEUE_ROOT / name, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
-        try:
-            write_ticket(descriptor, ticket)
-        finally:
-            os.close(descriptor)
+        save_ticket(ticket)
         return reason
 
 
@@ -689,6 +706,7 @@ def preflight(args):
             'launcher': args.parent, 'helper': os.getpid(), 'label': args.label,
             'checkout': args.checkout,
             'writer': args.writer or args.storage_profile in ALONE_PROFILES,
+            'max_runs': MAX_RUNS,
             'memory': args.memory_mib * MIB + OVERHEAD,
             'disk': scratch_limit + DIAGNOSTIC_LIMIT + RESULT_LIMIT})
     while True:
@@ -732,17 +750,52 @@ def require_room(name, disk):
                    f'headroom and other runs; only {available // MIB} MiB available')
 
 
-def younger_guest(name):
-    """Whether a run admitted later has a guest, whose memory comes back when it stops."""
-    try:
-        with queue_lock(0):
-            active = running(read_tickets())
-            names = [run['name'] for run in active]
-            return any(run['qemu'] is not None for run in active[names.index(name) + 1:])
-    except NotAdmitted:
-        # The monitor must not wait for another process. It asks again at its next sample, and
-        # its limits for waiting apply meanwhile.
-        return True
+class Shortage:
+    """Decides when a run has to stop because the machine runs short of memory or disk.
+
+    Every monitor decides for its own run, from the same data and in the same order, so that as
+    few runs as possible stop. A run stops if the shortage would remain without all younger
+    guests, or if these had their time to end it, the youngest one first.
+    """
+
+    def __init__(self, name):
+        self.name, self.since, self.guest, self.younger = name, None, True, {}
+
+    def look(self, now):
+        """Note which younger guests hold memory, and how much."""
+        try:
+            with queue_lock(0):
+                active = running(read_tickets())
+        except NotAdmitted:
+            # The monitor must not wait for another process. Go on with what is known; if
+            # nothing is, some younger guest may still end the shortage.
+            known = self.younger or {None: (math.inf, now)}
+            self.younger = {name: (amount, now) for name, (amount, _) in known.items()}
+            return
+        self.younger.pop(None, None)
+        names = [run['name'] for run in active]
+        self.guest = resident(active[names.index(self.name)]) > 0
+        for run in active[names.index(self.name) + 1:]:
+            amount = resident(run)
+            if amount:
+                known, _ = self.younger.get(run['name'], (0, now))
+                self.younger[run['name']] = max(known, amount), now
+
+    def must_stop(self, memory, storage):
+        now = time.monotonic()
+        if memory >= HEADROOM and storage >= STORAGE_HEADROOM:
+            self.since = None
+            return False
+        self.since = self.since or now
+        self.look(now)
+        younger = [amount for amount, seen in self.younger.values() if now - seen < RETURN_SECONDS]
+        turns = len(younger) if memory + sum(younger) >= HEADROOM else 0
+        if memory < HEADROOM // 2 or storage < STORAGE_HEADROOM // 2:
+            patience = turns * URGENT_TURN_SECONDS
+        else:
+            patience = SHORTAGE_SECONDS + turns * TURN_SECONDS
+        # Without a guest there is nothing to give back; the check before its start will refuse.
+        return self.guest and now - self.since >= patience
 
 
 def reserve(args):
@@ -1156,7 +1209,7 @@ def watch(args):
     qemu_io = None
     durable_peak = 0
     result_peak = 0
-    short_since = None
+    shortage = Shortage(Path(args.ticket).name)
     reason = 'completed'
     try:
         publish(args.ready, {'workspace': args.workspace, 'identity': args.identity,
@@ -1179,13 +1232,7 @@ def watch(args):
             if args.results and os.path.lexists(args.results):
                 result_peak = max(result_peak, share_allocation(args.results))
             samples += 1
-            # The youngest guest stops first when the machine runs short. An older one gives it
-            # time to return its memory, unless half of the headroom is gone as well.
-            short = memory < HEADROOM or storage < STORAGE_HEADROOM
-            short_since = (short_since or time.monotonic()) if short else None
-            stop = short and (memory < HEADROOM // 2 or storage < STORAGE_HEADROOM // 2
-                              or time.monotonic() - short_since > YIELD_SECONDS
-                              or not younger_guest(Path(args.ticket).name))
+            stop = shortage.must_stop(memory, storage)
             exceeded = [name for name, over in (
                 ('scratch-budget', used > scratch_limit),
                 ('memory-headroom', stop and memory < HEADROOM),

@@ -54,7 +54,7 @@ def load(helper, base):
     memory = base / 'available'
     subject.available_memory = lambda: (int(memory.read_text()) if memory.exists()
                                         else 64 * subject.GIB)
-    subject.available_storage = lambda descriptor: 128 * subject.GIB
+    subject.available_storage = lambda descriptor: 256 * subject.GIB
     # The fixture itself takes the place of the deadline process.
     subject.deadline_owner = os.getppid
     return subject
@@ -72,6 +72,7 @@ def open_ticket(subject, **fields):
         subject.write_ticket(descriptor, {
             'arrived': now, 'first_since': None, 'started': now, 'qemu': None, 'launcher': os.getpid(),
             'label': 'fixture', 'checkout': 'fixture', 'writer': False,
+            'max_runs': subject.MAX_RUNS,
             'memory': 3 * subject.GIB, 'disk': subject.GIB, **fields})
     return path, descriptor
 
@@ -122,10 +123,13 @@ def worker(helper, base, scenario):
         -1 if scenario == 'headroom' else 64 * 1024 ** 2)
     subject.available_storage = lambda descriptor: subject.STORAGE_HEADROOM + (
         -1 if scenario == 'storage-headroom' else 64 * 1024 ** 2)
-    ticket, _ = open_ticket(subject, label='older')
+    subject.SHORTAGE_SECONDS, subject.TURN_SECONDS = 0.1, 1
+    subject.URGENT_TURN_SECONDS = subject.RETURN_SECONDS = 0.2
+    guest = [os.getpid(), subject.process_start(os.getpid())]
+    ticket, _ = open_ticket(subject, label='older', qemu=guest)
     if scenario == 'older-yields':
         # Memory is short for as long as the younger guest lives.
-        held = open_ticket(subject, label='younger', qemu=[1, 1])[1]
+        held = open_ticket(subject, label='younger', qemu=guest)[1]
         began = time.monotonic()
 
         def recovering():
@@ -548,6 +552,12 @@ def queued_run(helper, base, label, memory_mib, options):
     options = json.loads(options)
     subject.PASS_SECONDS = options.get('pass', 60)
     subject.FIT_SECONDS = options.get('fit', 60)
+    if options.get('old'):
+        # What a launcher of an older commit does differently.
+        write_ticket = subject.write_ticket
+        subject.write_ticket = lambda descriptor, record: write_ticket(
+            descriptor, {key: value for key, value in record.items() if key != 'max_runs'
+                         or record.get('name', path.name) != path.name})
     subject.WAIT_SECONDS = options.get('wait', 60)
     if options.get('lock'):
         with subject.queue_lock():
@@ -665,13 +675,44 @@ def queue_of(helper, available_gib):
 def run_queue_cases(helper):
     # Every small run reserves 3 GiB and the big one 9 GiB, overhead included.
     with queue_of(helper, 40) as queue:
-        for label in ('a', 'b', 'c'):
+        for label in 'abcde':
             queue.add(label)
-        queue.starts('a')
-        queue.starts('b')
-        queue.waits('c')
-        queue.finish('a')
+        for label in 'abcd':
+            queue.starts(label)
+        queue.waits('e')
+        queue.finish('b')
+        queue.starts('e')
+
+    # A launcher of an older commit starts beside one run only. Others pass it, but not for ever.
+    with queue_of(helper, 40) as queue:
+        for label in 'ab':
+            queue.add(label)
+            queue.starts(label)
+        queue.add('old', old=True)
+        queue.add('c')
         queue.starts('c')
+        queue.add('d', **{'pass': 0})
+        queue.waits('old', 'd')
+        queue.finish('a')
+        queue.waits('old', 'd')
+        queue.finish('b')
+        queue.starts('old')
+        queue.starts('d')
+
+    # A run that must be alone starts on the empty machine before the others, so that they need
+    # not finish for it once more; but not when the first of them has waited long enough.
+    for waited, order in ((60, ('second', 'small')), (0, ('small', 'second'))):
+        with queue_of(helper, 40) as queue:
+            queue.add('first', writer=True)
+            queue.starts('first')
+            queue.add('small', **{'pass': waited})
+            queue.add('second', writer=True, **{'pass': waited})
+            queue.waits('small', 'second')
+            queue.finish('first')
+            queue.starts(order[0])
+            queue.waits(order[1])
+            queue.finish(order[0])
+            queue.starts(order[1])
 
     with queue_of(helper, 5) as queue:
         queue.add('a')
@@ -737,7 +778,7 @@ def run_queue_cases(helper):
         queue.add('c', 4096, profile='pake-timing')
         queue.waits('c')
 
-    with queue_of(helper, 10) as queue:
+    with queue_of(helper, 6) as queue:
         queue.add('a')
         queue.starts('a')
         queue.add('b')
@@ -845,7 +886,7 @@ def run_queue_cases(helper):
         assert outside.wait(timeout=5) == 0, 'a run overlapped an exclusive job'
         queue.starts('b')
 
-    with queue_of(helper, 40) as queue:
+    with queue_of(helper, 6) as queue:
         queue.add('a', wait=0.3)
         queue.starts('a')
         queue.add('b')
@@ -863,8 +904,76 @@ def run_queue_cases(helper):
         os.close(slot)
 
 
+def shortage_worker(helper, base, label, delay):
+    """Stand in for the monitor of one run of a group, and for its guest."""
+    base = Path(base)
+    subject = load(helper, base)
+    subject.SHORTAGE_SECONDS, subject.TURN_SECONDS = 0.5, 1.5
+    subject.URGENT_TURN_SECONDS = subject.RETURN_SECONDS = 0.5
+    sizes = {'a': 7, 'b': 3, 'c': 2, 'd': 2}
+    subject.resident = lambda ticket: 0 if (base / f"gone.{ticket['label']}").exists() else (
+        sizes[ticket['label']] * subject.GIB)
+    path, _ = open_ticket(subject, label=label, started=float(ord(label)))
+    shortage = subject.Shortage(path.name)
+    publish(base / f'ready.{label}', {})
+    while not (base / 'over').exists():
+        # The memory of a guest comes back a moment after its process is gone.
+        back = sum(sizes[name] for name in sizes if (base / f'back.{name}').exists())
+        left = float((base / 'left').read_text()) + back
+        if shortage.must_stop(int(left * subject.GIB), 1 << 60):
+            publish(base / f'stopped.{label}', {})
+            time.sleep(float(delay))
+            publish(base / f'gone.{label}', {})
+            time.sleep(0.2)
+            publish(base / f'back.{label}', {})
+            return
+        time.sleep(0.05)
+
+
+def run_shortage_cases(helper):
+    """Four monitors decide at the same time. As few runs as possible stop, the youngest first."""
+    for left, stop, hangs in (
+            (5.5, 'd', ''),     # the youngest makes up for it
+            (3.5, 'cd', ''),    # one is not enough
+            (2.5, 'cd', ''),    # the same with half of the headroom gone
+            (0.5, 'bcd', ''),
+            (5.5, 'cd', 'd')):  # the youngest does not end, so the next one has its turn
+        with tempfile.TemporaryDirectory(prefix='storage-shortage.', dir=SCRATCH) as name:
+            base = Path(name)
+            (base / 'left').write_text('7')
+            monitors = {label: subprocess.Popen(
+                [sys.executable, '-B', '-I', '-S', __file__, '--shortage', helper, name, label,
+                 '30' if label in hangs else '0.1']) for label in 'abcd'}
+            try:
+                for label, monitor in monitors.items():
+                    assert wait_for(base / f'ready.{label}', monitor), f'{label} did not start'
+
+                def set_left(gib):
+                    (base / 'left.new').write_text(str(gib))
+                    os.replace(base / 'left.new', base / 'left')
+
+                set_left(left if left < 3 else 5.5)
+                if left > 3:
+                    time.sleep(0.2)
+                    set_left(7)  # a short dip stops nobody
+                    time.sleep(0.6)
+                    assert not list(base.glob('stopped.*')), 'a run stopped because of a short dip'
+                set_left(left)
+                for label in stop:
+                    assert wait_for(base / f'stopped.{label}', monitors[label]) or (
+                        base / f'stopped.{label}').exists(), f'{label} did not stop'
+                time.sleep(1)
+                stopped = ''.join(sorted(path.name[-1] for path in base.glob('stopped.*')))
+                assert stopped == stop, f'{left} GiB left: stopped {stopped}, expected {stop}'
+            finally:
+                publish(base / 'over', {})
+                for monitor in monitors.values():
+                    monitor.kill()
+                    monitor.wait(timeout=3)
+
+
 def run_queue_kill_cases(helper):
-    with queue_of(helper, 40) as queue:
+    with queue_of(helper, 6) as queue:
         queue.add('a', child=True)
         queue.starts('a')
         queue.add('b')
@@ -997,7 +1106,7 @@ def run_recovery_cases(helper):
             workspace, metadata = Path(workspace), Path(workspace).lstat()
             assert workspace.parent == subject.WORKSPACE_ROOT and metadata.st_mode & 0o7777 == 0o700
             assert workspace.name.partition('.')[2] == path.name.partition('.')[2]
-            assert identity == f'{metadata.st_dev}:{metadata.st_ino}' and seconds == '8'
+            assert identity == f'{metadata.st_dev}:{metadata.st_ino}' and seconds == '308'
             return workspace
 
         (first, held_first), (second, held_second) = (open_ticket(subject, label=l) for l in 'ab')
@@ -1048,6 +1157,9 @@ def main():
     if len(sys.argv) == 5 and sys.argv[1] == '--supervise':
         supervisor_worker(*sys.argv[2:])
         return
+    if len(sys.argv) == 6 and sys.argv[1] == '--shortage':
+        shortage_worker(*sys.argv[2:])
+        return
     if len(sys.argv) == 7 and sys.argv[1] == '--queued':
         queued_run(*sys.argv[2:])
         return
@@ -1071,9 +1183,11 @@ def main():
           'schedule=controlled memory=fixed qemu=not-started children=joined')
     run_accounting_case(sys.argv[1])
     print('VM_TRANSIENT_ACCOUNTING=pass guest_memory=native-memfd counted=once stranger=ignored')
+    run_shortage_cases(sys.argv[1])
+    print('VM_TRANSIENT_SHORTAGE=pass runs=4 dip=tolerated stopped=fewest-youngest-first hung=next')
     run_queue_cases(sys.argv[1])
-    print('VM_TRANSIENT_QUEUE=pass overlap=2 third=waits memory=reserved order=arrival pass=bounded '
-          'unfit=not-blocking dip=tolerated stopped=not-blocking alone=writer,timing outside=exclusive expired=75 caller_held=2')
+    print('VM_TRANSIENT_QUEUE=pass overlap=4 fifth=waits memory=reserved order=arrival pass=bounded '
+          'unfit=not-blocking dip=tolerated stopped=not-blocking old=limit-2 alone=writer,timing,batched outside=exclusive expired=75 caller_held=2')
     run_queue_kill_cases(sys.argv[1])
     print('VM_TRANSIENT_QUEUE_KILLS=pass waiting=left admitting=unlocked running=reserved-until-last-process')
     run_recovery_cases(sys.argv[1])

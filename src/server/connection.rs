@@ -33,6 +33,7 @@ use hbb_common::anyhow::anyhow;
 use hbb_common::tokio::sync::oneshot;
 mod latency_probe;
 use latency_probe::LatencyProbe;
+mod old_viewer;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod paste_hold;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -4688,12 +4689,13 @@ impl AuthConnType {
     }
 }
 
+/// Zero is a viewer up to 1.4.7-hardened.6 (`old_viewer`).
 fn login_video_frame_receipt_version_is_compatible(login: &LoginRequest) -> bool {
     let is_video_session = matches!(
         login.union.as_ref(),
         None | Some(login_request::Union::ViewCamera(_))
     );
-    !is_video_session || login.video_frame_receipt_version == VIDEO_FRAME_RECEIPT_VERSION
+    !is_video_session || [0, VIDEO_FRAME_RECEIPT_VERSION].contains(&login.video_frame_receipt_version)
 }
 
 #[cfg(target_os = "windows")]
@@ -5847,13 +5849,15 @@ mod video_delivery_tests {
     #[test]
     fn r_s11fk_video_login_requires_exact_version_without_affecting_nonvideo_sessions() {
         let mut remote = LoginRequest::new();
+        assert!(login_video_frame_receipt_version_is_compatible(&remote), "hardened.6");
+        remote.video_frame_receipt_version = VIDEO_FRAME_RECEIPT_VERSION + 1;
         assert!(!login_video_frame_receipt_version_is_compatible(&remote));
         remote.video_frame_receipt_version = VIDEO_FRAME_RECEIPT_VERSION;
         assert!(login_video_frame_receipt_version_is_compatible(&remote));
 
         let mut camera = LoginRequest::new();
         camera.set_view_camera(ViewCamera::new());
-        assert!(!login_video_frame_receipt_version_is_compatible(&camera));
+        assert!(login_video_frame_receipt_version_is_compatible(&camera));
         camera.video_frame_receipt_version = VIDEO_FRAME_RECEIPT_VERSION;
         assert!(login_video_frame_receipt_version_is_compatible(&camera));
 
@@ -6829,13 +6833,16 @@ impl Connection {
                                         break;
                                     }
                                 };
-                                if let Some(message::Union::VideoFrameReceipt(receipt)) =
-                                    msg_in.union.as_ref()
-                                {
+                                let receipt = match msg_in.union.as_ref() {
+                                    Some(message::Union::VideoFrameReceipt(receipt)) => Some(receipt.clone()),
+                                    Some(message::Union::TestDelay(answer)) => old_viewer::receipt(answer),
+                                    _ => None,
+                                };
+                                if let Some(receipt) = receipt {
                                     if let Some(pending) = pending_video_delivery.as_mut() {
                                         if pending.observe_peer_receipt(
                                             conn.authenticated_video_source(),
-                                            receipt,
+                                            &receipt,
                                         ) {
                                             pending.trace(id, "peer-received");
                                         }
@@ -7005,6 +7012,10 @@ impl Connection {
                                     let pending = PendingVideoDelivery::new(receipt, &frame);
                                     pending.trace(id, "enqueued");
                                     pending_video_delivery = Some(pending);
+                                    if let Err(err) = conn.ask_old_viewer(frame.identity).await {
+                                        conn.on_close(&err.to_string(), false).await;
+                                        break;
+                                    }
                                 }
                                 Err(err) => {
                                     conn.on_close(&err.to_string(), false).await;
@@ -7656,6 +7667,25 @@ impl Connection {
         true
     }
 
+    /// Asks a viewer that knows no receipts whether it has got this picture, right behind it.
+    async fn ask_old_viewer(&mut self, picture: VideoFrameIdentity) -> ResultType<()> {
+        if self.lr.video_frame_receipt_version != 0 {
+            return Ok(());
+        }
+        let Some(number) = old_viewer::question(picture) else {
+            bail!("no question for {picture:?}");
+        };
+        let mut message = Message::new();
+        // The viewer shows the two other values, so they are those of the last latency probe.
+        message.set_test_delay(TestDelay {
+            time: number,
+            last_delay: self.network_delay,
+            target_bitrate: video_service::VIDEO_QOS.lock().unwrap().bitrate(),
+            ..Default::default()
+        });
+        self.stream.send(&message).await
+    }
+
     /// How long the peer may take to log in, or `None` if it has.
     fn login_limit(&self) -> Option<Duration> {
         (!self.authorized).then_some(SEC30)
@@ -8023,7 +8053,10 @@ impl Connection {
             res.set_peer_info(pi);
             let mut msg_out = Message::new();
             msg_out.set_login_response(res);
-            self.send(msg_out).await;
+            if let Err(error) = self.send_login_response(msg_out, auth_conn_type).await {
+                log::warn!("#{}: a tunnel gets no login response: {error}", self.inner.id());
+                return None;
+            }
             return Some(CmLoginFollowup::NoAction);
         }
         if self.file_transfer.is_some() || self.terminal {
@@ -11871,22 +11904,30 @@ impl Connection {
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn restart_computer(&self) {
-        const LIMIT: Duration = Duration::from_secs(90);
-        crate::platform::restart_computer();
+        let mut limit = Duration::from_secs(90);
         let mut inner = self.inner.clone();
-        tokio::spawn(async move {
-            // After a restart, nobody is here any more.
-            time::sleep(LIMIT).await;
-            #[cfg(target_os = "linux")]
-            crate::platform::linux::forget_restart();
+        let mut tell = move |text: &str| {
             let mut msg_out = Message::new();
             msg_out.set_message_box(MessageBox {
                 msgtype: "nook-nocancel-hasclose".to_owned(),
                 title: "Restart remote device".to_owned(),
-                text: "The remote computer has not restarted.".to_owned(),
+                text: text.to_owned(),
                 ..Default::default()
             });
             inner.send(Arc::new(msg_out));
+        };
+        #[cfg(target_os = "linux")]
+        if crate::platform::linux::is_updating() {
+            limit += crate::platform::linux::LIMIT_OF_UPDATE;
+            tell("The remote computer is installing an update. It restarts afterwards.");
+        }
+        crate::platform::restart_computer();
+        tokio::spawn(async move {
+            // After a restart, nobody is here any more.
+            time::sleep(limit).await;
+            #[cfg(target_os = "linux")]
+            crate::platform::linux::forget_restart();
+            tell("The remote computer has not restarted.");
         });
     }
 

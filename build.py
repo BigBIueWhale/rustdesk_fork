@@ -317,6 +317,8 @@ def get_features(args):
     return features
 
 
+# scripts/build compares Depends with the libraries that the files of the package load. libEGL and libGL are loaded when a
+# window opens. Every desktop has them, and a server without one does not need them, so they are only recommended.
 def generate_control_file(version, destination):
     content = """Package: rustdesk
 Section: net
@@ -325,8 +327,8 @@ Version: %s
 Architecture: %s
 Maintainer: RustDesk Hardened Fork
 Homepage: https://github.com/BigBIueWhale/rustdesk_fork
-Depends: init-system-helpers, polkitd, zenity | kdialog, libgtk-3-0t64 | libgtk-3-0, libxcb-randr0, libx11-6, libxtst6, libxinerama1, libxkbcommon0, libxkbcommon-x11-0, libxfixes3, libxcb-shape0, libxcb-xfixes0, libasound2t64 | libasound2, libsystemd0, curl, fuse3 | fuse, libgstreamer-plugins-base1.0-0, gstreamer1.0-pipewire%s
-Recommends: libayatana-appindicator3-1
+Depends: init-system-helpers, polkitd, fuse3 | fuse, libdbus-1-3, libgtk-3-0t64 | libgtk-3-0, libpulse0, libx11-6, libx11-xcb1, libxcb-randr0, libxcb-shm0, libxfixes3, libxkbcommon0, libxkbcommon-x11-0, libxtst6%s
+Recommends: libayatana-appindicator3-1, libegl1, libgl1, x11-xserver-utils
 Description: A remote control software.
 
 """ % (version, get_deb_arch(), get_deb_extra_depends())
@@ -532,14 +534,20 @@ def ffi_bindgen_function_refactor():
         'sed -i "s/ffi.NativeFunction<ffi.Bool Function(DartPort/ffi.NativeFunction<ffi.Uint8 Function(DartPort/g" flutter/lib/generated_bridge.dart')
 
 
+def licences(*words):
+    subprocess.run([sys.executable, str(SOURCE_ROOT / 'scripts/licences.py'), *words], check=True)
+
+
 def build_flutter_deb(version, features):
     if not skip_cargo:
         system2(f'cargo build --locked --features {features} --lib --release')
         system2('cargo build --locked --package rustdesk-screen --release')
         ffi_bindgen_function_refactor()
+    licences('linux', 'x64-linux')
     os.chdir('flutter')
     system2('/bin/rm -rf build/linux')
     system2('flutter build linux --release')
+    licences('check', flutter_build_dir + 'data/flutter_assets/NOTICES.Z')
     system2('/bin/rm -rf tmpdeb')
     package_flutter_deb(version, flutter_build_dir, 'tmpdeb', 'rustdesk.deb')
     system2('/bin/rm -rf tmpdeb/')
@@ -615,8 +623,10 @@ def build_flutter_windows(features):
         # Privacy mode covers the screens with windows of this separate small process. The MSI
         # packages every file of the dist directory, so it only has to be placed there.
         system2('cargo build --locked --release --manifest-path libs/privacy_cover/Cargo.toml --target-dir target')
+    licences('windows', 'x64-windows-static')
     os.chdir('flutter')
     system2('flutter build windows --release')
+    licences('check', flutter_build_dir + 'data/flutter_assets/NOTICES.Z')
     os.chdir('..')
     shutil.copy2('target/release/rustdesk-privacy-cover.exe', flutter_build_dir_2)
     # R-B2 (Windows byte-reproducibility): canonicalize EVERY embedded PE in the flutter dist Release dir
@@ -635,6 +645,7 @@ def build_flutter_windows(features):
     if not release_pes:
         print(f'R-B2: no PE (*.dll/*.exe) under {flutter_build_dir_2} to canonicalize -- flutter build dir empty?')
         exit(-1)
+    subprocess.run([sys.executable, 'scripts/windows-imports.py', flutter_build_dir_2], check=True)
     for pe in release_pes:
         canonicalizer_input = pe.with_name(f'.canonicalize-input-{pe.name}')
         if os.path.lexists(canonicalizer_input):

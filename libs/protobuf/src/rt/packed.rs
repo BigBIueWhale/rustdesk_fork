@@ -1,5 +1,4 @@
 use crate::fixed::ProtobufFixed;
-use crate::rt::compute_raw_varint32_size;
 use crate::rt::tag_size;
 use crate::varint::generic::ProtobufVarint;
 use crate::zigzag::ProtobufVarintZigzag;
@@ -19,7 +18,7 @@ pub(crate) fn vec_packed_varint_zigzag_data_size<T: ProtobufVarintZigzag>(vec: &
 /// Size of serialized repeated packed enum field, excluding length and tag.
 pub(crate) fn vec_packed_enum_or_unknown_data_size<E: Enum>(vec: &[EnumOrUnknown<E>]) -> u64 {
     vec.iter()
-        .map(|e| compute_raw_varint32_size(e.value() as u32))
+        .map(|e| e.value().len_varint()) // They are written as `int32`, a negative one in ten bytes.
         .sum()
 }
 

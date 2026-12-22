@@ -408,6 +408,15 @@ class _SettingsState extends State<SettingsPage> {
                 title: const Text('RustDesk Hardened Fork'),
                 description: const SelectableText(kLicenseAndSource),
                 leading: const Icon(Icons.gavel)),
+            SettingsTile(
+                title: Text(MaterialLocalizations.of(context)
+                    .viewLicensesButtonLabel),
+                leading: const Icon(Icons.description_outlined),
+                trailing: const Icon(Icons.arrow_forward_ios),
+                onPressed: (context) => showLicensePage(
+                    context: context,
+                    applicationName: 'RustDesk Hardened Fork',
+                    applicationVersion: version)),
           ],
         ),
       ],

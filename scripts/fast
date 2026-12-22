@@ -6,7 +6,8 @@
         TARGETS is a comma list of lib, test:NAME, bin:NAME, example:NAME; FEATURES is a comma list or -
     scripts/fast [-C WORKTREE] check [linux] [flutter] [windows] [macos] [android] [dart]    check the types; default all
     scripts/fast [-C WORKTREE] bridge                                         run the Flutter bridge generator
-    scripts/fast [-C WORKTREE] flutter [ARGUMENT...]                          flutter test
+    scripts/fast [-C WORKTREE] flutter [ARGUMENT...]                          flutter test; without a file also the
+        part of the window plugin that is in C++
 
 It takes the worktree as it is, committed or not; without -C the one that this file belongs to. What runs inside has no
 network and no privileges, sees only the worktree and the pinned inputs, both read-only, and writes only to the build
@@ -293,6 +294,19 @@ def inside(image, pub):
             "--ro-bind", ONLINE / "inputs/vcpkg/installed/x64-linux/include", "/inputs/native-headers"]
 
 
+# Messages between two windows of the program: every answer and every refusal, and that nothing of them stays in memory.
+WINDOW_CHANNEL = r"""plugin=flutter/third_party/desktop_multi_window/linux
+engine=/opt/flutter/bin/cache/artifacts/engine/linux-x64
+g++ -std=c++14 -Wall -Wextra -fsanitize=address -fno-omit-frame-pointer -I$engine -I$plugin \
+    scripts/test-linux-window-channel.cc $plugin/window_channel.cc -L$engine -Wl,-rpath,$engine -lflutter_linux_gtk \
+    -Wl,--wrap=fl_method_channel_invoke_method_finish -Wl,--wrap=fl_method_channel_invoke_method \
+    $(pkg-config --cflags --libs gtk+-3.0) -o /tmp/window-channel
+# Without its own allocator, glib shows the sanitizer every block.
+export G_SLICE=always-malloc ASAN_OPTIONS=detect_leaks=0:quarantine_size_mb=64:thread_local_quarantine_size_kb=64
+# This sanitizer cannot always start with the randomized addresses of a new kernel.
+timeout 60 setarch --addr-no-randomize /tmp/window-channel
+"""
+
 HOST = ["--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
         "--symlink", "usr/lib64", "/lib64", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
 
@@ -430,6 +444,8 @@ def main():
         sys.exit(f"fast: failed: {', '.join(failed)}")
     if kind == "flutter":
         run(PROJECT + 'flutter test --no-pub "$@"', *rest)
+        if not any(word.endswith(".dart") for word in rest):
+            run(WINDOW_CHANNEL)
     if testing:
         targets, features, *filters = rest
         words = ["--lib" if target == "lib" else "--{}={}".format(*target.split(":")) for target in targets.split(",")]

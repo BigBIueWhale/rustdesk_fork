@@ -43,7 +43,6 @@ readonly MAIN_CHECKOUT="${GIT_COMMON_ROOT%/.git}"
     || { echo 'verifier-VM authority smoke: the main checkout is ambiguous' >&2; exit 1; }
 
 MODE=
-FLUTTER_TEST_PROFILE=models
 RUST_TEST_COMMAND=()
 ENGINE_COMPOSITOR_ONLY=0
 MEDIA_NOKHWA=0
@@ -130,15 +129,6 @@ case "$#:${1:-}" in
         MODE=rust-tests
         RUST_TEST_COMMAND=(pake "--${1#--pake-}")
         RUST_TEST_COMMAND[1]=${RUST_TEST_COMMAND[1]%-tests}
-        ;;
-    1:--flutter-model-tests)
-        MODE=flutter-model-tests
-        ;;
-    2:--flutter-model-tests)
-        [[ "$2" = --frame-queue || "$2" = --direct-address || "$2" = --file-metadata || "$2" = --password-fields || "$2" = --share-rdp || "$2" = --connect-password || "$2" = --credential-dialog || "$2" = --terminal-output || "$2" = --settings-navigation || "$2" = --recording-directory || "$2" = --settings-sidebar || "$2" = --mobile-build-date || "$2" = --cm-duration || "$2" = --desktop-theme || "$2" = --window-dispatch || "$2" = --keyboard-layout || "$2" = --menu-button || "$2" = --help-button || "$2" = --hold-drag || "$2" = --locales || "$2" = --path-labels || "$2" = --setting-checkbox || "$2" = --draggable-divider || "$2" = --list-search || "$2" = --credential-badge || "$2" = --peer-search || "$2" = --tab-selection || "$2" = --connection-page || "$2" = --status-refresh || "$2" = --peer-data || "$2" = --file-progress || "$2" = --file-search || "$2" = --file-columns || "$2" = --screenshot-save || "$2" = --clipboard-keystrokes || "$2" = --floating-position || "$2" = --virtual-joystick || "$2" = --virtual-mouse-buttons || "$2" = --restart-dialog || "$2" = --custom-scale || "$2" = --trackpad-speed || "$2" = --audio-input || "$2" = --reconnect || "$2" = --file-navigation || "$2" = --directory-ordering || "$2" = --modifier-release || "$2" = --auto-disconnect || "$2" = --combo-box || "$2" = --image-quality ]] \
-            || { echo 'focused Flutter shard or input/run authority differs' >&2; exit 2; }
-        MODE=flutter-model-tests
-        FLUTTER_TEST_PROFILE=${2#--}
         ;;
     1:--android-owner-tests)
         MODE=android-owner-tests
@@ -427,7 +417,6 @@ readonly FLUTTER_VIEWER_SOAK
 readonly FLUTTER_INPUT_LATENCY
 readonly FLUTTER_INPUT_SOAK
 readonly FLUTTER_CREDENTIAL_RESTART
-readonly FLUTTER_TEST_PROFILE
 readonly RUST_TEST_COMMAND
 readonly FLUTTER_APP_ENGINE_COMMIT FLUTTER_APP_ENGINE_ARCHIVE_SHA256 FLUTTER_APP_ENGINE_MANIFEST_SHA256
 if [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ] || [ "$FLUTTER_APP_REPLAY" -eq 1 ]; then
@@ -522,33 +511,6 @@ elif [ "$MODE" = rust-tests ]; then
         *) VM_TIMEOUT_SECONDS=300; OVERLAY_SIZE=8G; VM_MEMORY=2048 ;;
     esac
     readonly VM_TIMEOUT_SECONDS OVERLAY_SIZE VM_MEMORY
-elif [ "$MODE" = flutter-model-tests ]; then
-    # Accepted runs that generate the bridge first took up to 303 seconds.
-    if [[ "$FLUTTER_TEST_PROFILE" = file-columns || "$FLUTTER_TEST_PROFILE" = trackpad-speed || "$FLUTTER_TEST_PROFILE" = file-progress || "$FLUTTER_TEST_PROFILE" = peer-search || "$FLUTTER_TEST_PROFILE" = audio-input ]]; then
-        readonly VM_TIMEOUT_SECONDS=600
-        readonly OVERLAY_SIZE=12G
-        readonly VM_MEMORY=2560
-    elif [[ "$FLUTTER_TEST_PROFILE" = locales || "$FLUTTER_TEST_PROFILE" = draggable-divider || "$FLUTTER_TEST_PROFILE" = menu-button || "$FLUTTER_TEST_PROFILE" = help-button || "$FLUTTER_TEST_PROFILE" = password-fields ]]; then
-        readonly VM_TIMEOUT_SECONDS=300
-        readonly OVERLAY_SIZE=12G
-        readonly VM_MEMORY=2048
-    elif [[ "$FLUTTER_TEST_PROFILE" = keyboard-layout || "$FLUTTER_TEST_PROFILE" = credential-dialog || "$FLUTTER_TEST_PROFILE" = screenshot-save ]]; then
-        readonly VM_TIMEOUT_SECONDS=600
-        readonly OVERLAY_SIZE=12G
-        readonly VM_MEMORY=3072
-    elif [[ "$FLUTTER_TEST_PROFILE" = auto-disconnect || "$FLUTTER_TEST_PROFILE" = combo-box || "$FLUTTER_TEST_PROFILE" = image-quality || "$FLUTTER_TEST_PROFILE" = modifier-release ]]; then
-        readonly VM_TIMEOUT_SECONDS=600
-        readonly OVERLAY_SIZE=12G
-        readonly VM_MEMORY=4096
-    elif [ "$FLUTTER_TEST_PROFILE" != models ]; then
-        readonly VM_TIMEOUT_SECONDS=600
-        readonly OVERLAY_SIZE=12G
-        readonly VM_MEMORY=4096
-    else
-        readonly VM_TIMEOUT_SECONDS=1800
-        readonly OVERLAY_SIZE=24G
-        readonly VM_MEMORY=8192
-    fi
 elif [ "$MODE" = android-owner-tests ]; then
     readonly VM_TIMEOUT_SECONDS=300
     readonly OVERLAY_SIZE=8G
@@ -2015,69 +1977,6 @@ if [ "$MODE" = rust-tests ]; then
         verify_sha256 "$PA_RUNTIME_CANDIDATE" "$PA_RUNTIME_CANDIDATE_ARCHIVE_SHA256"
         engine_xvfb_input_inventory >/dev/null || fail 'the X server is not prepared'
     fi
-elif [ "$MODE" = flutter-model-tests ]; then
-    model_count_file=$SCRIPT_DIR/flutter-model-test-count.txt
-    [ -f "$model_count_file" ] && [ ! -L "$model_count_file" ] \
-        && [ "$(/usr/bin/stat -c '%h' -- "$model_count_file")" -eq 1 ] \
-        && [ "$(/usr/bin/stat -c '%s' -- "$model_count_file")" -le 5 ] \
-        || fail 'focused Flutter model-test count metadata differs'
-    IFS= read -r FLUTTER_MODEL_TEST_COUNT < "$model_count_file" \
-        || fail 'focused Flutter model-test count is unterminated'
-    [[ "$FLUTTER_MODEL_TEST_COUNT" =~ ^[1-9][0-9]{0,3}$ ]] \
-        && [ "$FLUTTER_MODEL_TEST_COUNT" -le 4096 ] \
-        && [ "$(/usr/bin/stat -c '%s' -- "$model_count_file")" -eq \
-             "$(( ${#FLUTTER_MODEL_TEST_COUNT} + 1 ))" ] \
-        || fail 'focused Flutter model-test count is malformed'
-    readonly FLUTTER_MODEL_TEST_COUNT
-    [ -d "$ONLINE_INPUTS" ] && [ ! -L "$ONLINE_INPUTS" ] \
-        && [ "$(/usr/bin/readlink -f -- "$ONLINE_INPUTS")" = "$ONLINE_INPUTS" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ONLINE_INPUTS")" = \
-             "$HOST_UID:$HOST_GID:700" ] \
-        || fail 'sealed focused-test input root metadata differs'
-    flutter_inputs=(
-        "$FLUTTER_ARCHIVE:$SIZE_FLUTTER_LINUX:$SHA256_FLUTTER_LINUX"
-        "$DEB_BUILDER_ARCHIVE:$DEB_BUILDER_IMAGE_ARCHIVE_SIZE:$SHA256_DEB_BUILDER_IMAGE_ARCHIVE"
-        "$VIRTIOFSD_PACKAGE:$SIZE_VERIFIER_VM_VIRTIOFSD_PACKAGE:$SHA256_VERIFIER_VM_VIRTIOFSD_PACKAGE"
-    )
-    if [[ "$FLUTTER_TEST_PROFILE" = models || "$FLUTTER_TEST_PROFILE" = connect-password || "$FLUTTER_TEST_PROFILE" = credential-dialog || "$FLUTTER_TEST_PROFILE" = terminal-output || "$FLUTTER_TEST_PROFILE" = settings-navigation || "$FLUTTER_TEST_PROFILE" = recording-directory || "$FLUTTER_TEST_PROFILE" = settings-sidebar || "$FLUTTER_TEST_PROFILE" = mobile-build-date || "$FLUTTER_TEST_PROFILE" = cm-duration || "$FLUTTER_TEST_PROFILE" = desktop-theme || "$FLUTTER_TEST_PROFILE" = peer-data || "$FLUTTER_TEST_PROFILE" = file-progress || "$FLUTTER_TEST_PROFILE" = file-search || "$FLUTTER_TEST_PROFILE" = file-columns || "$FLUTTER_TEST_PROFILE" = screenshot-save || "$FLUTTER_TEST_PROFILE" = clipboard-keystrokes || "$FLUTTER_TEST_PROFILE" = floating-position || "$FLUTTER_TEST_PROFILE" = virtual-joystick || "$FLUTTER_TEST_PROFILE" = virtual-mouse-buttons || "$FLUTTER_TEST_PROFILE" = restart-dialog || "$FLUTTER_TEST_PROFILE" = custom-scale || "$FLUTTER_TEST_PROFILE" = trackpad-speed || "$FLUTTER_TEST_PROFILE" = audio-input || "$FLUTTER_TEST_PROFILE" = reconnect || "$FLUTTER_TEST_PROFILE" = connection-page || "$FLUTTER_TEST_PROFILE" = status-refresh || "$FLUTTER_TEST_PROFILE" = credential-badge || "$FLUTTER_TEST_PROFILE" = peer-search || "$FLUTTER_TEST_PROFILE" = tab-selection || "$FLUTTER_TEST_PROFILE" = file-navigation || "$FLUTTER_TEST_PROFILE" = directory-ordering || "$FLUTTER_TEST_PROFILE" = modifier-release || "$FLUTTER_TEST_PROFILE" = auto-disconnect || "$FLUTTER_TEST_PROFILE" = combo-box || "$FLUTTER_TEST_PROFILE" = image-quality ]]; then
-        flutter_inputs+=(
-            "$RUST_TEST_ARCHIVE:$SIZE_RUST_1_75:$SHA256_RUST_1_75"
-            "$LLVM_TEST_ARCHIVE:$SIZE_LLVM_15_0_6:$SHA256_LLVM_15_0_6"
-            "$CARGO_VENDOR_CONFIG:$SIZE_CARGO_VENDOR_CONFIG:$SHA256_CARGO_VENDOR_CONFIG"
-        )
-    fi
-    for input in "${flutter_inputs[@]}"; do
-        path=${input%%:*}
-        remainder=${input#*:}
-        size=${remainder%%:*}
-        digest=${remainder#*:}
-        [ -f "$path" ] && [ ! -L "$path" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$path")" = \
-                 "$HOST_UID:$HOST_GID:400:1:$size" ] \
-            || fail "sealed focused-test input metadata differs: $path"
-        verify_sha256 "$path" "$digest"
-    done
-    if [[ "$FLUTTER_TEST_PROFILE" = models || "$FLUTTER_TEST_PROFILE" = connect-password || "$FLUTTER_TEST_PROFILE" = credential-dialog || "$FLUTTER_TEST_PROFILE" = terminal-output || "$FLUTTER_TEST_PROFILE" = settings-navigation || "$FLUTTER_TEST_PROFILE" = recording-directory || "$FLUTTER_TEST_PROFILE" = settings-sidebar || "$FLUTTER_TEST_PROFILE" = mobile-build-date || "$FLUTTER_TEST_PROFILE" = cm-duration || "$FLUTTER_TEST_PROFILE" = desktop-theme || "$FLUTTER_TEST_PROFILE" = peer-data || "$FLUTTER_TEST_PROFILE" = file-progress || "$FLUTTER_TEST_PROFILE" = file-search || "$FLUTTER_TEST_PROFILE" = file-columns || "$FLUTTER_TEST_PROFILE" = screenshot-save || "$FLUTTER_TEST_PROFILE" = clipboard-keystrokes || "$FLUTTER_TEST_PROFILE" = floating-position || "$FLUTTER_TEST_PROFILE" = virtual-joystick || "$FLUTTER_TEST_PROFILE" = virtual-mouse-buttons || "$FLUTTER_TEST_PROFILE" = restart-dialog || "$FLUTTER_TEST_PROFILE" = custom-scale || "$FLUTTER_TEST_PROFILE" = trackpad-speed || "$FLUTTER_TEST_PROFILE" = audio-input || "$FLUTTER_TEST_PROFILE" = reconnect || "$FLUTTER_TEST_PROFILE" = connection-page || "$FLUTTER_TEST_PROFILE" = status-refresh || "$FLUTTER_TEST_PROFILE" = credential-badge || "$FLUTTER_TEST_PROFILE" = peer-search || "$FLUTTER_TEST_PROFILE" = tab-selection || "$FLUTTER_TEST_PROFILE" = file-navigation || "$FLUTTER_TEST_PROFILE" = directory-ordering || "$FLUTTER_TEST_PROFILE" = modifier-release || "$FLUTTER_TEST_PROFILE" = auto-disconnect || "$FLUTTER_TEST_PROFILE" = combo-box || "$FLUTTER_TEST_PROFILE" = image-quality ]]; then
-        [ -f "$FRB_CODEGEN" ] && [ ! -L "$FRB_CODEGEN" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$FRB_CODEGEN")" = \
-                 "$HOST_UID:$HOST_GID:500:1:$SIZE_FLUTTER_PEER_FRB_CODEGEN" ] \
-            || fail "sealed focused-test executable metadata differs: $FRB_CODEGEN"
-        verify_sha256 "$FRB_CODEGEN" "$SHA256_FLUTTER_PEER_FRB_CODEGEN"
-        [ -d "$CARGO_VENDOR_ROOT" ] && [ ! -L "$CARGO_VENDOR_ROOT" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$CARGO_VENDOR_ROOT")" = \
-                 "$HOST_UID:$HOST_GID:500" ] \
-            || fail 'sealed Cargo vendor root metadata differs'
-    fi
-    verify_sha512 "$VIRTIOFSD_PACKAGE" "$SHA512_VERIFIER_VM_VIRTIOFSD_PACKAGE"
-    [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Package)" = virtiofsd ] \
-        && [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Version)" = \
-             "$VERIFIER_VM_VIRTIOFSD_PACKAGE_VERSION" ] \
-        && [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Architecture)" = amd64 ] \
-        || fail 'authenticated virtiofsd package identity differs'
-    [ -d "$PUB_CACHE_ROOT" ] && [ ! -L "$PUB_CACHE_ROOT" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$PUB_CACHE_ROOT")" = \
-             "$HOST_UID:$HOST_GID:500" ] \
-        || fail 'sealed Pub-cache root metadata differs'
 elif [ "$MODE" = android-owner-tests ]; then
     [ -d "$ONLINE_INPUTS" ] && [ ! -L "$ONLINE_INPUTS" ] \
         && [ "$(/usr/bin/readlink -f -- "$ONLINE_INPUTS")" = "$ONLINE_INPUTS" ] \
@@ -2433,9 +2332,6 @@ verify_sha256 "$INITRD" "$SHA256_VERIFIER_VM_INITRD"
 RUST_TEST_SOURCE_COMMIT=$FOCUSED_TEST_COMMIT
 RUST_TEST_SOURCE_TREE=$FOCUSED_TEST_TREE
 RUST_TEST_SOURCE_ARCHIVE_SHA256=
-FLUTTER_SOURCE_COMMIT=$FOCUSED_TEST_COMMIT
-FLUTTER_SOURCE_TREE=$FOCUSED_TEST_TREE
-FLUTTER_SOURCE_ARCHIVE_SHA256=
 ANDROID_OWNER_SOURCE_COMMIT=$FOCUSED_TEST_COMMIT
 ANDROID_OWNER_SOURCE_TREE=$FOCUSED_TEST_TREE
 ANDROID_OWNER_SOURCE_ARCHIVE_SHA256=
@@ -2836,7 +2732,6 @@ readonly NEW_DURING=$RUN/listeners.new-during
 readonly NEW_AFTER=$RUN/listeners.new-after
 LISTENER_OBSERVATION_NUMBER=0
 readonly RUST_TEST_SOURCE_ARCHIVE=$VM_TRANSIENT/source.tar
-readonly FLUTTER_SOURCE_ARCHIVE=$VM_TRANSIENT/flutter-source.tar
 readonly ANDROID_OWNER_SOURCE_ARCHIVE=$VM_TRANSIENT/android-owner-source.tar
 readonly ANDROID_EMULATOR_SOURCE_ARCHIVE=$VM_TRANSIENT/android-emulator-source.tar
 readonly FLUTTER_PEER_SOURCE_ARCHIVE=$VM_TRANSIENT/flutter-peer-source.tar
@@ -2942,27 +2837,6 @@ elif [ "$MODE" = rust-tests ]; then
         || fail 'focused Rust-workload source archive metadata differs'
     RUST_TEST_SOURCE_ARCHIVE_SHA256="$(
         /usr/bin/sha256sum "$RUST_TEST_SOURCE_ARCHIVE" | /usr/bin/awk '{ print $1 }'
-    )"
-    /usr/bin/install -d -m 0700 -- "$RUN/virtiofsd-package"
-    /usr/bin/dpkg-deb --extract "$VIRTIOFSD_PACKAGE" "$RUN/virtiofsd-package" \
-        || fail 'cannot extract the authenticated virtiofsd package privately'
-    VIRTIOFSD_BINARY="$RUN/virtiofsd-package/usr/libexec/virtiofsd"
-    [ -f "$VIRTIOFSD_BINARY" ] && [ ! -L "$VIRTIOFSD_BINARY" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%h:%s' -- "$VIRTIOFSD_BINARY")" = \
-             "$HOST_UID:$HOST_GID:1:$SIZE_VERIFIER_VM_VIRTIOFSD_BINARY" ] \
-        || fail 'extracted virtiofsd binary is absent or ambiguous'
-    /usr/bin/chmod 0500 "$VIRTIOFSD_BINARY"
-    verify_sha256 "$VIRTIOFSD_BINARY" "$SHA256_VERIFIER_VM_VIRTIOFSD_BINARY"
-elif [ "$MODE" = flutter-model-tests ]; then
-    vm_source_command git_closed -C "$REPO_ROOT" archive --format=tar "$FLUTTER_SOURCE_COMMIT" \
-        >"$FLUTTER_SOURCE_ARCHIVE" \
-        || fail 'cannot create the exact focused Flutter-test source archive'
-    /usr/bin/chmod 0400 "$FLUTTER_SOURCE_ARCHIVE"
-    [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$FLUTTER_SOURCE_ARCHIVE")" = \
-      "$HOST_UID:$HOST_GID:400:1" ] \
-        || fail 'focused Flutter-test source archive metadata differs'
-    FLUTTER_SOURCE_ARCHIVE_SHA256="$(
-        /usr/bin/sha256sum "$FLUTTER_SOURCE_ARCHIVE" | /usr/bin/awk '{ print $1 }'
     )"
     /usr/bin/install -d -m 0700 -- "$RUN/virtiofsd-package"
     /usr/bin/dpkg-deb --extract "$VIRTIOFSD_PACKAGE" "$RUN/virtiofsd-package" \
@@ -3100,9 +2974,6 @@ elif [ "$MODE" = rust-tests ]; then
     if [ "${RUST_TEST_COMMAND[0]}" = native ]; then
         lifecycle_payload_grafts+=("pa-runtime-candidate.tar.gz=$PA_RUNTIME_CANDIDATE")
     fi
-elif [ "$MODE" = flutter-model-tests ]; then
-    payload_identity=(-uid 4000 -gid 4000)
-    lifecycle_payload_grafts=("source.tar=$FLUTTER_SOURCE_ARCHIVE")
 elif [ "$MODE" = android-owner-tests ]; then
     payload_identity=(-uid 4000 -gid 4000)
     lifecycle_payload_grafts=("source.tar=$ANDROID_OWNER_SOURCE_ARCHIVE")
@@ -3362,11 +3233,6 @@ elif [ "$MODE" = linux-service-receiver-tests ]; then
     guest_invocation+=" $linux_receiver_guest_flag $ANDROID_RUNTIME_PEER_COMMIT $ANDROID_RUNTIME_PEER_TREE $ANDROID_RUNTIME_PEER_MANIFEST_SHA256 $FOCUSED_TEST_COMMIT"
 elif [ "$MODE" = rust-tests ]; then
     guest_invocation+=" --rust-tests /mnt/rustdesk-verifier-inputs/source.tar $RUST_TEST_SOURCE_COMMIT $RUST_TEST_SOURCE_TREE $RUST_TEST_SOURCE_ARCHIVE_SHA256 ${RUST_TEST_COMMAND[*]}"
-elif [ "$MODE" = flutter-model-tests ]; then
-    guest_invocation+=" --flutter-model-tests /mnt/rustdesk-verifier-inputs/source.tar $FLUTTER_SOURCE_COMMIT $FLUTTER_SOURCE_TREE $FLUTTER_SOURCE_ARCHIVE_SHA256"
-    if [ "$FLUTTER_TEST_PROFILE" != models ]; then
-        guest_invocation+=" --$FLUTTER_TEST_PROFILE"
-    fi
 elif [ "$MODE" = android-owner-tests ]; then
     guest_invocation+=" --android-owner-tests /mnt/rustdesk-verifier-inputs/source.tar $ANDROID_OWNER_SOURCE_COMMIT $ANDROID_OWNER_SOURCE_TREE $ANDROID_OWNER_SOURCE_ARCHIVE_SHA256"
 elif [ "$MODE" = android-peer-build ]; then
@@ -3610,7 +3476,7 @@ if [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engin
     /usr/bin/comm -13 "$LISTENERS_BEFORE" "$LISTENERS_DURING" >"$NEW_DURING"
     report_listener_delta during "$NEW_DURING"
 fi
-if [ "$MODE" = rust-tests ] || [ "$MODE" = flutter-model-tests ] || [ "$MODE" = android-owner-tests ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ] || [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-runtime ] || [ "$MODE" = flutter-peer-presentation ] || [ "$MODE" = rust-audit ]; then
+if [ "$MODE" = rust-tests ] || [ "$MODE" = android-owner-tests ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ] || [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-runtime ] || [ "$MODE" = flutter-peer-presentation ] || [ "$MODE" = rust-audit ]; then
     start_virtiofsd sealed-input "$SEALED_INPUT_ROOT" \
         "$(/usr/bin/stat -c '%d:%i' -- "$SEALED_INPUT_ROOT")" \
         "$VIRTIOFS_SOCKET" "$VIRTIOFSD_LOG"

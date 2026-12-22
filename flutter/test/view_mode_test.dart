@@ -1,11 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common.dart' show SessionID, isMobile;
+import 'package:flutter_hbb/common.dart' show SessionID;
 import 'package:flutter_hbb/common/widgets/view_mode.dart';
 import 'package:flutter_hbb/generated_bridge.dart' show ViewModeState;
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/session_view_mode.dart';
+import 'package:flutter_hbb/native/common.dart' show operatingSystem;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:uuid/uuid.dart';
 
@@ -282,9 +283,9 @@ void main() {
   });
 
   testWidgets('view mode mobile value also waits for confirmed persistence', (tester) async {
-    final previous = isMobile;
-    isMobile = true;
-    addTearDown(() { isMobile = previous; });
+    final previous = operatingSystem;
+    operatingSystem = 'android';
+    addTearDown(() { operatingSystem = previous; });
     final session = _Session();
     await _show(tester, session);
     final write = Completer<ViewModeState>();

@@ -38,62 +38,6 @@ elif [ "${MODE:-}:${RUST_TEST_COMMAND:-}" = rust-tests:pake ]; then
     readonly VM_STORAGE_PROFILE=pake-timing
 elif [ "${MODE:-}:${RUST_TEST_COMMAND:-}" = rust-tests:ipc ]; then
     readonly VM_STORAGE_PROFILE=linux-service-uid-tests
-elif [ "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:locales ]; then
-    readonly VM_STORAGE_PROFILE=flutter-locales
-elif [ "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:password-fields ]; then
-    readonly VM_STORAGE_PROFILE=flutter-password-fields
-elif [ "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:file-progress ]; then
-    readonly VM_STORAGE_PROFILE=flutter-file-progress
-elif [ "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:peer-search ]; then
-    readonly VM_STORAGE_PROFILE=flutter-peer-search
-elif [ "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:audio-input ]; then
-    readonly VM_STORAGE_PROFILE=flutter-audio-input
-elif [[ "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:draggable-divider \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:menu-button \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:help-button ]]; then
-    readonly VM_STORAGE_PROFILE=flutter-divider
-elif [[ "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:file-columns \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:trackpad-speed ]]; then
-    readonly VM_STORAGE_PROFILE=flutter-file-columns
-elif [ "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:keyboard-layout ]; then
-    readonly VM_STORAGE_PROFILE=flutter-keyboard-layout
-elif [[ "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:credential-dialog \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:screenshot-save ]]; then
-    readonly VM_STORAGE_PROFILE=flutter-dialog-tests
-elif [[ "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:connect-password \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:terminal-output \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:settings-navigation \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:settings-sidebar \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:mobile-build-date \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:cm-duration \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:desktop-theme \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:peer-data \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:custom-scale \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:combo-box \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:image-quality \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:virtual-mouse-buttons \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:virtual-joystick \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:floating-position \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:clipboard-keystrokes \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:file-search \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:reconnect \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:file-navigation \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:modifier-release \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:auto-disconnect \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:directory-ordering \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:direct-address \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:file-metadata \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:frame-queue \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:share-rdp \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:hold-drag \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:path-labels \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:setting-checkbox \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:list-search \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:credential-badge \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:tab-selection \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:status-refresh \
-    || "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:window-dispatch ]]; then
-    readonly VM_STORAGE_PROFILE=flutter-credential-dialog
 elif [ "${MODE:-}" = android-peer-build ]; then
     readonly VM_STORAGE_PROFILE=linux-service-build
 elif [[ "${MODE:-}:${LINUX_RECEIVER_PROFILE:-}" = linux-service-receiver-tests:authorization-timeout \
@@ -116,7 +60,7 @@ elif [ "${MODE:-}" = android-emulator-runtime ]; then
 else
     case "${MODE:-}" in
         android-emulator-boot|android-owner-tests|cm-file-replay|dart-audit|\
-        debian-systemd-lifecycle|flutter-model-tests|flutter-peer-presentation|harness-tests|\
+        debian-systemd-lifecycle|flutter-peer-presentation|harness-tests|\
         linux-service-receiver-tests|rust-audit|rust-tests|transaction)
             readonly VM_STORAGE_PROFILE=standard
             ;;

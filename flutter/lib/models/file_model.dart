@@ -2853,7 +2853,7 @@ class FileDirectory {
   }
 
   changeSortStyle(SortBy sort, {bool ascending = true}) {
-    entries = _sortList(entries, sort, ascending);
+    entries = sortEntries(entries, sort, ascending);
   }
 
   clear() {
@@ -3170,7 +3170,8 @@ class SelectedItems {
 /// Folders and drives come first and have no size or type to sort by. Only dates sort them together
 /// with the files. "Ascending" is what the first click asks for: from A to Z, but the newest and the
 /// largest first.
-List<Entry> _sortList(List<Entry> list, SortBy sortType, bool ascending) {
+@visibleForTesting
+List<Entry> sortEntries(List<Entry> list, SortBy sortType, bool ascending) {
   int byName(Entry a, Entry b) =>
       a.name.toLowerCase().compareTo(b.name.toLowerCase());
   String extension(Entry entry) => entry.name.toLowerCase().split('.').last;

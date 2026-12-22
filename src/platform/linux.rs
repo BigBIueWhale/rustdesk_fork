@@ -1,6 +1,7 @@
 use super::{CursorData, ResultType};
 mod native_context;
 mod service_child;
+mod service_child_account;
 mod systemd;
 mod wallpaper;
 mod xrandr_query;
@@ -53,6 +54,7 @@ static mut UNMODIFIED: bool = true;
 
 #[derive(Clone, Debug)]
 struct ActiveUserLookupCache {
+    sid: String,
     uid: String,
     username: String,
 }
@@ -65,7 +67,6 @@ const SERVICE_RUNTIME_LOCK: &[u8] = b"service-supervisor.lock\0";
 const XRANDR_PATHS: [&str; 2] = ["/usr/bin/xrandr", "/bin/xrandr"];
 const LINUX_INSTALLED_EXECUTABLE_PATHS: [&str; 2] =
     ["/usr/share/rustdesk/rustdesk", "/usr/bin/rustdesk"];
-const LINUX_INSTALLED_SERVICE_CHILD_EXECUTABLE: &str = "/usr/share/rustdesk/rustdesk-service-child";
 pub const REOPEN_AFTER_SERVICE_STOP_ARG: &str = "--reopen-after-service-stop";
 
 const PROC_SNAPSHOT_MAX_NUMERIC_ENTRIES: usize = 16_384;
@@ -110,6 +111,7 @@ fn update_active_user_lookup_cache(desktop: &Desktop) {
             *cache = None;
         } else {
             *cache = Some(ActiveUserLookupCache {
+                sid: desktop.sid.clone(),
                 uid: desktop.uid.clone(),
                 username: desktop.username.clone(),
             });
@@ -509,17 +511,6 @@ fn syscall_succeeded(result: hbb_common::libc::c_long) -> std::io::Result<()> {
     }
 }
 
-fn clear_descriptor_close_on_exec(fd: c_int) -> std::io::Result<()> {
-    syscall_succeeded(unsafe {
-        hbb_common::libc::syscall(
-            hbb_common::libc::SYS_fcntl,
-            fd,
-            hbb_common::libc::F_SETFD,
-            0,
-        )
-    })
-}
-
 fn service_owned_process_dumpability() -> hbb_common::libc::c_long {
     unsafe {
         hbb_common::libc::syscall(
@@ -535,10 +526,10 @@ fn service_owned_process_dumpability() -> hbb_common::libc::c_long {
 
 /// Whether a value of `fs.suid_dumpable` keeps the desktop user out of the service child.
 ///
-/// The kernel gives a process this value when it changes its UID and when it executes a file that
-/// its user cannot read. Only 1 lets another process of that user trace it or read its memory,
-/// environment and descriptors. With 2, which Ubuntu's crash handler sets, a crash also hands a
-/// core to root's crash handler. So the child must hold no secret until it is nondumpable.
+/// The kernel gives a process this value when it changes its UID. Only 1 lets another process of
+/// that user trace it or read its memory, environment and descriptors. With 2, which Ubuntu's crash
+/// handler sets, a crash also hands a core to root's crash handler. So the child must hold no
+/// secret until it is nondumpable.
 fn suid_dumpable_is_private(value: hbb_common::libc::c_long) -> bool {
     matches!(value, 0 | 2)
 }
@@ -554,8 +545,7 @@ fn require_private_suid_dumpable() -> ResultType<()> {
     Ok(())
 }
 
-/// Allow neither a core of this process nor an access by another process of its user. This is one
-/// raw system call, so a forked child may use it before its exec.
+/// Allow neither a core of this process nor an access by another process of its user.
 fn disable_process_dumps() -> std::io::Result<()> {
     syscall_succeeded(unsafe {
         hbb_common::libc::syscall(
@@ -574,7 +564,7 @@ fn make_service_owned_process_nondumpable() -> ResultType<()> {
     if hbb_common::users::get_current_uid() != 0
         && !suid_dumpable_is_private(started_dumpable)
     {
-        bail!("Active-user service child entered its final image open to its user");
+        bail!("The server child was open to its user when it changed to him");
     }
     disable_process_dumps()
         .map_err(|err| anyhow!("Failed to disable Linux service-child dumpability: {err}"))?;
@@ -684,9 +674,8 @@ pub fn close_service_owned_nonstdio_descriptors() -> ResultType<()> {
 
 fn arm_linux_child_parent_death(expected_parent: hbb_common::libc::pid_t) -> std::io::Result<()> {
     // `PR_SET_PDEATHSIG` is cleared by a credential change and can also be cleared by
-    // executing a privileged file. The service bootstrap calls this after its optional
-    // uid/gid drop and again in the final server image; same-principal children arm it
-    // directly before exec. Setting it before checking getppid closes the parent-exit
+    // executing a privileged file. The server child calls this before its exec and again after
+    // it has changed to its user; other children arm it directly before exec. Setting it before checking getppid closes the parent-exit
     // race: an earlier exit changes the observed parent, while a later exit delivers
     // SIGKILL to this exact child.
     syscall_succeeded(unsafe {
@@ -722,92 +711,24 @@ pub(crate) fn configure_command_kill_on_parent_death(command: &mut Command) -> s
     Ok(())
 }
 
-const LAST_SIGNAL: c_int = 64;
-
-/// Do the work of a forked child between its fork and its exec while no signal arrives.
-///
-/// Once the child has the UID of the desktop user, that user can signal it, and its memory is still
-/// a copy of the supervisor's. A signal must not make a core of that memory, and it must not run a
-/// handler of the supervisor, which would write to a pipe that both share and stop the service.
-unsafe fn without_signals(work: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
-    use hbb_common::libc;
-
-    let set_mask = |mask: &libc::sigset_t| match libc::pthread_sigmask(
-        libc::SIG_SETMASK,
-        mask,
-        std::ptr::null_mut(),
-    ) {
-        0 => Ok(()),
-        errno => Err(std::io::Error::from_raw_os_error(errno)),
-    };
-    let mut mask = std::mem::zeroed::<libc::sigset_t>();
-    libc::sigfillset(&mut mask);
-    set_mask(&mask)?;
-    let default = std::mem::zeroed::<libc::sigaction>();
-    for signal in 1..=LAST_SIGNAL {
-        if libc::sigaction(signal, &default, std::ptr::null_mut()) != 0 {
-            let err = std::io::Error::last_os_error();
-            // SIGKILL, SIGSTOP and the signals that libc keeps for itself have no handler here.
-            if err.raw_os_error() != Some(libc::EINVAL) {
-                return Err(err);
-            }
-        }
-    }
-    work()?;
-    libc::sigemptyset(&mut mask);
-    set_mask(&mask)
-}
-
 fn configure_service_child_pre_exec(
     command: &mut Command,
     expected_parent: hbb_common::libc::pid_t,
-    credentials: Option<ServiceChildCredentials>,
-    executable_fd: Option<c_int>,
 ) -> ResultType<()> {
     let descriptor_upper_bound = linux_service_descriptor_upper_bound()?;
-    // The closure performs only raw Linux syscalls and reads already-owned memory. It does
-    // not allocate, lock, inspect the environment, or call NSS after fork. The parent
-    // resolves the complete credential set before registering this hook.
+    // The closure performs only raw Linux syscalls and reads already-owned memory.
     unsafe {
         command.pre_exec(move || {
-            without_signals(|| {
-                // Whoever started this service in a terminal must not share it with the programs of
-                // the desktop: they could type into it.
-                syscall_succeeded(hbb_common::libc::syscall(hbb_common::libc::SYS_setsid))?;
-                constrain_service_owned_nonstdio_descriptors(
-                    descriptor_upper_bound,
-                    ServiceDescriptorDisposition::CloseOnExec,
-                )?;
-                if let Some(credentials) = credentials.as_ref() {
-                    syscall_succeeded(hbb_common::libc::syscall(
-                        hbb_common::libc::SYS_setgroups,
-                        credentials.supplementary_groups.len(),
-                        credentials.supplementary_groups.as_ptr(),
-                    ))?;
-                    syscall_succeeded(hbb_common::libc::syscall(
-                        hbb_common::libc::SYS_setresgid,
-                        credentials.gid,
-                        credentials.gid,
-                        credentials.gid,
-                    ))?;
-                    syscall_succeeded(hbb_common::libc::syscall(
-                        hbb_common::libc::SYS_setresuid,
-                        credentials.uid,
-                        credentials.uid,
-                        credentials.uid,
-                    ))?;
-                    disable_process_dumps()?;
-                }
-                if let Some(executable_fd) = executable_fd {
-                    // Keep the descriptor close-on-exec in the multithreaded parent, then clear
-                    // the flag only in this forked child. /proc/self/fd/N cannot be executed
-                    // while N is close-on-exec; the final image closes N immediately at entry.
-                    clear_descriptor_close_on_exec(executable_fd)?;
-                }
-                // No PR_SET_NO_NEW_PRIVS (R-D3a): the owner's terminal and the file clipboard are
-                // children of this process, and it would break `sudo` and `fusermount3` for good.
-                arm_linux_child_parent_death(expected_parent)
-            })
+            // Whoever started this service in a terminal must not share it with the programs of
+            // the desktop: they could type into it.
+            syscall_succeeded(hbb_common::libc::syscall(hbb_common::libc::SYS_setsid))?;
+            constrain_service_owned_nonstdio_descriptors(
+                descriptor_upper_bound,
+                ServiceDescriptorDisposition::CloseOnExec,
+            )?;
+            // No PR_SET_NO_NEW_PRIVS (R-D3a): the owner's terminal and the file clipboard are
+            // children of this process, and it would break `sudo` and `fusermount3` for good.
+            arm_linux_child_parent_death(expected_parent)
         });
     }
     Ok(())
@@ -819,100 +740,6 @@ fn is_system_environment(key: &OsStr) -> bool {
     key.to_str().map_or(false, |key| {
         key == "PATH" || key == "LANG" || key == "LANGUAGE" || key.starts_with("LC_")
     })
-}
-
-fn insert_nonempty_env(command: &mut Command, key: &str, value: &str) {
-    if !value.is_empty() {
-        command.env(key, value);
-    }
-}
-
-fn files_have_exact_contents(
-    left: &mut File,
-    right: &mut File,
-    length: u64,
-) -> std::io::Result<bool> {
-    let mut left_buffer = [0u8; 16 * 1024];
-    let mut right_buffer = [0u8; 16 * 1024];
-    let mut remaining = length;
-    while remaining != 0 {
-        let count = usize::try_from(remaining.min(left_buffer.len() as u64)).map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "service executable comparison length does not fit usize",
-            )
-        })?;
-        left.read_exact(&mut left_buffer[..count])?;
-        right.read_exact(&mut right_buffer[..count])?;
-        if left_buffer[..count] != right_buffer[..count] {
-            return Ok(false);
-        }
-        remaining -= count as u64;
-    }
-    let mut left_tail = [0u8; 1];
-    let mut right_tail = [0u8; 1];
-    Ok(left.read(&mut left_tail)? == 0 && right.read(&mut right_tail)? == 0)
-}
-
-fn open_active_user_service_child_executable() -> ResultType<File> {
-    let mut running = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(hbb_common::libc::O_CLOEXEC)
-        .open("/proc/self/exe")
-        .map_err(|err| anyhow!("Failed to open the running service executable object: {err}"))?;
-    let running_metadata = running
-        .metadata()
-        .map_err(|err| anyhow!("Failed to inspect the running service executable object: {err}"))?;
-    if !running_metadata.is_file() || running_metadata.uid() != 0 || running_metadata.gid() != 0 {
-        bail!("Active-user service children require a root-owned regular service executable");
-    }
-
-    if running_metadata.mode() & 0o7777 == 0o711 {
-        return Ok(running);
-    }
-    if running_metadata.mode() & 0o7777 != 0o755
-        || fs::canonicalize("/proc/self/exe")? != Path::new(LINUX_INSTALLED_EXECUTABLE_PATHS[0])
-    {
-        bail!(
-            "Active-user service children require the exact installed service image or an execute-only manual image"
-        );
-    }
-
-    let child_path = Path::new(LINUX_INSTALLED_SERVICE_CHILD_EXECUTABLE);
-    let child_parent = child_path
-        .parent()
-        .ok_or_else(|| anyhow!("Installed service-child executable has no parent"))?;
-    let parent_metadata = fs::symlink_metadata(child_parent)
-        .map_err(|err| anyhow!("Failed to inspect the service-child executable parent: {err}"))?;
-    if !parent_metadata.is_dir()
-        || parent_metadata.uid() != 0
-        || parent_metadata.gid() != 0
-        || parent_metadata.mode() & 0o022 != 0
-    {
-        bail!("Installed service-child executable parent is not trusted root-owned state");
-    }
-    let mut child = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(hbb_common::libc::O_CLOEXEC | hbb_common::libc::O_NOFOLLOW)
-        .open(child_path)
-        .map_err(|err| anyhow!("Failed to open the installed service-child executable: {err}"))?;
-    let child_metadata = child.metadata().map_err(|err| {
-        anyhow!("Failed to inspect the installed service-child executable: {err}")
-    })?;
-    if !child_metadata.is_file()
-        || child_metadata.uid() != 0
-        || child_metadata.gid() != 0
-        || child_metadata.mode() & 0o7777 != 0o711
-        || child_metadata.len() != running_metadata.len()
-    {
-        bail!("Installed service-child executable is not exact root/root mode 0711 state");
-    }
-    if !files_have_exact_contents(&mut running, &mut child, running_metadata.len())
-        .map_err(|err| anyhow!("Failed to compare the installed service-child executable: {err}"))?
-    {
-        bail!("Installed service-child executable differs from the running service image");
-    }
-    Ok(child)
 }
 
 fn try_start_server_(desktop: &Desktop) -> ResultType<Arc<ServiceChild>> {
@@ -927,26 +754,29 @@ fn try_start_server_(desktop: &Desktop) -> ResultType<Arc<ServiceChild>> {
             &desktop.username,
         )?),
     };
-    // A credential-changing pre_exec hook makes /proc/self/exe inaccessible before Command
-    // performs execve: procfs guards that symlink with a ptrace credential check and the UID
-    // transition resets dumpability. Open the selected execute-only object while still privileged
-    // and let the post-drop child execute its inherited descriptor instead. An installed readable
-    // UI/service image must have an exact byte-identical root/root mode-0711 package twin; an
-    // execute-only manual image can use its current inode directly. Keep FD_CLOEXEC set in the
-    // multithreaded supervisor, clear it only inside the forked child, and require the final image
-    // to close that one descriptor immediately. The root-principal path retains /proc/self/exe.
-    let child_executable = if credentials.is_some() {
-        let executable = open_active_user_service_child_executable()?;
+    if credentials.is_some() {
         require_private_suid_dumpable()?;
-        Some(executable)
-    } else {
-        None
-    };
-    let executable_path = child_executable
-        .as_ref()
-        .map(|executable| format!("/proc/self/fd/{}", executable.as_raw_fd()))
-        .unwrap_or_else(|| "/proc/self/exe".to_owned());
-    let mut command = Command::new(executable_path);
+    }
+    let mut of_the_user = vec![
+        ("DISPLAY", desktop.display.clone().into()),
+        ("XAUTHORITY", desktop.xauth.clone().into()),
+        ("WAYLAND_DISPLAY", desktop.wl_display.clone().into()),
+        ("DBUS_SESSION_BUS_ADDRESS", desktop.dbus.clone().into()),
+    ];
+    match &credentials {
+        Some(credentials) => of_the_user.extend([
+            ("HOME", credentials.home.clone().into()),
+            ("USER", credentials.username.clone().into()),
+            ("LOGNAME", credentials.username.clone().into()),
+            ("XDG_RUNTIME_DIR", format!("/run/user/{}", credentials.uid).into()),
+        ]),
+        None => {
+            let home = hbb_common::platform::linux::get_effective_home_dir_trusted()
+                .ok_or_else(|| anyhow!("Root has no home folder"))?;
+            of_the_user.push(("HOME", home.into()));
+        }
+    }
+    let mut command = Command::new(service_child_account::program()?);
     command
         .arg("--server")
         .arg(crate::common::SERVICE_OWNED_SERVER_ARG)
@@ -957,41 +787,9 @@ fn try_start_server_(desktop: &Desktop) -> ResultType<Arc<ServiceChild>> {
             std::env::vars_os()
                 .filter(|(key, value)| is_system_environment(key) && !value.is_empty()),
         )
-        .env(
-            crate::common::SERVICE_OWNED_SERVER_LAUNCH_PARENT_ENV,
-            parent_pid.to_string(),
-        );
-    if let Some(executable) = child_executable.as_ref() {
-        command.env(
-            crate::common::SERVICE_OWNED_SERVER_EXECUTABLE_FD_ENV,
-            executable.as_raw_fd().to_string(),
-        );
-    }
-
-    match &credentials {
-        Some(credentials) => {
-            command
-                .env("HOME", &credentials.home)
-                .env("USER", &credentials.username)
-                .env("LOGNAME", &credentials.username)
-                .env("XDG_RUNTIME_DIR", format!("/run/user/{}", credentials.uid));
-        }
-        None => {
-            let trusted_home = hbb_common::platform::linux::get_effective_home_dir_trusted()
-                .ok_or_else(|| anyhow!("Root service child home is unavailable"))?;
-            command.env("HOME", trusted_home);
-        }
-    }
-    insert_nonempty_env(&mut command, "DISPLAY", &desktop.display);
-    insert_nonempty_env(&mut command, "XAUTHORITY", &desktop.xauth);
-    insert_nonempty_env(&mut command, "WAYLAND_DISPLAY", &desktop.wl_display);
-    insert_nonempty_env(&mut command, "DBUS_SESSION_BUS_ADDRESS", &desktop.dbus);
-    command.env("TERM", service_child_terminal_type());
-
-    let executable_fd = child_executable
-        .as_ref()
-        .map(|executable| executable.as_raw_fd());
-    configure_service_child_pre_exec(&mut command, parent_pid, credentials, executable_fd)?;
+        .env("TERM", service_child_terminal_type());
+    service_child_account::pass(&mut command, parent_pid, credentials.as_ref(), &of_the_user);
+    configure_service_child_pre_exec(&mut command, parent_pid)?;
     // The kernel kills the child when the thread that starts it ends. This is the main thread.
     ServiceChild::launch(
         &mut command,
@@ -1000,46 +798,14 @@ fn try_start_server_(desktop: &Desktop) -> ResultType<Arc<ServiceChild>> {
     )
 }
 
-pub fn require_service_owned_server_parent_liveness() -> ResultType<()> {
-    if !crate::common::is_service_owned_server_process() {
-        bail!("Parent liveness is available only to a service-owned server");
-    }
-    // The root-owned mode-0711 installed image keeps the desktop user out of an active-user child
-    // from the exec on. Verify that and disable core dumps as the first final-image operation,
-    // before any service-owned credential or configuration is loaded.
+/// The first step of a server child, while it is still root: give root up, close itself to the other
+/// programs of its user, and end with the service from now on.
+pub fn become_server_child() -> ResultType<()> {
+    let service = service_child_account::enter()?;
     make_service_owned_process_nondumpable()?;
-    let expected_parent = std::env::var(crate::common::SERVICE_OWNED_SERVER_LAUNCH_PARENT_ENV)
-        .map_err(|_| anyhow!("Service-owned server launch parent is unavailable"))?
-        .parse::<hbb_common::libc::pid_t>()
-        .map_err(|err| anyhow!("Service-owned server launch parent is invalid: {err}"))?;
-    if expected_parent <= 0 {
-        bail!("Service-owned server launch parent is invalid");
-    }
-    let executable_fd = match std::env::var(crate::common::SERVICE_OWNED_SERVER_EXECUTABLE_FD_ENV) {
-        Ok(value) => Some(
-            value
-                .parse::<c_int>()
-                .map_err(|err| anyhow!("Service executable descriptor is invalid: {err}"))?,
-        ),
-        Err(std::env::VarError::NotPresent) => None,
-        Err(std::env::VarError::NotUnicode(_)) => {
-            bail!("Service executable descriptor is not valid Unicode")
-        }
-    };
-    if hbb_common::users::get_current_uid() == 0 {
-        if executable_fd.is_some() {
-            bail!("Root service child unexpectedly inherited an executable descriptor");
-        }
-    } else {
-        let executable_fd = executable_fd
-            .filter(|fd| *fd > hbb_common::libc::STDERR_FILENO)
-            .ok_or_else(|| {
-                anyhow!("Non-root service child executable descriptor is unavailable")
-            })?;
-        nix::unistd::close(executable_fd)
-            .map_err(|err| anyhow!("Failed to close the service executable descriptor: {err}"))?;
-    }
-    Ok(arm_linux_child_parent_death(expected_parent)?)
+    arm_linux_child_parent_death(service)?;
+    service_child_account::take_over_environment();
+    Ok(())
 }
 
 fn start_server(desktop: &Desktop, server: &mut Option<Arc<ServiceChild>>) {
@@ -1158,6 +924,9 @@ fn should_start_server(
     }
     if let Some(child) = server.as_ref() {
         let Some(status) = child.try_wait()? else {
+            if let Err(err) = child.continue_if_stopped(service_child::STOPPED_LIMIT) {
+                log::debug!("The state of the server child is unknown: {err}");
+            }
             return Ok(false);
         };
         log::info!("--server child {} exited with {status}", child.id());
@@ -1435,12 +1204,17 @@ pub fn get_active_userid_cached() -> Option<String> {
 }
 
 #[inline]
-/// Returns the active uid from a fresh seat0 lookup, bypassing the service-loop cache.
+/// Asks logind again whose desktop is controlled. Of several desktops, that is the one that the
+/// service controls, and not the first one that logind lists.
 pub fn get_active_userid_fresh(
     lookup: &mut hbb_common::platform::linux::LoginctlLookup<'_>,
 ) -> std::io::Result<String> {
+    let controlled = match ACTIVE_USER_LOOKUP_CACHE.lock() {
+        Ok(cache) => cache.as_ref().map(|user| user.sid.clone()),
+        Err(_) => None,
+    };
     lookup
-        .active_session_values(&[1], true)?
+        .active_session_values_after(&[1], true, &controlled.unwrap_or_default())?
         .into_iter()
         .next()
         .ok_or_else(|| {
@@ -2370,33 +2144,6 @@ extern "C" {
 #[cfg(test)]
 mod process_cleanup_tests {
     use super::*;
-
-    #[test]
-    fn r_s11cb_signals_wait_for_the_end_of_the_work_and_run_no_inherited_handler() {
-        use hbb_common::libc;
-        use std::os::unix::process::ExitStatusExt;
-
-        extern "C" fn survive(_: c_int) {}
-        let handler = survive as extern "C" fn(c_int);
-        let previous = unsafe { libc::signal(libc::SIGUSR2, handler as libc::sighandler_t) };
-        let marker =
-            std::env::temp_dir().join(format!("signals-{}", hbb_common::uuid::Uuid::new_v4()));
-        let path = std::ffi::CString::new(marker.as_os_str().as_bytes()).unwrap();
-        let mut command = Command::new("/bin/true");
-        unsafe {
-            command.pre_exec(move || {
-                without_signals(|| {
-                    libc::raise(libc::SIGUSR2);
-                    // The signal is pending, and the work goes on.
-                    syscall_succeeded(libc::mkdir(path.as_ptr(), 0o700) as c_long)
-                })
-            });
-        }
-        let status = command.status();
-        unsafe { libc::signal(libc::SIGUSR2, previous) };
-        fs::remove_dir(&marker).unwrap();
-        assert_eq!(status.unwrap().signal(), Some(libc::SIGUSR2));
-    }
 
     #[test]
     fn r_s11cb_service_child_accepts_only_private_dump_settings() {
@@ -3591,6 +3338,8 @@ mod desktop {
         pub home: String,
         pub dbus: String,
         pub wl_display: String,
+        /// The last reason why no desktop was found, so that the log names each one once.
+        pub unknown_because: String,
     }
 
     impl Desktop {
@@ -3721,7 +3470,14 @@ mod desktop {
         pub fn refresh(&mut self) {
             match self.observe() {
                 Ok(desktop) => *self = desktop,
-                Err(err) if self.is_headless() => log::debug!("No desktop is known: {err}"),
+                Err(err) if self.is_headless() => {
+                    // Nobody can connect as long as this goes on, for example without logind.
+                    let err = err.to_string();
+                    if self.unknown_because != err {
+                        log::warn!("No desktop can be found, so no server is started: {err}");
+                        self.unknown_because = err;
+                    }
+                }
                 Err(err) => log::warn!("The desktop stays as it was, it cannot be observed: {err}"),
             }
         }
@@ -4066,48 +3822,6 @@ pub fn install_service() -> bool {
 #[cfg(test)]
 mod service_lifecycle_tests {
     use super::*;
-
-    #[test]
-    fn r_s11cb_service_child_comparison_requires_exact_contents() {
-        let directory = std::env::temp_dir().join(format!(
-            "rustdesk-service-child-comparison-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&directory).unwrap();
-        let left_path = directory.join("left");
-        let right_path = directory.join("right");
-        let contents = vec![0x5a; 16 * 1024 + 7];
-        fs::write(&left_path, &contents).unwrap();
-        fs::write(&right_path, &contents).unwrap();
-
-        let mut left = File::open(&left_path).unwrap();
-        let mut right = File::open(&right_path).unwrap();
-        assert!(files_have_exact_contents(&mut left, &mut right, contents.len() as u64).unwrap());
-
-        let mut changed = contents.clone();
-        changed[16 * 1024 + 1] ^= 0xff;
-        fs::write(&right_path, &changed).unwrap();
-        let mut left = File::open(&left_path).unwrap();
-        let mut right = File::open(&right_path).unwrap();
-        assert!(!files_have_exact_contents(&mut left, &mut right, contents.len() as u64).unwrap());
-
-        let mut longer = contents.clone();
-        longer.push(0);
-        fs::write(&right_path, &longer).unwrap();
-        let mut left = File::open(&left_path).unwrap();
-        let mut right = File::open(&right_path).unwrap();
-        assert!(!files_have_exact_contents(&mut left, &mut right, contents.len() as u64).unwrap());
-
-        fs::write(&right_path, &contents[..contents.len() - 1]).unwrap();
-        let mut left = File::open(&left_path).unwrap();
-        let mut right = File::open(&right_path).unwrap();
-        assert!(files_have_exact_contents(&mut left, &mut right, contents.len() as u64).is_err());
-        fs::remove_dir_all(directory).unwrap();
-    }
 
     #[test]
     fn r_s11c10_service_lifecycle_uses_absolute_systemctl_candidates() {

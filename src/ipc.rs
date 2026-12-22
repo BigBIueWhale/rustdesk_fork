@@ -264,6 +264,10 @@ static SERVICE_IPC_TRANSACTION_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new()
 const SERVICE_PASSWORD_IPC_TRANSACTION_BUDGET: usize = 4;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 static SERVICE_PASSWORD_IPC_TRANSACTION_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+/// Root's own places. A program of the desktop's user can hold the others with prompts for a
+/// password that nobody answers, and an intruder must not keep the owner from changing his.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+static ROOT_PASSWORD_IPC_TRANSACTION_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 #[cfg(target_os = "macos")]
 const SERVICE_CREDENTIAL_IPC_TRANSACTION_BUDGET: usize = 2;
 #[cfg(target_os = "macos")]
@@ -751,8 +755,14 @@ fn try_acquire_service_ipc_transaction_slot() -> Option<OwnedSemaphorePermit> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn try_acquire_service_password_ipc_transaction_slot() -> Option<OwnedSemaphorePermit> {
-    let semaphore = SERVICE_PASSWORD_IPC_TRANSACTION_SLOTS
+fn try_acquire_service_password_ipc_transaction_slot(
+    peer_uid: Option<u32>,
+) -> Option<OwnedSemaphorePermit> {
+    let slots = match peer_uid {
+        Some(0) => &ROOT_PASSWORD_IPC_TRANSACTION_SLOTS,
+        _ => &SERVICE_PASSWORD_IPC_TRANSACTION_SLOTS,
+    };
+    let semaphore = slots
         .get_or_init(|| Arc::new(Semaphore::new(SERVICE_PASSWORD_IPC_TRANSACTION_BUDGET)))
         .clone();
     match semaphore.try_acquire_owned() {
@@ -3843,7 +3853,11 @@ async fn run_service_ipc(postfix: &str, listeners: PreparedServiceIpc) -> Result
                     ) {
                         continue;
                     }
-                    let Some(permit) = try_acquire_service_password_ipc_transaction_slot() else {
+                    let peer_uid = ipc_auth::peer_uid_from_fd(
+                        std::os::fd::AsRawFd::as_raw_fd(&stream),
+                    );
+                    let Some(permit) = try_acquire_service_password_ipc_transaction_slot(peer_uid)
+                    else {
                         continue;
                     };
                     #[cfg(target_os = "linux")]
@@ -9054,6 +9068,19 @@ pub async fn close_windows_service_owned_main_server(
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn root_can_change_the_password_while_a_user_holds_every_other_place() {
+        let held: Vec<_> = std::iter::from_fn(|| {
+            try_acquire_service_password_ipc_transaction_slot(Some(1000))
+        })
+        .take(SERVICE_PASSWORD_IPC_TRANSACTION_BUDGET + 1)
+        .collect();
+        assert_eq!(held.len(), SERVICE_PASSWORD_IPC_TRANSACTION_BUDGET);
+        assert!(try_acquire_service_password_ipc_transaction_slot(None).is_none());
+        assert!(try_acquire_service_password_ipc_transaction_slot(Some(0)).is_some());
+    }
 
     #[cfg(target_os = "linux")]
     #[tokio::test]

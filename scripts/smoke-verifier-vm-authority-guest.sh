@@ -1031,7 +1031,6 @@ run_linux_service_receiver_tests() {
     CONTAINER_ID=
     install -d -m 0755 /usr/share/rustdesk /usr/lib/rustdesk-fork "$runtime"
     install -m 0755 /mnt/rustdesk-verifier-inputs/receiver/rustdesk /usr/share/rustdesk/rustdesk
-    install -m 0711 /mnt/rustdesk-verifier-inputs/receiver/rustdesk /usr/share/rustdesk/rustdesk-service-child
     install -m 0755 /mnt/rustdesk-verifier-inputs/receiver/probe_client "$work/probe_client"
     ln -s ../share/rustdesk/rustdesk /usr/bin/rustdesk
     install -m 0644 "$work/prepared/libxdo.so.3" /usr/lib/rustdesk-fork/libxdo.so.3
@@ -4587,6 +4586,7 @@ run_focused_rust_tests() {
         bridge_mounts=(--mount "type=bind,source=$vendor/libc-0.2.171,target=/ipc-libc,readonly,bind-recursive=disabled")
         source_fingerprints=(Cargo.lock src/core_main.rs src/ipc/fs.rs src/ipc.rs src/ipc/auth.rs src/ipc/framed.rs src/ipc/main_config.rs libs/hbb_common/src/config.rs
             libs/hbb_common/src/bytes_codec.rs src/incoming_recording_status.rs src/ipc/recording_policy.rs
+            src/platform/linux/service_child_account.rs libs/hbb_common/src/platform/trusted_executable.rs
             scripts/verify-linux-service-password-ipc.py scripts/run-linux-ipc-parent-tests.py
             scripts/test-linux-ipc-parent.rs scripts/run-linux-ipc-listener-tests.py
             scripts/test-linux-ipc-listener.rs scripts/test-cli-option-read.rs scripts/test-linux-ipc-listener-barrier.c)
@@ -7812,8 +7812,8 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
             >"$native_output" 2>&1 \
             || { tail -c 65536 "$native_output" >&2; fail 'IPC parent native cases failed'; }
         [ "$(stat -c '%s' "$native_output")" -le 65536 ] \
-            && [ "$(grep -Fc 'LINUX_IPC_PARENT_CASE=pass ' "$native_output")" -eq 14 ] \
-            && [ "$(grep -Fxc "LINUX_IPC_PARENT_NATIVE=pass cases=14 artifact_sha256=$ipc_parent_sha receiver_uid=0 actors=4001,4002 source=production-functions installed=unexecuted cleanup=joined" "$native_output")" -eq 1 ] \
+            && [ "$(grep -Fc 'LINUX_IPC_PARENT_CASE=pass ' "$native_output")" -eq 15 ] \
+            && [ "$(grep -Fxc "LINUX_IPC_PARENT_NATIVE=pass cases=15 artifact_sha256=$ipc_parent_sha receiver_uid=0 actors=4001,4002 source=production-functions installed=unexecuted cleanup=joined" "$native_output")" -eq 1 ] \
             || fail 'IPC parent native inventory or cleanup differs'
         [ "$source_before" = "$source_archive_sha:$(cd "$source_root" && sha256sum "${source_fingerprints[@]}")" ] \
             || fail 'IPC parent production or fixture source changed'
@@ -7830,7 +7830,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
         stop_docker_authority
         umount "$sealed_root" || fail 'cannot retire IPC parent sealed inputs'
         SEALED_INPUTS_MOUNTED=0
-        printf 'LINUX_IPC_PARENT_VM=pass commit=%s tree=%s artifact_sha256=%s cases=14 vm_network=none source=readonly cleanup=joined\n' \
+        printf 'LINUX_IPC_PARENT_VM=pass commit=%s tree=%s artifact_sha256=%s cases=15 vm_network=none source=readonly cleanup=joined\n' \
             "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$ipc_parent_sha"
         return
     fi

@@ -109,7 +109,6 @@ build_package() {
         "$staging/usr/share" \
         "$staging/usr/share/rustdesk"
     install -o root -g root -m 0755 "$BINARY" "$staging/usr/share/rustdesk/rustdesk"
-    install -o root -g root -m 0711 "$BINARY" "$staging/usr/share/rustdesk/rustdesk-service-child"
     ln -s ../share/rustdesk/rustdesk "$staging/usr/bin/rustdesk"
     install -o root -g root -m 0755 "$INIT_SOURCE" "$staging/etc/init.d/rustdesk"
     install -o root -g root -m 0644 "$UNIT_SOURCE" "$staging/usr/lib/systemd/system/rustdesk.service"

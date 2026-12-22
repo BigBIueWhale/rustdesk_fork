@@ -561,10 +561,6 @@ def main(source, prepared, app_input, manifest_sha, commit, probe_sha, agent_arc
                         'installed package ownership differs')
             require(digest('/usr/lib/systemd/system/rustdesk.service') == digest(source / 'res/rustdesk.service')
                     and not os.path.lexists('/etc/systemd/system/rustdesk.service'), 'vendor unit authority differs')
-            child = receiver.CHILD.lstat()
-            require(digest(receiver.CHILD) == digest(receiver.PRIMARY) and stat.S_ISREG(child.st_mode)
-                    and (child.st_uid, child.st_gid, stat.S_IMODE(child.st_mode), child.st_nlink) == (0, 0, 0o711, 1),
-                    'installed child image differs')
             listing = settings.run(['/usr/bin/ldd', str(receiver.PRIMARY)])
             require('not found' not in listing, 'installed application has an unresolved library')
             props = dict(line.split('=', 1) for line in settings.run(['/usr/bin/systemctl', 'show', 'rustdesk.service',

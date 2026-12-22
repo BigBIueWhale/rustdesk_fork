@@ -179,7 +179,6 @@ validate_service_child() {
     local main_pid=$1
     python3 - "$main_pid" "$SEAT_UID" "$SEAT_GID" <<'PY'
 import os
-import re
 import sys
 
 main_pid = int(sys.argv[1])
@@ -222,9 +221,7 @@ installed = os.stat("/usr/share/rustdesk/rustdesk")
 if (executable.st_dev, executable.st_ino) != (installed.st_dev, installed.st_ino):
     raise SystemExit("service child does not execute the installed RustDesk object")
 argv = open(f"/proc/{pid_number}/cmdline", "rb").read().split(b"\0")
-if re.fullmatch(rb"/proc/self/fd/[0-9]+", argv[0]) is None:
-    raise SystemExit("non-root service child was not descriptor-executed")
-if argv[1:] != [b"--server", b"--service-owned-server", b""]:
+if argv != [b"/usr/share/rustdesk/rustdesk", b"--server", b"--service-owned-server", b""]:
     raise SystemExit("service child exact role differs")
 environment = {}
 for entry in open(f"/proc/{pid_number}/environ", "rb").read().split(b"\0"):
@@ -234,6 +231,10 @@ for entry in open(f"/proc/{pid_number}/environ", "rb").read().split(b"\0"):
     if key in environment:
         raise SystemExit("service child environment has duplicate keys")
     environment[key] = value
+account = environment.get(b"RUSTDESK_SERVICE_ACCOUNT", b"")
+uid, gid, groups = account.decode("ascii").split(" ")
+if [int(uid), int(gid)] != [seat_uid, seat_gid] or sorted(map(int, groups.split(","))) != [4001, 4101]:
+    raise SystemExit("service child got another account")
 supervisor = dict(
     entry.split(b"=", 1)
     for entry in open(f"/proc/{main_pid}/environ", "rb").read().split(b"\0") if b"=" in entry
@@ -241,14 +242,15 @@ supervisor = dict(
 expected = {
     **{key: value for key, value in supervisor.items()
        if value and (key in (b"PATH", b"LANG", b"LANGUAGE") or key.startswith(b"LC_"))},
-    b"HOME": b"/home/rdseat",
-    b"USER": b"rdseat",
-    b"LOGNAME": b"rdseat",
-    b"XDG_RUNTIME_DIR": b"/run/user/4001",
-    b"DISPLAY": b":0",
-    b"XAUTHORITY": b"/home/rdseat/.Xauthority",
-    b"RUSTDESK_SERVICE_OWNED_SERVER_LAUNCH_PARENT": str(main_pid).encode("ascii"),
-    b"RUSTDESK_SERVICE_OWNED_SERVER_EXECUTABLE_FD": argv[0].rsplit(b"/", 1)[1],
+    # The child starts as root, so what belongs to the user has other names at the start.
+    b"RUSTDESK_SERVICE_USER_HOME": b"/home/rdseat",
+    b"RUSTDESK_SERVICE_USER_USER": b"rdseat",
+    b"RUSTDESK_SERVICE_USER_LOGNAME": b"rdseat",
+    b"RUSTDESK_SERVICE_USER_XDG_RUNTIME_DIR": b"/run/user/4001",
+    b"RUSTDESK_SERVICE_USER_DISPLAY": b":0",
+    b"RUSTDESK_SERVICE_USER_XAUTHORITY": b"/home/rdseat/.Xauthority",
+    b"RUSTDESK_SERVICE_PID": str(main_pid).encode("ascii"),
+    b"RUSTDESK_SERVICE_ACCOUNT": account,
 }
 if set(environment) != set(expected) | {b"TERM"}:
     raise SystemExit("service child environment escaped its bounded allowlist")

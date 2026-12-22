@@ -108,7 +108,7 @@ impl<'a> LoginctlLookup<'a> {
 
     /// `current` is the session that is controlled now. Beside the physical screen, a computer can
     /// have several desktops of xrdp or VNC, and another login must not take its place.
-    fn active_session_values_after(
+    pub fn active_session_values_after(
         &mut self,
         indices: &[usize],
         ignore_gdm_wayland: bool,
@@ -139,11 +139,21 @@ fn controlled_session_of<'a>(
                     && session.display_server == DISPLAY_SERVER_WAYLAND)
         })
     };
-    active().find(|session| session.seat == "seat0").or_else(|| {
-        active()
-            .filter(|session| !matches!(session.display_server.as_str(), "tty" | "unspecified"))
-            .min_by_key(|session| session.id != current)
-    })
+    // Ctrl+Alt+F3 leads to the prompt of a text console, which is no session. The desktop behind it
+    // is only "online" then, and its owner still needs it.
+    let behind_the_console = || {
+        sessions
+            .iter()
+            .find(|session| session.id == current && session.state == "online")
+    };
+    active()
+        .find(|session| session.seat == "seat0")
+        .or_else(behind_the_console)
+        .or_else(|| {
+            active()
+                .filter(|session| !matches!(session.display_server.as_str(), "tty" | "unspecified"))
+                .min_by_key(|session| session.id != current)
+        })
 }
 
 /// The id, UID, user name and display server of the session that is controlled, or empty texts
@@ -1045,8 +1055,9 @@ fn capture_loginctl_output(
 /// environment variable which can be manipulated by untrusted input.
 ///
 /// # Returns
-/// - `Some(PathBuf)` if the home directory was found and exists
-/// - `None` if the user lookup failed or the directory doesn't exist
+/// - `Some(PathBuf)` if the password database names a home directory. It may not exist: such a user
+///   can be controlled as well, only his settings are not kept.
+/// - `None` if the user lookup failed
 ///
 /// # Security
 /// This function is designed to be safe against confused-deputy attacks where
@@ -1054,19 +1065,7 @@ fn capture_loginctl_output(
 /// operations.
 fn get_home_dir_for_uid_trusted(uid: libc::uid_t) -> Option<PathBuf> {
     match get_user_by_uid(uid) {
-        Some(user) => {
-            let home = user.home_dir();
-            if Path::is_dir(home) {
-                Some(PathBuf::from(home))
-            } else {
-                log::warn!(
-                    "Home directory for uid {} does not exist or is not a directory: {:?}",
-                    uid,
-                    home
-                );
-                None
-            }
-        }
+        Some(user) => Some(user.home_dir().to_owned()),
         None => {
             log::warn!("Failed to get user info for uid {}", uid);
             None
@@ -1078,7 +1077,7 @@ pub fn get_home_dir_trusted() -> Option<PathBuf> {
     get_home_dir_for_uid_trusted(get_current_uid())
 }
 
-/// Get the effective user's existing home directory from the password database.
+/// Get the effective user's home directory from the password database.
 ///
 /// Service-owned roles use effective authority, so their configuration namespace
 /// must follow `geteuid` rather than the invoking process's real uid.
@@ -1684,6 +1683,17 @@ mod tests {
         for current in ["", "1", "8", "77"] {
             assert_eq!(chosen(&sessions, current).as_deref(), Some("10"));
         }
+        // The desktop of the screen stays behind a text console where nobody has logged in, and gives
+        // way when it ends.
+        let mut screen = vec![session("2", "seat0", "online", "x11")];
+        assert_eq!(chosen(&screen, "2").as_deref(), Some("2"));
+        assert!(chosen(&screen, "").is_none());
+        screen.push(session("9", "", "active", "x11"));
+        assert_eq!(chosen(&screen, "2").as_deref(), Some("2"));
+        screen.push(session("c1", "seat0", "active", "wayland"));
+        assert_eq!(chosen(&screen, "2").as_deref(), Some("c1"));
+        screen[0].state = "closing".to_owned();
+        assert_eq!(chosen(&screen[..2], "2").as_deref(), Some("9"));
         // The physical screen always comes first, a text console on it included.
         sessions.push(session("11", "seat0", "active", "tty"));
         assert_eq!(chosen(&sessions, "9").as_deref(), Some("11"));
@@ -2125,7 +2135,6 @@ ESCAPED="quote \" dollar \$ slash \\ tick \`"
         // Verify: returns valid path that is NOT the fake HOME
         if let Some(path) = result {
             assert!(path.is_absolute(), "Path should be absolute: {:?}", path);
-            assert!(path.is_dir(), "Path should be a directory: {:?}", path);
             assert_ne!(
                 path.to_string_lossy(),
                 "/tmp/fake_malicious_home",
@@ -2136,10 +2145,7 @@ ESCAPED="quote \" dollar \$ slash \\ tick \`"
 
     #[test]
     fn linux_service_owned_config_root_effective_home_uses_euid() {
-        let expected = get_user_by_uid(get_effective_uid()).and_then(|user| {
-            let home = PathBuf::from(user.home_dir());
-            home.is_dir().then_some(home)
-        });
+        let expected = get_user_by_uid(get_effective_uid()).map(|user| user.home_dir().to_owned());
 
         assert_eq!(get_effective_home_dir_trusted(), expected);
     }

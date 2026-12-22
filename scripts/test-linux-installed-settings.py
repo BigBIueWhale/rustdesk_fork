@@ -231,9 +231,6 @@ def prepare_package(single=False, graphical=False, settings=False, upgrade=False
         for relative, expected_sha in selected_files.items():
             if digest(extracted / 'usr/share/rustdesk' / relative) != expected_sha:
                 raise RuntimeError('candidate archive changed a retained application payload')
-        child = extracted / 'usr/share/rustdesk/rustdesk-service-child'
-        if digest(child) != selected_files['rustdesk'] or stat.S_IMODE(child.stat().st_mode) != 0o711:
-            raise RuntimeError('candidate service-child image differs')
         archives.append({'sha256': digest(archive), 'bytes': archive.stat().st_size})
         shutil.rmtree(stage)
         shutil.rmtree(extracted)
@@ -2359,7 +2356,7 @@ def concurrent_stop_scenario(receiver, probe_sha, archive, network_before):
 
     def payload_identity():
         return {str(path): {'device': path.stat().st_dev, 'inode': path.stat().st_ino}
-                for path in (receiver.PRIMARY, receiver.CHILD, Path('/usr/share/rustdesk/lib/librustdesk.so'))}
+                for path in (receiver.PRIMARY, Path('/usr/share/rustdesk/lib/librustdesk.so'))}
 
     def properties():
         return dict(line.split('=', 1) for line in run([

@@ -301,7 +301,14 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   sockets: a server process that does not confirm the change is replaced. (tested with real processes of one account; an
   installed service has not run with this)
 - When the login manager answers late, everything stays as it was. Without somebody at the screen, the desktop that is
-  controlled stays when another account logs in through xrdp or VNC. (tested)
+  controlled stays when another account logs in through xrdp or VNC, and only its user can change the password and the
+  recording in the program. It also stays behind a text console where nobody has logged in. (tested)
+- The server process starts as root and gives root up as its first step. Programs of the desktop's user cannot stop it before
+  that, which would have held up the service for good. Stopped later, it goes on after ten seconds. (tested as root with a
+  second account; an installed service has not run with this)
+- Root can always change the password, also while somebody holds every other place with prompts that he does not answer.
+  (tested for the places, not with real prompts)
+- A user without a home folder can be controlled; his settings are not kept. (type check only)
 - The kernel ends the server process when the service ends, however that happens. (tested)
 - The settings are found and saved when the home folder or `~/.config` is a link to another disk. A folder that cannot be
   synchronized gives an entry in the log; the settings count as saved. (tested)

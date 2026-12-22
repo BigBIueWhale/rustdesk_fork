@@ -25,6 +25,8 @@ use std::{
 /// A password that was changed can be used for this long at most.
 const ANSWER_LIMIT: Duration = Duration::from_secs(4);
 const FIRST_STATE_LIMIT: Duration = Duration::from_secs(10);
+/// A child that a signal has stopped goes on after this time.
+pub(super) const STOPPED_LIMIT: Duration = Duration::from_secs(10);
 /// Base64 of the 32 bytes that are derived from the password. No password is an empty text.
 const PRS_BYTES: usize = 44;
 /// The recording setting, the length of the text, and the text.
@@ -101,6 +103,7 @@ impl Link {
 pub(super) struct ServiceChild {
     process: Mutex<Child>,
     link: Mutex<Link>,
+    stopped_since: Mutex<Option<Instant>>,
 }
 
 /// The child that is in use. A launch holds this lock while it reads root's state for the child, so
@@ -140,6 +143,7 @@ impl ServiceChild {
         let child = Arc::new(Self {
             process: Mutex::new(process),
             link: Mutex::new(link),
+            stopped_since: Mutex::new(None),
         });
         *current = Some(Arc::clone(&child));
         Ok(child)
@@ -161,11 +165,34 @@ impl ServiceChild {
         Ok(())
     }
 
-    fn update(&self, state: &ServiceChildState) -> io::Result<()> {
+    /// One signal of any program of the user stops the child, and nobody could connect from then on.
+    /// A child that is killed is replaced, so one that is stopped has to go on.
+    pub(super) fn continue_if_stopped(&self, limit: Duration) -> io::Result<()> {
+        // The state follows the name of the program, which can contain anything.
+        let status = std::fs::read_to_string(format!("/proc/{}/stat", self.id()))?;
+        let is_stopped = status
+            .rsplit_once(") ")
+            .is_some_and(|(_, rest)| rest.starts_with('T'));
+        let mut stopped_since = locked(&self.stopped_since);
+        if !is_stopped {
+            *stopped_since = None;
+        } else if stopped_since.get_or_insert_with(Instant::now).elapsed() >= limit {
+            log::warn!("Service child pid {} was stopped and goes on now", self.id());
+            self.signal(libc::SIGCONT)?;
+            *stopped_since = None;
+        }
+        Ok(())
+    }
+
+    /// The state is read while the link is held. Of two changes at the same time, the one that sends
+    /// last has then seen both, and no former password follows a new one.
+    fn update(
+        &self,
+        stored_state: impl FnOnce() -> ResultType<ServiceChildState>,
+    ) -> ResultType<()> {
         let mut link = locked(&self.link);
-        link.send(state)?;
-        // Another change may have held the link until now.
-        link.wait_answered(Instant::now() + ANSWER_LIMIT)
+        link.send(&stored_state()?)?;
+        Ok(link.wait_answered(Instant::now() + ANSWER_LIMIT)?)
     }
 }
 
@@ -177,7 +204,7 @@ pub(crate) fn update_service_child(
     let Some(child) = locked(&CURRENT).clone() else {
         return Ok(());
     };
-    let Err(err) = stored_state().and_then(|state| Ok(child.update(&state)?)) else {
+    let Err(err) = child.update(stored_state) else {
         return Ok(());
     };
     // After this signal, the child never runs its own code again.
@@ -236,6 +263,9 @@ mod tests {
     use super::*;
 
     const PRS: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    /// Takes the secret and then, again and again, a state of 46 bytes, and answers it.
+    const ANSWERS: &str = "[ $(head -c 32 | tr -d '\\007' | wc -c) = 0 ] || exit
+        while [ $(head -c 46 | wc -c) = 46 ]; do printf 1 >&0; done";
     /// `CURRENT` belongs to the whole process.
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
@@ -306,11 +336,7 @@ mod tests {
     #[test]
     fn a_child_that_answers_stays_and_a_silent_one_is_killed() {
         let _one = locked(&ONE_AT_A_TIME);
-        // It takes the secret and then, again and again, a state of 46 bytes, and answers it.
-        let child = launch(
-            "[ $(head -c 32 | tr -d '\\007' | wc -c) = 0 ] || exit
-            while [ $(head -c 46 | wc -c) = 46 ]; do printf 1 >&0; done",
-        );
+        let child = launch(ANSWERS);
         for _ in 0..3 {
             update_service_child(|| Ok(state("", false))).unwrap();
             assert!(child.try_wait().unwrap().is_none());
@@ -324,6 +350,48 @@ mod tests {
         let began = Instant::now();
         update_service_child(|| Ok(state("", false))).unwrap();
         assert!(began.elapsed() < ANSWER_LIMIT + Duration::from_secs(1));
+        assert!(exits(&child));
+    }
+
+    #[test]
+    fn a_stopped_child_goes_on() {
+        let _one = locked(&ONE_AT_A_TIME);
+        let child = launch("exec sleep 60");
+        let state = || {
+            let status = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).unwrap();
+            status.rsplit_once(") ").unwrap().1.chars().next().unwrap()
+        };
+        child.signal(libc::SIGSTOP).unwrap();
+        while state() != 'T' {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        child.continue_if_stopped(Duration::from_secs(60)).unwrap();
+        assert_eq!(state(), 'T');
+        child.continue_if_stopped(Duration::ZERO).unwrap();
+        assert_ne!(state(), 'T');
+        child.signal(libc::SIGKILL).unwrap();
+        assert!(exits(&child));
+    }
+
+    #[test]
+    fn a_change_reads_the_state_only_when_it_is_its_turn_to_send() {
+        let _one = locked(&ONE_AT_A_TIME);
+        let child = launch(ANSWERS);
+        let (reads, read) = std::sync::mpsc::channel();
+        let turn = locked(&child.link);
+        let change = std::thread::spawn(move || {
+            update_service_child(|| {
+                reads.send(()).unwrap();
+                Ok(state("", false))
+            })
+        });
+        // What it had read by now could be older than what the change before it sends.
+        assert!(read.recv_timeout(Duration::from_millis(300)).is_err());
+        drop(turn);
+        change.join().unwrap().unwrap();
+        assert!(read.try_recv().is_ok());
+        assert!(child.try_wait().unwrap().is_none());
+        child.signal(libc::SIGKILL).unwrap();
         assert!(exits(&child));
     }
 

@@ -307,12 +307,53 @@ def native(expected_sha):
                 parent.unlink()
         record('public-namespace-' + replacement + '-refused')
 
+    # The server child gives up root. Its program has to lie where only root can change it.
+    refused = run([str(probe), 'account-service', '-', '-'], expected=3)
+    require('does not belong to root alone' in refused.stderr, 'a program below /var/tmp was started as root')
+    place = Path('/opt/rustdesk-account-fixture')
+    place.mkdir(mode=0o755)
+    program = place / 'probe'
+    shutil.copyfile(artifact, program)
+    program.chmod(0o755)
+    stop = ('import errno,os,signal,sys\ntry: os.kill(int(sys.argv[1]), signal.SIGSTOP)\n'
+            'except PermissionError: print("refused")\nelse: print("stopped")')
+    peek = ('import sys\ntry: open(f"/proc/{sys.argv[1]}/environ","rb").read(1)\n'
+            'except PermissionError: print("refused")\nelse: print("read")')
+    process = subprocess.Popen([str(program), 'account-service', '-', '-'], env=ENV, text=True,
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        word, pid, home = process.stdout.readline().split()
+        require(word == 'ROOT' and home == 'home=None', 'the child saw values of the user while it was root')
+        require(actor(stop, pid).stdout == 'refused\n', 'the user stopped the child before it was his')
+        process.stdin.write('\n'); process.stdin.flush()
+        seen = process.stdout.readline().split()
+        require(seen == ['USER', 'parent=true', 'regained=false', 'DISPLAY=:77', 'HOME=/home/of-the-user'],
+                f'the child has other values: {seen}')
+        threads = list(Path(f'/proc/{pid}/task').iterdir())
+        require(len(threads) == 2, 'the thread of the fixture is missing')
+        for thread in threads:
+            status = dict(line.split(':', 1) for line in (thread / 'status').read_text().splitlines() if ':' in line)
+            require(status['Uid'].split() == ['4001'] * 4 and status['Gid'].split() == ['4001'] * 4
+                    and sorted(status['Groups'].split()) == ['4001', '44']
+                    and not any(int(status[name], 16) for name in ('CapInh', 'CapPrm', 'CapEff', 'CapAmb')),
+                    'a thread kept rights of root')
+        require(actor(peek, pid).stdout == 'refused\n', 'another program of the user reads the child')
+        process.stdin.write('\n'); process.stdin.flush()
+        _, errors = process.communicate(timeout=10)
+        require(process.returncode == 0 and not errors, f'the child failed: {errors}')
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.communicate()
+    program.unlink(); place.rmdir()
+    record('server-child-gives-up-root')
+
     require(not list(data.iterdir()) and not os.path.lexists(service)
             and len(list(Path('/proc/self/fd').iterdir())) == fd_before, 'fixture or descriptor leaked')
     require(sha(probe) == expected_sha and sha(artifact) == expected_sha, 'artifact changed during execution')
     data.rmdir(); probe.unlink(); WORK.rmdir()
-    require(len(cases) == 14, 'native case inventory differs')
-    print(f'LINUX_IPC_PARENT_NATIVE=pass cases=14 artifact_sha256={expected_sha} '
+    require(len(cases) == 15, 'native case inventory differs')
+    print(f'LINUX_IPC_PARENT_NATIVE=pass cases=15 artifact_sha256={expected_sha} '
           'receiver_uid=0 actors=4001,4002 source=production-functions installed=unexecuted cleanup=joined', flush=True)
 
 

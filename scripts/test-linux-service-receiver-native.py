@@ -32,7 +32,6 @@ import tomllib
 MEDIA = Path("/mnt/rustdesk-verifier-inputs")
 WORK = Path("/var/tmp/rustdesk-linux-service-receiver")
 PRIMARY = Path("/usr/share/rustdesk/rustdesk")
-CHILD = PRIMARY.with_name("rustdesk-service-child")
 PROBE = WORK / "probe_client"
 ENV = {"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"}
 ADMIN_PASSWORD = "Receiver-admin-PAM-2026!"
@@ -285,11 +284,11 @@ def child_record(supervisor=None, uid=4001):
     if status["NoNewPrivs"].strip() != "0":
         raise RuntimeError("the owner's programs would inherit no-new-privileges")
     executable = (proc / "exe").stat()
-    expected = CHILD.stat()
+    expected = PRIMARY.stat()
     if (executable.st_dev, executable.st_ino) != (expected.st_dev, expected.st_ino):
         raise RuntimeError("child executable is not the retained installed child object")
     argv = (proc / "cmdline").read_bytes().split(b"\0")
-    if re.fullmatch(rb"/proc/self/fd/[0-9]+", argv[0]) is None or argv[1:] != [b"--server", b"--service-owned-server", b""]:
+    if argv != [os.fsencode(PRIMARY), b"--server", b"--service-owned-server", b""]:
         raise RuntimeError("child exact executable role differs")
     if (proc / "cgroup").read_text() != Path(f"/proc/{main}/cgroup").read_text():
         raise RuntimeError("child is outside its supervisor's systemd cgroup")
@@ -1639,7 +1638,7 @@ def installed_file_transfer(value, record, probe_sha):
             status = dict(line.split(":", 1) for line in (proc / "status").read_text().splitlines() if ":" in line)
             fields = (proc / "stat").read_bytes().rsplit(b") ", 1)[1].split()
             executable = (proc / "exe").stat()
-            installed = CHILD.stat()
+            installed = PRIMARY.stat()
             if ((uid, gid) != (4001, 4001) or status["Uid"].split() != ["4001"] * 4
                     or status["Gid"].split() != ["4001"] * 4 or int(status["PPid"]) != record["pid"]
                     or status["Groups"].split() not in ([], ["4001"])
@@ -1647,7 +1646,7 @@ def installed_file_transfer(value, record, probe_sha):
                     or status["NoNewPrivs"].strip() != "0"
                     or any(int(status[key], 16) for key in ("CapInh", "CapPrm", "CapEff", "CapAmb"))
                     or (executable.st_dev, executable.st_ino) != (installed.st_dev, installed.st_ino)
-                    or (proc / "cmdline").read_bytes() != os.fsencode(CHILD) + b"\0--cm\0"
+                    or (proc / "cmdline").read_bytes() != os.fsencode(PRIMARY) + b"\0--cm\0"
                     or (proc / "cgroup").read_text() != Path(f"/proc/{record['pid']}/cgroup").read_text()
                     or select.select([cm_fd], [], [], 0)[0] or fields[0] in (b"Z", b"X")):
                 raise RuntimeError("installed CM is not the exact unprivileged server child")
@@ -3784,8 +3783,8 @@ def tests(args, superseded=False, network_drain=False, authorization_timeout=Fal
     if description["context"]["source_commit"] != commit or description["context"]["source_tree"] != tree:
         raise RuntimeError("production artifact source differs")
     spec = description["files"]["rustdesk"]
-    if PRIMARY.stat().st_size != spec["bytes"] or digest(PRIMARY) != spec["sha256"] or digest(CHILD) != spec["sha256"]:
-        raise RuntimeError("installed primary/child bytes differ")
+    if PRIMARY.stat().st_size != spec["bytes"] or digest(PRIMARY) != spec["sha256"]:
+        raise RuntimeError("installed program differs")
     probe_spec = description["files"]["probe_client"]
     metadata = PROBE.lstat()
     if (not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1

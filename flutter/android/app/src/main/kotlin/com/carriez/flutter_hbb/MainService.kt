@@ -30,12 +30,10 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkRequest
 import android.os.*
-import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Surface
 import android.view.WindowManager
 import androidx.annotation.Keep
-import androidx.annotation.RequiresApi
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -52,7 +50,10 @@ import kotlin.math.min
 const val DEFAULT_NOTIFY_TITLE = "RustDesk Hardened Fork"
 const val DEFAULT_NOTIFY_TEXT = "Service is running"
 const val DEFAULT_NOTIFY_ID = 1
-const val NOTIFY_ID_OFFSET = 100
+const val NOTIFY_CHANNEL_ID = "RustDesk"
+private const val NOTIFY_ID_OFFSET = 100
+
+internal fun clientNotificationId(clientId: Int): Int = clientId + NOTIFY_ID_OFFSET
 
 // video const
 
@@ -70,10 +71,13 @@ class MainService : Service() {
     )
 
     @Keep
-    @RequiresApi(Build.VERSION_CODES.N)
     @Synchronized
     fun rustPointerInput(connectionId: Int, kind: Int, mask: Int, x: Int, y: Int): Boolean {
         val owner = controlledInputOwner(connectionId) ?: return false
+        val startsAction = if (kind == 0) mask == TOUCH_PAN_START else startsMouseAction(mask)
+        if (!mayInject(startsAction)) {
+            return true
+        }
         val inputService = InputService.ctx ?: return false
         if (!inputService.registerInputOwner(owner)) {
             return false
@@ -90,7 +94,11 @@ class MainService : Service() {
         } else {
             return when (kind) {
                 0 -> { // touch
-                    inputService.onTouchInput(owner, mask, x, y)
+                    !inputGuard.continuesTouch(
+                        owner,
+                        starts = mask == TOUCH_PAN_START,
+                        ends = mask == TOUCH_PAN_END,
+                    ) || inputService.onTouchInput(owner, mask, x, y)
                 }
                 1 -> { // mouse
                     inputService.onMouseInput(owner, mask, x, y)
@@ -101,15 +109,48 @@ class MainService : Service() {
     }
 
     @Keep
-    @RequiresApi(Build.VERSION_CODES.N)
     @Synchronized
     fun rustKeyEventInput(connectionId: Int, input: ByteArray): Boolean {
         val owner = controlledInputOwner(connectionId) ?: return false
+        if (!mayInject(startsAction = true)) {
+            return true
+        }
         val inputService = InputService.ctx ?: return false
         if (!inputService.registerInputOwner(owner)) {
             return false
         }
         return inputService.onKeyEvent(owner, input)
+    }
+
+    /** Whether input of a peer may reach the phone now, see [InjectedInputGuard]. */
+    private fun mayInject(startsAction: Boolean): Boolean {
+        val decision = inputGuard.decide(mediaProjection != null, startsAction) {
+            getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        }
+        if (decision == InjectedInputGuard.Decision.CLOSE_PERMISSION_SCREEN) {
+            closePermissionScreen()
+        }
+        return decision == InjectedInputGuard.Decision.DELIVER
+    }
+
+    /** Opening [MainActivity] again closes what is above it in its task. */
+    private fun closePermissionScreen() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - permissionScreenCloseTime < 1000) {
+            return
+        }
+        permissionScreenCloseTime = now
+        try {
+            startActivity(mainActivityIntent(this))
+        } catch (e: RuntimeException) {
+            Log.e(logTag, "Could not close an open permission screen; remote input stays blocked", e)
+        }
+    }
+
+    /** Ends what admitted input still does, before the consent behind it is gone. */
+    private fun interruptControlledInput() {
+        inputGuard.interrupt()
+        InputService.ctx?.retireServiceGeneration(nativeServerGeneration)
     }
 
     private fun controlledInputOwner(connectionId: Int): ControlledInputOwner? {
@@ -161,9 +202,10 @@ class MainService : Service() {
         }
         if (previousRegistryGeneration != null) {
             try {
-                InputService.ctx?.retireInputOwner(
+                val previousOwner =
                     ControlledInputOwner(generation, request.id, previousRegistryGeneration)
-                )
+                inputGuard.retire(previousOwner)
+                InputService.ctx?.retireInputOwner(previousOwner)
                 val recorderReady = VoiceCallAudioCoordinator.unregisterControlledConnection(
                         generation, request.id, previousRegistryGeneration,
                     )
@@ -244,9 +286,10 @@ class MainService : Service() {
                         "Rejected stale controlled connection removal: $id:$registryGeneration",
                     )
                 } else {
-                    InputService.ctx?.retireInputOwner(
+                    val owner =
                         ControlledInputOwner(nativeServerGeneration, id, registryGeneration)
-                    )
+                    inputGuard.retire(owner)
+                    InputService.ctx?.retireInputOwner(owner)
                     val voiceOwnerRemoved =
                         VoiceCallAudioCoordinator.unregisterControlledConnection(
                             nativeServerGeneration,
@@ -359,10 +402,19 @@ class MainService : Service() {
         private val statusOwner = MainServiceStatusOwner()
 
         internal fun currentStatus(): MainServiceStatus? = statusOwner.snapshot()
+
+        private val inputGuard = InjectedInputGuard()
+
+        /** Call before a permission screen opens. Input that was admitted earlier must not reach it. */
+        internal fun permissionScreenOpens() {
+            inputGuard.permissionScreenOpened()
+            currentStatus()?.let { InputService.ctx?.retireServiceGeneration(it.generation) }
+        }
+
+        internal fun permissionScreenClosed() = inputGuard.permissionScreenClosed()
     }
 
     private val logTag = "LOG_SERVICE"
-    private val binder = LocalBinder()
 
     private var reuseVirtualDisplay = Build.VERSION.SDK_INT > 33
 
@@ -373,6 +425,7 @@ class MainService : Service() {
     private var captureRequested = false
     @Volatile
     private var captureActive = false
+    private var permissionScreenCloseTime = 0L
     @Volatile
     private var acceptingControlledConnections = false
     @Volatile
@@ -800,6 +853,8 @@ class MainService : Service() {
 
     override fun onDestroy() {
         destroying = true
+        ServiceEndNotice.serviceStopped(this)
+        PermissionRequestTransparentActivity.dismissAll()
         val generation = nativeServerGeneration
         quiesceControlledConnectionAdmission(generation, "MainService destruction")
         publishControlledServiceStatus(false)
@@ -826,6 +881,13 @@ class MainService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        // Android reports every task of the app: also the one of the capture prompt, which it removes
+        // as soon as the person leaves it, and an old card of MainActivity. The sessions belong to the
+        // running instance and end only with its task.
+        if (MainActivity.runningTask(this) != null) {
+            return
+        }
         // Removing the Android task does not stop this foreground service, and therefore does not
         // kill the process that owns librustdesk's static outgoing-session table. Consume only
         // owner pairs recorded by stopped Activities. Generation + isolate UUID binding makes this
@@ -839,7 +901,6 @@ class MainService : Service() {
                 Log.i(logTag, "Retired $retiredSessions outgoing client peer session(s) for removed task owner ${owner.generation}")
             }
         }
-        super.onTaskRemoved(rootIntent)
     }
 
     private var isHalfScale: Boolean? = null;
@@ -859,21 +920,10 @@ class MainService : Service() {
         var w: Int
         var h: Int
         var dpi: Int
-        val windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-
-        @Suppress("DEPRECATION")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val m = windowManager.maximumWindowMetrics
-            w = m.bounds.width()
-            h = m.bounds.height()
-            dpi = resources.configuration.densityDpi
-        } else {
-            val dm = DisplayMetrics()
-            windowManager.defaultDisplay.getRealMetrics(dm)
-            w = dm.widthPixels
-            h = dm.heightPixels
-            dpi = dm.densityDpi
-        }
+        val bounds = getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+        w = bounds.width()
+        h = bounds.height()
+        dpi = resources.configuration.densityDpi
 
         val max = max(w,h)
         val min = min(w,h)
@@ -916,18 +966,8 @@ class MainService : Service() {
         }
     }
 
-    override fun onBind(intent: Intent): IBinder {
-        Log.d(logTag, "service onBind")
-        return binder
-    }
-
-    inner class LocalBinder : Binder() {
-        init {
-            Log.d(logTag, "LocalBinder init")
-        }
-
-        fun getService(): MainService = this@MainService
-    }
+    // Started only. A binding could keep the service alive after Stop.
+    override fun onBind(intent: Intent): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.d("whichService", "this service: ${Thread.currentThread()}")
@@ -953,6 +993,7 @@ class MainService : Service() {
             }
             return START_NOT_STICKY
         }
+        ServiceEndNotice.serviceRuns(this)
         acquireNetworkKeepaliveWakeLock()
         registerNetworkCallback()
         if (intent?.action == ACT_ENSURE_CONTROLLED_SERVICE) {
@@ -994,7 +1035,9 @@ class MainService : Service() {
                 }
             }
         }
-        return START_NOT_STICKY // don't use sticky (auto restart), the new service (from auto restart) will lose control
+        // Android must not restart the service: capture cannot come back without a person, and a
+        // hostile input that ended the process would be offered again. See ServiceEndNotice.
+        return START_NOT_STICKY
     }
 
     private fun publishControlledServiceStatus(running: Boolean) {
@@ -1015,6 +1058,7 @@ class MainService : Service() {
         val intent = Intent(this, PermissionRequestTransparentActivity::class.java).apply {
             action = ACT_REQUEST_MEDIA_PROJECTION
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            putExtra(EXT_FOR_RUNNING_SERVICE, true)
         }
         startActivity(intent)
     }
@@ -1091,20 +1135,18 @@ class MainService : Service() {
             return false
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                if (!VoiceCallAudioCoordinator.setPlaybackCaptureProjection(
-                        nativeServerGeneration,
-                        projection,
-                    )
-                ) {
-                    Log.w(logTag, "Failed to start playback audio capture")
-                }
-            } catch (e: RuntimeException) {
-                // Audio is optional. A device-specific audio failure must not leave an already
-                // active VirtualDisplay recorded as an inactive screen-capture pipeline.
-                Log.w(logTag, "Audio capture failed; continuing with screen capture", e)
+        try {
+            if (!VoiceCallAudioCoordinator.setPlaybackCaptureProjection(
+                    nativeServerGeneration,
+                    projection,
+                )
+            ) {
+                Log.w(logTag, "Failed to start playback audio capture")
             }
+        } catch (e: RuntimeException) {
+            // Audio is optional. A device-specific audio failure must not leave an already
+            // active VirtualDisplay recorded as an inactive screen-capture pipeline.
+            Log.w(logTag, "Audio capture failed; continuing with screen capture", e)
         }
         checkMediaPermission()
         captureActive = true
@@ -1173,6 +1215,9 @@ class MainService : Service() {
     private fun releaseMediaProjection() {
         val projection = mediaProjection
         val callback = mediaProjectionCallback
+        if (projection != null) {
+            interruptControlledInput()
+        }
         mediaProjection = null
         mediaProjectionCallback = null
         if (!statusOwner.setMediaProjectionReady(nativeServerGeneration, false)) {
@@ -1197,6 +1242,7 @@ class MainService : Service() {
 
     @Synchronized
     private fun installMediaProjection(projection: MediaProjection) {
+        PermissionRequestTransparentActivity.dismissAll()
         releaseCaptureResources(clearCaptureRequest = false)
         val callback = object : MediaProjection.Callback() {
             override fun onStop() {
@@ -1244,6 +1290,7 @@ class MainService : Service() {
             return
         }
         Log.i(logTag, "MediaProjection stopped; invalidating capture state")
+        interruptControlledInput()
         mediaProjection = null
         mediaProjectionCallback = null
         if (!statusOwner.setMediaProjectionReady(nativeServerGeneration, false)) {
@@ -1316,38 +1363,24 @@ class MainService : Service() {
 
     private fun initNotification() {
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        notificationChannel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channelId = "RustDesk"
-            val channelName = "RustDesk Service"
-            val channel = NotificationChannel(
-                channelId,
-                channelName, NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = "RustDesk Service Channel"
-            }
-            channel.lightColor = Color.BLUE
-            channel.lockscreenVisibility = Notification.VISIBILITY_PRIVATE
-            notificationManager.createNotificationChannel(channel)
-            channelId
-        } else {
-            ""
+        notificationChannel = NOTIFY_CHANNEL_ID
+        val channel = NotificationChannel(
+            notificationChannel,
+            "RustDesk Service",
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = "RustDesk Service Channel"
         }
+        channel.lightColor = Color.BLUE
+        channel.lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+        notificationManager.createNotificationChannel(channel)
         notificationBuilder = NotificationCompat.Builder(this, notificationChannel)
     }
 
-    @SuppressLint("UnspecifiedImmutableFlag")
     private fun createForegroundNotification() {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
-            action = Intent.ACTION_MAIN
-            addCategory(Intent.CATEGORY_LAUNCHER)
-            putExtra("type", type)
-        }
-        val pendingIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            PendingIntent.getActivity(this, 0, intent, FLAG_UPDATE_CURRENT or FLAG_IMMUTABLE)
-        } else {
-            PendingIntent.getActivity(this, 0, intent, FLAG_UPDATE_CURRENT)
-        }
+        val pendingIntent = PendingIntent.getActivity(
+            this, 0, mainActivityIntent(this), FLAG_UPDATE_CURRENT or FLAG_IMMUTABLE,
+        )
         val notification = notificationBuilder
             .setOngoing(true)
             .setSmallIcon(R.mipmap.ic_stat_logo)
@@ -1375,11 +1408,8 @@ class MainService : Service() {
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setContentTitle(translate("Do you accept?"))
             .setContentText("$type:$username-$peerId")
-            // .setStyle(MediaStyle().setShowActionsInCompactView(0, 1))
-            // .addAction(R.drawable.check_blue, "check", genLoginRequestPendingIntent(true))
-            // .addAction(R.drawable.close_red, "close", genLoginRequestPendingIntent(false))
             .build()
-        notificationManager.notify(getClientNotifyID(clientID), notification)
+        notificationManager.notify(clientNotificationId(clientID), notification)
     }
 
     private fun onClientAuthorizedNotification(
@@ -1395,7 +1425,7 @@ class MainService : Service() {
             .setContentTitle("$type ${translate("Established")}")
             .setContentText("$username - $peerId")
             .build()
-        notificationManager.notify(getClientNotifyID(clientID), notification)
+        notificationManager.notify(clientNotificationId(clientID), notification)
     }
 
     private fun voiceCallRequestNotification(
@@ -1410,39 +1440,10 @@ class MainService : Service() {
             .setContentTitle(translate("Do you accept?"))
             .setContentText("$type:$username-$peerId")
             .build()
-        notificationManager.notify(getClientNotifyID(clientID), notification)
+        notificationManager.notify(clientNotificationId(clientID), notification)
     }
 
-    private fun getClientNotifyID(clientID: Int): Int {
-        return clientID + NOTIFY_ID_OFFSET
-    }
-
-    fun cancelNotification(clientID: Int) {
-        notificationManager.cancel(getClientNotifyID(clientID))
-    }
-
-    @SuppressLint("UnspecifiedImmutableFlag")
-    private fun genLoginRequestPendingIntent(res: Boolean): PendingIntent {
-        val intent = Intent(this, MainService::class.java).apply {
-            action = ACT_LOGIN_REQ_NOTIFY
-            putExtra(EXT_LOGIN_REQ_NOTIFY, res)
-        }
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            PendingIntent.getService(this, 111, intent, FLAG_IMMUTABLE)
-        } else {
-            PendingIntent.getService(this, 111, intent, FLAG_UPDATE_CURRENT)
-        }
-    }
-
-    private fun setTextNotification(_title: String?, _text: String?) {
-        val title = _title ?: DEFAULT_NOTIFY_TITLE
-        val text = _text ?: translate(DEFAULT_NOTIFY_TEXT)
-        val notification = notificationBuilder
-            .clearActions()
-            .setStyle(null)
-            .setContentTitle(title)
-            .setContentText(text)
-            .build()
-        notificationManager.notify(DEFAULT_NOTIFY_ID, notification)
+    private fun cancelNotification(clientID: Int) {
+        notificationManager.cancel(clientNotificationId(clientID))
     }
 }

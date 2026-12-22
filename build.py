@@ -9,6 +9,7 @@ import shutil
 import hashlib
 import argparse
 import re
+import runpy
 import subprocess
 import stat
 import sys
@@ -144,11 +145,10 @@ def system2(cmd):
 
 
 def get_version():
-    with open("Cargo.toml", encoding="utf-8") as fh:
-        for line in fh:
-            if line.startswith("version"):
-                return line.replace("version", "").replace("=", "").replace('"', '').strip()
-    return ''
+    """Return the package version, which comes from FORK_VERSION (docs/VERSIONING.md)."""
+    root = Path(__file__).resolve().parent
+    identity = runpy.run_path(str(root / 'scripts/package-identity.py'))
+    return identity['load'](root)['debian_version']
 
 
 def parse_rc_features(feature):
@@ -175,10 +175,6 @@ def parse_rc_features(feature):
     if isinstance(feature, str) and feature.upper() == 'ALL':
         return get_all_features()
     elif isinstance(feature, list):
-        if windows:
-            # download third party is deprecated, we use github ci instead.
-            # feature.append('PrivacyMode')
-            pass
         for feat in feature:
             if isinstance(feat, str) and feat.upper() == 'ALL':
                 return get_all_features()
@@ -609,9 +605,13 @@ def build_flutter_windows(features):
         if not os.path.exists("target/release/librustdesk.dll"):
             print("cargo build failed, please check rust source code.")
             exit(-1)
+        # Privacy mode covers the screens with windows of this separate small process. The MSI
+        # packages every file of the dist directory, so it only has to be placed there.
+        system2('cargo build --locked --release --manifest-path libs/privacy_cover/Cargo.toml --target-dir target')
     os.chdir('flutter')
     system2('flutter build windows --release')
     os.chdir('..')
+    shutil.copy2('target/release/rustdesk-privacy-cover.exe', flutter_build_dir_2)
     # R-B2 (Windows byte-reproducibility): canonicalize EVERY embedded PE in the flutter dist Release dir
     # NOW -- after `flutter build windows --release` finalizes it and BEFORE the WiX .msi step in
     # scripts/build-windows.ps1 reads it. The setup bootstrapper later embeds that MSI from a dedicated

@@ -2102,7 +2102,7 @@ exercise_android_controlled_stop() {
 }
 
 readonly APP_PACKAGE=com.carriez.flutter_hbb
-readonly APP_ACTIVITY=$APP_PACKAGE/.MainActivity
+readonly APP_ACTIVITY=$APP_PACKAGE/.LaunchActivity
 readonly PEER_VIEW_ADDRESS=127.0.0.1:22118
 readonly PEER_REVERSE_DEVICE_SPEC=tcp:22118
 readonly PEER_REVERSE_CONTAINER_SPEC=tcp:21118
@@ -4446,7 +4446,7 @@ if [ "$WORKLOAD" = app ] || [ "$WORKLOAD" = app-recents ] \
     fi
     resolved_activity="$(adb_shell_value cmd package resolve-activity --components \
         com.carriez.flutter_hbb)"
-    [ "$resolved_activity" = com.carriez.flutter_hbb/.MainActivity ] \
+    [ "$resolved_activity" = com.carriez.flutter_hbb/.LaunchActivity ] \
         || fail "runtime-test launcher activity differs: $resolved_activity"
     if [ "$WORKLOAD" = app-lifecycle ] || [ "$WORKLOAD" = app-peer-lifecycle ] \
        || [ "$WORKLOAD" = app-controlled-cm ] \
@@ -4494,7 +4494,7 @@ if [ "$WORKLOAD" = app ] || [ "$WORKLOAD" = app-recents ] \
     fi
     launch_output="$(timeout --signal=TERM --kill-after=2s 60s \
         "$ADB" -s "$SERIAL" shell am start -W \
-        -n com.carriez.flutter_hbb/.MainActivity | tr -d '\r')" \
+        -n com.carriez.flutter_hbb/.LaunchActivity | tr -d '\r')" \
         || fail 'runtime-test activity launch failed'
     [ "${#launch_output}" -le 16384 ] \
         || fail 'runtime-test activity launch receipt exceeds its bound'
@@ -4503,7 +4503,7 @@ import re
 import sys
 
 lines = sys.argv[1].splitlines()
-prefix = "Starting: Intent { cmp=com.carriez.flutter_hbb/.MainActivity }"
+prefix = "Starting: Intent { cmp=com.carriez.flutter_hbb/.LaunchActivity }"
 activity = "Activity: com.carriez.flutter_hbb/.MainActivity"
 if len(lines) < 6 or lines[0] != prefix or lines[3] != activity:
     raise SystemExit("malformed Android activity-launch receipt")

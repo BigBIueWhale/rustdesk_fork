@@ -121,6 +121,9 @@ ANDROID_STORAGE_TESTS=0
 ANDROID_RUNTIME_PEER_COMMIT=
 ANDROID_RUNTIME_PEER_MANIFEST_SHA256=
 case "$#:${1:-}" in
+    1:--queue)
+        exec /usr/bin/python3 -I -S "$SCRIPT_DIR/vm-transient-storage.py" queue
+        ;;
     1:--base-readonly-test)
         [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
             || { echo 'base read-only test input/run overrides are forbidden' >&2; exit 2; }
@@ -1173,7 +1176,7 @@ if [ "$FLUTTER_PEER_CANDIDATE" -eq 1 ]; then
     FLUTTER_PEER_FLUTTER_SIZE=$SIZE_FLUTTER_PRESENTATION_CANDIDATE
     FLUTTER_PEER_PUB_CACHE_ROOT=$FLUTTER_PEER_CANDIDATE_PUB_CACHE
 fi
-if [ "$MODE" = flutter-model-tests ]; then
+if [ "$MODE" = flutter-model-tests ] || [ "$MODE" = android-rust-lifecycle-tests ]; then
     SEALED_INPUT_ROOT=$INPUT_CHECKOUT/online
 elif [ "$MODE" = android-peer-build ]; then
     SEALED_INPUT_ROOT=$ONLINE_INPUTS
@@ -1605,7 +1608,6 @@ ARTIFACT_OUTPUT_FD=
 ARTIFACT_OUTPUT_PARENT=
 ARTIFACT_OUTPUT_PARENT_ID=
 ARTIFACT_PUBLISHED=0
-ARTIFACT_STATE_ROOT_CREATED=0
 ARTIFACT_STATE_ROOT_ID=
 FLUTTER_APP_BUILD_CONTEXT=
 FLUTTER_APP_RECIPE_SHA256=
@@ -1662,10 +1664,11 @@ else
 fi
 readonly RUN_ROOT="${VERIFIER_VM_RUN_ROOT:-$VM_RUN_ROOT}"
 
-# Diagnostics live under the run root. The shared input root holds the lock and an empty
-# marker of the same name, which also exclude the acquisition launcher.
+# Diagnostics live under the run root. The shared input root holds an empty marker of the same
+# name, which the acquisition launcher refuses, and the lock that keeps its writers alone.
 reserve_verifier_run() {
     local descriptor root_id entry allocated acquisition_root shared_descriptor shared_id
+    local lock_mode=--shared
     [ "$RUN_ROOT" != "$INPUT_ROOT" ] \
         || fail 'the run root must differ from the shared verifier inputs'
     [ -d "$RUN_ROOT" ] && [ ! -L "$RUN_ROOT" ] \
@@ -1686,8 +1689,11 @@ reserve_verifier_run() {
         && [ "$(/usr/bin/stat -Lc '%d:%i:%u:%g:%a' -- \
              "/proc/$$/fd/$shared_descriptor")" = "$shared_id:$HOST_UID:$HOST_GID:700" ] \
         || fail 'retained shared verifier-VM run-root authority differs'
-    /usr/bin/flock --exclusive --nonblock "$shared_descriptor" \
-        || fail 'another verifier run is active or reserving'
+    # Runs that only read the shared inputs may overlap. The queue keeps a writer alone; this
+    # lock makes the kernel enforce it, also against the acquisition launcher.
+    if [ "$VM_WRITES_INPUTS" -eq 1 ]; then lock_mode=--exclusive; fi
+    /usr/bin/flock "$lock_mode" --nonblock "$shared_descriptor" \
+        || fail 'another run is changing or using the shared verifier inputs'
     root_id=$(/usr/bin/stat -c '%d:%i' -- "$RUN_ROOT") \
         || fail 'cannot identify the verifier-VM run root'
     exec {descriptor}<"$RUN_ROOT" \
@@ -1696,8 +1702,6 @@ reserve_verifier_run() {
         && [ "$(/usr/bin/stat -Lc '%d:%i:%u:%g:%a' -- \
              "/proc/$$/fd/$descriptor")" = "$root_id:$HOST_UID:$HOST_GID:700" ] \
         || fail 'retained verifier-VM run-root authority differs'
-    /usr/bin/flock --exclusive --nonblock "$descriptor" \
-        || fail 'another verifier run is active or reserving'
     if [ "${MODE:-}" = linux-flutter-engine-build ] && { [ -e "$FLUTTER_ENGINE_STATE_ROOT" ] || [ -L "$FLUTTER_ENGINE_STATE_ROOT" ]; }; then
         [ -d "$FLUTTER_ENGINE_STATE_ROOT" ] && [ ! -L "$FLUTTER_ENGINE_STATE_ROOT" ] \
             && [ "$(/usr/bin/readlink -f -- "$FLUTTER_ENGINE_STATE_ROOT")" = "$FLUTTER_ENGINE_STATE_ROOT" ] \
@@ -1719,6 +1723,8 @@ reserve_verifier_run() {
             || fail 'Android peer artifact state authority differs'
     fi
     for entry in "/proc/$$/fd/$shared_descriptor"/run.*; do
+        # A run removes its entries before it gives up its ticket, so look again after that.
+        if vm_run_is_live "${entry##*/}"; then continue; fi
         [ -e "$entry" ] || [ -L "$entry" ] || continue
         fail "earlier verifier run remains: $INPUT_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/README.md describes"
     done
@@ -1734,10 +1740,13 @@ reserve_verifier_run() {
         done
     fi
     for entry in "/proc/$$/fd/$descriptor"/run.*; do
+        # A run removes its entries before it gives up its ticket, so look again after that.
+        if vm_run_is_live "${entry##*/}"; then continue; fi
         [ -e "$entry" ] || [ -L "$entry" ] || continue
         fail "earlier verifier run remains: $RUN_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/README.md describes"
     done
-    allocated=$(/usr/bin/mktemp -d "/proc/$$/fd/$shared_descriptor/run.XXXXXXXXXX") \
+    allocated="/proc/$$/fd/$shared_descriptor/$VM_RUN_NAME"
+    /usr/bin/mkdir -m 0700 -- "$allocated" \
         || fail 'cannot reserve the shared verifier-VM run marker'
     RUN_MARKER="$INPUT_ROOT/${allocated##*/}"
     RUN_MARKER_ID=$(/usr/bin/stat -c '%d:%i' -- "$allocated") \
@@ -2071,7 +2080,6 @@ if [ "$MODE" = android-owner-tests ]; then
     append_android_owner_kotlin_jar org.jetbrains.intellij.deps trove4j "$ANDROID_KOTLIN_COMPILER_TROVE_VERSION"
     append_android_owner_kotlin_jar org.jetbrains.kotlinx kotlinx-coroutines-core-jvm "$ANDROID_KOTLIN_COMPILER_COROUTINES_VERSION"
     append_android_owner_kotlin_jar org.jetbrains annotations "$ANDROID_KOTLIN_COMPILER_ANNOTATIONS_VERSION"
-    append_android_owner_kotlin_jar com.github.getActivity XXPermissions "$ANDROID_XXPERMISSIONS_VERSION" aar
 fi
 readonly -a ANDROID_OWNER_KOTLIN_JARS
 
@@ -3066,6 +3074,7 @@ cleanup() {
     case "$retired" in
         0) ;;
         2) [ "$status" -ne 0 ] || status=1 ;;
+        75) status=75 ;;
         *) cleanup_failed=1 ;;
     esac
     if [ "$ARTIFACT_PUBLISHED" -eq 0 ] && [ -n "$ARTIFACT_OUTPUT_PARENT" ]; then
@@ -3085,14 +3094,6 @@ cleanup() {
         else
             cleanup_failed=1
         fi
-    fi
-    if [ "$ARTIFACT_PUBLISHED" -eq 0 ] \
-       && [ "$ARTIFACT_STATE_ROOT_CREATED" -eq 1 ] \
-       && [ ! -e "$ARTIFACT_OUTPUT_PARENT" ] && [ ! -L "$ARTIFACT_OUTPUT_PARENT" ]; then
-        /usr/bin/python3 -I -S "$CLEANUP_HELPER" \
-            --remove-empty-private-root "$ARTIFACT_PUBLICATION_STATE_ROOT" \
-            --expected-identity "$ARTIFACT_STATE_ROOT_ID" \
-            || cleanup_failed=1
     fi
     if [ -n "$RUN" ] && [ -d "$RUN" ] && [ ! -L "$RUN" ] \
        && [ "$(/usr/bin/stat -c '%d:%i' -- "$RUN" 2>/dev/null)" = "$RUN_ID" ]; then
@@ -3207,6 +3208,11 @@ admit_source() {
         verify_committed_test_source "$source"
     done
 }
+# Only the main checkout publishes the shared boot cache, and it runs alone while it does.
+if [ "$REPO_ROOT" = "$INPUT_CHECKOUT" ] && [ "$BASE_READONLY_TEST" -eq 0 ] \
+   && [ ! -d "$INPUT_ROOT/direct-boot-${VERIFIER_VM_KERNEL_RELEASE}" ]; then
+    VM_WRITES_INPUTS=1
+fi
 if [ "$MODE" = debian-systemd-lifecycle ]; then
     vm_storage_preflight
 else
@@ -3644,16 +3650,16 @@ elif [ "$MODE" = android-rust-lifecycle-tests ]; then
         "$DEV_CHECK_IMAGE_ARCHIVE:$SIZE_DEV_CHECK_IMAGE_ARCHIVE:$SHA256_DEV_CHECK_IMAGE_ARCHIVE"
         "$VIRTIOFSD_PACKAGE:$SIZE_VERIFIER_VM_VIRTIOFSD_PACKAGE:$SHA256_VERIFIER_VM_VIRTIOFSD_PACKAGE"
     )
-    rust_lifecycle_dirs=("$ONLINE_INPUTS" "$CARGO_VENDOR_ROOT")
+    rust_lifecycle_dirs=("$SEALED_INPUT_ROOT" "$ONLINE_INPUTS" "$CARGO_VENDOR_ROOT")
     rust_lifecycle_files=()
     if [[ "$RUST_TEST_PROFILE" = integration || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack ]]; then
         rust_lifecycle_inputs+=(
             "$RUST_TEST_ARCHIVE:$SIZE_RUST_1_75:$SHA256_RUST_1_75"
-            "$FLUTTER_TEST_ARCHIVE:$SIZE_FLUTTER_3_24_5:$SHA256_FLUTTER_3_24_5"
+            "$FLUTTER_MODEL_ARCHIVE:$SIZE_FLUTTER_PRESENTATION_CANDIDATE:$SHA256_FLUTTER_PRESENTATION_CANDIDATE"
             "$LLVM_TEST_ARCHIVE:$SIZE_LLVM_15_0_6:$SHA256_LLVM_15_0_6"
             "$DEB_BUILDER_ARCHIVE:$DEB_BUILDER_IMAGE_ARCHIVE_SIZE:$SHA256_DEB_BUILDER_IMAGE_ARCHIVE"
         )
-        rust_lifecycle_dirs+=("$PUB_CACHE_ROOT")
+        rust_lifecycle_dirs+=("$FLUTTER_PEER_CANDIDATE_ROOT" "$FLUTTER_MODEL_PUB_ROOT" "$FLUTTER_MODEL_PUB_CACHE")
     fi
     for input in "${rust_lifecycle_inputs[@]}"; do
         path=${input%%:*}
@@ -3687,10 +3693,10 @@ elif [ "$MODE" = android-rust-lifecycle-tests ]; then
              "$HOST_UID:$HOST_GID:500" ] \
         || fail 'sealed Cargo vendor root metadata differs'
     if [[ "$RUST_TEST_PROFILE" = integration || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack ]]; then
-        [ -d "$PUB_CACHE_ROOT" ] && [ ! -L "$PUB_CACHE_ROOT" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$PUB_CACHE_ROOT")" = \
+        [ -d "$FLUTTER_MODEL_PUB_CACHE" ] && [ ! -L "$FLUTTER_MODEL_PUB_CACHE" ] \
+            && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$FLUTTER_MODEL_PUB_CACHE")" = \
                  "$HOST_UID:$HOST_GID:500" ] \
-            || fail 'sealed Pub-cache root metadata differs'
+            || fail "sealed Pub cache is absent or its metadata differs: $FLUTTER_MODEL_PUB_CACHE"
     fi
 elif [ "$MODE" = android-rust-target-check ]; then
     [ -d "$ONLINE_INPUTS" ] && [ ! -L "$ONLINE_INPUTS" ] \
@@ -3817,7 +3823,7 @@ elif [ "$MODE" = android-owner-tests ]; then
              "$VERIFIER_VM_VIRTIOFSD_PACKAGE_VERSION" ] \
         && [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Architecture)" = amd64 ] \
         || fail 'authenticated virtiofsd package identity differs'
-    [ "${#ANDROID_OWNER_KOTLIN_JARS[@]}" -eq 9 ] \
+    [ "${#ANDROID_OWNER_KOTLIN_JARS[@]}" -eq 8 ] \
         || fail 'focused Android owner-state Kotlin compiler closure differs'
     android_owner_input_inventory >/dev/null \
         || fail 'cannot inventory focused Android owner-state inputs'
@@ -4204,8 +4210,7 @@ readonly ANDROID_EMULATOR_OBSERVER_DEPENDENCIES_SHA256
 [ "$MODE" = authority-smoke ] || [ "$MODE" = debian-systemd-lifecycle ] \
     || [ -x "$VIRTIOFSD_LAUNCHER" ] \
     || fail 'sealed-input virtiofsd launcher must be executable'
-# Only the main checkout publishes the shared boot cache, from landed source.
-[ "$REPO_ROOT" = "$INPUT_CHECKOUT" ] || [ "$base_derivation_root" != "$INPUT_ROOT" ] || [ -d "$BOOT_ROOT" ] \
+[ "$VM_WRITES_INPUTS" -eq 1 ] || [ "$base_derivation_root" != "$INPUT_ROOT" ] || [ -d "$BOOT_ROOT" ] \
     || fail 'the main checkout has no boot cache for this kernel; derive it there, or test a changed deriver with --base-readonly-test'
 VERIFIER_VM_INPUT_ROOT="$base_derivation_root" \
     VERIFIER_VM_TRANSIENT_ROOT="$VM_TRANSIENT" VERIFIER_VM_TRANSIENT_ID="$VM_TRANSIENT_ID" \
@@ -4697,16 +4702,15 @@ if [ "$MODE" = android-emulator-app ] || [ "$MODE" = android-peer-build ] \
             || fail 'artifact state root metadata differs'
     else
         /usr/bin/install -d -m 0700 -- "$ARTIFACT_PUBLICATION_STATE_ROOT"
-        ARTIFACT_STATE_ROOT_CREATED=1
     fi
     ARTIFACT_STATE_ROOT_ID="$(/usr/bin/stat -c '%d:%i' -- "$ARTIFACT_PUBLICATION_STATE_ROOT")"
     [ -z "$(/usr/bin/findmnt -rn -o TARGET --submounts "$ARTIFACT_PUBLICATION_STATE_ROOT")" ] \
         || fail 'artifact state root contains a descendant mount'
     vm_artifact_cache_admit "$ARTIFACT_PUBLICATION_STATE_ROOT" "$ARTIFACT_STATE_ROOT_ID" \
         || fail 'retained build cache admission failed before artifact creation'
-    [ ! -e "$VM_RESULT_ROOT" ] && [ ! -L "$VM_RESULT_ROOT" ] \
+    # Creating the directory decides which of two builds of one commit owns it.
+    /usr/bin/mkdir -m 0700 -- "$VM_RESULT_ROOT" \
         || fail "commit-bound artifact output already exists: $VM_RESULT_ROOT"
-    /usr/bin/install -d -m 0700 -- "$VM_RESULT_ROOT"
     # Cleanup owns the output only from here on, never another run's artifact.
     ARTIFACT_OUTPUT_PARENT_ID="$(/usr/bin/stat -c '%d:%i' -- "$VM_RESULT_ROOT")"
     ARTIFACT_OUTPUT_PARENT=$VM_RESULT_ROOT
@@ -6176,7 +6180,7 @@ vm_storage_check
 vm_bound /usr/bin/timeout --signal=TERM --kill-after=10s "$((VM_TIMEOUT_SECONDS + VM_STORAGE_SECONDS))s" \
     /usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" run --memory-mib "$VM_MEMORY" \
     --storage-profile "$VM_STORAGE_PROFILE" \
-    --run "$RUN" --qmp "$QMP_SOCKET" --qemu \
+    --ticket "$VM_TICKET" --run "$RUN" --qmp "$QMP_SOCKET" --qemu \
     /usr/bin/qemu-system-x86_64 \
         -name rustdesk-verifier-authority \
         -machine q35 \
@@ -6830,21 +6834,25 @@ elif [ "$MODE" = ledger-token-count ]; then
         'VM storage profile limits and guest binding'
     require_exact_fixed_receipt 'VM_TRANSIENT_RAM_ADMISSION=pass cases=3 scratch=excluded insufficient_ram=refused' \
         'RAM admission arithmetic and refusal'
-    require_exact_fixed_receipt 'VM_TRANSIENT_STORAGE_ADMISSION=pass free_space=native insufficient_storage=refused status=75' \
+    require_exact_fixed_receipt 'VM_TRANSIENT_STORAGE_ADMISSION=pass free_space=native insufficient_storage=refused' \
         'native disk admission refusal and its status'
-    require_exact_fixed_receipt 'VM_TRANSIENT_ABSENT_STORAGE=pass operations=5 mount=absent created=none' \
+    require_exact_fixed_receipt 'VM_TRANSIENT_ABSENT_STORAGE=pass operations=6 mount=absent created=none' \
         'refusal of absent VM storage without a fallback'
     require_exact_fixed_receipt 'VM_TRANSIENT_WORKLOAD_ADMISSION=pass allocation=not-entered' \
         'VM workload class selection and unconfigured workload refusal'
-    require_exact_fixed_receipt 'VM_TRANSIENT_ROOT_REFUSAL=pass operations=9 principal=root qemu=not-started' \
+    require_exact_fixed_receipt 'VM_TRANSIENT_ROOT_REFUSAL=pass operations=10 principal=root qemu=not-started' \
         'VM storage root refusal'
     require_exact_fixed_receipt 'VM_TRANSIENT_WAIT_REFUSAL=pass principal=4000 sigchld=ignored qemu=not-started' \
         'VM storage child-wait refusal'
-    require_exact_fixed_receipt 'VM_TRANSIENT_WATCH=pass cases=9 disappeared=3 refusals=6 filesystem=native schedule=controlled memory=fixed qemu=not-started children=joined' \
+    require_exact_fixed_receipt 'VM_TRANSIENT_WATCH=pass cases=10 disappeared=3 refusals=6 older_yields=1 filesystem=native schedule=controlled memory=fixed qemu=not-started children=joined' \
         'VM storage monitor filesystem lifetime and refusal cases'
-    require_exact_fixed_receipt 'VM_TRANSIENT_LOCKS=pass held=refused caller_held=refused waited=admitted expired=refused helper_exit=retained release=admitted replaced=refused' \
-        'VM storage lock ownership and non-waiting refusal'
-    require_exact_fixed_receipt 'VM_TRANSIENT_RECOVERY=pass reserve=private retained=refused live=refused foreign=refused reconciled=removed readmission=pass' \
+    require_exact_fixed_receipt 'VM_TRANSIENT_ACCOUNTING=pass guest_memory=native-memfd counted=once stranger=ignored' \
+        'VM memory reservation against real guest memory'
+    require_exact_fixed_receipt 'VM_TRANSIENT_QUEUE=pass overlap=2 third=waits memory=reserved order=arrival pass=bounded unfit=not-blocking writer=alone outside=exclusive expired=75 caller_held=2' \
+        'VM run queue order, overlap and exclusion'
+    require_exact_fixed_receipt 'VM_TRANSIENT_QUEUE_KILLS=pass waiting=left admitting=unlocked running=reserved-until-last-process' \
+        'VM run queue after killed processes'
+    require_exact_fixed_receipt 'VM_TRANSIENT_RECOVERY=pass reserve=named retained=refused live=kept foreign=refused outside=refused reconciled=removed readmission=pass' \
         'interrupted VM workspace refusal and reconciliation'
     require_exact_fixed_receipt 'VM_TRANSIENT_SUPERVISOR=pass cases=3 normal=joined graceful=joined stubborn=killed-joined signals=pidfd qmp=fixture qemu=not-started' \
         'VM storage supervisor native child cancellation and joins'
@@ -6924,7 +6932,7 @@ elif [ "$MODE" = fixed-archive-tests ]; then
 elif [ "$MODE" = linux-flutter-artifact-tests ]; then
     linux_flutter_test_receipt='LINUX_FLUTTER_ARTIFACT=pass fixture=system-elf-and-assets cases=24 publication=noclobber admission=exact execution=guest-only cleanup=joined'
     require_exact_fixed_receipt \
-        'VERIFIER_VM_RUN_ADMISSION=pass retained=refused file=refused symlink=refused lock=refused unsafe=refused concurrent=16 winners=1 cross_root_marker=refused active_lock=retained engine_capsule=refused cleanup=joined' \
+        'VERIFIER_VM_RUN_ADMISSION=pass retained=refused file=refused symlink=refused lock=refused unsafe=refused concurrent=16 winners=1 overlap=2 writer=alone cross_root_marker=refused active_lock=retained engine_capsule=refused cleanup=joined' \
         'Linux app build/run admission result'
     linux_flutter_vm_receipt="LINUX_FLUTTER_ARTIFACT_TESTS_VM=pass cases=24 uid=4000 gid=4000 root=refused foreign=refused materializer=refused-before-files test_sha256=$(/usr/bin/sha256sum "$LINUX_FLUTTER_ARTIFACT_TEST" | /usr/bin/awk '{ print $1 }') helper_sha256=$(/usr/bin/sha256sum "$LINUX_FLUTTER_ARTIFACT_SOURCE" | /usr/bin/awk '{ print $1 }') source=readonly docker=retired network=none cleanup=joined"
     require_exact_fixed_receipt "$linux_flutter_test_receipt" 'native Linux app-capsule result'
@@ -7379,9 +7387,9 @@ require_exact_fixed_receipt \
     'numeric-nonroot Android pair publication filesystem cases'
 printf 'VERIFIER_VM_ARTIFACT_PUBLICATION=pass android_pair=atomic checksums=both tamper=refused cleanup=joined\n'
 require_exact_fixed_receipt \
-    'VERIFIER_VM_RUN_ADMISSION=pass retained=refused file=refused symlink=refused lock=refused unsafe=refused concurrent=16 winners=1 cross_root_marker=refused active_lock=retained engine_capsule=refused cleanup=joined' \
+    'VERIFIER_VM_RUN_ADMISSION=pass retained=refused file=refused symlink=refused lock=refused unsafe=refused concurrent=16 winners=1 overlap=2 writer=alone cross_root_marker=refused active_lock=retained engine_capsule=refused cleanup=joined' \
     'verifier-VM run admission result'
-printf 'VERIFIER_VM_RUN_ADMISSION=pass retained=refused file=refused symlink=refused lock=refused unsafe=refused concurrent=16 winners=1 cross_root_marker=refused active_lock=retained engine_capsule=refused cleanup=joined\n'
+printf 'VERIFIER_VM_RUN_ADMISSION=pass retained=refused file=refused symlink=refused lock=refused unsafe=refused concurrent=16 winners=1 overlap=2 writer=alone cross_root_marker=refused active_lock=retained engine_capsule=refused cleanup=joined\n'
 for entry in smoke-verifier-vm-authority online-fetch-vm; do
     require_exact_fixed_receipt \
         "VERIFIER_VM_LISTENER_INVENTORY_NATIVE=pass entry=$entry families=ipv4,ipv6 protocols=tcp,udp paired_ports=2 additions=4 queue_changes=4 inventory=stable uid=nonroot cleanup=joined" \
@@ -8352,7 +8360,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = file
         && [ "$(/usr/bin/grep -Fc 'FILE_RECEIVE_PARENT_BRIDGE=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'file-receive generated Rust bridge binding differs'
     require_exact_fixed_receipt \
-        "ANDROID_RUST_FRB=pass flutter=3.24.5 rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
+        "ANDROID_RUST_FRB=pass flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
         'file-receive fresh bridge generation'
     require_exact_fixed_receipt \
         "FILE_RECEIVE_PARENT_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=44 target=linux-x86_64 scope=complete-parent-file-receive-callers rust=1.75.0 features=linux-pkg-config,flutter vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
@@ -8379,7 +8387,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = cm-d
         && [ "$(/usr/bin/grep -Fc 'CM_DURATION_BRIDGE=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'CM duration generated bridge binding differs'
     require_exact_fixed_receipt \
-        "ANDROID_RUST_FRB=pass flutter=3.24.5 rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
+        "ANDROID_RUST_FRB=pass flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
         'CM duration fresh bridge generation'
     require_exact_fixed_receipt \
         'CM_DURATION_BRIDGE_STORAGE=pass tools=retired builder_image=absent trim=guest-root-only' \
@@ -8403,7 +8411,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = cm-f
         && [ "$(/usr/bin/grep -Fc 'CM_FILE_LOG_BRIDGE=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'CM file log generated bridge binding differs'
     require_exact_fixed_receipt \
-        "ANDROID_RUST_FRB=pass flutter=3.24.5 rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
+        "ANDROID_RUST_FRB=pass flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
         'CM file log fresh bridge generation'
     require_exact_fixed_receipt \
         'CM_FILE_LOG_BRIDGE_STORAGE=pass tools=retired builder_image=absent trim=guest-root-only' \
@@ -8427,7 +8435,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = idle
         && [ "$(/usr/bin/grep -Fc 'IDLE_TIMEOUT_BRIDGE=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'Idle timeout generated bridge binding differs'
     require_exact_fixed_receipt \
-        "ANDROID_RUST_FRB=pass flutter=3.24.5 rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
+        "ANDROID_RUST_FRB=pass flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
         'Idle timeout fresh bridge generation'
     require_exact_fixed_receipt \
         'IDLE_TIMEOUT_BRIDGE_STORAGE=pass tools=retired builder_image=absent trim=guest-root-only' \
@@ -8451,7 +8459,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = cm-r
         && [ "$(/usr/bin/grep -Fc 'CM_READ_TICK_BRIDGE=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'CM read tick generated bridge binding differs'
     require_exact_fixed_receipt \
-        "ANDROID_RUST_FRB=pass flutter=3.24.5 rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
+        "ANDROID_RUST_FRB=pass flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
         'CM read tick fresh bridge generation'
     require_exact_fixed_receipt \
         'CM_READ_TICK_BRIDGE_STORAGE=pass tools=retired builder_image=absent trim=guest-root-only' \
@@ -8475,7 +8483,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = andr
         && [ "$(/usr/bin/grep -Fc 'ANDROID_CLIENT_DRAIN_BRIDGE=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'Android client drain generated bridge binding differs'
     require_exact_fixed_receipt \
-        "ANDROID_RUST_FRB=pass flutter=3.24.5 rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
+        "ANDROID_RUST_FRB=pass flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
         'Android client drain fresh bridge generation'
     require_exact_fixed_receipt \
         'ANDROID_CLIENT_DRAIN_BRIDGE_STORAGE=pass tools=retired builder_image=absent trim=guest-root-only' \
@@ -8496,7 +8504,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = loca
         "LOCAL_FILE_LISTING_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=5 target=linux-x86_64 scope=generated-dart-api-to-complete-rust-cdylib rust=1.75.0 features=linux-pkg-config,flutter vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
         'local file-listing complete library and generated Dart API result'
     require_exact_fixed_receipt \
-        'LOCAL_FILE_LISTING_DART_BUILD=pass compiler=flutter-3.24.5 format=aot-executable generated_api=exact source=exact-pushed' \
+        "LOCAL_FILE_LISTING_DART_BUILD=pass compiler=flutter-$FLUTTER_PRESENTATION_CANDIDATE_VERSION format=aot-executable generated_api=exact source=exact-pushed" \
         'local file-listing generated Dart consumer compilation'
     require_exact_fixed_receipt \
         'LOCAL_FILE_LISTING_DART=pass cases=5 exports=2 native_errors=8 recovery=pass fixtures=retired' \
@@ -8509,7 +8517,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = loca
         && [ "$(/usr/bin/grep -Fc 'LOCAL_FILE_LISTING_BRIDGE=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'local file-listing generated bridge binding differs'
     require_exact_fixed_receipt \
-        "ANDROID_RUST_FRB=pass flutter=3.24.5 rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
+        "ANDROID_RUST_FRB=pass flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
         'local file-listing fresh bridge generation'
     require_exact_fixed_receipt \
         'LOCAL_FILE_LISTING_BRIDGE_STORAGE=pass tools=retired builder_image=absent trim=guest-root-only' \
@@ -8536,7 +8544,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = view
         && [ "$(/usr/bin/grep -Fc 'VIEWER_RESUME_BRIDGE=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'viewer resume generated bridge binding differs'
     require_exact_fixed_receipt \
-        "ANDROID_RUST_FRB=pass flutter=3.24.5 rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
+        "ANDROID_RUST_FRB=pass flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
         'viewer resume fresh bridge generation'
     require_exact_fixed_receipt \
         'VIEWER_RESUME_BRIDGE_STORAGE=pass tools=retired builder_image=absent trim=guest-root-only' \
@@ -8560,7 +8568,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = remo
         && [ "$(/usr/bin/grep -Fc 'REMOTE_RESTART_BRIDGE=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'remote restart generated bridge binding differs'
     require_exact_fixed_receipt \
-        "ANDROID_RUST_FRB=pass flutter=3.24.5 rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
+        "ANDROID_RUST_FRB=pass flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
         'remote restart fresh bridge generation'
     require_exact_fixed_receipt \
         'REMOTE_RESTART_BRIDGE_STORAGE=pass tools=retired builder_image=absent trim=guest-root-only' \
@@ -8584,7 +8592,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = view
         && [ "$(/usr/bin/grep -Fc 'VIEWER_CREDENTIAL_BRIDGE=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'viewer credential generated bridge binding differs'
     require_exact_fixed_receipt \
-        "ANDROID_RUST_FRB=pass flutter=3.24.5 rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
+        "ANDROID_RUST_FRB=pass flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
         'viewer credential fresh bridge generation'
     require_exact_fixed_receipt \
         'VIEWER_CREDENTIAL_BRIDGE_STORAGE=pass tools=retired builder_image=absent trim=guest-root-only' \
@@ -8665,7 +8673,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = opti
         && [ "$(/usr/bin/grep -Fc 'OPTION_WIRE_ARTIFACT=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'option bridge artifact receipt differs'
     require_exact_fixed_receipt \
-        'OPTION_WIRE_DART_BUILD=pass compiler=flutter-3.24.5 format=aot-executable generated_api=exact source=exact-pushed' \
+        "OPTION_WIRE_DART_BUILD=pass compiler=flutter-$FLUTTER_PRESENTATION_CANDIDATE_VERSION format=aot-executable generated_api=exact source=exact-pushed" \
         'option bridge Dart client compilation'
     require_exact_fixed_receipt \
         'OPTION_WIRE_DART=pass cases=4 native_errors=11 error=RESULT_ERROR cache=preserved config=preserved reads=sync-and-async' \
@@ -9170,7 +9178,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ]; then
             require_exact_fixed_receipt "$decode_before" 'compressed-data artifact before execution'
         done
         require_exact_fixed_receipt \
-            "ANDROID_RUST_LIFECYCLE_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=102 target=linux-x86_64 scope=listener-generation-child-convergence-exact-resource-owners-typed-viewer-keying-software-rgba-mailbox-cm-file-framing-and-admission-linux-service-uid-selection-terminal-cursor-decode rust=1.75.0 flutter=3.24.5 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 pub_cache=$SHA256_PUB_CACHE_CLOSURE_V1 bridge_builder=$DEB_BUILDER_CONFIG_ID devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
+            "ANDROID_RUST_LIFECYCLE_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=102 target=linux-x86_64 scope=listener-generation-child-convergence-exact-resource-owners-typed-viewer-keying-software-rgba-mailbox-cm-file-framing-and-admission-linux-service-uid-selection-terminal-cursor-decode rust=1.75.0 flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 pub_cache=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE bridge_builder=$DEB_BUILDER_CONFIG_ID devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
             'focused Android Rust-lifecycle receipt'
     fi
     require_exact_fixed_receipt \
@@ -9227,7 +9235,7 @@ elif [ "$MODE" = apple-conform ]; then
         'Apple-conformance cloud-init completion marker'
 elif [ "$MODE" = android-owner-tests ]; then
     require_exact_fixed_receipt \
-        "ANDROID_OWNER_STATE_VM=pass commit=$ANDROID_OWNER_SOURCE_COMMIT tree=$ANDROID_OWNER_SOURCE_TREE classes=8 scenarios=19 assertions=309 kotlin=$ANDROID_KOTLIN_VERSION builder_index=$ANDROID_BUILDER_IMAGE_ID builder_runtime=$ANDROID_BUILDER_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none compiler_inputs=verified-copy-readonly root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
+        "ANDROID_OWNER_STATE_VM=pass commit=$ANDROID_OWNER_SOURCE_COMMIT tree=$ANDROID_OWNER_SOURCE_TREE classes=9 scenarios=16 assertions=348 kotlin=$ANDROID_KOTLIN_VERSION builder_index=$ANDROID_BUILDER_IMAGE_ID builder_runtime=$ANDROID_BUILDER_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none compiler_inputs=verified-copy-readonly root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
         'focused Android owner-state test receipt'
     require_exact_fixed_receipt \
         'VERIFIER_VM_CLOUD_INIT=pass' \
@@ -9235,7 +9243,7 @@ elif [ "$MODE" = android-owner-tests ]; then
 elif [ "$MODE" = android-peer-build ]; then
     if [ "$SERVER_GUESS_LIMITER" -eq 1 ]; then
         require_exact_fixed_receipt \
-            'VERIFIER_VM_RUN_ADMISSION=pass retained=refused file=refused symlink=refused lock=refused unsafe=refused concurrent=16 winners=1 cross_root_marker=refused active_lock=retained engine_capsule=refused cleanup=joined' \
+            'VERIFIER_VM_RUN_ADMISSION=pass retained=refused file=refused symlink=refused lock=refused unsafe=refused concurrent=16 winners=1 overlap=2 writer=alone cross_root_marker=refused active_lock=retained engine_capsule=refused cleanup=joined' \
             'native run-admission and cache-preservation regression'
         require_exact_fixed_receipt \
             'SERVER_GUESS_LIMITER=pass auth=cpace eof=12 threshold=10 unrelated=keyed checkpoints=0,20,40 recovered=64s server=same listener=same cleanup=server-joined' \

@@ -38,6 +38,8 @@ readonly EXPECTED_SOURCE_COMMIT=${26}
 readonly EXPECTED_SOURCE_TREE="$(/usr/bin/cat /mnt/rustdesk-online-fetch-inputs/source.tree)"
 readonly EXPECTED_SOURCE_BUNDLE_SHA256="$(/usr/bin/cat /mnt/rustdesk-online-fetch-inputs/source.bundle.sha256)"
 REQUEST="$(/usr/bin/cat /mnt/rustdesk-online-fetch-inputs/request)"
+mapfile -t HOST_ADDRESSES </mnt/rustdesk-online-fetch-inputs/host.addresses
+readonly HOST_ADDRESSES
 
 readonly ROOT=/opt/rustdesk-online-fetch-vm
 readonly BIN=$ROOT/bin
@@ -278,6 +280,8 @@ for identity in "$ACQUISITION_UID" "$ACQUISITION_GID"; do
 done
 case "$REQUEST" in
     --maintenance-stage-flutter-plugin-cache|--maintenance-probe-android-candidate-gradle|\
+    --maintenance-stage-next-flutter|--maintenance-discover-gradle-dependencies|\
+    --maintenance-stage-next-engine-sources|\
     --maintenance-discover-flutter-plugin-archives|--maintenance-discover-android-gradle|--flutter-peer-archives|--fixed-archives|\
     __full__|--rust-test-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--dart-audit-inputs|--maintenance-discover-osv-pub-database|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-discover-flutter-android-maven|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|--maintenance-stage-vcpkg-arm64-android|--maintenance-stage-vcpkg-x64-android|--maintenance-stage-flutter-presentation-candidate|--maintenance-discover-flutter-presentation-pub|\
     --maintenance-build-deb-builder-bootstrap-candidate|\
@@ -605,6 +609,42 @@ mapfile -t acquisition_interfaces < <(
 [ "${#acquisition_interfaces[@]}" -eq 1 ] \
     || fail 'fixed acquisition NIC is absent or ambiguous'
 readonly ACQUISITION_INTERFACE="${acquisition_interfaces[0]}"
+# QEMU passes connections to its gateway address on to the host's loopback, and all others on to
+# where the host itself would connect: its own addresses and its networks included. An acquisition
+# needs none of these, only the name server. The interface is still unconfigured here.
+/usr/sbin/iptables --wait -N HOST-NETWORKS \
+    && /usr/sbin/iptables --wait -A HOST-NETWORKS -d 10.0.2.3/32 -p tcp -m tcp --dport 53 -j RETURN \
+    && /usr/sbin/iptables --wait -A HOST-NETWORKS \
+        -d 0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16,224.0.0.0/3 \
+        -j REJECT --reject-with icmp-port-unreachable \
+    && /usr/sbin/iptables --wait -I OUTPUT 2 -o "$ACQUISITION_INTERFACE" -j HOST-NETWORKS \
+    || fail 'cannot deny guest-originated connections to the host and its networks'
+[ "${#HOST_ADDRESSES[@]}" -gt 0 ] || fail "the host's own addresses are absent"
+for address in "${HOST_ADDRESSES[@]}"; do
+    [[ "$address" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || fail "an address of the host is malformed"
+    /usr/sbin/iptables --wait -A HOST-NETWORKS -d "$address/32" -j REJECT --reject-with icmp-port-unreachable \
+        || fail 'cannot deny an address of the host'
+done
+HOST_NETWORKS_FILTER="$(/usr/sbin/iptables -S HOST-NETWORKS)"
+readonly HOST_NETWORKS_FILTER
+[ "$(/usr/bin/grep -c -- '-j REJECT' <<<"$HOST_NETWORKS_FILTER")" -eq "$((8 + ${#HOST_ADDRESSES[@]}))" ] \
+    || fail 'the filter for the host and its networks differs'
+
+host_networks_rejections() {
+    /usr/sbin/iptables -nvx -L HOST-NETWORKS | /usr/bin/awk '$3 == "REJECT" {sum += $1} END {print sum + 0}'
+}
+
+acquisition_filter_is_exact() {
+    local chain expected
+    for chain in OUTPUT DOCKER-USER FORWARD; do
+        expected="-A $chain -p udp -j REJECT --reject-with icmp-port-unreachable"
+        [ "$chain" = DOCKER-USER ] \
+            || expected+=$'\n'"-A $chain -o $ACQUISITION_INTERFACE -j HOST-NETWORKS"
+        [ "$(/usr/sbin/iptables -S "$chain" | /usr/bin/awk -v rules="$(/usr/bin/wc -l <<<"$expected")" \
+              'NR > 1 && NR <= rules + 1')" = "$expected" ] || return 1
+    done
+    [ "$(/usr/sbin/iptables -S HOST-NETWORKS)" = "$HOST_NETWORKS_FILTER" ]
+}
 /usr/sbin/ip link set dev "$ACQUISITION_INTERFACE" down
 /usr/sbin/ip address flush dev "$ACQUISITION_INTERFACE"
 /usr/sbin/ip link set dev "$ACQUISITION_INTERFACE" up
@@ -770,12 +810,9 @@ verify_buildkit_daemon_generation "$buildkit_start" \
 /usr/sbin/iptables --wait -I FORWARD 1 -p udp -j REJECT \
     --reject-with icmp-port-unreachable \
     || fail 'cannot deny BuildKit-worker UDP'
-[ "$(/usr/sbin/iptables -S OUTPUT | /usr/bin/awk 'NR == 2')" = \
-  '-A OUTPUT -p udp -j REJECT --reject-with icmp-port-unreachable' ] \
-    && [ "$(/usr/sbin/iptables -S DOCKER-USER | /usr/bin/awk 'NR == 2')" = \
-         '-A DOCKER-USER -p udp -j REJECT --reject-with icmp-port-unreachable' ] \
-    && [ "$(/usr/sbin/iptables -S FORWARD | /usr/bin/awk 'NR == 2')" = \
-         '-A FORWARD -p udp -j REJECT --reject-with icmp-port-unreachable' ] \
+/usr/sbin/iptables --wait -I FORWARD 2 -o "$ACQUISITION_INTERFACE" -j HOST-NETWORKS \
+    || fail 'cannot deny container connections to the host and its networks'
+acquisition_filter_is_exact \
     || fail 'TCP-only acquisition filter differs'
 /usr/bin/printf 'version=2 uid=%s gid=%s commit=%s tree=%s udp=denied docker_pid=%s docker_start=%s docker_daemon_sha256=%s docker_client_sha256=%s buildkit_pid=%s buildkit_start=%s buildkitd_sha256=%s buildkit_runc_sha256=%s buildkit_cni_bridge_sha256=%s buildkit_cni_firewall_sha256=%s buildkit_cni_host_local_sha256=%s buildkit_cni_loopback_sha256=%s buildkit_config_sha256=%s\n' \
     "$ACQUISITION_UID" "$ACQUISITION_GID" "$EXPECTED_SOURCE_COMMIT" \
@@ -828,6 +865,8 @@ elif [ "$REQUEST" = --maintenance-stage-flutter-linux-engine-git-metadata ]; the
     root_probe=(/bin/bash "$REPO/scripts/discover-flutter-linux-engine-bootstrap.sh" --stage-git-metadata)
 elif [ "$REQUEST" = --maintenance-stage-flutter-linux-engine-sysroots ]; then
     root_probe=(/bin/bash "$REPO/scripts/discover-flutter-linux-engine-bootstrap.sh" --stage-sysroots)
+elif [ "$REQUEST" = --maintenance-stage-next-engine-sources ]; then
+    root_probe=(/bin/bash "$REPO/scripts/stage-next-engine-sources.sh")
 fi
 if /usr/bin/env -i PATH=/usr/bin:/bin HOME=/root "${INNER_ENV[@]}" \
     "${root_probe[@]}" \
@@ -873,6 +912,8 @@ run_online_fetch() {
         command=(/bin/bash "$REPO/scripts/discover-flutter-linux-engine-bootstrap.sh" --stage-git-metadata)
     elif [ "$REQUEST" = --maintenance-stage-flutter-linux-engine-sysroots ]; then
         command=(/bin/bash "$REPO/scripts/discover-flutter-linux-engine-bootstrap.sh" --stage-sysroots)
+    elif [ "$REQUEST" = --maintenance-stage-next-engine-sources ]; then
+        command=(/bin/bash "$REPO/scripts/stage-next-engine-sources.sh")
     fi
     [ -z "$TRANSACTION_PID" ] \
         && [ "${#RESULT_READER_PIDS[@]}" -eq 0 ] \
@@ -1051,6 +1092,20 @@ run_authority_smoke() {
     docker_client rm "$CONTAINER_ID" >/dev/null \
         || fail 'cannot retire the focused acquisition container'
     CONTAINER_ID=
+    # The same image must not reach the host. QEMU would refuse this closed port as well, so the
+    # failure alone proves nothing: the rule must have counted the attempt.
+    local rejections_before rejections_after host_status=0
+    rejections_before="$(host_networks_rejections)"
+    docker_client run --rm --name rustdesk-online-fetch-authority-probe \
+        --pull=never --network=bridge --read-only \
+        --user "$ACQUISITION_UID:$ACQUISITION_GID" --cap-drop=ALL --security-opt=no-new-privileges \
+        --pids-limit=64 --memory=256m --memory-swap=256m --cpus=1 \
+        "$PROBE_IMAGE_ID" /usr/bin/curl --disable --proto '=http' --silent --show-error \
+        --max-time 10 "http://$EXPECTED_GATEWAY:9/" >/dev/null 2>"$ROOT/host-probe.err" || host_status=$?
+    rejections_after="$(host_networks_rejections)"
+    # 7: curl could not connect.
+    [ "$host_status" -eq 7 ] && [ "$rejections_after" -gt "$rejections_before" ] \
+        || fail "a container's connection to the host was not rejected by the filter: status=$host_status rejections=$rejections_before..$rejections_after $(/usr/bin/head -c 512 "$ROOT/host-probe.err")"
     docker_client image rm "$PROBE_IMAGE_ID" >/dev/null \
         || fail 'cannot retire the focused acquisition probe image'
     PROBE_IMAGE_ID=
@@ -1063,7 +1118,7 @@ run_authority_smoke() {
         "$REPO/.harness-state/debian-systemd-smoke" \
         || fail 'focused acquisition cache-transport write failed'
     /usr/bin/setpriv --reuid="$ACQUISITION_UID" --regid="$ACQUISITION_GID" --clear-groups \
-        /bin/bash -c 'printf "ONLINE_FETCH_VM_RUNTIME=pass network=qemu-user-only hostfwd=absent udp=denied docker=guest-bridge git=pinned-deb inner_uid=%s https=sha256 cache=virtiofs-atomic cleanup=joined\n" "$1" >>"$2"' \
+        /bin/bash -c 'printf "ONLINE_FETCH_VM_RUNTIME=pass network=qemu-user-only hostfwd=absent udp=denied host=denied docker=guest-bridge git=pinned-deb inner_uid=%s https=sha256 cache=virtiofs-atomic cleanup=joined\n" "$1" >>"$2"' \
         smoke-result "$ACQUISITION_UID" "$RESULT_STDOUT" \
         || fail 'cannot record the focused acquisition runtime result'
 }
@@ -1087,12 +1142,7 @@ fi
     /usr/bin/env -i PATH=/usr/bin:/bin HOME="$WORK_ROOT" LC_ALL=C \
     "${INNER_ENV[@]}" "$REPO/scripts/verify-online-fetch-vm-entry.sh" \
     >/dev/null || fail 'online-fetch VM authority changed after the transaction'
-[ "$(/usr/sbin/iptables -S OUTPUT | /usr/bin/awk 'NR == 2')" = \
-  '-A OUTPUT -p udp -j REJECT --reject-with icmp-port-unreachable' ] \
-    && [ "$(/usr/sbin/iptables -S DOCKER-USER | /usr/bin/awk 'NR == 2')" = \
-         '-A DOCKER-USER -p udp -j REJECT --reject-with icmp-port-unreachable' ] \
-    && [ "$(/usr/sbin/iptables -S FORWARD | /usr/bin/awk 'NR == 2')" = \
-         '-A FORWARD -p udp -j REJECT --reject-with icmp-port-unreachable' ] \
+acquisition_filter_is_exact \
     || fail 'TCP-only acquisition filter changed during the transaction'
 verify_docker_daemon_generation "$docker_daemon_start" \
     || fail 'live guest Docker daemon executable generation changed during the transaction'

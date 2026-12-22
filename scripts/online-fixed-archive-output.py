@@ -218,10 +218,11 @@ def validate_manifest_shape(specs: Sequence[ArchiveSpec]) -> None:
             "emulator-linux_x64-15917651.zip",
             "x86_64-34_r04.zip",
         )
-        if names not in (dart_audit, android_emulator):
+        next_flutter = ("flutter-3.47.9.tar.xz", "flutter-windows-3.47.9.zip")
+        if names not in (dart_audit, android_emulator, next_flutter):
             fail(
-                "the two-entry manifest is neither the exact Dart-audit source "
-                "nor the exact Android-emulator runtime source"
+                "the two-entry manifest is not the exact Dart-audit, Android-emulator "
+                "runtime or Flutter SDK source"
             )
         return
     if len(specs) == 3:

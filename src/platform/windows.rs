@@ -1775,6 +1775,10 @@ async fn handle_windows_service_ipc_request(
                 )
                 .await;
             }
+            ipc::ServiceIpcRequest::SetOption(option) => {
+                let answer = ipc::windows_settings::answer(&stream, option).await;
+                send_windows_service_ipc_response(&mut stream, &answer).await;
+            }
             ipc::ServiceIpcRequest::SetShareRdp { enabled } => {
                 ipc::handle_windows_service_owned_share_rdp_request(enabled, &mut stream).await;
             }
@@ -2679,6 +2683,7 @@ impl WindowsServerChild {
         }
         if let Some(tree) = self.tree.as_mut() {
             tree.page.tell(&self.door);
+            tree.page.tell_settings(ipc::windows_settings::stored());
             let moved = session_id.is_some_and(|session_id| session_id != tree.session_id);
             let is_running = tree.main_process_is_running().unwrap_or_else(|err| {
                 log::error!("{err}");

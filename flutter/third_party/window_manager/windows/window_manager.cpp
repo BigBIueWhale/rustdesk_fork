@@ -91,6 +91,7 @@ class WindowManager {
   void WindowManager::Unmaximize();
   bool WindowManager::IsMinimized();
   void WindowManager::Minimize();
+  void WindowManager::ShowMinimized();
   void WindowManager::Restore();
   bool WindowManager::IsDockable();
   int WindowManager::IsDocked();
@@ -330,6 +331,10 @@ void WindowManager::Minimize() {
   if (windowPlacement.showCmd != SW_SHOWMINIMIZED) {
     PostMessage(mainWindow, WM_SYSCOMMAND, SC_MINIMIZE, 0);
   }
+}
+
+void WindowManager::ShowMinimized() {
+  ShowWindow(GetMainWindow(), SW_SHOWMINNOACTIVE);
 }
 
 void WindowManager::Restore() {

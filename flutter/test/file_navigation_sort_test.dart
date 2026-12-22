@@ -179,6 +179,7 @@ class _ListingHarness {
   var failVersionQuery = false;
   var nextJobId = 0;
   final sentPaths = <String>[];
+  final messages = <String>[];
   final firstSendEntered = Completer<void>();
   Completer<void>? firstSendRelease;
   late final fetcher = FileFetcher(
@@ -211,6 +212,7 @@ class _ListingHarness {
     getOtherSideDirectoryData: () =>
         DirectoryData(FileDirectory(), DirectoryOptions()),
     translateText: (text) => text,
+    showMessage: messages.add,
     requests: FileControllerRequests(
       sendFiles: (_, __, path, ___, ____, _____, ______, _______) async {
         sentPaths.add(path);
@@ -234,8 +236,11 @@ class _ListingHarness {
   Iterable<String> get names =>
       controller.directory.value.entries.map((entry) => entry.name);
 
-  void reply(String path) {
-    expect(fetcher.tryCompleteTask(session, _listing(path), 'false'), isTrue);
+  void reply(String path, {String without = ''}) {
+    final listing = jsonDecode(_listing(path)) as Map<String, dynamic>;
+    (listing['entries'] as List).removeWhere((e) => e['name'] == without);
+    expect(
+        fetcher.tryCompleteTask(session, jsonEncode(listing), 'false'), isTrue);
   }
 
   Entry selectFirst() {
@@ -429,18 +434,76 @@ void main() {
     expect(harness.names, descending[SortBy.name]);
   });
 
-  test('refresh retires the preceding directory selection', () async {
+  test('refresh keeps the selection of what is still there', () async {
     final harness = _ListingHarness();
     addTearDown(harness.fetcher.cancelPending);
-    final selected = harness.selectFirst();
+    final controller = harness.controller;
+    controller.selectedItems.selectAll(controller.directory.value.entries);
 
-    final refresh = harness.controller.refresh();
-    harness.reply('/current');
+    final refresh = controller.refresh();
+    harness.reply('/current', without: 'beta.a');
     expect(await refresh, isTrue);
 
-    expect(
-        harness.controller.directory.value.entries, isNot(contains(selected)));
-    expect(harness.controller.selectedItems.items, isEmpty);
+    final selected = controller.selectedItems.items;
+    expect(selected.map((entry) => entry.name), ['alpha.z', 'gamma.m']);
+    expect(selected.every(controller.directory.value.entries.contains), isTrue);
+  });
+
+  test('only the folder that was opened last appears', () async {
+    final harness = _ListingHarness();
+    addTearDown(harness.fetcher.cancelPending);
+    final controller = harness.controller;
+    final slow = controller.openDirectory('/slow');
+    final fast = controller.openDirectory('/fast');
+    harness.reply('/fast');
+    expect(await fast, isTrue);
+    harness.reply('/slow');
+    expect(await slow, isFalse);
+    expect(controller.directory.value.path, '/fast');
+
+    // A folder can be asked for again while its first answer is on its way.
+    unawaited(controller.openDirectory('/slow'));
+    unawaited(controller.openDirectory('/fast'));
+    final again = controller.openDirectory('/slow');
+    harness.reply('/slow');
+    expect(await again, isTrue);
+    expect(controller.directory.value.path, '/slow');
+  });
+
+  test('a copy that ends while a folder opens refreshes that folder', () async {
+    final harness = _ListingHarness();
+    addTearDown(harness.fetcher.cancelPending);
+    final controller = harness.controller;
+    final opening = controller.openDirectory('/next');
+    final refresh = controller.refresh(quiet: true);
+    harness.reply('/next', without: 'beta.a');
+    expect(await opening, isTrue);
+    expect(await refresh, isTrue);
+    expect(harness.names, hasLength(2));
+    harness.reply('/next');
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.directory.value.path, '/next');
+    expect(harness.names, hasLength(3));
+  });
+
+  test('a folder that cannot be read says so at once', () async {
+    final harness = _ListingHarness();
+    addTearDown(harness.fetcher.cancelPending);
+    final controller = harness.controller;
+    bool refuse(String path) =>
+        harness.fetcher.tryFailDirectory(harness.session, path, 'no permission');
+    final opening = controller.openDirectory('/root');
+    expect(refuse('/other'), isFalse);
+    expect(refuse('/root'), isTrue);
+    expect(await opening, isFalse);
+    expect(harness.messages, ['Error: no permission']);
+    expect(controller.directory.value.path, '/current');
+
+    // Nobody has asked for this one.
+    final refresh = controller.refresh(quiet: true);
+    expect(refuse('/current'), isTrue);
+    expect(await refresh, isFalse);
+    expect(harness.messages, hasLength(1));
   });
 
   test('navigation retires the preceding directory selection', () async {
@@ -512,13 +575,13 @@ void main() {
     expect(harness.controller.selectedItems.items, [selected]);
   });
 
-  test('retired selection cannot dispatch a transfer after refresh', () async {
+  test('what a refresh no longer lists is not sent', () async {
     final harness = _ListingHarness();
     addTearDown(harness.fetcher.cancelPending);
-    harness.selectFirst();
+    final selected = harness.selectFirst();
 
     final refresh = harness.controller.refresh();
-    harness.reply('/current');
+    harness.reply('/current', without: selected.name);
     expect(await refresh, isTrue);
     await harness.controller
         .sendFiles(harness.controller.selectedItems, harness.destination);

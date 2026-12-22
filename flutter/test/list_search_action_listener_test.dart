@@ -36,6 +36,7 @@ class _Subject {
                 buffer: leftBuffer,
                 onSearch: (value) => report('left', 'search', value),
                 onNext: (value) => report('left', 'next', value),
+                onSelectAll: () => report('left', 'all', ''),
                 child: Focus(focusNode: row, child: Text(leftResult)),
               ),
               ListSearchActionListener(
@@ -128,6 +129,18 @@ void main() {
       }
     });
   }
+
+  testWidgets('Ctrl+A selects all, once, and is no search', (tester) async {
+    final subject = _Subject();
+    await subject.show(tester);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyA, character: 'a');
+    await tester.sendKeyRepeatEvent(LogicalKeyboardKey.keyA, character: 'a');
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyA);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    expect(subject.events, ['left:all:']);
+    expect(subject.leftBuffer.buffer, isEmpty);
+  });
 
   testWidgets('list search preserves shifted Option and AltGr characters',
       (tester) async {

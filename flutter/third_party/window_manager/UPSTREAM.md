@@ -6,8 +6,9 @@ This package is an in-tree copy of `window_manager` 0.3.6 from
 `9627e63c85411da995da37cb7cd6d392766a509d`). Before the local correction,
 `linux/window_manager_plugin.cc` had SHA-256
 `5b2a562f2e853cde3661468aea2a38fc9d1abef5e2fbd3befbc86831a7f7cd87`.
-The Dart, asset, macOS, and Windows implementation bytes are unchanged from
-that commit. The four shipped PNG assets have these SHA-256 identities:
+The assets are unchanged from that commit. The only change to the Dart, macOS and
+Windows parts is `showMinimized`, which exists on Linux too: the window of the
+incoming sessions opens in the taskbar. The four shipped PNG assets have these SHA-256 identities:
 
 - `images/ic_chrome_close.png`:
   `70fe0130bbbd928d04cd33a49ecde422ec54fd748b7a4e983f4e31be6e73f5f5`

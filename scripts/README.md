@@ -69,7 +69,7 @@ to wait for a turn either, because that stops new runs until the active ones fin
 #### Large runs
 
 A run needs its guest's memory and 7 GiB more: 27 GiB for a rebuild of the native
-libraries or `--android-emulator-app`, 23 GiB for the Flutter engine or `--apple-conform`.
+libraries, 23 GiB for the Flutter engine or `--apple-conform`.
 Other projects often use so much of this machine that this is not there, and the queue can
 only wait for them.
 
@@ -84,7 +84,7 @@ only wait for them.
   with status 75 and loses its place. If they do so later, the monitor stops it, and its work is lost.
 - While it runs, hardly anything else fits beside it, and nothing starts beside the rebuild
   of the native libraries, because that is an acquisition. The time limits are twelve hours
-  for that rebuild, six hours for `--android-emulator-app`, 130 minutes for the engine and
+  for that rebuild, 130 minutes for the engine and
   one hour for `--apple-conform`. Runs that wait behind it for six hours end with status 75.
 
 So look at `--queue` first: `available`, plus what the active runs use, must be above the
@@ -126,10 +126,22 @@ launcher refuses to run from group-writable source.
 
 ### Building the program
 
-`scripts/build deb` makes `rustdesk-VERSION.deb` from the current commit, in the sandbox of `scripts/fast`: twice, and only
-two equal packages count. It takes the source from Git, compares every input that it uses with that input's own pin, and
-shows the build nothing else; there is no network. It needs 5 GiB of memory and puts the result into `build/packages/` on
-the SSD. Installing and running it belongs in a VM.
+`scripts/build deb` makes `rustdesk-VERSION.deb` from the current commit and `scripts/build apk` the application for phones,
+in the sandbox of `scripts/fast`: twice, and only two equal packages count. It takes the source from Git, compares every
+input that it uses with that input's own pin, and shows the build nothing else; there is no network. A build takes 5 to 7
+minutes and 5 GiB of memory, 6 GiB for Android, and puts the result into `build/packages/` on the SSD. Installing and
+running it belongs in a VM. `scripts/build apk-x86_64` makes the same application for the Android emulator, which starts in a
+VM of 6 GiB with nested KVM.
+
+The build of an .apk needs what [fetch-android-inputs](./fetch-android-inputs) has downloaded: every file that Gradle may
+use, Gradle itself and the Android SDK, each from its fixed public address and only with the right SHA-256. These files are
+stored and not run, so this needs no VM.
+
+The .apk is signed after both builds were compared. Until the final key exists, that is a test key in
+`.harness-state/android-test-key/` on the SSD, and the name of the file ends in `TEST-KEY.apk`. A phone updates an
+application only to one with the same key, so whoever has the test version must remove it before installing the final one.
+The build refuses an .apk that has another version than `FORK_VERSION`, exports more than the manifest check allows, lacks
+our libvpx, or in which Rust and Kotlin do not find each other's functions.
 
 ### Compiling and testing in seconds
 
@@ -274,7 +286,7 @@ the group of the file; check a new key before you add it. Review the diff.
 
 `settings.gradle` refuses to build when verification is off or lenient, or when the file trusts
 anything without a SHA-256. Gradle does not verify what it derived from its downloads in an earlier
-run, such as transformed libraries. Warm the cache of a release build from an empty Gradle home.
+run, such as transformed libraries, so every build of `scripts/build` begins with an empty Gradle home.
 
 Recover the existing Android signing identity using
 [ANDROID-SIGNING-RECOVERY.md](../docs/ANDROID-SIGNING-RECOVERY.md).
@@ -294,9 +306,9 @@ the key required by the committed certificate pin. Verify artifacts using
 | [vm-transient-storage.py](./vm-transient-storage.py), [vm-transient-storage.sh](./vm-transient-storage.sh) | SSD workspace location, the run queue with its RAM and disk reservations, storage limits, monitoring, retirement and crash recovery for Linux VM orchestration. |
 | [run-named-tests.py](./run-named-tests.py) | Guest side of `--named-tests`: builds the chosen test targets and checks which tests matched and ran. |
 | [vm-host-network.py](./vm-host-network.py) | Inherited host socket restrictions and listener-observation retention for offline verification. |
-| [build](./build) | Builds the finished Debian package from a commit, twice, and compares. |
+| [build](./build) | Builds the finished Debian package or Android application from a commit, twice, and compares. |
+| [fetch-android-inputs](./fetch-android-inputs) | Downloads the files for Gradle and the Android SDK that `build` uses, by their SHA-256. |
 | [fast](./fast) | Compiles and tests a worktree in a sandbox, without a VM. |
-| [build-android.sh](./build-android.sh) | The Android build of before, inside the verifier VM. It follows into `build`. |
 | [stage-debian-systemd-runtime-libs.sh](./stage-debian-systemd-runtime-libs.sh) | Runtime-library staging for the verifier's `--debian-systemd-lifecycle` workload. |
 | [test-android-owner-state.sh](./test-android-owner-state.sh) | Focused production Kotlin state tests used by `--android-owner-tests`; framework and device acceptance remain separate. |
 | [smoke-flutter-peer-presentation.sh](./smoke-flutter-peer-presentation.sh) | Source-bound Linux/X11 production-peer and viewer presentation scenarios inside the verifier VM. |

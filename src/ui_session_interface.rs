@@ -2393,9 +2393,9 @@ impl<T: InvokeUiSession> Interface for Session<T> {
         self.on_connected(self.lc.read().unwrap().conn_type);
         #[cfg(windows)]
         {
-            let mut path = std::env::temp_dir();
-            path.push(self.get_id());
-            let path = path.with_extension(crate::get_app_name().to_lowercase());
+            let name = hbb_common::direct_address::to_file_name(&self.get_id());
+            let extension = crate::get_app_name().to_lowercase();
+            let path = std::env::temp_dir().join(format!("{name}.{extension}"));
             let marker_ready = match std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)

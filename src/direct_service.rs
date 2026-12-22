@@ -9,6 +9,7 @@ pub mod guesses;
 #[cfg(any(windows, test))]
 pub(crate) mod door;
 mod prekey_admission;
+pub(crate) mod public_port;
 pub use prekey_admission::{Room, Stranger, Strangers};
 #[cfg(unix)]
 mod resource_limits;
@@ -38,13 +39,13 @@ use crate::server::{new as new_server, ServerPtr};
 // it is honestly the direct-only service module, so the old mediator module name is grep-absent
 // (R-SV10). Nothing of the mediator survives in name or symbol — only the direct listener remains.
 
-fn get_direct_port() -> i32 {
+pub(crate) fn get_direct_port() -> u16 {
     // R-F4: the direct port is the single PINNED compile-time constant 21118 — never
     // a runtime port option read from config (an override R-S12 forbids) and never
     // the inherited rendezvous-port-plus-two derivation (which would silently shift
     // the port and desync the §10.4 CPace `CI` KAT be16(21118)=527e). One mode, one
     // constant; a different port is a build-time change to config::DIRECT_PORT.
-    config::DIRECT_PORT
+    config::DIRECT_PORT as u16
 }
 
 #[cfg(target_os = "android")]
@@ -118,7 +119,7 @@ pub fn android_listener_ui_state() -> String {
 }
 
 /// R-G1 (verify-ground-truth, R2-1 fix): RAII guard that ties `DIRECT_LISTENER_BOUND` to the bound
-/// listener's LIFETIME. `new()` (called only after a successful `listen_any_v4`) publishes `true`;
+/// listener's LIFETIME. `new()` (called only after the port was opened) publishes `true`;
 /// its `Drop` publishes `false`. It is held INSIDE the `Option<(TcpListener, ListenerBoundGuard)>`
 /// in `direct_server`, so the flag is cleared on EVERY teardown — the graceful common tail (R-T9
 /// shutdown, R-D7a Android service-stop), the `listener = None` replacements (R-T13 rebuild, the
@@ -1072,26 +1073,13 @@ fn pause_after_accept_error(
     Some(std::time::Duration::from_millis(50 << doublings))
 }
 
-/// Where the public port is open. The native Windows full-peer presentation transaction runs the REAL
-/// Flutter viewer/server stack in a disposable zero-interface VM. Its non-default probe build is
-/// additionally compile-confined to loopback, so the runtime evidence can never create a wildcard bind.
-/// Release-artifact compilation never enables this feature.
-pub(crate) fn public_address() -> std::net::SocketAddr {
-    let only_loopback = cfg!(all(windows, feature = "windows-full-peer-presentation-probe"));
-    let address = if only_loopback { [127, 0, 0, 1] } else { [0; 4] };
-    (address, get_direct_port() as u16).into()
-}
-
 /// Opens the public port, or takes the one that the service holds.
 async fn open_port() -> ResultType<tokio::net::TcpListener> {
     #[cfg(windows)]
     if crate::common::is_service_owned_server_process() {
         return Ok(crate::platform::windows::take_public_port().await?);
     }
-    #[cfg(all(windows, feature = "windows-full-peer-presentation-probe"))]
-    return hbb_common::tcp::new_exclusive_listener(public_address()).await;
-    #[cfg(not(all(windows, feature = "windows-full-peer-presentation-probe")))]
-    hbb_common::tcp::listen_any_v4(public_address().port()).await
+    Ok(tokio::net::TcpListener::from_std(public_port::open(get_direct_port())?)?)
 }
 
 /// Serves `accepted` and what else waits in the kernel's queue. When that queue is full, the kernel
@@ -1104,6 +1092,7 @@ fn take_connections(
 ) {
     let waiting = std::iter::from_fn(|| listener.accept().now_or_never()?.ok());
     for (stream, addr) in std::iter::once(accepted).chain(waiting.take(64)) {
+        let addr = public_port::origin(addr);
         let stranger = admit_connection(strangers, &stream, addr.ip());
         serve(stream, addr, stranger);
     }

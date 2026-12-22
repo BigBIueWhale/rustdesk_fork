@@ -101,7 +101,12 @@ pub fn to_link(address: &str) -> String {
     address.replace('%', "%25")
 }
 
-/// The address in a link. Browsers write some of its characters as codes.
+/// A file name for the address. Windows allows no colon there.
+pub fn to_file_name(address: &str) -> String {
+    to_link(address).replace(':', "%3A")
+}
+
+/// The address in a link or in a file name. Browsers write some of its characters as codes.
 pub fn from_link(address: &str) -> Option<String> {
     let mut parts = address.split('%');
     let mut decoded = parts.next()?.to_owned();
@@ -170,6 +175,9 @@ mod tests {
     fn a_link_carries_every_address() {
         for address in ["192.0.2.1:5", "office", "[2001:db8::1]:5", "[fe80::1%eth0]:5", "fe80::1%eth0"] {
             assert_eq!(from_link(&to_link(address)).as_deref(), Some(address));
+            let file_name = to_file_name(address);
+            assert!(!file_name.contains(':'));
+            assert_eq!(from_link(&file_name).as_deref(), Some(address));
         }
         assert_eq!(from_link("%5Bfe80%3a%3A1%25eth0%5d:5").as_deref(), Some("[fe80::1%eth0]:5"));
         for link in ["fe80::1%eth0", "127.0.0.1%2Fr", "office%", "office%2", "%é", "", "[::1"] {

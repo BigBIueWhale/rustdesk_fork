@@ -415,6 +415,12 @@ readonly -a ANDROID_EMULATOR_FIXED_ARCHIVE_ARGS=(
     "$SIZE_ANDROID_11_SYSTEM_IMAGE_X86_64"
     "$SHA256_ANDROID_11_SYSTEM_IMAGE_X86_64"
     "dl.google.com"
+    --entry
+    "x86_64-34_r14.zip"
+    "https://dl.google.com/android/repository/sys-img/google_apis/x86_64-34_r14.zip"
+    "$SIZE_ANDROID_14_GOOGLE_SYSTEM_IMAGE_X86_64"
+    "$SHA256_ANDROID_14_GOOGLE_SYSTEM_IMAGE_X86_64"
+    "dl.google.com"
 )
 readonly -a RUST_ANDROID_X86_FIXED_ARCHIVE_ARGS=(
     --entry

@@ -23,7 +23,7 @@ computers and in an emulator. Nobody has used it on real devices yet. macOS and 
 | Linux, x86_64, Xorg | used | used | A Debian package. Two builds from the same source are equal. |
 | Linux, Wayland | used with GNOME 48 | read | In the same package. Never tried with a real graphics card. See "Linux". |
 | Windows 11, x86_64 | used | used | A setup program and an MSI, without a signature. Not built twice yet to compare. Windows 10 not tried. |
-| Android, arm64 | used in an emulator (x86_64) | the same | An app with a test signature. Two builds from the same source are equal. Not yet on a real phone. |
+| Android, arm64 | used in emulators with Android 11, 14 and 16; the arm64 code itself on 11 and 14, translated | the same, arm64 on 14 | An app with a test signature. Two builds from the same source are equal. Not yet on a real phone. |
 | macOS | read | read | The source is kept in step. No computer to build it on. |
 | iOS | not offered | read | As macOS. |
 
@@ -698,6 +698,15 @@ Everything here is read only. A legitimate Apple computer is needed.
 typing with the keyboard on the screen and with a connected one, tap, double tap, long press and two fingers, text by copy and
 paste in both directions, and receiving a folder and a file. Installing it over an older test version keeps the settings.
 
+**The arm64 app itself** ran in Google's images of Android 11 and 14, which translate its code for the processor of the emulator (used,
+with the test signature). On 14 all of it: the pages, setting a password, both roles, 1 GB of files as viewer, a call, an update from
+`.6` while it was controlled, and a restart with the PIN typed from afar. On 11 everything that needs no page: a viewer, the capture, wheel, typing, text by
+copy and paste both ways, 1 GB of files both ways with a cut, the key store, and a restart before the PIN. The pages do not start there: Flutter's engine
+uses an instruction of every arm64 processor (`fcvtzu d0, d0`) that this older translator lacks. This says nothing about speed, about a real
+processor, or about what a maker does with apps in the background.
+
+**Android 11** with the x86_64 app: the pages, a refused capture, a call, and the phone as viewer over gaps of 5, 18 and 75 seconds. (used)
+
 **Works by reading, with the code compiled, except where it says "used":**
 
 - *Safe against other apps.* Only one small entry is exported. It takes a link of at most 512 characters, runs in its own
@@ -746,7 +755,7 @@ paste in both directions, and receiving a folder and a file. Installing it over 
   a phone is with them has not been measured.
 - *As viewer.* The clip of the phone goes to every open session, whenever it was copied.
 
-**Open: in an emulator and on a phone** swiping the app away, Stop during a transfer, a call beside a second session, saving recordings, and typing on Android 11 to 16. And the attacks: broken data sent to the exported entry, a window of another
+**Open: in an emulator and on a phone** swiping the app away, Stop during a transfer, a call beside a second session, saving recordings, and typing on Android 12, 13 and 15. And the attacks: broken data sent to the exported entry, a window of another
 app over a dangerous button, and twenty crashes of the entry in a row.
 
 **Open, seen in the emulator:**

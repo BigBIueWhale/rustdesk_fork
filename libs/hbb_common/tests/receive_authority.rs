@@ -5,9 +5,10 @@
 mod linux {
     use hbb_common::{
         anyhow::{anyhow, ensure},
-        fs::{rename_file, JobType, TransferJob},
+        fs::{rename_file, JobType, Pieces, TransferJob},
         libc,
         message_proto::{file_transfer_send_confirm_request, FileEntry, FileTransferBlock, FileTransferDigest},
+        path_style::PathStyle,
         ResultType,
     };
     use std::{
@@ -223,7 +224,44 @@ mod linux {
         Ok(())
     }
 
+    /// A folder with names that Linux stores and FAT refuses, or cannot tell from each other.
+    async fn refused_names(volume: &Path) -> ResultType<()> {
+        let source = std::env::temp_dir().join(format!("receive-names-{}", std::process::id()));
+        let files = [("12:30.log", "12_30 (2).log"), ("12_30.log", "12_30.log"), ("README", "README"), ("readme", "readme (2)"),
+            ("back\\slash", "back_slash"), ("what?/a|b", "what_/a_b")];
+        for folder in ["what?", "empty*"] { fs::create_dir_all(source.join(folder))?; }
+        for (name, _) in files { fs::write(source.join(name), name)?; }
+        let pieces = Pieces { styles: (PathStyle::Unix, PathStyle::Unix), start_at: String::new() };
+        let mut sender = TransferJob::new_read_in_pieces(1, JobType::Generic, String::new(), source.clone(), 0, true, false,
+            true, pieces)?;
+        let mut receiver = TransferJob::new_write(1, JobType::Generic, String::new(), volume.join("Logs 12:30"), 0, true,
+            false, true);
+        let list = sender.list_for_receiver();
+        receiver.take_list(list.entries, list.piece.into_option()).await?;
+        ensure!(receiver.take_names_changed_here().is_some(), "nothing was renamed");
+        loop {
+            let file_num = sender.file_num();
+            if let Some((last_modified, file_size)) = sender.init_data_stream_for_cm().await? {
+                let digest = FileTransferDigest { id: 1, file_num, file_size, last_modified, ..Default::default() };
+                receiver.inspect_receive_digest(&digest, false).await?;
+                sender.confirm(&receiver.confirm_with_offset(file_num, 0).await?).await?;
+            } else if let Some(block) = sender.read().await? {
+                receiver.write(block).await?;
+            } else {
+                receiver.finalize_write(file_num).await?;
+                break;
+            }
+        }
+        let copy = volume.join("Logs 12_30");
+        for (name, stored) in files { ensure!(fs::read(copy.join(stored))? == name.as_bytes(), "{name}"); }
+        ensure!(copy.join("empty_").is_dir() && names(&copy)?.len() == 7, "{:?}", names(&copy)?);
+        fs::remove_dir_all(&copy)?;
+        fs::remove_dir_all(&source)?;
+        Ok(())
+    }
+
     async fn on_volume(volume: &Path) -> ResultType<()> {
+        refused_names(volume).await?;
         // What an earlier version left when this drive refused its layout.
         fs::create_dir(volume.join(format!(".rustdesk-receive-{}", "a".repeat(32))))?;
         receive(volume, "file").await?;

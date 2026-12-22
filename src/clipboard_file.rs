@@ -397,6 +397,14 @@ pub mod unix_file_clip {
         }
     }
 
+    fn tell_left_out(conn_id: i32, files: &serv_files::SharedFileList, is_list_request: bool) {
+        let left_out = files.lock().take_left_out(is_list_request);
+        if let Some(left_out) = left_out {
+            log::warn!("{left_out}");
+            hbb_common::allow_err!(clipboard::send_data(conn_id, left_out.notice()));
+        }
+    }
+
     pub fn serve_clip_messages(
         side: ClipboardSide,
         clip: ClipboardFile,
@@ -451,6 +459,7 @@ pub mod unix_file_clip {
                     return refusal_msg(&clip).into_iter().collect();
                 };
                 let format_data = files.lock().file_list_pdu();
+                tell_left_out(conn_id, &files, true);
                 return vec![clip_2_msg(ClipboardFile::FormatDataResponse {
                     msg_flags: 1,
                     format_data,
@@ -506,6 +515,7 @@ pub mod unix_file_clip {
                 let Some(files) = clipboard::served_files(conn_id) else {
                     return refusal_msg(&clip).into_iter().collect();
                 };
+                tell_left_out(conn_id, &files, false);
                 return match serv_files::read_file_contents(
                     &files,
                     conn_id,

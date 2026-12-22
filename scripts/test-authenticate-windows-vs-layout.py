@@ -3,7 +3,7 @@
 
 It changes files of the real layout in memory, so it needs the same inputs and is run with the authenticator:
 
-    test-authenticate-windows-vs-layout.py --layout ... --certificates ... --olefile ... --dotnet-releases ...
+    test-authenticate-windows-vs-layout.py --layout ... --olefile ...
 """
 
 import importlib.util
@@ -62,12 +62,11 @@ def main():
     debug, old_debug = (path(rf"RuntimeDebug\.14,.*chip={chip}.*\.msi$") for chip in ("x64", "x86"))
     cabinet, old_cabinet = (path(rf"RuntimeDebug\.14,.*chip={chip}.*\.cab$") for chip in ("x64", "x86"))
     update, other_update = path(r"Windows8\.1-KB2999226-x64\.msu$"), path(r"Windows8-RT-KB2999226-x64\.msu$")
-    runtime, desktop = path(r"aspnetcore-runtime-x64\.zip$"), path(r"windowsdesktop-runtime-x64\.zip$")
     package, other_package = (path(rf"^Microsoft\.VisualStudio\.{name},") for name in ("ErrorList", "TextMateGrammars"))
     exception = path(r"/WinAppDeploy-x86_en-us\.msi$")
-    installer, response = path(r"^vs_installer\.opc$"), layout.maker.RESPONSE
+    installer, response = path(r"^vs_installer\.opc$"), "certificate-1.cer"
     read = {name: layout.read(name) for name in (
-        program, old_program, script, debug, old_debug, cabinet, old_cabinet, update, other_update, runtime, desktop,
+        program, old_program, script, debug, old_debug, cabinet, old_cabinet, update, other_update,
         package, other_package, exception, installer, response)}
 
     database = layout.olefile.OleFileIO(io.BytesIO(read[debug]))
@@ -114,8 +113,6 @@ def main():
         ("cabinet: the one for x86", cabinet, read[old_cabinet]),
         ("update: one bit", update, flip(read[update], len(read[update]) // 3)),
         ("update: the one for another Windows", update, read[other_update]),
-        (".NET archive: one bit", runtime, flip(read[runtime], len(read[runtime]) // 3)),
-        (".NET archive: the desktop one", runtime, read[desktop]),
         ("package: another version", package, repack(read[package], older)),
         ("package: another product", package, read[other_package]),
         ("package: a second SignedInfo", package, repack(read[package], wrapped)),
@@ -132,7 +129,7 @@ def main():
         ("package: contents in the origin", package, repack(read[package], other_origin)),
         ("installer: one part changed", installer, repack(read[installer], lambda name, value: value + b" "
                                                           if name.endswith("version.json") else value)),
-        ("our response file: another component", response, read[response].replace(b"VCTools", b"VCTool5")),
+        ("our certificate: one bit", response, flip(read[response], 400)),
     ]
     failures = [f"refused the original: {name}: {reason(name, data)}" for name, data in read.items()
                 if reason(name, data)]

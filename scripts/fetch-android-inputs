@@ -1,0 +1,118 @@
+#!/usr/bin/python3 -I
+"""Download what only the Android build needs: every file that Gradle may use, Gradle itself and the Android SDK.
+
+    scripts/fetch-android-inputs
+
+Each file has one fixed public address and one SHA-256, in flutter/android/gradle/verification-metadata.xml or pins.env.
+A file gets its name in online/candidates/android-build/ on the SSD only when its bytes match. They are stored and never
+run here, so this needs no VM. Files that are there already are compared again, so it can be repeated at any time.
+"""
+
+import concurrent.futures
+import hashlib
+import http.client
+import os
+from pathlib import Path
+import re
+import sys
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ElementTree
+
+SCRIPTS = Path(__file__).resolve().parent
+LIST = SCRIPTS.parent / "flutter/android/gradle/verification-metadata.xml"
+PLACE = "online/candidates/android-build"
+LARGEST = 512 * 1024 ** 2
+SPACE = "{https://schema.gradle.org/dependency-verification}"
+# The list says for each file where its publisher has it.
+REPOSITORIES = {
+    "Google Maven": "https://dl.google.com/dl/android/maven2",
+    "Maven Central": "https://repo.maven.apache.org/maven2",
+    "Gradle plugin portal": "https://plugins.gradle.org/m2",
+    "Google Storage": "https://storage.googleapis.com/download.flutter.io",
+}
+# The archives of the SDK, their pins and their places in it.
+SDK = {
+    "platform-tools_r37.0.1-linux.zip": ("SHA256_ANDROID_PLATFORM_TOOLS_37_0_1", "platform-tools"),
+    "build-tools_r35_linux.zip": ("SHA256_ANDROID_BUILD_TOOLS_35_0_0", "build-tools/35.0.0"),
+    "platform-31_r01.zip": ("SHA256_ANDROID_PLATFORM_31", "platforms/android-31"),
+    "platform-33-ext3_r03.zip": ("SHA256_ANDROID_PLATFORM_33", "platforms/android-33"),
+    "platform-34-ext7_r03.zip": ("SHA256_ANDROID_PLATFORM_34", "platforms/android-34"),
+    "platform-36_r02.zip": ("SHA256_ANDROID_PLATFORM_36", "platforms/android-36"),
+}
+
+
+def wanted(pins):
+    """Everything that belongs into the directory: {name there: (address, SHA-256)}."""
+    gradle = f"gradle-{pins['ANDROID_GRADLE_WRAPPER']}-bin.zip"
+    files = {gradle: (f"https://services.gradle.org/distributions/{gradle}", pins["SHA256_ANDROID_GRADLE_WRAPPER_BIN"])}
+    for name, (pin, _) in SDK.items():
+        files[name] = (f"https://dl.google.com/android/repository/{name}", pins[pin])
+    for component in ElementTree.parse(LIST).getroot().iter(SPACE + "component"):
+        group, module, version = (component.get(key) for key in ("group", "name", "version"))
+        for artifact in component.iter(SPACE + "artifact"):
+            [digest] = artifact.iter(SPACE + "sha256")
+            path = f"{group.replace('.', '/')}/{module}/{version}/{artifact.get('name')}"
+            [repository] = (base for name, base in REPOSITORIES.items() if digest.get("origin").startswith(name))
+            files[f"maven/{path}"] = (f"{repository}/{path}", digest.get("value"))
+    return files
+
+
+def matches(path, digest):
+    try:
+        with open(path, "rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest() == digest
+    except FileNotFoundError:
+        return False
+
+
+def fetch(target, address, digest):
+    if matches(target, digest):
+        return 0
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = target.with_name(target.name + ".part")
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(address, timeout=60) as answer, open(part, "wb") as stream:
+                size = 0
+                while block := answer.read(1 << 20):
+                    size += stream.write(block)
+                    if size > LARGEST:
+                        sys.exit(f"{address} is too large")
+            if matches(part, digest):
+                part.chmod(0o755 if target.suffix == ".exe" else 0o644)  # Gradle runs protoc where it lies.
+                part.replace(target)
+                return size
+            reason = "its bytes differ from the pin"
+        except (OSError, http.client.HTTPException) as error:
+            reason = error
+            if isinstance(error, urllib.error.HTTPError) and error.code < 500:
+                break
+    part.unlink(missing_ok=True)
+    raise RuntimeError(f"{address}: {reason}")
+
+
+def main():
+    sys.path.insert(0, str(SCRIPTS))
+    import importlib
+    queue = importlib.import_module("vm-transient-storage")
+    queue.storage_device()  # Refuses when the SSD is not mounted.
+    os.umask(0o022)
+    root = queue.STORAGE_PROJECT / PLACE
+    pins = dict(re.findall(r'^(\w+)="([^"]*)"', (SCRIPTS / "pins.env").read_text(), re.MULTILINE))
+    files, sizes, failed = wanted(pins), [], []
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        for done in concurrent.futures.as_completed(
+                [pool.submit(fetch, root / name, *source) for name, source in files.items()]):
+            if error := done.exception():
+                failed.append(error)
+            else:
+                sizes.append(done.result())
+    for error in failed:
+        print(error)
+    print(f"{len(sizes)} of {len(files)} files are in {root}; downloaded {sum(sizes) / 1e6:.0f} MB")
+    sys.exit(bool(failed))
+
+
+if __name__ == "__main__":
+    main()

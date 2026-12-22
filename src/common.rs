@@ -92,8 +92,6 @@ lazy_static::lazy_static! {
 
 pub const SERVICE_OWNED_SERVER_ARG: &str = "--service-owned-server";
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-pub const CM_LAUNCH_TOKEN_ENV: &str = "RUSTDESK_CM_LAUNCH_TOKEN";
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub const CM_LAUNCH_PARENT_ENV: &str = "RUSTDESK_CM_LAUNCH_PARENT";
 #[cfg(target_os = "windows")]
 pub const CM_LAUNCH_PARENT_CREATION_ENV: &str = "RUSTDESK_CM_LAUNCH_PARENT_CREATION";
@@ -102,7 +100,7 @@ pub const CM_LAUNCH_PARENT_HANDLE_ENV: &str = "RUSTDESK_CM_LAUNCH_PARENT_HANDLE"
 #[cfg(target_os = "windows")]
 pub const CM_LAUNCH_PARENT_HANDLE_NONE: &str = "none";
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub const WHITEBOARD_LAUNCH_TOKEN_ENV: &str = "RUSTDESK_WHITEBOARD_LAUNCH_TOKEN";
+pub const WHITEBOARD_ENDPOINT_ENV: &str = "RUSTDESK_WHITEBOARD_ENDPOINT";
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub const WHITEBOARD_LAUNCH_PARENT_ENV: &str = "RUSTDESK_WHITEBOARD_LAUNCH_PARENT";
 
@@ -834,11 +832,14 @@ pub fn is_keyboard_mode_supported(
     }
 }
 
-pub fn get_supported_keyboard_modes(version: i64, peer_platform: &str) -> Vec<KeyboardMode> {
-    KeyboardMode::iter()
-        .filter(|&mode| is_keyboard_mode_supported(mode, version, peer_platform))
-        .map(|&mode| mode)
-        .collect::<Vec<_>>()
+/// The mode of a session whose user has chosen none. In the legacy mode a keyboard that is connected to a
+/// phone sends nothing.
+pub fn default_keyboard_mode(version: i64, peer_platform: &str) -> KeyboardMode {
+    if is_keyboard_mode_supported(&KeyboardMode::Map, version, peer_platform) {
+        KeyboardMode::Map
+    } else {
+        KeyboardMode::Legacy
+    }
 }
 
 pub fn make_fd_to_json(id: i32, path: String, entries: &Vec<FileEntry>) -> String {
@@ -1323,6 +1324,17 @@ mod tests {
         time::{interval, interval_at, sleep, Duration, Instant, Interval},
     };
     use std::collections::HashSet;
+
+    #[test]
+    fn a_session_without_a_chosen_keyboard_mode_sends_key_positions() {
+        let version = hbb_common::get_version_number("1.4.7");
+        for platform in ["Linux", "Windows", "Mac OS"] {
+            assert_eq!(default_keyboard_mode(version, platform), KeyboardMode::Map);
+        }
+        // Android takes no positions, and neither does a computer from before they existed.
+        assert_eq!(default_keyboard_mode(version, "Android"), KeyboardMode::Legacy);
+        assert_eq!(default_keyboard_mode(hbb_common::get_version_number("1.1.9"), "Linux"), KeyboardMode::Legacy);
+    }
 
     #[test]
     fn r_s11e49_service_owned_server_role_requires_exact_arguments() {

@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Execute the compiled whiteboard display-owner regression in a private X11 server."""
-import base64
 import hashlib
 import os
 from pathlib import Path
@@ -50,7 +49,7 @@ def main():
     receipt_path = Path("/tmp/whiteboard-listener-cancel.receipt")
     require(not os.path.lexists(receipt_path), "listener cancellation receipt already exists")
     listener_environment = dict(environment)
-    listener_environment["RUSTDESK_WHITEBOARD_LAUNCH_TOKEN"] = base64.b64encode(bytes(range(32))).decode()
+    listener_environment["RUSTDESK_WHITEBOARD_ENDPOINT"] = "_whiteboard_" + bytes(range(16)).hex()
     listener_environment["RUSTDESK_WHITEBOARD_LAUNCH_PARENT"] = str(os.getpid())
     subprocess.run(
         [str(executable),
@@ -67,7 +66,7 @@ def main():
                 "listener cancellation receipt authority differs")
         listener_receipt = receipt.read(1025)
     require(re.fullmatch(
-        r"WHITEBOARD_LISTENER_CANCEL=pass transport=unix-abstract readiness=kernel-connect unauthorized=preproof-eof worker=joined "
+        r"WHITEBOARD_LISTENER_CANCEL=pass transport=unix-abstract readiness=kernel-connect unauthorized=eof worker=joined "
         r"reconnect=refused address=rebindable filesystem=absent generations=32 fd_delta=0\n",
         listener_receipt) is not None, "listener cancellation receipt differs")
     print(listener_receipt, end="", flush=True)

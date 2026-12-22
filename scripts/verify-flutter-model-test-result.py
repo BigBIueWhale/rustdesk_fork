@@ -1792,6 +1792,10 @@ CREDENTIAL_BADGE_SUITES = {
 
 
 MODEL_TESTS = {
+    "touch_gestures_together_test.dart": {
+        "one finger: tap, double tap, long press and pan",
+        "two fingers: a tap in either order",
+    },
     "cm_file_owner_test.dart": {
         "CM file-log envelopes have fixed exact-owner fields",
         "same-ID replacement retires its table and delayed selection",

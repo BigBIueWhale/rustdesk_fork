@@ -578,7 +578,7 @@ mod tests {
     }
 
     fn assert_native_whiteboard_retirement(worker_after_proxy: bool) {
-        assert!(std::env::var_os(crate::common::WHITEBOARD_LAUNCH_TOKEN_ENV).is_none());
+        assert!(std::env::var_os(crate::common::WHITEBOARD_ENDPOINT_ENV).is_none());
         assert!(std::env::var_os(crate::common::WHITEBOARD_LAUNCH_PARENT_ENV).is_none());
         if !worker_after_proxy {
             let worker = WhiteboardIpcWorker::spawn().unwrap();

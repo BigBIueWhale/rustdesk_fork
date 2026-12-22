@@ -16,19 +16,19 @@ becomes a sentence under "works" or disappears.
 ## Current verdict
 
 No current version is ready for release on any system. The Linux package builds, installs and works between two
-computers. For Windows and Android there is no finished current program yet, and nobody has tried a current one on
-macOS or iOS.
+computers. The Android app builds and works in an emulator, in both roles. For Windows there is no finished current program
+yet, and nobody has tried a current one on macOS or iOS.
 
 | System | Being controlled | As viewer | What exists |
 | --- | --- | --- | --- |
 | Linux, x86_64, Xorg | used | used | A Debian package. Two builds from the same source are equal. |
 | Linux, Wayland | does not work | read | No capture and no input of a Wayland desktop. |
 | Windows, x86_64 | compiled (type check of the Rust code) | the same | No linked program, no installer. A Windows for tests is installed. |
-| Android, arm64 | compiled (type check of the Rust code) | the same | The Kotlin and Dart parts built once without the native library. No complete app. |
+| Android, arm64 | used in an emulator (x86_64) | the same | An app with a test signature. Two builds from the same source are equal. Not yet on a real phone. |
 | macOS | read | read | The source is kept in step. No computer to build it on. |
 | iOS | not offered | read | As macOS. |
 
-The next steps are, in this order: a Windows installer and an Android app of the current source; the open points marked
+The next steps are, in this order: a Windows installer of the current source, and the Android app on a real phone; the open points marked
 **first** below; the lost functions that have been decided; then everything else.
 
 ## What has been used
@@ -47,14 +47,20 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
   Ctrl+C, fast typing, and Korean with its input method
 - a folder of 20,000 files opened over 800 kbit/s, a home folder with odd names sent to an SMB drive and to a FAT stick
 - a photo of 42 MB pasted right after it was copied, and Esc while a larger one was on its way
+- the installed service: a fresh installation, updates over the running one and inside the RustDesk terminal, a restart, login and
+  logout, another user, a text console and back, a killed and a stopped server process, a crash of the service, a password that is
+  changed or removed during a session, and damaged, empty and missing settings
+- copies of 4,000 small files and a large one in both directions at once: with 50 seconds without a network, a closed window, a killed
+  viewer and a killed server process in the middle; a file that is edited and a copy that is cancelled meanwhile; a stick that fills up
+- a video while every processor of the remote computer is busy: 0.2 seconds behind, 0.7 at worst
 - five wrong passwords, the pause after them, and a viewer that knows the password during that pause
 - a second and a third monitor, plugged in and out
 
 What was found there and is still wrong:
 
+- While a text console is in front on the remote computer, its picture is black, without a word.
 
-Corrected since, and not used again yet: every tab after the first in a session window stayed black, and the list of suggestions
-covered the Connect button.
+Corrected since, and not used again yet: the list of suggestions covered the Connect button.
 
 An earlier build of this year ran longer in test computers, with Linux on both sides:
 
@@ -203,21 +209,22 @@ sessions take no keys.
 - Text, formatted text, pictures, files and folders in both directions, and from password managers. What the viewer has
   copied before connecting can be pasted too.
 - A controlled phone sends the text that was copied on it when the user of the viewer leaves the picture. Only then the phone
-  looks at its clipboard, because Android shows it only to the app that has the focus. (compiled, not used yet)
+  looks at its clipboard, because Android shows it only to the app that has the focus.
 - Several computers: what was copied on one is there to paste on the next one that the user enters. Files are the exception.
 - A clip can have 256 MiB, on Windows 90 MiB for the list of files, which are about 159,000 files. Large ones travel in parts
   beside input and picture. A clip never ends a session.
 - A paste that is pressed right after a copy waits for that copy. Nothing else waits.
 - The newest copy wins on every way.
 - On Linux files are pasted through a mount that belongs to the account; root and several accounts at once work.
-- When a folder is copied on Linux, what cannot be read is left out, and the rest can be pasted. Links are followed, except back
-  into a folder that they are in. (tested)
+- When a folder is copied, what cannot be pasted is left out, and the rest arrives. The viewer says on pasting how many files
+  and folders it is, and names the first. Links follow the same rule as in a file transfer. (tested on Linux; the list on
+  Windows has the same code, but has not been run there)
 
 **Open.**
 
 - Pictures above 32 MiB, large texts and thousands of files between Windows and Linux: never used.
-- Nobody is told what was left out of a copied folder; only the log says it.
-- A path of more than 260 characters inside of a copied folder is cut (`as_bin` in `libs/clipboard/src/platform/unix/local_file.rs`).
+- A path of more than 259 characters inside of a copied folder cannot be pasted; it is left out and named. The format of the
+  list is that of Windows and has no more room. The file transfer has no such limit.
 - What was copied on a controlled computer or phone before the login does not come to the viewer. The host only reports
   what is copied from then on, and the clip that the viewer brings replaces the older one.
 - A controlled phone sends its clipboard only while Input Control is on and the screen is unlocked. Pictures stay on it.
@@ -259,6 +266,10 @@ sessions take no keys.
 - A name that the receiving system does not allow is changed, also in a paste: `12:30.log` becomes `12_30.log`. Files that
   would then share a name are numbered. The job list says at the end what was changed. Only a name that leaves the chosen
   folder ends the item. (tested on Linux for both systems, not yet used)
+- A drive that refuses names although the system does not, such as a stick with FAT on Linux or Android, gets the names that
+  Windows would get, and `README` beside `readme` is numbered there. (tested, not yet used)
+- A link inside of a folder brings the file or the folder that it leads to, wherever that is. A folder is copied once: a link to
+  one that is copied anyway, or that leads back up or nowhere, is named at the end. (tested, not yet used)
 - Large folders are sorted by name, date, type or size without a pause. The newest and the largest come first. (tested)
 
 **Open.**
@@ -268,9 +279,6 @@ sessions take no keys.
 - If the receiving computer has an older version, a file that goes on in its middle can replace one that appeared there
   meanwhile. That version does not tell that there is one.
 - A transfer that is cancelled while there is no connection leaves its unfinished file for up to 14 days.
-- Links inside of a folder are not sent, and nothing says so. The report at the end should count them.
-- A stick or network drive on a Linux computer can refuse names such as `12:30.log`. These files are left out and named. They
-  should get another name, as on Windows.
 - A Windows host refuses a fifth folder listing at the same time (`src/ui_cm_interface.rs`).
 - File names from the other computer are shown as they are. Characters that turn the direction of writing can disguise the ending of
   a name.
@@ -332,24 +340,25 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - Ordinary desktops of Debian and Ubuntu with GDM, LightDM or SDDM and Xorg. A session for which the system names no display is
   found through its X server. (tested; used with LightDM)
 - A changed password is in use within 4 seconds, also when an intruder with the old one stops the server process or removes its
-  sockets: a server process that does not confirm the change is replaced. (tested with real processes of one account; an
-  installed service has not run with this)
+  sockets: a server process that does not confirm the change is replaced. (tested with an installed service)
 - When the login manager answers late, everything stays as it was. Without somebody at the screen, the desktop that is
   controlled stays when another account logs in through xrdp or VNC, and only its user can change the password and the
-  recording in the program. It also stays behind a text console where nobody has logged in. (tested)
+  recording in the program. (tested) It also stays when somebody uses or logs in on the text console. (only the rule is
+  tested)
 - The server process starts as root and gives root up as its first step. Programs of the desktop's user cannot stop it before
   that, which would have held up the service for good. Stopped later, it goes on after ten seconds. (tested as root with a
-  second account; an installed service has not run with this)
+  second account; installed services start it this way)
 - Root can always change the password, also while somebody holds every other place with prompts that he does not answer.
   (tested for the places, not with real prompts)
 - A user without a home folder can be controlled; his settings are not kept. (type check only)
-- The kernel ends the server process when the service ends, however that happens. (tested)
+- The kernel ends the server process when the service ends, however that happens. After a crash, the next one starts and
+  lets its owner in. (tested with an installed service)
 - The settings are found and saved when the home folder or `~/.config` is a link to another disk. A folder that cannot be
   synchronized gives an entry in the log; the settings count as saved. (tested)
 - Neither the unit nor the service takes rights from the owner's programs: `sudo`, mounts, network tools and services work in
   the terminal.
 - Another local account can neither stop logins nor the start of the server, nor read the password. The server process cannot
-  be inspected by programs of the desktop's account. (tested)
+  be inspected by programs of the desktop's account. (tested; logins also while another account floods an installed service)
 - An update does not interrupt itself, also when it is started in the RustDesk terminal and the connection breaks. A service
   that was running runs again afterwards. (tested with the real `dpkg`, `apt` and systemd; used)
 - An administrator's own unit, a mask or another service manager (SysV, OpenRC, runit) stays untouched. The templates for
@@ -359,8 +368,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 - A settings *file* that is itself a link is still refused; a linked folder on the way to it is followed.
 - Hiding the wallpaper works by tests only, on GNOME and Xfce. After a crash it stays hidden until the next session.
-- Services that are installed and flooded by another account: the test exists (`--linux-service-owner-access-tests`) and has
-  not run.
+- A program of the desktop's own account that acts as the server holds a socket which the real server process needs. As long
+  as it runs, that process cannot start again. (read in the code, not tried)
 - A program of the desktop's own account can occupy the places of the settings sockets. That does not affect a login.
 - When a desktop ends, another account can take the number of its X display. Until the service notices, within a second or
   two, the server process could connect there and show that account's desktop.
@@ -431,7 +440,11 @@ Everything here is read only. A legitimate Apple computer is needed.
 
 ## Android
 
-**Works by reading, with the code compiled, except where it says "used".**
+**Used** in an emulator with Android 14, as a viewer of a Linux computer: first start, connecting with address and password,
+typing with the keyboard on the screen and with a connected one, tap, double tap, long press and two fingers, text by copy and
+paste in both directions, and receiving a folder and a file. Installing it over an older test version keeps the settings.
+
+**Works by reading, with the code compiled, except where it says "used":**
 
 - *Safe against other apps.* Only one small entry is exported. It takes a link of at most 512 characters, runs in its own
   process and holds nothing. Links and dangerous buttons refuse taps through a foreign window.
@@ -452,7 +465,7 @@ Everything here is read only. A legitimate Apple computer is needed.
   a phone is with them has not been measured.
 - *As viewer.* The clip of the phone goes to every open session, whenever it was copied.
 
-**Open: a complete app, and then in an emulator and on a phone** connecting in both directions, swiping the app away, changing
+**Open: in an emulator and on a phone** sending files, swiping the app away, changing
 the network, Stop during a transfer, a call beside a second session, saving recordings, typing on Android 11 to 16,
 and files without the permission for all files. And the attacks: broken data sent to the exported entry, a window of another
 app over a dangerous button, and twenty crashes of the entry in a row.
@@ -474,6 +487,9 @@ app over a dangerous button, and twenty crashes of the entry in a row.
 - A call from an app in the background records silence, because the service lacks the type `microphone`.
 - The service holds the processor awake all the time, also without a connection.
 - An app with hostile controls can hold the main thread for about 12 seconds for one key on Android 11 and 12.
+- The app counts a touch that another program makes, such as Android's service for remote control, as two fingers
+  (`AccessibilityListener` in `flutter/lib/common.dart`). Whoever controls a phone and uses RustDesk on it to control a third
+  computer gets a right click for each tap. It was made for an old fault of Flutter; if that is gone, delete it.
 
 ## Data on the disk
 
@@ -552,14 +568,16 @@ measured.
 - `scripts/fast` compiles and tests a worktree in seconds, without a VM and without a network: Rust for Linux, Windows and Android,
   the bridge to Dart, and the Flutter tests. The tests that open ports, install or start the program run in VMs
   ([`scripts/README.md`](scripts/README.md)).
-- `scripts/build deb` builds the Debian package from a commit and compares two builds.
+- `scripts/build deb` and `scripts/build apk` build the Debian package and the Android app from a commit and compare two builds.
 - libsodium, libvpx, libyuv and opus are compiled from pinned source in about a minute, for Linux and Android.
 - Every download is pinned by its SHA-256. Gradle refuses files that are not in its list.
 - Package versions grow with each release, so updates install and older ones are refused.
 
 **Open.**
 
-- **First.** The Android build stops in Gradle. The Windows build has not been started.
+- **First.** The Windows build has not been started.
+- The modes of the VM launcher for the Android emulator and for the Kotlin tests read an old Gradle cache and cannot run. An emulator
+  runs in a VM of 6 GiB; they should use the app of `scripts/build apk-x86_64` and the downloads of `scripts/fetch-android-inputs`.
 - The patched Flutter engine for Linux is not built with the present Flutter version, so the package uses the stock one. Its faults
   are listed under "Windows of the program".
 - The programs can be built on one computer only, because the scripts expect their files at a fixed place

@@ -1,5 +1,5 @@
 use crate::{
-    common::{get_supported_keyboard_modes, is_keyboard_mode_supported},
+    common::{default_keyboard_mode, is_keyboard_mode_supported},
     input::{
         MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_TYPE_DOWN, MOUSE_TYPE_MASK,
         MOUSE_TYPE_TRACKPAD, MOUSE_TYPE_UP, MOUSE_TYPE_WHEEL,
@@ -472,19 +472,7 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn fallback_keyboard_mode(&self) -> String {
-        let peer_version = self.get_peer_version();
-        let platform = self.peer_platform();
-
-        let supported_modes = get_supported_keyboard_modes(peer_version, &platform);
-        if let Some(mode) = supported_modes.first() {
-            return mode.to_string();
-        } else {
-            if self.get_peer_version() >= get_version_number("1.2.0") {
-                return KeyboardMode::Map.to_string();
-            } else {
-                return KeyboardMode::Legacy.to_string();
-            }
-        }
+        default_keyboard_mode(self.get_peer_version(), &self.peer_platform()).to_string()
     }
 
     // Caution: This function must be called after peer info is received.

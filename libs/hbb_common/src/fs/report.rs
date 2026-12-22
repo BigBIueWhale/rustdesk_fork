@@ -25,9 +25,22 @@ struct Failure {
 
 fn short(text: &str) -> String { text.chars().take(150).collect() }
 
+/// One failure for a computer that knows it only as this text.
+pub(super) fn line(name: &str, reason: &str) -> String {
+    if name.is_empty() { short(reason) } else { format!("{}: {}", short(name), short(reason)) }
+}
+
+/// Senders of earlier versions have put all of their failures into one text.
+const NOT_TRANSFERRED: &str = "not transferred: ";
+
 impl Report {
     pub(super) fn add(&mut self, file_num: i32, name: &str, reason: &str) {
-        let failure = Failure { file_num, name: short(name), reason: short(reason) };
+        let failure = if name.is_empty() {
+            let line = reason.strip_prefix(NOT_TRANSFERRED).unwrap_or(reason);
+            Failure { file_num, name: String::new(), reason: line.chars().take(302).collect() }
+        } else {
+            Failure { file_num, name: short(name), reason: short(reason) }
+        };
         // A file that is tried again after a lost connection fails again.
         if self.failures.iter().any(|known| known.name == failure.name && known.reason == failure.reason) { return; }
         // The text has to fit into an error message, however many files there are.
@@ -41,7 +54,7 @@ impl Report {
 
     /// Also tells it to the sender.
     pub(super) fn add_here(&mut self, file_num: i32, name: &str, reason: &str) {
-        if self.untold.len() < 100 { self.untold.push((file_num, format!("{}: {}", short(name), short(reason)))); }
+        if self.untold.len() < 100 { self.untold.push((file_num, line(name, reason))); }
         self.add(file_num, name, reason);
     }
 
@@ -51,11 +64,6 @@ impl Report {
         if self.renamed.len() > 1024 { return; }
         if !self.renamed.is_empty() { self.renamed.push_str("; "); }
         self.renamed.push_str(&format!("{} as \"{}\"", short(name), short(other)));
-    }
-
-    pub(super) fn append(&mut self, others: &Self) {
-        for failure in &others.failures { self.add(failure.file_num, &failure.name, &failure.reason); }
-        self.more += others.more;
     }
 
     /// What a later attempt that starts at this number does not find out again.
@@ -81,7 +89,7 @@ impl Report {
                 if failure.name.is_empty() { failure.reason.clone() } else { format!("{}: {}", failure.name, failure.reason) }
             }).collect();
             let more = if self.more > 0 { format!("; and {} more", self.more) } else { String::new() };
-            parts.push(format!("not transferred: {}{more}", failures.join("; ")));
+            parts.push(format!("{NOT_TRANSFERRED}{}{more}", failures.join("; ")));
         }
         if !self.renamed.is_empty() {
             parts.push(format!("saved under another name, because another file has got the name meanwhile: {}",

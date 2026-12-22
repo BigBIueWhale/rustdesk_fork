@@ -4791,6 +4791,7 @@ run_focused_rust_tests() {
             server::service::pa_dispatch_tests::r_s11iu_pa_audio_dispatch_excludes_later_subscribers
             ipc::pulse_audio::tests::record_fragments_preserve_frame_shape_and_bound_stale_audio
             ipc::pulse_audio::tests::accepted_owner_close_interrupts_silent_capture_wait
+            ipc::pulse_audio::tests::captures_are_served_side_by_side_up_to_the_limit
             ipc::pulse_audio::tests::real_capture_delivers_continuous_audio_without_another_latency_request
             ipc::pulse_audio::tests::real_monitor_capture_revokes_after_audio_stops
             ipc::pulse_audio::tests::real_kernel_pa_admission_refuses_same_uid_child_with_token
@@ -4798,6 +4799,7 @@ run_focused_rust_tests() {
             ipc::pulse_audio::tests::real_source_selection_tracks_default_output
             ipc::pulse_audio::tests::real_source_selection_rejects_unavailable_or_ambiguous_requests
             ipc::pulse_audio::tests::real_source_selection_retires_on_device_removal_and_refuses_move
+            ipc::pulse_audio::tests::real_system_sound_and_microphone_are_recorded_at_once_and_end_apart
         )
         if [ "$LINUX_PA_PLAYBACK" -eq 1 ]; then
             required_tests=(
@@ -5488,7 +5490,7 @@ run_focused_rust_tests() {
                 libs/hbb_common/build.rs libs/hbb_common/src/protos/mod.rs
                 libs/hbb_common/protos/message.proto libs/hbb_common/protos/rendezvous.proto
                 scripts/test-audio-mailbox.rs scripts/run-audio-mailbox-tests.py
-                libs/scrap/src/android/frame_raw.rs libs/scrap/src/android/frame_raw_generation.rs
+                libs/scrap/src/android/frame_raw_generation.rs
                 libs/scrap/src/common/frame_compare.rs
             )
             required_tests=(
@@ -5515,11 +5517,7 @@ run_focused_rust_tests() {
                 audio_buffer::tests::expired_pcm_is_silent_and_cannot_be_refreshed
                 audio_buffer::tests::pcm_age_accounting_survives_overflow_partial_reads_and_exact_expiry
                 audio_buffer::tests::pcm_age_storage_is_bounded_and_retires_whole_stereo_blocks
-                android_raw::take_moves_owned_storage_without_allocation
-                android_raw::take_preserves_terminal_semantics
                 android_raw::video_storage_refusal_is_recoverable
-                android_raw::publication_storage_refusal_preserves_pending_state_and_recovers
-                android_raw::publication_input_guards_preserve_state_and_copy_owned_bytes
                 frame_compare::tests::changed_frames_replace_the_complete_cache
                 frame_compare::tests::equal_frames_preserve_the_cache_and_allocation
                 frame_compare::tests::empty_frames_follow_the_same_equality_and_replacement_rules
@@ -7990,7 +7988,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = audio-buffer ]; then
         printf 'AUDIO_BUFFER_PROFILE=audio-buffer stage=container-start tests=28 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = audio-mailbox ]; then
-        printf 'AUDIO_MAILBOX_PROFILE=audio-mailbox stage=container-start tests=57 bridge=absent\n'
+        printf 'AUDIO_MAILBOX_PROFILE=audio-mailbox stage=container-start tests=53 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = whiteboard-client ]; then
         printf 'WHITEBOARD_CLIENT_STATE_PROFILE=whiteboard-client stage=container-start tests=9 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = whiteboard-presentation ]; then
@@ -8115,7 +8113,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
         elif [ "$RUST_TEST_PROFILE" = audio-mailbox ] \
             && grep -Eq '^AUDIO_MAILBOX_BUILD=sha256=[0-9a-f]{64} tests=[0-9]+$' "$output"; then
             awk '
-                /^(AUDIO_|ANDROID_RAW_|test |memory allocation of )/ {
+                /^(AUDIO_|test |memory allocation of )/ {
                     if (++records > 512) exit 1
                     print
                 }
@@ -8589,14 +8587,9 @@ PY
             || fail 'audio-buffer expiry or metadata reservation outcomes differ'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = audio-mailbox ]; then
         [ "${#result_lines[@]}" -eq 1 ] || fail 'audio-mailbox summary count differs'
-        [ "$(grep -Ec '^AUDIO_MAILBOX_ARTIFACT=pass sha256=[0-9a-f]{64} tests=57 unchanged=before-after$' "$output")" -eq 1 ] \
+        [ "$(grep -Ec '^AUDIO_MAILBOX_ARTIFACT=pass sha256=[0-9a-f]{64} tests=53 unchanged=before-after$' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'AUDIO_MAILBOX_ARTIFACT=' "$output")" -eq 1 ] \
             || fail 'audio-mailbox artifact receipt differs'
-        [ "$(grep -Fxc 'ANDROID_RAW_TRANSFER=pass cases=4 rounds=3 copy_allocations=0 pointer=transferred producer_storage=reused payload=exact probe=SIGABRT children=joined scope=portable-linux' "$output")" -eq 1 ] \
-            && [ "$(grep -Ec '^ANDROID_RAW_TRANSFER_CHILD=observed case=(empty|short|spare|reused) success=true signal=None$' "$output")" -eq 4 ] \
-            || fail 'Android raw-buffer transfer differs'
-        [ "$(grep -Ec '^ANDROID_RAW_PUBLICATION_CHILD=observed case=(empty|growing|expired|spare|equal) success=true signal=None$' "$output")" -eq 5 ] \
-            || fail 'Android raw-buffer publication refusal or freshness differs'
         [ "$(grep -Fxc 'AUDIO_MAILBOX_ALLOC=pass refusals=10 healthy=6 probe=SIGABRT children=joined' "$output")" -eq 1 ] \
             && [ "$(grep -Ec '^AUDIO_MAILBOX_ALLOC_CHILD=observed .* success=true signal=None$' "$output")" -eq 16 ] \
             || fail 'audio-mailbox allocation outcomes differ'
@@ -9558,7 +9551,7 @@ PY
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = audio-mailbox ]; then
-            grep -E '^test ((audio_mailbox|audio_buffer|frame_compare|frame_raw_generation)::tests::.*|android_raw::.*|output_error_callback_wakes_the_idle_owner_and_joins_off_callback|frame_admission_allocation_failure_is_terminal_and_recoverable|decoder_storage_failure_closes_worker_and_preserves_native_opus) \.\.\. ok$|^ANDROID_RAW_|^AUDIO_MAILBOX_(ARTIFACT(_AFTER)?|BUILD|DEPENDENCIES|INPUT|METHOD|ALLOC(_CASE|_CHILD|_PROBE)?)=|^AUDIO_(DECODE_(METHOD|CASE|CHILD|PROBE|FAILURE|STORAGE)|OPUS_RUNTIME|OUTPUT_ERROR|FRAME_ALIGNMENT|GEOMETRY_RESET)=' "$output"
+            grep -E '^test ((audio_mailbox|audio_buffer|frame_compare|frame_raw_generation)::tests::.*|android_raw::.*|output_error_callback_wakes_the_idle_owner_and_joins_off_callback|frame_admission_allocation_failure_is_terminal_and_recoverable|decoder_storage_failure_closes_worker_and_preserves_native_opus) \.\.\. ok$|^AUDIO_MAILBOX_(ARTIFACT(_AFTER)?|BUILD|DEPENDENCIES|INPUT|METHOD|ALLOC(_CASE|_CHILD|_PROBE)?)=|^AUDIO_(DECODE_(METHOD|CASE|CHILD|PROBE|FAILURE|STORAGE)|OPUS_RUNTIME|OUTPUT_ERROR|FRAME_ALIGNMENT|GEOMETRY_RESET)=' "$output"
             printf 'AUDIO_MAILBOX_VM=pass commit=%s tree=%s tests=%s target=linux-x86_64 scope=production-mailbox-and-generated-protobuf rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
@@ -10001,7 +9994,7 @@ run_android_rust_target_check() {
         || { tail -n 240 "$output" >&2; fail 'Android Rust target-check production verdict is absent or duplicated'; }
     [ "$(grep -Fc 'R-B10 canary: build confirmed network-isolated (offline compile stage).' "$output")" -ge 1 ] \
         || { tail -n 240 "$output" >&2; fail 'Android Rust target check did not execute its offline network canary'; }
-    focused_input_verification_count="$(grep -Fxc "ANDROID_RUST_FOCUSED_INPUTS=verified vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 pub_cache=$SHA256_PUB_CACHE_CLOSURE_V1 vcpkg_key=$VCPKG_ARM64_ANDROID_OUTPUT_KEY_V1" "$output")"
+    focused_input_verification_count="$(grep -Fxc "ANDROID_RUST_FOCUSED_INPUTS=verified vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 pub_cache=$SHA256_PUB_CACHE_CLOSURE_V1" "$output")"
     [ "$focused_input_verification_count" -eq 2 ] \
         || { tail -n 240 "$output" >&2; fail 'Android Rust target check did not verify its focused Android inputs before and after execution'; }
     [ -z "$("$CLIENT" --host "unix://$SOCK" ps -aq)" ] \
@@ -10034,11 +10027,10 @@ run_android_rust_target_check() {
     SEALED_INPUTS_MOUNTED=0
     printf '%s\n' "$expected_entry"
     printf 'ANDROID-RUST-CHECK: aarch64 Android Rust library is GREEN\n'
-    printf 'ANDROID_RUST_TARGET_VM=pass commit=%s tree=%s target=aarch64-linux-android profile=focused-target-check builder_index=%s builder_runtime=%s vendor=%s pub_cache=%s vcpkg_key=%s uid=1000 gid=1000 root=refused foreign=refused vm_network=none container_network=none inputs=readonly-landlocked source=exact-pushed offline_canary=pass cleanup=joined\n' \
+    printf 'ANDROID_RUST_TARGET_VM=pass commit=%s tree=%s target=aarch64-linux-android profile=focused-target-check builder_index=%s builder_runtime=%s vendor=%s pub_cache=%s uid=1000 gid=1000 root=refused foreign=refused vm_network=none container_network=none inputs=readonly-landlocked source=exact-pushed offline_canary=pass cleanup=joined\n' \
         "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" \
         "$ANDROID_BUILDER_IMAGE_ID" "$ANDROID_BUILDER_CONFIG_ID" \
-        "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_PUB_CACHE_CLOSURE_V1" \
-        "$VCPKG_ARM64_ANDROID_OUTPUT_KEY_V1"
+        "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_PUB_CACHE_CLOSURE_V1"
 }
 
 stage_android_owner_kotlin_jar() {

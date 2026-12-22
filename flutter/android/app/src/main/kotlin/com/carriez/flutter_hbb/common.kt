@@ -7,8 +7,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.AudioRecord
-import android.media.AudioRecord.READ_BLOCKING
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.net.Uri
@@ -20,7 +18,6 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat.getSystemService
 import ffi.FFI
-import java.nio.ByteBuffer
 import java.util.*
 
 
@@ -113,41 +110,6 @@ fun startAction(context: Context, action: String) {
         })
     } catch (e: Exception) {
         e.printStackTrace()
-    }
-}
-
-class AudioReader(val bufSize: Int, private val maxFrames: Int) {
-    private var currentPos = 0
-    private val bufferPool: Array<ByteBuffer>
-
-    init {
-        if (maxFrames < 0 || maxFrames > 32) {
-            throw Exception("Out of bounds")
-        }
-        if (bufSize <= 0) {
-            throw Exception("Wrong bufSize")
-        }
-        bufferPool = Array(maxFrames) {
-            ByteBuffer.allocateDirect(bufSize)
-        }
-    }
-
-    private fun next() {
-        currentPos++
-        if (currentPos >= maxFrames) {
-            currentPos = 0
-        }
-    }
-
-    fun readSync(audioRecord: AudioRecord): ByteBuffer? {
-        val buffer = bufferPool[currentPos]
-        val res = audioRecord.read(buffer, bufSize, READ_BLOCKING)
-        return if (res > 0) {
-            next()
-            buffer
-        } else {
-            null
-        }
     }
 }
 

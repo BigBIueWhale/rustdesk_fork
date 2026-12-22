@@ -5,6 +5,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/model.dart';
+import 'package:flutter_hbb/models/session_event_queue.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:uuid/uuid.dart';
 
@@ -36,6 +37,17 @@ class _Session implements FFI {
 
   @override
   bool isCurrentSession(SessionID id) => current && id == sessionId;
+
+  @override
+  Future<SessionEventDisposition> submitSessionEvent(
+      SessionID id, SessionID owner, Future<void> Function() operation) async {
+    try {
+      await operation();
+    } catch (_) {
+      // Most of a peer info handler needs the native library, which is absent here.
+    }
+    return SessionEventDisposition.completed;
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>
@@ -261,7 +273,7 @@ void main() {
     }
   });
 
-  testWidgets('reconnect keyed event cancels and resets the delay', (tester) async {
+  testWidgets('reconnect delay grows until a login succeeds', (tester) async {
     final fixture = _Fixture();
     await fixture.mount(tester);
     try {
@@ -269,9 +281,14 @@ void main() {
       final previous = fixture.show().single;
       final event = fixture.session.model
           .startEventListener(fixture.session.sessionId, 'reconnect-test');
+      // The peer is keyed and then refuses the login, for example because it is full.
       await event({'name': 'connection_ready', 'stream_type': 'tcp'});
       expect(previous.timer.isActive, isFalse);
       previous.callback();
+      expect(fixture.show().single.duration, const Duration(seconds: 4));
+      await event({'name': 'connection_ready', 'stream_type': 'tcp'});
+      expect(fixture.show().single.duration, const Duration(seconds: 8));
+      await event({'name': 'peer_info'});
       expect(fixture.show().single.duration, const Duration(seconds: 1));
     } finally {
       await fixture.close(tester);

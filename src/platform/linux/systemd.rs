@@ -1,6 +1,6 @@
 use super::descriptors;
 use crate::direct_service::door;
-use hbb_common::libc;
+use hbb_common::{libc, log};
 use std::{
     io,
     net::TcpListener,
@@ -14,22 +14,50 @@ use std::{
     },
 };
 
-/// systemd keeps the public port open while the service starts again, and passes it as the first
-/// descriptor after the usual three.
-pub fn stored_port() -> Option<libc::c_int> {
-    let is = |name, value: &str| std::env::var(name).is_ok_and(|found| found == value);
-    (is("LISTEN_PID", &std::process::id().to_string()) && is("LISTEN_FDS", "1"))
-        .then_some(libc::STDERR_FILENO + 1)
+/// systemd keeps the public ports open while the service starts again, and passes them as the first
+/// descriptors after the usual three. The unit allows two. If there are ever more, the service takes them
+/// all: those that it leaves with systemd would be open for ever and answer nobody.
+pub fn stored_ports() -> std::ops::Range<libc::c_int> {
+    let variable = |name| std::env::var(name).unwrap_or_default();
+    passed(&variable("LISTEN_PID"), &variable("LISTEN_FDS"), std::process::id())
 }
 
-/// The port that systemd has kept, if there is one. Only for the start.
-pub(super) fn take_stored_port() -> io::Result<Option<TcpListener>> {
-    let Some(stored) = stored_port() else {
-        return Ok(None);
+fn passed(receiver: &str, count: &str, own_pid: u32) -> std::ops::Range<libc::c_int> {
+    let count = match receiver.parse::<u32>() {
+        Ok(pid) if own_pid == pid => count.parse::<u8>().unwrap_or(0),
+        _ => 0,
     };
-    // The programs that the service starts would inherit what systemd passes, but not a copy.
-    let port = unsafe { TcpListener::from_raw_fd(stored) }.try_clone()?;
-    door::listen(port).map(Some)
+    let first = libc::STDERR_FILENO + 1;
+    first..first + libc::c_int::from(count)
+}
+
+/// The ports that systemd has kept.
+#[derive(Default)]
+pub(super) struct StoredPorts {
+    pub(super) usable: Vec<TcpListener>,
+    /// It also has some that are of no use, and would keep them for ever.
+    pub(super) has_others: bool,
+}
+
+/// Only for the start.
+pub(super) fn take_stored_ports() -> StoredPorts {
+    let stored = |port| unsafe { TcpListener::from_raw_fd(port) };
+    take(stored_ports().map(stored).collect())
+}
+
+fn take(stored: Vec<TcpListener>) -> StoredPorts {
+    let mut ports = StoredPorts::default();
+    for port in &stored {
+        // The programs that the service starts would inherit what systemd passes, but not a copy.
+        match port.try_clone().and_then(door::listen) {
+            Ok(port) => ports.usable.push(port),
+            Err(err) => {
+                log::warn!("A public port that systemd has kept is of no use: {err}");
+                ports.has_others = true;
+            }
+        }
+    }
+    ports
 }
 
 pub(super) struct ServiceNotification {
@@ -76,12 +104,12 @@ impl ServiceNotification {
         self.send(b"WATCHDOG=1")
     }
 
-    /// Keep the public port open while the service starts again after a crash or an update.
+    /// Keep a public port open while the service starts again after a crash or an update.
     pub(super) fn keep_port(&mut self, port: &TcpListener) -> io::Result<()> {
         self.send_with(b"FDSTORE=1\nFDNAME=port", Some(port))
     }
 
-    pub(super) fn drop_port(&mut self) -> io::Result<()> {
+    pub(super) fn drop_ports(&mut self) -> io::Result<()> {
         self.send(b"FDSTOREREMOVE=1\nFDNAME=port")
     }
 
@@ -98,7 +126,11 @@ impl ServiceNotification {
 mod tests {
     use super::*;
     use std::{
-        os::unix::{fs::DirBuilderExt, io::AsRawFd},
+        net::UdpSocket,
+        os::{
+            fd::OwnedFd,
+            unix::{fs::DirBuilderExt, io::AsRawFd},
+        },
         sync::atomic::{AtomicUsize, Ordering},
         time::Duration,
     };
@@ -122,6 +154,38 @@ mod tests {
         let mut data = [0; 128];
         let count = peer.recv(&mut data).unwrap();
         assert_eq!(&data[..count], expected);
+    }
+
+    #[test]
+    fn only_what_is_passed_to_this_process_is_taken() {
+        for (receiver, count, expected) in [
+            ("7", "1", 3..4),
+            ("7", "2", 3..5),
+            ("7", "3", 3..6),
+            // The program that this one was started by has got them.
+            ("8", "2", 3..3),
+            ("7", "", 3..3),
+            ("7", "-1", 3..3),
+            ("7", "300", 3..3),
+            ("", "", 3..3),
+        ] {
+            assert_eq!(passed(receiver, count, 7), expected, "{receiver} {count}");
+        }
+    }
+
+    #[test]
+    fn a_stored_socket_that_is_of_no_use_does_not_take_the_good_one_with_it() {
+        let port = || TcpListener::bind("127.0.0.1:0").unwrap();
+        let useless = || TcpListener::from(OwnedFd::from(UdpSocket::bind("127.0.0.1:0").unwrap()));
+        let good = port();
+        let address = good.local_addr().unwrap();
+        for stored in [vec![useless(), good.try_clone().unwrap()], vec![good, useless()]] {
+            let ports = take(stored);
+            assert!(ports.has_others);
+            assert_eq!(ports.usable.len(), 1);
+            assert_eq!(ports.usable[0].local_addr().unwrap(), address);
+        }
+        assert!(!take(vec![port(), port()]).has_others);
     }
 
     #[test]
@@ -173,7 +237,7 @@ mod tests {
         let (_, kept) = descriptors::receive(peer.as_fd()).unwrap().unwrap();
         let kept = TcpListener::from(kept.unwrap());
         assert_eq!(kept.local_addr().unwrap(), port.local_addr().unwrap());
-        notification.drop_port().unwrap();
+        notification.drop_ports().unwrap();
         receive(&peer, b"FDSTOREREMOVE=1\nFDNAME=port");
     }
 

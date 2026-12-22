@@ -79,6 +79,11 @@ network behind it, as in `fe80::7%eth0`. Then type the password.
 `rustdesk --connect ADDRESS` does the same from a command line. `--file-transfer`, `--terminal`, `--view-camera` and `--port-forward` open the
 other kinds of session.
 
+## Wake it from afar
+
+A computer that sleeps can be woken with "Wake up" in its menu. Another of your computers that is awake in the same network sends the
+packet for you. The computer has to be set up for it: [WAKE-ON-LAN.md](WAKE-ON-LAN.md).
+
 ## Does it run?
 
 ```sh

@@ -225,6 +225,8 @@ class _NativeSettings implements RustdeskImpl {
           return Future<String>.value('{"ports":[21118],"open":[21118]}');
         }
         break;
+      case #mainWakeReadiness:
+        return Future<String>.value('{"cards":1,"isReady":true}');
       case #mainGetVersion:
         versionReads++;
         return readVersion?.call() ?? Future<String>.value('1.0.0');

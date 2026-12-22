@@ -760,35 +760,20 @@ mod tests {
         }
     }
 
+    /// The whole way, from the sound server to whoever listens. When a call ends, the microphone is closed at once,
+    /// whether somebody speaks or not, and the sound of the system goes on.
     #[tokio::test(flavor = "current_thread")]
     #[ignore = "needs a sound server: runs in the VM with --native-tests sound"]
     async fn real_system_sound_and_microphone_are_recorded_at_once_and_end_apart() {
-        type Client = ConnectionTmpl<ConnClient>;
-
-        async fn request(
-            authority: &crate::audio_service::PaCaptureNativeFixture,
-            source: &str,
-        ) -> Client {
-            let mut client = connect(1_000, "_pa").await.unwrap();
-            let request = LinuxPulseAudioIpcRequest::StartCapture {
-                token: authority.token().to_owned(),
-                source: source.to_owned(),
-            };
-            client.send_pulse_audio_request_timeout(&request, 1_000).await.unwrap();
-            client
-        }
+        use crate::audio_service::{set_voice_call_input_device, NativeListener};
 
         /// The share of each of the two tones in the next 100 ms of sound.
-        async fn tones(client: &mut Client) -> [f64; 2] {
+        async fn tones(listener: &mut NativeListener) -> [f64; 2] {
+            // The first sound of a sine module is not steady.
+            for _ in 0..30 { listener.hear().await; }
             let mut samples = Vec::with_capacity(4800);
             while samples.len() < 4800 {
-                match client.next_pulse_audio_frame_timeout(1_000).await.unwrap() {
-                    Some(frame) if !frame.is_empty() => samples.extend(
-                        frame.chunks_exact(8)
-                            .map(|stereo| f64::from(f32::from_le_bytes(stereo[..4].try_into().unwrap()))),
-                    ),
-                    _ => samples.clear(),
-                }
+                samples.extend(listener.hear().await.into_iter().map(f64::from));
             }
             let energy: f64 = samples.iter().map(|sample| sample * sample).sum();
             [440.0, 880.0].map(|frequency| {
@@ -813,35 +798,52 @@ mod tests {
             ]).await);
         }
         native_pactl(&["set-default-sink", "rd_speakers"]).await;
+        set_voice_call_input_device("rd_microphone.monitor".to_owned());
 
-        let system_sound = crate::audio_service::PaCaptureNativeFixture::new().unwrap();
-        let microphone = crate::audio_service::PaCaptureNativeFixture::new().unwrap();
+        let mut system = NativeListener::new();
         let incoming = new_listener("_pa").await.unwrap();
         let clients = async {
-            let mut speakers = request(&system_sound, "").await;
-            let mut call = request(&microphone, "rd_microphone.monitor").await;
-            // The first sound of a sine module is not steady.
-            for _ in 0..10 {
-                tokio::join!(tones(&mut speakers), tones(&mut call));
-            }
-            let (heard, said) = tokio::join!(tones(&mut speakers), tones(&mut call));
-            assert_native_record_streams(2).await;
-
-            microphone.revoke();
-            let ended = async {
-                while call.next_pulse_audio_frame_timeout(1_000).await.is_ok() {}
+            let system_sound = system.record(false, connect(1_000, "_pa").await.unwrap());
+            let calls = async {
+                for is_silent in [false, true] {
+                    let mut closed_after = Vec::new();
+                    for _ in 0..4 {
+                        let mut peer = NativeListener::new();
+                        let recording = peer.record(true, connect(1_000, "_pa").await.unwrap());
+                        let ended = std::cell::Cell::new(None);
+                        let call = async {
+                            let _ = recording.await;
+                            ended.set(Some(Instant::now()));
+                        };
+                        let script = async {
+                            let (heard, said) = tokio::join!(tones(&mut system), tones(&mut peer));
+                            assert!(heard[0] > 0.8 && heard[1] < 0.1, "{heard:?}");
+                            assert!(said[1] > 0.8 && said[0] < 0.1, "{said:?}");
+                            assert_native_record_streams(2).await;
+                            if is_silent {
+                                native_pactl(&["suspend-sink", "rd_microphone", "1"]).await;
+                                tokio::time::sleep(Duration::from_millis(300)).await;
+                            }
+                            let hangs_up = Instant::now();
+                            peer.leave();
+                            assert_native_record_streams(1).await;
+                            (hangs_up, hangs_up.elapsed())
+                        };
+                        let ((), (hangs_up, is_gone)) = tokio::join!(call, script);
+                        closed_after.push((ended.get().unwrap() - hangs_up, is_gone));
+                        // It takes a few milliseconds. Without the event, a silent one stays for up to a second.
+                        assert!(is_gone < Duration::from_millis(400), "{closed_after:?}");
+                        if is_silent {
+                            native_pactl(&["suspend-sink", "rd_microphone", "0"]).await;
+                        }
+                    }
+                    println!("PA_CALL_END silent={is_silent} (server closes, stream is gone)={closed_after:?}");
+                }
             };
-            let (_, ended) = tokio::join!(
-                tones(&mut speakers),
-                tokio::time::timeout(Duration::from_millis(750), ended)
-            );
-            assert_native_record_streams(1).await;
-            let after = tones(&mut speakers).await;
-            println!("PA_SOURCE_BOTH heard={heard:?} said={said:?} after={after:?} microphone_ended={}", ended.is_ok());
-            assert!(heard[0] > 0.8 && heard[1] < 0.1);
-            assert!(said[1] > 0.8 && said[0] < 0.1);
-            assert!(after[0] > 0.8 && after[1] < 0.1);
-            assert!(ended.is_ok());
+            tokio::select! {
+                result = system_sound => panic!("the sound of the system has ended: {result:?}"),
+                () = calls => {}
+            }
         };
         tokio::select! {
             () = serve_captures(incoming) => panic!("the listener ended"),
@@ -998,8 +1000,8 @@ mod tests {
         authority.revoke();
         drop(client);
         let result = tokio::time::timeout(Duration::from_millis(600), &mut capture).await.unwrap();
-        let err = result.unwrap_err();
-        assert!(err.to_string().contains("owner closed"), "{err}");
+        // It notices that by reading, or by writing if it has a frame to pass on.
+        assert!(result.is_err());
         drop(capture);
         drop(helper);
         assert_native_record_streams(0).await;
@@ -1070,8 +1072,7 @@ mod tests {
         replacement.revoke();
         drop(client);
         let result = tokio::time::timeout(Duration::from_millis(600), &mut capture).await.unwrap();
-        let err = result.unwrap_err();
-        assert!(err.to_string().contains("owner closed"), "{err}");
+        assert!(result.is_err());
         assert!(validate_pulse_audio_start_authority(&peer, replacement.token())
             .await
             .is_err());

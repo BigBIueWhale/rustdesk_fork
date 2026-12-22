@@ -127,15 +127,15 @@ pub(crate) struct Door {
 }
 
 impl Door {
-    /// Begins with a port that is open already.
+    /// Begins with ports that are open already.
     #[cfg(target_os = "linux")]
-    pub(crate) fn with(listener: Option<TcpListener>) -> Self {
-        let place = listener.and_then(|listener| {
+    pub(crate) fn with(listeners: Vec<TcpListener>) -> Self {
+        let place = |listener: TcpListener| {
             let port = listener.local_addr().ok()?.port();
             Some(Place::new(port, Some(Arc::new(listener))))
-        });
+        };
         Self {
-            places: place.into_iter().collect(),
+            places: listeners.into_iter().filter_map(place).collect(),
             ..Self::default()
         }
     }
@@ -438,6 +438,20 @@ mod tests {
         let mut greeting = [0; 5];
         served.read_exact(&mut greeting).await.unwrap();
         assert_eq!(&greeting, b"hello");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_systemd_has_kept_is_not_opened_again() {
+        let kept = vec![open(0).unwrap(), open(0).unwrap()];
+        let ports: Vec<_> = kept.iter().map(|port| port.local_addr().unwrap().port()).collect();
+        let mut door = Door::with(kept);
+        // In the other order, and one that nobody wants any more.
+        let now = Instant::now();
+        door.follow(true, &[ports[1], ports[0]], now, &mut |_| panic!("opened twice"));
+        assert_eq!(door.open_ports(), [ports[1], ports[0]]);
+        door.follow(true, &[ports[1]], now, &mut |_| panic!("opened twice"));
+        assert!(answers(ports[1]) && !answers(ports[0]));
     }
 
     #[test]

@@ -1101,6 +1101,10 @@ pub fn start_os_service() -> ResultType<()> {
     // Before any program is started, which would inherit it.
     let stored_port = systemd::take_stored_port().unwrap_or_else(|err| {
         log::warn!("The public port that systemd has kept is of no use: {err}");
+        // Kept any longer, it would only stand in the way of the next one.
+        if let Err(err) = notification.drop_port() {
+            log::warn!("systemd was not told to give it up: {err}");
+        }
         None
     });
 

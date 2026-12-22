@@ -23,7 +23,7 @@ elif [ "${MODE:-}:${MEDIA_NOKHWA:-0}" = media-kernel-tests:1 ]; then
     readonly VM_STORAGE_PROFILE=media-nokhwa
 elif [ "${MODE:-}" = media-kernel-tests ]; then
     readonly VM_STORAGE_PROFILE=media-kernel-tests
-elif [ "${MODE:-}" = debian-maintainer-tests ]; then
+elif [ "${MODE:-}" = debian-maintainer-tests ] || [ "${MODE:-}" = authority-smoke ]; then
     readonly VM_STORAGE_PROFILE=authority-smoke
 elif [ "${MODE:-}:${REQUEST:-}" = transaction:--maintenance-discover-gradle-dependencies ]; then
     readonly VM_STORAGE_PROFILE=gradle-discovery

@@ -330,8 +330,8 @@ Section: net
 Priority: optional
 Version: %s
 Architecture: %s
-Maintainer: rustdesk <info@rustdesk.com>
-Homepage: https://rustdesk.com
+Maintainer: RustDesk Hardened Fork
+Homepage: https://github.com/BigBIueWhale/rustdesk_fork
 Depends: init-system-helpers, polkitd, fuse3 | fuse, libdbus-1-3, libgtk-3-0t64 | libgtk-3-0, libpulse0, libx11-6, libx11-xcb1, libxcb-randr0, libxcb-shm0, libxfixes3, libxkbcommon0, libxkbcommon-x11-0, libxtst6%s
 Recommends: libayatana-appindicator3-1, libegl1, libgl1, x11-xserver-utils
 Description: A remote control software.

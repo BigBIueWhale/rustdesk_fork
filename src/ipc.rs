@@ -7743,6 +7743,9 @@ async fn set_windows_service_owned_unattended_password_with_ack(
     let operation_id = hbb_common::uuid::Uuid::new_v4();
     let mut recovery_required = false;
     let recovery_deadline = tokio::time::Instant::now() + PASSWORD_MUTATION_RECOVERY_TIMEOUT;
+    // Right after the installation the service may need longer than one attempt for its first look at the program that
+    // asks. A script sets the password just then.
+    let first_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         if recovery_required && tokio::time::Instant::now() >= recovery_deadline {
             return Ok(PasswordMutationOutcome::Uncertain);
@@ -7777,13 +7780,13 @@ async fn set_windows_service_owned_unattended_password_with_ack(
                 }
             }
             crate::platform::windows::WindowsSensitivePasswordAttempt::NotSent(err)
-                if !recovery_required =>
+                if !recovery_required && tokio::time::Instant::now() >= first_deadline =>
             {
                 return Err(hbb_common::anyhow::anyhow!(err));
             }
             crate::platform::windows::WindowsSensitivePasswordAttempt::NotSent(err) => {
                 log::warn!(
-                    "Retrying Windows service-owned password operation after pre-admission transport failure: {err}"
+                    "Retrying Windows service-owned password operation that has not reached the service: {err}"
                 );
             }
             crate::platform::windows::WindowsSensitivePasswordAttempt::Uncertain(err) => {

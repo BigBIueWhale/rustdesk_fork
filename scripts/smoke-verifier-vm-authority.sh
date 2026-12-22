@@ -6177,13 +6177,15 @@ if [ "$MODE" = android-emulator-runtime ] || [ "$MODE" = android-runtime-log-tes
 fi
 vm_started_seconds=$SECONDS
 vm_storage_check
+# mem-merge: pages that the host merges count as used by this guest, but a later split takes
+# memory that no run has reserved.
 vm_bound /usr/bin/timeout --signal=TERM --kill-after=10s "$((VM_TIMEOUT_SECONDS + VM_STORAGE_SECONDS))s" \
     /usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" run --memory-mib "$VM_MEMORY" \
     --storage-profile "$VM_STORAGE_PROFILE" \
     --ticket "$VM_TICKET" --run "$RUN" --qmp "$QMP_SOCKET" --qemu \
     /usr/bin/qemu-system-x86_64 \
         -name rustdesk-verifier-authority \
-        -machine q35 \
+        -machine q35,mem-merge=off \
         -accel kvm \
         -cpu host \
         "${memory_args[@]}" \
@@ -6844,11 +6846,11 @@ elif [ "$MODE" = ledger-token-count ]; then
         'VM storage root refusal'
     require_exact_fixed_receipt 'VM_TRANSIENT_WAIT_REFUSAL=pass principal=4000 sigchld=ignored qemu=not-started' \
         'VM storage child-wait refusal'
-    require_exact_fixed_receipt 'VM_TRANSIENT_WATCH=pass cases=10 disappeared=3 refusals=6 older_yields=1 filesystem=native schedule=controlled memory=fixed qemu=not-started children=joined' \
+    require_exact_fixed_receipt 'VM_TRANSIENT_WATCH=pass cases=11 disappeared=3 refusals=7 older_yields=1 stuck_queue=1 filesystem=native schedule=controlled memory=fixed qemu=not-started children=joined' \
         'VM storage monitor filesystem lifetime and refusal cases'
     require_exact_fixed_receipt 'VM_TRANSIENT_ACCOUNTING=pass guest_memory=native-memfd counted=once stranger=ignored' \
         'VM memory reservation against real guest memory'
-    require_exact_fixed_receipt 'VM_TRANSIENT_QUEUE=pass overlap=2 third=waits memory=reserved order=arrival pass=bounded unfit=not-blocking writer=alone outside=exclusive expired=75 caller_held=2' \
+    require_exact_fixed_receipt 'VM_TRANSIENT_QUEUE=pass overlap=2 third=waits memory=reserved order=arrival pass=bounded unfit=not-blocking stopped=not-blocking alone=writer,timing outside=exclusive expired=75 caller_held=2' \
         'VM run queue order, overlap and exclusion'
     require_exact_fixed_receipt 'VM_TRANSIENT_QUEUE_KILLS=pass waiting=left admitting=unlocked running=reserved-until-last-process' \
         'VM run queue after killed processes'

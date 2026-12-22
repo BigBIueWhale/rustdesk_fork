@@ -136,6 +136,13 @@ def worker(helper, base, scenario):
             return subject.HEADROOM + (64 * 1024 ** 2 if held is None else -1)
 
         subject.available_memory = recovering
+    if scenario == 'stuck-queue':
+        # A process that is stopped in the middle of an admission holds the queue lock.
+        stuck = os.open(subject.QUEUE_ROOT, os.O_RDONLY)
+        fcntl.flock(stuck, fcntl.LOCK_EX)
+        began = time.monotonic()
+        subject.available_memory = lambda: (
+            subject.HEADROOM - 1 if time.monotonic() - began < 0.5 else subject.HEADROOM // 2 - 1)
     if scenario == 'result-budget':
         subject.RESULT_LIMIT = 4096
     if scenario == 'diagnostic-budget':
@@ -485,11 +492,12 @@ def run_case(helper, scenario):
             else:
                 permission = scenario in ('permission', 'workspace-permission')
                 expected = ('PermissionError:' if permission else
-                            'memory-headroom' if scenario == 'headroom' else scenario)
-                status = 75 if scenario in ('headroom', 'storage-headroom') else 1
+                            'memory-headroom' if scenario in ('headroom', 'stuck-queue') else scenario)
+                status = 75 if scenario in ('headroom', 'storage-headroom', 'stuck-queue') else 1
                 passed = (ready and child.returncode == status and terms == [signal.SIGTERM]
                           and receipt['reason'].startswith(expected)
                           and receipt['qemu_io'] is None
+                          and (receipt['elapsed_seconds'] >= 0.4 if scenario == 'stuck-queue' else True)
                           and (fault if permission else not fault))
             return {'case': scenario, 'passed': passed, 'monitor_exit': child.returncode,
                     'signals': terms, 'fault_triggered': fault,
@@ -548,7 +556,7 @@ def queued_run(helper, base, label, memory_mib, options):
     slot = os.open(subject.HEAVY_SLOT, os.O_RDONLY)
     try:
         subject.preflight(SimpleNamespace(
-            memory_mib=int(memory_mib), storage_profile='standard', ticket=str(path),
+            memory_mib=int(memory_mib), storage_profile=options.get('profile', 'standard'), ticket=str(path),
             ticket_fd=ticket, slot_fd=slot, parent=os.getpid(), label=label, checkout='fixture',
             writer=options.get('writer', False)))
     except subject.NotAdmitted as refusal:
@@ -677,6 +685,49 @@ def run_queue_cases(helper):
         queue.add('small', **{'pass': 0})
         queue.starts('small')  # the big run would not fit alone either, so it is not delayed
         queue.waits('big')
+
+    # The huge run cannot fit, so the big one behind it is the first that can. No stream of small
+    # runs may pass that one for ever.
+    with queue_of(helper, 10) as queue:
+        queue.add('a', **{'pass': 0})
+        queue.starts('a')
+        queue.add('huge', 16384, **{'pass': 0})
+        queue.add('big', 8192, **{'pass': 0})
+        queue.add('small', **{'pass': 0})
+        queue.waits('huge', 'big', 'small')
+        queue.finish('a')
+        queue.starts('big')
+        queue.finish('big')
+        queue.starts('small')
+        queue.waits('huge')
+
+    with queue_of(helper, 40) as queue:
+        queue.add('a', 4096, profile='pake-timing')
+        queue.starts('a')
+        queue.add('b')
+        queue.waits('b')  # a second guest would disturb the timings
+        queue.finish('a')
+        queue.starts('b')
+        queue.add('c', 4096, profile='pake-timing')
+        queue.waits('c')
+
+    with queue_of(helper, 10) as queue:
+        queue.add('a')
+        queue.starts('a')
+        queue.add('b')
+        queue.starts('b')
+        queue.add('halted')
+        queue.waits('halted')
+        with queue.subject.queue_lock():  # so that it does not stop while it holds this lock
+            queue.runs['halted'].send_signal(signal.SIGSTOP)
+            while queue.subject.process_fields(queue.runs['halted'].pid)[0] != 'T':
+                time.sleep(0.01)
+        queue.add('c')
+        queue.finish('a')
+        queue.starts('c')  # it passes the stopped one
+        queue.finish('b')
+        queue.runs['halted'].send_signal(signal.SIGCONT)
+        queue.starts('halted')
 
     with queue_of(helper, 40) as queue:
         queue.add('a', **{'pass': 0})
@@ -917,19 +968,19 @@ def main():
         raise SystemExit('expected one production storage helper')
     results = [run_case(sys.argv[1], case)
                for case in ('socket', 'regular', 'permission', 'headroom', 'storage-headroom',
-                            'older-yields', 'result-budget', 'diagnostic-budget',
+                            'older-yields', 'stuck-queue', 'result-budget', 'diagnostic-budget',
                             'workspace-permission', 'workspace-retired')]
     for result in results:
         print('VM_TRANSIENT_WATCH_CASE=' + json.dumps(result, sort_keys=True), flush=True)
     if not all(result['passed'] for result in results):
         raise SystemExit('production storage watch regression failed')
-    print('VM_TRANSIENT_WATCH=pass cases=10 disappeared=3 refusals=6 older_yields=1 filesystem=native '
+    print('VM_TRANSIENT_WATCH=pass cases=11 disappeared=3 refusals=7 older_yields=1 stuck_queue=1 filesystem=native '
           'schedule=controlled memory=fixed qemu=not-started children=joined')
     run_accounting_case(sys.argv[1])
     print('VM_TRANSIENT_ACCOUNTING=pass guest_memory=native-memfd counted=once stranger=ignored')
     run_queue_cases(sys.argv[1])
     print('VM_TRANSIENT_QUEUE=pass overlap=2 third=waits memory=reserved order=arrival pass=bounded '
-          'unfit=not-blocking writer=alone outside=exclusive expired=75 caller_held=2')
+          'unfit=not-blocking stopped=not-blocking alone=writer,timing outside=exclusive expired=75 caller_held=2')
     run_queue_kill_cases(sys.argv[1])
     print('VM_TRANSIENT_QUEUE_KILLS=pass waiting=left admitting=unlocked running=reserved-until-last-process')
     run_recovery_cases(sys.argv[1])

@@ -41,11 +41,13 @@ A run starts when all of these hold:
   the active runs reserved but have not used yet, while 6 GiB stay free for the
   machine's other workloads.
 - Its disk limits fit on the SSD beside those of the active run and 64 GiB of headroom.
-- No earlier run could start instead. A later run may pass the first one in the queue
-  for 15 minutes; then the queue lets the active runs finish. A run that would not fit
-  even alone does not hold up the others.
-- It is alone, if it changes what the others read: every acquisition, and the run in
-  the main checkout that publishes the boot cache.
+- No earlier run could start instead. Later runs may pass an earlier one for 15 minutes;
+  then the queue lets the active runs finish. This protects one run at a time: the first
+  that would fit if nothing else ran. A run that would not fit even alone does not hold
+  up the others, nor does one whose launcher is stopped (Ctrl-Z).
+- It is alone, if it changes what the others read (every acquisition, and the run in the
+  main checkout that publishes the boot cache) or if the noise of a second guest could
+  hide what it looks for (the PAKE timing comparisons).
 
 If memory or disk falls below the headroom, the younger run stops first. The older one
 gives it ten seconds to return its memory, unless half of the headroom is gone.
@@ -58,6 +60,31 @@ turn after the runs that came before it. **Do not
 hold that lock around a launcher**: it would wait for its own caller, so it refuses at
 once with status 2, as for other wrong usage; do not retry that. Do not take the lock
 to wait for a turn either, because that stops new runs until the active ones finish.
+
+#### Large runs
+
+A run needs its guest's memory and 7 GiB more: 27 GiB for a rebuild of the native
+libraries, 23 GiB for the Flutter engine or `--apple-conform`. Other projects often use so
+much of this machine that this is not there, and the queue can only wait for them.
+
+- While the memory would not be enough even with no run active, small runs keep passing.
+  `--queue` says "it would not fit alone either". If that lasts for six hours, the run ends
+  with status 75.
+- Once it would fit alone, and earlier runs that also would have had their turn, small runs
+  may pass it for 15 more minutes. Then nothing new starts, and it starts when the active
+  runs are over. That usually takes minutes, but a long build may still have hours to go.
+- If other projects take the memory back before its guest starts, it ends with status 75 and
+  loses its place. If they do so later, the monitor stops it, and its work is lost.
+- While it runs, hardly anything else fits beside it, and nothing starts beside the rebuild
+  of the native libraries, because that is an acquisition. The time limits are twelve hours
+  for that rebuild, 130 minutes for the engine and one hour for `--apple-conform`. Runs
+  that wait behind it for six hours end with status 75.
+
+So look at `--queue` first: `available`, plus what the active runs use, must be above the
+number. If it is not, choose a quiet time or ask the owner of the machine for memory. Start the
+run detached, and do not withdraw it because small runs pass: a new launch goes to the end.
+
+#### Results
 
 Status 75 means that there was no turn in time, or that RAM or disk ran short before or
 during the run. Its results do not count, and a retry may succeed. Any other failure

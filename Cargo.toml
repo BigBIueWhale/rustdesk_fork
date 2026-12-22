@@ -142,6 +142,7 @@ windows = { version = "0.61", features = [
     "Win32",
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_WindowsFirewall",
     "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",

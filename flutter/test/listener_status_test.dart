@@ -6,7 +6,7 @@ import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/native_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-const _reachable = 'Reachable on :21118';
+const _reachable = 'Reachable on port 21118';
 const _stopped = 'Not reachable — the service is not running';
 const _unconfigured =
     'Not reachable — set a permanent password to open the port';
@@ -22,6 +22,7 @@ Color? _indicatorColor(WidgetTester tester) {
 
 class _Binding implements RustdeskImpl {
   final keys = <String>[];
+  String port = '{"ports":[21118],"open":[21118]}';
   final replies = <Completer<String>>[];
 
   @override
@@ -33,6 +34,7 @@ class _Binding implements RustdeskImpl {
 
   @override
   Future<String> mainGetCommon({required String key, dynamic hint}) {
+    if (key == 'public-port') return Future.value(port);
     keys.add(key);
     final reply = Completer<String>();
     replies.add(reply);
@@ -92,6 +94,45 @@ void main() {
       await binding.drain(tester);
     }
   });
+
+  for (final (listener, port, text, isGreen) in [
+    (
+      'true',
+      '{"ports":[443],"open":[443]}',
+      'Reachable on port 443',
+      true
+    ),
+    (
+      'true',
+      '{"ports":[443,21118],"open":[443,21118]}',
+      'Reachable on port 443. Port 21118 stays open too until somebody has logged in on the new one from another computer.',
+      true
+    ),
+    (
+      'true',
+      '{"ports":[443,21118],"open":[21118]}',
+      'Reachable on port 21118. Port 443 does not open.',
+      true
+    ),
+    (
+      'port-in-use',
+      '{"ports":[443],"open":[]}',
+      'Not reachable — another program uses port 443',
+      false
+    ),
+  ]) {
+    testWidgets('the status names the port: $text', (tester) async {
+      final binding = _Binding()..port = port;
+      try {
+        await binding.show(tester);
+        await binding.reply(tester, 0, listener);
+        expect(find.text(text), findsOneWidget);
+        expect(_indicatorColor(tester) == _green, isGreen);
+      } finally {
+        await binding.drain(tester);
+      }
+    });
+  }
 
   testWidgets('listener clears reachable status before its explanation arrives',
       (tester) async {

@@ -4,6 +4,10 @@
     scripts/build deb [--once]           rustdesk.deb for Linux
     scripts/build apk [--once]           rustdesk.apk for phones and tablets (arm64)
     scripts/build apk-x86_64 [--once]    the same application for the Android emulator
+    scripts/build android-key            make the key that signs the published application, once
+
+An application is signed with a test key, and the name of the file says so. With --final-key it gets the signature for
+publishing. Android updates an application only if both have the same key (docs/ANDROID-SIGNING-RECOVERY.md).
 
 It builds twice from nothing and compares, so the package is what the commit and the pinned inputs give, and nothing
 else; --once leaves out the second build. The result goes to build/packages/VERSION-COMMIT/ on the SSD.
@@ -12,8 +16,7 @@ What it rests on:
 - The source is the commit itself, taken out of Git, not the files of the worktree.
 - Every input is compared with its own pin first. Inside, only these inputs exist, read-only.
 - The build runs in the sandbox of scripts/fast: no network, no privileges, and it can write only to its own directory.
-- An .apk is signed after the comparison, in a sandbox of its own, so no build sees the key. Until the final key exists
-  this is a test key, and the name of the file says so. Android updates an application only if both have the same key.
+- An .apk is signed after the comparison, in a sandbox of its own, so no build sees the key.
 """
 
 import hashlib
@@ -52,6 +55,7 @@ fetch = load("fetch-android-inputs")
 DOWNLOADS = fast.queue.STORAGE_PROJECT / fetch.PLACE
 GRADLE = f"gradle-{PINS['ANDROID_GRADLE_WRAPPER']}-bin.zip"
 TEST_KEY = fast.queue.STORAGE_PROJECT / ".harness-state/android-test-key"
+FINAL_KEY = TEST_KEY.with_name("android-final-key")
 # What each .apk is for: the ABI, the target of our C libraries, that of Rust and that of Flutter.
 ANDROID = {"apk": ("arm64-v8a", "arm64-android", "aarch64-linux-android", "android-arm64"),
            "apk-x86_64": ("x86_64", "x64-android", "x86_64-linux-android", "android-x64")}
@@ -331,33 +335,55 @@ def check_deb(package, version, source):
                          'dpkg-deb --fsys-tarfile "$1" | tar -xO ./usr/share/rustdesk/lib/librustdesk.so', "bash", package))
 
 
-def sign_test_apk(image, package, work):
-    """Sign with the test key, which is made when there is none. Return the signed file."""
-    if not TEST_KEY.exists():
-        new = TEST_KEY.with_name(TEST_KEY.name + ".new")
-        fast.remove(new)
-        new.mkdir(mode=0o700, parents=True)
-        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:4096", "-noenc", "-sha256", "-days", "10000",
-                        "-subj", "/CN=RustDesk TEST BUILD", "-keyout", new / "key.pem", "-out", new / "certificate.pem"],
-                       check=True, umask=0o077, stderr=subprocess.DEVNULL)
-        subprocess.run(["openssl", "pkcs8", "-topk8", "-nocrypt", "-outform", "DER", "-in", new / "key.pem",
-                        "-out", new / "key.pk8"], check=True, umask=0o077)
-        (new / "key.pem").unlink()
-        new.rename(TEST_KEY)
+def make_key(place, name):
+    """Make a key and its certificate, which only this account can read."""
+    new = place.with_name(place.name + ".new")
+    fast.remove(new)
+    new.mkdir(mode=0o700, parents=True)
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:4096", "-noenc", "-sha256", "-days", "10000",
+                    "-subj", f"/CN={name}", "-keyout", new / "key.pem", "-out", new / "certificate.pem"],
+                   check=True, umask=0o077, stderr=subprocess.DEVNULL)
+    subprocess.run(["openssl", "pkcs8", "-topk8", "-nocrypt", "-outform", "DER", "-in", new / "key.pem",
+                    "-out", new / "key.pk8"], check=True, umask=0o077)
+    (new / "key.pem").unlink()
+    new.rename(place)
+
+
+def certificate(key):
+    """The SHA-256 by which Android knows a key."""
+    der = subprocess.run(["openssl", "x509", "-in", key / "certificate.pem", "-outform", "DER"], check=True,
+                         stdout=subprocess.PIPE).stdout
+    return hashlib.sha256(der).hexdigest().upper()
+
+
+def make_final_key():
+    if FINAL_KEY.exists():
+        sys.exit(f"build: there is a final key already in {FINAL_KEY}. No phone would take an update signed with another one.")
+    make_key(FINAL_KEY, "RustDesk hardened fork")
+    print(f"""build: the key for the published application is in {FINAL_KEY}
+Copy this folder to two other places that only you can read, now. Nobody can restore it, and whoever has it can sign.
+Its certificate belongs into scripts/pins.env: ANDROID_SIGNING_CERT_SHA256="{certificate(FINAL_KEY)}\"""")
+
+
+def sign_apk(image, package, work, key):
+    """Return the signed file."""
     output = work / "signed"
     fast.remove(output)
     output.mkdir()
-    if fast.sandbox("", [*inside(image), "--ro-bind", TEST_KEY, "/tmp/key", "--bind", output, "/tmp/out",
+    if fast.sandbox("", [*inside(image), "--ro-bind", key, "/tmp/key", "--bind", output, "/tmp/out",
                          "--ro-bind", package, "/tmp/unsigned.apk"], SIGN, environment=ENVIRONMENT):
         sys.exit("build: the package could not be signed")
     return output / "signed.apk"
 
 
-def check_apk(image, package, source, abi, version):
+def check_apk(image, package, source, abi, version, key):
     lines = []
     if fast.sandbox("", [*inside(image), "--ro-bind", source, "/src", "--ro-bind", package, "/tmp/signed.apk"], READ_APK,
                     environment=ENVIRONMENT, show=lines.append):
         sys.exit("\n".join(["build: the package is refused", *lines[-20:]]))
+    signers = [line.split()[-1].upper() for line in lines if "certificate SHA-256 digest: " in line]
+    if set(signers) != {certificate(key)}:
+        sys.exit("build: the package is not signed with this key alone")
     code = subprocess.run(["/usr/bin/python3", "-I", source / "scripts/package-identity.py", f"android_version_code:{abi}"],
                           check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
     # Android accepts an update only with a higher number.
@@ -411,10 +437,19 @@ def keep(package, name, version, commit, builds):
 
 def main():
     kind = sys.argv[1] if len(sys.argv) > 1 else ""
-    if kind not in ("deb", *ANDROID) or sys.argv[2:] not in ([], ["--once"]):
+    options = set(sys.argv[2:])
+    allowed = {"deb": {"--once"}, "android-key": set()} | dict.fromkeys(ANDROID, {"--once", "--final-key"})
+    if kind not in allowed or options - allowed[kind]:
         sys.exit(__doc__)
     os.umask(0o022)
     fast.queue.storage_device()  # Refuses when the SSD is not mounted.
+    if kind == "android-key":
+        return make_final_key()
+    key = FINAL_KEY if "--final-key" in options else TEST_KEY
+    if key == TEST_KEY and not key.exists() and kind != "deb":
+        make_key(key, "RustDesk TEST BUILD")
+    if key == FINAL_KEY and (not key.exists() or certificate(key) != PINS["ANDROID_SIGNING_CERT_SHA256"]):
+        sys.exit(f"build: {key} is not the key whose certificate stands in scripts/pins.env")
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     if git("status", "--porcelain", "--untracked-files=no", stdout=subprocess.PIPE).stdout:
         sys.exit("build: commit your changes first; a package has to come from a commit")
@@ -444,8 +479,8 @@ def main():
     package, name = packages[0], packages[0].name
     if kind != "deb":
         abi = ANDROID[kind][0]
-        package, name = sign_test_apk(image, package, work), f"rustdesk-{version}-{abi}-TEST-KEY.apk"
-        check_apk(image, package, work / "first/src", abi, version)
+        package, name = sign_apk(image, package, work, key), f"rustdesk-{version}-{abi}{'' if key == FINAL_KEY else '-TEST-KEY'}.apk"
+        check_apk(image, package, work / "first/src", abi, version, key)
     result = keep(package, name, version, commit, len(digests))
     fast.remove(work)
     os.close(held)

@@ -303,7 +303,7 @@ void runMultiWindow(
 Future<void> runAdministratorWindow() async {
   await initEnv(kAppTypeMain);
   _runApp('', AdministratorWindow(), MyTheme.getThemeModePreference());
-  const options = WindowOptions(size: Size(640, 520), center: true);
+  const options = WindowOptions(size: Size(640, 600), center: true);
   await windowManager.waitUntilReadyToShow(options, () async {
     await windowManager.show();
     await windowManager.focus();

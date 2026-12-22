@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/permanent_password_dialog.dart';
+import 'package:flutter_hbb/desktop/widgets/public_port.dart';
 import 'package:flutter_hbb/desktop/widgets/share_rdp_switch.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
@@ -57,6 +58,10 @@ class AdministratorWindow extends StatelessWidget {
           const Padding(
             padding: EdgeInsets.all(16),
             child: ShareRdpSwitch(),
+          ),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 0, 16, 16),
+            child: PublicPortOfThisComputer(),
           ),
         ],
       ),

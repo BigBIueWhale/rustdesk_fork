@@ -221,6 +221,9 @@ class _NativeSettings implements RustdeskImpl {
         if (key == 'permanent-password-writable') {
           return Future<String>.value('true');
         }
+        if (key == 'public-port') {
+          return Future<String>.value('{"ports":[21118],"open":[21118]}');
+        }
         break;
       case #mainGetVersion:
         versionReads++;
@@ -2029,8 +2032,10 @@ void main() {
       }
       final section = find.byWidgetPredicate(
           (widget) => widget.runtimeType.toString() == entry.value);
-      final scrollable = find.descendant(
-          of: section, matching: find.byType(Scrollable));
+      // The one of the page. A text field in it has another.
+      final scrollable = find
+          .descendant(of: section, matching: find.byType(Scrollable))
+          .first;
       final scrollState = tester.state<ScrollableState>(scrollable);
       final position = scrollState.position;
       final controller = scrollState.widget.controller;

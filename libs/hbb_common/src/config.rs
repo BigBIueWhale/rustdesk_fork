@@ -2052,15 +2052,10 @@ const PERMANENT_PASSWORD_STORAGE_SALT_CHARS: &[char] = &[
 pub const RS_PUB_KEY: &str = "OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=";
 
 // Upstream's RELAY_PORT (21117) / WS_RENDEZVOUS_PORT (21118) / WS_RELAY_PORT (21119) are REMOVED:
-// the rendezvous, relay, and WebSocket transports are excised. Only the pinned DIRECT_PORT
-// listener remains.
-// R-F4: the serverless direct-IP listener binds a SINGLE pinned compile-time
-// constant. Deliberately a literal, NOT a rendezvous-port-plus-two derivation —
-// that would silently shift the port (and desync the §10.4 CPace `CI` KAT,
-// be16(21118)=527e) if the rendezvous port ever changed. Never a runtime option,
-// env var, or config key (the direct-port config read is removed); an operator who
-// needs a different port changes this constant and rebuilds (a build-time choice,
-// never a runtime mode). It folds into the PAKE channel binding `CI` (R-P1).
+// the rendezvous, relay, and WebSocket transports are excised.
+/// The port that a host listens on and a viewer connects to unless somebody names another one (R-F4).
+/// See `Config::public_ports`. The key exchange always uses this number (`CI`, R-P1), because a viewer
+/// cannot know the port behind a router.
 pub const DIRECT_PORT: i32 = 21118;
 
 #[inline]
@@ -2171,6 +2166,9 @@ pub struct Config {
     password_prs: String,
     #[serde(default, deserialize_with = "deserialize_string")]
     salt: String,
+    /// See `Config::public_ports`. Empty stands for the usual one.
+    #[serde(default, deserialize_with = "deserialize_ports", skip_serializing_if = "Vec::is_empty")]
+    public_ports: Vec<u16>,
     #[serde(default, deserialize_with = "deserialize_keypair")]
     key_pair: KeyPair, // sk, pk
 }
@@ -4918,6 +4916,7 @@ impl Config {
             && self.password.is_empty()
             && self.password_prs.is_empty()
             && self.salt.is_empty()
+            && self.public_ports.is_empty()
     }
 
     /// Get the user's home directory for configuration purposes.
@@ -5310,6 +5309,48 @@ impl Config {
 
     pub fn get_bool_option(k: &str) -> bool {
         option2bool(k, &Self::get_option(k))
+    }
+
+    /// The ports that this host listens on: the one that an administrator has chosen, and after it the
+    /// former one for as long as nobody has proved the password on the chosen one from another computer.
+    /// A firewall may block that, and whoever is far away would stand before a closed door.
+    pub fn public_ports() -> Vec<u16> {
+        let ports = CONFIG.read().unwrap().public_ports.clone();
+        if ports.is_empty() {
+            vec![DIRECT_PORT as u16]
+        } else {
+            ports
+        }
+    }
+
+    pub fn set_public_ports(ports: &[u16]) -> crate::ResultType<()> {
+        Self::change_public_ports(|stored| *stored = ports.to_vec())
+    }
+
+    /// Somebody has proved the password on `port`. If it is the chosen one, nobody needs the former one
+    /// any more.
+    pub fn confirm_public_port(port: u16) -> crate::ResultType<()> {
+        Self::change_public_ports(|stored| {
+            if stored.first() == Some(&port) {
+                stored.truncate(1);
+            }
+        })
+    }
+
+    fn change_public_ports(change: impl FnOnce(&mut Vec<u16>)) -> crate::ResultType<()> {
+        // The password lies in the same files, and nobody changes it meanwhile.
+        let _generation = PERMANENT_PASSWORD_CREDENTIAL_GENERATION.write().unwrap();
+        let mut config = CONFIG.write().unwrap();
+        let mut next = config.clone();
+        change(&mut next.public_ports);
+        if next.public_ports == [DIRECT_PORT as u16] {
+            next.public_ports.clear();
+        }
+        if next.public_ports != config.public_ports {
+            next.store_public_ports()?;
+            *config = next;
+        }
+        Ok(())
     }
 
     pub fn read_incoming_recording_enabled() -> crate::ResultType<bool> {
@@ -6910,6 +6951,7 @@ macro_rules! deserialize_default {
 
 deserialize_default!(deserialize_string, String);
 deserialize_default!(deserialize_keypair, KeyPair);
+deserialize_default!(deserialize_ports, Vec<u16>);
 
 #[inline]
 fn get_or(
@@ -8715,6 +8757,97 @@ unrelated = "preserved"
             Some("3390")
         );
         fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The files as 1.4.7-hardened.1 to .6 wrote them, so that an update keeps the saved computers with their passwords.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn the_computers_that_an_older_release_has_saved_are_still_known() {
+        use sodiumoxide::{base64, crypto::secretbox};
+        let prs = "c29tZSB2YWx1ZSBvZiAzMiBieXRlcyBmcm9tIEFyZ29uMg==";
+        let mut key = crate::at_rest_storage_key().unwrap();
+        key.resize(secretbox::KEYBYTES, 0);
+        let nonce = secretbox::gen_nonce();
+        let sealed = secretbox::seal(prs.as_bytes(), &nonce, &secretbox::Key::from_slice(&key).unwrap());
+        let sealed = [&[1][..], &nonce.0, &sealed].concat();
+        let stored = format!("00{}", base64::encode(sealed, base64::Variant::Original));
+        let file = format!(
+            r#"password = []
+password_prs = {:?}
+size = [0, 0, 0, 0]
+size_ft = [0, 0, 0, 0]
+size_pf = [0, 0, 0, 0]
+view_style = "adaptive"
+scroll_style = "scrollauto"
+edge_scroll_edge_thickness = 100
+image_quality = "custom"
+custom_image_quality = [70]
+show_remote_cursor = true
+lock_after_session_end = true
+terminal-persistent = true
+privacy_mode = false
+allow_swap_key = false
+port_forwards = [[5900, "localhost", 3389]]
+disable_audio = true
+disable_clipboard = false
+enable-file-copy-paste = true
+show_quality_monitor = false
+follow_remote_cursor = false
+follow_remote_window = false
+keyboard_mode = "map"
+view_only = false
+show_my_cursor = false
+sync-init-clipboard = false
+reverse_mouse_wheel = "N"
+displays_as_individual_windows = "Y"
+use_all_my_displays_for_the_remote_session = "N"
+trackpad-speed = 100
+
+[custom_resolutions.0]
+w = 1920
+h = 1080
+
+[options]
+alias = "Office"
+codec-preference = "vp9"
+
+[ui_flutter]
+wm_RemoteDesktop = "{{\"width\":1300.0}}"
+
+[info]
+username = "owner"
+hostname = "office"
+platform = "Windows"
+
+[transfer]
+write_jobs = []
+read_jobs = []
+"#,
+            stored.as_bytes()
+        );
+        let dir = unique_tmp_dir("older-release");
+        let path = dir.join("192.0.2.7.toml");
+        fs::write(&path, file).unwrap();
+        let loaded = PeerConfig::load_path_with_status(path);
+        assert_eq!(loaded.status, ConfigLoadStatus::Loaded);
+        let config = loaded.value;
+        assert_eq!(config.password_prs, prs.as_bytes());
+        assert!(!config.has_undecryptable_credential());
+        assert_eq!(config.options["alias"], "Office");
+        assert_eq!(config.port_forwards, [(5900, "localhost".to_owned(), 3389)]);
+        assert_eq!(config.custom_resolutions["0"], Resolution { w: 1920, h: 1080 });
+        assert_eq!((config.custom_image_quality, config.keyboard_mode), (vec![70], "map".to_owned()));
+        assert!(config.lock_after_session_end.v && config.terminal_persistent.v && config.disable_audio.v);
+        assert_eq!((&*config.info.hostname, &*config.info.platform), ("office", "Windows"));
+        fs::remove_dir_all(&dir).ok();
+
+        let local: LocalConfig = toml::from_str(
+            "remote_id = \"192.0.2.7\"\nkb_layout_type = \"\"\nsize = [0, 0, 0, 0]\nfav = [\"192.0.2.7\"]\n\n\
+             [options]\nlang = \"de\"\n\n[ui_flutter]\npeer-sorting = \"Remote ID\"\n",
+        )
+        .unwrap();
+        assert_eq!((local.remote_id, local.fav), ("192.0.2.7".to_owned(), vec!["192.0.2.7".to_owned()]));
+        assert_eq!(local.options["lang"], "de");
     }
 
     #[test]

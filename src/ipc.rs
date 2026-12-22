@@ -36,6 +36,9 @@ pub use main_config::MainConfigKey;
 #[cfg(target_os = "linux")]
 #[path = "ipc/recording_policy.rs"]
 pub(crate) mod recording_policy;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[path = "ipc/public_port.rs"]
+pub(crate) mod public_port;
 
 use crate::common::is_service_owned_server_process;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -280,6 +283,8 @@ static SERVICE_PASSWORD_IPC_TRANSACTION_SLOTS: OnceLock<Arc<Semaphore>> = OnceLo
 /// password that nobody answers, and an intruder must not keep the owner from changing his.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 static ROOT_PASSWORD_IPC_TRANSACTION_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+static ROOT_SERVICE_IPC_TRANSACTION_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 #[cfg(target_os = "macos")]
 const SERVICE_CREDENTIAL_IPC_TRANSACTION_BUDGET: usize = 2;
 #[cfg(target_os = "macos")]
@@ -752,8 +757,12 @@ where
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn try_acquire_service_ipc_transaction_slot() -> Option<OwnedSemaphorePermit> {
-    let semaphore = SERVICE_IPC_TRANSACTION_SLOTS
+fn try_acquire_service_ipc_transaction_slot(peer_uid: Option<u32>) -> Option<OwnedSemaphorePermit> {
+    let slots = match peer_uid {
+        Some(0) => &ROOT_SERVICE_IPC_TRANSACTION_SLOTS,
+        _ => &SERVICE_IPC_TRANSACTION_SLOTS,
+    };
+    let semaphore = slots
         .get_or_init(|| Arc::new(Semaphore::new(SERVICE_IPC_TRANSACTION_BUDGET)))
         .clone();
     match semaphore.try_acquire_owned() {
@@ -1979,6 +1988,10 @@ impl CmAuthConnType {
 #[serde(tag = "t", deny_unknown_fields)]
 pub(crate) enum ServiceIpcRequest {
     LivenessProbe {},
+    PublicPort {},
+    SetPublicPort { port: u16 },
+    #[cfg(not(target_os = "windows"))]
+    LoginOnPublicPort { port: u16 },
     #[cfg(target_os = "linux")]
     IncomingRecordingSetting {},
     #[cfg(target_os = "linux")]
@@ -1996,6 +2009,8 @@ pub(crate) enum ServiceIpcRequest {
 #[serde(tag = "t", deny_unknown_fields)]
 pub(crate) enum ServiceIpcResponse {
     Liveness {},
+    PublicPort(public_port::Report),
+    PublicPortSet { outcome: crate::public_port_change::PublicPortChange },
     #[cfg(target_os = "linux")]
     IncomingRecordingSetting(crate::incoming_recording_status::IncomingRecordingSetting),
     #[cfg(target_os = "linux")]
@@ -2653,6 +2668,9 @@ pub enum MainIpcRequest {
         operation_id: String,
     },
     SetOption(MainStatusOption),
+    SetPublicPort {
+        port: u16,
+    },
     ValidateCmConnection {
         id: i32,
         conn_type: CmAuthConnType,
@@ -2683,6 +2701,9 @@ pub enum MainIpcResponse {
     OptionSet {
         result: IpcMutationResult,
         effective: Option<MainStatusOption>,
+    },
+    PublicPortSet {
+        outcome: crate::public_port_change::PublicPortChange,
     },
     RequestFailed(IpcMutationResult),
     CmConnectionValidation(CmConnectionAuthority),
@@ -3635,7 +3656,7 @@ async fn run_service_ipc(postfix: &str, listeners: PreparedServiceIpc) -> Result
                         continue;
                     }
                     let stream = Connection::new_protected_service(stream);
-                    let Some(permit) = try_acquire_service_ipc_transaction_slot() else {
+                    let Some(permit) = try_acquire_service_ipc_transaction_slot(stream.peer_uid()) else {
                         continue;
                     };
                     #[cfg(target_os = "linux")]
@@ -4014,6 +4035,7 @@ async fn handle_main_ipc_request(request: MainIpcRequest, stream: &Connection) -
                 MainConfigKey::DirectListenerBound {} => {
                     Some(crate::direct_service::desktop_listener_state().to_owned())
                 }
+                MainConfigKey::PublicPort {} => Some(public_port::state_of_this_server()),
             };
             if value
                 .as_ref()
@@ -4053,6 +4075,16 @@ async fn handle_main_ipc_request(request: MainIpcRequest, stream: &Connection) -
                 PasswordMutationKind::UserOwned
             };
             MainIpcResponse::PasswordMutation(password_mutations().status(&operation_id, kind))
+        }
+        MainIpcRequest::SetPublicPort { port } => {
+            // The port of a service is for an administrator to choose (`public_port`).
+            let is_own = MainIpcAuthority::for_current_process() == MainIpcAuthority::UserOwned;
+            let outcome = if is_own && port != 0 {
+                crate::direct_service::door::ask_for(port).await
+            } else {
+                crate::public_port_change::PublicPortChange::Denied
+            };
+            MainIpcResponse::PublicPortSet { outcome }
         }
         MainIpcRequest::SetOption(value) => {
             if !MainIpcAuthority::for_current_process().allows_main_channel_option_write(value.key)
@@ -4794,6 +4826,7 @@ pub(crate) async fn connect_authenticated_windows_cm(
 enum LinuxServiceAction {
     SetUnattendedPassword,
     SetIncomingRecording,
+    SetPublicPort { port: u16 },
 }
 
 #[cfg(target_os = "linux")]
@@ -4802,6 +4835,7 @@ impl LinuxServiceAction {
         match self {
             Self::SetUnattendedPassword => "com.carriez.RustDesk.set-unattended-password",
             Self::SetIncomingRecording => "com.carriez.RustDesk.set-incoming-recording",
+            Self::SetPublicPort { .. } => "com.carriez.RustDesk.set-public-port",
         }
     }
 }
@@ -4882,7 +4916,12 @@ fn linux_pkcheck_authorizes_service_action(
         .arg(action.polkit_id())
         .arg("--process")
         .arg(&subject)
-        .arg("--allow-user-interaction")
+        .arg("--allow-user-interaction");
+    if let LinuxServiceAction::SetPublicPort { port } = action {
+        // The question names it.
+        command.args(["--detail", "port", &port.to_string()]);
+    }
+    command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -5962,7 +6001,17 @@ async fn handle_service_request(
     stream: &mut Connection,
     _authorization: ServiceIpcRequesterAuthorization,
 ) {
+    if let Some(answer) = public_port::answer(stream, &request).await {
+        let sent = stream.send_service_response_timeout(&answer, SERVICE_IPC_REQUEST_TIMEOUT_MS);
+        if let Err(err) = sent.await {
+            log::debug!("Failed to answer a request about the public port: {err}");
+        }
+        return;
+    }
     match request {
+        ServiceIpcRequest::PublicPort {}
+        | ServiceIpcRequest::SetPublicPort { .. }
+        | ServiceIpcRequest::LoginOnPublicPort { .. } => {}
         #[cfg(target_os = "linux")]
         ServiceIpcRequest::IncomingRecordingSetting {} => {
             let response = recording_policy::read_service_setting().await;
@@ -7034,6 +7083,9 @@ async fn get_config_async(name: &str, ms_timeout: u64) -> ResultType<Option<Stri
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+const PUBLIC_PORT_CONFIG_NAME: &str = "public-port";
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn main_config_key(name: &str) -> Option<MainConfigKey> {
     match name {
         "permanent-password-set" => Some(MainConfigKey::PermanentPasswordSet {}),
@@ -7044,6 +7096,7 @@ fn main_config_key(name: &str) -> Option<MainConfigKey> {
         "hide_cm" => Some(MainConfigKey::HideConnectionManager {}),
         "voice-call-input" => Some(MainConfigKey::VoiceCallInput {}),
         "direct-listener-bound" => Some(MainConfigKey::DirectListenerBound {}),
+        PUBLIC_PORT_CONFIG_NAME => Some(MainConfigKey::PublicPort {}),
         _ => None,
     }
 }

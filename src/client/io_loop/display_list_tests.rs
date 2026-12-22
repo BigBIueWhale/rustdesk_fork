@@ -34,7 +34,7 @@ fn remote(display_count: usize) -> TestRemote {
     *handler.video_refresh_sender.write().unwrap() = Some(refresh_sender);
     let mut remote = Remote::new(handler, receiver, sender, refresh);
     remote.is_connected = true;
-    remote.video_frame_receipts_negotiated = true;
+    remote.video_receipts = Some(VideoReceipts::Exact);
     remote.set_peer_info(&displays(display_count));
     remote.want_displays(&(0..display_count as i32).collect::<Vec<_>>());
     remote

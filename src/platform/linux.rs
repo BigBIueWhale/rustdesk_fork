@@ -21,6 +21,7 @@ use desktop::Desktop;
 use public_port::PublicPort;
 use service_child::ServiceChild;
 pub(crate) use connections::Passed;
+pub(crate) use descriptors::{block_on_without_waits, refuse_descriptors};
 pub use screen::{inherited_links, take_links};
 pub use systemd::stored_port;
 pub use wishes::{ask_restart, forget_restart};
@@ -841,6 +842,7 @@ fn try_start_server_(
     // The kernel kills the child when the thread that starts it ends. This is the main thread.
     let child = ServiceChild::launch(
         &mut command,
+        credentials.as_ref().map_or(0, |credentials| credentials.uid),
         crate::direct_service::guesses::server_secret(),
         public_port.door.state(),
         crate::ipc::read_linux_service_child_state,
@@ -880,7 +882,11 @@ fn start_server(
     server: &mut Option<Arc<ServiceChild>>,
     public_port: &PublicPort,
 ) {
-    if service_child::stuck_children() >= service_child::MOST_STUCK {
+    let account = match principal {
+        ServiceChildPrincipal::RootService => 0,
+        ServiceChildPrincipal::ActiveDesktopUser => desktop.uid.parse().unwrap_or(0),
+    };
+    if !service_child::may_start(account) {
         return;
     }
     match try_start_server_(desktop, principal, public_port) {
@@ -1160,7 +1166,9 @@ pub fn start_os_service() -> ResultType<()> {
     let mut monitor = monitor::Monitor::new();
     let mut public_port = PublicPort::new(stored_port)
         .map_err(|err| anyhow!("Failed to start the reception: {err}"))?;
+    let nobody = Desktop::default();
     let mut without_desktop = None;
+    let mut service_user = None;
     let mut next_sign_of_life = Instant::now();
     let mut result = (|| -> ResultType<()> {
         if running.load(Ordering::SeqCst) {
@@ -1178,10 +1186,17 @@ pub fn start_os_service() -> ResultType<()> {
                 if let Err(err) = notification.alive() {
                     log::debug!("systemd took no sign of life: {err}");
                 }
-                service_child::stuck_children();
+                service_child::stuck_children(0);
             }
             desktop.refresh();
             update_active_user_lookup_cache(&desktop);
+            let user = desktop.uid.parse().unwrap_or(0);
+            if service_user != Some(user) {
+                service_user = Some(user);
+                if let Err(err) = crate::ipc::let_user_connect_to_service(user) {
+                    log::error!("The desktop cannot reach the service: {err}");
+                }
+            }
             let child = user_server.as_deref().or(server.as_deref());
             if public_port.look_after(child, &mut notification) {
                 stop_server(&mut user_server)?;
@@ -1190,7 +1205,9 @@ pub fn start_os_service() -> ResultType<()> {
 
             // A login screen that fails after an update of a driver leaves only a text prompt. Then
             // the owner needs the terminal and his files, and these work without a desktop.
-            let principal = match selected_service_child_principal(&desktop)? {
+            // Somebody who logs in there does not end the owner's session.
+            let served = if desktop.is_only_text() { &nobody } else { &desktop };
+            let principal = match selected_service_child_principal(served)? {
                 None if without_desktop.get_or_insert_with(Instant::now).elapsed()
                     >= WITHOUT_DESKTOP_LIMIT =>
                 {
@@ -1208,14 +1225,14 @@ pub fn start_os_service() -> ResultType<()> {
                     stop_server(&mut user_server)?;
                     // try start subprocess "--server"
                     let desktop_identity_changed =
-                        update_service_child_desktop_identity(&mut root_server_desktop, &desktop);
+                        update_service_child_desktop_identity(&mut root_server_desktop, served);
                     if should_start_server(
                         desktop_identity_changed,
                         &mut uid,
-                        &desktop,
+                        served,
                         &mut server,
                     )? {
-                        start_server(&desktop, principal, &mut server, &public_port);
+                        start_server(served, principal, &mut server, &public_port);
                     }
                 }
                 Some(principal @ ServiceChildPrincipal::ActiveDesktopUser) => {
@@ -1223,16 +1240,16 @@ pub fn start_os_service() -> ResultType<()> {
                     stop_server(&mut server)?;
 
                     let desktop_identity_changed =
-                        update_service_child_desktop_identity(&mut user_server_desktop, &desktop);
+                        update_service_child_desktop_identity(&mut user_server_desktop, served);
 
                     // try start subprocess "--server"
                     if should_start_server(
                         desktop_identity_changed,
                         &mut uid,
-                        &desktop,
+                        served,
                         &mut user_server,
                     )? {
-                        start_server(&desktop, principal, &mut user_server, &public_port);
+                        start_server(served, principal, &mut user_server, &public_port);
                     }
                 }
                 None => {
@@ -1368,6 +1385,10 @@ fn _get_display_manager() -> String {
 /// Returns the cached active username when available.
 /// Callers that require a fresh seat0 lookup should call `get_values_of_seat0` directly.
 pub fn get_active_username() -> String {
+    // Whoever is logged in at a text console meanwhile has nothing to do with it.
+    if serves_without_desktop() {
+        return String::new();
+    }
     if let Some((_, username)) = get_active_user_id_name_from_cache() {
         return username;
     }
@@ -1939,6 +1960,18 @@ extern "C" {
 #[cfg(test)]
 mod process_cleanup_tests {
     use super::*;
+
+    #[test]
+    fn an_x_server_cannot_leave_anything_with_root() {
+        let path = std::env::temp_dir().join(format!("rustdesk-x-{}", std::process::id()));
+        let server = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let soon = Instant::now() + Duration::from_secs(5);
+        let _root = connect_x11_socket(&path, soon).unwrap();
+        fs::remove_file(&path).unwrap();
+        let (mut of_the_server, _) = server.accept().unwrap();
+        let err = of_the_server.write(&[0]).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+    }
 
     #[test]
     fn r_s11cb_service_child_accepts_only_private_dump_settings() {
@@ -2799,6 +2832,9 @@ fn connect_x11_socket(path: &Path, deadline: Instant) -> Option<File> {
         return None;
     }
     let socket = unsafe { File::from_raw_fd(fd) };
+    // Whoever is behind this path could send something that lets root wait when it closes the socket,
+    // see `interrupt_waits`. Root wants to know who it is, and nothing else.
+    unsafe { hbb_common::libc::shutdown(fd, hbb_common::libc::SHUT_RD) };
     address.sun_family = hbb_common::libc::AF_UNIX as hbb_common::libc::sa_family_t;
     unsafe {
         std::ptr::copy_nonoverlapping(
@@ -3050,6 +3086,7 @@ mod desktop {
         pub username: String,
         pub uid: String,
         pub protocol: String,
+        pub is_text_login: bool,
         pub display: String,
         pub xauth: String,
         pub home: String,
@@ -3063,6 +3100,11 @@ mod desktop {
         #[inline]
         pub fn is_wayland(&self) -> bool {
             self.protocol == DISPLAY_SERVER_WAYLAND
+        }
+
+        /// Somebody has logged in on a text console, and has started no desktop from there.
+        pub fn is_only_text(&self) -> bool {
+            self.is_text_login && self.display.is_empty()
         }
 
         #[inline]
@@ -3189,7 +3231,7 @@ mod desktop {
         fn observe(&self) -> ResultType<Self> {
             let mut desktop = self.clone();
             if self.sid.is_empty() || !is_active_and_seat0(&self.sid) {
-                let [sid, uid, username, protocol] = controlled_session(&self.sid)?;
+                let [sid, uid, username, protocol, kind] = controlled_session(&self.sid)?;
                 if sid.is_empty() {
                     return Ok(Self::default());
                 }
@@ -3197,6 +3239,7 @@ mod desktop {
                 desktop.uid = uid;
                 desktop.username = username;
                 desktop.protocol = protocol;
+                desktop.is_text_login = matches!(kind.as_str(), "tty" | "unspecified");
                 desktop.get_home();
             }
             match desktop.refresh_selected_environment() {

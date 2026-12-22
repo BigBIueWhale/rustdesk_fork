@@ -1944,6 +1944,10 @@ MODEL_TESTS = {
         "nonpositive and duplicate native publications are rejected",
     },
     "server_model_test.dart": {
+        "Android port status names the cause while the service runs",
+        "Android names what a Stop left behind and offers it again",
+        "Android keeps the failure of a service until the next one runs",
+        "Android Stop ends only when nothing of the service is left",
         "controlled clients ignore retired role-swap state",
         "full CM snapshot repairs same-count owner and state changes",
         "CM snapshot validates owners before mutating live client state",
@@ -2279,6 +2283,10 @@ def parse_result(path, profile="models"):
         expected_names = set().union(*expected_by_suite.values())
         expected_tests = len(expected_names)
     else:
+        expected_by_suite = MODEL_TESTS
+        # Two suites of the complete profile may use the same test name.
+        expected_names = {(suite, name) for suite, names in MODEL_TESTS.items()
+                          for name in names}
         expected_tests = model_test_count()
     suites = {}
     tests = {}
@@ -2350,13 +2358,14 @@ def parse_result(path, profile="models"):
                 if not hidden:
                     visible_successes += 1
                     name = tests[test_id][1]
+                    suite_name = suites[tests[test_id][0]]
                     if expected_by_suite is not None:
-                        suite_name = suites[tests[test_id][0]]
                         require(name in expected_by_suite.get(suite_name, set()),
-                                "test name does not belong to its suite")
-                    if profile != "models":
-                        require(name not in visible_names, "visible test name is duplicated")
-                        visible_names.add(name)
+                                "test name does not belong to its suite: {}: {}".format(
+                                    suite_name, name))
+                    visible_name = (suite_name, name) if profile == "models" else name
+                    require(visible_name not in visible_names, "visible test name is duplicated")
+                    visible_names.add(visible_name)
             elif event_type == "done":
                 done_events += 1
                 require(event.get("success") is True, "final test result is not successful")
@@ -2374,8 +2383,7 @@ def parse_result(path, profile="models"):
     require(len(suites) == len(expected_suites), "suite path is duplicated")
     require(completed == set(tests), "one or more started tests never completed")
     require(visible_successes == expected_tests, "executed test count differs")
-    if profile != "models":
-        require(visible_names == expected_names, "executed focused test names differ")
+    require(visible_names == expected_names, "executed test names differ")
     return len(suites), visible_successes
 
 

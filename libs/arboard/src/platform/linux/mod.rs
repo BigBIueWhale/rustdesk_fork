@@ -5,11 +5,16 @@ use log::{trace, warn};
 
 use crate::{
 	common::{into_unknown, private},
+	item::{Mark, Room},
+	pixels,
 	ClipboardData, ClipboardFormat, Error, ImageData, ImageRgba,
 };
 
-mod x11;
+mod transfer;
 mod url;
+mod x11;
+#[cfg(test)]
+mod x11_tests;
 
 #[cfg(feature = "wayland-data-control")]
 mod wayland;
@@ -35,15 +40,45 @@ fn encode_as_png(image: &ImageRgba) -> Result<Vec<u8>, Error> {
 	Ok(png_bytes)
 }
 
-pub(crate) fn decode_from_png(bytes: Vec<u8>) -> Result<ImageRgba<'static>, Error> {
-	let img = match image::load_from_memory(&bytes) {
-		Ok(img) => img,
-		Err(_) => return Err(Error::ConversionFailure),
-	};
-	let rgba = img.to_rgba8();
-	let (width, height) = rgba.dimensions();
-	let bytes = rgba.into_raw();
-	Ok(ImageRgba { bytes: bytes.into(), width: width as _, height: height as _ })
+/// The PNG that the clipboard's owner has, requested only once for the two formats made from it.
+#[derive(Default)]
+enum Png {
+	#[default]
+	Unread,
+	Read(Vec<u8>),
+	Unavailable,
+}
+
+impl Png {
+	/// `request` gets the most bytes that the PNG may have.
+	fn read(
+		&mut self,
+		room: Room,
+		request: impl FnOnce(Room) -> Result<Vec<u8>, Error>,
+	) -> Result<&[u8], Error> {
+		if let Png::Unread = self {
+			*self = Png::Unavailable;
+			*self = Png::Read(request(Room { bytes: room.raw_bytes(), ..room })?);
+		}
+		match self {
+			Png::Read(bytes) => Ok(bytes),
+			_ => Err(Error::ContentNotAvailable),
+		}
+	}
+}
+
+/// What the PNG decoder may allocate for itself: a colour profile, which it inflates although nobody
+/// asks for it, and one row. The pixels are not part of this.
+const PNG_DECODER_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The data can come from any program, so nothing but a PNG of a limited size is decoded.
+pub(crate) fn decode_from_png(bytes: &[u8], room: Room) -> Result<ImageRgba<'static>, Error> {
+	let mut limits = image::io::Limits::default();
+	limits.max_alloc = Some(PNG_DECODER_BYTES);
+	let decoder =
+		image::codecs::png::PngDecoder::with_limits(std::io::Cursor::new(bytes), limits)
+			.map_err(|_| Error::ConversionFailure)?;
+	pixels::rgba(decoder, room)
 }
 
 /// Clipboard selection
@@ -116,49 +151,59 @@ impl<'clipboard> Get<'clipboard> {
 
 	pub(crate) fn text(self) -> Result<String, Error> {
 		match self.clipboard {
-			Clipboard::X11(clipboard) => clipboard.get_text(self.selection),
+			Clipboard::X11(clipboard) => clipboard.get_text(self.selection, Room::new()),
 			#[cfg(feature = "wayland-data-control")]
-			Clipboard::WlDataControl(clipboard) => clipboard.get_text(self.selection),
+			Clipboard::WlDataControl(clipboard) => clipboard.get_text(self.selection, Room::new()),
 		}
 	}
 
 	pub(crate) fn rtf(self) -> Result<String, Error> {
 		match self.clipboard {
-			Clipboard::X11(clipboard) => clipboard.get_rtf(self.selection),
+			Clipboard::X11(clipboard) => clipboard.get_rtf(self.selection, Room::new()),
 			#[cfg(feature = "wayland-data-control")]
-			Clipboard::WlDataControl(clipboard) => clipboard.get_rtf(self.selection),
+			Clipboard::WlDataControl(clipboard) => clipboard.get_rtf(self.selection, Room::new()),
 		}
 	}
 
 	pub(crate) fn html(self) -> Result<String, Error> {
 		match self.clipboard {
-			Clipboard::X11(clipboard) => clipboard.get_html(self.selection),
+			Clipboard::X11(clipboard) => clipboard.get_html(self.selection, Room::new()),
 			#[cfg(feature = "wayland-data-control")]
-			Clipboard::WlDataControl(clipboard) => clipboard.get_html(self.selection),
+			Clipboard::WlDataControl(clipboard) => clipboard.get_html(self.selection, Room::new()),
 		}
 	}
 
 	pub(crate) fn image(self) -> Result<ImageData<'static>, Error> {
 		match self.clipboard {
-			Clipboard::X11(clipboard) => clipboard.get_image(self.selection),
+			Clipboard::X11(clipboard) => clipboard.get_image(self.selection, Room::new()),
 			#[cfg(feature = "wayland-data-control")]
-			Clipboard::WlDataControl(clipboard) => clipboard.get_image(self.selection),
+			Clipboard::WlDataControl(clipboard) => clipboard.get_image(self.selection, Room::new()),
 		}
 	}
 
 	pub(crate) fn special(self, format_name: &str) -> Result<Vec<u8>, Error> {
 		match self.clipboard {
-			Clipboard::X11(clipboard) => clipboard.get_special(format_name, self.selection),
+			Clipboard::X11(clipboard) => {
+				clipboard.get_special(format_name, self.selection, Room::new())
+			}
 			#[cfg(feature = "wayland-data-control")]
-			Clipboard::WlDataControl(clipboard) => clipboard.get_special(format_name, self.selection),
+			Clipboard::WlDataControl(clipboard) => {
+				clipboard.get_special(format_name, self.selection, Room::new())
+			}
 		}
 	}
 
-	pub(crate) fn formats(self, formats: &[ClipboardFormat]) -> Result<Vec<ClipboardData>, Error> {
+	pub(crate) fn formats(
+		self,
+		mark: Option<Mark>,
+		formats: &[ClipboardFormat],
+	) -> Result<Option<Vec<ClipboardData>>, Error> {
 		match self.clipboard {
-			Clipboard::X11(clipboard) => clipboard.get_formats(formats, self.selection),
+			Clipboard::X11(clipboard) => clipboard.get_formats(Room::new(), mark, formats, self.selection),
 			#[cfg(feature = "wayland-data-control")]
-			Clipboard::WlDataControl(clipboard) => clipboard.get_formats(formats, self.selection),
+			Clipboard::WlDataControl(clipboard) => {
+				clipboard.get_formats(Room::new(), mark, formats, self.selection)
+			}
 		}
 	}
 }
@@ -392,23 +437,85 @@ impl ClearExtLinux for crate::Clear<'_> {
 	}
 }
 
+#[cfg(test)]
 mod tests {
+	use super::*;
+
 	#[test]
 	fn test_png_rgba_convertion() {
-		use super::{decode_from_png, encode_as_png};
-
 		let rgba_bytes =
 			[255u8, 100, 100, 255, 100, 255, 100, 100, 100, 100, 255, 100, 0, 0, 0, 255];
-		let w1 = 2;
-		let h1 = 2;
-
-		let img_rgba =
-			crate::ImageRgba { bytes: rgba_bytes.clone().to_vec().into(), width: w1, height: h1 };
+		let img_rgba = ImageRgba { bytes: rgba_bytes.to_vec().into(), width: 2, height: 2 };
 		let png_bytes = encode_as_png(&img_rgba).unwrap();
-		let img_rgba2 = decode_from_png(png_bytes).unwrap();
+		let img_rgba2 = decode_from_png(&png_bytes, Room::new()).unwrap();
 
 		assert_eq!(rgba_bytes.to_vec(), img_rgba2.bytes.to_vec());
-		assert_eq!(w1, img_rgba2.width);
-		assert_eq!(h1, img_rgba2.height);
+		assert_eq!((img_rgba2.width, img_rgba2.height), (2, 2));
+	}
+
+	#[test]
+	fn a_small_png_of_a_large_image_is_refused() {
+		// An empty image compresses about a thousand times.
+		let png = |width: usize, height: usize| {
+			let mut png = Vec::new();
+			let encoder = image::codecs::png::PngEncoder::new(&mut png);
+			image::ImageEncoder::write_image(
+				encoder,
+				&vec![0; width * height],
+				width as u32,
+				height as u32,
+				image::ExtendedColorType::L8,
+			)
+			.unwrap();
+			png
+		};
+		let room = Room { bytes: 4 * 1024 * 1024, ..Room::new() };
+		let fits = png(1024, 1024);
+		assert_eq!(decode_from_png(&fits, room).unwrap().bytes.len(), room.bytes);
+		let large = png(1024, 1025);
+		assert!(large.len() < 100_000);
+		assert!(decode_from_png(&large, room).is_err());
+		for len in [0, 8, 33, fits.len() / 2] {
+			assert!(decode_from_png(&fits[..len], room).is_err());
+		}
+		assert!(decode_from_png(b"GIF89a", room).is_err());
+	}
+
+	/// A PNG with a colour profile of 1 + 258 * `runs` zero bytes, which take 13 bits for each run.
+	fn png_with_profile(runs: u32) -> Vec<u8> {
+		// The only block, with fixed codes: a zero, runs of 258 at distance 1, and the end.
+		let runs_of_zeros = "1100010100000".repeat(runs as usize);
+		let bits = ["110", "00110000", &runs_of_zeros, "0000000"].concat();
+		let mut zlib = vec![0x78, 0x01];
+		zlib.extend(bits.as_bytes().chunks(8).map(|byte| {
+			byte.iter().enumerate().fold(0, |byte, (at, bit)| byte | (bit - b'0') << at)
+		}));
+		let checksum = ((1 + 258 * runs) % 65_521) << 16 | 1;
+		zlib.extend(checksum.to_be_bytes());
+
+		let mut chunk = b"iCCPname\0\0".to_vec();
+		chunk.extend(&zlib);
+		let crc = !chunk.iter().fold(u32::MAX, |crc, byte| {
+			(0..8).fold(crc ^ u32::from(*byte), |crc, _| (crc >> 1) ^ (0xedb8_8320 * (crc & 1)))
+		});
+		let image = ImageRgba { bytes: vec![9; 16].into(), width: 2, height: 2 };
+		let mut png = encode_as_png(&image).unwrap();
+		// After the signature and the first chunk.
+		let tail = png.split_off(8 + 25);
+		png.extend((chunk.len() as u32 - 4).to_be_bytes());
+		png.extend(chunk);
+		png.extend(crc.to_be_bytes());
+		png.extend(tail);
+		png
+	}
+
+	#[test]
+	fn a_png_cannot_spend_memory_on_its_profile() {
+		let fits = decode_from_png(&png_with_profile(4_000), Room::new()).unwrap();
+		assert_eq!(*fits.bytes, [9; 16]);
+		// 5 MiB of profile in 33 KiB.
+		let large = png_with_profile(20_400);
+		assert!(large.len() < 40_000);
+		assert!(decode_from_png(&large, Room::new()).is_err());
 	}
 }

@@ -93,6 +93,8 @@ fn initialize(app_dir: &str, custom_client_config: &str) {
                 .with_max_level(log::LevelFilter::Debug) // limit log level
                 .with_tag("ffi"), // logs will show under mytag tag
         );
+        // Log files go there, and only this call makes the directory known.
+        scrap::android::own_storage_dir();
         #[cfg(not(debug_assertions))]
         hbb_common::init_log(false, "");
         #[cfg(feature = "mediacodec")]
@@ -2015,8 +2017,9 @@ pub fn session_toggle_virtual_display(session_id: SessionID, index: i32, on: boo
     }
 }
 
+/// On Android `MainApplication` sets it, because a service that starts at boot runs without Dart.
 pub fn main_set_home_dir(_home: String) {
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "ios")]
     {
         *config::APP_HOME_DIR.write().unwrap() = _home;
     }
@@ -2519,6 +2522,19 @@ pub mod server_side {
                 log::error!("Rejected Android at-rest storage key: {err}");
                 jboolean::from(false)
             }
+        }
+    }
+
+    /// The shared storage, where file transfers begin.
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_ffi_FFI_setSharedStorageDirectory(
+        mut env: JNIEnv,
+        _class: JClass,
+        path: JString,
+    ) {
+        match env.get_string(&path) {
+            Ok(path) => *config::APP_HOME_DIR.write().unwrap() = path.into(),
+            Err(error) => log::error!("Failed to receive the shared storage directory: {error}"),
         }
     }
 

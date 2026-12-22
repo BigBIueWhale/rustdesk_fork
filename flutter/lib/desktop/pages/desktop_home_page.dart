@@ -44,6 +44,12 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   var watchIsCanScreenRecording = false;
   var watchIsProcessTrust = false;
   var watchIsInputMonitoring = false;
+
+  /// Null until the server has answered.
+  bool? _passwordIsCommon;
+  static const _passwordTip = 'show-common-password-tip';
+  bool get _mayRecommendPassword =>
+      bind.mainGetLocalOption(key: _passwordTip) != 'N';
   late final ServerStatusRefreshLoop _statusRefreshLoop;
   bool isCardClosed = false;
 
@@ -83,6 +89,14 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       ),
       buildTip(context),
       if (!isOutgoingOnly) buildPasswordBoard(context),
+      if (_passwordIsCommon == true && _mayRecommendPassword)
+        buildInstallCard(
+            "Warning",
+            "The password of this computer is one of the first that strangers try. Please choose another one.",
+            "Set Password",
+            setPasswordDialog,
+            closeButton: true,
+            closeOption: _passwordTip),
       buildHelpCards(),
     ];
     if (isIncomingOnly) {
@@ -491,6 +505,15 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       svcStopped.value = stopped;
       setState(() {});
     }
+    // A common password is refused when it is set, so a password that is not one never becomes one.
+    if (_passwordIsCommon != false && !stopped && _mayRecommendPassword) {
+      final answer =
+          await bind.mainGetCommon(key: 'permanent-password-is-common');
+      if (!mounted) return;
+      if (answer.isNotEmpty && _passwordIsCommon != (answer == 'true')) {
+        setState(() => _passwordIsCommon = answer == 'true');
+      }
+    }
     if (watchIsCanScreenRecording &&
         bind.mainIsCanScreenRecording(prompt: false)) {
       watchIsCanScreenRecording = false;
@@ -676,6 +699,8 @@ Future<void> setPasswordDialog() async {
           bind.mainSetPermanentPasswordWithResult(password: password),
       mutationCoordinator: _permanentPasswordMutationCoordinator,
       close: close,
+      weakness: (password) => bind.mainPasswordWeakness(password: password),
+      suggestPassword: bind.mainSuggestPassword,
       statusTip: statusTip,
       compactSpacing: showStatusTipOnMobile,
       compactActions: !isDesktop && !isWebDesktop,

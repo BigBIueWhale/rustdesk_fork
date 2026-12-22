@@ -2275,6 +2275,11 @@ impl InvokeUiSession for FlutterHandler {
         );
     }
 
+    fn job_note(&self, id: i32, note: &str) {
+        let (id, note) = (id.to_string(), note.to_owned());
+        self.push_event("job_note", &[("id", &id), ("note", &note)], &[]);
+    }
+
     fn job_done(&self, id: i32, file_num: i32) {
         self.push_event(
             "job_done",
@@ -5032,7 +5037,7 @@ mod viewer_credential_bridge_tests {
                 let mut config = PeerConfig::default();
                 config.password_prs = b"stored-peer-prs".to_vec();
                 config.store(&peer).unwrap();
-                assert_eq!(PeerConfig::load(&peer).password_prs, config.password_prs);
+                assert_eq!(PeerConfig::load(&peer).unwrap().password_prs, config.password_prs);
 
                 let session_id = SessionID::new_v4();
                 let client_owner_id = SessionID::new_v4();
@@ -5057,7 +5062,7 @@ mod viewer_credential_bridge_tests {
 
                 session.lc.write().unwrap().connect_password = "prompt-override".to_owned();
                 assert_eq!(session.get_connect_password(), "prompt-override");
-                assert_eq!(PeerConfig::load(&peer).password_prs, config.password_prs);
+                assert_eq!(PeerConfig::load(&peer).unwrap().password_prs, config.password_prs);
 
                 let retired = sessions::remove_session_by_exact_ui_owner(&session_id, &client_owner_id)
                     .expect("the final exact UI owner retires its peer");

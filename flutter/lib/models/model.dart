@@ -795,6 +795,8 @@ class FfiModel with ChangeNotifier {
         // todo: refresh may not work when confirm delete local directory
         await parent.target?.fileModel.refreshAll(sessionId);
       }
+    } else if (name == 'job_note') {
+      parent.target?.fileModel.jobController.jobNote(evt, sessionId);
     } else if (name == 'job_error') {
       parent.target?.fileModel.handleJobError(evt, sessionId);
     } else if (name == 'override_file_confirm') {

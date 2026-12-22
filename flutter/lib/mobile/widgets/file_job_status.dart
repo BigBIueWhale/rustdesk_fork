@@ -54,7 +54,9 @@ class FileJobStatus extends StatelessWidget {
           return BottomSheetBody(
             leading: Icon(Icons.check),
             title: "${_translate("Successful")}!",
-            text: activeJob.display(),
+            text: activeJob.note.isEmpty
+                ? activeJob.display()
+                : "${activeJob.display()}. ${activeJob.note}",
             onCanceled: dismiss,
           );
         case JobState.error:

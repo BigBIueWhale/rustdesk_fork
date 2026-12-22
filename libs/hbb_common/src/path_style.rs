@@ -1,10 +1,14 @@
 //! Paths built from a directory the user chose and names another computer supplied.
 //!
-//! A supplied name is one component or it is nothing: it is checked against the rules of the system
-//! that will create it, and joined to the chosen directory only here. A general path join is unsafe
-//! for this, because an absolute component discards everything before it.
+//! A supplied name is one component or it is nothing. It is adapted to the system that will create
+//! it, and joined to the chosen directory only here. A general path join is unsafe for this, because
+//! an absolute component discards everything before it.
 
-use crate::{message_proto::FileEntry, ResultType};
+use crate::message_proto::FileEntry;
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 use thiserror::Error;
 
 const MAX_WINDOWS_NAME_UTF16: usize = 255;
@@ -17,6 +21,10 @@ const MAX_UNIX_NAME_BYTES: usize = if cfg!(any(target_os = "linux", target_os = 
     usize::MAX
 };
 const MAX_REPORTED_CHARS: usize = 200;
+/// A longer end of a name is not treated as its extension when the name has to be shortened.
+const MAX_EXTENSION_BYTES: usize = 16;
+/// Room for the number of a copy, such as " (12)".
+const NUMBER_LENGTH: usize = 10;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PathStyle {
@@ -26,14 +34,8 @@ pub enum PathStyle {
 
 #[derive(Debug, Error, Eq, PartialEq)]
 pub enum PathError {
-    #[error("\"{name}\" is not a valid file name on {system}: {reason}")]
-    Name {
-        name: String,
-        system: &'static str,
-        reason: &'static str,
-    },
-    #[error("\"{path}\" cannot be transferred: {error}")]
-    Listed { path: String, error: Box<PathError> },
+    #[error("\"{0}\" does not name a file inside the transferred item")]
+    Name(String),
     #[error("the transferred item has no name")]
     Unnamed,
     #[error("no destination directory is open")]
@@ -77,34 +79,90 @@ impl PathStyle {
             .filter(|component| !component.is_empty())
     }
 
-    /// Checks that `name` is exactly one ordinary file name on this system.
-    pub fn check_name(self, name: &str) -> Result<(), PathError> {
-        let reason = match self {
-            _ if name.is_empty() => "it is empty",
-            _ if name == "." || name == ".." => "it refers to a directory",
-            _ if name.contains('\0') => "it contains a null character",
-            _ if name.contains(self.separators()) => "it contains a path separator",
-            Self::Unix if name.len() > MAX_UNIX_NAME_BYTES => "it is too long",
-            Self::Unix => return Ok(()),
-            Self::Windows if name.encode_utf16().count() > MAX_WINDOWS_NAME_UTF16 => {
-                "it is too long"
-            }
-            Self::Windows if name.contains(|c: char| c < ' ') => "it contains a control character",
-            Self::Windows if name.contains(['<', '>', ':', '"', '|', '?', '*']) => {
-                "it contains one of < > : \" | ? *"
-            }
-            Self::Windows if name.ends_with(['.', ' ']) => "it ends with a period or a space",
-            Self::Windows if is_device_name(name) => "it is reserved for a device",
-            Self::Windows => return Ok(()),
+    fn length(self, name: &str) -> usize {
+        match self {
+            Self::Unix => name.len(),
+            Self::Windows => name.encode_utf16().count(),
+        }
+    }
+
+    fn max_length(self) -> usize {
+        match self {
+            Self::Unix => MAX_UNIX_NAME_BYTES,
+            Self::Windows => MAX_WINDOWS_NAME_UTF16,
+        }
+    }
+
+    /// `name` as one ordinary file name on this system: what the system cannot store is replaced.
+    /// Only a name that could lead out of its directory is refused.
+    pub fn storable_name(self, name: &str) -> Result<String, PathError> {
+        if matches!(name, "" | "." | "..") {
+            return Err(PathError::Name(reported(name)));
+        }
+        let is_storable = |c: char| match self {
+            _ if c == '\0' || self.separators().contains(&c) => false,
+            Self::Unix => true,
+            Self::Windows => c >= ' ' && !matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'),
         };
-        Err(PathError::Name {
-            name: reported(name),
-            system: match self {
-                Self::Unix => "this system",
-                Self::Windows => "Windows",
-            },
-            reason,
+        let replaced: String = name
+            .chars()
+            .map(|c| if is_storable(c) { c } else { '_' })
+            .collect();
+        let stored = self.fitted(&replaced, "", self.max_length());
+        // Shortening can turn a name into that of a device.
+        if self == Self::Windows && is_device_name(&stored) {
+            let mut stored = self.fitted(&replaced, "", self.max_length() - 1);
+            stored.insert(stored.find('.').unwrap_or(stored.len()), '_');
+            return Ok(stored);
+        }
+        Ok(stored)
+    }
+
+    /// The same for two paths that name one file.
+    fn folded(self, path: &str) -> String {
+        match self {
+            Self::Unix => path.to_owned(),
+            Self::Windows => path.to_lowercase(),
+        }
+    }
+
+    /// Where each name in `path` begins and ends.
+    fn names(self, path: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let mut next = Some(0);
+        std::iter::from_fn(move || {
+            let start = next?;
+            let end = path[start..].find(self.separators()).map(|at| start + at);
+            next = end.map(|end| end + 1);
+            Some((start, end.unwrap_or(path.len())))
         })
+    }
+
+    /// `name` with `mark` before its extension, shortened to `max` in the units of this system.
+    fn fitted(self, name: &str, mark: &str, max: usize) -> String {
+        let (stem, extension) = match name.rfind('.') {
+            Some(at) if at > 0 && name.len() - at <= MAX_EXTENSION_BYTES => name.split_at(at),
+            _ => (name, ""),
+        };
+        let room = max.saturating_sub(self.length(mark) + self.length(extension));
+        let mut length = 0;
+        let mut fitted: String = stem
+            .chars()
+            .take_while(|c| {
+                length += match self {
+                    Self::Unix => c.len_utf8(),
+                    Self::Windows => c.len_utf16(),
+                };
+                length <= room
+            })
+            .collect();
+        fitted.push_str(mark);
+        fitted.push_str(extension);
+        // Windows drops these at the end of a name, and would then store another one.
+        if self == Self::Windows && fitted.ends_with(['.', ' ']) {
+            fitted.pop();
+            fitted.push('_');
+        }
+        fitted
     }
 
     fn join<'a>(
@@ -117,11 +175,11 @@ impl PathStyle {
         }
         let mut path = directory.to_owned();
         for name in names {
-            self.check_name(name)?;
+            let name = self.storable_name(name)?;
             if !path.ends_with(self.separators()) {
                 path.push(self.separators()[0]);
             }
-            path.push_str(name);
+            path.push_str(&name);
         }
         Ok(path)
     }
@@ -177,30 +235,155 @@ pub fn nested_destination(
     to.join(&item, inner)
 }
 
-/// Checks every name in the recursive listing of a transferred item.
-pub fn refused_files(
-    files: &[FileEntry],
+/// How many names a transfer had to change, with the first of them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChangedNames {
+    count: usize,
+    name: String,
+    stored: String,
+}
+
+impl ChangedNames {
+    fn new(name: &str, stored: &str) -> Self {
+        Self {
+            count: 1,
+            name: reported(name),
+            stored: reported(stored),
+        }
+    }
+
+    pub fn and(mut self, other: Option<Self>) -> Self {
+        self.count += other.map_or(0, |other| other.count);
+        self
+    }
+}
+
+impl std::fmt::Display for ChangedNames {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.count {
+            1 => write!(f, "1 name changed: ")?,
+            count => write!(f, "{} names changed, e.g. ", count)?,
+        }
+        write!(f, "{} \u{2192} {}", self.name, self.stored)
+    }
+}
+
+/// What `item_destination` changed in the name of the item.
+pub fn changed_destination(
+    source: &str,
+    from: PathStyle,
+    destination: &str,
+    to: PathStyle,
+) -> Option<ChangedNames> {
+    let name = from.components(source).last()?;
+    let stored = to.components(destination).last()?;
+    (name != stored).then(|| ChangedNames::new(name, stored))
+}
+
+/// The paths, relative to one directory of `to`, under which what is listed at `paths` is stored, or
+/// `None` if all of them can stay as they are. Their separators stay.
+pub fn storable_paths<'a>(
+    paths: impl Iterator<Item = &'a str> + Clone,
     from: PathStyle,
     to: PathStyle,
-) -> ResultType<Vec<(usize, String)>> {
-    let mut refused = Vec::new();
+) -> Result<Option<(Vec<String>, ChangedNames)>, PathError> {
+    let is_storable = |name: &str| {
+        to.storable_name(name)
+            .map_or(false, |stored| stored == name)
+    };
+    // Two different names never meet on Unix.
+    if to == PathStyle::Unix
+        && paths.clone().all(|path| {
+            from.names(path)
+                .all(|(start, end)| is_storable(&path[start..end]))
+        })
+    {
+        return Ok(None);
+    }
+
+    // Where each file and directory goes. First come those that keep their names, because another
+    // one must not get such a name.
+    let mut stored: HashMap<&'a str, Cow<'a, str>> = HashMap::new();
+    let mut taken: HashSet<String> = HashSet::new();
+    let mut is_complete = true;
+    for path in paths.clone() {
+        for (start, end) in from.names(path) {
+            let whole = &path[..end];
+            if stored.contains_key(whole) {
+                continue;
+            }
+            if !is_storable(&path[start..end]) || !taken.insert(to.folded(whole)) {
+                is_complete = false;
+                break;
+            }
+            stored.insert(whole, Cow::Borrowed(whole));
+        }
+    }
+    if is_complete {
+        return Ok(None);
+    }
+
+    let mut changed: Option<ChangedNames> = None;
+    let mut copies: HashMap<String, usize> = HashMap::new();
+    let mut result = Vec::new();
+    for path in paths {
+        for (start, end) in from.names(path) {
+            let whole = &path[..end];
+            if stored.contains_key(whole) {
+                continue;
+            }
+            let directory = match start {
+                0 => String::new(),
+                _ => format!("{}{}", stored[&path[..start - 1]], &path[start - 1..start]),
+            };
+            let mut name = to
+                .storable_name(&path[start..end])
+                .map_err(|_| PathError::Name(reported(path)))?;
+            if !taken.insert(to.folded(&(directory.clone() + &name))) {
+                // Names that differ only in what the number replaces share one counter.
+                let common = to.fitted(&name, "", to.max_length() - NUMBER_LENGTH);
+                let copy = copies
+                    .entry(to.folded(&(directory.clone() + &common)))
+                    .or_insert(1);
+                name = loop {
+                    *copy += 1;
+                    let numbered = to.fitted(&name, &format!(" ({})", copy), to.max_length());
+                    if taken.insert(to.folded(&(directory.clone() + &numbered))) {
+                        break numbered;
+                    }
+                };
+            }
+            if name != path[start..end] {
+                let change = ChangedNames::new(&path[start..end], &name);
+                changed = Some(match changed {
+                    Some(changed) => changed.and(Some(change)),
+                    None => change,
+                });
+            }
+            stored.insert(whole, Cow::Owned(directory + &name));
+        }
+        result.push(stored[path].to_string());
+    }
+    Ok(changed.map(|changed| (result, changed)))
+}
+
+/// Gives the files listed for a transferred item the names under which `to` can store them.
+pub fn adapt_listed_files(
+    files: &mut [FileEntry],
+    from: PathStyle,
+    to: PathStyle,
+) -> Result<Option<ChangedNames>, PathError> {
     // A transferred file is listed once, with no name relative to itself.
     if matches!(files, [file] if file.name.is_empty()) {
-        return Ok(refused);
+        return Ok(None);
     }
-    for (index, file) in files.iter().enumerate() {
-        for name in file.name.split(from.separators()) {
-            PathStyle::Unix.check_name(name).map_err(|error| PathError::Listed {
-                path: reported(&file.name),
-                error: Box::new(error),
-            })?;
+    let adapted = storable_paths(files.iter().map(|file| file.name.as_str()), from, to)?;
+    Ok(adapted.map(|(names, changed)| {
+        for (file, name) in files.iter_mut().zip(names) {
+            file.name = name;
         }
-        let refusal = file.name.split(from.separators()).find_map(|name| to.check_name(name).err());
-        if let Some(error) = refusal {
-            refused.push((index, error.to_string()));
-        }
-    }
-    Ok(refused)
+        changed
+    }))
 }
 
 #[cfg(test)]
@@ -215,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn unix_accepts_every_name_it_can_store() {
+    fn names_change_only_where_the_system_cannot_store_them() {
         for name in [
             "a:b",
             "a\\b",
@@ -233,56 +416,7 @@ mod tests {
             "<>|?*\"",
             "名前",
         ] {
-            assert_eq!(Unix.check_name(name), Ok(()), "{name:?}");
-        }
-        for name in ["", ".", "..", "/", "a/b", "/etc/passwd", "a\0b"] {
-            assert!(Unix.check_name(name).is_err(), "{:?}", name);
-        }
-        assert!(Unix.check_name(&"x".repeat(255)).is_ok());
-        assert_eq!(
-            Unix.check_name(&"x".repeat(256)).is_err(),
-            cfg!(any(target_os = "linux", target_os = "android"))
-        );
-        // 128 characters, 256 UTF-16 units.
-        assert!(Windows.check_name(&"\u{1f4c4}".repeat(127)).is_ok());
-        assert!(Windows.check_name(&"\u{1f4c4}".repeat(128)).is_err());
-    }
-
-    #[test]
-    fn windows_refuses_names_that_mean_something_else() {
-        for name in [
-            "",
-            ".",
-            "..",
-            "a\\b",
-            "a/b",
-            "C:",
-            "C:x",
-            "C:\\x",
-            "\\\\server\\share",
-            "f.txt:stream",
-            "..  ",
-            ".. .",
-            "ends.",
-            "ends ",
-            "a\0b",
-            "a\nb",
-            "a\u{1f}",
-            "a?",
-            "a*",
-            "a|b",
-            "\"a\"",
-            "CON",
-            "con",
-            "Aux.txt",
-            "NUL.tar.gz",
-            "nul .txt",
-            "COM1",
-            "lpt9.log",
-            "COM¹",
-            "CONIN$",
-        ] {
-            assert!(Windows.check_name(name).is_err(), "{:?}", name);
+            assert_eq!(Unix.storable_name(name).as_deref(), Ok(name));
         }
         for name in [
             "report.txt",
@@ -296,8 +430,56 @@ mod tests {
             "名前",
             "Lpt",
         ] {
-            assert_eq!(Windows.check_name(name), Ok(()), "{name:?}");
+            assert_eq!(Windows.storable_name(name).as_deref(), Ok(name));
         }
+        for (name, stored) in [
+            ("12:30.log", "12_30.log"),
+            ("aux.c", "aux_.c"),
+            ("NUL.tar.gz", "NUL_.tar.gz"),
+            ("nul .txt", "nul _.txt"),
+            ("con", "con_"),
+            ("COM¹", "COM¹_"),
+            ("CONIN$", "CONIN$_"),
+            ("ends.", "ends_"),
+            ("ends ", "ends_"),
+            ("a\nb\u{1f}", "a_b_"),
+            ("<a|b>?*\"", "_a_b____"),
+            // None of these means a drive, a stream, a share or a parent directory any more.
+            ("C:x", "C_x"),
+            ("f.txt:stream", "f.txt_stream"),
+            ("C:\\Windows\\x.dll", "C__Windows_x.dll"),
+            ("..\\..\\x", ".._.._x"),
+            (".. ", ".._"),
+            (".. .", ".. _"),
+            ("...", ".._"),
+        ] {
+            assert_eq!(Windows.storable_name(name).as_deref(), Ok(stored));
+            assert_eq!(Windows.storable_name(stored).as_deref(), Ok(stored));
+        }
+        assert_eq!(Unix.storable_name("a\0/b").as_deref(), Ok("a__b"));
+        for name in ["", ".", ".."] {
+            assert!(Unix.storable_name(name).is_err() && Windows.storable_name(name).is_err());
+        }
+    }
+
+    #[test]
+    fn long_names_keep_their_extension() {
+        let long = "名".repeat(200) + ".txt";
+        assert_eq!(Windows.storable_name(&long).as_deref(), Ok(long.as_str()));
+        if cfg!(any(target_os = "linux", target_os = "android")) {
+            let stored = "名".repeat(83) + ".txt";
+            assert_eq!(Unix.storable_name(&long), Ok(stored));
+        }
+        // Without its end this one would be a device.
+        let stored = Windows
+            .storable_name(&format!("NUL{}x.txt", " ".repeat(260)))
+            .unwrap();
+        assert_eq!(stored, format!("NUL{}_.txt", " ".repeat(247)));
+        // A character that takes two UTF-16 units is not cut in half.
+        let stored = Windows
+            .storable_name(&("\u{1f4c4}".repeat(200) + ".a"))
+            .unwrap();
+        assert_eq!(stored, "\u{1f4c4}".repeat(126) + ".a");
     }
 
     #[test]
@@ -319,6 +501,21 @@ mod tests {
             ),
             ("/srv/../../.bashrc", Unix, "/dl", Unix, "/dl/.bashrc"),
             ("/srv/a\\b", Unix, "/dl", Unix, "/dl/a\\b"),
+            (
+                "/srv/C:\\Windows\\x.dll",
+                Unix,
+                "D:\\dl",
+                Windows,
+                "D:\\dl\\C__Windows_x.dll",
+            ),
+            (
+                "/srv/12:30.log",
+                Unix,
+                "D:\\dl",
+                Windows,
+                "D:\\dl\\12_30.log",
+            ),
+            ("C:\\", Windows, "D:\\dl", Windows, "D:\\dl\\C_"),
         ] {
             assert_eq!(
                 item_destination(source, from, directory, to).as_deref(),
@@ -330,9 +527,6 @@ mod tests {
             ("/", Unix, "/dl", Unix),
             ("", Unix, "/dl", Unix),
             ("/srv/a.txt", Unix, "", Unix),
-            ("/srv/C:\\Windows\\x.dll", Unix, "D:\\dl", Windows),
-            ("/srv/a:b", Unix, "D:\\dl", Windows),
-            ("C:\\", Windows, "D:\\dl", Windows),
         ] {
             assert!(
                 item_destination(source, from, directory, to).is_err(),
@@ -365,19 +559,37 @@ mod tests {
                 nested
             );
         }
-        assert!(nested_destination("/srv", "/srv/C:\\Windows", Unix, "E:\\dl", Windows).is_err());
+        assert_eq!(
+            nested_destination("/srv/a:b", "/srv/a:b/aux", Unix, "E:\\dl", Windows).as_deref(),
+            Ok("E:\\dl\\a_b\\aux_")
+        );
+    }
+
+    fn adapted(names: &[&str], from: PathStyle, to: PathStyle) -> Result<Vec<String>, PathError> {
+        let mut files: Vec<_> = names.iter().map(|name| entry(name)).collect();
+        adapt_listed_files(&mut files, from, to)?;
+        Ok(files.into_iter().map(|file| file.name).collect())
     }
 
     #[test]
-    fn listed_files_are_checked_component_by_component() {
-        let check = |names: &[&str], from, to| {
-            let files: Vec<_> = names.iter().map(|name| entry(name)).collect();
-            refused_files(&files, from, to).map_or(false, |refused| refused.is_empty())
-        };
-        assert!(check(&[], Unix, Unix));
-        assert!(check(&[""], Unix, Unix));
-        assert!(check(&["a", "d/a:b", "d/a\\b"], Unix, Unix));
-        assert!(check(&["d\\a.txt", "d/b.txt"], Windows, Windows));
+    fn one_unusual_name_does_not_stop_the_others() {
+        for (names, from, to) in [
+            (&[][..], Unix, Unix),
+            (&[""], Unix, Unix),
+            (&["a", "d/a:b", "d/a\\b"], Unix, Unix),
+            (&["d\\a.txt", "d/b.txt"], Windows, Windows),
+        ] {
+            assert_eq!(adapted(names, from, to).unwrap(), names);
+        }
+        assert_eq!(
+            adapted(
+                &["ok", "i2c/aux.c", "l:g/12:30", "C:/a", "d. /a"],
+                Unix,
+                Windows
+            )
+            .unwrap(),
+            ["ok", "i2c/aux_.c", "l_g/12_30", "C_/a", "d._/a"]
+        );
         for names in [
             &["", "a"][..],
             &["/a"],
@@ -385,29 +597,114 @@ mod tests {
             &["d/../a"],
             &["../a"],
             &["d/"],
+            &["d/."],
         ] {
-            assert!(!check(names, Unix, Unix), "{:?}", names);
-        }
-        for name in ["d/a\\..\\..\\b", "d/a:b", "d/NUL", "d. /a", "C:/a"] {
-            assert!(!check(&[name], Unix, Windows), "{:?}", name);
+            assert!(adapted(names, Unix, Unix).is_err(), "{:?}", names);
+            assert!(adapted(names, Unix, Windows).is_err(), "{:?}", names);
         }
     }
 
     #[test]
+    fn files_that_would_share_a_name_are_numbered() {
+        assert_eq!(
+            adapted(
+                &[
+                    "d/a:b.c",
+                    "d/a?b.c",
+                    "d/a_b.c",
+                    "a:b.c",
+                    "d/a*b.c",
+                    "d/a_b (3).c"
+                ],
+                Unix,
+                Windows
+            )
+            .unwrap(),
+            [
+                "d/a_b (2).c",
+                "d/a_b (4).c",
+                "d/a_b.c",
+                "a_b.c",
+                "d/a_b (5).c",
+                "d/a_b (3).c"
+            ]
+        );
+        let long: Vec<String> = [":", "?"].iter().map(|end| "x".repeat(254) + end).collect();
+        let stored = adapted(&[&long[0], &long[1]], Unix, Windows).unwrap();
+        assert_eq!(stored[1], "x".repeat(251) + " (2)");
+
+        // Windows does not tell these apart. What is in a folder goes with it.
+        assert_eq!(
+            adapted(
+                &["A:1", "a_1", "README", "readme", "Docs/x", "docs/x", "docs/y"],
+                Unix,
+                Windows
+            )
+            .unwrap(),
+            [
+                "A_1 (2)",
+                "a_1",
+                "README",
+                "readme (2)",
+                "Docs/x",
+                "docs (2)/x",
+                "docs (2)/y"
+            ]
+        );
+        assert_eq!(adapted(&["A", "a"], Unix, Unix).unwrap(), ["A", "a"]);
+        assert_eq!(
+            adapted(&["a:b", "a:b/x", "a?b", "a?b/x"], Unix, Windows).unwrap(),
+            ["a_b", "a_b/x", "a_b (2)", "a_b (2)/x"]
+        );
+    }
+
+    /// Each of these is cut to the same name, and each number replaces what tells them apart.
+    #[test]
+    fn many_names_that_meet_are_numbered_quickly() {
+        const FILES: usize = 50_000;
+        let names: Vec<String> = (0..FILES)
+            .map(|index| format!("{}{:06}:.txt", "x".repeat(245), index))
+            .collect();
+        let started = std::time::Instant::now();
+        let (stored, changed) = storable_paths(names.iter().map(String::as_str), Unix, Windows)
+            .unwrap()
+            .unwrap();
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+        assert_eq!(changed.count, FILES);
+        assert_eq!(stored.iter().collect::<HashSet<_>>().len(), FILES);
+        assert!(stored
+            .iter()
+            .all(|name| Windows.storable_name(name).as_ref() == Ok(name)));
+    }
+
+    #[test]
+    fn the_user_is_told_what_was_changed() {
+        let changed = |names: &[&str]| {
+            let mut files: Vec<_> = names.iter().map(|name| entry(name)).collect();
+            adapt_listed_files(&mut files, Unix, Windows).unwrap()
+        };
+        assert_eq!(changed(&["a", "b/c"]), None);
+        let one = changed(&["l:g/a", "l:g/b", "c"]).unwrap();
+        assert_eq!(one.to_string(), "1 name changed: l:g \u{2192} l_g");
+        let item =
+            changed_destination("/srv/12:30.log", Unix, "D:\\in\\12_30.log", Windows).unwrap();
+        assert_eq!(
+            item.and(changed(&["l:g/aux", "l:g/b"])).to_string(),
+            "3 names changed, e.g. 12:30.log \u{2192} 12_30.log"
+        );
+        assert_eq!(
+            changed_destination("/srv/a", Unix, "D:\\in\\a", Windows),
+            None
+        );
+    }
+
+    #[test]
     fn reported_names_are_escaped_and_bounded() {
-        let error = Windows
-            .check_name(&format!("\u{202e}\n{}:", "x".repeat(1000)))
+        let path = format!("\u{202e}\n{}/", "x".repeat(1000));
+        let error = adapted(&["a", &path], Unix, Windows)
             .unwrap_err()
             .to_string();
         assert!(error.starts_with("\"\\u{202e}\\n"), "{}", error);
         assert!(error.chars().count() < 400, "{}", error);
-
-        // A name that only the receiving system refuses does not stop the other files.
-        let files = [entry("ok"), entry("drivers/i2c/aux.c"), entry("a:b/c"), entry("d")];
-        let refused = refused_files(&files, Unix, Windows).unwrap();
-        assert_eq!(refused.iter().map(|(index, _)| *index).collect::<Vec<_>>(), [1, 2]);
-        assert!(refused[0].1.contains("aux.c"), "{}", refused[0].1);
-        let error = refused_files(&[entry("ok"), entry("d/../a")], Unix, Windows).unwrap_err().to_string();
-        assert!(error.starts_with("\"d/../a\" cannot be transferred"), "{}", error);
     }
 }

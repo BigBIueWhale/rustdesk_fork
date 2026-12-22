@@ -600,6 +600,25 @@ fn config_read_shared_write_modes_refuse_without_recovery() {
 }
 
 #[test]
+fn config_read_in_a_private_directory_accepts_any_mode() {
+    use std::os::unix::fs::MetadataExt;
+    in_private_process("config::option_tests::config_read_in_a_private_directory_accepts_any_mode", |root| {
+        for mode in [0o400, 0o600, 0o644, 0o664, 0o666] {
+            let base = root.join(format!("private-{mode:o}"));
+            fs::create_dir(&base).unwrap();
+            fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+            let path = base.join("record.toml");
+            fs::write(&path, "[options]\nk = 'kept'\n").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            let loaded: ConfigLoad<Config2> = load_path_with_status(path.clone());
+            assert_eq!(loaded.status, ConfigLoadStatus::Loaded, "{:o}", mode);
+            assert_eq!(loaded.value.options.get("k").map(String::as_str), Some("kept"));
+            assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, mode);
+        }
+    });
+}
+
+#[test]
 fn config_read_foreign_owner_refuses_and_retires_handles() {
     use std::os::unix::fs::MetadataExt;
     in_private_process("config::option_tests::config_read_foreign_owner_refuses_and_retires_handles", |_| {
@@ -632,6 +651,8 @@ fn peer_read_shared_write_acl_refuses_mutation_and_retries() {
         peer.options.insert("unrelated".into(), "preserved".into());
         peer.store(id).unwrap();
         let path = PeerConfig::path(id);
+        // Nobody else could reach it in a private directory.
+        fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o755)).unwrap();
         let acl = config_parent_acl(&path, 7);
         let original = fs::read(&path).unwrap();
         let before = fs::metadata(&path).unwrap();
@@ -2078,7 +2099,7 @@ fn peer_option_projection_preserves_source_and_normalizes_codecs() {
             let write_raw = raw.options.get(key).map(String::as_str);
             let before = peer_test_record_snapshot(&path);
             let expected = match input { Some("vp8") => "vp8", Some("vp9") => "vp9", _ => "auto" };
-            let full = PeerConfig::load(id);
+            let full = PeerConfig::load(id).unwrap();
             let full_value = full.options.get(key).map(String::as_str).unwrap_or_default();
             let view = PeerConfig::read_option(id, key).unwrap();
             let mut expected_full = raw.clone();
@@ -2105,7 +2126,7 @@ fn peer_option_projection_preserves_source_and_normalizes_codecs() {
         let missing_id = "192.0.2.92:21118";
         let missing_path = PeerConfig::path(missing_id);
         assert!(!missing_path.exists());
-        let missing_full = PeerConfig::load(missing_id).options[key].clone();
+        let missing_full = PeerConfig::load(missing_id).unwrap().options[key].clone();
         let missing_view = PeerConfig::read_option(missing_id, key).unwrap();
         let missing_preserved = !missing_path.exists()
             && peer_test_record_snapshot(&default_file) == default_before;
@@ -2183,7 +2204,7 @@ fn exercise_peer_schema_cases(id: &str, cases: &[(&str, &str)]) {
                 names.sort(); names
             };
             let original_names = names();
-            let loaded = PeerConfig::load_with_status(id);
+            let loaded = PeerConfig::load_path_with_status(PeerConfig::path(id));
             let checked = PeerConfig::load_for_write(id);
             let result = PeerConfig::set_option(id, "selected", "after".into());
             refused &= loaded.status == ConfigLoadStatus::Corrupt && checked.is_err() && result.is_err();
@@ -2257,7 +2278,7 @@ fn peer_schema_failure_precedes_credential_migration_and_global_loading() {
         let global_source = b"password = [private-invalid-global\n";
         fs::write(&path, source).unwrap();
         fs::write(&global, global_source).unwrap();
-        let loaded = PeerConfig::load_with_status(id);
+        let loaded = PeerConfig::load_path_with_status(PeerConfig::path(id));
         let corrupt = loaded.status == ConfigLoadStatus::Corrupt;
         let peer_preserved = fs::read(&path).map(|b| b == source).unwrap_or(false);
         let global_preserved = fs::read(&global).map(|b| b == global_source).unwrap_or(false);
@@ -2271,7 +2292,7 @@ fn peer_schema_healthy_sparse_and_normalized_values_keep_their_semantics() {
     in_private_process("config::option_tests::peer_schema_healthy_sparse_and_normalized_values_keep_their_semantics", |_| {
         let id = "peer-schema-valid";
         let path = PeerConfig::path(id);
-        assert_eq!(PeerConfig::load_with_status(id).status, ConfigLoadStatus::NotFound);
+        assert_eq!(PeerConfig::load_path_with_status(PeerConfig::path(id)).status, ConfigLoadStatus::NotFound);
         assert!(!path.exists());
         let mut peer = PeerConfig::default();
         peer.password_prs = b"fixture-schema-healthy-prs".to_vec();
@@ -3692,7 +3713,7 @@ fn peer_load_missing_does_not_initialize_controlled_config() {
         let id = "peer-load-missing-no-global";
         let path = PeerConfig::path(id);
         assert!(!path.exists());
-        let loaded = PeerConfig::load_with_status(id);
+        let loaded = PeerConfig::load_path_with_status(PeerConfig::path(id));
         let preserved = fs::read(&global).map(|bytes| bytes == source).unwrap_or(false);
         println!("OPTION_COMMIT_PEER_LOAD=observed kind=missing_global global_preserved={preserved} peer_absent={}", !path.exists());
         assert_eq!(loaded.status, ConfigLoadStatus::NotFound);
@@ -3711,7 +3732,7 @@ fn peer_load_corrupt_does_not_initialize_controlled_config() {
         let global = Config::file_("");
         let source = b"password = [private-peer-global\n";
         fs::write(&global, source).unwrap();
-        let loaded = PeerConfig::load_with_status(id);
+        let loaded = PeerConfig::load_path_with_status(PeerConfig::path(id));
         let preserved = fs::read(global).map(|bytes| bytes == source).unwrap_or(false);
         let peer_preserved = fs::read(path).map(|bytes| bytes == peer).unwrap_or(false);
         println!("OPTION_COMMIT_PEER_LOAD=observed kind=corrupt_global global_preserved={preserved} peer_preserved={peer_preserved}");
@@ -3728,7 +3749,7 @@ fn peer_load_utf8_is_corrupt_without_recovery() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let source = b"\xffprivate-peer-source";
         fs::write(&path, source).unwrap();
-        let loaded = PeerConfig::load_with_status(id);
+        let loaded = PeerConfig::load_path_with_status(PeerConfig::path(id));
         let preserved = fs::read(path).unwrap() == source;
         println!("OPTION_COMMIT_PEER_LOAD=observed kind=utf8_classification corrupt={} file_preserved={preserved}", loaded.status == ConfigLoadStatus::Corrupt);
         assert_eq!(loaded.status, ConfigLoadStatus::Corrupt);
@@ -3748,7 +3769,7 @@ fn peer_load_malformed_prs_refuses_without_defaulting_or_mutation() {
             let source = format!("password_prs = {value}\n[options]\nalias = 'preserved'\n");
             fs::write(&path, &source).unwrap();
             let before = fs::metadata(&path).unwrap();
-            let loaded = PeerConfig::load_with_status(id);
+            let loaded = PeerConfig::load_path_with_status(PeerConfig::path(id));
             let checked = PeerConfig::load_for_write(id);
             let first = PeerConfig::set_option(id, "alias", "requested".into());
             let repeated = PeerConfig::set_option(id, "alias", "requested".into());
@@ -3768,29 +3789,29 @@ fn peer_load_status_controls_preserve_missing_denied_and_directory() {
     in_private_process("config::option_tests::peer_load_status_controls_preserve_missing_denied_and_directory", |_| {
         let id = "peer-load-status-controls";
         let path = PeerConfig::path(id);
-        assert_eq!(PeerConfig::load_with_status(id).status, ConfigLoadStatus::NotFound);
+        assert_eq!(PeerConfig::load_path_with_status(PeerConfig::path(id)).status, ConfigLoadStatus::NotFound);
         assert!(PeerConfig::load_for_write(id).is_ok() && !path.exists());
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let source = b"password_prs = []\n[options]\nalias = 'preserved'\n";
         fs::write(&path, source).unwrap();
-        let loaded = PeerConfig::load_with_status(id);
+        let loaded = PeerConfig::load_path_with_status(PeerConfig::path(id));
         assert_eq!(loaded.status, ConfigLoadStatus::Loaded);
         assert_eq!(loaded.value.options.get("alias").map(String::as_str), Some("preserved"));
         assert_eq!(fs::read(&path).unwrap(), source);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
         let native = fs::read(&path).unwrap_err();
-        let denied = PeerConfig::load_with_status(id);
+        let denied = PeerConfig::load_path_with_status(PeerConfig::path(id));
         let refused = PeerConfig::load_for_write(id).is_err();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(native.kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(denied.status, ConfigLoadStatus::TransientError);
         assert!(refused && fs::read(&path).unwrap() == source);
-        assert_eq!(PeerConfig::load_with_status(id).status, ConfigLoadStatus::Loaded);
+        assert_eq!(PeerConfig::load_path_with_status(PeerConfig::path(id)).status, ConfigLoadStatus::Loaded);
         fs::remove_file(&path).unwrap();
         fs::create_dir(&path).unwrap();
         let child = path.join("preserved");
         fs::write(&child, source).unwrap();
-        assert_eq!(PeerConfig::load_with_status(id).status, ConfigLoadStatus::TransientError);
+        assert_eq!(PeerConfig::load_path_with_status(PeerConfig::path(id)).status, ConfigLoadStatus::TransientError);
         assert!(PeerConfig::load_for_write(id).is_err());
         assert_eq!(fs::read(child).unwrap(), source);
         println!("OPTION_COMMIT_PEER_LOAD=observed kind=controls missing_absent=true loaded_preserved=true denied_errno={} transient=true retry_loaded=true directory_preserved=true", native.raw_os_error().unwrap());
@@ -4796,7 +4817,7 @@ fn numeric_readback_matches_effective_peer_and_default_preferences() {
             let raw = PeerConfig::load_for_write(id).unwrap();
             let write_raw = raw.options.get(key).map(String::as_str);
             let before = peer_test_record_snapshot(&path);
-            let full = PeerConfig::load(id);
+            let full = PeerConfig::load(id).unwrap();
             let full_value = full.options.get(key).map(String::as_str);
             let view = PeerConfig::read_option(id, key).unwrap();
             let mut expected_full = raw.clone();
@@ -4825,7 +4846,7 @@ fn numeric_readback_matches_effective_peer_and_default_preferences() {
         let missing_id = "192.0.2.96:21118";
         let missing_path = PeerConfig::path(missing_id);
         assert!(!missing_path.exists());
-        let full = PeerConfig::load(missing_id).options[key].clone();
+        let full = PeerConfig::load(missing_id).unwrap().options[key].clone();
         let view = PeerConfig::read_option(missing_id, key).unwrap();
         let missing_preserved = !missing_path.exists()
             && peer_test_record_snapshot(&defaults) == defaults_before;
@@ -4907,7 +4928,7 @@ fn default_purge_is_retryable_and_returns_effective_normalized_values() {
                 let reloaded = loaded.get(key);
                 let inherited = PeerConfig::default().options[key].clone();
                 let missing_id = "192.0.2.90:21118";
-                let missing_peer = PeerConfig::load(missing_id).options[key].clone();
+                let missing_peer = PeerConfig::load(missing_id).unwrap().options[key].clone();
                 let raw_expected = match source {
                     "stored" if !input.is_empty() => Some(input),
                     "overwrite" => Some("vp8"),
@@ -5384,6 +5405,7 @@ fn local_source_seed(tag: &str) -> LocalConfig {
         fav: vec![format!("peer-{tag}")],
         options: [("selected".into(), tag.into()), ("unrelated".into(), format!("keep-{tag}"))].into(),
         ui_flutter: [("selected".into(), tag.into()), ("unrelated".into(), format!("keep-{tag}"))].into(),
+        ..Default::default()
     }
 }
 

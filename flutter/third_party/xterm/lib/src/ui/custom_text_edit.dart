@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:math';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -54,6 +57,17 @@ class CustomTextEdit extends StatefulWidget {
 class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
   TextInputConnection? _connection;
 
+  // The system keeps what is typed in a text field of its own and reports the whole text after each
+  // change. This is the part of it that the terminal has already.
+  String _sent = '';
+
+  // Emptying that field is an order that takes effect later, and letters can come before. So it waits
+  // for a pause, which also leaves input methods alone. While an order is on its way, the field holds
+  // either what was sent or nothing.
+  static const _pause = Duration(milliseconds: 100);
+  Timer? _emptyTimer;
+  Object? _emptyOrder;
+
   @override
   void initState() {
     widget.focusNode.addListener(_onFocusChange);
@@ -109,11 +123,6 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
     if (hasInputConnection) {
       _connection?.close();
     }
-  }
-
-  void setEditingState(TextEditingValue value) {
-    _currentEditingState = value;
-    _connection?.setEditingState(value);
   }
 
   void setEditableRect(Rect rect, Rect caretRect) {
@@ -174,11 +183,14 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
 
       // setEditableRect(Rect.zero, Rect.zero);
 
+      _forgetOrder();
+      _fieldIsEmpty();
       _connection!.setEditingState(_initEditingState);
     }
   }
 
   void _closeInputConnectionIfNeeded() {
+    _forgetOrder();
     if (_connection != null && _connection!.attached) {
       _connection!.close();
       _connection = null;
@@ -209,33 +221,85 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
 
   @override
   void updateEditingValue(TextEditingValue value) {
+    _emptyTimer?.cancel();
+    final text = value.text;
+    if (_emptyOrder != null &&
+        _difference(_initEditingState.text, text) <= _difference(_sent, text)) {
+      _forgetOrder();
+      _fieldIsEmpty();
+    }
     _currentEditingState = value;
 
-    // Get input after composing is done
-    if (!_currentEditingState.composing.isCollapsed) {
-      final text = _currentEditingState.text;
-      final composingText = _currentEditingState.composing.textInside(text);
-      widget.onComposing(composingText);
-      return;
-    }
-
-    widget.onComposing(null);
-
-    if (_currentEditingState.text.length < _initEditingState.text.length) {
-      widget.onDelete();
+    final composing = value.composing;
+    if (composing.isCollapsed) {
+      widget.onComposing(null);
+      _send(text);
+      if (text != _initEditingState.text && _emptyOrder == null) {
+        // A keyboard that finds nothing to delete does not report Backspace any more.
+        if (text.length < _initEditingState.text.length) {
+          _emptyField();
+        } else {
+          _emptyTimer = Timer(_pause, _emptyField);
+        }
+      }
     } else {
-      final textDelta = _currentEditingState.text.substring(
-        _initEditingState.text.length,
-      );
-
-      widget.onInsert(textDelta);
+      widget.onComposing(composing.textInside(text));
+      final finished = composing.textBefore(text);
+      if (finished.startsWith(_sent)) _send(finished);
     }
+  }
 
-    // Reset editing state if composing is done
-    if (_currentEditingState.composing.isCollapsed &&
-        _currentEditingState.text != _initEditingState.text) {
-      _connection!.setEditingState(_initEditingState);
+  /// Turns what the terminal has into [text], as a person would at the end of a line.
+  void _send(String text) {
+    final same = _commonLength(_sent, text);
+    final deleted = _sent.substring(same).characters.length;
+    _sent = text;
+    for (var i = 0; i < deleted; i++) {
+      widget.onDelete();
     }
+    if (same < text.length) widget.onInsert(text.substring(same));
+  }
+
+  static int _commonLength(String a, String b) {
+    var length = 0;
+    while (length < min(a.length, b.length) &&
+        a.codeUnitAt(length) == b.codeUnitAt(length)) {
+      length++;
+    }
+    // Both halves of a character belong together.
+    if (length > 0 && a.codeUnitAt(length - 1) & 0xFC00 == 0xD800) length--;
+    return length;
+  }
+
+  /// How much was typed and deleted if the field held [from] before. It was something, because the
+  /// system reports changes.
+  static int _difference(String from, String to) => from == to
+      ? from.length + to.length + 1
+      : from.length + to.length - 2 * _commonLength(from, to);
+
+  Future<void> _emptyField() async {
+    if (!hasInputConnection) return;
+    final order = _emptyOrder = Object();
+    try {
+      // TextInputConnection.setEditingState sends the same, but does not tell when it was done.
+      await SystemChannels.textInput.invokeMethod<void>(
+          'TextInput.setEditingState', _initEditingState.toJSON());
+      if (identical(order, _emptyOrder)) _fieldIsEmpty();
+    } catch (e) {
+      debugPrint('The text field was not emptied: $e');
+    } finally {
+      if (identical(order, _emptyOrder)) _emptyOrder = null;
+    }
+  }
+
+  void _fieldIsEmpty() {
+    _currentEditingState = _initEditingState;
+    _sent = _initEditingState.text;
+  }
+
+  void _forgetOrder() {
+    _emptyTimer?.cancel();
+    _emptyOrder = null;
   }
 
   @override

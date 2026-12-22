@@ -639,5 +639,13 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("chat-history-limited-tip", "חלק מהיסטוריית הצ'אט אינו מוצג עוד."),
         ("Password change was denied.", ""),
         ("The password change could not be confirmed. It may have been applied.", ""),
+        ("This password is easy to guess.", "קל לנחש את הסיסמה הזאת."),
+        ("It consists of common words and a few characters, which strangers try first.", "היא מורכבת ממילים נפוצות ומכמה תווים, וזרים מנסים אותן קודם."),
+        ("Rows of keys, counted or repeated characters and dates are easy to guess.", "קל לנחש רצפי מקשים, תווים עוקבים או חוזרים ותאריכים."),
+        ("The name of the computer or of its user is easy to guess.", "קל לנחש את שם המחשב או את שם המשתמש שלו."),
+        ("It is too short.", "היא קצרה מדי."),
+        ("Suggest a good password", "הצעת סיסמה טובה"),
+        ("Keep it now. It is not shown again.", "יש לשמור אותה עכשיו. היא לא תוצג שוב."),
+        ("The password of this computer is one of the first that strangers try. Please choose another one.", "הסיסמה של המחשב הזה היא מהראשונות שזרים מנסים. נא לבחור סיסמה אחרת."),
     ].iter().cloned().collect();
 }

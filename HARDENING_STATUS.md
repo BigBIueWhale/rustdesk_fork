@@ -211,8 +211,10 @@ sessions take no keys.
 - When a folder is copied, what cannot be pasted is left out, and the rest arrives. The viewer says on pasting how many files
   and folders it is, and names the first. Links follow the same rule as in a file transfer. (tested on Linux; the list on
   Windows has the same code, but has not been run there)
+
+**Open.**
+
 - Pictures above 32 MiB, large texts and thousands of files between Windows and Linux: never used.
-- Nobody is told what was left out of a copied folder; only the log says it.
 - A path of more than 259 characters inside of a copied folder cannot be pasted; it is left out and named. The format of the
   list is that of Windows and has no more room. The file transfer has no such limit.
 - **First: a controlled phone does not send its own clipboard.** Android shows it only to the app in front. A way that needs

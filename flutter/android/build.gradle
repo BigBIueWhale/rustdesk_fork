@@ -2,11 +2,6 @@ allprojects {
     repositories {
         google()
         mavenCentral()
-        // JitPack builds from any GitHub repository on demand. It may serve this module only.
-        exclusiveContent {
-            forRepository { maven { url 'https://jitpack.io' } }
-            filter { includeModule 'com.github.getActivity', 'XXPermissions' }
-        }
         // Flutter's Gradle plugin adds this repository to every project. It may serve the engine only.
         withType(MavenArtifactRepository).configureEach { repository ->
             if (repository.url.path.endsWith('/download.flutter.io')) {

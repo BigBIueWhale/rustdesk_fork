@@ -3520,17 +3520,6 @@
             <sha256 value="2f6ad7b0aa7f2d6bc9c4c296fcd3be6dc7436e349b9a9d42e1ef7541fc4520cf" origin="Maven Central SHA-1, signature 6214760097DC5CFAD0175AC2C9FBAA83A8753994"/>
          </artifact>
       </component>
-      <component group="com.github.getActivity" name="XXPermissions" version="18.5">
-         <artifact name="XXPermissions-18.5.aar">
-            <sha256 value="9fa58a47c7362e467a475d716bbd4111dc23d6c50fffffc478c11b74bbe881f5" origin="JitPack SHA-1, SHA-256 of identical bytes there and at Tencent's mirror"/>
-         </artifact>
-         <artifact name="XXPermissions-18.5.module">
-            <sha256 value="eeb4e1f830692dc7ba080342d1cae27d5358235b1590f26e49eb653783e44a24" origin="JitPack SHA-1, SHA-256 of identical bytes there and at Tencent's mirror"/>
-         </artifact>
-         <artifact name="XXPermissions-18.5.pom">
-            <sha256 value="a8d26a9c926711ee49b48b37199befc3c566b7b6fe78273718d31e7027e60e18" origin="JitPack SHA-1, SHA-256 of identical bytes there and at Tencent's mirror"/>
-         </artifact>
-      </component>
       <component group="com.github.gundy" name="semver4j" version="0.16.4">
          <artifact name="semver4j-0.16.4-nodeps.jar">
             <sha256 value="3f59eca516374ccd4fd3551625bf50f8a4b191f700508f7ce4866460a6128af0" origin="Maven Central SHA-1, signature 55E770230E69CC6DE143FB5B62C82E50836EB3EE"/>

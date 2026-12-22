@@ -39,7 +39,7 @@ fn install_android_deps() {
 }
 
 // R-B10: the offline-build network canary. The fork's release artifacts are compiled in a
-// network-isolated container (`--network=none`, build-debian.sh / build-android.sh /
+// network-isolated container (scripts/build, or `--network=none` in /
 // build-windows-vm.sh) so "no fetch at compile time" is a PROVEN property, not a trusted one.
 // This makes the proof ACTIVE: when the offline compile stage sets RUSTDESK_CANARY_OFFLINE=1,
 // attempt a short outbound TCP connect to a couple of literal anycast IPs (no DNS needed). A

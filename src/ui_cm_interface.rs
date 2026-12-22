@@ -770,6 +770,10 @@ fn cm_message_is_admissible_before_login(data: &Data) -> bool {
         Data::Login { .. } | Data::Close | Data::Disconnected => true,
         #[cfg(target_os = "windows")]
         Data::AuthorizedClipboardNonFile { .. } => true,
+        // The options of a login are applied before the login is announced here. This one only sets
+        // a switch of this pipe connection, which does nothing without a valid login.
+        #[cfg(target_os = "windows")]
+        Data::ClipboardFileEnabled(_) => true,
         _ => false,
     }
 }
@@ -2111,18 +2115,6 @@ pub async fn start_ipc<T: InvokeUiCM>(cm: ConnectionManager<T>) {
                         stream.set_max_packet_length(ipc::CM_IPC_MAX_FRAME_BYTES);
                         if !ipc::authorize_cm_ipc_connection(&stream) {
                             log::warn!("Rejected unauthorized _cm IPC peer");
-                            continue;
-                        }
-                        #[cfg(any(
-                            target_os = "linux",
-                            target_os = "macos",
-                            target_os = "windows"
-                        ))]
-                        if let Err(err) = ipc::answer_cm_endpoint_challenge(&mut stream).await {
-                            log::warn!(
-                                "Rejected _cm IPC peer without launch-bound endpoint proof: {}",
-                                err
-                            );
                             continue;
                         }
                         tokio::spawn(ipc_task(stream, cm.clone()));
@@ -3955,6 +3947,9 @@ mod tests {
             #[cfg(target_os = "windows")]
             file_transfer_enabled_peer: false,
         };
+        // A server applies the options of a login before it announces the login.
+        #[cfg(target_os = "windows")]
+        peer.send(&Data::ClipboardFileEnabled(true)).await.unwrap();
         peer.send(&cm_test_login_with_conn_type(id, conn_type))
             .await
             .unwrap();

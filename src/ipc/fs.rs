@@ -744,21 +744,16 @@ pub(crate) async fn probe_existing_listener(postfix: &str) -> ResultType<bool> {
             if expected_arg != "--cm" && expected_arg != "--cm-no-ui" {
                 return Ok(false);
             }
-            let expected_launch_token =
-                std::env::var(crate::common::CM_LAUNCH_TOKEN_ENV).unwrap_or_default();
             let expected_launch_parent = std::env::var(crate::common::CM_LAUNCH_PARENT_ENV)
                 .ok()
                 .and_then(|value| value.parse::<u32>().ok())
                 .unwrap_or(0);
-            if authenticate_cm_endpoint(&stream, current_euid(), expected_launch_parent).is_err() {
-                return Ok(false);
-            }
-            return Ok(super::authenticate_cm_endpoint_launch_proof(
-                &mut stream,
-                &expected_launch_token,
+            return Ok(authenticate_cm_endpoint(
+                &stream,
+                current_euid(),
+                expected_launch_parent,
                 &expected_arg,
             )
-            .await
             .is_ok());
         }
         if postfix == "_pa" {

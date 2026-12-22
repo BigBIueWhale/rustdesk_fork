@@ -715,11 +715,6 @@ lazy_static::lazy_static! {
     static ref CM_PEER_IDENTITIES: Mutex<CmPeerIdentityRegistry> = Default::default();
 }
 
-#[cfg(target_os = "linux")]
-lazy_static::lazy_static! {
-    static ref CM_LAUNCH_TOKEN: String = crate::encode64(hbb_common::rand::random::<[u8; 32]>());
-}
-
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 trait CmOwnedProcess: Send {
     type Identity: Copy + Eq + fmt::Debug;
@@ -731,7 +726,6 @@ trait CmOwnedProcess: Send {
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 struct CmProcessGeneration<P: CmOwnedProcess> {
     role: &'static str,
-    launch_token: String,
     identity: P::Identity,
     process: StdMutex<P>,
 }
@@ -765,7 +759,7 @@ fn lease_or_launch_cm_process<P, F>(
 ) -> ResultType<Arc<CmProcessGeneration<P>>>
 where
     P: CmOwnedProcess,
-    F: FnOnce(&str) -> ResultType<P>,
+    F: FnOnce() -> ResultType<P>,
 {
     let mut state = state
         .lock()
@@ -793,11 +787,9 @@ where
         state.take();
     }
 
-    let launch_token = crate::encode64(hbb_common::rand::random::<[u8; 32]>());
-    let process = launch(&launch_token)?;
+    let process = launch()?;
     let generation = Arc::new(CmProcessGeneration {
         role,
-        launch_token,
         identity: process.identity(),
         process: StdMutex::new(process),
     });
@@ -5032,7 +5024,7 @@ mod cm_process_generation_tests {
         let state = StdMutex::new(None);
         let launches = AtomicUsize::new(0);
         let reaps = Arc::new(AtomicUsize::new(0));
-        let launch = |_: &str| {
+        let launch = || {
             let identity = launches.fetch_add(1, Ordering::SeqCst) as u64 + 1;
             Ok(FakeCmProcess {
                 identity,
@@ -5066,7 +5058,7 @@ mod cm_process_generation_tests {
     fn failed_authentication_retires_only_the_unshared_exited_generation() {
         let state = StdMutex::new(None);
         let reaps = Arc::new(AtomicUsize::new(0));
-        let generation = lease_or_launch_cm_process(&state, "--cm", |_| {
+        let generation = lease_or_launch_cm_process(&state, "--cm", || {
             Ok(FakeCmProcess {
                 identity: 7,
                 exited: true,
@@ -5104,7 +5096,7 @@ mod cm_process_generation_tests {
                 let start = start.clone();
                 workers.push(scope.spawn(move || {
                     start.wait();
-                    lease_or_launch_cm_process(&state, "--cm", |_| {
+                    lease_or_launch_cm_process(&state, "--cm", || {
                         let identity = launches.fetch_add(1, Ordering::SeqCst) as u64 + 1;
                         Ok(FakeCmProcess {
                             identity,
@@ -5130,7 +5122,7 @@ mod cm_process_generation_tests {
         let state = StdMutex::new(None);
         let launches = AtomicUsize::new(0);
         let reaps = Arc::new(AtomicUsize::new(0));
-        let generation = lease_or_launch_cm_process(&state, "--cm", |_| {
+        let generation = lease_or_launch_cm_process(&state, "--cm", || {
             launches.fetch_add(1, Ordering::SeqCst);
             Ok(FakeCmProcess {
                 identity: 11,
@@ -5142,7 +5134,7 @@ mod cm_process_generation_tests {
         .unwrap();
         drop(generation);
 
-        assert!(lease_or_launch_cm_process(&state, "--cm", |_| {
+        assert!(lease_or_launch_cm_process(&state, "--cm", || {
             launches.fetch_add(1, Ordering::SeqCst);
             Ok(FakeCmProcess {
                 identity: 12,
@@ -13791,28 +13783,20 @@ mod cm_startup_lifecycle_tests {
     }
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) fn cm_launch_token() -> &'static str {
-    &CM_LAUNCH_TOKEN
-}
-
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn cm_launch_env(launch_token: &str) -> Vec<(&'static str, String)> {
-    vec![
-        (crate::common::CM_LAUNCH_TOKEN_ENV, launch_token.to_owned()),
-        (
-            crate::common::CM_LAUNCH_PARENT_ENV,
-            std::process::id().to_string(),
-        ),
-    ]
+fn cm_launch_env() -> [(&'static str, String); 1] {
+    [(
+        crate::common::CM_LAUNCH_PARENT_ENV,
+        std::process::id().to_string(),
+    )]
 }
 
 #[cfg(target_os = "macos")]
 fn lease_or_launch_platform_cm(
     expected_role: &'static str,
 ) -> ResultType<Arc<CmProcessGeneration<PlatformCmProcess>>> {
-    lease_or_launch_cm_process(&OWNED_CM_PROCESS, expected_role, |launch_token| {
-        let child = crate::run_me_with_env(vec![expected_role], cm_launch_env(launch_token))?;
+    lease_or_launch_cm_process(&OWNED_CM_PROCESS, expected_role, || {
+        let child = crate::run_me_with_env(vec![expected_role], cm_launch_env())?;
         Ok(MacosCmProcess(child))
     })
 }
@@ -13824,16 +13808,16 @@ fn lease_or_launch_platform_cm(
     if expected_role != "--cm" {
         bail!("unsupported Windows connection-manager role {expected_role}");
     }
-    lease_or_launch_cm_process(&OWNED_CM_PROCESS, expected_role, |launch_token| {
-        crate::platform::run_connection_manager_user_helper(launch_token)
+    lease_or_launch_cm_process(&OWNED_CM_PROCESS, expected_role, || {
+        crate::platform::run_connection_manager_user_helper()
     })
 }
 
 #[cfg(all(target_os = "windows", feature = "windows-cm-lifecycle-probe"))]
 pub fn windows_cm_lifecycle_probe_lease(
-) -> ResultType<(crate::ipc::WindowsProcessIdentityKey, String)> {
+) -> ResultType<crate::ipc::WindowsProcessIdentityKey> {
     let generation = lease_or_launch_platform_cm("--cm")?;
-    Ok((generation.identity, generation.launch_token.clone()))
+    Ok(generation.identity)
 }
 
 #[cfg(target_os = "linux")]
@@ -13845,10 +13829,9 @@ async fn connect_authenticated_cm(
     ipc::ConnectionTmpl<parity_tokio_ipc::ConnectionClient>,
     crate::ipc::LinuxProcessIdentity,
 )> {
-    let mut stream = crate::ipc::connect_for_uid(ms_timeout, uid, "_cm").await?;
-    let identity = crate::ipc::authenticate_cm_endpoint(&stream, uid, std::process::id())?;
-    crate::ipc::authenticate_cm_endpoint_launch_proof(&mut stream, cm_launch_token(), expected_arg)
-        .await?;
+    let stream = crate::ipc::connect_for_uid(ms_timeout, uid, "_cm").await?;
+    let identity =
+        crate::ipc::authenticate_cm_endpoint(&stream, uid, std::process::id(), expected_arg)?;
     Ok((stream, identity))
 }
 
@@ -13858,14 +13841,8 @@ async fn connect_authenticated_cm_inner(
     expected_arg: &'static str,
 ) -> ResultType<ipc::ConnectionTmpl<parity_tokio_ipc::ConnectionClient>> {
     let generation = lease_existing_cm_process(&OWNED_CM_PROCESS, expected_arg)?;
-    let mut stream = crate::ipc::connect(ms_timeout, "_cm").await?;
+    let stream = crate::ipc::connect(ms_timeout, "_cm").await?;
     crate::ipc::authenticate_macos_cm_endpoint(&stream, expected_arg, generation.identity)?;
-    crate::ipc::authenticate_cm_endpoint_launch_proof(
-        &mut stream,
-        &generation.launch_token,
-        expected_arg,
-    )
-    .await?;
     Ok(stream)
 }
 
@@ -13878,7 +13855,6 @@ async fn connect_authenticated_cm_inner(
     crate::ipc::connect_authenticated_windows_cm(
         ms_timeout,
         expected_arg,
-        &generation.launch_token,
         generation.identity,
     )
     .await
@@ -14073,7 +14049,7 @@ async fn start_ipc(
                 #[cfg(target_os = "linux")]
                 let child = crate::common::run_me_with_env_and_parent_death(
                     args,
-                    cm_launch_env(cm_launch_token()),
+                    cm_launch_env(),
                 )?;
                 #[cfg(target_os = "linux")]
                 super::CHILD_PROCESS.lock().unwrap().push(child);

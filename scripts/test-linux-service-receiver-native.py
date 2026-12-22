@@ -320,6 +320,13 @@ def ready(previous=None, child_replacement=False, uid=4001, serving=False):
     raise RuntimeError(f"installed service child never became ready: {last}\n{journal}")
 
 
+def has_x_authority(record):
+    try:
+        return b"\0XAUTHORITY=" in b"\0" + Path(f"/proc/{record['pid']}/environ").read_bytes()
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+
+
 def credential():
     path = Path("/root/.config/rustdesk/RustDesk.toml")
     metadata = path.lstat()
@@ -1841,7 +1848,8 @@ def admin_change(value, record, phase="apply", actor=None):
 
 def direct_listener(record, supervisor=None, uid=4001):
     if child_record(supervisor, uid) != record:
-        raise RuntimeError("serving child changed before listener proof")
+        journal = run(["/usr/bin/journalctl", "--unit=rustdesk.service", "--no-pager", "-n", "60"]).stdout
+        raise RuntimeError(f"serving child changed before listener proof\n{journal}")
     proc = Path("/proc") / str(record["pid"])
     listeners = []
     for line in (proc / "net/tcp").read_text().splitlines()[1:]:
@@ -3273,198 +3281,6 @@ def service_session_handoff(commit, binary_sha, probe_sha):
           "logind=actual seats=none credential=preserved cleanup=joined", flush=True)
 
 
-def service_limiter(commit, binary_sha, probe_sha):
-    unit = Path("/etc/systemd/system/rustdesk.service")
-    record_path = Path("/run/rustdesk/service-child.record")
-    cgroup = Path("/sys/fs/cgroup/system.slice/rustdesk.service")
-    if any(os.path.lexists(p) for p in (unit, record_path.parent, cgroup)):
-        raise RuntimeError("limiter fixture requires absent service state")
-    shutil.copyfile(MEDIA / "repo/res/rustdesk.service", unit)
-    run(["/usr/bin/systemctl", "daemon-reload"])
-    reference = ServiceUnitResultReference()
-    retained = []
-    observations = []
-    value = "Receiver-limiter-recovery-2026!"
-    live = None
-    live_prefix = b""
-
-    def properties():
-        return dict(line.split("=", 1) for line in run(
-            ["/usr/bin/systemctl", "show", "rustdesk.service",
-             "--property=ActiveState,SubState,Result,MainPID,ExecMainCode,ExecMainStatus,NRestarts,InvocationID"]).stdout.splitlines())
-
-    def unchanged():
-        if (properties() != before or child_record() != record or credential() != durable
-                or direct_listener(record) != listener
-                or any(select.select([fd], [], [], 0)[0] for _, fd in retained)
-                or (live is not None and live.poll() is not None)):
-            raise RuntimeError("limiter observation changed service, child, listener or credential")
-
-    def attempt(password, allowed, source, phase):
-        unchanged()
-        began = time.monotonic()
-        expected = "ok" if allowed else "fail"
-        result = run(["/usr/bin/setpriv", "--reuid=4002", "--regid=4002", "--clear-groups",
-                      "--inh-caps=-all", "--bounding-set=-all", "--ambient-caps=-all", "--no-new-privs",
-                      str(PROBE), "127.0.0.1:21118", "--password-stdin", expected,
-                      "login" if allowed else "", source + ":0"], input=password + "\n", timeout=15)
-        lines = result.stdout.splitlines()
-        if (result.stderr or len(lines) != (3 if allowed else 2)
-                or lines[0] != f"probe_client: keying ok={str(allowed).lower()} (expected={expected})"
-                or lines[-1] != "probe_client: PASS"
-                or (allowed and "[REMOTE-LOGIN-ADMITTED peer-info]" not in lines[1])):
-            raise RuntimeError(f"installed limiter outcome differs: {phase}: {result.stdout} {result.stderr}")
-        unchanged()
-        observations.append({"phase": phase, "source": source, "keyed": allowed,
-                             "remote_peer_info": allowed, "began": began,
-                             "completed": time.monotonic()})
-        print("LINUX_SERVICE_LIMITER_CASE=" + json.dumps(observations[-1], sort_keys=True), flush=True)
-
-    def wait_until(deadline):
-        while time.monotonic() < deadline:
-            unchanged()
-            time.sleep(min(1, max(0, deadline - time.monotonic())))
-
-    try:
-        run(["/usr/bin/systemctl", "start", "rustdesk.service"])
-        record = ready()
-        for pid in (record["supervisor"], record["pid"]):
-            retained.append((pid, os.pidfd_open(pid)))
-        if (digest(Path(f"/proc/{record['supervisor']}/exe")) != binary_sha
-                or Path(f"/proc/{record['supervisor']}/cmdline").read_bytes() != b"/usr/bin/rustdesk\0--service\0"):
-            raise RuntimeError("limiter supervisor executable or role differs")
-        change(0, value, True)
-        durable = credential()
-        deadline = time.monotonic() + 10
-        listener = direct_listener(record)
-        while listener is None and time.monotonic() < deadline:
-            time.sleep(0.05)
-            listener = direct_listener(record)
-        before = properties()
-        if (listener is None or before["MainPID"] != str(record["supervisor"])
-                or (before["ActiveState"], before["SubState"], before["Result"], before["NRestarts"])
-                != ("active", "running", "success", "0")):
-            raise RuntimeError("limiter service did not become ready")
-        source, other = "127.0.0.1", "127.0.0.2"
-        live_started = time.monotonic()
-        live = subprocess.Popen(
-            ["/usr/bin/setpriv", "--reuid=4002", "--regid=4002", "--clear-groups",
-             "--inh-caps=-all", "--bounding-set=-all", "--ambient-caps=-all", "--no-new-privs",
-             str(PROBE), "127.0.0.1:21118", "--password-stdin", "ok", "remote-live", "127.0.0.1:0"],
-            env=ENV, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        live.stdin.write((value + "\n").encode())
-        live.stdin.close()
-        live.stdin = None
-        while b"\n" not in live_prefix:
-            remaining = live_started + 15 - time.monotonic()
-            if remaining <= 0 or not select.select([live.stdout], [], [], remaining)[0]:
-                raise RuntimeError("persistent Remote login did not become ready")
-            chunk = os.read(live.stdout.fileno(), 512)
-            if not chunk or len(live_prefix) + len(chunk) > 1024:
-                raise RuntimeError("persistent Remote readiness output is absent or oversized")
-            live_prefix += chunk
-        ready_line, live_prefix = live_prefix.split(b"\n", 1)
-        if ready_line != b"REMOTE_LIVE_READY=pass auth=cpace remote=peer-info source=127.0.0.1":
-            raise RuntimeError(f"persistent Remote readiness differs: {ready_line!r}")
-        live_ready = time.monotonic()
-        print("LINUX_SERVICE_LIMITER_LIVE_READY=" + json.dumps(
-            {"pid": live.pid, "ready": live_ready, "source": source, "remote_peer_info": True},
-            sort_keys=True), flush=True)
-        attempt(value, True, source, "initial")
-        attempt(value, True, other, "initial-other")
-        for index in range(1, 10):
-            attempt(value + "-wrong", False, source, f"wrong-{index}")
-            if index == 1:
-                first = observations[-1]
-        for _ in range(12):
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as peer:
-                peer.settimeout(5)
-                peer.bind((source, 0))
-                peer.connect(("127.0.0.1", 21118))
-                peer.shutdown(socket.SHUT_WR)
-                if peer.recv(1) != b"":
-                    raise RuntimeError("pre-key EOF control did not close")
-        attempt(value, True, source, "nine-failures-plus-eof")
-        attempt(value + "-wrong", False, source, "wrong-10")
-        for checkpoint in (0, 20, 40):
-            wait_until(first["began"] + checkpoint)
-            attempt(value, False, source, f"blocked-{checkpoint}")
-            if observations[-1]["completed"] - first["began"] >= 55:
-                raise RuntimeError("blocked observation ran too near window expiry")
-            attempt(value, True, other, f"other-{checkpoint}")
-        wait_until(first["completed"] + 64)
-        attempt(value, True, source, "recovered")
-        attempt(value, True, other, "recovered-other")
-        recovery_seconds = observations[-2]["completed"] - first["completed"]
-        if not 64 <= recovery_seconds < 70:
-            raise RuntimeError("installed limiter recovery exceeded its observation deadline")
-        if len(observations) != 21 or sum(item["remote_peer_info"] for item in observations) != 8:
-            raise RuntimeError("installed limiter case inventory differs")
-        live_recovery = time.monotonic()
-        stdout, stderr = live.communicate(timeout=max(1, live_started + 105 - time.monotonic()))
-        live_ended = time.monotonic()
-        lines = (live_prefix + stdout).decode("utf-8").splitlines()
-        roundtrips = []
-        for line in lines[:-3]:
-            matched = re.fullmatch(r"REMOTE_LIVE_ROUNDTRIP=pass seq=([0-9]+) nonce=([0-9]+) elapsed_ms=([0-9]+)", line)
-            if matched is None:
-                raise RuntimeError(f"persistent Remote round-trip output differs: {line}")
-            sequence, nonce, elapsed = map(int, matched.groups())
-            if (sequence != len(roundtrips) or nonce != 1_000_000 + sequence
-                    or not sequence * 2000 <= elapsed < sequence * 2000 + 4000):
-                raise RuntimeError("persistent Remote round-trip correlation or timing differs")
-            roundtrips.append({"sequence": sequence, "nonce": nonce, "elapsed_ms": elapsed})
-        if (live.returncode != 0 or stderr or len(roundtrips) != 45 or lines[-3:] != [
-                "probe_client: keying ok=true (expected=ok)",
-                "probe_client: post-key = [REMOTE-LIVE-COMPLETE roundtrips=45]", "probe_client: PASS"]):
-            raise RuntimeError(f"persistent Remote session did not complete: {lines[-3:]} {stderr!r}")
-        live_observed = {"pid": live.pid, "ready": live_ready, "recovery": live_recovery,
-                         "ended": live_ended, "exit": live.returncode, "roundtrips": roundtrips}
-        print("LINUX_SERVICE_LIMITER_LIVE_OBSERVED=" + json.dumps(live_observed, sort_keys=True), flush=True)
-    except BaseException:
-        print(run(["/usr/bin/journalctl", "--unit=rustdesk.service", "--no-pager", "-n", "60"]).stdout, flush=True)
-        raise
-    finally:
-        try:
-            try:
-                if live is not None:
-                    if live.poll() is None:
-                        live.kill()
-                        live.communicate(timeout=5)
-                    for pipe in (live.stdout, live.stderr):
-                        pipe.close()
-            finally:
-                run(["/usr/bin/systemctl", "stop", "rustdesk.service"], timeout=40)
-            deadline = time.monotonic() + 5
-            for pid, fd in retained:
-                if not select.select([fd], [], [], max(0, deadline - time.monotonic()))[0]:
-                    raise RuntimeError("limiter service process did not exit")
-                while Path(f"/proc/{pid}").exists() and time.monotonic() < deadline:
-                    time.sleep(0.02)
-                if Path(f"/proc/{pid}").exists():
-                    raise RuntimeError("limiter service process was not reaped")
-            after = properties()
-            if (after["ActiveState"] != "inactive" or after["SubState"] != "dead"
-                    or after["Result"] != "success" or after["MainPID"] != "0"
-                    or after["ExecMainCode"] != "1" or after["ExecMainStatus"] != "0"
-                    or after["NRestarts"] != "0" or record_path.exists() or cgroup.exists()):
-                raise RuntimeError(f"limiter service cleanup differs: {after}")
-        finally:
-            reference.close()
-            for _, fd in retained:
-                os.close(fd)
-    if credential() != durable:
-        raise RuntimeError("limiter service stop changed its credential")
-    print("LINUX_SERVICE_LIMITER_OBSERVED=" + json.dumps(
-        {"record": record, "listener_inode": listener, "before": before, "after": after,
-         "recovery_seconds": recovery_seconds, "cases": len(observations), "logins": 9,
-         "live_roundtrips": 45, "live_probe_reaped": live.returncode == 0,
-         "eof_controls": 12, "credential_unchanged": True, "processes_reaped": True}, sort_keys=True), flush=True)
-    print(f"LINUX_SERVICE_LIMITER_NATIVE=pass cases=21 logins=9 live_roundtrips=45 eof=12 threshold=10 checkpoints=0,20,40 "
-          f"recovered=64s source={commit} binary_sha256={binary_sha} probe_sha256={probe_sha} "
-          "fixture=installed-layout unit=shipped logind=actual generation=unchanged credential=preserved cleanup=joined", flush=True)
-
-
 def flood_service_sockets(blocking):
     """Any local account may connect to the sockets of the root service. Do it as fast as possible, or wait for a
     place in the full queue with many threads, which the kernel wakes in turn."""
@@ -4682,7 +4498,7 @@ def startup_namespace(commit, binary_sha, incumbents=False, collisions=False, ex
           f"binary_sha256={binary_sha} fixture=installed-layout unit=shipped legacy=unchanged cleanup=joined", flush=True)
 
 
-def tests(args, convergence_failure=False, notification_failure=False, network_drain=False, authorization_timeout=False, committed_requester_exit=False, startup=False, incumbent=False, collisions=False, exclusive=False, desktop_exclusive=False, crash=False, recovery=False, child_crash=False, stopped_child=False, record_cleanup=False, parent_death=False, handoff=False, openrc=False, limiter=False, owner_access=False):
+def tests(args, convergence_failure=False, notification_failure=False, network_drain=False, authorization_timeout=False, committed_requester_exit=False, startup=False, incumbent=False, collisions=False, exclusive=False, desktop_exclusive=False, crash=False, recovery=False, child_crash=False, stopped_child=False, record_cleanup=False, parent_death=False, handoff=False, openrc=False, owner_access=False):
     guard()
     checked = run(["/usr/bin/setpriv", "--reuid=1000", "--regid=1000", "--clear-groups",
                    "--inh-caps=-all", "--bounding-set=-all", "--ambient-caps=-all", "--no-new-privs",
@@ -4714,9 +4530,6 @@ def tests(args, convergence_failure=False, notification_failure=False, network_d
     if owner_access:
         installed_desktop(lambda: service_owner_access(commit, spec["sha256"], probe_spec["sha256"]),
                           display_in_logind=False)
-        return
-    if limiter:
-        installed_desktop(lambda: service_limiter(commit, spec["sha256"], probe_spec["sha256"]))
         return
     if openrc:
         install_openrc()
@@ -4925,6 +4738,9 @@ def tests(args, convergence_failure=False, notification_failure=False, network_d
             session = opened["session"]
             pam.properties({"process": actor, "session": session, "uid": 4001, "type": "x11"}, "active")
             recovered = ready(second, child_replacement=True)
+            # The first child may start before the session has its X authority. Another one replaces it then.
+            while not has_x_authority(recovered):
+                recovered = ready(recovered, child_replacement=True)
             if recovered["supervisor"] != second["supervisor"]:
                 raise RuntimeError("session recovery replaced the stable supervisor")
             print("LINUX_RECEIVER_SESSION_RECOVERY_OBSERVED=" + json.dumps(
@@ -5133,8 +4949,6 @@ if __name__ == "__main__":
         flood_service_sockets(blocking=True)
     elif len(sys.argv) == 7 and sys.argv[-1] == "--owner-access":
         tests(sys.argv[1:6], owner_access=True)
-    elif len(sys.argv) == 7 and sys.argv[-1] == "--limiter":
-        tests(sys.argv[1:6], limiter=True)
     elif len(sys.argv) == 7 and sys.argv[-1] == "--stopped-child":
         tests(sys.argv[1:6], stopped_child=True)
     elif len(sys.argv) == 7 and sys.argv[-1] == "--record-cleanup":

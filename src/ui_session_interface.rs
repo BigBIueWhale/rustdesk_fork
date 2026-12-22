@@ -18,7 +18,7 @@ use hbb_common::{
     config::{Config, LocalConfig, PeerConfig},
     get_version_number, log,
     message_proto::*,
-    path_style::{self, PathStyle},
+    path_style::{self, ChangedNames, PathStyle},
     rendezvous_proto::ConnType,
     tokio::{
         self,
@@ -84,6 +84,7 @@ pub struct Session<T: InvokeUiSession> {
     // of leaving an orphan connection attempt after its UI owner has gone away.
     pub close_requested: Arc<AtomicBool>,
     pub close_notify: Arc<tokio::sync::Notify>,
+    pub(crate) terminal_output: Arc<crate::terminal_flow::ShownOutput>,
     // Indicate whether the session is reconnected.
     // Used to auto start file transfer after reconnection.
     pub reconnect_count: Arc<AtomicUsize>,
@@ -605,13 +606,17 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn toggle_option(&self, name: String) {
-        let msg = self.lc.write().unwrap().toggle_option(name.clone());
+        let (msg, saved) = self.lc.write().unwrap().toggle_option(name.clone());
         #[cfg(all(target_os = "windows", not(feature = "flutter")))]
         if name == keys::OPTION_ENABLE_FILE_COPY_PASTE {
             self.send(Data::ToggleClipboardFile);
         }
         if let Some(msg) = msg {
             self.send(Data::Message(msg));
+        }
+        if let Err(err) = saved {
+            log::error!("A setting of this host was not saved: {err}");
+            self.msgbox("custom-error", "Settings", &err.to_string(), "");
         }
     }
 
@@ -933,16 +938,6 @@ impl<T: InvokeUiSession> Session<T> {
         lc.set_option(k, v);
     }
 
-    #[inline]
-    pub fn load_config(&self) -> PeerConfig {
-        self.lc.read().unwrap().load_config()
-    }
-
-    #[inline]
-    pub(super) fn save_config(&self, config: PeerConfig) {
-        self.lc.write().unwrap().save_config(config);
-    }
-
     pub fn is_restarting_remote_device(&self) -> bool {
         self.sender
             .read()
@@ -1005,13 +1000,32 @@ impl<T: InvokeUiSession> Session<T> {
         )?)
     }
 
-    /// The files of a transferred item whose names the receiving system does not allow, and why.
-    pub fn refused_files(&self, files: &[FileEntry], is_remote: bool) -> ResultType<Vec<(usize, String)>> {
-        path_style::refused_files(
+    /// What `transfer_destination` changed in the name of the item.
+    pub fn changed_destination(
+        &self,
+        source: &str,
+        destination: &str,
+        is_remote: bool,
+    ) -> Option<ChangedNames> {
+        path_style::changed_destination(
+            source,
+            self.path_style(is_remote),
+            destination,
+            self.path_style(!is_remote),
+        )
+    }
+
+    /// Adapts the names of a transferred item's files to the system that will create them.
+    pub fn adapt_transferred_files(
+        &self,
+        files: &mut [FileEntry],
+        is_remote: bool,
+    ) -> ResultType<Option<ChangedNames>> {
+        Ok(path_style::adapt_listed_files(
             files,
             self.path_style(is_remote),
             self.path_style(!is_remote),
-        )
+        )?)
     }
 
     pub fn get_path_sep(&self, is_remote: bool) -> &'static str {
@@ -1140,6 +1154,7 @@ impl<T: InvokeUiSession> Session<T> {
             terminal_id,
             rows,
             cols,
+            reports_shown_output: true,
             ..Default::default()
         });
         let mut msg_out = Message::new();
@@ -1685,6 +1700,7 @@ impl<T: InvokeUiSession> Session<T> {
         if let Some((_, password, remember)) = credential {
             let mut lc = self.lc.write().unwrap();
             lc.connect_password = password;
+            lc.refused_prs.clear();
             lc.remember = remember;
         }
         if thread_lock.is_some() {
@@ -1922,10 +1938,7 @@ impl<T: InvokeUiSession> Session<T> {
                 format!(r#"{},"auto_start": true}}"#, stripped).into()
             } else {
                 // unreachable in normal cases
-                log::warn!(
-                    "The last character is not '}}': {}, auto start is ignored on flutter",
-                    job_str
-                );
+                log::warn!("a saved transfer job is not an object, auto start is ignored on flutter");
                 Some(job_str.to_owned())
             }
         } else {
@@ -1935,7 +1948,13 @@ impl<T: InvokeUiSession> Session<T> {
 
     pub fn load_last_jobs(&self) {
         self.clear_all_jobs();
-        let pc = self.load_config();
+        let pc = match PeerConfig::load(&self.get_id()) {
+            Ok(config) => config,
+            Err(err) => {
+                log::error!("Saved transfers were not restored: {err}");
+                return;
+            }
+        };
         if pc.transfer.write_jobs.is_empty() && pc.transfer.read_jobs.is_empty() {
             // no last jobs
             return;
@@ -1954,7 +1973,7 @@ impl<T: InvokeUiSession> Session<T> {
                     is_reconnected,
                 );
                 cnt += 1;
-                log::info!("restore read_job: {:?}", job_str);
+                log::info!("restored a saved upload");
             }
         }
         for job_str in pc.transfer.write_jobs.iter() {
@@ -1967,7 +1986,7 @@ impl<T: InvokeUiSession> Session<T> {
                     is_reconnected,
                 );
                 cnt += 1;
-                log::info!("restore write_job: {:?}", job_str);
+                log::info!("restored a saved download");
             }
         }
         self.update_transfer_list();
@@ -2150,6 +2169,8 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn set_connection_type(&self, stream_type: &str);
     fn job_error(&self, id: i32, err: String, file_num: i32);
     fn job_done(&self, id: i32, file_num: i32);
+    /// Something the user should know about a job that ends now.
+    fn job_note(&self, _id: i32, _note: &str) {}
     fn clear_all_jobs(&self);
     fn new_message(&self, msg: String);
     fn update_transfer_list(&self);
@@ -2209,7 +2230,8 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
         data: Option<bytes::Bytes>,
         msg: String,
     );
-    fn handle_terminal_response(&self, response: TerminalResponse);
+    /// Returns what the response counts until the window has dealt with it.
+    fn handle_terminal_response(&self, response: TerminalResponse) -> u64;
 }
 
 impl<T: InvokeUiSession> Deref for Session<T> {
@@ -2286,7 +2308,14 @@ impl<T: InvokeUiSession> Interface for Session<T> {
     }
 
     fn handle_peer_info(&self, mut pi: PeerInfo) {
-        log::debug!("handle_peer_info :{:?}", pi);
+        log::debug!(
+            "peer info: platform={}, version={}, displays={}, current_display={}, windows_sessions={}",
+            hbb_common::log_field(&pi.platform),
+            hbb_common::log_field(&pi.version),
+            pi.displays.len(),
+            pi.current_display,
+            pi.windows_sessions.sessions.len()
+        );
         self.lc.write().unwrap().peer_info = Some(pi.clone());
         if pi.current_display as usize >= pi.displays.len() {
             pi.current_display = 0;

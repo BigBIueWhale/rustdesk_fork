@@ -166,4 +166,20 @@ void main() {
     expect(h.loader.isPeersLoading, isFalse);
     expect(h.loader.needLoad, isFalse);
   });
+
+  test('suggestions do not cover the button for an address typed in full', () {
+    final h = _LoaderHarness();
+    h.publish([
+      {'id': '192.0.2.1', 'hostname': 'Kitchen'},
+      {'id': '192.0.2.10', 'username': 'kit'},
+    ]);
+    List<String> suggested(String text) =>
+        h.loader.suggestionsFor(text).map((peer) => peer.id).toList();
+    expect(suggested('192.0.2.'), ['192.0.2.1', '192.0.2.10']);
+    expect(suggested('KIT'), ['192.0.2.1', '192.0.2.10']);
+    expect(suggested('192.0.2.10'), isEmpty);
+    expect(suggested('192.0.2.1 '), isEmpty);
+    expect(suggested(''), isEmpty);
+    expect(suggested('nobody'), isEmpty);
+  });
 }

@@ -3351,6 +3351,9 @@ pub(crate) const WINDOWS_SERVICE_SUPERVISOR_PID_ENV: &str =
 #[cfg(target_os = "windows")]
 pub(crate) const WINDOWS_SERVICE_SUPERVISOR_CREATION_ENV: &str =
     "RUSTDESK_WINDOWS_SERVICE_SUPERVISOR_CREATION";
+/// The page of memory that the service shares with its child, see `server_page`.
+#[cfg(target_os = "windows")]
+pub(crate) const WINDOWS_SERVICE_PAGE_ENV: &str = "RUSTDESK_WINDOWS_SERVICE_PAGE";
 
 #[cfg(any(target_os = "windows", test))]
 #[derive(Debug, Serialize, Deserialize, Clone, Eq, PartialEq)]
@@ -4750,6 +4753,9 @@ async fn handle_main_ipc_request(request: MainIpcRequest, stream: &Connection) -
                     }
                     .to_owned(),
                 ),
+                MainConfigKey::PermanentPasswordIsCommon {} => {
+                    Some(crate::password_rules::is_common_in_use().to_string())
+                }
                 MainConfigKey::UserOwnedPermanentPasswordWritable {} => Some(
                     if current_process_allows_user_owned_permanent_password_write()
                         && !Config::is_disable_change_permanent_password()
@@ -4771,7 +4777,7 @@ async fn handle_main_ipc_request(request: MainIpcRequest, stream: &Connection) -
                     crate::audio_service::get_voice_call_input_device()
                 }
                 MainConfigKey::DirectListenerBound {} => {
-                    Some(crate::direct_service::is_direct_listener_bound().to_string())
+                    Some(crate::direct_service::desktop_listener_state().to_owned())
                 }
             };
             if value
@@ -8455,6 +8461,7 @@ async fn get_config_async(name: &str, ms_timeout: u64) -> ResultType<Option<Stri
 fn main_config_key(name: &str) -> Option<MainConfigKey> {
     match name {
         "permanent-password-set" => Some(MainConfigKey::PermanentPasswordSet {}),
+        "permanent-password-is-common" => Some(MainConfigKey::PermanentPasswordIsCommon {}),
         "permanent-password-user-owned-writable" => {
             Some(MainConfigKey::UserOwnedPermanentPasswordWritable {})
         }
@@ -8828,6 +8835,13 @@ pub fn is_permanent_password_set() -> bool {
     false
 }
 
+/// `None` if the server does not answer.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn is_permanent_password_common() -> Option<bool> {
+    let answer = get_config("permanent-password-is-common").ok()??;
+    answer.parse().ok()
+}
+
 /// T1 / BR-4 (verify-ground-truth): query the daemon (`--server`) for the REAL direct-listener
 /// state over the main "" IPC channel. Used by the desktop GUI, which runs in a SEPARATE process
 /// from the `--server` that binds :21118 (so reading its own `direct_service` atomic would always
@@ -8835,8 +8849,12 @@ pub fn is_permanent_password_set() -> bool {
 /// parked/rebinding listener (atomic false in the daemon) both correctly read as NOT bound, so the
 /// desktop "Reachable on :21118" status can never over-claim.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn get_direct_listener_bound() -> bool {
-    matches!(get_config("direct-listener-bound"), Ok(Some(v)) if v.trim() == "true")
+pub fn get_direct_listener_state() -> &'static str {
+    match get_config("direct-listener-bound") {
+        Ok(Some(state)) if state == "true" => "true",
+        Ok(Some(state)) if state == "port-in-use" => "port-in-use",
+        _ => "false",
+    }
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

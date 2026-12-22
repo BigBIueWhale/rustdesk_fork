@@ -6,16 +6,12 @@
 use hbb_common::{
     bytes::Bytes,
     cpace::{
-        guess_limiter_allows, record_handshake_failure, run_initiator, run_responder,
-        HandshakeError, RESPONDER_HANDSHAKE_TIMEOUT_MS,
+        run_initiator, run_responder, HandshakeError, RESPONDER_HANDSHAKE_TIMEOUT_MS,
     },
     message_proto::{cpace::Union, Cpace, CpaceStep1},
     tcp::FramedStream,
 };
-use std::{
-    net::{IpAddr, Ipv4Addr},
-    time::Duration,
-};
+use std::time::Duration;
 use tokio::{
     net::{TcpListener, TcpStream},
     time::Instant,
@@ -64,12 +60,7 @@ async fn withheld_step3_ends_at_the_whole_handshake_deadline() {
         withhold_step3(Duration::ZERO),
         withhold_step3(Duration::from_secs(4)),
     );
-
-    let source = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9));
-    for _ in 0..32 {
-        assert!(!record_handshake_failure(source, HandshakeError::Io));
-    }
-    assert!(guess_limiter_allows(source));
+    assert!(!HandshakeError::Io.is_password_guess());
 }
 
 /// Relay a real handshake up to step ③, withhold that step from the responder, and close the

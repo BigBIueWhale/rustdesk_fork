@@ -1,0 +1,365 @@
+//! A second place for the password that was set last, for the day the settings file is damaged.
+//!
+//! Without a password the computer opens no port, and nobody sits in front of it to set another
+//! one. So a small file beside the settings holds the password once more, sealed like there.
+//!
+//! It never holds an older password than the one that was set last: before another one takes its
+//! place in the settings, the copy is removed. A crash in between leaves no copy, and the next
+//! start makes a new one. Therefore, if there is a copy, it says what the settings say, and
+//! settings without a readable password are damaged. Who can write the copy can write the settings
+//! as well: both lie in the same folder, with the same permissions and the same checks.
+
+use super::{
+    advance_permanent_password_credential_generation,
+    permanent_password::{
+        decrypt_permanent_password_prs_storage, encode_permanent_password_encrypted_storage_from_h1,
+        encrypt_permanent_password_prs_storage, open_permanent_password_prs_storage_with,
+    },
+    read_config_record, store_path, Config, CONFIG, PERMANENT_PASSWORD_CREDENTIAL_GENERATION,
+};
+use anyhow::{anyhow, Result};
+use serde_derive::{Deserialize, Serialize};
+use sodiumoxide::base64;
+use std::{convert::TryInto, io, path::PathBuf};
+
+#[derive(Default, Serialize, Deserialize)]
+struct LastPassword {
+    #[serde(default)]
+    password_prs: String,
+    /// What the password is sealed with. That is the ID of the machine, which every program can
+    /// read, and which changes when a disk moves to another computer, or when a repair of the
+    /// system makes a new one. A phone seals it with a key of its key store, which is not written
+    /// down.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    storage_key: String,
+}
+
+impl LastPassword {
+    fn new(prs: &str) -> Result<Self> {
+        let password_prs = encrypt_permanent_password_prs_storage(prs)
+            .ok_or_else(|| anyhow!("the password cannot be sealed"))?;
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let storage_key = String::new();
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let storage_key = base64::encode(crate::at_rest_storage_key()?, base64::Variant::Original);
+        Ok(Self {
+            password_prs,
+            storage_key,
+        })
+    }
+
+    fn open(&self) -> Option<String> {
+        decrypt_permanent_password_prs_storage(&self.password_prs)
+            .or_else(|| {
+                let key = base64::decode(&self.storage_key, base64::Variant::Original).ok()?;
+                open_permanent_password_prs_storage_with(&self.password_prs, key)
+            })
+            .filter(|prs| !prs.is_empty())
+    }
+}
+
+pub(super) fn file() -> PathBuf {
+    Config::file_("_password")
+}
+
+fn read() -> Option<String> {
+    let file = file();
+    let prs = match read_config_record(&file) {
+        Ok(record) => std::str::from_utf8(&record.bytes)
+            .ok()
+            .and_then(|text| toml::from_str::<LastPassword>(text).ok())
+            .and_then(|last| last.open())
+            .ok_or_else(|| "it is damaged".to_owned()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return None,
+        Err(err) => Err(err.to_string()),
+    };
+    prs.map_err(|err| log::error!("The password in '{}' is of no use: {err}", file.display()))
+        .ok()
+}
+
+fn write(prs: &str) -> Result<()> {
+    store_path(file(), LastPassword::new(prs)?)
+}
+
+impl Config {
+    fn readable_password(&self) -> Option<String> {
+        decrypt_permanent_password_prs_storage(&self.password_prs).filter(|prs| !prs.is_empty())
+    }
+
+    fn hold_password(&mut self, prs: &str) -> Option<()> {
+        let raw = base64::decode(prs, base64::Variant::Original).ok()?;
+        let password = encode_permanent_password_encrypted_storage_from_h1(&raw.try_into().ok()?)?;
+        self.password_prs = encrypt_permanent_password_prs_storage(prs)?;
+        self.password = password;
+        Self::ensure_permanent_password_salt(self);
+        Some(())
+    }
+
+    /// Takes the password from the copy if these settings have none that can be read.
+    pub(super) fn restore_last_password(&mut self) {
+        if self.readable_password().is_some() {
+            return;
+        }
+        let Some(prs) = read() else {
+            return;
+        };
+        if self.hold_password(&prs).is_some() {
+            log::error!(
+                "'{}' holds no password that can be read. The one that was set last comes from '{}'",
+                Self::file().display(),
+                file().display()
+            );
+        }
+    }
+
+    /// Stores these settings, which hold another password than before, or none.
+    pub(super) fn store_password(&self) -> crate::ResultType<()> {
+        let former = read();
+        if let Err(err) = self.store_result_without(Some(&file())) {
+            // The former password stays in force, and its copy may be gone already.
+            keep_copy_of(former);
+            return Err(err);
+        }
+        keep_copy_of(self.readable_password());
+        Ok(())
+    }
+
+    /// Reads the files again if this process has no password that can be read. They may not have
+    /// been readable for a moment when it started, for example because another program had them
+    /// open. A process that found damaged ones goes on, so that a new password can be set.
+    pub fn find_missing_password() {
+        let mut generation = PERMANENT_PASSWORD_CREDENTIAL_GENERATION.write().unwrap();
+        let mut config = CONFIG.write().unwrap();
+        if config.readable_password().is_some() {
+            return;
+        }
+        let found = Self::load();
+        if found.readable_password().is_none() {
+            return;
+        }
+        *config = found;
+        drop(config);
+        advance_permanent_password_credential_generation(&mut generation);
+        Self::publish_permanent_password_state(&generation);
+        drop(generation);
+        log::info!("The password can be read now");
+        Self::repair_stored_password();
+    }
+
+    /// Makes the settings and the copy say the same again after damage or a crash. Only the process
+    /// that changes the password may do this, when it starts.
+    pub fn repair_stored_password() {
+        // Excludes a change in this process. Another one may still change the password meanwhile, so
+        // only the files count, and not what this process knows.
+        let _generation = PERMANENT_PASSWORD_CREDENTIAL_GENERATION.read().unwrap();
+        let stored = || Self::load_::<Config>("").readable_password();
+        if stored().is_none() {
+            let mut config = CONFIG.read().unwrap().clone();
+            if read().and_then(|prs| config.hold_password(&prs)).is_none() {
+                return;
+            }
+            match config.store_result() {
+                Ok(()) => log::info!("Repaired '{}'", Self::file().display()),
+                Err(err) => log::error!("Could not repair '{}': {err}", Self::file().display()),
+            }
+        }
+        // The second time only for a password that was changed while the first copy was made.
+        keep_copy_of(stored());
+        keep_copy_of(stored());
+    }
+}
+
+fn keep_copy_of(prs: Option<String>) {
+    let Some(prs) = prs.filter(|prs| read().as_ref() != Some(prs)) else {
+        return;
+    };
+    if let Err(err) = write(&prs) {
+        log::error!("There is no copy of the password until the next start: {err}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::*, *};
+    use crate::config::tests::{
+        ConfigFileRestoreGuard, ConfigStateTestGuard, CONFIG_STATE_TEST_LOCK,
+    };
+
+    /// Runs with an empty folder for the settings as far as the password is concerned.
+    fn with_empty_settings(test: impl FnOnce(&Path)) {
+        let _lock = CONFIG_STATE_TEST_LOCK.lock().unwrap();
+        let settings = Config::file();
+        let _guards = [&settings, &file()].map(|file| {
+            let guard = ConfigFileRestoreGuard::new(file.clone());
+            fs::remove_file(file).ok();
+            guard
+        });
+        let _state = ConfigStateTestGuard::new(Config::default());
+        test(&settings);
+    }
+
+    fn set(password: &str) {
+        assert!(Config::set_permanent_password_persisted(password).unwrap());
+    }
+
+    /// What the next start would know.
+    fn after_restart() -> Option<String> {
+        *CONFIG.write().unwrap() = Config::load();
+        CONFIG.read().unwrap().readable_password()
+    }
+
+    fn prs(password: &str) -> Option<String> {
+        permanent_password::derive_cpace_prs(password)
+    }
+
+    #[test]
+    fn a_damaged_settings_file_does_not_lose_the_password() {
+        with_empty_settings(|settings| {
+            set("first password");
+            set("second password");
+            let whole = fs::read_to_string(settings).unwrap();
+            let cut_before_prs = whole.split("password_prs").next().unwrap();
+            let sealed_elsewhere = whole.replace("password_prs = \"01", "password_prs = \"01AAAA");
+            for damaged in [
+                "",
+                "\0\0\0\0\0\0\0\0",
+                &whole[..whole.len() / 2],
+                cut_before_prs,
+                &sealed_elsewhere,
+            ] {
+                store_path_bytes(settings, damaged);
+                assert_eq!(after_restart(), prs("second password"), "{damaged:?}");
+                Config::repair_stored_password();
+                // The file is good again by itself.
+                let raw = Config::load_::<Config>("");
+                assert_eq!(raw.readable_password(), prs("second password"));
+            }
+            fs::remove_file(settings).unwrap();
+            assert_eq!(after_restart(), prs("second password"));
+
+            // And the other way round.
+            Config::repair_stored_password();
+            store_path_bytes(&file(), "damaged");
+            assert_eq!(after_restart(), prs("second password"));
+            Config::repair_stored_password();
+            assert_eq!(read(), prs("second password"));
+        });
+    }
+
+    fn store_path_bytes(path: &Path, text: &str) {
+        store_config_bytes_transaction(path, text.as_bytes(), ConfigStoreFault::None).unwrap();
+    }
+
+    #[test]
+    fn a_password_that_could_not_be_read_at_the_start_is_found_later() {
+        with_empty_settings(|settings| {
+            set("password");
+            let files = [settings, &file()].map(|file| (file.to_owned(), fs::read(file).unwrap()));
+            for (file, _) in &files {
+                fs::remove_file(file).unwrap();
+            }
+            assert_eq!(after_restart(), None);
+            Config::find_missing_password();
+            assert!(!Config::has_permanent_password());
+
+            let generation = Config::read_permanent_password_credential_snapshot().generation();
+            for (file, bytes) in &files {
+                fs::write(file, bytes).unwrap();
+            }
+            Config::find_missing_password();
+            assert!(Config::has_permanent_password());
+            let found = Config::read_permanent_password_credential_snapshot().generation();
+            assert_ne!(found, generation);
+        });
+    }
+
+    #[test]
+    fn a_password_that_was_replaced_never_comes_back() {
+        with_empty_settings(|settings| {
+            set("leaked password");
+            assert_eq!(read(), prs("leaked password"));
+
+            // A crash right after the settings were replaced.
+            let mut next = CONFIG.read().unwrap().clone();
+            next.hold_password(&prs("new password").unwrap()).unwrap();
+            next.store_result_without(Some(&file())).unwrap();
+            assert_eq!(read(), None);
+            let whole = fs::read_to_string(settings).unwrap();
+            store_path_bytes(settings, "damaged");
+            assert_eq!(after_restart(), None);
+
+            // Without the damage, the next start makes a copy.
+            store_path_bytes(settings, &whole);
+            assert_eq!(after_restart(), prs("new password"));
+            Config::repair_stored_password();
+            assert_eq!(read(), prs("new password"));
+
+            // A second process that still knows the former password does not bring it back.
+            let mut stale = CONFIG.read().unwrap().clone();
+            stale.hold_password(&prs("leaked password").unwrap()).unwrap();
+            *CONFIG.write().unwrap() = stale;
+            Config::repair_stored_password();
+            assert_eq!(after_restart(), prs("new password"));
+            assert_eq!(read(), prs("new password"));
+
+            // No password is a password that was set, too.
+            set("");
+            assert!(!file().exists());
+            let mut stale = CONFIG.read().unwrap().clone();
+            stale.hold_password(&prs("new password").unwrap()).unwrap();
+            *CONFIG.write().unwrap() = stale;
+            Config::repair_stored_password();
+            store_path_bytes(settings, "damaged");
+            assert_eq!(after_restart(), None);
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_change_that_fails_changes_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+
+        with_empty_settings(|settings| {
+            set("password in force");
+            let before = [settings, &file()].map(|file| fs::read(file).unwrap());
+            let folder = settings.parent().unwrap();
+            let permissions = fs::metadata(folder).unwrap().permissions();
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o500)).unwrap();
+            let changed = Config::set_permanent_password_persisted("another password");
+            fs::set_permissions(folder, permissions).unwrap();
+            assert!(changed.is_err());
+            assert_eq!([settings, &file()].map(|file| fs::read(file).unwrap()), before);
+            assert_eq!(after_restart(), prs("password in force"));
+        });
+    }
+
+    #[test]
+    fn the_password_survives_another_machine_id() {
+        with_empty_settings(|settings| {
+            set("password");
+            // As if both files had been written under the ID that the machine had before.
+            let former = b"the former machine ID".to_vec();
+            let sealed = crate::password_security::seal(
+                prs("password").unwrap().as_bytes(),
+                former.clone(),
+            )
+            .unwrap();
+            let password_prs =
+                "01".to_owned() + &base64::encode(sealed, base64::Variant::Original);
+            let mut config = Config::load_::<Config>("");
+            config.password_prs = password_prs.clone();
+            store_path(settings.to_path_buf(), &config).unwrap();
+            let last = LastPassword {
+                password_prs,
+                storage_key: base64::encode(former, base64::Variant::Original),
+            };
+            store_path(file(), &last).unwrap();
+
+            assert_eq!(config.readable_password(), None);
+            assert_eq!(after_restart(), prs("password"));
+            Config::repair_stored_password();
+            let raw = Config::load_::<Config>("");
+            assert_eq!(raw.readable_password(), prs("password"));
+        });
+    }
+}

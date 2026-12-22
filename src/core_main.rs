@@ -87,7 +87,9 @@ fn read_unattended_password_from_stdin() -> Result<crate::ipc::SensitivePassword
     if stdin.is_terminal() {
         return Err("--password-stdin requires redirected standard input".to_owned());
     }
-    read_unattended_password_line(&mut stdin.lock())
+    let password = read_unattended_password_line(&mut stdin.lock())?;
+    refuse_easy_password(password.as_str())?;
+    Ok(password)
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -97,6 +99,7 @@ fn prompt_unattended_password() -> Result<crate::ipc::SensitivePassword, String>
             .map_err(|err| format!("failed to read permanent password from the terminal: {err}"))?,
     );
     validate_unattended_password(password.as_str())?;
+    refuse_easy_password(password.as_str())?;
     let mut confirmation = crate::ipc::SensitivePassword::new(
         rpassword::prompt_password("Confirm permanent password: ").map_err(|err| {
             format!("failed to read password confirmation from the terminal: {err}")
@@ -111,6 +114,19 @@ fn prompt_unattended_password() -> Result<crate::ipc::SensitivePassword, String>
         return Err("permanent password confirmation does not match".to_owned());
     }
     Ok(password)
+}
+
+/// An empty password removes the current one.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn refuse_easy_password(password: &str) -> Result<(), String> {
+    use crate::password_rules::{names, suggestion, weakness};
+    match weakness(password, &names()) {
+        Some(reason) if !password.is_empty() => Err(format!(
+            "This password was not set, because it is easy to guess. {reason}\nA good one is, for example: {}",
+            suggestion()
+        )),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -412,9 +428,12 @@ pub fn core_main() -> Option<Vec<String>> {
         } else if service_supervisor_role == crate::common::ServiceSupervisorRole::Exact {
             log::info!("start --service");
             #[cfg(target_os = "linux")]
-            if let Err(err) = crate::start_os_service() {
-                log::error!("Linux service lifecycle authority failed closed: {err}");
-                std::process::exit(1);
+            {
+                config::Config::repair_stored_password();
+                if let Err(err) = crate::start_os_service() {
+                    log::error!("Linux service lifecycle authority failed closed: {err}");
+                    std::process::exit(1);
+                }
             }
             return None;
         } else if args[0] == "--server" {

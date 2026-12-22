@@ -280,6 +280,8 @@ impl Drop for OwnedHandle {
 }
 
 const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+/// Lets setup go on outside of the terminal, which ends when setup stops the service.
+const JOB_OBJECT_LIMIT_BREAKAWAY_OK: u32 = 0x0000_0800;
 const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: i32 = 9;
 
 #[repr(C)]
@@ -345,7 +347,8 @@ fn create_kill_on_close_job() -> Result<OwnedHandle> {
     }
     let job = OwnedHandle::new(job);
     let mut limits = JobObjectExtendedLimitInformation::default();
-    limits.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    limits.basic_limit_information.limit_flags =
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
     let configured = unsafe {
         set_information_job_object(
             job.as_raw(),

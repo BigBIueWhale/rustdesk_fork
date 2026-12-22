@@ -1,244 +1,80 @@
-# R-V3 external cryptographic audit handoff
+# For somebody who reviews the cryptography
 
-This is the current handoff contract for the independent expert audit required
-by `requirements.html` R-V3. It identifies the minimum code and evidence that
-must be reviewed, but it is not an audit report and it is not a project-authored
-substitute for one.
+**Nobody independent has reviewed it yet.** [R-V3](../requirements.html#R-V3) asks for that. What exists is not a substitute: the tests of this
+repository, the reviews of the project itself, and a
+[review by an AI](https://github.com/BigBIueWhale/rustdesk_fork/blob/57bcb529e0fa7477bb8a5ed542e013dfbb7bb56f/docs/CRYPTO-AUDIT-2026-07-02.md) of an
+earlier design, which found the construction sound. Parts of that design have changed since.
 
-**Current status: R-V3 is outstanding.** Repository tests, project-authored
-reviews and this scope document do not satisfy R-V3.
-Only an independently authored expert review of an exact public Git commit,
-followed by publication of the resulting report and disposition of every
-finding, can satisfy it.
+This page says what there is to review, where it is, and what we are least sure of.
 
-## 1. Object being audited
+## What to review
 
-The review object is one exact, clean public Git commit from
-<https://github.com/BigBIueWhale/rustdesk_fork>, not a project-prepared source
-archive or a curated subset. Before analysis begins, the auditor's report must
-record:
+One exact, public commit of this repository, complete. Please name it in your report, with the versions of the compilers and of the libraries that
+you looked at, and publish the report with every finding. We publish our answer to each one.
 
-- the full commit ID and `HEAD^{tree}` ID;
-- the recursive submodule status and every lockfile/build-input revision used;
-- whether the checkout was clean and detached at that commit;
-- compiler, target, operating-system, dependency-audit, static-analysis, and
-  dynamic-analysis tool versions; and
-- any code, configuration, generated file, patch, or build option that differed
-  from the recorded commit.
+The specification is section [10](../requirements.html#pake) and section [6](../requirements.html#tcp) of `requirements.html`. It is meant to be
+enough for an implementation of your own, and it contains test values for every step. We would like to know where it is not.
 
-The entire repository remains in scope for call-graph and contradiction checks.
-The roots below are a mandatory minimum, not an exclusion list. If a listed
-symbol calls into another source file, generated binding, dependency, platform
-adapter, or unsafe/native boundary, the auditor follows that edge far enough to
-validate the security claim.
+The construction is fixed to [draft-irtf-cfrg-cpace-21](https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-cpace-21), suite
+`CPACE-RISTR255-SHA512`. Its vectors come from the
+[tag of the same name](https://github.com/cfrg/draft-irtf-cfrg-cpace/tree/draft-irtf-cfrg-cpace-21), commit
+`8fb4056e1b9201927d9f651b9970d9d5660c7892`.
 
-Suggested checkout identity record:
+## What we chose ourselves
 
-```sh
-git status --porcelain=v1
-git rev-parse HEAD
-git rev-parse 'HEAD^{tree}'
-git submodule status --recursive
-git diff --exit-code
-git diff --cached --exit-code
-```
+These parts are not covered by the published vectors or by the proof as it stands:
 
-An audit of a dirty tree, an unpublished commit, or only a copied directory is
-not an audit of the release candidate.
+- **From the password to the PRS.** NFC, then Argon2id with a fixed public salt. NFC is our own code with fixed memory, on the tables of
+  `unicode-normalization`. It deliberately does not do what RFC 8265 also asks for.
+- **Symmetric transcript with fixed roles.** The draft has a form for each; we use the symmetric one and check the role of the other side
+  explicitly.
+- **The confirmation.** The construction is that of the draft, but no published value covers it.
+- **The channel identifier** with the name of the fork and a constant port, **and the labels** for the two session keys.
+- **The refusal and the ticket**, which are sent without protection beside the exchange. They must not help anybody to test passwords, and must
+  not change the exchange.
+- **The encryption of the frames**: two keys, one counter for each direction, NaCl `secretbox`.
 
-## 2. Normative and primitive references
+## Where it is
 
-The fork deliberately pins **`draft-irtf-cfrg-cpace-21`**, suite
-`CPACE-RISTR255-SHA512`. Later CPace revisions and any eventual RFC are useful
-comparison material, but they must not silently redefine the construction being
-audited. A standards update requires a deliberate code, requirements, and
-vector change.
+### Password and PRS
 
-Primary references:
+- `libs/hbb_common/src/config/permanent_password.rs`: `derive_cpace_prs_raw`, `derive_cpace_prs`, and how the value is stored
+- `libs/pake/src/lib.rs`: `nfc_normalize` and what it calls
+- `src/client.rs`: `key_initiator`, where a typed password and a remembered value part
+- `src/server.rs`: `authenticate_tcp_stream`, where a change of the password during an exchange must be noticed
 
-- CPace draft-21, including Sections 4, 7, 9, 10, and the ristretto255 vectors
-  in Appendix B: <https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-cpace-21>
-- CFRG source and reference implementation used to generate the vectors:
-  <https://github.com/cfrg/draft-irtf-cfrg-cpace/tree/draft-irtf-cfrg-cpace-21>.
-  The pinned annotated tag object is
-  `65e7a118161f57f29b8ef2ed6cf7eb48da9a6a3e`; it peels to commit
-  `8fb4056e1b9201927d9f651b9970d9d5660c7892` (reverified from the primary
-  repository on 2026-07-18). The auditor must record and compare both rather
-  than trusting a movable tag name alone.
-- RFC 8265 OpaqueString rules, against which the fork's intentionally narrower
-  NFC-only password preparation must be compared:
-  <https://www.rfc-editor.org/rfc/rfc8265>
-- libsodium `crypto_secretbox` construction and nonce requirements:
-  <https://doc.libsodium.org/secret-key_cryptography/secretbox>
-- the exact dependency graph and checksums in `Cargo.lock`, including
-  `curve25519-dalek` 4.1.3, `unicode-normalization` 0.1.23,
-  `sodiumoxide` 0.2.7, `hkdf` 0.12.4, `hmac` 0.12.1, `sha2` 0.10.8, and
-  `zeroize` 1.8.1;
-- libsodium itself, which is not in `Cargo.lock`: the in-tree binding
-  `libs/libsodium-sys` links version 1.0.22, built by `res/vcpkg/libsodium` from
-  the archive that `scripts/pins.env` pins.
+### Exchange
 
-The draft's published vectors stop at CPace outputs such as `ISK`; they do not
-validate the fork-specific channel identifier, HKDF labels, confirmation-MAC
-composition, transport key installation, or nonce lifecycle. The fork KATs and
-adversarial tests cover regressions in those choices, but self-consistency is
-not an independent proof that the choices are sound.
-
-## 3. Mandatory minimum review roots
-
-### Credential to PRS
-
-- `requirements.html`: R-P1, R-P3, R-P5, R-P7, R-P8, R-P9, R-P11, R-P12,
-  R-P14, R-A5, R-A10, R-S9, R-S10, Section 10.4, Section 11, and R-V3.
-- `libs/hbb_common/src/config/permanent_password.rs`:
-  `CPACE_PRS_SALT_DSI`, `CPACE_PRS_OPSLIMIT`, `CPACE_PRS_MEMLIMIT`,
-  `derive_cpace_prs_raw`, `derive_cpace_prs`,
-  `derive_permanent_password_storages`, and the storage reconstruction tests.
-- `libs/pake/src/lib.rs`: `canonical_decomposition_len`,
-  `fill_canonical_decomposition`, `canonical_order`, `canonical_compose`,
-  `encode_normalized`, `try_nfc_normalize`, `nfc_normalize`, and
-  `normalize_prs`.
-- `src/client.rs`: `key_initiator` and the distinction between a freshly typed
-  password and an already-derived remembered PRS.
-- `src/server.rs`: `effective_permanent_password_credential_snapshot` and
-  `authenticate_tcp_stream`, including credential-generation rechecks around
-  handshake completion and key installation.
-- `src/direct_service.rs`: the password/PRS availability check that parks or
-  drops the public listener when no usable credential exists.
-
-The auditor must treat the local NFC implementation as handwritten
-security-relevant code. It uses Unicode decomposition/class/composition tables
-from `unicode-normalization`, but the fixed-allocation decomposition, stable
-canonical ordering, composition, encoding, checked-length behavior, zeroizing
-buffers, and abort-on-internal-failure policy are implemented in this fork.
-Review its equivalence to the intended NFC-only policy, its Unicode-version
-dependency, its work and allocation bounds, its secret lifetime, and its error
-behavior. Do not infer full RFC 8265 OpaqueString conformance: the fork
-intentionally omits the non-ASCII-space mapping and FreeformClass rejection.
-
-### CPace construction and state machine
-
-- `libs/pake/Cargo.toml` and `Cargo.lock`: exact primitive selection, features,
-  versions, and transitive dependency/unsafe surface.
-- `libs/pake/src/lib.rs`: `generator_string`, `channel_identifier`,
-  `derive_generator`, `compute_isk`, `derive_session_keys`, `derive_mac_key`,
-  `compute_tag`, `verify_tag`, `sample_scalar`, `decompress`,
-  `Initiator::recv_step2`, `InitiatorAwaitConfirm::recv_step4`,
-  `Responder::recv_step1`, `ResponderAwaitConfirm::recv_step3`, and every
-  secret-bearing `Drop`/`Zeroizing` path.
-- `libs/pake/src/tests.rs`: the draft-21 `G_Coffee25519` vector, both fork KAT
-  anchors, role-oriented key checks, wrong-password behavior, AD mismatch,
-  identity/decode rejection, replay behavior, and NFC behavior.
-
-Review every byte boundary and domain-separation value, the draft-to-fork
-composition, scalar generation, Ristretto decode/identity handling, explicit
-role binding, confirmation-before-authorization order, error classification,
-and all success, error, timeout, and drop paths for secret erasure. Verify the
-published vector independently rather than trusting the expected constants in
-the same source tree.
-
-Timing remains in the expert-review scope under R-P12. Primitive-selection
-source checks and library types do not prove the timing of compiled code.
-Review target-specific compiler/backend assumptions and require measured
-leakage assessment with demonstrated sensitivity; a run detecting no leakage
-does not establish constant-time execution on every input or target.
-
-### Wire choreography and authorization edge
-
-- `libs/hbb_common/protos/message.proto`: `CpaceStep1` through `CpaceStep4` and
-  the `Cpace` oneof.
-- `libs/hbb_common/src/cpace.rs`: `exact`, `send_cpace`, `recv_cpace`,
-  `run_initiator_with_transcript`, `run_responder_with_transcript`,
-  `HandshakeError::is_password_guess`, `guess_limiter_allows`, and
-  `record_handshake_failure`.
-- `libs/hbb_common/src/stream.rs`: the sole transport variant and the
-  `set_session_keys`/`is_secured` forwarding boundary.
-- `src/client.rs`: `key_initiator`, its `run_initiator` call, and its one key
-  installation edge.
-- `src/server.rs`: `create_tcp_connection`, `authenticate_tcp_stream`, the
-  `run_responder` call, online-guess accounting, credential-generation checks,
-  `set_session_keys`, and the post-handshake `is_secured` guard.
-- `src/server/connection.rs`: the single `self.authorized = true` edge and the
-  credential-generation condition that guards it.
-
-Review malformed lengths and protobuf behavior, exact step ordering, duplicate
-and replay handling, every per-step send/receive deadline, partial
-I/O/cancellation behavior, whether any application parser or authorization
-edge is reachable before confirmed key installation, and whether any
-non-confirmation input can poison the owner's online-guess budget.
+- `libs/pake/src/lib.rs`: `derive_generator`, `compute_isk`, `derive_session_keys`, `derive_mac_key`, `compute_tag`, `verify_tag`,
+  `sample_scalar`, `decompress`, and the states `Initiator`, `InitiatorAwaitConfirm`, `Responder`, `ResponderAwaitConfirm`.
+  [Its README](../libs/pake/README.md) is a map
+- `libs/hbb_common/src/cpace.rs`: the messages, their order, lengths and deadlines
+- `libs/hbb_common/protos/message.proto`: `Cpace` and its parts
+- `src/direct_service/guesses.rs`: who may try a password, and the tickets
+- `src/direct_service/prekey_admission.rs`: what a stranger can use up
 
 ### Key derivation and encrypted frame lifecycle
 
-- `libs/hbb_common/src/cpace.rs`: `cipher_nonce`, `SealCipher::seal`,
-  `OpenCipher::open`, `split_session_keys`, and `DirectionalCipher`.
-- `libs/hbb_common/src/tcp.rs`: `SecretboxCodec::decode`,
-  `FramedStream::send_bytes`, `FramedStream::next`,
-  `FramedStream::set_session_keys`, `WriterAdmission`,
-  `WriterFrameReservation`, `writer_task`, and `FramedStream::drop`.
-- `requirements.html` Section 20: the transport contract against which the
-  implementation and behavioral evidence must be reviewed.
+- `libs/hbb_common/src/cpace.rs`: `cipher_nonce`, `SealCipher`, `OpenCipher`
+- `libs/hbb_common/src/tcp.rs`: `FramedStream`, `SecretboxCodec`, `writer_task`: the switch from the exchange to encrypted frames, the order of
+  encrypting and sending, and what happens after an error or an interruption
+- `src/server/connection.rs`: the one place where `self.authorized` becomes true
 
-Review HKDF-SHA512 extraction/expansion and labels, role-to-direction mapping,
-XSalsa20-Poly1305 key/nonce/tag parameters, distinct-key enforcement, monotonic
-counter exhaustion, authenticate-before-parse order, replay/reorder behavior,
-frame caps, poison semantics, cancellation safety, reserve-before-seal ordering,
-active-plus-queued count and ciphertext-byte ownership, seal/channel/wire
-ordering, back-pressure, graceful drain, task teardown, and every path that can
-retain or reuse a key or nonce after an error.
+### Tests
 
-### Evidence and residuals
+`libs/pake/src/tests.rs` and `timing_tests.rs`, `libs/cpace_it`, `libs/config_it/tests/prs_derivation.rs`, `libs/libsodium-sys/tests/vectors.rs`
 
-- `libs/cpace_it/tests/handshake.rs` and
-  `libs/cpace_it/tests/guess_limiter_cap.rs`.
-- `libs/config_it/tests/prs_derivation.rs` and the PRS/storage tests in
-  `libs/config_it/tests/lockdown.rs`.
-- `scripts/audit.sh`, `deny.toml`, and the relevant pinned
-  inputs in `scripts/pins.env`.
-- The [archived AI review and finding dispositions](https://github.com/BigBIueWhale/rustdesk_fork/blob/57bcb529e0fa7477bb8a5ed542e013dfbb7bb56f/docs/CRYPTO-AUDIT-2026-07-02.md)
-  are historical material about a partially superseded design and must not be
-  imported as independent evidence.
-- `HARDENING_STATUS.md`, `README.md`, and release disclosure text: check that
-  status and limitations agree with the code and with the external findings.
+### Libraries
 
-Use the [verification guide](../scripts/README.md) to select the workload through
-the host entrypoint, `scripts/smoke-verifier-vm-authority.sh`. Build, test and
-scanner payloads run only inside its authenticated no-NIC verifier VM; the
-launcher admits bounded RAM storage and retains ownership through cleanup.
-`scripts/audit.sh` and `scripts/dart-audit.sh` are guest-side payloads, not host entrypoints. The Rust and Dart advisory workloads use the
-launcher's explicit `--rust-audit` and `--dart-audit` modes.
+`curve25519-dalek` 4.1.3, `sha2`, `hkdf`, `hmac`, `subtle`, `zeroize`, `unicode-normalization` and `sodiumoxide` at the versions in `Cargo.lock`.
+`libs/libsodium-sys` binds libsodium 1.0.22, which is built from source ([NATIVE-CODEC-WATCH.md](NATIVE-CODEC-WATCH.md)).
 
-Record the selected workload and its exact source, artifact and execution evidence;
-a focused pass does not establish unexecuted native, installed or release checks.
-The auditor should also use independent implementations, vectors, static/dynamic
-analysis, fuzzing or property tests, and platform/runtime checks appropriate to
-the findings. Passing project tests is necessary evidence of the reviewed commit,
-not the audit conclusion.
+## Questions that matter most to us
 
-## 4. Required questions and deliverable
-
-At minimum, the published external report must answer:
-
-1. Does the exact byte construction conform to the pinned draft-21 suite and
-   the fork's explicitly documented extensions?
-2. Can any network input reach application parsing, authorization, or a usable
-   transport key before both confirmation checks and all credential-generation
-   conditions succeed?
-3. Are password preparation, Argon2id parameters, PRS storage/use, scalar and
-   group operations, confirmation comparisons, and secret erasure correct for
-   every success and abort path?
-4. Can key/nonce reuse, direction inversion, counter reset/wrap, replay,
-   reordering, cancellation, back-pressure, poisoning, or task teardown break
-   confidentiality or integrity?
-5. Do parser, allocation, timeout, limiter, and listener/keying boundaries fail
-   closed without creating a remotely useful denial-of-service amplification?
-6. Are all security claims and residuals accurate, including the fixed global
-   Argon2id salt, NFC-only (not OpaqueString) preparation, balanced-PAKE stored
-   PRS equivalence, draft status, dependency assumptions, timing-evidence limits,
-   and lack of post-quantum security?
-
-The report must include methodology, exact scope, independence/conflict
-disclosure, limitations, severity definitions, reproducible evidence for each
-finding, and a finding-by-finding disposition. Findings are resolved by code
-and evidence or explicitly risk-accepted in writing; they are not closed by
-editing the report. The final report and its reviewed commit must be publicly
-linked from the release record before the R-V3 disclosure can be removed.
+1. Can anybody who does not know the password get further than one guess for each connection, or test guesses without the host?
+2. Can one side be made to accept its own messages, those of an earlier exchange, or those of another connection?
+3. Is there any way, also after an error, an interruption or a changed password, in which a key or a counter is used twice, or data is processed
+   before both sides have confirmed?
+4. Do the compiled programs take the same time for all secret values, on x86-64 and on arm64? Our measurements cannot prove it.
+5. Are secrets wiped on every way out?
+6. Can a stranger use up the guesses or the place of the owner?

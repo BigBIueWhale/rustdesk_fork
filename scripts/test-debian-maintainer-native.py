@@ -410,6 +410,8 @@ def updates(work, sources, released):
         return ask('pgrep', '--uid', str(OWNER), '--exact', 'bash')
 
     try:
+        # The updates of the tests before have observers too, and one of them would start the service here.
+        eventually(lambda: not observers(), 90, 'an observer of an earlier test remained')
         # The scripts and the unit of hardened.6 stop the service, and dpkg with it, before anything is replaced.
         # DEPLOYMENT.md names the command that works there.
         first, second = update_package(work, '1.0', released), update_package(work, '2.0', sources)
@@ -443,8 +445,9 @@ def updates(work, sources, released):
         # dpkg may die with the terminal or finish without it.
         require(not owner_shells() and running() == ('2.4' if package_state() == 'installed 2.4' else '2.3'),
                 f"the service is not up after the connection was lost: {observed['connection lost']}")
-        type_line(f'sudo dpkg --install {large}')
-        updated('dpkg after both', '2.4')
+        # dpkg has already repeated the first of the two.
+        type_line(f'sudo apt-get install --yes --reinstall {large}')
+        updated('apt after both', '2.4')
 
         # A power cut after the new files are in place: nothing of the update is left but the files.
         unpack = subprocess.Popen(['dpkg', '--unpack', str(update_package(work, '2.5', sources, filler=300))],

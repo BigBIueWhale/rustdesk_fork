@@ -7,7 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   Future<List<int>> show(WidgetTester tester, PublicPort? port,
-      Future<PublicPortChange> Function(int) save,
+      Future<PublicPortChange?> Function(int) save,
       {PublicPort? then}) async {
     final saved = <int>[];
     await tester.pumpWidget(MaterialApp(
@@ -90,6 +90,17 @@ void main() {
         find.text('Only an administrator can change the port. Ask somebody.'),
         findsOneWidget);
     expect(canApply(tester), isTrue, reason: 'it can be tried again');
+  });
+
+  testWidgets('another window for administrators says what became of it',
+      (tester) async {
+    await show(tester, const PublicPort(21118), (_) async => null);
+    await tester.enterText(find.byType(TextField), '443');
+    await tester.pump();
+    await tester.tap(find.byType(ElevatedButton));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('443'), findsOneWidget, reason: 'the field');
+    expect(canApply(tester), isTrue);
   });
 
   testWidgets('without a service nothing can be changed', (tester) async {

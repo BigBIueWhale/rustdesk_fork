@@ -4230,7 +4230,7 @@ pub(crate) fn authorize_windows_service_owned_sas_requester(
 /// Whether whoever connected runs with the rights of an administrator.
 #[cfg(windows)]
 pub(super) fn windows_ipc_client_is_administrator(stream: &Connection) -> ResultType<bool> {
-    Ok(stream.windows_pipe_client_authority()?.is_elevated)
+    Ok(stream.windows_pipe_client_authority()?.is_administrator)
 }
 
 #[cfg(windows)]

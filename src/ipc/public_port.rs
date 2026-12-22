@@ -1,8 +1,8 @@
 //! The public port that an administrator has chosen (R-F4).
 //!
-//! The service opens the port and stores the number (`direct_service::door`). Who may change it is for the system to say:
-//! polkit on Linux, a token with administrator rights on Windows, and root on macOS. A server that
-//! runs without a service belongs to the user who started it, and so does its port.
+//! The service opens the port and stores the number (`direct_service::door`). Who may change it is for
+//! the system to say: polkit on Linux, a token with administrator rights on Windows, and root on macOS.
+//! A server that runs without a service belongs to the user who started it, and so does its port.
 
 use super::{
     Connection, MainIpcRequest, MainIpcResponse, ServiceIpcRequest, ServiceIpcResponse,

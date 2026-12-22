@@ -47,7 +47,9 @@ class PublicPortSetting extends StatefulWidget {
       this.howToBecomeAdministrator = ''});
 
   final Future<PublicPort?> Function() load;
-  final Future<PublicPortChange> Function(int port) save;
+
+  /// Null if it is changed elsewhere, in the window for administrators.
+  final Future<PublicPortChange?> Function(int port) save;
   final String Function(String) translate;
 
   /// Where the system does not ask by itself.
@@ -98,13 +100,17 @@ class _PublicPortSettingState extends State<PublicPortSetting> {
       _busy = true;
       _message = '';
     });
-    var outcome = PublicPortChange.Failed;
+    PublicPortChange? outcome = PublicPortChange.Failed;
     try {
       outcome = await widget.save(port);
     } catch (error) {
       debugPrint('The public port was not changed: $error');
     }
     if (!mounted) return;
+    if (outcome == null) {
+      setState(() => _busy = false);
+      return;
+    }
     final isSaved = switch (outcome) {
       PublicPortChange.Open ||
       PublicPortChange.Saved ||
@@ -118,7 +124,7 @@ class _PublicPortSettingState extends State<PublicPortSetting> {
       _busy = false;
       _failed = !isSaved;
       _isDenied = outcome == PublicPortChange.Denied;
-      _message = _about(_messageOf(outcome), port);
+      _message = _about(_messageOf(outcome!), port);
     });
   }
 

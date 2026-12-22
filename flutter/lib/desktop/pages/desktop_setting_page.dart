@@ -12,7 +12,7 @@ import 'package:flutter_hbb/common/widgets/setting_checkbox.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/common/widgets/incoming_recording_status.dart';
 import 'package:flutter_hbb/common/widgets/incoming_recording_setting.dart';
-import 'package:flutter_hbb/common/widgets/public_port_setting.dart';
+import 'package:flutter_hbb/desktop/widgets/public_port.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
 import 'package:flutter_hbb/desktop/widgets/share_rdp_switch.dart';
@@ -833,17 +833,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
   }
 
   Widget publicPort() => _Card(title: 'Port', children: [
-        PublicPortSetting(
-          load: () async =>
-              PublicPort.decode(await bind.mainGetCommon(key: 'public-port')),
-          save: (port) => bind.mainSetPublicPort(port: port),
-          translate: translate,
-          howToBecomeAdministrator: isWindows
-              ? translate('Start RustDesk as an administrator to do so.')
-              : isMacOS
-                  ? translate('In a terminal, "sudo rustdesk --port NUMBER" does it.')
-                  : '',
-        ).marginOnly(left: _kContentHMargin),
+        const PublicPortOfThisComputer().marginOnly(left: _kContentHMargin),
       ]);
 
   Widget more(BuildContext context) {

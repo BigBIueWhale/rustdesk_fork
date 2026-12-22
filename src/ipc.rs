@@ -1956,22 +1956,6 @@ fn validate_desktop_url_ipc_open_url(url: &str) -> ResultType<()> {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-#[derive(Debug, Serialize, Deserialize, Clone, Eq, PartialEq)]
-#[serde(tag = "t", deny_unknown_fields)]
-pub(crate) enum WhiteboardOwnerHandshake {
-    ServerProof { proof: String },
-    EndpointChallenge { challenge: String },
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-#[derive(Debug, Serialize, Deserialize, Clone, Eq, PartialEq)]
-#[serde(tag = "t", deny_unknown_fields)]
-pub(crate) enum WhiteboardHelperHandshake {
-    ServerChallenge { challenge: String },
-    EndpointProof { proof: String },
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(tag = "t", deny_unknown_fields)]
 pub(crate) enum WhiteboardIpcCommand {
@@ -2041,22 +2025,6 @@ pub enum Data {
         file_transfer_enabled: bool,
         privacy_mode: bool,
         cm_auth_token: String,
-    },
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    CmEndpointChallenge {
-        challenge: String,
-    },
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    CmEndpointProof {
-        proof: String,
-    },
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    CmServerChallenge {
-        challenge: String,
-    },
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    CmServerProof {
-        proof: String,
     },
     ChatMessage {
         text: String,
@@ -4596,24 +4564,6 @@ fn current_process_allows_user_owned_permanent_password_write() -> bool {
     MainIpcAuthority::for_current_process().allows_main_channel_user_owned_password_write()
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-const CM_ENDPOINT_PROOF_CONTEXT: &[u8] = b"rustdesk.cm.endpoint-proof.v1";
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-const CM_SERVER_PROOF_CONTEXT: &[u8] = b"rustdesk.cm.server-proof.v1";
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-const CM_ENDPOINT_AUTH_TIMEOUT_MS: u64 = 1_000;
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-const WHITEBOARD_ENDPOINT_PROOF_CONTEXT: &[u8] = b"rustdesk.whiteboard.endpoint-proof.v1";
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-const WHITEBOARD_SERVER_PROOF_CONTEXT: &[u8] = b"rustdesk.whiteboard.server-proof.v1";
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-const WHITEBOARD_ENDPOINT_NAME_CONTEXT: &[u8] = b"rustdesk.whiteboard.endpoint-name.v1";
-
 #[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
 const WHITEBOARD_ENDPOINT_POSTFIX_PREFIX: &str = "_whiteboard_";
 
@@ -4630,235 +4580,22 @@ pub(crate) fn whiteboard_ipc_postfix_is_valid(postfix: &str) -> bool {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-const WHITEBOARD_PROCESS_ROLE: &str = "--whiteboard";
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn helper_endpoint_hmac_key(
-    helper_name: &str,
-    launch_token: &str,
-) -> ResultType<hbb_common::sodiumoxide::crypto::auth::hmacsha256::Key> {
-    if launch_token.is_empty() {
-        bail!("missing {helper_name} launch token");
-    }
-    let token = match crate::decode64(launch_token) {
-        Ok(token) => token,
-        Err(err) => bail!("invalid {helper_name} launch token: {err}"),
-    };
-    if token.len() != hbb_common::sodiumoxide::crypto::auth::hmacsha256::KEYBYTES {
-        bail!("invalid {helper_name} launch token length");
-    }
-    let mut key = [0u8; hbb_common::sodiumoxide::crypto::auth::hmacsha256::KEYBYTES];
-    key.copy_from_slice(&token);
-    Ok(hbb_common::sodiumoxide::crypto::auth::hmacsha256::Key(key))
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn helper_launch_proof_message(
-    helper_name: &str,
-    context: &[u8],
-    challenge: &str,
-) -> ResultType<Vec<u8>> {
-    if challenge.is_empty() {
-        bail!("missing {helper_name} endpoint challenge");
-    }
-    let mut message = Vec::with_capacity(context.len() + 1 + challenge.len());
-    message.extend_from_slice(context);
-    message.push(0);
-    message.extend_from_slice(challenge.as_bytes());
-    Ok(message)
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn helper_launch_proof_for_challenge(
-    helper_name: &str,
-    context: &[u8],
-    challenge: &str,
-    launch_token: &str,
-) -> ResultType<String> {
-    let key = helper_endpoint_hmac_key(helper_name, launch_token)?;
-    let message = helper_launch_proof_message(helper_name, context, challenge)?;
-    let proof = hbb_common::sodiumoxide::crypto::auth::hmacsha256::authenticate(&message, &key);
-    Ok(crate::encode64(proof.as_ref()))
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn verify_helper_launch_proof(
-    helper_name: &str,
-    context: &[u8],
-    challenge: &str,
-    proof: &str,
-    launch_token: &str,
-) -> ResultType<()> {
-    let key = helper_endpoint_hmac_key(helper_name, launch_token)?;
-    let message = helper_launch_proof_message(helper_name, context, challenge)?;
-    let proof = match crate::decode64(proof) {
-        Ok(proof) => proof,
-        Err(err) => bail!("invalid {helper_name} endpoint proof: {err}"),
-    };
-    let Some(proof) = hbb_common::sodiumoxide::crypto::auth::hmacsha256::Tag::from_slice(&proof)
-    else {
-        bail!("invalid {helper_name} endpoint proof length");
-    };
-    if !hbb_common::sodiumoxide::crypto::auth::hmacsha256::verify(&proof, &message, &key) {
-        bail!("{helper_name} endpoint proof rejected");
-    }
-    Ok(())
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn cm_role_bound_challenge(role: &str, challenge: &str) -> ResultType<String> {
-    if !matches!(role, "--cm" | "--cm-no-ui") {
-        bail!("invalid connection-manager role");
-    }
-    if challenge.is_empty() {
-        bail!("missing connection-manager endpoint challenge");
-    }
-    Ok(format!("{role}\0{challenge}"))
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn cm_launch_proof_for_challenge(
-    context: &[u8],
-    challenge: &str,
-    launch_token: &str,
-    role: &str,
-) -> ResultType<String> {
-    let challenge = cm_role_bound_challenge(role, challenge)?;
-    helper_launch_proof_for_challenge("connection-manager", context, &challenge, launch_token)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn verify_cm_launch_proof(
-    context: &[u8],
-    challenge: &str,
-    proof: &str,
-    launch_token: &str,
-    role: &str,
-) -> ResultType<()> {
-    let challenge = cm_role_bound_challenge(role, challenge)?;
-    verify_helper_launch_proof(
-        "connection-manager",
-        context,
-        &challenge,
-        proof,
-        launch_token,
+/// A new name for the endpoint of a whiteboard. Nobody can take it before the whiteboard does.
+pub(crate) fn new_whiteboard_endpoint_postfix() -> String {
+    format!(
+        "{WHITEBOARD_ENDPOINT_POSTFIX_PREFIX}{:032x}",
+        hbb_common::rand::random::<u128>()
     )
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-pub(crate) fn cm_endpoint_proof_for_challenge(
-    challenge: &str,
-    launch_token: &str,
-    role: &str,
-) -> ResultType<String> {
-    cm_launch_proof_for_challenge(CM_ENDPOINT_PROOF_CONTEXT, challenge, launch_token, role)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-pub(crate) fn verify_cm_endpoint_proof(
-    challenge: &str,
-    proof: &str,
-    launch_token: &str,
-    role: &str,
-) -> ResultType<()> {
-    verify_cm_launch_proof(
-        CM_ENDPOINT_PROOF_CONTEXT,
-        challenge,
-        proof,
-        launch_token,
-        role,
-    )
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn cm_server_proof_for_challenge(
-    challenge: &str,
-    launch_token: &str,
-    role: &str,
-) -> ResultType<String> {
-    cm_launch_proof_for_challenge(CM_SERVER_PROOF_CONTEXT, challenge, launch_token, role)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn verify_cm_server_proof(
-    challenge: &str,
-    proof: &str,
-    launch_token: &str,
-    role: &str,
-) -> ResultType<()> {
-    verify_cm_launch_proof(
-        CM_SERVER_PROOF_CONTEXT,
-        challenge,
-        proof,
-        launch_token,
-        role,
-    )
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn whiteboard_endpoint_name_suffix(launch_token: &str) -> ResultType<String> {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let key = helper_endpoint_hmac_key("whiteboard", launch_token)?;
-    let tag = hbb_common::sodiumoxide::crypto::auth::hmacsha256::authenticate(
-        WHITEBOARD_ENDPOINT_NAME_CONTEXT,
-        &key,
-    );
-    let mut out = String::with_capacity(32);
-    for byte in tag.as_ref().iter().take(16) {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    Ok(out)
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn whiteboard_role_bound_challenge(role: &str, challenge: &str) -> ResultType<String> {
-    if role != WHITEBOARD_PROCESS_ROLE {
-        bail!("invalid whiteboard role");
-    }
-    if challenge.is_empty() {
-        bail!("missing whiteboard endpoint challenge");
-    }
-    Ok(format!("{WHITEBOARD_PROCESS_ROLE}\0{challenge}"))
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn whiteboard_launch_proof_for_challenge(
-    context: &[u8],
-    challenge: &str,
-    launch_token: &str,
-    role: &str,
-) -> ResultType<String> {
-    let challenge = whiteboard_role_bound_challenge(role, challenge)?;
-    helper_launch_proof_for_challenge("whiteboard", context, &challenge, launch_token)
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn verify_whiteboard_launch_proof(
-    context: &[u8],
-    challenge: &str,
-    proof: &str,
-    launch_token: &str,
-    role: &str,
-) -> ResultType<()> {
-    let challenge = whiteboard_role_bound_challenge(role, challenge)?;
-    verify_helper_launch_proof("whiteboard", context, &challenge, proof, launch_token)
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) fn whiteboard_endpoint_postfix(launch_token: &str) -> ResultType<String> {
-    Ok(format!(
-        "{}{}",
-        WHITEBOARD_ENDPOINT_POSTFIX_PREFIX,
-        whiteboard_endpoint_name_suffix(launch_token)?
-    ))
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn whiteboard_endpoint_postfix_from_env() -> ResultType<String> {
-    let launch_token = std::env::var(crate::common::WHITEBOARD_LAUNCH_TOKEN_ENV)
-        .map_err(|err| hbb_common::anyhow::anyhow!("missing whiteboard launch token: {err}"))?;
-    whiteboard_endpoint_postfix(&launch_token)
+    let postfix = std::env::var(crate::common::WHITEBOARD_ENDPOINT_ENV)
+        .map_err(|err| hbb_common::anyhow::anyhow!("missing whiteboard endpoint: {err}"))?;
+    if !whiteboard_ipc_postfix_is_valid(&postfix) {
+        bail!("invalid whiteboard endpoint");
+    }
+    Ok(postfix)
 }
 
 #[cfg(target_os = "linux")]
@@ -4886,286 +4623,15 @@ impl LinuxWhiteboardListener {
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) fn whiteboard_endpoint_proof_for_challenge(
-    challenge: &str,
-    launch_token: &str,
-    role: &str,
-) -> ResultType<String> {
-    whiteboard_launch_proof_for_challenge(
-        WHITEBOARD_ENDPOINT_PROOF_CONTEXT,
-        challenge,
-        launch_token,
-        role,
-    )
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) fn verify_whiteboard_endpoint_proof(
-    challenge: &str,
-    proof: &str,
-    launch_token: &str,
-    role: &str,
-) -> ResultType<()> {
-    verify_whiteboard_launch_proof(
-        WHITEBOARD_ENDPOINT_PROOF_CONTEXT,
-        challenge,
-        proof,
-        launch_token,
-        role,
-    )
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn whiteboard_server_proof_for_challenge(
-    challenge: &str,
-    launch_token: &str,
-    role: &str,
-) -> ResultType<String> {
-    whiteboard_launch_proof_for_challenge(
-        WHITEBOARD_SERVER_PROOF_CONTEXT,
-        challenge,
-        launch_token,
-        role,
-    )
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn verify_whiteboard_server_proof(
-    challenge: &str,
-    proof: &str,
-    launch_token: &str,
-    role: &str,
-) -> ResultType<()> {
-    verify_whiteboard_launch_proof(
-        WHITEBOARD_SERVER_PROOF_CONTEXT,
-        challenge,
-        proof,
-        launch_token,
-        role,
-    )
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn current_whiteboard_process_role() -> ResultType<String> {
-    let mut args = std::env::args();
-    let _executable = args.next();
-    let role = args
-        .next()
-        .ok_or_else(|| hbb_common::anyhow::anyhow!("whiteboard process role is unavailable"))?;
-    if args.next().is_some() || role != WHITEBOARD_PROCESS_ROLE {
-        bail!("invalid whiteboard process role");
-    }
-    Ok(role)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-pub(crate) async fn authenticate_cm_endpoint_launch_proof<T>(
-    stream: &mut ConnectionTmpl<T>,
-    launch_token: &str,
-    expected_role: &str,
-) -> ResultType<()>
-where
-    T: AsyncRead + AsyncWrite + std::marker::Unpin,
-{
-    match stream.next_timeout(CM_ENDPOINT_AUTH_TIMEOUT_MS).await? {
-        Some(Data::CmServerChallenge { challenge }) => {
-            let proof = cm_server_proof_for_challenge(&challenge, launch_token, expected_role)?;
-            stream
-                .send_json_timeout(&Data::CmServerProof { proof }, CM_ENDPOINT_AUTH_TIMEOUT_MS)
-                .await?;
-        }
-        _ => bail!("connection-manager server launch challenge missing"),
-    }
-
-    let challenge = crate::encode64(hbb_common::rand::random::<[u8; 32]>());
-    stream
-        .send_json_timeout(
-            &Data::CmEndpointChallenge {
-                challenge: challenge.clone(),
-            },
-            CM_ENDPOINT_AUTH_TIMEOUT_MS,
-        )
-        .await?;
-    match stream.next_timeout(CM_ENDPOINT_AUTH_TIMEOUT_MS).await? {
-        Some(Data::CmEndpointProof { proof }) => {
-            verify_cm_endpoint_proof(&challenge, &proof, launch_token, expected_role)
-        }
-        _ => bail!("connection-manager endpoint did not prove launch authority"),
-    }
-}
-
 #[cfg(target_os = "windows")]
 pub(crate) async fn connect_authenticated_windows_cm(
     ms_timeout: u64,
     expected_arg: &str,
-    launch_token: &str,
     expected_identity: ipc_auth::WindowsProcessIdentityKey,
 ) -> ResultType<ConnectionTmpl<ConnClient>> {
-    let mut stream = connect(ms_timeout, "_cm").await?;
+    let stream = connect(ms_timeout, "_cm").await?;
     authenticate_windows_cm_endpoint(&stream, expected_arg, expected_identity)?;
-    authenticate_cm_endpoint_launch_proof(&mut stream, launch_token, expected_arg).await?;
     Ok(stream)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn current_cm_process_role() -> ResultType<String> {
-    let mut args = std::env::args();
-    let _executable = args.next();
-    let role = args
-        .next()
-        .ok_or_else(|| hbb_common::anyhow::anyhow!("connection-manager role is unavailable"))?;
-    if args.next().is_some() || !matches!(role.as_str(), "--cm" | "--cm-no-ui") {
-        bail!("invalid connection-manager process role");
-    }
-    Ok(role)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-pub(crate) async fn answer_cm_endpoint_challenge<T>(
-    stream: &mut ConnectionTmpl<T>,
-) -> ResultType<()>
-where
-    T: AsyncRead + AsyncWrite + std::marker::Unpin,
-{
-    let launch_token = match std::env::var(crate::common::CM_LAUNCH_TOKEN_ENV) {
-        Ok(token) => token,
-        Err(err) => bail!("missing connection-manager launch token: {err}"),
-    };
-    let role = current_cm_process_role()?;
-    let server_challenge = crate::encode64(hbb_common::rand::random::<[u8; 32]>());
-    stream
-        .send_json_timeout(
-            &Data::CmServerChallenge {
-                challenge: server_challenge.clone(),
-            },
-            CM_ENDPOINT_AUTH_TIMEOUT_MS,
-        )
-        .await?;
-    match stream.next_timeout(CM_ENDPOINT_AUTH_TIMEOUT_MS).await? {
-        Some(Data::CmServerProof { proof }) => {
-            verify_cm_server_proof(&server_challenge, &proof, &launch_token, &role)?;
-        }
-        _ => bail!("connection-manager server launch proof missing"),
-    }
-
-    match stream.next_timeout(CM_ENDPOINT_AUTH_TIMEOUT_MS).await? {
-        Some(Data::CmEndpointChallenge { challenge }) => {
-            let proof = cm_endpoint_proof_for_challenge(&challenge, &launch_token, &role)?;
-            stream
-                .send_json_timeout(
-                    &Data::CmEndpointProof { proof },
-                    CM_ENDPOINT_AUTH_TIMEOUT_MS,
-                )
-                .await
-        }
-        _ => bail!("connection-manager endpoint challenge missing"),
-    }
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) async fn authenticate_whiteboard_endpoint_launch_proof<T>(
-    stream: &mut ConnectionTmpl<T>,
-    launch_token: &str,
-) -> ResultType<()>
-where
-    T: AsyncRead + AsyncWrite + std::marker::Unpin,
-{
-    match stream
-        .next_whiteboard_helper_handshake_timeout(WHITEBOARD_IPC_IO_TIMEOUT_MS)
-        .await?
-    {
-        WhiteboardHelperHandshake::ServerChallenge { challenge } => {
-            let proof = whiteboard_server_proof_for_challenge(
-                &challenge,
-                launch_token,
-                WHITEBOARD_PROCESS_ROLE,
-            )?;
-            stream
-                .send_whiteboard_owner_handshake_timeout(
-                    &WhiteboardOwnerHandshake::ServerProof { proof },
-                    WHITEBOARD_IPC_IO_TIMEOUT_MS,
-                )
-                .await?;
-        }
-        WhiteboardHelperHandshake::EndpointProof { .. } => {
-            bail!("whiteboard server launch challenge missing")
-        }
-    }
-
-    let challenge = crate::encode64(hbb_common::rand::random::<[u8; 32]>());
-    stream
-        .send_whiteboard_owner_handshake_timeout(
-            &WhiteboardOwnerHandshake::EndpointChallenge {
-                challenge: challenge.clone(),
-            },
-            WHITEBOARD_IPC_IO_TIMEOUT_MS,
-        )
-        .await?;
-    match stream
-        .next_whiteboard_helper_handshake_timeout(WHITEBOARD_IPC_IO_TIMEOUT_MS)
-        .await?
-    {
-        WhiteboardHelperHandshake::EndpointProof { proof } => verify_whiteboard_endpoint_proof(
-            &challenge,
-            &proof,
-            launch_token,
-            WHITEBOARD_PROCESS_ROLE,
-        ),
-        WhiteboardHelperHandshake::ServerChallenge { .. } => {
-            bail!("whiteboard endpoint did not prove launch authority")
-        }
-    }
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) async fn answer_whiteboard_endpoint_challenge<T>(
-    stream: &mut ConnectionTmpl<T>,
-) -> ResultType<()>
-where
-    T: AsyncRead + AsyncWrite + std::marker::Unpin,
-{
-    let launch_token = std::env::var(crate::common::WHITEBOARD_LAUNCH_TOKEN_ENV)
-        .map_err(|err| hbb_common::anyhow::anyhow!("missing whiteboard launch token: {err}"))?;
-    let role = current_whiteboard_process_role()?;
-    let server_challenge = crate::encode64(hbb_common::rand::random::<[u8; 32]>());
-    stream
-        .send_whiteboard_helper_handshake_timeout(
-            &WhiteboardHelperHandshake::ServerChallenge {
-                challenge: server_challenge.clone(),
-            },
-            WHITEBOARD_IPC_IO_TIMEOUT_MS,
-        )
-        .await?;
-    match stream
-        .next_whiteboard_owner_handshake_timeout(WHITEBOARD_IPC_IO_TIMEOUT_MS)
-        .await?
-    {
-        WhiteboardOwnerHandshake::ServerProof { proof } => {
-            verify_whiteboard_server_proof(&server_challenge, &proof, &launch_token, &role)?;
-        }
-        WhiteboardOwnerHandshake::EndpointChallenge { .. } => {
-            bail!("whiteboard server launch proof missing")
-        }
-    }
-
-    match stream
-        .next_whiteboard_owner_handshake_timeout(WHITEBOARD_IPC_IO_TIMEOUT_MS)
-        .await?
-    {
-        WhiteboardOwnerHandshake::EndpointChallenge { challenge } => {
-            let proof = whiteboard_endpoint_proof_for_challenge(&challenge, &launch_token, &role)?;
-            stream
-                .send_whiteboard_helper_handshake_timeout(
-                    &WhiteboardHelperHandshake::EndpointProof { proof },
-                    WHITEBOARD_IPC_IO_TIMEOUT_MS,
-                )
-                .await
-        }
-        WhiteboardOwnerHandshake::ServerProof { .. } => {
-            bail!("whiteboard endpoint challenge missing")
-        }
-    }
 }
 
 #[cfg(target_os = "linux")]
@@ -7166,36 +6632,6 @@ where
             );
         }
         Ok(Some(frame))
-    }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    pub(crate) async fn send_whiteboard_owner_handshake_timeout(
-        &mut self,
-        message: &WhiteboardOwnerHandshake,
-        ms_timeout: u64,
-    ) -> ResultType<()> {
-        self.send_json_timeout(message, ms_timeout).await
-    }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    pub(crate) async fn next_whiteboard_owner_handshake_timeout(
-        &mut self,
-        ms_timeout: u64,
-    ) -> ResultType<WhiteboardOwnerHandshake> {
-        Ok(timeout(ms_timeout, self.next_json_strict()).await??)
-    }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    pub(crate) async fn send_whiteboard_helper_handshake_timeout(
-        &mut self,
-        message: &WhiteboardHelperHandshake,
-        ms_timeout: u64,
-    ) -> ResultType<()> {
-        self.send_json_timeout(message, ms_timeout).await
-    }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    pub(crate) async fn next_whiteboard_helper_handshake_timeout(
-        &mut self,
-        ms_timeout: u64,
-    ) -> ResultType<WhiteboardHelperHandshake> {
-        Ok(timeout(ms_timeout, self.next_json_strict()).await??)
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub(crate) async fn send_whiteboard_command_timeout(
@@ -10178,44 +9614,6 @@ mod test {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[tokio::test(flavor = "current_thread")]
     async fn whiteboard_channel_uses_closed_directional_bounded_protocols() {
-        let owner_proof = WhiteboardOwnerHandshake::ServerProof {
-            proof: "owner-proof".to_owned(),
-        };
-        let encoded_owner = serde_json::to_vec(&owner_proof).unwrap();
-        assert_eq!(
-            encoded_owner,
-            br#"{"t":"ServerProof","proof":"owner-proof"}"#
-        );
-        assert_eq!(
-            serde_json::from_slice::<WhiteboardOwnerHandshake>(&encoded_owner).unwrap(),
-            owner_proof
-        );
-        assert!(
-            serde_json::from_slice::<WhiteboardHelperHandshake>(&encoded_owner).is_err()
-        );
-        assert!(
-            serde_json::from_slice::<WhiteboardOwnerHandshake>(
-                br#"{"t":"ServerProof","proof":"owner-proof","extra":true}"#
-            )
-            .is_err()
-        );
-
-        let helper_challenge = WhiteboardHelperHandshake::ServerChallenge {
-            challenge: "helper-challenge".to_owned(),
-        };
-        let encoded_helper = serde_json::to_vec(&helper_challenge).unwrap();
-        assert_eq!(
-            encoded_helper,
-            br#"{"t":"ServerChallenge","challenge":"helper-challenge"}"#
-        );
-        assert_eq!(
-            serde_json::from_slice::<WhiteboardHelperHandshake>(&encoded_helper).unwrap(),
-            helper_challenge
-        );
-        assert!(
-            serde_json::from_slice::<WhiteboardOwnerHandshake>(&encoded_helper).is_err()
-        );
-
         let command = WhiteboardIpcCommand::Bind {
             conn_id: 7,
             token: "token".to_owned(),
@@ -10226,24 +9624,12 @@ mod test {
             br#"{"t":"Bind","conn_id":7,"token":"token"}"#
         );
         assert!(
-            serde_json::from_slice::<WhiteboardOwnerHandshake>(&encoded_command).is_err()
-        );
-        assert!(
-            serde_json::from_slice::<WhiteboardHelperHandshake>(&encoded_command).is_err()
-        );
-        assert!(
             serde_json::from_slice::<WhiteboardIpcCommand>(
                 br#"{"t":"Bind","conn_id":7,"token":"token","extra":true}"#
             )
             .is_err()
         );
         let cross_purpose = serde_json::to_vec(&Data::Close).unwrap();
-        assert!(
-            serde_json::from_slice::<WhiteboardOwnerHandshake>(&cross_purpose).is_err()
-        );
-        assert!(
-            serde_json::from_slice::<WhiteboardHelperHandshake>(&cross_purpose).is_err()
-        );
         assert!(serde_json::from_slice::<WhiteboardIpcCommand>(&cross_purpose).is_err());
 
         let (owner_end, helper_end) = tokio::io::duplex(WHITEBOARD_IPC_MAX_FRAME_BYTES * 2);
@@ -10252,34 +9638,6 @@ mod test {
         assert_eq!(
             owner.inner.decoder().max_packet_length(),
             WHITEBOARD_IPC_MAX_FRAME_BYTES
-        );
-        helper
-            .send_whiteboard_helper_handshake_timeout(
-                &helper_challenge,
-                WHITEBOARD_IPC_IO_TIMEOUT_MS,
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            owner
-                .next_whiteboard_helper_handshake_timeout(WHITEBOARD_IPC_IO_TIMEOUT_MS)
-                .await
-                .unwrap(),
-            helper_challenge
-        );
-        owner
-            .send_whiteboard_owner_handshake_timeout(
-                &owner_proof,
-                WHITEBOARD_IPC_IO_TIMEOUT_MS,
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            helper
-                .next_whiteboard_owner_handshake_timeout(WHITEBOARD_IPC_IO_TIMEOUT_MS)
-                .await
-                .unwrap(),
-            owner_proof
         );
         owner
             .send_whiteboard_command_timeout(&command, WHITEBOARD_IPC_IO_TIMEOUT_MS)
@@ -11110,103 +10468,12 @@ mod test {
         ));
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    #[test]
-    fn r_s11e95_cm_endpoint_proof_is_launch_token_and_role_bound() {
-        let challenge = crate::encode64([7u8; 32]);
-        let other_challenge = crate::encode64([8u8; 32]);
-        let launch_token = crate::encode64([9u8; 32]);
-        let other_launch_token = crate::encode64([10u8; 32]);
-        let role = "--cm";
-        let proof = cm_endpoint_proof_for_challenge(&challenge, &launch_token, role).unwrap();
-        let server_proof = cm_server_proof_for_challenge(&challenge, &launch_token, role).unwrap();
-
-        assert!(verify_cm_endpoint_proof(&challenge, &proof, &launch_token, role).is_ok());
-        assert!(verify_cm_endpoint_proof(&other_challenge, &proof, &launch_token, role).is_err());
-        assert!(verify_cm_endpoint_proof(&challenge, &proof, &other_launch_token, role).is_err());
-        assert!(verify_cm_endpoint_proof(&challenge, &proof, &launch_token, "--cm-no-ui").is_err());
-        assert!(verify_cm_server_proof(&challenge, &server_proof, &launch_token, role).is_ok());
-        assert!(
-            verify_cm_server_proof(&other_challenge, &server_proof, &launch_token, role).is_err()
-        );
-        assert!(verify_cm_server_proof(&challenge, &proof, &launch_token, role).is_err());
-        assert!(verify_cm_endpoint_proof(&challenge, &server_proof, &launch_token, role).is_err());
-        assert!(cm_endpoint_proof_for_challenge("", &launch_token, role).is_err());
-        assert!(cm_endpoint_proof_for_challenge(&challenge, "", role).is_err());
-        assert!(cm_endpoint_proof_for_challenge(&challenge, &launch_token, "--server").is_err());
-        assert!(cm_server_proof_for_challenge("", &launch_token, role).is_err());
-        assert!(cm_server_proof_for_challenge(&challenge, "", role).is_err());
-    }
-
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
-    fn r_s11e96_whiteboard_endpoint_proof_is_launch_token_and_role_bound() {
-        let challenge = crate::encode64([11u8; 32]);
-        let other_challenge = crate::encode64([12u8; 32]);
-        let launch_token = crate::encode64([13u8; 32]);
-        let other_launch_token = crate::encode64([14u8; 32]);
-        let role = WHITEBOARD_PROCESS_ROLE;
-        let endpoint_proof =
-            whiteboard_endpoint_proof_for_challenge(&challenge, &launch_token, role).unwrap();
-        let server_proof =
-            whiteboard_server_proof_for_challenge(&challenge, &launch_token, role).unwrap();
-        let endpoint = whiteboard_endpoint_postfix(&launch_token).unwrap();
-        let other_endpoint = whiteboard_endpoint_postfix(&other_launch_token).unwrap();
-
-        assert!(endpoint.starts_with("_whiteboard_"));
-        assert_ne!(endpoint, other_endpoint);
-        assert!(
-            verify_whiteboard_endpoint_proof(&challenge, &endpoint_proof, &launch_token, role)
-                .is_ok()
-        );
-        assert!(verify_whiteboard_endpoint_proof(
-            &other_challenge,
-            &endpoint_proof,
-            &launch_token,
-            role,
-        )
-        .is_err());
-        assert!(verify_whiteboard_endpoint_proof(
-            &challenge,
-            &endpoint_proof,
-            &other_launch_token,
-            role,
-        )
-        .is_err());
-        assert!(verify_whiteboard_endpoint_proof(
-            &challenge,
-            &endpoint_proof,
-            &launch_token,
-            "--server",
-        )
-        .is_err());
-        assert!(
-            verify_whiteboard_server_proof(&challenge, &server_proof, &launch_token, role).is_ok()
-        );
-        assert!(verify_whiteboard_server_proof(
-            &other_challenge,
-            &server_proof,
-            &launch_token,
-            role,
-        )
-        .is_err());
-        assert!(
-            verify_whiteboard_server_proof(&challenge, &endpoint_proof, &launch_token, role,)
-                .is_err()
-        );
-        assert!(
-            verify_whiteboard_endpoint_proof(&challenge, &server_proof, &launch_token, role,)
-                .is_err()
-        );
-        assert!(whiteboard_endpoint_proof_for_challenge("", &launch_token, role).is_err());
-        assert!(whiteboard_endpoint_proof_for_challenge(&challenge, "", role).is_err());
-        assert!(
-            whiteboard_endpoint_proof_for_challenge(&challenge, &launch_token, "--server",)
-                .is_err()
-        );
-        assert!(whiteboard_server_proof_for_challenge("", &launch_token, role).is_err());
-        assert!(whiteboard_server_proof_for_challenge(&challenge, "", role).is_err());
-        assert!(whiteboard_endpoint_postfix("").is_err());
+    fn a_new_whiteboard_endpoint_is_valid_and_different_each_time() {
+        let names = [(); 2].map(|_| new_whiteboard_endpoint_postfix());
+        assert!(names.iter().all(|name| whiteboard_ipc_postfix_is_valid(name)));
+        assert_ne!(names[0], names[1]);
     }
 
     #[cfg(target_os = "linux")]

@@ -4652,8 +4652,6 @@ run_focused_rust_tests() {
             linux_process_identity_tests::kernel_cmdline_preserves_empty_argument_positions
             linux_process_identity_tests::kernel_role_argv_bounds_refuse_before_argument_allocation
             linux_process_identity_tests::kernel_process_identity_preserves_non_utf8_argv_bytes
-            linux_process_identity_tests::kernel_role_environment_rejects_invalid_utf8_without_rewriting_values
-            linux_process_identity_tests::kernel_role_environment_rejects_duplicate_keys
             linux_process_identity_tests::kernel_task_name_bytes_do_not_change_process_identity
         )
     else
@@ -7310,7 +7308,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
                                 "$helper_artifact_sha" "$helper_executable"
                             python3 -I -S /source/scripts/run-whiteboard-helper-probe.py "$helper_executable"
                             [ "$(sha256sum "$helper_executable" | cut -d " " -f 1)" = "$helper_artifact_sha" ]
-                            printf "WHITEBOARD_HELPER_ARTIFACT=pass sha256=%s executable=%s cases=8 unchanged=before-after\n" \
+                            printf "WHITEBOARD_HELPER_ARTIFACT=pass sha256=%s executable=%s cases=5 unchanged=before-after\n" \
                                 "$helper_artifact_sha" "$helper_executable"
                             exit 0
                         fi
@@ -7603,7 +7601,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = installer-package ]; then
         printf 'INSTALLER_PACKAGE_PROFILE=installer-package stage=container-start tests=18 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = whiteboard-helper-lifetime ]; then
-        printf 'WHITEBOARD_HELPER_PROFILE=whiteboard-helper-lifetime stage=container-start cases=8 bridge=absent backend=x11\n'
+        printf 'WHITEBOARD_HELPER_PROFILE=whiteboard-helper-lifetime stage=container-start cases=5 bridge=absent backend=x11\n'
     fi
     if [ "$MODE" = android-rust-lifecycle-tests ] \
         && [[ "$RUST_TEST_PROFILE" = clipboard-filetime || "$RUST_TEST_PROFILE" = recording-output || "$RUST_TEST_PROFILE" = viewer-video || "$RUST_TEST_PROFILE" = video-qos || "$RUST_TEST_PROFILE" = video-qos-controller || "$RUST_TEST_PROFILE" = video-vpx || "$RUST_TEST_PROFILE" = option-ack || "$RUST_TEST_PROFILE" = resolution-parent || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout ]]; then
@@ -7935,10 +7933,6 @@ PY
             && grep -Fxq 'LINUX_KERNEL_LIFETIME=pass live=preserved stopped=preserved zombie=refused reaped=refused children=joined' "$output" \
             && grep -Fxq 'LINUX_KERNEL_GROUP=pass exited_leader=preserved exited_group=refused children=joined descriptors=retired' "$output" \
             || fail 'Linux kernel identity behavior differs'
-        grep -Fxq 'LINUX_KERNEL_ENV=pass invalid_reads=2 snapshots_refused=2 controls=5 children=6 mutation=kernel-observed children_state=joined' "$output" \
-            || fail 'Linux role environment validation differs'
-        grep -Fxq 'LINUX_KERNEL_ENV_DUP=pass duplicate_cases=5 healthy=1 children=6 entries=kernel-observed selected_only=true children_state=joined' "$output" \
-            || fail 'Linux duplicate authority environment validation differs'
         grep -Fxq 'LINUX_KERNEL_COMM=pass cases=8 healthy=4 invalid_utf8=4 unicode_truncation=observed identity=preserved parent=preserved children=joined' "$output" \
             || fail 'Linux task-name encoding changed numeric process identity'
         [ -f "$target_root/uid-policy-tests" ] && [ ! -L "$target_root/uid-policy-tests" ] \
@@ -8498,10 +8492,10 @@ PY
             || fail 'installer package artifact or supplementary source receipt differs'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = whiteboard-helper-lifetime ]; then
         [ "${#result_lines[@]}" -eq 0 ] || fail 'helper probe unexpectedly reported Rust unit tests'
-        [ "$(grep -Ec '^WHITEBOARD_HELPER_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/whiteboard-helper-probe cases=8 unchanged=before-after$' "$output")" -eq 1 ] \
+        [ "$(grep -Ec '^WHITEBOARD_HELPER_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/whiteboard-helper-probe cases=5 unchanged=before-after$' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'WHITEBOARD_HELPER_ARTIFACT=' "$output")" -eq 1 ] \
             || fail 'native helper artifact receipt is absent, malformed or duplicated'
-        [ "$(grep -Fxc 'WHITEBOARD_HELPER_NATIVE=pass cases=8 cli=core-main parent=kernel-admitted wrong_parent=preproof-eof listener=retired-before-proof helper=normal-exit worker=absent-before-exit window=badwindow-before-exit reconnect=refused address=rebindable overlay=two-owner-clear window_close=authenticated-cancel creator_thread=joined-live parent_exit=preproof-retired client_phase=retained-before-exit xvfb=joined' "$output")" -eq 1 ] \
+        [ "$(grep -Fxc 'WHITEBOARD_HELPER_NATIVE=pass cases=5 cli=core-main parent=kernel-admitted wrong_parent=eof listener=retired-at-connect helper=normal-exit worker=absent-before-exit window=badwindow-before-exit reconnect=refused address=rebindable overlay=two-owner-clear window_close=authenticated-cancel creator_thread=joined-live parent_exit=retired client_phase=retained-before-exit xvfb=joined' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'WHITEBOARD_HELPER_NATIVE=' "$output")" -eq 1 ] \
             || fail 'native helper behavior/cleanup receipt differs'
         [ "$(grep -Fxc 'WHITEBOARD_CLIENT_PHASE=pass generation=retained-before-helper-exit producer=global-registration pixels=two-owner-clear cleanup=production-reap task=joined' "$output")" -eq 1 ] \
@@ -8541,7 +8535,7 @@ PY
             && [ "$(grep -Fxc 'WHITEBOARD_CLIENT_PROCESS_ROOT_JOINED worker=desktop-ipc outcome=ok thread=joined' "$output")" -eq 8 ] \
             && [ "$(grep -Fxc 'WHITEBOARD_CLIENT_IPC_PANIC_JOINED outcome=failed thread=joined parent=alive' "$output")" -eq 1 ] \
             || fail 'native desktop IPC resource-root receipts differ'
-        for helper_case in creator-thread shutdown bad-proof proof-timeout proof-close stream-close window-close parent-exit; do
+        for helper_case in creator-thread shutdown stream-close window-close parent-exit; do
             [ "$(grep -Ec "^WHITEBOARD_HELPER_DONE case=$helper_case pid=[1-9][0-9]* status=0$" "$output")" -eq 1 ] \
                 || fail "native helper case did not complete: $helper_case"
             [ "$(grep -Ec "^WHITEBOARD_HELPER_RETURNED case=$helper_case pid=[1-9][0-9]* alive=true worker=absent stream=retired$" "$output")" -eq 1 ] \
@@ -8550,7 +8544,7 @@ PY
         [ "$(grep -Fc 'WHITEBOARD_HELPER_DONE ' "$output")" -eq 8 ] \
             && [ "$(grep -Fc 'WHITEBOARD_HELPER_RETURNED ' "$output")" -eq 8 ] \
             || fail 'native helper completion count differs'
-        [ "$(grep -Fxc 'WHITEBOARD_HELPER_CREATOR=pass thread=joined owner=alive helper=live proof=mutual pixels=two-owner-clear' "$output")" -eq 1 ] \
+        [ "$(grep -Fxc 'WHITEBOARD_HELPER_CREATOR=pass thread=joined owner=alive helper=live pixels=two-owner-clear' "$output")" -eq 1 ] \
             && [ "$(grep -Fxc 'WHITEBOARD_HELPER_PARENT=pass owner=normal-exit helper=alive-at-cli-return worker=joined child=adopted-reaped' "$output")" -eq 1 ] \
             || fail 'native parent-process lifetime observations differ'
     else
@@ -8577,7 +8571,7 @@ PY
             [ "$(grep -Fxc 'WHITEBOARD_DISPLAY_NATIVE=pass backend=x11 pixels=server-readback owners=2 clear=exact-owner startup=missing-launch worker=joined terminal=before-and-after-proxy-once event_loop=retired window=destroyed-before-return state_tests=3 native_tests=2 xvfb=joined' "$output")" -eq 1 ] \
                 && [ "$(grep -Fc 'WHITEBOARD_DISPLAY_NATIVE=' "$output")" -eq 1 ] \
                 || fail 'native whiteboard behavior/cleanup receipt differs'
-            [ "$(grep -Fxc 'WHITEBOARD_LISTENER_CANCEL=pass transport=unix-abstract readiness=kernel-connect unauthorized=preproof-eof worker=joined reconnect=refused address=rebindable filesystem=absent generations=32 fd_delta=0' "$output")" -eq 1 ] \
+            [ "$(grep -Fxc 'WHITEBOARD_LISTENER_CANCEL=pass transport=unix-abstract readiness=kernel-connect unauthorized=eof worker=joined reconnect=refused address=rebindable filesystem=absent generations=32 fd_delta=0' "$output")" -eq 1 ] \
                 && [ "$(grep -Fc 'WHITEBOARD_LISTENER_CANCEL=' "$output")" -eq 1 ] \
                 || fail 'native whiteboard listener cancellation receipt differs'
         elif [ "$RUST_TEST_PROFILE" = input-lifetime ]; then
@@ -9246,7 +9240,7 @@ PY
             grep -E '^WHITEBOARD_HELPER_(ARTIFACT_BEFORE|ARTIFACT|BUILD|NATIVE|READY|RETURNED|DONE|OVERLAY|WRONG_PARENT|CREATOR|PARENT)[= ]' "$output"
             grep -E '^WHITEBOARD_CLIENT_(READY|STATE|OBSERVED|REAPED|IDLE|CLEANUP|PHASE|REPLACEMENT|WITHDRAWAL|WINDOW_CLOSE|HELPER_CLOSE|HELPER_LOSS_READY|CRASH_REAPED|HELPER_LOSS|ROOT_STOP|ROOT_JOIN|ROOT_SHUTDOWN|PARENT_LOSS|PARENT_LOSS_READY|PARENT_LOSS_OBSERVED|PARENT_LOSS_REAPED|LAUNCH_BLOCKED|LAUNCH_DROPPED|LAUNCH_FINISHED|LAUNCH_OWNER_LOSS_DONE|LAUNCH_OWNER_LOSS|OWNER_LOSS_READY|OWNER_LOSS_DROPPED|OWNER_LOSS_FINISHED|OWNER_LOSS_OBSERVED|OWNER_LOSS_DONE|OWNER_LOSS|PROCESS_ROOT_[A-Z_]+|PROCESS_ROOT)[= ]' "$output"
             grep -E '^WHITEBOARD_CLIENT_IPC_PANIC[_A-Z]*[= ]' "$output"
-            printf 'WHITEBOARD_HELPER_VM=pass commit=%s tree=%s cases=8 target=linux-x86_64 scope=production-whiteboard-core-cli-authenticated-overlay-and-finality rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
+            printf 'WHITEBOARD_HELPER_VM=pass commit=%s tree=%s cases=5 target=linux-x86_64 scope=production-whiteboard-core-cli-authenticated-overlay-and-finality rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = whiteboard-display-lifetime ]; then

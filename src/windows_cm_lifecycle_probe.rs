@@ -230,33 +230,18 @@ fn connect_authenticated_cm_until_ready(
 }
 
 fn run_server_worker() -> ResultType<()> {
-    let (first_identity, first_token) = crate::server::windows_cm_lifecycle_probe_lease()
+    let first_identity = crate::server::windows_cm_lifecycle_probe_lease()
         .map_err(|err| anyhow!("first production CM generation lease failed: {err:#}"))?;
-    let (second_identity, second_token) = crate::server::windows_cm_lifecycle_probe_lease()
+    let second_identity = crate::server::windows_cm_lifecycle_probe_lease()
         .map_err(|err| anyhow!("second production CM generation lease failed: {err:#}"))?;
-    if first_identity != second_identity || first_token != second_token {
+    if first_identity != second_identity {
         bail!("repeated launch selection did not lease one exact connection-manager generation");
     }
 
-    let mut wrong_token = crate::encode64([0xA5; 32]);
-    if wrong_token == first_token {
-        wrong_token = crate::encode64([0x5A; 32]);
-    }
     let runtime = hbb_common::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|err| anyhow!("could not create CM lifecycle probe runtime: {err}"))?;
-    let mut wrong_stream = connect_exact_cm_pipe_until_ready(&runtime, first_identity)?;
-    let wrong = runtime.block_on(ipc::authenticate_cm_endpoint_launch_proof(
-        &mut wrong_stream,
-        &wrong_token,
-        "--cm",
-    ));
-    if wrong.is_ok() {
-        bail!("connection-manager accepted a wrong launch-generation token");
-    }
-    drop(wrong_stream);
-
     for attempt in 1..=2 {
         let stream = connect_authenticated_cm_until_ready(&runtime, attempt)?;
         runtime

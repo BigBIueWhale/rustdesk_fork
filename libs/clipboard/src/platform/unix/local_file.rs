@@ -1,5 +1,6 @@
 use super::{system_time_to_filetime, BLOCK_SIZE};
 use crate::{
+    copied_files::{self, MAX_PATH_UNITS, PATH_TOO_LONG},
     platform::unix::{
         FLAGS_FD_ATTRIBUTES, FLAGS_FD_LAST_WRITE, FLAGS_FD_PROGRESSUI, FLAGS_FD_SIZE,
         FLAGS_FD_UNIX_MODE,
@@ -8,11 +9,9 @@ use crate::{
 };
 use hbb_common::{
     bytes::{BufMut, BytesMut},
-    fs::{explain_io, Links, Task},
-    libc, log,
+    log,
 };
 use std::{
-    collections::HashSet,
     fs::File,
     io::{BufRead, BufReader, Read, Seek},
     os::unix::prelude::PermissionsExt,
@@ -21,11 +20,6 @@ use std::{
     time::SystemTime,
 };
 use utf16string::WString;
-
-/// How long the path of a pasted file can be in UTF-16. Windows has given the format, and so this limit, for
-/// the paste between all systems.
-const MAX_PATH_UNITS: usize = 259;
-const PATH_TOO_LONG: &str = "its path is too long for a paste, but not for the file transfer";
 
 #[derive(Debug)]
 pub(super) struct LocalFile {
@@ -221,98 +215,17 @@ impl LocalFile {
     }
 }
 
-/// The copied files, and folders with all that is in them. What cannot be pasted is left out, because one
-/// locked folder must not keep all the others from being pasted.
 pub(super) fn construct_file_list(paths: &[PathBuf]) -> Result<(Vec<LocalFile>, LeftOut), CliprdrError> {
-    let relative_root = paths
-        .first()
-        .ok_or(CliprdrError::InvalidRequest {
-            description: "empty file list".to_string(),
-        })?
-        .parent()
-        .ok_or(CliprdrError::InvalidRequest {
-            description: "empty parent".to_string(),
-        })?;
-    let mut listing = Listing {
-        relative_root,
-        files: Vec::new(),
-        visited: HashSet::new(),
-        links: Links::new(paths.iter().map(PathBuf::as_path), true),
-        left_out: LeftOut::default(),
-        first_error: None,
-    };
-    for path in paths {
-        listing.add(path, true);
+    if paths.is_empty() {
+        return Err(CliprdrError::InvalidRequest { description: "empty file list".to_string() });
     }
-    match listing.first_error {
-        Some(error) if listing.files.is_empty() => Err(error),
-        _ => Ok((listing.files, listing.left_out)),
-    }
-}
-
-struct Listing<'a> {
-    relative_root: &'a Path,
-    files: Vec<LocalFile>,
-    visited: HashSet<PathBuf>,
-    links: Links,
-    left_out: LeftOut,
-    first_error: Option<CliprdrError>,
-}
-
-impl Listing<'_> {
-    fn add(&mut self, path: &Path, is_chosen: bool) {
-        if !self.visited.insert(path.to_path_buf()) {
-            return;
-        }
-        if let Err(err) = self.try_add(path, is_chosen) {
-            let name = path.strip_prefix(self.relative_root).unwrap_or(path);
-            self.left_out.add(&name.to_string_lossy(), &explain_io(&err, Task::Read));
-            self.first_error.get_or_insert_with(|| CliprdrError::FileError {
-                path: path.to_string_lossy().to_string(),
-                err,
-            });
-        }
-    }
-
-    fn try_add(&mut self, path: &Path, is_chosen: bool) -> std::io::Result<()> {
-        let refused = |reason: &str| std::io::Error::new(std::io::ErrorKind::Other, reason);
-        let is_link = !is_chosen && std::fs::symlink_metadata(path)?.file_type().is_symlink();
-        let metadata = if is_link {
-            let folder = path.parent().unwrap_or(self.relative_root);
-            self.links.follow(folder, path).map_err(|reason| refused(&reason))?
-        } else {
-            std::fs::metadata(path)?
-        };
-        let name = path.strip_prefix(self.relative_root).unwrap_or(path);
-        if name.to_string_lossy().encode_utf16().count() > MAX_PATH_UNITS {
-            return Err(refused(PATH_TOO_LONG));
-        }
-        if metadata.is_file() {
-            // Nobody is asked for a file that cannot be read when it is pasted.
-            if unsafe { libc::access(cstring(path)?.as_ptr(), libc::R_OK) } != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            self.files.push(LocalFile::new(self.relative_root, path, &metadata)?);
-            return Ok(());
-        }
-        if !metadata.is_dir() {
-            // Reading a pipe would wait for somebody who writes to it.
-            return Err(refused("it is a device, a pipe or a socket"));
-        }
-        if path.file_name().is_none() {
-            return Err(refused("a whole file system has no name"));
-        }
-        let entries = std::fs::read_dir(path)?;
-        self.files.push(LocalFile::new(self.relative_root, path, &metadata)?);
-        for entry in entries.flatten() {
-            self.add(&entry.path(), false);
-        }
+    let mut files = Vec::new();
+    let left_out = copied_files::list(paths, &mut |path, around, metadata| {
+        files.push(LocalFile::new(around, path, metadata)?);
         Ok(())
-    }
-}
-
-fn cstring(path: &Path) -> std::io::Result<std::ffi::CString> {
-    Ok(std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()))?)
+    })
+    .map_err(|(path, err)| CliprdrError::FileError { path: path.to_string_lossy().to_string(), err })?;
+    Ok((files, left_out))
 }
 
 #[cfg(test)]
@@ -513,6 +426,9 @@ mod file_list_test {
         });
         let whole = list(&[home.clone()]);
         let others = list(&["dangling", "locked", "a.txt"].map(|name| home.join(name)));
+        // The results of a search.
+        std::fs::write(root.join("elsewhere/a.txt"), b"").unwrap();
+        let same = list(&[home.join("a.txt"), root.join("elsewhere/d.txt"), root.join("elsewhere/a.txt")]);
         let nothing = list(&["dangling", "locked"].map(|name| home.join(name)));
         lock(0o700);
         std::fs::remove_dir_all(&root).unwrap();
@@ -525,6 +441,8 @@ mod file_list_test {
         // Links that lead nowhere, up twice and to a copied folder, a pipe, a locked folder and file, a long path.
         assert!(left_out.starts_with("8 of the copied files and folders cannot be pasted: ") && left_out.ends_with(" and 5 more"),
             "{left_out}");
+        assert_eq!(same.unwrap(), (vec!["elsewhere/d.txt".to_owned(), "home/a.txt".to_owned()],
+            "1 of the copied files and folders cannot be pasted: a.txt (another copied file has the same name)".to_owned(), 2));
         let (names, left_out, _) = others.unwrap();
         assert_eq!((names, left_out.as_str()), (vec!["home/a.txt".to_owned()], "2 of the copied files and folders cannot be pasted: \
             dangling (it no longer exists), locked (no permission to read this)"));

@@ -24,6 +24,8 @@ pub mod context_send;
 mod exchange;
 #[cfg(any(target_os = "windows", test))]
 mod paste_names;
+#[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+mod copied_files;
 pub mod platform;
 #[cfg(any(
     target_os = "windows",
@@ -828,14 +830,19 @@ pub fn send_data(conn_id: i32, data: ClipboardFile) -> Result<(), CliprdrError> 
     send_data_to_channel(conn_id, data)
 }
 
-/// Nothing of what was just copied can be pasted. A paste would bring the copy before it.
-#[cfg(feature = "unix-file-copy-paste")]
-pub fn tell_unreadable_copy(to_viewers: bool, error: &CliprdrError) {
-    let notice = ClipboardFile::NotifyCallback {
+#[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+fn unreadable_copy(error: &CliprdrError) -> ClipboardFile {
+    ClipboardFile::NotifyCallback {
         r#type: "custom-warn-nocancel-nook-hasclose".to_owned(),
         title: "Clipboard".to_owned(),
         text: format!("The copied files cannot be pasted: {error}"),
-    };
+    }
+}
+
+/// Nothing of what was just copied can be pasted. A paste would bring the copy before it.
+#[cfg(feature = "unix-file-copy-paste")]
+pub fn tell_unreadable_copy(to_viewers: bool, error: &CliprdrError) {
+    let notice = unreadable_copy(error);
     let routes: Vec<_> = CLIPBOARD_FILE_ROUTES.read().unwrap().iter()
         .filter(|route| matches!(route.owner, ClipboardFileRouteOwner::Viewer { .. }) == to_viewers)
         .map(|route| route.sender.clone()).collect();

@@ -170,6 +170,13 @@ extern "C"
 
     typedef UINT (*pcNotifyClipboardMsg)(UINT32 connID, const NOTIFICATION_MESSAGE *msg);
 
+    /* Adds a file to the list of a connection. `file` is its place here and `name` its path in the paste. */
+    typedef BOOL (*pcAddCopiedFile)(void *list, const WCHAR *file, const WCHAR *name,
+                                    DWORD attributes, UINT64 size, UINT64 written);
+    /* Lists the copied files, and folders with what is in them. Each path ends with a zero, and another
+     * zero comes after the last one. */
+    typedef BOOL (*pcListCopiedFiles)(UINT32 connID, const WCHAR *paths, void *list, pcAddCopiedFile add);
+
     typedef UINT (*pcCliprdrClientFormatList)(CliprdrClientContext *context,
                                               const CLIPRDR_FORMAT_LIST *formatList);
     typedef UINT (*pcCliprdrServerFormatList)(CliprdrClientContext *context,
@@ -235,6 +242,7 @@ extern "C"
         pcCliprdrServerFileContentsResponse ServerFileContentsResponse;
 
         UINT32 LastRequestedFormatId;
+        pcListCopiedFiles ListCopiedFiles;
     };
 
 #ifdef __cplusplus

@@ -42,6 +42,21 @@ bash scripts/smoke-verifier-vm-authority.sh --queue      # who is running, who i
 A build compares each input with its pin again and stops with its name if one is missing or different. After a change of the Flutter version,
 `online-fetch.sh --flutter-inputs` fetches only what that changes.
 
+### The images with the compilers
+
+Every build runs in an image with the system's compilers and libraries. `pins.env` names the SHA-256 of each archive, and everything refuses
+another one. The archives are not published yet, so a stranger has to make images of his own:
+
+```sh
+bash scripts/online-fetch.sh --build-deb-builder-image       # Debian package; also --build-android-builder-image, --build-win-helper-image
+bash scripts/online-fetch.sh --build-devcheck-image          # checks and tests; then --build-apple-check-image, which stands on it
+```
+
+Each lands in `online/candidates/images/` and prints its values. Move the archive to `online/inputs/build-images/`, or to `verifier-images/` for
+the last two, and put the values into `pins.env`. `devcheck` takes its packages from a dated archive of Debian, so its "config" should be
+`DEV_CHECK_IMAGE_CONFIG_ID`. The first three get the packages that Ubuntu has on that day. Whether such an image gives the same package has not been
+tried.
+
 ### Android's libraries
 
 Gradle refuses every plugin, library and metadata file that

@@ -33,25 +33,11 @@ case "$#:${1:-}" in
     1:--maintenance-stage-flutter-engine-sources|\
     1:--fixed-archives|\
     1:--rust-test-inputs|1:--flutter-inputs|1:--flutter-test-inputs|1:--flutter-peer-inputs|1:--android-build-inputs|1:--vcpkg-distfiles|1:--wix-nuget-packages|1:--windows-check-inputs|1:--windows-golden-inputs|1:--next-rust|1:--windows-evaluation-media|1:--maintenance-discover-android-emulator-inputs|1:--maintenance-discover-rust-android-x86-input|1:--maintenance-stage-android-emulator-inputs|1:--maintenance-stage-rust-android-x86-input|\
-    1:--maintenance-build-deb-builder-bootstrap-candidate|\
     1:--maintenance-acquire-verifier-media-kernel|\
-    1:--maintenance-build-android-builder-bootstrap-candidate|\
-    1:--maintenance-build-win-helper-bootstrap-candidate|\
-    1:--maintenance-promote-deb-builder-bootstrap-candidate|\
-    1:--maintenance-promote-android-builder-bootstrap-candidate|\
-    1:--maintenance-promote-win-helper-bootstrap-candidate|\
-    1:--maintenance-build-deb-builder-certified-candidate|\
-    1:--maintenance-promote-deb-builder-certified-candidate|\
-    1:--maintenance-build-android-builder-certified-candidate|\
-    1:--maintenance-promote-android-builder-certified-candidate|\
-    1:--maintenance-build-win-helper-certified-candidate|\
-    1:--maintenance-promote-win-helper-certified-candidate|\
-    1:--maintenance-discover-devcheck-image|1:--maintenance-stage-pa-runtime-candidate|\
+    1:--maintenance-stage-pa-runtime-candidate|\
     1:--maintenance-stage-polkit-runtime-candidate|\
-    1:--maintenance-build-devcheck-image-candidate|\
-    1:--maintenance-promote-devcheck-image-candidate|\
-    1:--maintenance-build-apple-check-image-candidate|\
-    1:--maintenance-promote-apple-check-image-candidate|\
+    1:--build-deb-builder-image|1:--build-android-builder-image|1:--build-win-helper-image|\
+    1:--build-devcheck-image|1:--build-apple-check-image|\
     1:--devcheck-image|1:--apple-check-image|\
     1:--maintenance-print-online-closure|1:--maintenance-print-cargo-vendor-candidate|\
     1:--maintenance-write-online-closure|\
@@ -59,7 +45,7 @@ case "$#:${1:-}" in
         REQUEST=$1
         ;;
     *)
-        printf 'usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--self-test-vm-authority|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--next-rust|--windows-evaluation-media|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-build-deb-builder-bootstrap-candidate|--maintenance-build-android-builder-bootstrap-candidate|--maintenance-build-win-helper-bootstrap-candidate|--maintenance-promote-deb-builder-bootstrap-candidate|--maintenance-promote-win-helper-bootstrap-candidate|--maintenance-build-deb-builder-certified-candidate|--maintenance-promote-deb-builder-certified-candidate|--maintenance-build-android-builder-certified-candidate|--maintenance-promote-android-builder-certified-candidate|--maintenance-build-win-helper-certified-candidate|--maintenance-promote-win-helper-certified-candidate|--maintenance-discover-devcheck-image|--maintenance-build-devcheck-image-candidate|--maintenance-promote-devcheck-image-candidate|--maintenance-build-apple-check-image-candidate|--maintenance-promote-apple-check-image-candidate|--devcheck-image|--apple-check-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]\n' >&2
+        printf 'usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--self-test-vm-authority|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--next-rust|--windows-evaluation-media|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--build-ROLE-image|--devcheck-image|--apple-check-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]\n' >&2
         exit 2
         ;;
 esac

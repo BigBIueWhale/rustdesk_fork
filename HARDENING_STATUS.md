@@ -755,7 +755,8 @@ measured.
 - The patched Flutter engine for Linux is not built with the present Flutter version, so the package uses the stock one. Its faults
   are listed under "Windows of the program".
 - The programs can be built on one computer only, because the scripts expect their files at a fixed place
-  (`STORAGE_MOUNT` in `scripts/vm-transient-storage.py`).
+  (`STORAGE_MOUNT` in `scripts/vm-transient-storage.py`), and because the images with the compilers are not published. Others can make
+  images of their own, but nobody has compared what comes out ([how](scripts/README.md#the-images-with-the-compilers)).
 - The older downloads have no record of where their pin comes from.
 - The Android app has an old target SDK (33).
 - The key of `hardened.1` and `.5` for the Android app is lost, so phones have to remove that app once. The new key has to be copied to two

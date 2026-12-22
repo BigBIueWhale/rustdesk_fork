@@ -1,64 +1,64 @@
-# RustDesk — Hardened Fork
+# RustDesk, hardened fork
 
-A security-hardened, **direct-IP-only** fork of [RustDesk](https://github.com/rustdesk/rustdesk) `1.4.7`.
-You reach a *known* host **by its IP address**, and every connection is mutually password-authenticated by
-a mandatory **CPace PAKE** before application traffic is admitted.
+Use your own computers from anywhere, over the open internet, with an address and a password and nothing else.
 
-> This is **not** upstream RustDesk, and the upstream tagline does not describe it. There is **no
-> rendezvous/relay server, no public ID, no LAN discovery, no auto-updater, no plugin loader, no 2FA/OTP,
-> and no key or server override** — those paths are **deleted from the source tree** (removed, not merely
-> disabled).
+You see the screen of the other computer, type, click, hear it, copy and paste text, pictures and files in both directions, open a
+terminal, or reach its network through a tunnel. Nobody has to sit there. No account, no company and no server of anybody is in
+between: your viewer connects directly to your computer.
 
-## Security design
+This is a fork of [RustDesk](https://github.com/rustdesk/rustdesk) 1.4.7. It keeps what RustDesk can do and changes how one gets in.
 
-- **One mandatory balanced PAKE — CPace over ristretto255 + SHA-512** (CFRG draft), enforced at the
-  transport choke point before any application message, on every transport, with no legacy fallback. No
-  password hash ever touches the wire.
-  **R-V3 remains outstanding**: the required external expert audit has not happened. The exact-commit
-  [external audit handoff and mandatory scope](docs/CRYPTO-AUDIT-SCOPE.md) records that release blocker.
-- **Direct transport.** The controlled-side listener uses IPv4 TCP port 21118.
-  Rendezvous, relay, KCP, NAT traversal and LAN discovery are removed from the source.
-- **Excise, don't disable.** The auto-update RCE surface, plugin loader, 2FA/OTP cluster, trust-anchor
-  overrides and the OS-login second-credential path are removed from the source.
-- **Session-type confinement.** The receiver derives capabilities from the authenticated connection
-  type and checks that type at message dispatch and action sinks under R-S19. Current native and
-  installed-artifact acceptance remains open in the ledger below.
+## Is it for you?
 
-These describe the source design. Startup checks validate selected policy invariants;
-the separate post-bind socket check has platform-specific coverage and failure handling
-and does not establish absence of TCP egress. Complete network-surface and local
-privilege-escalation acceptance remains tracked in
-[`HARDENING_STATUS.md`](HARDENING_STATUS.md). The normative security and product contract is
-[`requirements.html`](requirements.html).
+**Yes, if** you own both computers, and the one that you want to reach has an address you can connect to: a public address, a port that
+your router forwards, or your own VPN.
 
-## Release acceptance
+**No, if** you want to help other people by exchanging a number, or to reach computers behind a router that you cannot change. That
+needs servers in between, and this fork has none. The original RustDesk does that.
 
-Release acceptance remains **OPEN / STOP-SHIP**. The current source still requires complete pinned
-build inputs, the existing Android signing identity, independent cold-build equality, installed
-artifact testing, and external review. The current evidence and remaining work are recorded in
-[`HARDENING_STATUS.md`](HARDENING_STATUS.md); the release requirements are in
-[`requirements.html`](requirements.html).
+## What it does not do
 
-Before installing any artifact set, follow the [release verification procedure](docs/RELEASE-VERIFICATION.md).
-It requires an independently authenticated manifest digest, full source commit, and fork version.
-For the existing Android package identity, follow the [signing-key recovery procedure](docs/ANDROID-SIGNING-RECOVERY.md);
-a newly generated key cannot replace the committed signing identity.
+- It has no ID numbers, no relay, no account, no address book in a cloud, and no search in the local network.
+- It does not look for updates and does not report anything to anybody.
+- It has no one-time passwords, and nobody at the computer is asked to accept a connection. Whoever has the password has the computer, as
+  with SSH. Choose a long one.
+- It does not work together with the original RustDesk: both computers need this fork.
 
-## Host setup
+## State
 
-- [Debian/Ubuntu host setup](docs/DEPLOYMENT.md) covers installation, password setup,
-  viewer connections and deployment checks.
-- [Android host setup](docs/ANDROID-SERVER.md) covers screen sharing, accessibility
-  input, capture consent and reconnects.
+**There is no release of the present state yet.** The Linux package builds and works between two computers. The Windows installer and the
+Android app of the present source are not finished, and macOS and iOS exist as source only. Linux desktops can be controlled on Xorg, not
+yet on Wayland. Older packages, up to 1.4.7-hardened.6, have faults that are corrected in the source: strangers could keep the owner
+out, among others.
 
-## Development
+No independent expert has reviewed the cryptography.
 
-Contribution and review instructions are in [the contribution guide](docs/CONTRIBUTING.md).
-Build inputs, platform recipes and verification entrypoints are in
-[the build guide](scripts/README.md).
+[HARDENING_STATUS.md](HARDENING_STATUS.md) says for each part what works, how that is known, and what is open.
 
-## Attribution & license
+## Why trust it?
 
-A fork of [RustDesk](https://github.com/rustdesk/rustdesk), licensed under the **GNU AGPL-3.0**
-([`LICENCE`](LICENCE)) — the same license as upstream. Not affiliated with or endorsed by the upstream
-RustDesk project; the RustDesk name and logo belong to their respective owners.
+- The only way in is the password, proved by both sides with [CPace](https://datatracker.ietf.org/doc/draft-irtf-cfrg-cpace/) before
+  anything else is read. A recording of the connection does not help to guess it, and somebody on the way cannot take part.
+- Everything after that is encrypted and protected against changes, tunnels included.
+- Guessing is slowed down until it is hopeless, without keeping you out, also while thousands of addresses flood the port.
+- Parts of the original that let others in, loaded programs or sent data out are deleted, not switched off.
+- Two builds of the same source give the same package, so anybody can check what it was made of.
+
+[requirements.html](requirements.html) describes all of this completely, the protocol to the byte included.
+
+## Where to go
+
+| You want to | Read |
+| --- | --- |
+| install, set up, update or remove it | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) |
+| control a phone | [docs/ANDROID-SERVER.md](docs/ANDROID-SERVER.md) |
+| check a package before you install it | [docs/RELEASE-VERIFICATION.md](docs/RELEASE-VERIFICATION.md) |
+| build it, or run its tests | [scripts/README.md](scripts/README.md) |
+| change something | [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) |
+| know what changed | [CHANGELOG.md](CHANGELOG.md) |
+| review the cryptography | [docs/CRYPTO-AUDIT-SCOPE.md](docs/CRYPTO-AUDIT-SCOPE.md) |
+
+## License
+
+[GNU AGPL 3.0](LICENCE), like the original. This project does not belong to the RustDesk project and is not endorsed by it. The name and
+the logo RustDesk belong to their owners.

@@ -477,8 +477,8 @@ measured.
   places.
 - Many test modes of the VM launcher cut functions out of the source and compile them against stand-ins. Each of them should become
   an ordinary test in its crate. The launcher and its guest script are far larger than what they do.
-- [`docs/RELEASE-VERIFICATION.md`](docs/RELEASE-VERIFICATION.md) describes a complete set of packages with one manifest, which no
-  script produces at present.
+- `scripts/publish-github-release.sh` demands four packages and one manifest that no script makes at present. It should publish the
+  packages that exist, with their checksums.
 
 ## Functions that are missing
 

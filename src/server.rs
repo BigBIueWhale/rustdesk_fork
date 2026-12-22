@@ -462,7 +462,7 @@ pub fn note_security_event(kind: SecurityEvent, ip: std::net::IpAddr) {
 /// R-T12: a real `accept()` error (e.g. EMFILE/ENFILE under fd-exhaustion) — observed as an
 /// aggregated periodic summary so a sustained accept-error storm cannot itself log-flood while the
 /// operator still sees how many accept failures were suppressed and what errno class was most recent.
-pub fn note_accept_error(port: u16, err: &std::io::Error) {
+pub fn note_accept_error(err: &std::io::Error) {
     use std::sync::atomic::Ordering::Relaxed;
     ACCEPT_ERR_COUNT.fetch_add(1, Relaxed);
     let class = accept_error_class(err).unwrap_or(" — transient accept error");
@@ -477,9 +477,8 @@ pub fn note_accept_error(port: u16, err: &std::io::Error) {
             if count > 0 {
                 state.0 = Some(std::time::Instant::now());
                 log::warn!(
-                    "R-T12 accept-error summary (last {:?}) on :{}: count={} last_error={} errno={:?} last_class={}",
+                    "R-T12 accept-error summary (last {:?}): count={} last_error={} errno={:?} last_class={}",
                     SECURITY_LOG_INTERVAL,
-                    port,
                     count,
                     err,
                     err.raw_os_error(),
@@ -780,11 +779,15 @@ pub async fn create_tcp_connection(
     // R-P5 / R-P14 / §8: keying is the single mandatory CPace handshake, run
     // UNCONDITIONALLY: there are no identity keys (R-P5), no alternate keying path to select, and
     // no downgrade (R-P11). R-A1: an unkeyed stream never exists beyond this point.
+    let own_address = stream.local_addr();
     let (stream, credential_generation) = tokio::select! {
         biased;
         _ = cancellation.cancelled() => return Ok(()),
         authenticated = authenticate_tcp_stream(stream, addr, stranger) => authenticated?,
     };
+    if let Ok(own_address) = own_address {
+        crate::direct_service::note_login(own_address, addr.ip());
+    }
     // Allocate a session id only after CPace succeeds. Failed pre-key attempts are attacker input
     // and must not mutate authenticated-session accounting or drive an unbounded id counter.
     if cancellation.is_cancelled() {

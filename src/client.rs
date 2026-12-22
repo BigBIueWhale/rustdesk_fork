@@ -49,7 +49,7 @@ use hbb_common::{
     bail,
     config::{
         self, keys, Config, LocalConfig, PeerConfig, PeerInfoSerde, Resolution, CONNECT_TIMEOUT,
-        DIRECT_PORT, READ_TIMEOUT,
+        READ_TIMEOUT,
     },
     fs::JobType,
     get_version_number, log,
@@ -2629,8 +2629,11 @@ impl LoginConfigHandler {
         let my_platform = hbb_common::whoami::platform().to_string();
         #[cfg(target_os = "android")]
         let my_platform = "Android".into();
+        let shows_pictures =
+            matches!(self.conn_type, ConnType::DEFAULT_CONN | ConnType::VIEW_CAMERA);
         let mut lr = LoginRequest {
             can_move: true,
+            video_ack_required: shows_pictures,
             username: pure_id,
             my_id,
             my_name: display_name,
@@ -2648,10 +2651,7 @@ impl LoginConfigHandler {
             // are gone; and the OSLogin field (12) + hwid (14) are now DELETED from LoginRequest
             // (message.proto) entirely, so neither can be encoded on the wire. R-S18's symmetric
             // removal is complete.
-            video_frame_receipt_version: if matches!(
-                self.conn_type,
-                ConnType::DEFAULT_CONN | ConnType::VIEW_CAMERA
-            ) {
+            video_frame_receipt_version: if shows_pictures {
                 VIDEO_FRAME_RECEIPT_VERSION
             } else {
                 0

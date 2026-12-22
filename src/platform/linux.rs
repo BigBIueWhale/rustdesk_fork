@@ -4068,20 +4068,6 @@ mod service_lifecycle_tests {
     use super::*;
 
     #[test]
-    fn a_child_reads_the_secret_and_reports_over_one_descriptor() {
-        let secret = [7; crate::direct_service::guesses::SECRET_BYTES];
-        let (mut service, mut child) = ServiceChildBootstrap::create(&secret).unwrap();
-        let mut inherited = [0; crate::direct_service::guesses::SECRET_BYTES];
-        child.read_exact(&mut inherited).unwrap();
-        assert_eq!(inherited, secret);
-        child.write_all(&[SERVICE_CHILD_BOOTSTRAP_READY]).unwrap();
-        drop(child);
-        let deadline = Instant::now() + Duration::from_secs(1);
-        service.wait_for_ready_marker(deadline).unwrap();
-        assert!(service.wait_for_ready_marker(deadline).is_err(), "it has left");
-    }
-
-    #[test]
     fn r_s11cb_service_child_comparison_requires_exact_contents() {
         let directory = std::env::temp_dir().join(format!(
             "rustdesk-service-child-comparison-{}-{}",

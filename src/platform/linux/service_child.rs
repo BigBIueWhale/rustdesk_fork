@@ -281,6 +281,29 @@ mod tests {
     }
 
     #[test]
+    fn the_child_takes_the_secret_first_and_then_every_state() {
+        let _one = locked(&ONE_AT_A_TIME);
+        let (mut root, child) = UnixStream::pair().unwrap();
+        root.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        *locked(&SUPERVISOR) = Some(child);
+        root.write_all(&[7; SECRET_BYTES]).unwrap();
+        write_state(&mut root, &state(PRS, true)).unwrap();
+        let (seen, states) = std::sync::mpsc::channel();
+        follow_supervisor(move |state| {
+            Ok(seen.send((state.prs.as_str().to_owned(), state.record_incoming))?)
+        })
+        .unwrap();
+        // The first state is in use before the child goes on.
+        assert_eq!(states.try_recv().unwrap(), (PRS.to_owned(), true));
+        root.read_exact(&mut [0]).unwrap();
+        write_state(&mut root, &state("", false)).unwrap();
+        root.read_exact(&mut [0]).unwrap();
+        assert_eq!(states.try_recv().unwrap(), (String::new(), false));
+        // Without the other end, the child would end this process.
+        std::mem::forget(root);
+    }
+
+    #[test]
     fn a_child_that_answers_stays_and_a_silent_one_is_killed() {
         let _one = locked(&ONE_AT_A_TIME);
         // It takes the secret and then, again and again, a state of 46 bytes, and answers it.

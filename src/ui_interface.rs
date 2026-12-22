@@ -450,6 +450,10 @@ pub fn set_permanent_password_with_result(password: String) -> PasswordMutationO
         let password = crate::ipc::SensitivePassword::new(password);
         crate::ipc::set_permanent_password_sensitive(password)
     };
+    #[cfg(target_os = "android")]
+    if let Err(error) = scrap::android::call_application_password_changed() {
+        log::error!("could not tell the app that the password has changed: {error}");
+    }
     match result {
         Ok(outcome) => outcome,
         Err(err) => {

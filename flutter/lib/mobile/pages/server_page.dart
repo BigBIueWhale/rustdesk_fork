@@ -378,6 +378,11 @@ class _PermissionCheckerState extends State<PermissionChecker> {
                       "Some makers end apps on their own. If the settings of this device have a list for autostart or protected apps, add RustDesk to it."),
                   style: const TextStyle(fontSize: 12, color: MyTheme.darkGray))
               .marginOnly(top: 4),
+          Text(
+                  translate(
+                      "Use a password for this device that you use nowhere else: so that you can reach it after a restart, before anybody has unlocked it, a value made from the password is stored where the screen lock does not protect it."),
+                  style: const TextStyle(fontSize: 12, color: MyTheme.darkGray))
+              .marginOnly(top: 8),
         ]));
   }
 }

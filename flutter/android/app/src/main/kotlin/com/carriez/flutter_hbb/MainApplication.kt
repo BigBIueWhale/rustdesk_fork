@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.Environment
 import android.os.Process
 import android.util.Log
+import androidx.annotation.Keep
 import ffi.FFI
 
 class MainApplication : Application() {
@@ -22,6 +23,16 @@ class MainApplication : Application() {
         }
         Log.d(TAG, "App start")
         endAtOnceAfterCrash()
+        if (BeforeUnlock.isNow(this)) {
+            BeforeUnlock.start(this)
+        } else {
+            startComplete()
+        }
+        ServiceKeeper.processStarted(this)
+    }
+
+    private fun startComplete() {
+        BeforeUnlock.deleteDirectory(this)
         val storageKey = MobileAtRestStorageKey.getOrCreate(applicationContext)
         if (storageKey == null || !FFI.setMobileAtRestStorageKey(storageKey)) {
             Log.e(TAG, "Mobile at-rest storage key was not installed; encrypted config reads fail closed")
@@ -31,8 +42,10 @@ class MainApplication : Application() {
         }
         FFI.setSharedStorageDirectory(Environment.getExternalStorageDirectory().path)
         FFI.setClipboardManager(clipboard)
-        ServiceKeeper.processStarted(this)
     }
+
+    @Keep
+    fun rustPasswordChanged() = BeforeUnlock.update(this)
 
     /**
      * After an uncaught exception Android first shows a dialog, and the app hangs until somebody

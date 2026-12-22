@@ -873,6 +873,19 @@ fn call_clipboard_manager<T>(
     call_java(&mut env, name, |env| call(env, manager))
 }
 
+/// The value for the time before the first unlocking follows the password.
+pub fn call_application_password_changed() -> JniResult<()> {
+    let jvm = JVM.read().unwrap();
+    let application = APPLICATION_CONTEXT.read().unwrap().clone();
+    let (Some(jvm), Some(application)) = (jvm.as_ref(), application) else {
+        return Err(JniError::ThrowFailed(-1));
+    };
+    let mut env = jvm.attach_current_thread_as_daemon()?;
+    call_java(&mut env, "rustPasswordChanged", |env| {
+        env.call_method(&application, "rustPasswordChanged", "()V", &[])?.v()
+    })
+}
+
 /// A viewer session has opened. Asks for the clip that is on the phone, if the app can see it now.
 /// The answer comes on the main thread.
 pub fn call_clipboard_manager_offer_clip() -> JniResult<()> {

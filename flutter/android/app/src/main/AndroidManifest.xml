@@ -47,6 +47,7 @@
 
         <receiver
             android:name=".BootReceiver"
+            android:directBootAware="true"
             android:enabled="true"
             android:exported="false">
             <!-- R-X6: exported=false (both are protected system broadcasts,
@@ -54,6 +55,8 @@
                  debug-boot test broadcast action removed, so no installed app can
                  fake a boot to auto-start the controlled side. -->
             <intent-filter android:priority="1000">
+                <!-- LOCKED_BOOT_COMPLETED comes before anybody has unlocked the phone, see BeforeUnlock.kt. -->
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
             <intent-filter>
@@ -63,6 +66,7 @@
 
         <service
             android:name=".InputService"
+            android:directBootAware="true"
             android:enabled="true"
             android:exported="false"
             android:label="RustDesk Input"
@@ -125,6 +129,7 @@
 
         <service
             android:name=".MainService"
+            android:directBootAware="true"
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="mediaProjection"

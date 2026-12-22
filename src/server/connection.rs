@@ -6480,6 +6480,12 @@ impl Connection {
         } = mailboxes;
         // The connection is dropped before the mailboxes that its services still send to.
         let mut conn = self;
+        #[cfg(target_os = "android")]
+        if crate::before_unlock::is_active() {
+            conn.clipboard = false;
+            conn.file = false;
+            conn.audio = false;
+        }
         let id = conn.inner.id();
         let mut rx_video = rx_video.with_connection_owner(id);
         let addr = hbb_common::try_into_v4(addr);
@@ -8923,6 +8929,14 @@ impl Connection {
             self.handle_login_request_without_validation(&lr).await;
             // A dead session of the same viewer may also hold privacy mode or a persistent terminal.
             if !self.settle_session_place().await {
+                return false;
+            }
+            #[cfg(target_os = "android")]
+            if crate::before_unlock::is_active()
+                && AuthConnType::requested_by(&lr) != AuthConnType::Remote
+            {
+                self.send_login_error(crate::before_unlock::ONLY_CONTROL).await;
+                sleep(1.).await;
                 return false;
             }
             match lr.union {
@@ -13138,6 +13152,10 @@ impl Connection {
     }
 
     fn can_drive_voice_call(&self) -> bool {
+        #[cfg(target_os = "android")]
+        if crate::before_unlock::is_active() {
+            return false;
+        }
         self.is_authed_remote_conn() || self.is_authed_view_camera_conn()
     }
 

@@ -41,6 +41,9 @@ internal object ServiceKeeper {
      * asks for before the first start.
      */
     fun shouldRun(context: Context): Boolean {
+        if (BeforeUnlock.isActive) {
+            return BeforeUnlock.isPrepared(context)
+        }
         val preferences = preferences(context)
         return !preferences.getBoolean(KEY_STOPPED, false) &&
             (preferences.contains(KEY_PID) ||
@@ -48,7 +51,10 @@ internal object ServiceKeeper {
     }
 
     fun serviceRuns(context: Context) {
-        preferences(context).edit().putInt(KEY_PID, Process.myPid()).remove(KEY_STOPPED).apply()
+        if (!BeforeUnlock.isActive) {
+            preferences(context).edit().putInt(KEY_PID, Process.myPid()).remove(KEY_STOPPED).apply()
+            BeforeUnlock.update(context)
+        }
         // Repeating, so that it goes on when the app crashes before it could set the next one.
         context.getSystemService(AlarmManager::class.java).setInexactRepeating(
             AlarmManager.ELAPSED_REALTIME_WAKEUP,
@@ -65,6 +71,7 @@ internal object ServiceKeeper {
         if (!preferences(context).edit().putBoolean(KEY_STOPPED, true).remove(KEY_PID).commit()) {
             Log.e(TAG, "Could not store that a person has stopped the service")
         }
+        BeforeUnlock.update(context)
         val alarms = context.getSystemService(AlarmManager::class.java)
         alarms.cancel(alarm(context, REPEATING_ALARM))
         alarms.cancel(alarm(context, SECOND_START_ALARM))
@@ -74,24 +81,35 @@ internal object ServiceKeeper {
     /** The process has just started, for whatever reason. */
     fun processStarted(context: Context) {
         try {
-            val pid = preferences(context).getInt(KEY_PID, 0)
-            if (pid == 0) {
+            if (!comesBack(context)) {
                 return
             }
-            if (endedByPerson(context, pid)) {
-                serviceStopped(context)
-            } else {
-                context.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
-                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                    SystemClock.elapsedRealtime() + SECOND_START_MILLIS,
-                    alarm(context, SECOND_START_ALARM),
-                )
-                start(context)
-            }
+            context.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                SystemClock.elapsedRealtime() + SECOND_START_MILLIS,
+                alarm(context, SECOND_START_ALARM),
+            )
+            start(context)
         } catch (e: RuntimeException) {
             // The app itself must start in any case.
             Log.e(TAG, "Could not check how the service ended", e)
         }
+    }
+
+    /** Whether the service was running when the last process or the phone ended. */
+    private fun comesBack(context: Context): Boolean {
+        if (BeforeUnlock.isActive) {
+            return shouldRun(context)
+        }
+        val pid = preferences(context).getInt(KEY_PID, 0)
+        if (pid == 0) {
+            return false
+        }
+        if (endedByPerson(context, pid)) {
+            serviceStopped(context)
+            return false
+        }
+        return true
     }
 
     fun start(context: Context) {

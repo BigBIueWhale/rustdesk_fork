@@ -113,6 +113,7 @@ impl Link {
 /// The child that root started. Its exit is observed and its signals are sent under one lock, so a
 /// signal never reaches another process that got the same PID.
 pub(super) struct ServiceChild {
+    account: libc::uid_t,
     process: Mutex<Child>,
     link: Mutex<Link>,
     stopped_since: Mutex<Option<Instant>>,
@@ -130,6 +131,7 @@ pub(super) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl ServiceChild {
     pub(super) fn launch(
         command: &mut Command,
+        account: libc::uid_t,
         ticket_secret: &[u8; SECRET_BYTES],
         door: DoorState,
         stored_state: impl FnOnce() -> ResultType<ServiceChildState>,
@@ -161,6 +163,7 @@ impl ServiceChild {
             }
         };
         let child = Arc::new(Self {
+            account,
             process: Mutex::new(process),
             link: Mutex::new(link),
             stopped_since: Mutex::new(None),
@@ -254,23 +257,43 @@ pub(crate) fn update_service_child(
 
 /// Children that not even SIGKILL has ended yet. They keep their memory, so there is an end to them.
 static STUCK: Mutex<Vec<Arc<ServiceChild>>> = Mutex::new(Vec::new());
-pub(super) const MOST_STUCK: usize = 20;
+/// For each account: a program of the user can let a child get stuck on purpose, in a file system of
+/// his own.
+const MOST_STUCK: usize = 20;
 
 pub(super) fn leave_stuck(child: &Arc<ServiceChild>) {
     let mut stuck = locked(&STUCK);
     stuck.push(Arc::clone(child));
     log::error!(
-        "Service child pid {} is stuck in the kernel after SIGKILL, {} of {MOST_STUCK} at most",
+        "Service child pid {} of account {} is stuck in the kernel after SIGKILL",
         child.id(),
-        stuck.len()
+        child.account
     );
 }
 
-/// Forgets those that have ended meanwhile, and counts the others.
-pub(super) fn stuck_children() -> usize {
+/// Forgets those that have ended meanwhile. Returns how many of the account are left.
+pub(super) fn stuck_children(account: libc::uid_t) -> usize {
     let mut stuck = locked(&STUCK);
     stuck.retain(|child| matches!(child.try_wait(), Ok(None)));
-    stuck.len()
+    stuck.iter().filter(|child| child.account == account).count()
+}
+
+/// Whether another child of the account may start beside those that are stuck.
+pub(super) fn may_start(account: libc::uid_t) -> bool {
+    static NEXT_REPORT: Mutex<Option<Instant>> = Mutex::new(None);
+    let stuck = stuck_children(account);
+    if stuck < MOST_STUCK {
+        return true;
+    }
+    let now = Instant::now();
+    let mut next_report = locked(&NEXT_REPORT);
+    if next_report.map_or(true, |report| now >= report) {
+        *next_report = Some(now + Duration::from_secs(60));
+        log::error!(
+            "Nobody is served: {stuck} server children of account {account} are stuck in the kernel"
+        );
+    }
+    false
 }
 
 static SUPERVISOR: Mutex<Option<UnixStream>> = Mutex::new(None);
@@ -347,6 +370,7 @@ mod tests {
     fn launch(script: &str) -> Arc<ServiceChild> {
         ServiceChild::launch(
             Command::new("/bin/sh").args(["-c", script]),
+            4001,
             &[7; SECRET_BYTES],
             DoorState::Open,
             || Ok(state(PRS, true)),
@@ -428,6 +452,21 @@ mod tests {
         update_service_child(|| Ok(state("", false))).unwrap();
         assert!(began.elapsed() < ANSWER_LIMIT + Duration::from_secs(1));
         assert!(exits(&child));
+    }
+
+    #[test]
+    fn stuck_children_of_one_account_keep_no_other_from_being_served() {
+        let _one = locked(&ONE_AT_A_TIME);
+        let child = launch("exec sleep 20");
+        for _ in 0..MOST_STUCK {
+            assert!(may_start(4001));
+            leave_stuck(&child);
+        }
+        assert!(!may_start(4001));
+        assert!(may_start(4002) && may_start(0));
+        child.signal(libc::SIGKILL).unwrap();
+        assert!(exits(&child));
+        assert!(may_start(4001));
     }
 
     #[test]
@@ -518,9 +557,10 @@ mod tests {
         let mut missing = Command::new("/no-such-server-child");
         let state = || Ok(state(PRS, true));
         let door = DoorState::Open;
-        assert!(ServiceChild::launch(&mut missing, &[7; SECRET_BYTES], door, state).is_err());
+        assert!(ServiceChild::launch(&mut missing, 0, &[7; SECRET_BYTES], door, state).is_err());
         assert!(ServiceChild::launch(
             &mut Command::new("/bin/true"),
+            0,
             &[7; SECRET_BYTES],
             door,
             || bail!("damaged")

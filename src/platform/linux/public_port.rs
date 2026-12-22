@@ -56,7 +56,6 @@ impl PublicPort {
         child: Option<&ServiceChild>,
         systemd: &mut ServiceNotification,
     ) -> bool {
-        self.reception.go_on();
         let now = Instant::now();
         if now >= self.next_search {
             self.next_search = now + SEARCH_EVERY;

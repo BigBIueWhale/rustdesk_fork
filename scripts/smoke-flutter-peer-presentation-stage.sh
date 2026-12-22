@@ -1053,7 +1053,7 @@ PY
         "$(sha256sum "$view_mode_test_binary" | awk '{print $1}')"
       for test_name in \
         pixelbuffer_publication_admits_a_fresh_frame_before_exposing_the_pointer \
-        pixelbuffer_publication_refuses_a_closed_round_without_retaining_the_pointer \
+        pixelbuffer_publication_in_a_closed_round_is_kept_for_the_next_round \
         r_s11ex_retired_desktop_ui_owner_cannot_replace_or_clear_texture \
         r_s11iv_pixelbuffer_publication_is_display_and_pointer_exact; do
         exact_test="flutter::mobile_session_lifecycle_tests::$test_name"

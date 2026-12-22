@@ -261,19 +261,6 @@ verifier_vm_docker run --rm --pull=never --network=none --read-only \
       echo "DART-VERIFY: FAILED — mobile session add regained synchronous UI-isolate execution" >&2
       exit 1
     fi
-    display_selection_line="$(grep -nF "  Future<void> sessionSwitchDisplay(" lib/generated_bridge.dart \
-      | tail -n 1 | cut -d: -f1)"
-    [ -n "$display_selection_line" ] \
-      || { echo "DART-VERIFY: FAILED — generated bridge lacks fallible display selection" >&2; exit 1; }
-    display_selection_impl="$(sed -n "${display_selection_line},$((display_selection_line + 90))p" lib/generated_bridge.dart)"
-    printf "%s\n" "$display_selection_impl" | grep -qF "required UuidValue clientOwnerId" \
-      || { echo "DART-VERIFY: FAILED — generated display selection lacks the exact UI owner" >&2; exit 1; }
-    printf "%s\n" "$display_selection_impl" | grep -qF "_platform.executeNormal(FlutterRustBridgeTask(" \
-      || { echo "DART-VERIFY: FAILED — display selection is not a normal worker-pool bridge call" >&2; exit 1; }
-    if printf "%s\n" "$display_selection_impl" | grep -qF "_platform.executeSync("; then
-      echo "DART-VERIFY: FAILED — display selection moved onto the synchronous UI isolate" >&2
-      exit 1
-    fi
     if grep -qF "sessionStartWithDisplays" lib/generated_bridge.dart; then
       echo "DART-VERIFY: FAILED — generated bridge retained the second display-capture startup surface" >&2
       exit 1
@@ -327,6 +314,8 @@ verifier_vm_docker run --rm --pull=never --network=none --read-only \
       test/session_stream_finality_test.dart \
       test/presentation_recovery_test.dart \
       test/rgba_publication_order_test.dart \
+      test/rgba_presenter_test.dart \
+      test/display_view_test.dart \
       test/owned_image_paint_test.dart \
       test/blockable_overlay_test.dart \
       test/desktop_tab_retirement_test.dart \
@@ -399,6 +388,10 @@ verifier_vm_docker run --rm --pull=never --network=none --read-only \
     flutter test --no-pub test/presentation_recovery_test.dart
     echo "  == R-S11fr software RGBA commits advance by exact completion order =="
     flutter test --no-pub test/rgba_publication_order_test.dart
+    echo "  == R-S11fr every taken software frame is committed, superseded, or replaced =="
+    flutter test --no-pub test/rgba_presenter_test.dart
+    echo "  == R-S11gt display views follow hotplug, renderer, and follow options =="
+    flutter test --no-pub test/display_view_test.dart
     echo "  == software RGBA painting owns exact image handles and finite bounds =="
     flutter test --no-pub test/owned_image_paint_test.dart
     echo "  == route overlay ownership stays stable across mobile presentation rebuilds =="

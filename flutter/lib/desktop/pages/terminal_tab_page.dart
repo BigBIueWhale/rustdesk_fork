@@ -33,6 +33,8 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
 
   static const IconData selectedIcon = Icons.terminal;
   static const IconData unselectedIcon = Icons.terminal_outlined;
+  // Matches the session limit of one terminal service.
+  static const int _maxRestoredTerminals = 64;
   int _nextTerminalId = 1;
   // Lightweight idempotency guard for async close operations
   final Set<String> _closingTabs = {};
@@ -371,18 +373,24 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
       if (parsed == null) return;
       peerId = parsed.$1;
     }
-    final existingTerminalIds = tabController.state.value.tabs
-        .map((tab) => _parseTabKey(tab.key))
-        .where((parsed) => parsed != null && parsed.$1 == peerId)
-        .map((parsed) => parsed!.$2)
-        .toSet();
-    if (existingTerminalIds.isEmpty) {
-      debugPrint(
-          '[TerminalTabPage] Skip restore: no seed tab for peer $peerId');
-      return;
-    }
     for (final terminalId in sortedSessions) {
-      if (!existingTerminalIds.add(terminalId)) {
+      // Read the tabs again for every step. Each restored terminal opens with a
+      // list from the peer, so several restorations can run at the same time.
+      final openTerminalIds = tabController.state.value.tabs
+          .map((tab) => _parseTabKey(tab.key))
+          .where((parsed) => parsed != null && parsed.$1 == peerId)
+          .map((parsed) => parsed!.$2)
+          .toSet();
+      if (openTerminalIds.isEmpty) {
+        debugPrint(
+            '[TerminalTabPage] Skip restore: no seed tab for peer $peerId');
+        return;
+      }
+      if (openTerminalIds.length >= _maxRestoredTerminals) {
+        debugPrint('[TerminalTabPage] Stop restore: terminal limit reached');
+        return;
+      }
+      if (openTerminalIds.contains(terminalId)) {
         continue;
       }
       _addNewTerminal(peerId, terminalId: terminalId);

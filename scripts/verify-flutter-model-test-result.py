@@ -1792,6 +1792,23 @@ CREDENTIAL_BADGE_SUITES = {
 
 
 MODEL_TESTS = {
+    "cm_file_owner_test.dart": {
+        "CM file-log envelopes have fixed exact-owner fields",
+        "same-ID replacement retires its table and delayed selection",
+    },
+    "input_modifier_utils_test.dart": {
+        "shouldReleaseStaleMobileShift " + name for name in (
+            "does not release when cached shift is already false",
+            "releases one-shot mobile shift after a text key",
+            "does not release manually toggled shift without tracked key down",
+            "does not release when shift is still physically pressed",
+            "does not release on non-mobile platforms",
+            "releases on enter key",
+            "releases on arrow key",
+            "does not release on modifier events",
+            "does not release on shiftRight modifier events",
+        )
+    },
     "android_permission_request_coordinator_test.dart": {
         "immediate grant completes the already-owned request",
         "denial completes instead of leaving the request pending",
@@ -1848,6 +1865,17 @@ MODEL_TESTS = {
         "replacement waits for exact predecessor retirement",
     },
     "desktop_window_dispatch_test.dart": WINDOW_DISPATCH_TESTS,
+    "display_view_test.dart": {
+        "all displays follow display changes with images",
+        "all displays follow display changes with textures",
+        "the last display is shown by the image that replaces textures",
+        "a burst of display lists settles without an error",
+        "a display list that outlives its round changes nothing",
+        "a display that resizes inside the same rectangle is registered",
+        "the peer moves the view only with no option",
+        "the peer moves the view only with follow-remote-cursor",
+        "the peer moves the view only with follow-remote-window",
+    },
     "display_selection_queue_test.dart": {
         "keeps one running display selection and only the latest successor",
         "a refused display selection does not wedge its bounded successor",
@@ -1909,6 +1937,20 @@ MODEL_TESTS = {
         "focused Android Back reaches ancestors without remote input",
         "focused physical Android Back remains remote input",
     },
+    "rgba_presenter_test.dart": {
+        "a frame waiting behind two conversions survives a topology event",
+        "the only frame of a static screen survives topology events",
+        "an older frame tried again cannot replace a newer image",
+        "a detached operation never commits after recovery",
+        "a frame from an earlier connection round never commits",
+        "a display selection keeps only frames of its own display",
+        "a frame is never converted at another size",
+        "frames decoded before a request do not count as its answer",
+        "the session fails visibly after 3 failed replacements",
+        "a replacement that can be shown ends the failure",
+        "lane ownership ends at suspension, recovery and retirement",
+        "a native frame must hold exactly the rows it announces",
+    },
     "rgba_publication_order_test.dart": {
         "a newer admission does not suppress an earlier useful completion",
         "a higher completion permanently rejects a lower late result",
@@ -1919,6 +1961,10 @@ MODEL_TESTS = {
         "nonpositive and duplicate native publications are rejected",
     },
     "server_model_test.dart": {
+        "Android port status names the cause while the service runs",
+        "Android names what a Stop left behind and offers it again",
+        "Android keeps the failure of a service until the next one runs",
+        "Android Stop ends only when nothing of the service is left",
         "controlled clients ignore retired role-swap state",
         "full CM snapshot repairs same-count owner and state changes",
         "CM snapshot validates owners before mutating live client state",
@@ -2004,8 +2050,23 @@ CM_DURATION_TESTS = {
 }
 
 
-def parse_result(path, profile="models"):
-    require(profile in {"models", "frame-queue", "direct-address", "file-metadata", "password-fields", "share-rdp", "connect-password", "credential-dialog", "terminal-output", "settings-navigation", "settings-sidebar", "recording-directory", "mobile-build-date", "desktop-theme", "cm-duration", "window-dispatch", "menu-button", "help-button", "keyboard-layout", "hold-drag", "locales", "path-labels", "setting-checkbox", "draggable-divider", "list-search", "credential-badge", "peer-search", "tab-selection", "connection-page", "status-refresh", "peer-data", "file-progress", "restart-dialog", "custom-scale", "trackpad-speed", "floating-position", "virtual-joystick", "virtual-mouse-buttons", "screenshot-save", "clipboard-keystrokes", "file-search", "file-columns", "audio-input", "reconnect", "file-navigation", "directory-ordering", "modifier-release", "auto-disconnect", "combo-box", "image-quality", "audio-mute", "view-mode", "incoming-recording"}, "test profile is unknown")
+PROFILES = (
+    "models", "frame-queue", "direct-address", "file-metadata", "password-fields", "share-rdp",
+    "connect-password", "credential-dialog", "terminal-output", "settings-navigation",
+    "settings-sidebar", "recording-directory", "mobile-build-date", "desktop-theme", "cm-duration",
+    "window-dispatch", "menu-button", "help-button", "keyboard-layout", "hold-drag", "locales",
+    "path-labels", "setting-checkbox", "draggable-divider", "list-search", "credential-badge",
+    "peer-search", "tab-selection", "connection-page", "status-refresh", "peer-data",
+    "file-progress", "restart-dialog", "custom-scale", "trackpad-speed", "floating-position",
+    "virtual-joystick", "virtual-mouse-buttons", "screenshot-save", "clipboard-keystrokes",
+    "file-search", "file-columns", "audio-input", "reconnect", "file-navigation",
+    "directory-ordering", "modifier-release", "auto-disconnect", "combo-box", "image-quality",
+    "audio-mute", "view-mode", "incoming-recording",
+)
+
+
+def expected_results(profile):
+    require(profile in PROFILES, "test profile is unknown")
     expected_suites = set(MODEL_TESTS)
     expected_by_suite = None
     if profile == "frame-queue":
@@ -2254,7 +2315,23 @@ def parse_result(path, profile="models"):
         expected_names = set().union(*expected_by_suite.values())
         expected_tests = len(expected_names)
     else:
+        expected_by_suite = MODEL_TESTS
+        # Two suites of the complete profile may use the same test name.
+        expected_names = {(suite, name) for suite, names in MODEL_TESTS.items()
+                          for name in names}
         expected_tests = model_test_count()
+    return expected_suites, expected_by_suite, expected_names, expected_tests
+
+
+def unlisted_test_files(directory):
+    """Returns the test files that no profile names, so that none goes unnoticed."""
+    listed = set().union(*(expected_results(profile)[0] for profile in PROFILES))
+    return sorted(name for _, _, names in os.walk(directory) for name in names
+                  if name.endswith("_test.dart") and name not in listed)
+
+
+def parse_result(path, profile="models"):
+    expected_suites, expected_by_suite, expected_names, expected_tests = expected_results(profile)
     suites = {}
     tests = {}
     completed = set()
@@ -2325,13 +2402,14 @@ def parse_result(path, profile="models"):
                 if not hidden:
                     visible_successes += 1
                     name = tests[test_id][1]
+                    suite_name = suites[tests[test_id][0]]
                     if expected_by_suite is not None:
-                        suite_name = suites[tests[test_id][0]]
                         require(name in expected_by_suite.get(suite_name, set()),
-                                "test name does not belong to its suite")
-                    if profile != "models":
-                        require(name not in visible_names, "visible test name is duplicated")
-                        visible_names.add(name)
+                                "test name does not belong to its suite: {}: {}".format(
+                                    suite_name, name))
+                    visible_name = (suite_name, name) if profile == "models" else name
+                    require(visible_name not in visible_names, "visible test name is duplicated")
+                    visible_names.add(visible_name)
             elif event_type == "done":
                 done_events += 1
                 require(event.get("success") is True, "final test result is not successful")
@@ -2349,8 +2427,7 @@ def parse_result(path, profile="models"):
     require(len(suites) == len(expected_suites), "suite path is duplicated")
     require(completed == set(tests), "one or more started tests never completed")
     require(visible_successes == expected_tests, "executed test count differs")
-    if profile != "models":
-        require(visible_names == expected_names, "executed focused test names differ")
+    require(visible_names == expected_names, "executed test names differ")
     return len(suites), visible_successes
 
 
@@ -2358,10 +2435,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("result")
     parser.add_argument(
-        "--profile", choices=("models", "frame-queue", "direct-address", "file-metadata", "password-fields", "share-rdp", "connect-password", "credential-dialog", "terminal-output", "settings-navigation", "settings-sidebar", "recording-directory", "mobile-build-date", "desktop-theme", "cm-duration", "window-dispatch", "menu-button", "help-button", "keyboard-layout", "hold-drag", "locales", "path-labels", "setting-checkbox", "draggable-divider", "list-search", "credential-badge", "peer-search", "tab-selection", "connection-page", "status-refresh", "peer-data", "file-progress", "restart-dialog", "custom-scale", "trackpad-speed", "floating-position", "virtual-joystick", "virtual-mouse-buttons", "screenshot-save", "clipboard-keystrokes", "file-search", "file-columns", "audio-input", "reconnect", "file-navigation", "directory-ordering", "modifier-release", "auto-disconnect", "combo-box", "image-quality", "audio-mute", "view-mode", "incoming-recording"), default="models"
+        "--profile", choices=PROFILES, default="models"
     )
+    parser.add_argument("--test-directory", help="refuse test files here that no profile names")
     arguments = parser.parse_args()
     try:
+        if arguments.test_directory is not None:
+            unlisted = unlisted_test_files(arguments.test_directory)
+            require(not unlisted, "no profile runs these test files: {}".format(", ".join(unlisted)))
         suites, tests = parse_result(arguments.result, arguments.profile)
     except (OSError, ResultError) as error:
         print("FLUTTER MODEL TEST RESULT: FAILED — {}".format(error), file=sys.stderr)

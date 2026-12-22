@@ -632,6 +632,9 @@ only by the service. (read, tested on Linux)
 - If the saved settings of a host cannot be read, the viewer starts with view-only and without the clipboard, says so with the
   name of the file, and leaves the file as it is. Both can be switched on at once. (tested)
 - A saved password that this computer cannot decrypt is asked for again. (tested)
+- On Linux, Windows and macOS an update keeps the computers that `hardened.1` to `.6` have saved, with their passwords, settings and
+  favourites. (tested with their files; the folders are read) On Android the new signing key makes it necessary to remove the old app, and
+  everything in it goes with it.
 - A record in the log is one line of at most 16 KiB, and a value from the other computer takes at most 256 bytes of it. The
   logs of one program stay below about 130 MiB. (tested)
 - Other accounts cannot enter the directory of the logs on Linux and macOS, nor that of the settings on Linux. (the

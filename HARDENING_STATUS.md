@@ -78,6 +78,10 @@ directions.
   more than twenty it grows, up to ten minutes, with the number of guessers. That is some 2,900 guesses a day from one
   address and 720,000 from 5,000 addresses. A viewer that has proved the password once has a ticket: it comes first in
   line, and only its own mistakes count against it. The ticket opens nothing, and it ends with the password. (tested)
+- A settings file that is empty, cut off, damaged or gone, or a new ID of the computer, does not lose the password. The last
+  one that was set lies in a second file beside the settings and repairs them at the next start. A former password never
+  comes back that way, and a change that fails leaves both files as they were. (tested on Linux; not with a full disk or a
+  power cut)
 - The viewer says in plain words why a connection failed and how long to wait, and tries again by itself when the reason
   was the network.
 - A changed password ends every session of the former one, tunnels included. Its terminals stop after ten minutes. (tested
@@ -85,12 +89,11 @@ directions.
 
 **Open.**
 
-- **First.** A damaged settings file or a password that cannot be decrypted keeps the port closed until somebody sets a
-  new password at the computer. A last good copy has to take over.
 - On Linux, a server process that does not confirm a changed password can accept the former one for up to ten minutes, and
   the change is reported as not finished meanwhile. The limit has to be a few seconds.
 - On macOS, any local account can occupy two sockets of the service (`run_service_ipc` in `src/ipc.rs`) and so delay a
   change of the password. The account has to be checked before a place is taken, as on Linux.
+- If the disk is full when the second copy of a new password is written, there is none until the next start.
 - A new viewer, or any after a change of the password, shares the pause with somebody who guesses from the same address.
 - `check_if_retry` in `src/client.rs` decides by the text of an error, and never retries one that contains "handshake". It
   should look at the kind of the error.
@@ -281,6 +284,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - The service puts the protection of its folder in `ProgramData` right at each start and does not trust a password file that
   another account could have put there. Its pipes are below a prefix that only administrators can create.
 - Whether a local program is ours is decided by the names that the kernel gives, without opening its file.
+- An update that the owner starts in the RustDesk terminal goes on when the terminal ends with the service. This needs a
+  version that already has it, so it works from the second update on.
 - Privacy mode covers all screens with a program of its own, without injecting code. It is offered only after a trial on that
   computer has worked. Ctrl+P at the computer ends it.
 - The installer is a normal MSI, loads its libraries only from the system folder, does not start the program, never restarts
@@ -292,14 +297,14 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 1. Compile, link and install. Connect in both directions with Linux: picture, input, sound, clipboard with text, pictures and
    files, file manager, terminal.
 2. Restart, log out, switch the user, lock, UAC, unplug the last monitor, kill the server process.
-3. Update from `hardened.6` with an existing password; a refused older version; removal.
+3. Update from `hardened.6` with an existing password; an update from the RustDesk terminal; a refused older version; removal.
 4. A standard user tries: the pipes, the folder in `ProgramData` (planted folder, link, open handles), a planted `msi.dll`
    beside the setup, a change of the password.
 5. Privacy mode with one and two screens.
 
 Known limits:
 
-- An update that is started in the RustDesk terminal ends with the service, because its programs belong to the same job.
+- A package that is given to `msiexec` by hand in the RustDesk terminal depends on the terminal, which ends with the service.
 - A listener that hangs while the rest of its process answers is not noticed.
 - A user who creates the folder in `ProgramData` before the first installation and keeps it open can make that installation
   fail. He gains nothing else.

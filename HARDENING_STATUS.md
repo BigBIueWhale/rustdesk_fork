@@ -591,9 +591,13 @@ No byte of a peer reaches the picture decoders of Flutter.
 - `libs/scrap/src/common/mediacodec.rs`, `hwcodec.rs` and `vram.rs` are in no build. Delete or replace them.
 - `scripts/known-holes` finds no known hole in a Rust or Dart package that is not accepted with a reason in `deny.toml`. Nobody runs
   it regularly. For Git packages and our own copies it only says how far their origin has moved on; somebody has to read
-  what changed there. The former scanners (`audit.sh`, `dart-audit.sh`, their images and modes) can be deleted.
-- Rust 1.75 is three years old. The present versions of `curve25519-dalek`, `rpassword`, `time`, `fuser` and `zbus` need a newer
-  one, so a hole that is found in one of them could not be closed quickly.
+  what changed there. It does not look at the Java libraries of the Android app. The former scanners (`audit.sh`, `dart-audit.sh`, their images and modes) can be deleted.
+- `protobuf-javalite` 3.20.1 in the Android app has four known faults that let broken input exhaust it. No byte of a peer reaches it as
+  it came: it only reads key events that our Rust code has read and written anew, without unknown fields. Take 3.25.5 or
+  later with the next download for Gradle.
+- Rust 1.75 is three years old. The newest version of 81 of the 288 linked packages from crates.io needs a newer one, among
+  them `curve25519-dalek`, `rpassword`, `fuser`, `image` and the GTK bindings, so a hole that is found there could not be closed
+  quickly. Rust 1.92 would open nearly all of them.
 
 **Accepted.** The decoders for video, sound and compression run inside of the viewer's process. A hole in one of them would give a
 hostile host the rights of the viewer. A process of its own for them existed and was removed because of its cost and complexity.

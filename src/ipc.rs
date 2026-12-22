@@ -6238,12 +6238,9 @@ fn user_main_ipc_server_uid() -> ResultType<u32> {
     select_server_uid_for_user_main_ipc(&server_uids, active_uid(), false)
 }
 
-/// The server child belongs to the account of the desktop, or to root at a login screen on Wayland.
+/// The server child belongs to the account of the desktop.
 #[cfg(target_os = "linux")]
 fn user_main_ipc_server_uid() -> ResultType<u32> {
-    if crate::platform::linux::is_login_screen_wayland() {
-        return Ok(0);
-    }
     crate::platform::linux::get_active_userid()
         .parse()
         .map_err(|_| anyhow::anyhow!("Nobody uses a desktop on this computer"))

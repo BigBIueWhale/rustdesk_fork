@@ -13,8 +13,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod resolution_restore;
 use resolution_restore::ResolutionRestorations;
 
-// https://github.com/rustdesk/rustdesk/discussions/6042, avoiding dbus call
-
 pub const NAME: &'static str = "display";
 
 #[cfg(windows)]
@@ -91,14 +89,6 @@ pub(super) fn check_display_changed(
     idx: usize,
     (x, y, w, h): (i32, i32, usize, usize),
 ) -> Option<DisplayInfo> {
-    #[cfg(target_os = "linux")]
-    {
-        // wayland do not support changing display for now
-        if !is_x11() {
-            return None;
-        }
-    }
-
     let lock = SYNC_DISPLAYS.lock().unwrap();
     // If plugging out a monitor && lock.displays.get(idx) is None.
     //  1. The client version < 1.2.4. The client side has to reconnect.
@@ -211,12 +201,6 @@ fn displays_to_msg(displays: Vec<DisplayInfo>) -> Message {
 fn check_get_displays_changed_msg(
     #[cfg(target_os = "android")] android_generation: u64,
 ) -> Option<Message> {
-    #[cfg(target_os = "linux")]
-    {
-        if !is_x11() {
-            return get_displays_msg();
-        }
-    }
     #[cfg(target_os = "android")]
     let displays = try_get_displays_for_generation(android_generation).ok()?;
     #[cfg(not(target_os = "android"))]
@@ -228,14 +212,6 @@ fn check_get_displays_changed_msg(
 pub fn check_displays_changed(
     #[cfg(target_os = "android")] android_generation: u64,
 ) -> ResultType<()> {
-    #[cfg(target_os = "linux")]
-    {
-        // Currently, wayland need to call wayland::clear() before call Display::all(), otherwise it will cause
-        // block, or even crash here, https://github.com/rustdesk/rustdesk/blob/0bb4d43e9ea9d9dfb9c46c8d27d1a97cd0ad6bea/libs/scrap/src/wayland/pipewire.rs#L235
-        if !is_x11() {
-            return Ok(());
-        }
-    }
     #[cfg(target_os = "android")]
     let displays = try_get_displays_for_generation(android_generation)?;
     #[cfg(not(target_os = "android"))]
@@ -304,12 +280,6 @@ pub(super) fn get_display_info(idx: usize) -> Option<DisplayInfo> {
 // Display to DisplayInfo
 // The DisplayInfo is be sent to the peer.
 pub(super) fn check_update_displays(all: &Vec<Display>) {
-    // For compatibility: if only one display, scale remains 1.0 and we use the physical size for `uinput`.
-    // If there are multiple displays, we use the logical size for `uinput` by setting scale to d.scale().
-    // R-X12: X11 is the pinned capture backend (is_x11()==true) so use_logical_scale is always false —
-    // the Wayland logical-size path + scrap::wayland::display::get_displays() are compiled out.
-    #[cfg(target_os = "linux")]
-    let use_logical_scale = false;
     let displays = all
         .iter()
         .map(|d| {
@@ -320,12 +290,6 @@ pub(super) fn check_update_displays(all: &Vec<Display>) {
             #[cfg(target_os = "macos")]
             {
                 scale = d.scale();
-            }
-            #[cfg(target_os = "linux")]
-            {
-                if use_logical_scale {
-                    scale = d.scale();
-                }
             }
             let original_resolution = get_original_resolution(
                 &display_name,
@@ -349,22 +313,13 @@ pub(super) fn check_update_displays(all: &Vec<Display>) {
     SYNC_DISPLAYS.lock().unwrap().check_changed(displays);
 }
 
-pub fn is_inited_msg() -> Option<Message> {
-    #[cfg(target_os = "linux")]
-    if !is_x11() {
-        return super::wayland::is_inited();
-    }
-    None
-}
-
 pub async fn update_get_sync_displays_on_login(
     #[cfg(target_os = "android")] android_generation: u64,
 ) -> ResultType<Vec<DisplayInfo>> {
+    // The monitors of an unattended computer are usually switched off. A session needs a picture.
     #[cfg(target_os = "linux")]
-    {
-        if !is_x11() {
-            return super::wayland::get_displays().await;
-        }
+    if !is_x11() {
+        hbb_common::tokio::task::spawn_blocking(scrap::wayland::wake).await??;
     }
     #[cfg(target_os = "android")]
     let displays = try_get_displays_for_generation(android_generation);
@@ -378,16 +333,6 @@ pub async fn update_get_sync_displays_on_login(
 
 #[inline]
 pub fn get_primary() -> usize {
-    #[cfg(target_os = "linux")]
-    {
-        if !is_x11() {
-            return match super::wayland::get_primary() {
-                Ok(n) => n,
-                Err(_) => 0,
-            };
-        }
-    }
-
     try_get_displays().map(|d| get_primary_2(&d)).unwrap_or(0)
 }
 

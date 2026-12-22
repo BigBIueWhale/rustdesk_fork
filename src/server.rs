@@ -42,13 +42,6 @@ mod clipboard_service;
 mod clipboard_service;
 cfg_if::cfg_if! {
 if #[cfg(not(target_os = "ios"))] {
-#[cfg(target_os = "linux")]
-pub(crate) mod wayland;
-// R-X13 (§8): the uinput + rdp_input injection modules are EXCISED — Wayland uinput (the cross-uid
-// _uinput_* IPC + /dev/uinput kernel injection) and the dbus-portal RDP injection. XTEST/enigo is the
-// pinned sole injector (wayland_use_uinput()/wayland_use_rdp_input() were already false by
-// construction), so these were dead compiled-in surface (§8 "removed not disabled"). The separate
-// scrap::wayland CAPTURE path is compiled out and source-gated under R-X12.
 // R-X6: the D-Bus deep-link module (org.rustdesk.rustdesk NewConnection) is excised.
 #[cfg(not(target_os = "android"))]
 pub mod input_service;
@@ -757,7 +750,7 @@ fn new_with_audio(
             server.add_service(Box::new(input_service::new_pos()));
             #[cfg(target_os = "linux")]
             if scrap::is_x11() {
-                // wayland does not support multiple displays currently
+                // Wayland tells nobody which window has the focus.
                 server.add_service(Box::new(input_service::new_window_focus()));
             }
             #[cfg(not(target_os = "linux"))]
@@ -1236,8 +1229,6 @@ impl Drop for Server {
         for service in &self.retiring_camera_services {
             service.join();
         }
-        #[cfg(target_os = "linux")]
-        wayland::clear();
     }
 }
 

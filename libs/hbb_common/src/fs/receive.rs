@@ -250,6 +250,22 @@ fn remove_leftovers(folder: &Folder, name: &OsStr) -> io::Result<()> {
     })
 }
 
+/// Whether the drive with `path` refuses names as Windows does. Some of its folders may not be here yet.
+pub(super) fn refuses_names(path: &Path) -> bool {
+    let folder = path.ancestors().find_map(|folder| Folder::open(folder, Path::new(""), false, None).ok());
+    let Some(folder) = folder else { return false };
+    let can_create = |name: &str| {
+        let name = random_part_name(OsStr::new(name));
+        let created = folder.create_file(&name);
+        if let Ok(file) = &created {
+            if let Err(error) = folder.remove(&name, file) { log::warn!("cannot remove {name:?}: {error}"); }
+        }
+        created.is_ok()
+    };
+    // Where nothing can be created, no name helps.
+    !can_create("a<>:\"|?*\\\u{1}") && can_create("a")
+}
+
 /// How many bytes of this file are here already, and what it would replace. With `may_wait`, it fails with
 /// `WouldBlock` while a job of another connection has the part: ask again soon.
 pub(super) fn inspect(target: &Target, digest: &FileDigest, may_wait: bool) -> io::Result<(u64, Option<Existing>)> {

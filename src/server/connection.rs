@@ -12439,6 +12439,13 @@ impl Connection {
                     self.send(fs::new_file_error(id, Self::valid_cm_file_error(reason), file_num)).await;
                 }
             }
+            ipc::CmFileResponseKind::WriteRenamed { id, generation, names } => {
+                if self.cm_write_jobs.get(&id).map_or(false, |job| job.generation == generation) {
+                    let mut message = fs::new_file_error(id, "", -1);
+                    message.mut_file_response().mut_error().changed_names = Some(ipc::changed_names_message(names)).into();
+                    self.send(message).await;
+                }
+            }
             ipc::CmFileResponseKind::WriteCancelled {
                 id,
                 generation,

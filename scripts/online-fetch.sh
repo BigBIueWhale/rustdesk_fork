@@ -1832,6 +1832,7 @@ stage_archive_bundle() {
         online_docker_run_archive_acquisition \
             --mount "type=bind,source=$VS_LAYOUT_HELPER,target=/authority/windows-vs-layout.py,readonly" \
             --mount "type=bind,source=$VS_LAYOUT_MANIFEST,target=/authority/windows-vs-layout.tsv,readonly" \
+            --mount "type=bind,source=${VS_LAYOUT_MANIFEST%.tsv}-intermediates.pem,target=/authority/windows-vs-layout-intermediates.pem,readonly" \
             --mount "type=bind,source=$staging/output,target=/outputs" \
             "$(online_fetch_builder_runtime_ref "$builder")" \
             /usr/bin/python3 -I -S /authority/windows-vs-layout.py acquire \

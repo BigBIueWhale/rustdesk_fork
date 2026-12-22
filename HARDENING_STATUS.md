@@ -47,14 +47,20 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
   Ctrl+C, fast typing, and Korean with its input method
 - a folder of 20,000 files opened over 800 kbit/s, a home folder with odd names sent to an SMB drive and to a FAT stick
 - a photo of 42 MB pasted right after it was copied, and Esc while a larger one was on its way
+- the installed service: a fresh installation, updates over the running one and inside the RustDesk terminal, a restart, login and
+  logout, another user, a text console and back, a killed and a stopped server process, a crash of the service, a password that is
+  changed or removed during a session, and damaged, empty and missing settings
+- copies of 4,000 small files and a large one in both directions at once: with 50 seconds without a network, a closed window, a killed
+  viewer and a killed server process in the middle; a file that is edited and a copy that is cancelled meanwhile; a stick that fills up
+- a video while every processor of the remote computer is busy: 0.2 seconds behind, 0.7 at worst
 - five wrong passwords, the pause after them, and a viewer that knows the password during that pause
 - a second and a third monitor, plugged in and out
 
 What was found there and is still wrong:
 
+- While a text console is in front on the remote computer, its picture is black, without a word.
 
-Corrected since, and not used again yet: every tab after the first in a session window stayed black, and the list of suggestions
-covered the Connect button.
+Corrected since, and not used again yet: the list of suggestions covered the Connect button.
 
 An earlier build of this year ran longer in test computers, with Linux on both sides:
 
@@ -208,14 +214,15 @@ sessions take no keys.
 - A paste that is pressed right after a copy waits for that copy. Nothing else waits.
 - The newest copy wins on every way.
 - On Linux files are pasted through a mount that belongs to the account; root and several accounts at once work.
-- When a folder is copied on Linux, what cannot be read is left out, and the rest can be pasted. Links are followed, except back
-  into a folder that they are in. (tested)
+- When a folder is copied, what cannot be pasted is left out, and the rest arrives. The viewer says on pasting how many files
+  and folders it is, and names the first. Links follow the same rule as in a file transfer. (tested on Linux; the list on
+  Windows has the same code, but has not been run there)
 
 **Open.**
 
 - Pictures above 32 MiB, large texts and thousands of files between Windows and Linux: never used.
-- Nobody is told what was left out of a copied folder; only the log says it.
-- A path of more than 260 characters inside of a copied folder is cut (`as_bin` in `libs/clipboard/src/platform/unix/local_file.rs`).
+- A path of more than 259 characters inside of a copied folder cannot be pasted; it is left out and named. The format of the
+  list is that of Windows and has no more room. The file transfer has no such limit.
 - **First: a controlled phone does not send its own clipboard.** Android shows it only to the app in front. A way that needs
   nobody at the phone: when the peer asks, the accessibility service opens an invisible Activity for a moment and reads it.
 - The iOS viewer gets text only.
@@ -256,6 +263,10 @@ sessions take no keys.
 - A name that the receiving system does not allow is changed, also in a paste: `12:30.log` becomes `12_30.log`. Files that
   would then share a name are numbered. The job list says at the end what was changed. Only a name that leaves the chosen
   folder ends the item. (tested on Linux for both systems, not yet used)
+- A drive that refuses names although the system does not, such as a stick with FAT on Linux or Android, gets the names that
+  Windows would get, and `README` beside `readme` is numbered there. (tested, not yet used)
+- A link inside of a folder brings the file or the folder that it leads to, wherever that is. A folder is copied once: a link to
+  one that is copied anyway, or that leads back up or nowhere, is named at the end. (tested, not yet used)
 - Large folders are sorted by name, date, type or size without a pause. The newest and the largest come first. (tested)
 
 **Open.**
@@ -265,9 +276,6 @@ sessions take no keys.
 - If the receiving computer has an older version, a file that goes on in its middle can replace one that appeared there
   meanwhile. That version does not tell that there is one.
 - A transfer that is cancelled while there is no connection leaves its unfinished file for up to 14 days.
-- Links inside of a folder are not sent, and nothing says so. The report at the end should count them.
-- A stick or network drive on a Linux computer can refuse names such as `12:30.log`. These files are left out and named. They
-  should get another name, as on Windows.
 - A Windows host refuses a fifth folder listing at the same time (`src/ui_cm_interface.rs`).
 - File names from the other computer are shown as they are. Characters that turn the direction of writing can disguise the ending of
   a name.

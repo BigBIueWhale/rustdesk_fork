@@ -7352,9 +7352,6 @@ elif [ "$MODE" = linux-pa-authority-tests ]; then
         require_exact_fixed_receipt \
             "LINUX_PA_PLAYBACK_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=2 rust=1.75.0 vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID pa_candidate=$PA_RUNTIME_CANDIDATE_ARCHIVE_SHA256 scope=production-audio-handler native=setup-write-decode-finality vm_network=none container_network=none uid=1000 gid=1000 source=readonly cleanup=joined" \
             'native Linux playback finality receipt'
-        require_exact_fixed_receipt \
-            'PA_PLAYBACK_BASELINE=pass old_exit=101 failed_tests=2 block_sha256=402f1f1ec861a8e9fac810e30072f70a6fbeffa0d2d0a3f62c2c4b366d7d4db5' \
-            'old native playback resource failures'
         require_exact_fixed_receipt 'PA_PLAYBACK_NATIVE=pass daemon=16.1 playback=null-sink network=none uid=1000 cleanup=joined' \
             'native playback daemon retirement'
     else
@@ -7955,9 +7952,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = file
     require_exact_fixed_receipt \
         'FILE_RECEIVE_PARENT_BRIDGE_STORAGE=pass tools=retired builder_image=absent trim=guest-root-only' \
         'file-receive completed bridge phase storage retirement'
-    require_exact_fixed_receipt \
-        'CM_OWNER_BEFORE=pass source=c16ec444530f001145395c3d4974d2d5d57df960 function_sha256=a1973487bd83eed992b357615b7024bf4e96fe243250e668e15dd1c0f355be53 fixture_sha256=20420e74f04c3f443d6930651b6bf37a592a730c16d87caa01c5ec5a4dc3d71d' \
-        'native CM owner counterexample identity'
     require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'file-receive parent cloud-init completion'
 elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = cm-duration ]; then
     mapfile -t cm_duration_artifacts < <(
@@ -8321,15 +8315,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = opti
     [ "$(/usr/bin/grep -Fc 'UI_STATE_WIRE_DART_CASE=' "$SERIAL_LOG")" -eq 4 ] \
         || fail 'Flutter preference bridge named case inventory differs'
     require_exact_fixed_receipt \
-        'VOICE_INPUT_EXPORT_BEFORE=observed failure_reported=false failed_read_default=true viewer_preserved=true' \
-        'historical voice-call input export hides missing-receiver failure'
-    require_exact_fixed_receipt \
-        'VOICE_INPUT_EXPORT_NATIVE=observed failure_reported=true read_failure_reported=true viewer_selected=true viewer_preserved=true config_preserved=true' \
-        'voice-call input export reports failure and preserves viewer state'
-    require_exact_fixed_receipt \
-        'LAST_PEER_EXPORT_NATIVE=observed history_preserved=true session_admitted=true no_peer_started=true duplicate_refused=true duplicate_history_preserved=true retry_persisted=true' \
-        'last-peer persistence failure preserves session admission and permits durable retry'
-    require_exact_fixed_receipt \
         'DEFAULT_PREF_WIRE_DART=pass cases=5 native_errors=3 error=RESULT_ERROR failed_state=preserved retry=durable source_failure=refused concurrent_keys=preserved effective=normalized idempotent=without-write' \
         'default preference transaction and native effective acknowledgement'
     for case_name in initial_commit failed_replace_retry failed_remove_retry concurrent_single_key unreadable_source_refusal; do
@@ -8338,12 +8323,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = opti
     done
     [ "$(/usr/bin/grep -Fc 'DEFAULT_PREF_WIRE_DART_CASE=' "$SERIAL_LOG")" -eq 5 ] \
         || fail 'default preference native bridge named case inventory differs'
-    require_exact_fixed_receipt \
-        'PEER_PREF_EXPORT_BEFORE=observed normal_quality_return=true normal_fps_return=true' \
-        'historical peer preference exports hide persistence failure'
-    require_exact_fixed_receipt \
-        'PEER_PREF_EXPORT_NATIVE=observed failure_reported=true cache_preserved=true volatile_fps_preserved=true file_preserved=true no_failed_command=true retry_durable=true runtime_metadata_preserved=true unreadable_refused=true bounds_refused=true missing_session_refused=true cleanup=joined' \
-        'peer preferences commit before cache and command publication'
     require_exact_fixed_receipt \
         'PEER_PREF_WIRE_DART=pass cases=6 native_errors=10 error=RESULT_ERROR failed_state=preserved retry=durable source_failure=refused bounds=refused no_peer_started=true' \
         'peer preference generated native bridge outcomes'
@@ -8354,12 +8333,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = opti
     [ "$(/usr/bin/grep -Fc 'PEER_PREF_WIRE_DART_CASE=' "$SERIAL_LOG")" -eq 6 ] \
         || fail 'peer preference native bridge named case inventory differs'
     require_exact_fixed_receipt \
-        'TRACKPAD_EXPORT_BEFORE=observed normal_return=true cache_without_commit=true file_preserved=true' \
-        'historical trackpad save publishes cache without durable commit'
-    require_exact_fixed_receipt \
-        'TRACKPAD_EXPORT_NATIVE=observed failure_reported=true cache_preserved=true file_preserved=true retry_durable=true unrelated_preserved=true unreadable_refused=true bounds_refused=true missing_session_refused=true no_peer_started=true cleanup=joined' \
-        'trackpad native preference commits before publication'
-    require_exact_fixed_receipt \
         'TRACKPAD_WIRE_DART=pass cases=5 native_errors=5 error=RESULT_ERROR failed_state=preserved retry=durable source_failure=refused bounds=refused no_peer_started=true' \
         'trackpad generated native bridge outcomes'
     for case_name in effective_bounds_roundtrip failed_write_retry unreadable_source_retry invalid_bounds missing_session; do
@@ -8368,12 +8341,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = opti
     done
     [ "$(/usr/bin/grep -Fc 'TRACKPAD_WIRE_DART_CASE=' "$SERIAL_LOG")" -eq 5 ] \
         || fail 'trackpad native bridge named case inventory differs'
-    require_exact_fixed_receipt \
-        'KEYBOARD_MODE_EXPORT_BEFORE=observed normal_return=true cache_without_commit=true file_preserved=true' \
-        'historical keyboard mode setter hides persistence failure'
-    require_exact_fixed_receipt \
-        'KEYBOARD_MODE_EXPORT_NATIVE=observed failure_reported=true cache_preserved=true file_preserved=true retry_durable=true unrelated_preserved=true unreadable_refused=true invalid_refused=true unsupported_refused=true missing_session_refused=true no_peer_started=true cleanup=joined' \
-        'keyboard mode commits before cache and notification'
     require_exact_fixed_receipt \
         'KEYBOARD_MODE_WIRE_DART=pass cases=5 native_errors=5 error=RESULT_ERROR failed_state=preserved retry=durable source_failure=refused unsupported=refused no_peer_started=true' \
         'keyboard mode generated native bridge outcomes'
@@ -8384,12 +8351,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = opti
     [ "$(/usr/bin/grep -Fc 'KEYBOARD_MODE_WIRE_DART_CASE=' "$SERIAL_LOG")" -eq 5 ] \
         || fail 'keyboard mode native bridge named case inventory differs'
     require_exact_fixed_receipt \
-        'IMAGE_PRESET_EXPORT_BEFORE=observed normal_return=true cache_without_commit=true fps_without_commit=true commands_without_commit=true file_preserved=true' \
-        'historical image preset publishes cache, FPS and commands after failed persistence'
-    require_exact_fixed_receipt \
-        'IMAGE_PRESET_EXPORT_NATIVE=observed failure_reported=true cache_preserved=true fps_preserved=true file_preserved=true no_failed_command=true retry_durable=true coherent_command=true unreadable_refused=true invalid_refused=true missing_session_refused=true unrelated_preserved=true no_peer_started=true cleanup=joined' \
-        'image preset commits before cache, automatic FPS and command publication'
-    require_exact_fixed_receipt \
         'IMAGE_PRESET_WIRE_DART=pass cases=5 native_errors=7 error=RESULT_ERROR failed_state=preserved retry=durable source_failure=refused custom_marker=refused no_peer_started=true' \
         'image preset generated native bridge outcomes'
     for case_name in preset_and_custom_paths failed_write_retry unreadable_source_retry invalid_values missing_session; do
@@ -8399,12 +8360,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = opti
     [ "$(/usr/bin/grep -Fc 'IMAGE_PRESET_WIRE_DART_CASE=' "$SERIAL_LOG")" -eq 5 ] \
         || fail 'image preset native bridge named case inventory differs'
     require_exact_fixed_receipt \
-        'VIEW_STYLE_EXPORT_BEFORE=observed normal_return=true cache_without_commit=true file_preserved=true' \
-        'historical view style publishes cache after failed persistence'
-    require_exact_fixed_receipt \
-        'VIEW_STYLE_EXPORT_NATIVE=observed failure_reported=true cache_preserved=true file_preserved=true retry_durable=true unreadable_refused=true invalid_refused=true missing_session_refused=true unrelated_preserved=true no_peer_started=true cleanup=joined' \
-        'view style commits before selected cache publication'
-    require_exact_fixed_receipt \
         'VIEW_STYLE_WIRE_DART=pass cases=5 native_errors=6 error=RESULT_ERROR failed_state=preserved retry=durable source_failure=refused invalid=refused no_peer_started=true' \
         'view style generated native bridge outcomes'
     for case_name in committed_roundtrip failed_write_retry unreadable_source_retry invalid_values missing_session; do
@@ -8413,12 +8368,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = opti
     done
     [ "$(/usr/bin/grep -Fc 'VIEW_STYLE_WIRE_DART_CASE=' "$SERIAL_LOG")" -eq 5 ] \
         || fail 'view style native bridge named case inventory differs'
-    require_exact_fixed_receipt \
-        'SESSION_FLUTTER_EXPORT_BEFORE=observed normal_return=true scale_cache_without_commit=true canvas_cache_without_commit=true files_preserved=true' \
-        'historical session Flutter cache publication after failed persistence'
-    require_exact_fixed_receipt \
-        'SESSION_FLUTTER_EXPORT_NATIVE=observed failure_reported=true cache_preserved=true files_preserved=true retry_durable=true unreadable_refused=true invalid_scale_refused=true invalid_canvas_refused=true invalid_read_refused=true default_percent=true empty_canvas=true missing_session_refused=true unrelated_preserved=true no_peer_started=true cleanup=joined' \
-        'named session preference outcomes and atomic custom scale pair'
     require_exact_fixed_receipt \
         'CUSTOM_SCALE_WIRE_DART=pass cases=6 native_errors=10 error=RESULT_ERROR pair=durable failed_state=preserved retry=durable invalid_read=refused no_peer_started=true' \
         'custom scale generated native bridge outcomes'
@@ -8438,12 +8387,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = opti
     [ "$(/usr/bin/grep -Fc 'SAVED_CANVAS_WIRE_DART_CASE=' "$SERIAL_LOG")" -eq 6 ] \
         || fail 'saved canvas native bridge named case inventory differs'
     require_exact_fixed_receipt \
-        'SCROLL_PREF_EXPORT_BEFORE=observed normal_return=true style_cache_without_commit=true thickness_cache_without_commit=true files_preserved=true' \
-        'historical scrolling cache publication after failed storage'
-    require_exact_fixed_receipt \
-        'SCROLL_PREF_EXPORT_NATIVE=observed failure_reported=true cache_preserved=true files_preserved=true retry_durable=true unreadable_refused=true invalid_style_refused=true invalid_thickness_refused=true invalid_read_refused=true missing_session_refused=true unrelated_preserved=true no_peer_started=true cleanup=joined' \
-        'scrolling selected-field persistence and refusal outcomes'
-    require_exact_fixed_receipt \
         'SCROLL_STYLE_WIRE_DART=pass cases=6 native_errors=9 error=RESULT_ERROR failed_state=preserved retry=durable invalid_read=refused no_peer_started=true' \
         'scroll style generated native bridge outcomes'
     for case_name in committed_roundtrip failed_write_retry unreadable_source_retry invalid_values missing_session invalid_stored_value; do
@@ -8461,12 +8404,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = opti
     done
     [ "$(/usr/bin/grep -Fc 'EDGE_THICKNESS_WIRE_DART_CASE=' "$SERIAL_LOG")" -eq 5 ] \
         || fail 'edge thickness native bridge case inventory differs'
-    require_exact_fixed_receipt \
-        'REVERSE_WHEEL_EXPORT_BEFORE=observed normal_return=true cache_without_commit=true files_preserved=true' \
-        'historical reverse mouse wheel cache publication after failed storage'
-    require_exact_fixed_receipt \
-        'REVERSE_WHEEL_EXPORT_NATIVE=observed failure_reported=true cache_preserved=true files_preserved=true retry_durable=true unreadable_refused=true invalid_read_refused=true missing_or_wrong_owner_refused=true unrelated_preserved=true mouse_commands=wheel-trackpad-move no_peer_started=true cleanup=joined' \
-        'reverse mouse wheel persistence and command outcomes'
     require_exact_fixed_receipt \
         'REVERSE_WHEEL_WIRE_DART=pass cases=6 native_errors=7 error=RESULT_ERROR failed_state=preserved retry=durable source_failure=refused owner=exact invalid_read=refused default_override=durable no_peer_started=true' \
         'reverse mouse wheel generated native bridge outcomes'

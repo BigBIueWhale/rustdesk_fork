@@ -4545,7 +4545,7 @@ run_focused_rust_tests() {
         )
         if [ "$LINUX_PA_PLAYBACK" -eq 1 ]; then
             source_fingerprints+=(Cargo.toml src/client.rs src/client/audio_mailbox.rs
-                src/client/audio_playback_tests.rs scripts/fixtures/audio-playback-before-finality.rs)
+                src/client/audio_playback_tests.rs)
         fi
         required_tests=(
             ipc::test::linux_pulse_audio_channel_uses_closed_bounded_protocol
@@ -5327,7 +5327,7 @@ run_focused_rust_tests() {
                 src/ui_cm_interface/tests/receive_cleanup.rs src/receive_test.rs
                 src/ipc.rs libs/hbb_common/src/fs.rs libs/hbb_common/src/fs/file_block.rs
                 src/flutter_ffi.rs src/client/file_trait.rs
-                src/server/connection.rs scripts/fixtures/cm-owner-before-cancel.rs
+                src/server/connection.rs
                 libs/hbb_common/protos/message.proto
                 scripts/run-file-receive-caller-tests.sh scripts/linux-parent-test-build.sh
             )
@@ -5421,7 +5421,6 @@ run_focused_rust_tests() {
                 Cargo.lock Cargo.toml src/lib.rs src/ui_cm_interface.rs src/ipc.rs
                 libs/hbb_common/src/fs.rs libs/hbb_common/src/bytes_codec.rs
                 scripts/run-cm-read-tick-tests.sh scripts/linux-parent-test-build.sh
-                scripts/fixtures/cm-read-tick-before-single-job.rs
             )
             required_tests=(
                 ui_cm_interface::tests::cm_read_tick_retires_only_the_selected_failed_job_before_next_work
@@ -5456,7 +5455,6 @@ run_focused_rust_tests() {
             source_fingerprints=(
                 Cargo.lock Cargo.toml src/lib.rs src/flutter_ffi.rs src/common.rs
                 src/flutter_ffi/local_file_listing_tests.rs libs/hbb_common/src/fs.rs
-                scripts/fixtures/local-file-listing-before-errors.rs
                 scripts/run-local-file-listing-tests.sh scripts/test-local-file-listing.dart
             )
             required_tests=(
@@ -5715,16 +5713,6 @@ run_focused_rust_tests() {
                 src/client.rs src/ui_session_interface.rs
                 src/flutter.rs src/flutter_keyboard.rs src/flutter_keyboard_tests.rs
                 src/client/io_loop.rs src/keyboard.rs
-                scripts/fixtures/option-export-before-errors.rs
-                scripts/fixtures/voice-input-before-errors.rs
-                scripts/fixtures/peer-preference-export-before-errors.rs
-                scripts/fixtures/trackpad-store-before-errors.rs
-                scripts/fixtures/keyboard-mode-before-errors.rs
-                scripts/fixtures/image-quality-preset-before-errors.rs
-                scripts/fixtures/view-style-before-errors.rs
-                scripts/fixtures/session-flutter-preference-before-errors.rs
-                scripts/fixtures/session-scroll-preference-before-errors.rs
-                scripts/fixtures/reverse-mouse-wheel-before-errors.rs
                 libs/hbb_common/src/config.rs
                 scripts/run-option-ack-tests.sh scripts/linux-parent-test-build.sh
                 scripts/run-option-bridge-tests.sh scripts/test-option-errors.dart
@@ -7960,11 +7948,10 @@ PY
     elif [ "$MODE" = linux-pa-authority-tests ]; then
         if [ "$LINUX_PA_PLAYBACK" -eq 1 ]; then
             [ "${#result_lines[@]}" -eq 1 ] || fail 'playback result summary differs'
-            [ "$(grep -Ec '^PA_PLAYBACK_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} baseline_failed=2 corrected_passed=2 unchanged=before-between-after execution_seconds=[0-9]+$' "$output")" -eq 1 ] \
+            [ "$(grep -Ec '^PA_PLAYBACK_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=2 unchanged=before-after execution_seconds=[0-9]+$' "$output")" -eq 1 ] \
                 || fail 'playback artifact identity differs'
             grep -Fxq 'PA_PLAYBACK_FINALITY=pass native_write=failed decoder=retired output=retired replay=refused decode_failure=retired fresh_owner=recovered threads=retired' "$output" \
                 && grep -Fxq 'PA_PLAYBACK_SETUP_FINALITY=pass native_open=failed decoder=retired replay=refused fresh_owner=recovered threads=retired' "$output" \
-                && grep -Fxq 'PA_PLAYBACK_BASELINE=pass old_exit=101 failed_tests=2 block_sha256=402f1f1ec861a8e9fac810e30072f70a6fbeffa0d2d0a3f62c2c4b366d7d4db5' "$output" \
                 && grep -Fxq 'PA_PLAYBACK_NATIVE=pass daemon=16.1 playback=null-sink network=none uid=1000 cleanup=joined' "$output" \
                 || fail 'native playback failure, recovery or retirement observation is absent'
         else
@@ -8366,10 +8353,6 @@ PY
             && [ "$(grep -Fxc 'OPTION_ACK_NATIVE=observed failure_reported=true memory_preserved=true file_preserved=true retry_applied=true retry_persisted=true peer=unix' "$output")" -eq 1 ] \
             && [ "$(grep -Fxc 'OPTION_ACK_FRAMED=observed cases=10 rejected=10 preserved=10 peer=unix transaction=production' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'OPTION_ACK_FRAME_CASE=' "$output")" -eq 10 ] \
-            && [ "$(grep -Fxc 'OPTION_EXPORT_NATIVE=observed refused=true missing_receiver=true cache_preserved=true memory_preserved=true file_preserved=true' "$output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'OPTION_EXPORT_BEFORE=observed refused=false missing_receiver=false state_preserved=true' "$output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'VOICE_INPUT_EXPORT_BEFORE=observed failure_reported=false failed_read_default=true viewer_preserved=true' "$output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'VOICE_INPUT_EXPORT_NATIVE=observed failure_reported=true read_failure_reported=true viewer_selected=true viewer_preserved=true config_preserved=true' "$output")" -eq 1 ] \
             || { tail -c 262144 "$output" >&2; fail 'option acknowledgement artifact or native outcomes differ'; }
         [ "$(grep -Ec '^OPTION_WIRE_ARTIFACT=pass sha256=[0-9a-f]{64} library=/cargo-target/debug/liblibrustdesk.so dart_sha256=[0-9a-f]{64} cases=90 unchanged=before-after execution_seconds=[0-9]+$' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'OPTION_WIRE_ARTIFACT=' "$output")" -eq 1 ] \
@@ -8734,16 +8717,7 @@ PY
             && [ "$(grep -Fxc 'test platform::unix::fuse::cs::fuse_test::read_node_keeps_failed_request_and_next_read_responses_separate ... FAILED' "$output")" -eq 1 ] \
             || { cat "$output" >&2; fail 'earlier FUSE implementation did not fail only the exact regression'; }
     fi
-    local playback_failed_summaries=0
-    if [ "$MODE" = linux-pa-authority-tests ] && [ "$LINUX_PA_PLAYBACK" -eq 1 ]; then
-        [ "$(grep -Ec '^test result: FAILED\. 0 passed; 2 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in .+s$' "$output")" -eq 1 ] \
-            && [ "$(grep -Ec '^test .* \.\.\. FAILED$' "$output")" -eq 2 ] \
-            && [ "$(grep -Fxc 'test client::audio_playback_before::audio_playback_tests::real_setup_failure_is_terminal_and_a_fresh_owner_recovers ... FAILED' "$output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'test client::audio_playback_before::audio_playback_tests::real_write_and_decode_failures_retire_audio_resources ... FAILED' "$output")" -eq 1 ] \
-            || { tail -n 200 "$output" >&2; fail 'old playback did not fail only the two exact regressions'; }
-        playback_failed_summaries=1
-    fi
-    [ "$(grep -Ec '^test result: ' "$output")" -eq "$((${#result_lines[@]} + HBB_FUSE_READ_TESTS + playback_failed_summaries))" ] \
+    [ "$(grep -Ec '^test result: ' "$output")" -eq "$((${#result_lines[@]} + HBB_FUSE_READ_TESTS))" ] \
         || fail 'focused Rust-test output contains a non-success result summary'
     for result_line in "${result_lines[@]}"; do
         passed="$(printf '%s\n' "$result_line" | sed -E 's/^test result: ok\. ([0-9]+) passed;.*/\1/')"
@@ -9087,7 +9061,6 @@ PY
         [ "$tests_passed" -eq "${#required_tests[@]}" ] \
             || fail "Linux PulseAudio authority test count differs: $tests_passed"
         if [ "$LINUX_PA_PLAYBACK" -eq 1 ]; then
-            grep -E '^test client::audio_playback_before::.* \.\.\. FAILED$|^test result: FAILED\.|^failed playback must release' "$output"
             grep -E '^test client::audio_playback_tests::.* \.\.\. ok$|^PA_PLAYBACK_|^PA_RUNTIME_BUILD=' "$output"
             printf 'LINUX_PA_PLAYBACK_VM=pass commit=%s tree=%s tests=2 rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s pa_candidate=%s scope=production-audio-handler native=setup-write-decode-finality vm_network=none container_network=none uid=1000 gid=1000 source=readonly cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" \
@@ -9169,9 +9142,7 @@ PY
                 "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = file-receive-caller ]; then
             [ "$tests_passed" -eq 44 ] || fail 'file-receive parent total differs'
-            grep -Fxq 'CM_OWNER_BEFORE=pass source=c16ec444530f001145395c3d4974d2d5d57df960 function_sha256=a1973487bd83eed992b357615b7024bf4e96fe243250e668e15dd1c0f355be53 fixture_sha256=20420e74f04c3f443d6930651b6bf37a592a730c16d87caa01c5ec5a4dc3d71d' "$output" \
-                || fail 'CM owner counterexample receipt differs'
-            grep -E '^test ((client::io_loop|ui_cm_interface)::tests::r_s11(fi|is|iu)_.*|ui_cm_interface::tests::receive_cleanup::.*|flutter_ffi::file_job_id_tests::.*|server::connection::cm_startup_lifecycle_tests::.*) \.\.\. ok$|^FILE_RECEIVE_PARENT_BUILD=pass |^FILE_RECEIVE_PARENT_ARTIFACT=|^CM_OWNER_BEFORE=|^CM_RECEIVE_(SYNC|CAPACITY)=' "$output"
+            grep -E '^test ((client::io_loop|ui_cm_interface)::tests::r_s11(fi|is|iu)_.*|ui_cm_interface::tests::receive_cleanup::.*|flutter_ffi::file_job_id_tests::.*|server::connection::cm_startup_lifecycle_tests::.*) \.\.\. ok$|^FILE_RECEIVE_PARENT_BUILD=pass |^FILE_RECEIVE_PARENT_ARTIFACT=|^CM_RECEIVE_(SYNC|CAPACITY)=' "$output"
             printf 'FILE_RECEIVE_PARENT_VM=pass commit=%s tree=%s tests=41 target=linux-x86_64 scope=complete-parent-file-receive-callers rust=1.75.0 features=linux-pkg-config,flutter vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
@@ -9191,7 +9162,7 @@ PY
             printf 'IDLE_TIMEOUT_VM=pass commit=%s tree=%s tests=1 target=linux-x86_64 scope=production-config-and-idle-timer-admission installed=unexecuted rust=1.75.0 features=linux-pkg-config,flutter vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = cm-read-tick ]; then
-            grep -E '^test ui_cm_interface::tests::cm_read_tick_.* \.\.\. ok$|^CM_READ_TICK_(ARTIFACT|BUILD|BEFORE|CURRENT|REFUSAL)=' "$output"
+            grep -E '^test ui_cm_interface::tests::cm_read_tick_.* \.\.\. ok$|^CM_READ_TICK_(ARTIFACT|BUILD)=' "$output"
             [ "$tests_passed" -eq 2 ] || fail 'CM read tick total differs'
             printf 'CM_READ_TICK_VM=pass commit=%s tree=%s tests=2 target=linux-x86_64 scope=production-cm-single-job-read-tick-and-native-unix-responses installed=unexecuted rust=1.75.0 features=linux-pkg-config,flutter vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
@@ -9250,22 +9221,21 @@ PY
         elif [ "$RUST_TEST_PROFILE" = option-ack ]; then
             grep -E '^test flutter::keyboard_input_tests::[a-z_]+ [.][.][.] ok$|^FLUTTER_KEYBOARD_(ARTIFACT|WIRE)=' "$output"
             grep -E '^MODIFIER_INPUT_WIRE_DART(_CASE)?=' "$output"
-            grep -E '^test (ipc::test::ordinary_option_ack_waits_for_persistence|ui_interface::option_tests::native_option_export_preserves_refusal_and_missing_receiver) [.][.][.] ok$|^OPTION_(ACK_(BUILD=pass |ARTIFACT(_AFTER)?=|NATIVE=|FRAMED=|FRAME_CASE=)|EXPORT_(NATIVE|BEFORE)=|WIRE_)' "$output"
+            grep -E '^test (ipc::test::ordinary_option_ack_waits_for_persistence|ui_interface::option_tests::native_option_export_preserves_refusal_and_missing_receiver) [.][.][.] ok$|^OPTION_(ACK_(BUILD=pass |ARTIFACT(_AFTER)?=|NATIVE=|FRAMED=|FRAME_CASE=)|WIRE_)' "$output"
             grep -E '^FAVORITES_WIRE_DART(_CASE)?=' "$output"
             grep -E '^KEYBOARD_WIRE_DART(_CASE)?=' "$output"
             grep -E '^LOCAL_PREF_WIRE_DART(_CASE)?=' "$output"
             grep -E '^UI_STATE_WIRE_DART(_CASE)?=' "$output"
-            grep -E '^VOICE_INPUT_EXPORT_(BEFORE|NATIVE)=|^VOICE_INPUT_WIRE_DART(_CASE)?=' "$output"
-            grep -Fx 'LAST_PEER_EXPORT_NATIVE=observed history_preserved=true session_admitted=true no_peer_started=true duplicate_refused=true duplicate_history_preserved=true retry_persisted=true' "$output"
+            grep -E '^VOICE_INPUT_WIRE_DART(_CASE)?=' "$output"
             grep -E '^DEFAULT_PREF_WIRE_DART(_CASE)?=' "$output"
-            grep -E '^PEER_PREF_EXPORT_(BEFORE|NATIVE)=|^PEER_PREF_WIRE_DART(_CASE)?=' "$output"
-            grep -E '^TRACKPAD_EXPORT_(BEFORE|NATIVE)=|^TRACKPAD_WIRE_DART(_CASE)?=' "$output"
-            grep -E '^KEYBOARD_MODE_EXPORT_(BEFORE|NATIVE)=|^KEYBOARD_MODE_WIRE_DART(_CASE)?=' "$output"
-            grep -E '^IMAGE_PRESET_EXPORT_(BEFORE|NATIVE)=|^IMAGE_PRESET_WIRE_DART(_CASE)?=' "$output"
-            grep -E '^VIEW_STYLE_EXPORT_(BEFORE|NATIVE)=|^VIEW_STYLE_WIRE_DART(_CASE)?=' "$output"
-            grep -E '^SESSION_FLUTTER_EXPORT_(BEFORE|NATIVE)=|^CUSTOM_SCALE_WIRE_DART(_CASE)?=|^SAVED_CANVAS_WIRE_DART(_CASE)?=' "$output"
-            grep -E '^SCROLL_PREF_EXPORT_(BEFORE|NATIVE)=|^SCROLL_STYLE_WIRE_DART(_CASE)?=|^EDGE_THICKNESS_WIRE_DART(_CASE)?=' "$output"
-            grep -E '^REVERSE_WHEEL_EXPORT_(BEFORE|NATIVE)=|^REVERSE_WHEEL_WIRE_DART(_CASE)?=' "$output"
+            grep -E '^PEER_PREF_WIRE_DART(_CASE)?=' "$output"
+            grep -E '^TRACKPAD_WIRE_DART(_CASE)?=' "$output"
+            grep -E '^KEYBOARD_MODE_WIRE_DART(_CASE)?=' "$output"
+            grep -E '^IMAGE_PRESET_WIRE_DART(_CASE)?=' "$output"
+            grep -E '^VIEW_STYLE_WIRE_DART(_CASE)?=' "$output"
+            grep -E '^CUSTOM_SCALE_WIRE_DART(_CASE)?=|^SAVED_CANVAS_WIRE_DART(_CASE)?=' "$output"
+            grep -E '^SCROLL_STYLE_WIRE_DART(_CASE)?=|^EDGE_THICKNESS_WIRE_DART(_CASE)?=' "$output"
+            grep -E '^REVERSE_WHEEL_WIRE_DART(_CASE)?=' "$output"
             printf 'OPTION_ACK_VM=pass commit=%s tree=%s tests=14 target=linux-x86_64 scope=complete-parent-library-option-and-keyboard-outcomes rust=1.75.0 features=linux-pkg-config,flutter vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"

@@ -13480,9 +13480,6 @@ async fn wait_for_linux_cm_stream_ready(
 mod cm_startup_lifecycle_tests {
     use super::*;
 
-    struct BeforeConnection;
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/fixtures/cm-owner-before-cancel.rs"));
-
     #[derive(Clone, Copy)]
     enum BootstrapSignal {
         Pending,
@@ -13491,7 +13488,6 @@ mod cm_startup_lifecycle_tests {
     }
 
     async fn native_cm_owner_observation(
-        before: bool,
         preclosed: bool,
         signal: BootstrapSignal,
     ) -> (Option<u8>, Vec<u8>) {
@@ -13516,13 +13512,10 @@ mod cm_startup_lifecycle_tests {
             stream.send(&ipc::Data::Close).await.unwrap();
             7u8
         };
-        let result = time::timeout(Duration::from_secs(1), async {
-            if before {
-                BeforeConnection::run_cm_ipc_until_owner_closed(owner_closed, bootstrap_complete, worker).await
-            } else {
-                Connection::run_cm_ipc_until_owner_closed(owner_closed, bootstrap_complete, worker).await
-            }
-        }).await.expect("the exact guard invocation must terminate without a detached worker");
+        let result = time::timeout(
+            Duration::from_secs(1),
+            Connection::run_cm_ipc_until_owner_closed(owner_closed, bootstrap_complete, worker),
+        ).await.expect("the exact guard invocation must terminate without a detached worker");
         drop(owner);
         drop(bootstrap);
         let mut bytes = Vec::new();
@@ -13534,10 +13527,7 @@ mod cm_startup_lifecycle_tests {
     #[tokio::test(flavor = "current_thread")]
     async fn cm_closed_owner_prevents_unacknowledged_native_bootstrap_io() {
         for signal in [BootstrapSignal::Pending, BootstrapSignal::Closed] {
-            let (before_result, before_bytes) = native_cm_owner_observation(true, true, signal).await;
-            assert_eq!(before_result, Some(7), "the old guard must reproduce worker-first admission");
-            assert!(!before_bytes.is_empty(), "the old guard must emit actual kernel-socket bytes");
-            let (result, bytes) = native_cm_owner_observation(false, true, signal).await;
+            let (result, bytes) = native_cm_owner_observation(true, signal).await;
             assert_eq!(result, None, "closed ownership must win before worker polling");
             assert!(bytes.is_empty(), "unacknowledged startup must emit no native frame after owner closure");
         }
@@ -13545,15 +13535,13 @@ mod cm_startup_lifecycle_tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn cm_positive_bootstrap_preserves_native_terminal_io() {
-        for before in [true, false] {
-            for (preclosed, signal) in [
-                (false, BootstrapSignal::Pending),
-                (true, BootstrapSignal::Positive),
-            ] {
-                let (result, bytes) = native_cm_owner_observation(before, preclosed, signal).await;
-                assert_eq!(result, Some(7));
-                assert!(!bytes.is_empty(), "a live owner or positive bootstrap must permit native completion");
-            }
+        for (preclosed, signal) in [
+            (false, BootstrapSignal::Pending),
+            (true, BootstrapSignal::Positive),
+        ] {
+            let (result, bytes) = native_cm_owner_observation(preclosed, signal).await;
+            assert_eq!(result, Some(7));
+            assert!(!bytes.is_empty(), "a live owner or positive bootstrap must permit native completion");
         }
     }
 

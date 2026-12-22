@@ -145,6 +145,8 @@ while input still worked is corrected: it needed a slow viewer without texture r
 (tested; not yet seen on a phone)
 
 - The viewer decodes only the displays that its windows show.
+- The picture goes on when the remote screen gets another resolution or a phone is turned. (tested with the real encoder and
+  decoder)
 - A computer that needs more than a second to decode a picture still shows it, and after a slow period the frame rate is
   measured anew each second. (the measurement is tested, the rest read)
 - Android keeps the newest screen content, so a new viewer or a slow one also gets it when the screen no longer changes.
@@ -407,6 +409,8 @@ Everything here is read only. A legitimate Apple computer is needed.
   positions are not logged. The stored settings are encrypted with a key of the Android key store and excluded from backups.
 - *Service.* The page shows the real state of the port and the reason when it is closed. Stop, a quick Start afterwards and the
   end of a session each finish on their own. If the service ends without being asked to, a notice says so.
+- *Video.* The codecs use the NEON instructions of the processor, which takes a third to a sixth of the work of before. How fast
+  a phone is with them has not been measured.
 - *As viewer.* The clip of the phone goes to every open session, whenever it was copied.
 
 **Open: a complete app, and then in an emulator and on a phone** connecting in both directions, swiping the app away, changing
@@ -459,7 +463,7 @@ This is where a mistake is most likely. In order of who can reach them:
 | --- | --- | --- | --- |
 | A stranger | our copy of protobuf, libsodium | 4 KiB per message, only the CPace messages, 10 seconds in all | No hole found. |
 | A hostile host | protobuf | 32 MiB per message, 128 MiB for what it becomes in memory, unknown fields skipped | tested |
-| A hostile host | libvpx (VP8, VP9) | 42 million pixels per frame, only displays that were asked for | Built from source with later upstream fixes and our limit. See below. |
+| A hostile host | libvpx (VP8, VP9) | 42 million pixels per frame, only displays that were asked for, no picture predicted from one of another size | Built from source with later upstream fixes and our limits. 180,000 damaged sessions led to no memory error (tested). See below. |
 | A hostile host | libyuv | the sizes of the decoded frame | Unused code deleted, overflows corrected. |
 | A hostile host | opus | one or two channels, fixed rates, 4 KiB per packet | No hole found. |
 | A peer, any side | zstd | size of the result and of the window | The decoders for old formats are not compiled. |
@@ -476,10 +480,9 @@ No byte of a peer reaches the picture decoders of Flutter.
   [the codec watch](docs/NATIVE-CODEC-WATCH.md).
 - A frame that is too large makes the viewer ask for a new one forever. It should say that this resolution is not supported and
   go on when the size changes.
-- VP9 accepts reference frames of another size, which needs a code path that our encoder never uses. Refuse them.
 - zstd 1.5.6 can put up to 64 KiB of old memory into its output. The new version is chosen and not yet taken over.
 - `wf_cliprdr.c` trusts the list of files that another Windows program puts on the clipboard. Use `DragQueryFileW`.
-- Nobody has fed damaged input to protobuf, xterm, VP8, VP9 and the picture decoders on purpose.
+- Nobody has fed damaged input to protobuf, xterm and the picture decoders on purpose.
 - `libs/scrap/src/common/mediacodec.rs`, `hwcodec.rs` and `vram.rs` are in no build. Delete or replace them.
 - The databases for known holes in Rust and Dart packages have expired and must be fetched again. Neither scanner looks at Git
   dependencies or at our own copies (`arboard`, `enigo`, `libsodium-sys`, `nokhwa-bindings-linux`, `portable_pty`, `protobuf`,

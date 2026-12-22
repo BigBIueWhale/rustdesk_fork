@@ -4309,7 +4309,7 @@ pub mod sessions {
                     .as_ref()
                     .map(|peer_info| peer_info.displays.len());
                 for display in &handler.displays {
-                    if announced.map_or(false, |announced| *display >= announced.max(1)) {
+                    if announced.map_or(false, |announced| *display >= announced) {
                         bail!("viewer video refresh display {display} is not announced");
                     }
                     let display = i32::try_from(*display)

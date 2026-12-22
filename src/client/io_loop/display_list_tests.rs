@@ -127,13 +127,17 @@ async fn a_display_list_decides_which_displays_may_request_a_frame() {
         .expect("the decoder of a removed display must not fail");
     assert_eq!(remote.video_refresh.try_recv(), None);
 
-    // Video for display zero is accepted without a list, so it must be able to recover.
+    // Without any display, such as while all monitors sleep, that includes display zero. Its video
+    // is still accepted, and the list that brings it back makes up for the request.
+    assert!(deliver(&mut remote, &mut viewer, &frame(0, 1)).await);
     assert!(deliver(&mut remote, &mut viewer, &display_list(0)).await);
+    requests(&remote);
+    assert!(deliver(&mut remote, &mut viewer, &frame(0, 2)).await);
     remote.handler.refresh_video(0).unwrap();
-    assert_eq!(
-        remote.video_refresh.try_recv(),
-        Some(ViewerVideoRefreshRequest::Display(0))
-    );
+    assert_eq!(remote.video_refresh.try_recv(), None);
+    assert!(deliver(&mut remote, &mut viewer, &display_list(1)).await);
+    assert_eq!(requests(&remote), [ViewerVideoRefreshRequest::Display(0)]);
+    remote.shutdown_workers().await;
 }
 
 #[tokio::test(flavor = "current_thread")]

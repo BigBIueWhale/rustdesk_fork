@@ -155224,7 +155224,11 @@ of its sequence; otherwise it is dropped. A display that this connection never a
 session. A decoder of a removed display may ask for a frame without failing, but nothing is sent, because
 the host closes the connection on a request for a display it does not have. A view need not select the
 display again when it returns: after a list of two, none and two displays the selection is unchanged. The
-list that brings a display back therefore requests one frame if the display has a decoder.
+list that brings a display back therefore requests one frame if the display has a decoder. Display zero is
+no exception: its video is accepted without a list, but a host without displays refuses a request for it like
+any other (`validate_peer_display_index_against_count`), so it too waits for its return. The host grants a
+refresh of one display at most every 500 ms and keeps a request that comes too early (`RestartBudget`), so a
+frame that is owed can be late but is not lost.
 
 **Textures between rounds.** A texture registered while no round is open is accepted. The next round starts
 with a frame of its own, and nothing would have registered the texture again.

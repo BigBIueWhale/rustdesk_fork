@@ -5061,7 +5061,7 @@ class RgbaPresenter<Owner> {
     } catch (error) {
       // Refused if the network round or session has ended, or if a newer list has
       // dropped a selected display. The next round starts with a frame of its
-      // own, and the newer list decides the selection again.
+      // own, and the list that brings the display back requests one.
       _replacedAt = null;
       debugPrint('Replacement frame request failed: ${error.runtimeType}');
     }

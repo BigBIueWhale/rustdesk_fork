@@ -670,9 +670,7 @@ impl<T: InvokeUiSession> Session<T> {
                     )
                 })?
                 .displays
-                .len()
-                // Display zero stays valid without a list, as it does for incoming video.
-                .max(1);
+                .len();
             if display >= display_count {
                 // The decoder of a removed display may still ask. No view shows that display, and
                 // the peer refuses such a request by closing the connection, so nothing is sent.

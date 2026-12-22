@@ -4003,7 +4003,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
                 Some(message::Union::PeerInfo(pi)) => {
                     let pi = bound_peer_info(pi);
-                    let previously_allowed = self.peer_info.allowed_video_displays();
+                    let previous_count = self.peer_info.display_count;
                     self.set_peer_info(&pi);
                     // Refresh requests are checked against this inventory, and the UI reacts to
                     // the list with such requests, so replace it before announcing the list.
@@ -4013,8 +4013,9 @@ impl<T: InvokeUiSession> Remote<T> {
                     // The decoders of removed displays stay. A host can change its list faster
                     // than decoders finish, and one decoder per display index bounds them.
                     // A decoder could not request a frame while its display was removed, and the
-                    // view may not select the display again, so ask once when it returns.
-                    for display in previously_allowed..self.peer_info.allowed_video_displays() {
+                    // view may not select the display again, so ask once when it returns. That
+                    // includes display zero, although its video is accepted without a list.
+                    for display in previous_count..self.peer_info.display_count {
                         if !self.video_threads.contains_key(&display) {
                             continue;
                         }

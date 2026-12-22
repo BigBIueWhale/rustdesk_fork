@@ -797,6 +797,7 @@ class MainService : Service() {
 
     override fun onDestroy() {
         destroying = true
+        PermissionRequestTransparentActivity.dismissAll()
         val generation = nativeServerGeneration
         quiesceControlledConnectionAdmission(generation, "MainService destruction")
         publishControlledServiceStatus(false)

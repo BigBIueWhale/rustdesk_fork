@@ -396,6 +396,8 @@ class MainActivity : FlutterActivity() {
                 }
                 "stop_service" -> {
                     Log.d(logTag, "Stop service")
+                    // A capture prompt from before Stop must not start the service again.
+                    PermissionRequestTransparentActivity.dismissAll()
                     // The service is only ever started, never bound, so this ends it. onDestroy is
                     // MainService's sole resource-teardown owner.
                     try {

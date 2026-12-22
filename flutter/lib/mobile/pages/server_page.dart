@@ -319,7 +319,7 @@ class _PermissionCheckerState extends State<PermissionChecker> {
                           backgroundColor:
                               MaterialStateProperty.all(Colors.red)),
                       icon: const Icon(Icons.stop),
-                      onPressed: () => _confirmStopService(serverModel),
+                      onPressed: serverModel.confirmStopService,
                       label: Text(translate(serverModel.mediaOk
                           ? "Stop screen sharing"
                           : "Stop service")))
@@ -352,32 +352,6 @@ class _PermissionCheckerState extends State<PermissionChecker> {
               serverModel.requestAudioPermission),
         ]));
   }
-}
-
-/// Stops the service, and with it the listener, the capture and every incoming session.
-void _confirmStopService(ServerModel serverModel) {
-  gFFI.dialogManager.show((setState, close, context) {
-    submit() {
-      if (!close()) return;
-      serverModel.stopService();
-    }
-
-    return CustomAlertDialog(
-      title: Row(children: [
-        const Icon(Icons.warning_amber_sharp,
-            color: Colors.redAccent, size: 28),
-        const SizedBox(width: 10),
-        Text(translate("Warning")),
-      ]),
-      content: Text(translate("android_stop_service_tip")),
-      actions: [
-        TextButton(onPressed: close.call, child: Text(translate("Cancel"))),
-        TextButton(onPressed: submit, child: Text(translate("OK"))),
-      ],
-      onSubmit: submit,
-      onCancel: close.call,
-    );
-  }, tag: 'stop-service');
 }
 
 // M1 / R-G1 / R-S16 (§19): a controlled-side POLICY-PINNED capability rendered READ-ONLY — the mobile
@@ -699,15 +673,6 @@ void androidChannelInit() {
             var text = arguments["text"] as String;
             var link = (arguments["link"] ?? '') as String;
             msgBox(gFFI.sessionId, type, title, text, link, gFFI.dialogManager);
-            break;
-          }
-        case "stop_service":
-          {
-            print(
-                "stop_service by kotlin, isStart:${gFFI.serverModel.isStart}");
-            if (gFFI.serverModel.isStart) {
-              gFFI.serverModel.stopService();
-            }
             break;
           }
       }

@@ -436,7 +436,7 @@ class ServerModel with ChangeNotifier {
     Future<void> Function() command,
   ) async {
     try {
-      await _androidServiceUiState.runCommand(command);
+      await command();
     } catch (error, stackTrace) {
       debugPrintStack(
         label: '$description failed: $error',
@@ -447,82 +447,79 @@ class ServerModel with ChangeNotifier {
   }
 
   /// Toggle screen sharing while keeping service and capture lifetimes distinct.
-  /// The one command owner spans permission checks, confirmation, credential
-  /// mutation, and the native start/stop request. A second tap cannot create a
-  /// parallel dialog or permission transaction while any of those phases runs.
-  Future<void> toggleService() => _runAndroidServiceUiCommand(
-        'Screen-sharing command',
-        _toggleService,
-      );
+  Future<void> toggleService() =>
+      _androidServiceUiState.screenSharingCommand(
+                  mediaProjectionReady: mediaOk) ==
+              AndroidScreenSharingCommand.stopMainService
+          ? confirmStopService()
+          : _startService();
 
-  Future<void> _toggleService() async {
-    final command = _androidServiceUiState.screenSharingCommand(
-      mediaProjectionReady: mediaOk,
-    );
-    if (command == AndroidScreenSharingCommand.stopMainService) {
-      final res = await parent.target?.dialogManager
-          .show<bool>((setState, close, context) {
-        submit() => close(true);
-        return CustomAlertDialog(
-          title: Row(children: [
-            const Icon(Icons.warning_amber_sharp,
-                color: Colors.redAccent, size: 28),
-            const SizedBox(width: 10),
-            Text(translate("Warning")),
-          ]),
-          content: Text(translate("android_stop_service_tip")),
-          actions: [
-            TextButton(onPressed: close, child: Text(translate("Cancel"))),
-            TextButton(onPressed: submit, child: Text(translate("OK"))),
-          ],
-          onSubmit: submit,
-          onCancel: close,
-        );
-      });
-      if (res == true) {
-        await _stopService();
-      }
-    } else {
-      await checkRequestNotificationPermission();
-      // R-X6: the floating-window overlay permission request is removed — the native
-      // floating window is excised, so service start no longer asks for SYSTEM_ALERT_WINDOW.
-      // R-G7 (§19): the user-settable "Start on boot" toggle is removed — the controlled
-      // box auto-starts on boot unconditionally (BootReceiver, re-homed on
-      // RECEIVE_BOOT_COMPLETED alone, gated only on the battery-optimization exemption).
-      // The battery-optimization onboarding the spec requires kept is relocated here, to the
-      // service-start moment: granting it both keeps the foreground service alive under Doze
-      // and lets the re-homed BootReceiver actually start the service on the next boot
-      // (so the kept capability is not "left silently broken", R-G7).
-      if (!await AndroidPermissionManager.check(
-          kRequestIgnoreBatteryOptimizations)) {
-        await AndroidPermissionManager.request(kRequestIgnoreBatteryOptimizations);
-      }
-      final res = await parent.target?.dialogManager
-          .show<bool>((setState, close, context) {
-        submit() => close(true);
-        return CustomAlertDialog(
-          title: Row(children: [
-            const Icon(Icons.warning_amber_sharp,
-                color: Colors.redAccent, size: 28),
-            const SizedBox(width: 10),
-            Text(translate("Warning")),
-          ]),
-          content: Text(translate("android_service_will_start_tip")),
-          actions: [
-            dialogButton("Cancel", onPressed: close, isOutline: true),
-            dialogButton("OK", onPressed: submit),
-          ],
-          onSubmit: submit,
-          onCancel: close,
-        );
-      });
-      if (res == true) {
-        await _startScreenSharing();
-      }
-    }
+  static const _startServiceDialogTag = 'start-service';
+
+  Future<bool> _confirmServiceCommand(String text, String tag) async {
+    final confirmed = await parent.target?.dialogManager
+        .show<bool>((setState, close, context) {
+      submit() => close(true);
+      return CustomAlertDialog(
+        title: Row(children: [
+          const Icon(Icons.warning_amber_sharp,
+              color: Colors.redAccent, size: 28),
+          const SizedBox(width: 10),
+          Text(translate("Warning")),
+        ]),
+        content: Text(translate(text)),
+        actions: [
+          dialogButton("Cancel", onPressed: close.call, isOutline: true),
+          dialogButton("OK", onPressed: submit),
+        ],
+        onSubmit: submit,
+        onCancel: close.call,
+      );
+    }, tag: tag);
+    return confirmed == true;
   }
 
-  Future<void> _startScreenSharing() async {
+  /// Stops the service, and with it the listener, the capture and every incoming session.
+  Future<void> confirmStopService() =>
+      _runAndroidServiceUiCommand('MainService stop request', () async {
+        if (await _confirmServiceCommand(
+            "android_stop_service_tip", 'stop-service')) {
+          await stopService();
+        }
+      });
+
+  /// One start owns its permission checks, confirmation, credential mutation and native request. A
+  /// second tap cannot create a parallel dialog or permission transaction while any of those phases
+  /// runs. Only a Stop ends it early.
+  Future<void> _startService() => _runAndroidServiceUiCommand(
+        'Screen-sharing start',
+        () => _androidServiceUiState.runStart(_startScreenSharing),
+      );
+
+  Future<void> _startScreenSharing(AndroidStartAttempt attempt) async {
+    await checkRequestNotificationPermission();
+    if (attempt.isCancelled) return;
+    // R-X6: the floating-window overlay permission request is removed — the native
+    // floating window is excised, so service start no longer asks for SYSTEM_ALERT_WINDOW.
+    // R-G7 (§19): the user-settable "Start on boot" toggle is removed — the controlled
+    // box auto-starts on boot unconditionally (BootReceiver, re-homed on
+    // RECEIVE_BOOT_COMPLETED alone, gated only on the battery-optimization exemption).
+    // The battery-optimization onboarding the spec requires kept is relocated here, to the
+    // service-start moment: granting it both keeps the foreground service alive under Doze
+    // and lets the re-homed BootReceiver actually start the service on the next boot
+    // (so the kept capability is not "left silently broken", R-G7).
+    if (!await AndroidPermissionManager.check(
+        kRequestIgnoreBatteryOptimizations)) {
+      if (attempt.isCancelled) return;
+      await AndroidPermissionManager.request(kRequestIgnoreBatteryOptimizations);
+    }
+    if (attempt.isCancelled) return;
+    if (!await _confirmServiceCommand(
+            "android_service_will_start_tip", _startServiceDialogTag) ||
+        attempt.isCancelled) {
+      return;
+    }
+
     // R-S9: the same typed credential availability consumed by the native park path gates
     // the only mobile start command. The UI never fabricates a credential or service state.
     if ((isAndroid || isIOS) &&
@@ -536,16 +533,16 @@ class ServerModel with ChangeNotifier {
         return;
       }
     }
+    if (attempt.isCancelled) return;
 
     final target = parent.target;
     if (target == null) {
       throw StateError('The Android service command owner is unavailable');
     }
     target.ffiModel.updateEventListener(target.sessionId, "");
-    // R-D7a/R-S11hr: this current UI action is the only operation that may
-    // create the inert bound Service and request fresh capture consent.
-    // MainService.onStartCommand remains the exact JNI startup/recovery owner;
-    // Dart does not change observed running state.
+    // R-D7a/R-S11hr: this UI action only asks for fresh capture consent; the
+    // granted consent starts the Service. MainService.onStartCommand remains the
+    // exact JNI startup/recovery owner; Dart does not change observed running state.
     await target.invokeMethod("start_screen_sharing");
 
     try {
@@ -562,11 +559,12 @@ class ServerModel with ChangeNotifier {
     }
   }
 
-  /// Stop the screen sharing service.
-  Future<void> stopService() => _runAndroidServiceUiCommand(
-        'MainService stop request',
-        _stopService,
-      );
+  /// Stops the service without asking. A start that still waits ends with it.
+  Future<void> stopService() =>
+      _runAndroidServiceUiCommand('MainService stop request', () async {
+        parent.target?.dialogManager.dismissByTag(_startServiceDialogTag);
+        await _androidServiceUiState.runStop(_stopService);
+      });
 
   Future<void> _stopService() async {
     unawaited(closeAll().catchError((Object error, StackTrace stackTrace) {
@@ -579,8 +577,8 @@ class ServerModel with ChangeNotifier {
     if (target == null) {
       throw StateError('The Android service command owner is unavailable');
     }
-    // R-D7a/R-S11en: Kotlin requests Context.stopService and always attempts to remove the
-    // Activity binding. MainService.onDestroy owns the exact listener/resource teardown.
+    // R-D7a/R-S11en: Kotlin requests Context.stopService. MainService.onDestroy owns the exact
+    // listener/resource teardown.
     final retired = await target.invokeMethod("stop_service");
     if (retired != true) {
       throw StateError('Android reported no MainService lifetime to retire');

@@ -311,6 +311,12 @@ pub fn core_main() -> Option<Vec<String>> {
     if _is_flutter_invoke_new_connection {
         return core_main_invoke_new_connection(std::env::args());
     }
+    #[cfg(windows)]
+    if args.first().is_some_and(|argument| argument == crate::platform::windows::ADMINISTRATOR_WINDOW)
+        && !crate::ipc::current_process_is_administrator().unwrap_or(false)
+    {
+        return None;
+    }
     if args.len() > 0 {
         if args[0] == "--version" {
             // Upstream/machine contract: print ONLY the app/wire/package version (numeric), verbatim.
@@ -382,7 +388,7 @@ pub fn core_main() -> Option<Vec<String>> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         // Root CLI management commands that remain user-owned talk to the user `--server` main IPC.
         // Example: `sudo rustdesk --option custom-rendezvous-server` should query the
-        // user's IPC instead of root's `/tmp/<app>-0/ipc`; `connect()` still limits this
+        // user's IPC instead of root's own; `connect()` still limits this
         // routing to empty-postfix main IPC only.
         let _user_main_ipc_scope = if crate::platform::is_installed()
             && is_root()
@@ -512,6 +518,13 @@ pub fn core_main() -> Option<Vec<String>> {
             if config::Config::is_disable_change_permanent_password() {
                 eprintln!("Changing permanent password is disabled!");
                 std::process::exit(1);
+            }
+            #[cfg(windows)]
+            if crate::ipc::can_request_service_owned_unattended_password_change() {
+                if let Err(err) = crate::ipc::ensure_windows_service_password_rights() {
+                    eprintln!("{err}");
+                    std::process::exit(1);
+                }
             }
             let password = match input {
                 PasswordCliInput::Terminal => prompt_unattended_password(),

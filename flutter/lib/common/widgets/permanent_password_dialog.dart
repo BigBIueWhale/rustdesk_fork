@@ -7,6 +7,7 @@ import 'package:flutter_hbb/common/widgets/password_text_field.dart';
 import 'package:flutter_hbb/generated_bridge.dart'
     if (dart.library.html) 'package:flutter_hbb/web/bridge.dart'
     show PasswordMutationOutcome;
+import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
 
 typedef PermanentPasswordWriter = Future<PasswordMutationOutcome> Function(
@@ -202,6 +203,19 @@ class _PermanentPasswordDialogState extends State<PermanentPasswordDialog> {
     });
   }
 
+  Future<void> _copy(String password) async {
+    try {
+      if (isDesktop) {
+        await bind.mainCopySecret(text: password);
+      } else {
+        await Clipboard.setData(ClipboardData(text: password));
+      }
+      showToast(_translate('Copied'));
+    } catch (error) {
+      showToast('${_translate('Failed')}: $error');
+    }
+  }
+
   /// The person needs the suggested password on another device, so it can be read and copied.
   Widget _buildSuggestion(String Function() suggestPassword) {
     final shown = _suggested.isNotEmpty && _password.text == _suggested;
@@ -225,8 +239,7 @@ class _PermanentPasswordDialogState extends State<PermanentPasswordDialog> {
             tooltip: _translate('Copy'),
             icon: const Icon(Icons.copy, size: 18),
             onPressed: () {
-              Clipboard.setData(ClipboardData(text: _suggested));
-              showToast(_translate('Copied'));
+              unawaited(_copy(_suggested));
             },
           ),
         if (shown)

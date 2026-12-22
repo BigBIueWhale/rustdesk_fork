@@ -277,15 +277,14 @@ sessions take no keys.
 - Pasted names stay as they are between Linux computers, also `a\b`. On Windows, what it cannot store is changed, for files and
   folders: `a\b` becomes `a_b`, and `README` beside `readme` is numbered. The viewer says how many names it is, with an example.
   (tested on Linux; the notice has not been seen on Windows)
+- On Linux, copied files are found under any name, also with `%`, `#` or `?` in it, and in all forms in which programs write
+  their list. (tested with an emulated X server, not with the file managers themselves)
 
 **Open.**
 
 - Pictures above 32 MiB, large texts and thousands of files between Windows and Linux: never used.
 - A path of more than 259 characters inside of a copied folder cannot be pasted; it is left out and named. The format of the
   list is that of Windows and has no more room. The file transfer has no such limit.
-- On Linux, a copied file or folder with `%`, `#` or `?` in its own name may not be found on pasting: `encode_path_to_uri` in
-  `libs/arboard/src/platform/linux/url.rs` leaves these characters as they are. Read in the code, not seen. What is inside of a
-  folder is not affected.
 - What was copied on a controlled computer or phone before the login does not come to the viewer. The host only reports
   what is copied from then on, and the clip that the viewer brings replaces the older one.
 - A controlled phone sends its clipboard only while Input Control is on and the screen is unlocked. Pictures stay on it.
@@ -438,7 +437,10 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   the terminal.
 - Another local account can neither stop logins nor the start of the server, nor read the password. The server process cannot
   be inspected by programs of the desktop's account. (tested; logins also while another account floods an installed service)
-  The sockets of the service belong to the user of the desktop, so no other account can connect to them. While sixteen of his
+  The local sockets lie where only root can create something, and not in `/tmp`, where another account could take the name first
+  and keep the server from starting. (used: with a program of another account that takes these names all the time, also at the
+  start of the computer) Those of the service belong to the user of the desktop, so no other account can connect to
+  them. While sixteen of his
   own processes send connections that take an hour to close, root still changes the password within a second or two. (used on
   Linux 6.1)
 - An update does not interrupt itself, also when it is started in the RustDesk terminal and the connection breaks. A service
@@ -474,6 +476,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   has logged in. As root, the server would read data of the programs of that account with large libraries.
 - Hiding the wallpaper works by tests only, on GNOME and Xfce. After a crash it stays hidden until the next session.
 - A program of the desktop's own account can occupy the places of the settings sockets. That does not affect a login.
+- Without the service, the sockets lie in `/tmp/RustDesk-UID`. Another account that creates this folder first keeps the windows of
+  a viewer from working together. (read)
 - Before Linux 6.16, such a program can also stop changes of the password, and the end of the service, for as long as it runs: it
   sends the service a file of a file system that it serves itself, and does not answer when the service closes it. Newer kernels
   refuse such a message. (read)

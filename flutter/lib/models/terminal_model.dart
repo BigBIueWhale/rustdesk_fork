@@ -18,6 +18,7 @@ class TerminalModel with ChangeNotifier {
   final FFI parent;
   final int terminalId;
   final Future<void> Function(String data) _sendInput;
+  final String Function(String text) _translate;
   late final Terminal terminal;
   late final TerminalController terminalController;
 
@@ -80,8 +81,10 @@ class TerminalModel with ChangeNotifier {
 
   TerminalModel(this.parent, this.terminalId,
       {Future<void> Function(String data)? sendInput,
+      String Function(String text)? translateText,
       Stopwatch Function() stopwatch = Stopwatch.new})
       : id = parent.id,
+        _translate = translateText ?? translate,
         _stopwatch = stopwatch,
         _sendInput = sendInput ??
             ((data) => bind.sessionSendTerminalInput(
@@ -97,6 +100,8 @@ class TerminalModel with ChangeNotifier {
       if (_suppressTerminalOutput) return;
       _handleInput(data);
     };
+
+    terminal.confirmLines = _confirmLines;
 
     terminal.onResize = (w, h, pw, ph) async {
       if (!_isCurrent) return;
@@ -132,6 +137,40 @@ class TerminalModel with ChangeNotifier {
             '[TerminalModel] Invalid terminal dimensions: ${w}x$h (pixel: ${pw}x$ph)');
       }
     };
+  }
+
+  static const int _kMaxShownPaste = 2000;
+
+  /// Any connected computer can replace the clipboard, so the user sees what would run here.
+  Future<bool> _confirmLines(String text) async {
+    if (!_isCurrent) return false;
+    final start = text.characters.take(_kMaxShownPaste).string;
+    final confirmed = await parent.dialogManager.show<bool>(
+        (setState, close, context) => CustomAlertDialog(
+              title: Text(_translate('Paste')),
+              content: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(_translate('Each line runs as soon as it is pasted.')),
+                  const SizedBox(height: 10),
+                  Text(start.length < text.length ? '$start\u2026' : start,
+                      style: const TextStyle(fontFamily: 'monospace')),
+                ],
+              ),
+              actions: [
+                dialogButton('Cancel',
+                    onPressed: () => close(false),
+                    isOutline: true,
+                    translateText: _translate),
+                dialogButton('Paste',
+                    onPressed: () => close(true), translateText: _translate),
+              ],
+              onSubmit: () => close(true),
+              onCancel: () => close(false),
+            ),
+        tag: 'paste-$terminalId');
+    return confirmed == true && _isCurrent;
   }
 
   void onReady() {

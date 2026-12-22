@@ -234,6 +234,8 @@ control only. (tested on Linux; read elsewhere)
   half minute the server tries again. Meanwhile there are no chat, no calls and, on Windows, no clipboard from there, and
   somebody at the computer sees the number of connections only at the tray icon and can end none. A file transfer needs the manager,
   which reads and writes with the rights of the user, and ends. (tested)
+- The connection manager stays with a server that answers late, as on a computer that swaps, and ends only after ten missing answers in a
+  row or when the server has ended. All sessions would end with it. (tested; the end of the server on Windows only compiled)
 - A request for a display that has just been unplugged waits for it and does not end the session.
 - When the main monitor is unplugged or switched off, the next session begins with the one that is left. With a host up to `hardened.6`,
   which goes on naming the former one, the viewer asks for the first. (tested on Linux with displays that do not exist; not with real
@@ -268,6 +270,9 @@ control only. (tested on Linux; read elsewhere)
   connection has broken.
 - What waits for a new connection stays readable in the memory of the program for up to 5 minutes.
 - For ten minutes after a change of the password, 100 terminals of the former one can keep a new terminal out.
+- When the connection manager itself ends during sessions, for example because the system is out of memory, all of them end. (read)
+- A host that lists no display at all, as Windows can for a moment, ends the login of a viewer with "Failed to establish the initial
+  display owner" instead of "No displays" (`bind_initial_display_owner` in `src/flutter.rs`). (read)
 
 ## Picture
 

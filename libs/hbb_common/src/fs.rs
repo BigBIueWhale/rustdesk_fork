@@ -1577,8 +1577,8 @@ fn unix_remove_directory_handle(
                 std::io::Error::new(
                     error.kind(),
                     format!(
-                        "this directory may look empty, but unfinished received files, which \
-                         listings leave out, block its removal: {error}"
+                        "this directory may look empty, but names that listings leave out, \
+                         because they are reserved for unfinished files, block its removal: {error}"
                     ),
                 )
             })

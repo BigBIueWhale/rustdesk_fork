@@ -6474,15 +6474,13 @@ mod tests {
         .await
         .expect("write partial CM receive");
         assert_eq!(write_jobs.len(), 1);
-        assert!(temp.join("orphaned.bin.download").exists());
-        assert!(temp.join("orphaned.bin.digest").exists());
-        assert!(temp.join("orphaned.bin.download.lock").exists());
+        let artifacts = crate::receive_test::artifact_paths(&temp.path, "orphaned.bin");
+        assert!(artifacts.iter().all(|path| path.exists()));
 
         drop(write_jobs);
         assert!(!final_path.exists());
-        for suffix in [".download", ".digest", ".download.lock"] {
-            assert!(!temp.join(&format!("orphaned.bin{suffix}")).exists());
-        }
+        assert!(artifacts.iter().all(|path| !path.exists()));
+        assert_eq!(fs::read_dir(&temp.path).unwrap().count(), 0);
     }
 
     #[cfg(not(target_os = "ios"))]
@@ -6490,8 +6488,6 @@ mod tests {
     async fn r_s11c_4d_cm_write_commit_is_truthful_and_generation_scoped() {
         let temp = CmFileTestDir::new("commit");
         let final_path = temp.join("payload.bin");
-        let download_path = temp.join("payload.bin.download");
-        let digest_path = temp.join("payload.bin.digest");
         let payload = bytes::Bytes::from_static(b"exact committed payload");
         let (tx, mut rx) = cm_egress_channel();
         let responder = CmFileResponder {
@@ -6540,6 +6536,8 @@ mod tests {
         )
         .await
         .expect("write exact CM file block");
+        let [download_path, digest_path, _] =
+            crate::receive_test::artifact_paths(&temp.path, "payload.bin");
         assert!(download_path.exists());
         assert!(digest_path.exists());
         assert!(!final_path.exists());
@@ -6602,6 +6600,7 @@ mod tests {
         assert_eq!(fs::read(final_path).expect("read committed file"), payload);
         assert!(!download_path.exists());
         assert!(!digest_path.exists());
+        assert_eq!(fs::read_dir(&temp.path).unwrap().count(), 1);
     }
 
     #[cfg(not(target_os = "ios"))]

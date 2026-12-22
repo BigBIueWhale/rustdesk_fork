@@ -11,9 +11,10 @@
 //!
 //! * A *container* is this user's private directory in an anchor. Its few possible names are fixed,
 //!   so no separate record has to be kept, recovered or retired. An entry can be older than the
-//!   anchor's protection and may have been moved there, so a container carries a mark that only
-//!   this user can have put inside it. Its lock excludes enrollment and retirement from each
-//!   other; an active transfer does not hold it.
+//!   anchor's protection: whoever could write there may have given that name to any private
+//!   directory of this user in it. So a container carries a mark with its own name, and only what
+//!   receivers create is ever removed from it. Its lock excludes enrollment and retirement from
+//!   each other; an active transfer does not hold it.
 //! * An *artifacts* directory in a container belongs to one destination file. It holds the lease,
 //!   the resume digest and, if files can be renamed from there into the destination, the payload.
 //!
@@ -33,8 +34,8 @@
 use super::{
     cstring_from_os_str, io_invalid_input, open_parent_dir_no_follow, open_regular_child_no_follow,
     remove_recv_child_at, sync_recv_directory, sync_recv_regular_file, unix_directory_entry_names,
-    unix_fstat, unix_fstatat_no_follow, unix_optional_fstatat_no_follow, unix_require_same_object,
-    unix_same_object, EmptyDirectoryRemovalState, ReceiveFileCreation, ReceiveOwnedArtifact,
+    unix_fstat, unix_fstatat_no_follow, unix_require_same_object, unix_same_object,
+    EmptyDirectoryRemovalState, ReceiveFileCreation, ReceiveOwnedArtifact,
     RegularFileAccess, RESERVED_NAME_PREFIX,
 };
 use crate::{libc, log, sha2::{Digest, Sha256}};
@@ -42,7 +43,7 @@ use std::{
     ffi::{CStr, CString, OsStr, OsString},
     fs::File,
     io::{self, Read, Write},
-    os::unix::{ffi::OsStringExt, fs::{FileExt, MetadataExt}, io::{AsRawFd, FromRawFd}},
+    os::unix::{ffi::{OsStrExt, OsStringExt}, fs::{FileExt, MetadataExt}, io::{AsRawFd, FromRawFd}},
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -115,8 +116,46 @@ fn open_directory(parent: &File, child: &CStr, access: i32) -> io::Result<File> 
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
+/// Resolves `path` without following links and without entering another mount, which can be another
+/// user's filesystem that never answers.
+fn openat2(parent: &File, path: &CStr, flags: i32) -> io::Result<File> {
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = (flags | libc::O_CLOEXEC) as u64;
+    how.resolve = libc::RESOLVE_NO_XDEV | libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS;
+    let fd = unsafe {
+        libc::syscall(libc::SYS_openat2, parent.as_raw_fd(), path.as_ptr(),
+            &how as *const libc::open_how, std::mem::size_of::<libc::open_how>())
+    };
+    if fd < 0 { return Err(io::Error::last_os_error()); }
+    Ok(unsafe { File::from_raw_fd(fd as i32) })
+}
+
+/// Opens an entry of `parent` itself. `EXDEV` means that another filesystem is mounted there.
+fn entry_at(parent: &File, child: &CStr, flags: i32) -> io::Result<File> {
+    match openat2(parent, child, flags | libc::O_NOFOLLOW) {
+        // Kernels before 5.6 do not have this call, and some container runtimes refuse it.
+        Err(error) if matches!(error.raw_os_error(), Some(libc::ENOSYS) | Some(libc::EPERM)) => {
+            let fd = unsafe {
+                libc::openat(parent.as_raw_fd(), child.as_ptr(),
+                    flags | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            };
+            if fd < 0 { return Err(io::Error::last_os_error()); }
+            Ok(unsafe { File::from_raw_fd(fd) })
+        }
+        opened => opened,
+    }
+}
+
+/// What has this name in `parent` itself, whatever it is, or `None`.
+fn object_at(parent: &File, child: &CStr) -> io::Result<Option<File>> {
+    match entry_at(parent, child, libc::O_PATH) {
+        Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT) | Some(libc::EXDEV)) => Ok(None),
+        opened => opened.map(Some),
+    }
+}
+
 fn directory_at(parent: &File, child: &CStr) -> io::Result<File> {
-    open_directory(parent, child, libc::O_RDONLY)
+    entry_at(parent, child, libc::O_RDONLY | libc::O_DIRECTORY)
 }
 
 fn mkdir_at(parent: &File, child: &CStr) -> io::Result<()> {
@@ -138,6 +177,13 @@ fn unlink_if_present(parent: &File, child: &CStr) -> io::Result<()> {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
+}
+
+fn rename_at(from: &File, old: &CStr, to: &File, new: &CStr) -> io::Result<()> {
+    if unsafe { libc::renameat(from.as_raw_fd(), old.as_ptr(), to.as_raw_fd(), new.as_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn symlink_at(target: &CStr, parent: &File, link: &str) -> io::Result<()> {
@@ -175,10 +221,10 @@ fn is_same(left: &File, right: &File) -> io::Result<bool> {
 
 /// Whether `child` still names the retained object.
 fn names(parent: &File, child: &CStr, object: &File) -> io::Result<bool> {
-    Ok(match unix_optional_fstatat_no_follow(parent.as_raw_fd(), child)? {
-        Some(named) => unix_same_object(&named, &unix_fstat(object)?),
-        None => false,
-    })
+    match object_at(parent, child)? {
+        Some(named) => is_same(&named, object),
+        None => Ok(false),
+    }
 }
 
 fn is_private(directory: &File) -> io::Result<bool> {
@@ -206,7 +252,7 @@ fn is_protected(directory: &File) -> io::Result<bool> {
 /// Whether an error says that a directory cannot hold staging, and not that the system failed.
 fn is_unusable(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(libc::ENOENT) | Some(libc::EACCES) | Some(libc::EPERM)
-        | Some(libc::EROFS) | Some(libc::ENOTDIR) | Some(libc::ELOOP))
+        | Some(libc::EROFS) | Some(libc::ENOTDIR) | Some(libc::ELOOP) | Some(libc::EXDEV))
 }
 
 /// Whether this filesystem really unlinks a file that is still open. NFS and some user-space
@@ -310,6 +356,44 @@ struct Container {
     directory: File,
 }
 
+impl Container {
+    /// Whether receivers of this user made this directory. Without a mark it counts only if there is
+    /// nothing to lose: the mark follows the probes.
+    fn is_own(&self) -> io::Result<bool> {
+        Ok(entries(&self.directory)?.iter().all(|entry| is_probe(entry)) || self.is_marked()?)
+    }
+
+    /// Whether the mark in here was written for this name; other programs, too, call files `identity`.
+    /// Another user cannot move a real container here from another directory, because Linux demands
+    /// write permission on a directory that gets a new parent.
+    fn is_marked(&self) -> io::Result<bool> {
+        let mark = match open_regular_child_no_follow(&self.directory, &name(CONTAINER_MARK)?,
+            RegularFileAccess::Read, ReceiveFileCreation::Existing) {
+            Ok(mark) => mark,
+            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound
+                | io::ErrorKind::InvalidInput | io::ErrorKind::PermissionDenied) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        if let Err(error) = ReceiveOwnedArtifact::Digest.validate(&mark) {
+            return if error.kind() == io::ErrorKind::PermissionDenied { Ok(false) } else { Err(error) };
+        }
+        let mut content = Vec::new();
+        mark.take(self.name.to_bytes().len() as u64 + 1).read_to_end(&mut content)?;
+        Ok(content == self.name.to_bytes())
+    }
+
+    /// `systemd-tmpfiles` removes what was not used for a while from /var/tmp, file by file. The mark
+    /// must not go before what it vouches for.
+    fn refresh(&self) -> io::Result<()> {
+        let mark = open_regular_child_no_follow(&self.directory, &name(CONTAINER_MARK)?,
+            RegularFileAccess::Read, ReceiveFileCreation::Existing)?;
+        if unsafe { libc::futimens(mark.as_raw_fd(), std::ptr::null()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
 /// Opens and locks one of this user's containers. `None` means that the name is free or belongs to
 /// something else.
 fn open_container(anchor: &File, name: CString) -> io::Result<Option<Container>> {
@@ -321,17 +405,13 @@ fn open_container(anchor: &File, name: CString) -> io::Result<Option<Container>>
     if !is_private(&directory)? || directory.metadata()?.dev() != anchor.metadata()?.dev() {
         return Ok(None);
     }
-    lock(&directory, libc::LOCK_EX)?;
+    // Another program may hold the lock of a directory that is not a container.
+    let container = Container { name, directory };
+    if !container.is_own()? { return Ok(None); }
+    lock(&container.directory, libc::LOCK_EX)?;
     // The last owner removes a container under its lock while others may wait for it.
-    if !names(anchor, &name, &directory)? { return Ok(None); }
-    // While the anchor was open to others, one of them may have moved an unrelated directory of
-    // this user here. Whoever could move an empty one could also remove it.
-    // A probe is this module's own: the mark follows it.
-    let present = entries(&directory)?;
-    if present.contains(&self::name(CONTAINER_MARK)?) || present.iter().all(|entry| is_probe(entry)) {
-        return Ok(Some(Container { name, directory }));
-    }
-    Ok(None)
+    let current = names(anchor, &container.name, &container.directory)? && container.is_own()?;
+    Ok(if current { Some(container) } else { None })
 }
 
 fn visit_containers<T>(anchor: &File,
@@ -348,14 +428,17 @@ fn visit_containers<T>(anchor: &File,
 fn prepare_container(container: &Container) -> io::Result<bool> {
     let mark = name(CONTAINER_MARK)?;
     let present = entries(&container.directory)?;
-    if present.contains(&mark) { return Ok(true); }
+    if present.contains(&mark) { return container.refresh().map(|()| true); }
     for probe in &present { unlink_at(&container.directory, probe, 0)?; }
     // An open lease that keeps another name would stay behind in a directory that has to go.
     if !unlinks_open_files(&container.directory)? { return Ok(false); }
-    let mut file = open_regular_child_no_follow(&container.directory, &mark,
+    // The mark is complete whenever it exists.
+    let unfinished = random_name(PROBE_ROLE)?;
+    let mut file = open_regular_child_no_follow(&container.directory, &unfinished,
         RegularFileAccess::Write, ReceiveFileCreation::CreateNew)?;
     file.write_all(container.name.to_bytes())?;
     sync_recv_regular_file(&file)?;
+    rename_at(&container.directory, &unfinished, &container.directory, &mark)?;
     // An artifacts directory must not become durable before the mark.
     sync_recv_directory(&container.directory)?;
     Ok(true)
@@ -391,8 +474,8 @@ fn create_container(anchor: &File) -> io::Result<Option<Container>> {
             // removed ours. Only a name that something else occupies leads to the next one, so that
             // competitors meet in one container.
             found = open_container(anchor, name.clone())?;
-            if found.is_none()
-                && unix_optional_fstatat_no_follow(anchor.as_raw_fd(), &name)?.is_none() {
+            if found.is_none() && matches!(entry_at(anchor, &name, libc::O_PATH),
+                Err(error) if error.kind() == io::ErrorKind::NotFound) {
                 break;
             }
             if found.is_none() && index + 1 == CONTAINER_NAMES { return Ok(None); }
@@ -435,6 +518,9 @@ fn filesystem_status(directory: &File) -> io::Result<libc::statfs> {
 struct Family {
     // Empty if the anchor is the destination: its artifacts directories need no qualification.
     prefix: String,
+    // The prefix that the same destination gets if it is reached the other way: on the anchor's own
+    // mount instead of another, such as a bind mount, or the reverse.
+    alias: String,
     // No other directory can get this prefix. Then a payload that is not in the destination is gone.
     distinct: bool,
 }
@@ -444,12 +530,13 @@ impl Family {
     /// sender's file, and it is only ever published into the retained destination.
     fn new(anchor: &File, destination: &File, local: bool) -> io::Result<Self> {
         if is_same(anchor, destination)? {
-            return Ok(Self { prefix: String::new(), distinct: true });
+            return Ok(Self { prefix: String::new(), alias: String::new(), distinct: true });
         }
         let filesystem = filesystem_status(destination)?;
         let kind = filesystem.f_type as u32;
         let metadata = destination.metadata()?;
-        let handle = durable_handle(destination, &name("")?)?;
+        // FUSE makes up its handles anew for every mount. Some of its filesystems keep inode numbers.
+        let handle = if kind == FUSE_MAGIC { None } else { durable_handle(destination)? };
         let mut digest = Sha256::new();
         digest.update(b"rustdesk.receive.directory.v1\0");
         digest.update(kind.to_le_bytes());
@@ -457,24 +544,27 @@ impl Family {
             Some(handle) => digest.update(handle.to_bytes()),
             None => digest.update(metadata.ino().to_le_bytes()),
         }
-        // FUSE makes up its handles anew for every mount.
-        let mut distinct = handle.is_some() && kind != FUSE_MAGIC;
-        if !local {
-            let fsid: [u32; 2] = unsafe { std::mem::transmute(filesystem.f_fsid) };
-            // XFS and others report their device number as the kernel encodes it. After a restart
-            // another filesystem can have that number, and the same handles.
-            let device = metadata.dev();
-            let (major, minor) = (u64::from(libc::major(device)), u64::from(libc::minor(device)));
-            let number = minor & 0xff | major << 8 | (minor & !0xff) << 12;
-            distinct &= fsid != [0, 0] && fsid != [number as u32, (number >> 32) as u32];
-            for part in fsid { digest.update(part.to_le_bytes()); }
-            // FUSE and NFS report nothing. The handles of NFS contain the server's, which usually
-            // differ between its exports. Its device number would only last until the next mount.
-            if fsid == [0, 0] && (kind != NFS_MAGIC || handle.is_none()) {
-                digest.update(device.to_le_bytes());
-            }
+        let same_mount = format!("{:x}-", digest.clone().finalize());
+
+        let fsid: [u32; 2] = unsafe { std::mem::transmute(filesystem.f_fsid) };
+        // XFS and others report their device number as the kernel encodes it. After a restart
+        // another filesystem can have that number, and the same handles.
+        let device = metadata.dev();
+        let (major, minor) = (u64::from(libc::major(device)), u64::from(libc::minor(device)));
+        let number = minor & 0xff | major << 8 | (minor & !0xff) << 12;
+        let lasting = fsid != [0, 0] && fsid != [number as u32, (number >> 32) as u32];
+        for part in fsid { digest.update(part.to_le_bytes()); }
+        // FUSE and NFS report nothing. The handles of NFS contain the server's, which usually
+        // differ between its exports. Its device number would only last until the next mount.
+        if fsid == [0, 0] && (kind != NFS_MAGIC || handle.is_none()) {
+            digest.update(device.to_le_bytes());
         }
-        Ok(Self { prefix: format!("{:x}-", digest.finalize()), distinct })
+        let other_mount = format!("{:x}-", digest.finalize());
+        Ok(if local {
+            Self { prefix: same_mount, alias: other_mount, distinct: handle.is_some() }
+        } else {
+            Self { prefix: other_mount, alias: same_mount, distinct: handle.is_some() && lasting }
+        })
     }
 
     fn child(&self, final_name: &CStr) -> io::Result<CString> {
@@ -484,25 +574,35 @@ impl Family {
         name(&format!("{}{:x}", self.prefix, digest.finalize()))
     }
 
-    fn contains(&self, child: &CStr) -> bool {
-        // A digest has 64 letters.
-        child.to_bytes().len() == self.prefix.len() + 64
-            && child.to_bytes().starts_with(self.prefix.as_bytes())
-    }
+    fn contains(&self, child: &CStr) -> bool { has_prefix(child, &self.prefix) }
+
+    /// Whether a transfer into this destination can find `child`, reached either way.
+    fn covers(&self, child: &CStr) -> bool { self.contains(child) || has_prefix(child, &self.alias) }
+}
+
+fn has_prefix(child: &CStr, prefix: &str) -> bool {
+    // A digest has 64 letters.
+    child.to_bytes().len() == prefix.len() + 64 && child.to_bytes().starts_with(prefix.as_bytes())
+}
+
+/// Whether an entry of a container has the name of an artifacts directory.
+fn is_artifacts_name(entry: &CStr) -> bool {
+    let digests: Vec<_> = entry.to_bytes().split(|byte| *byte == b'-').collect();
+    digests.len() <= 2 && digests.iter().all(|digest| digest.len() == 64
+        && digest.iter().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
 }
 
 /// An identity of an object that is stable across processes and restarts and never reused, where the
-/// filesystem has one. An inode number alone can return with another file. An empty `child` stands
-/// for `parent` itself.
-fn durable_handle(parent: &File, child: &CStr) -> io::Result<Option<CString>> {
+/// filesystem has one. An inode number alone can return with another file.
+fn durable_handle(object: &File) -> io::Result<Option<CString>> {
     #[repr(C)]
     struct FileHandle { bytes: u32, kind: i32, handle: [u8; 128] }
     let mut handle = FileHandle { bytes: 128, kind: 0, handle: [0; 128] };
     let mut mount: libc::c_int = 0;
-    let flags = if child.to_bytes().is_empty() { libc::AT_EMPTY_PATH } else { 0 };
+    let itself = name("")?;
     if unsafe {
-        libc::syscall(libc::SYS_name_to_handle_at, parent.as_raw_fd(), child.as_ptr(),
-            &mut handle as *mut FileHandle, &mut mount as *mut libc::c_int, flags)
+        libc::syscall(libc::SYS_name_to_handle_at, object.as_raw_fd(), itself.as_ptr(),
+            &mut handle as *mut FileHandle, &mut mount as *mut libc::c_int, libc::AT_EMPTY_PATH)
     } != 0 {
         let error = io::Error::last_os_error();
         return match error.raw_os_error() {
@@ -530,20 +630,16 @@ enum Recorded {
 }
 
 fn recorded_payload(destination: &File, artifacts: &File, staged: &CStr) -> io::Result<Recorded> {
-    let Some(named) = unix_optional_fstatat_no_follow(destination.as_raw_fd(), staged)? else {
-        return Ok(Recorded::Missing);
-    };
+    let Some(named) = object_at(destination, staged)? else { return Ok(Recorded::Missing) };
     let recorded = read_link_at(artifacts, PAYLOAD_HANDLE)?;
-    let found = match durable_handle(destination, staged) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Recorded::Missing),
-        found => found?,
-    };
+    let found = durable_handle(&named)?;
     // Whatever happened to its owner, mode or links since: this is the payload.
     if recorded.is_some() && recorded == found { return Ok(Recorded::Proved); }
     let differs = recorded.is_some() && found.is_some()
         && filesystem_status(destination)?.f_type as u32 != FUSE_MAGIC;
-    let private = named.st_mode & (libc::S_IFMT | 0o7077) == libc::S_IFREG
-        && named.st_uid == unsafe { libc::geteuid() } && named.st_nlink == 1;
+    let metadata = named.metadata()?;
+    let private = metadata.is_file() && metadata.mode() & 0o7077 == 0
+        && metadata.uid() == unsafe { libc::geteuid() } && metadata.nlink() == 1;
     Ok(if private && !differs { Recorded::Likely } else { Recorded::Missing })
 }
 
@@ -570,11 +666,14 @@ fn relative_path(from: &Path, to: &Path) -> PathBuf {
         .chain(to.components().skip(shared)).collect()
 }
 
+fn path_of(object: &File) -> io::Result<PathBuf> {
+    std::fs::read_link(format!("/proc/thread-self/fd/{}", object.as_raw_fd()))
+}
+
 /// Records where a payload staged outside its destination belongs. The path starts at the anchor
 /// and stays on its mount.
 fn record_destination(anchor: &File, destination: &File, artifacts: &File) -> io::Result<()> {
-    let path = |file: &File| std::fs::read_link(format!("/proc/thread-self/fd/{}", file.as_raw_fd()));
-    let relative = relative_path(&path(anchor)?, &path(destination)?);
+    let relative = relative_path(&path_of(anchor)?, &path_of(destination)?);
     let relative = cstring_from_os_str(relative.as_os_str(), "receive destination")?;
     // The destination may have been renamed since the payload was staged.
     match read_link_at(artifacts, DESTINATION_PATH)? {
@@ -589,23 +688,14 @@ fn record_destination(anchor: &File, destination: &File, artifacts: &File) -> io
 /// cannot be told, the payload stays.
 fn is_orphaned(anchor: &File, artifacts: &File, child: &CStr) -> io::Result<bool> {
     let Some(path) = read_link_at(artifacts, DESTINATION_PATH)? else { return Ok(false) };
-    // The path leads through directories of other users. They must not be able to lead this to
-    // another filesystem, which might never answer while the container is locked.
-    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
-    how.flags = (libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC) as u64;
-    how.resolve = libc::RESOLVE_NO_XDEV | libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS;
-    let fd = unsafe {
-        libc::syscall(libc::SYS_openat2, anchor.as_raw_fd(), path.as_ptr(),
-            &how as *const libc::open_how, std::mem::size_of::<libc::open_how>())
+    // The path leads through directories of other users.
+    let destination = match openat2(anchor, &path, libc::O_PATH | libc::O_DIRECTORY) {
+        Ok(destination) => destination,
+        Err(error) => return Ok(matches!(error.raw_os_error(),
+            Some(libc::ENOENT) | Some(libc::ENOTDIR) | Some(libc::ELOOP))),
     };
-    if fd < 0 {
-        // Kernels before 5.6 have no such call.
-        return Ok(matches!(io::Error::last_os_error().raw_os_error(),
-            Some(libc::ENOENT) | Some(libc::ENOTDIR) | Some(libc::ELOOP)));
-    }
-    let destination = unsafe { File::from_raw_fd(fd as i32) };
-    Ok(!Family::new(anchor, &destination, true)?.contains(child)
-        && filesystem_status(&destination)?.f_type as u32 != FUSE_MAGIC)
+    // On FUSE it can be the same directory under a new inode number. That only costs the resume.
+    Ok(!Family::new(anchor, &destination, true)?.contains(child))
 }
 
 fn retire_private_temporary(parent: &File, temporary: &CStr) -> io::Result<()> {
@@ -674,10 +764,35 @@ fn idle_lease(artifacts: &File) -> io::Result<Option<File>> {
     }
 }
 
+/// An entry of an artifacts directory that no receiver created, or a payload that took the place of
+/// the one that the lease records.
+fn foreign_entry(artifacts: &File, lease: Option<&File>) -> io::Result<Option<CString>> {
+    let recorded = match lease {
+        Some(lease) => recorded_inode(lease)?,
+        None => None,
+    };
+    let payload = ReceiveNamespace::artifact_name(".download")?;
+    let files = ARTIFACTS.iter().map(|suffix| ReceiveNamespace::artifact_name(suffix))
+        .collect::<io::Result<Vec<_>>>()?;
+    for entry in entries(artifacts)? {
+        let Some(found) = object_at(artifacts, &entry)? else { return Ok(Some(entry)) };
+        let metadata = found.metadata()?;
+        let known = if is_probe(&entry) || files.contains(&entry) {
+            metadata.is_file() && (entry != payload || recorded.map_or(true, |inode| inode == metadata.ino()))
+        } else {
+            metadata.file_type().is_symlink() && is_spent(&entry, &BOOKKEEPING)
+        };
+        if !known || metadata.uid() != unsafe { libc::geteuid() } { return Ok(Some(entry)); }
+    }
+    Ok(None)
+}
+
 /// Retires what a dead receiver left for another file. A saved transfer stays unless its destination
 /// is gone or `discard` asks for its removal.
 fn retire_idle(anchor: &File, container: &File, child: &CStr, destination: &File, family: &Family,
     discard: bool) -> io::Result<()> {
+    // Something else is in there. It is not for this code to judge.
+    if !is_artifacts_name(child) { return Ok(()); }
     let artifacts = directory_at(container, child)?;
     require_private(&artifacts)?;
     // It stays locked until this is done.
@@ -685,22 +800,16 @@ fn retire_idle(anchor: &File, container: &File, child: &CStr, destination: &File
         Err(error) if error.kind() == io::ErrorKind::WouldBlock && !discard => return Ok(()),
         lease => lease?,
     };
-    // Something else is in there. It is not for this code to judge.
-    let known = ARTIFACTS.iter().map(|suffix| ReceiveNamespace::artifact_name(suffix))
-        .collect::<io::Result<Vec<_>>>()?;
-    if !entries(&artifacts)?.iter().all(|entry| known.contains(entry) || is_spent(entry, &BOOKKEEPING)) {
-        return Ok(());
-    }
+    if foreign_entry(&artifacts, lease.as_ref())?.is_some() { return Ok(()); }
     let payload = open_artifact(&artifacts, ".download")?;
     let digest = open_artifact(&artifacts, ".digest")?;
     let stays = if let Some(staged) = read_link_at(&artifacts, PAYLOAD_NAME)? {
-        let own = family.contains(child);
         match recorded_payload(destination, &artifacts, &staged)? {
             // Its name is random, so this is its directory. If the prefix has changed since, no
             // transfer can find the record any more.
-            Recorded::Proved => own && digest.is_some() && !discard,
+            Recorded::Proved => family.covers(child) && digest.is_some() && !discard,
             Recorded::Likely => false,
-            Recorded::Missing => !(own && family.distinct),
+            Recorded::Missing => !(family.contains(child) && family.distinct),
         }
     } else {
         !discard && match (&payload, &digest) {
@@ -744,41 +853,52 @@ fn retire_container(anchor: &File, container: &Container) -> io::Result<()> {
     sync_recv_directory(anchor)
 }
 
-/// Removes an entry of a container with all that is in it, unless a transfer owns it.
-fn remove_entirely(container: &File, entry: &CStr) -> io::Result<()> {
-    let directory = match directory_at(container, entry) {
-        Ok(directory) => directory,
-        Err(error) if is_unusable(&error) => return unlink_if_present(container, entry),
-        Err(error) => return Err(error),
+/// The refusal to remove something with a directory that was not put there by a transfer.
+fn unassignable(directory: &File, entry: &CStr) -> io::Error {
+    let path = path_of(directory).unwrap_or_default().join(OsStr::from_bytes(entry.to_bytes()));
+    io::Error::new(io::ErrorKind::PermissionDenied, format!(
+        "{} cannot be assigned to an unfinished transfer of this user", path.display()))
+}
+
+/// Opens an artifacts directory that goes with the directory of its container, and locks its lease.
+/// Fails if a transfer owns it or if anything is in there that no receiver created.
+fn take_artifacts(container: &File, child: &CStr) -> io::Result<(File, Option<File>)> {
+    let artifacts = match directory_at(container, child) {
+        Ok(artifacts) if is_artifacts_name(child) && is_private(&artifacts)? => artifacts,
+        Err(error) if !is_unusable(&error) => return Err(error),
+        _ => return Err(unassignable(container, child)),
     };
-    let _lease = idle_lease(&directory)?;
-    for child in entries(&directory)? { remove_entirely(&directory, &child)?; }
-    unlink_at(container, entry, libc::AT_REMOVEDIR)
+    let lease = idle_lease(&artifacts)?;
+    match foreign_entry(&artifacts, lease.as_ref())? {
+        Some(entry) => Err(unassignable(&artifacts, &entry)),
+        None => Ok((artifacts, lease)),
+    }
 }
 
 /// Discards everything that is staged for files in `directory`, which is about to be removed.
 /// Listings leave staging out, so its removal belongs to that request. Nothing is removed while a
-/// transfer into the directory is active.
+/// transfer into the directory is active, or if anything else would go with it.
 pub(super) fn discard(directory: &File) -> io::Result<()> {
-    let mark = name(CONTAINER_MARK)?;
     for remove in [false, true] {
         visit_anchors(directory, |anchor, local| -> io::Result<Option<()>> {
             let family = Family::new(&anchor, directory, local)?;
-            // A container in the directory itself goes with it, whatever else is in there.
+            // A container in the directory itself goes with it, for whatever destination.
             let inside = is_same(&anchor, directory)?;
             visit_containers(&anchor, |container| {
                 for child in entries(&container.directory)? {
-                    if child == mark || !(inside || family.contains(&child)) { continue; }
-                    if !remove {
-                        match directory_at(&container.directory, &child) {
-                            Ok(artifacts) => { idle_lease(&artifacts)?; }
-                            Err(error) if is_unusable(&error) => {}
-                            Err(error) => return Err(error),
+                    if is_spent(&child, &[CONTAINER_MARK]) { continue; }
+                    if inside {
+                        let (artifacts, _lease) = take_artifacts(&container.directory, &child)?;
+                        if remove {
+                            for entry in entries(&artifacts)? { unlink_at(&artifacts, &entry, 0)?; }
+                            unlink_at(&container.directory, &child, libc::AT_REMOVEDIR)?;
                         }
-                    } else if inside {
-                        remove_entirely(&container.directory, &child)?;
-                    } else {
-                        retire_idle(&anchor, &container.directory, &child, directory, &family, true)?;
+                    } else if family.covers(&child) {
+                        if remove {
+                            retire_idle(&anchor, &container.directory, &child, directory, &family, true)?;
+                        } else {
+                            idle_lease(&directory_at(&container.directory, &child)?)?;
+                        }
                     }
                 }
                 if remove { retire_container(&anchor, &container)?; }
@@ -787,10 +907,13 @@ pub(super) fn discard(directory: &File) -> io::Result<()> {
         })?;
     }
     for entry in entries(directory)? {
-        let Some(found) = unix_optional_fstatat_no_follow(directory.as_raw_fd(), &entry)? else { continue };
-        if is_probe(&entry) && found.st_uid == unsafe { libc::geteuid() } {
-            unlink_if_present(directory, &entry)?;
-        }
+        // The container of another user, a payload without a record, or something unrelated.
+        let own_probe = is_probe(&entry) && match object_at(directory, &entry)? {
+            Some(probe) => probe.metadata()?.uid() == unsafe { libc::geteuid() },
+            None => false,
+        };
+        if !own_probe { return Err(unassignable(directory, &entry)); }
+        unlink_if_present(directory, &entry)?;
     }
     Ok(())
 }
@@ -828,6 +951,7 @@ impl ReceiveNamespace {
             return Err(io::Error::last_os_error());
         }
         if let Some(existing) = Self::find(&destination, final_name)? {
+            existing.container.refresh()?;
             existing.record_destination()?;
             return Ok(existing);
         }
@@ -941,7 +1065,7 @@ impl ReceiveNamespace {
         self.located.store(true, Ordering::Relaxed);
         let payload = open_regular_child_no_follow(&self.destination, &staged,
             RegularFileAccess::ReadWrite, ReceiveFileCreation::Existing)?;
-        let opened = durable_handle(&payload, &name("")?)?;
+        let opened = durable_handle(&payload)?;
         if opened != read_link_at(&self.artifacts, PAYLOAD_HANDLE)?
             || ReceiveOwnedArtifact::Payload.validate(&payload).is_err() {
             return Err(io::ErrorKind::NotFound.into());
@@ -998,7 +1122,7 @@ impl ReceiveNamespace {
             let cleanup = remove_recv_child_at(&self.destination, &staged, &payload);
             return Err(after_cleanup(error, cleanup, "receive payload"));
         }
-        if let Some(handle) = durable_handle(&payload, &name("")?)? {
+        if let Some(handle) = durable_handle(&payload)? {
             symlink_at(&handle, &self.artifacts, PAYLOAD_HANDLE)?;
         }
         sync_recv_directory(&self.destination)?;
@@ -1021,12 +1145,9 @@ impl ReceiveNamespace {
             // The name goes last, as above.
             for link in [PAYLOAD_HANDLE, PAYLOAD_NAME] {
                 let link = name(link)?;
-                if unsafe {
-                    libc::renameat(self.artifacts.as_raw_fd(), link.as_ptr(), aside.as_raw_fd(),
-                        link.as_ptr())
-                } != 0 {
-                    let error = io::Error::last_os_error();
-                    if error.kind() != io::ErrorKind::NotFound { return Err(error); }
+                match rename_at(&self.artifacts, &link, &aside, &link) {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                    _ => {}
                 }
             }
             sync_recv_directory(&aside)?;
@@ -1119,6 +1240,17 @@ mod tests {
     fn private_file(path: &Path, bytes: &[u8]) {
         OpenOptions::new().write(true).create_new(true).mode(0o600).open(path).unwrap()
             .write_all(bytes).unwrap();
+    }
+
+    /// Everything at and below `path`.
+    fn contents(path: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let kind = std::fs::symlink_metadata(path).unwrap().file_type();
+        let mut found = std::collections::BTreeMap::new();
+        if kind.is_dir() {
+            for entry in std::fs::read_dir(path).unwrap() { found.extend(contents(&entry.unwrap().path())); }
+        }
+        found.insert(path.to_owned(), if kind.is_file() { std::fs::read(path).unwrap() } else { Vec::new() });
+        found
     }
 
     fn receive(path: &Path, bytes: &[u8]) {
@@ -1522,7 +1654,7 @@ mod tests {
                 let staged = count(&container);
                 for remove in [remove_directory, remove_empty_directory_tree] {
                     let refusal = remove(&root).unwrap_err().to_string();
-                    assert!(refusal.contains("unfinished received files") && refusal.contains("still active"));
+                    assert!(refusal.contains("listings leave out") && refusal.contains("still active"));
                 }
                 assert_eq!((count(&container), std::fs::read(&payload).unwrap()), (staged, b"old".to_vec()));
                 let (stream, mut dead) = ReceiveWriteClaim::prepare_resume(root.join("dead"),
@@ -1548,7 +1680,7 @@ mod tests {
         let (right, similar) = (directory("right"), directory("similar"));
         let open = |path: &Path| File::open(path).unwrap();
         // Some container runtimes refuse handles. Then nothing is resumed, but nothing may get lost.
-        let handles = durable_handle(&open(&right), &name("").unwrap()).unwrap().is_some();
+        let handles = durable_handle(&open(&right)).unwrap().is_some();
         let hidden = |path: &Path| -> Vec<PathBuf> {
             std::fs::read_dir(path).unwrap().map(|entry| entry.unwrap().path())
                 .filter(|path| path.to_str().unwrap().ends_with(".part")).collect()
@@ -1576,6 +1708,19 @@ mod tests {
         // Neither the sweep after another file nor a new transfer of the same file loses it.
         let other = similar_to_right("other");
         other.retire(|| Ok(())).unwrap();
+        // Nor does a transfer that reaches the same directory through another mount.
+        let family = Family::new(&other.anchor, &open(&right), true).unwrap();
+        let elsewhere = Family::new(&other.anchor, &open(&right), false).unwrap();
+        assert_eq!((&family.prefix, &family.alias), (&elsewhere.alias, &elsewhere.prefix));
+        if handles {
+            let container = path_of(&other.container.directory);
+            let saved = |family: &Family| container.join(
+                family.child(&name("saved").unwrap()).unwrap().to_str().unwrap());
+            std::fs::rename(saved(&family), saved(&elsewhere)).unwrap();
+            receive(&right.join("other"), b"other");
+            std::fs::remove_file(right.join("other")).unwrap();
+            std::fs::rename(saved(&elsewhere), saved(&family)).unwrap();
+        }
         let (mut stream, mut claim) = if handles {
             ReceiveWriteClaim::prepare_resume(right.join("saved"), digest, 6, 3)
         } else { ReceiveWriteClaim::restart(right.join("saved"), digest) }.unwrap();
@@ -1689,7 +1834,13 @@ mod tests {
             die_receiving(&renamed.join("kept"), digest);
             let kept = outer.join("renamed-since");
             std::fs::rename(&renamed, &kept).unwrap();
+            let claim = resume(kept.join("kept")).1;
+            let mark = path_of(&claim._lease.namespace.container.directory).join(CONTAINER_MARK);
+            drop(claim);
+            // Its mark counts as used again, so that it does not expire before the partial.
+            filetime::set_file_mtime(&mark, filetime::FileTime::from_unix_time(31, 0)).unwrap();
             drop(resume(kept.join("kept")));
+            assert!(std::fs::metadata(&mark).unwrap().mtime() > 31);
 
             let (mut stream, mut claim) = resume(root.join("resumed"));
             let generation = claim._lease.namespace.container.directory.try_clone().unwrap();
@@ -1766,7 +1917,7 @@ mod tests {
         // Every prefix of an enrollment that a process can leave behind is retired by the next
         // transfer. Anything that is not private to this user, unknown or resumable stays.
         for case in ["container", "probe", "artifacts", "lease", "digest", "payload", "replaced", "saved",
-            "unknown", "unrelated", "shared", "file", "symlink"] {
+            "unknown", "beside", "unrelated", "foreign-mark", "moved", "shared", "file", "symlink"] {
             let root = fixture("receive-setup");
             let container = container_in(&root);
             let outside = root.join("outside");
@@ -1792,7 +1943,29 @@ mod tests {
                 std::fs::create_dir(&artifacts).unwrap();
                 set_mode(&artifacts, 0o700);
                 // The mark is durable before anything else is in the container.
-                if case != "unrelated" { private_file(&container.join(CONTAINER_MARK), b""); }
+                if case != "unrelated" {
+                    private_file(&container.join(CONTAINER_MARK), container_name(0).unwrap().to_bytes());
+                }
+            }
+            match case {
+                // Receivers made this container, but not everything that is in it now.
+                "beside" => {
+                    private_file(&container.join(CONTAINER_MARK), container_name(0).unwrap().to_bytes());
+                    private_file(&container.join("notes"), b"unrelated");
+                }
+                // While others could write here, one of them gave a container's name to something
+                // private of this user: a directory of keys, or a container with another name.
+                "foreign-mark" => {
+                    private_file(&container.join(CONTAINER_MARK), b"ssh-ed25519 unrelated");
+                    private_file(&container.join("id_ed25519"), b"unrelated");
+                }
+                "moved" => {
+                    private_file(&container.join(CONTAINER_MARK), container_name(1).unwrap().to_bytes());
+                    std::fs::create_dir(&artifacts).unwrap();
+                    set_mode(&artifacts, 0o700);
+                    private_file(&artifacts.join("payload.download"), b"partial");
+                }
+                _ => {}
             }
             if matches!(case, "payload" | "replaced" | "saved") {
                 private_file(&artifacts.join("payload.download"), b"partial");
@@ -1811,7 +1984,7 @@ mod tests {
             }
             if case == "probe" { private_file(&container.join(random_name(PROBE_ROLE).unwrap().to_str().unwrap()), b""); }
             let recovered = matches!(case, "container" | "probe" | "artifacts" | "lease" | "digest" | "payload");
-            let occupied = matches!(case, "unrelated" | "shared" | "file" | "symlink");
+            let occupied = matches!(case, "unrelated" | "foreign-mark" | "moved" | "shared" | "file" | "symlink");
             let identity = || std::fs::symlink_metadata(&container).ok()
                 .map(|m| (m.ino(), m.mode(), m.len()));
             let before = identity();
@@ -1837,16 +2010,20 @@ mod tests {
                     "unrelated" => assert_eq!((count(&container), count(&artifacts)), (1, 0)),
                     "shared" => assert_eq!(count(&container), 0),
                     "file" => assert_eq!(std::fs::read(&container).unwrap(), b"unrelated"),
-                    _ => std::fs::remove_dir(&outside).unwrap(),
+                    "symlink" => std::fs::remove_dir(&outside).unwrap(),
+                    _ => {}
                 }
             }
-            // Everything in this user's own container goes with the directory. What only has its
-            // name blocks the removal, and the listing shows no reason, so the error has to.
+            // What receivers created goes with the directory. Anything else blocks its removal and
+            // stays as it is. The listing shows no reason, so the error has to.
             std::fs::remove_file(root.join("incoming")).unwrap();
+            let left = contents(&root);
             let removed = super::super::remove_directory(&root);
-            if occupied {
-                assert!(removed.unwrap_err().to_string().contains("unfinished received files"), "{case}");
-                assert_eq!(identity().map(|m| (m.0, m.1)), before.map(|m| (m.0, m.1)));
+            if occupied || matches!(case, "unknown" | "beside" | "replaced") {
+                let refusal = removed.unwrap_err().to_string();
+                assert!(refusal.contains("cannot be assigned") && refusal.contains(container.to_str().unwrap()),
+                    "{case}: {refusal}");
+                assert!(contents(&root) == left, "{case}");
                 std::fs::remove_dir_all(&root).unwrap();
             } else {
                 removed.unwrap();

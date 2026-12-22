@@ -19820,8 +19820,8 @@ replacement, ACL/non-local filesystems, other platforms, R-S0/R-F5 and release
 acceptance remain OPEN. The native cases provide controls for that next correction;
 they do not establish immunity to the remaining namespace race.
 
-**Receive staging layout — SOURCE CORRECTED AFTER TWO REVIEWS; Linux library run and caller replay
-pass, two stale caller tests fail; installed, NFS and platform acceptance OPEN/STOP-SHIP.**
+**Receive staging layout — SOURCE CORRECTED AFTER THREE REVIEWS; the last correction is not yet run;
+installed, NFS and platform acceptance OPEN/STOP-SHIP.**
 The previous Linux layout kept a private container in every destination directory and
 its identity in a coordinator under the user's home. Read at `eeb1e377`, it still had
 these defects:
@@ -19844,9 +19844,14 @@ these defects:
 return what it created. So a receiver only creates, trusts and removes *directories* in an
 *anchor*: a directory owned by root or the receiving user and neither group- nor
 other-writable unless sticky; the group bits include the POSIX ACL mask. This user's
-container has one of eight fixed names there and is its own record. A mark that only this
-user can have written inside it excludes directories that were moved to such a name before
-the anchor was protected. *Files* are created with `O_EXCL`, which returns the created object,
+container has one of eight fixed names there and is its own record. While others could still
+write to the anchor, one of them may have given such a name to any private directory of this user
+in it. So a container counts only if it holds nothing, or a mark with its own name. The mark alone
+is not enough to delete anything: only names that receivers create are removed, and only if they
+have the right type and owner. Nobody else can bring a real container here from another directory,
+because Linux wants write permission on a directory that gets a new parent. In the same directory
+an older container can be put back, which holds only what receivers of this user left in it.
+*Files* are created with `O_EXCL`, which returns the created object,
 so a file may also be named where another user can exchange it, if that is noticed. The
 coordinator, directory records, retirement intents, generation locks and their recovery
 states are deleted.
@@ -19883,27 +19888,30 @@ to remove a file could tell the two apart; none was examined.
 *Telling destinations apart.* In the third row the record and the payload are on different
 filesystems. The record is found through the destination directory's own file handle and the
 filesystem's identifier. NFS reports no identifier, but its handles contain the server's. FUSE has
-neither, so the device number is added and a resume ends with the mount at the latest. XFS, F2FS and
+neither and makes up its handles for every mount, so the inode number and, on another mount than the
+record's, the device number are used, and a resume can end with the mount. XFS, F2FS and
 others report their device number, which can change or pass to another filesystem after a restart;
 then the transfer starts over. Two directories can therefore still look the same. This must not cost
 anything, so a record is dropped only when its payload was found and removed, when this process
 itself had the payload there, or when the filesystem's identifier is its own and the handles are
 real. Otherwise a missing payload leaves the record; a new transfer of the same file moves it aside.
-A payload's name is random, so it is recognized in its directory under any key, and the next
+A directory that is reached through two mounts, such as a bind mount, has two keys. Each leaves the
+saved partials of the other alone, but does not offer them for a resume, and the lease does not
+exclude the other. A payload's name is random, so it is recognized in its directory under any key, and the next
 completed transfer into that directory whose record is kept in the same place removes it if it
 cannot be resumed. Known costs: such a small record stays for good if somebody deletes the hidden
 payload by hand, or if the filesystem never returns; two cloned filesystems with one UUID count as
 the same; and `systemd-tmpfiles` may remove records in `/var/tmp` after thirty days, which leaves the
-payload.
+payload. The mark is refreshed on every use, so that it does not expire before the records.
 
 *Peers.* A peer has the receiving user's full file authority and could otherwise name a file in
 a container and rename it over another transfer's payload. Every path that a peer or a user
 selects, on every platform, is refused if a component begins with `.rustdesk-receive-`, ignoring
 case, ligatures and the characters that Unicode calls default ignorable. Listings leave such names
-out. Removing a directory that holds nothing else therefore discards everything in this user's
-containers in it and every partial saved for it, after checking that none has a live lease. If a
-transfer is active there, or if another user's entry has such a name, the removal fails and the error
-says that unfinished files block it. A directory whose staging lies elsewhere and is not in it can be
+out. Removing a directory that holds nothing else therefore discards what receivers of this user
+left in it or saved for it. This is checked before anything is deleted: a live lease, an entry that no
+receiver creates, a replaced payload, or anything else with such a name stops the removal, and the
+error names it. A directory whose staging lies elsewhere and is not in it can be
 removed during a transfer, which then fails.
 
 *Failure and process death.* A failed block, digest or rename leaves the prior final file and
@@ -19914,7 +19922,10 @@ lease and can never be resumed, including a payload without its digest if the le
 the receiver's own. A saved partial stays until the same file is received again or its directory
 is removed or known to be gone. The recorded path is resolved without links and without leaving
 the container's mount, because a planted link to a dead network mount could otherwise block every
-later receive of that user. Kernels before 5.6 cannot do this, and there such a partial stays.
+later receive of that user. The names of containers, their entries and hidden payloads are opened in the
+same way, because another user can mount a filesystem on a name of its own in a shared directory.
+Kernels before 5.6 cannot do this: there such a mount can block a receive, and a partial whose
+destination is gone stays.
 Records of a third-row transfer are only judged when the same destination directory is used again.
 
 *Concurrency.* Two receivers of one user are excluded by the per-file lease, unless the

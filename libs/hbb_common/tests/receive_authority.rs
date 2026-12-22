@@ -172,7 +172,8 @@ mod linux {
         let container = path.parent().ok_or_else(|| anyhow!("staging container absent"))?;
         if !container.try_exists()? {
             directory(container, 0o700)?;
-            create(&container.join("identity"), b"", 0o600)?;
+            let mark = container.file_name().ok_or_else(|| anyhow!("container name absent"))?;
+            create(&container.join("identity"), mark.as_encoded_bytes(), 0o600)?;
         }
         directory(&path, 0o700)?;
         ensure!(record.is_none() == (container.parent() == Some(base)));
@@ -1059,7 +1060,8 @@ mod linux {
                 name.push(byte);
             }
             ensure!(!name.is_empty() && name.len() <= 255 && !name.contains(&b'/')
-                && ((name != b"." && name != b"..") || info.data[0] as i64 == libc::SYS_openat),
+                && ((name != b"." && name != b"..")
+                    || [libc::SYS_openat, libc::SYS_openat2].contains(&(info.data[0] as i64))),
                 "unexpected syscall source name");
             let fd = info.data[1] as i32;
             ensure!(fd >= 0, "retained source directory descriptor required");
@@ -1115,7 +1117,8 @@ mod linux {
                 "crash-retire-publish" => (libc::SYS_renameat, "payload.download"),
                 "crash-retire-lease" => (libc::SYS_unlinkat, "claim.download.lock"),
                 "crash-retire-artifacts" | "crash-retire-container" => (libc::SYS_unlinkat, ""),
-                "fd-directory-open" | "fd-lease-open" => (libc::SYS_openat, ""),
+                "fd-directory-open" => (libc::SYS_openat2, ""),
+                "fd-lease-open" => (libc::SYS_openat, ""),
                 "fd-parent-clone" => (libc::SYS_fcntl, ""),
                 _ => return Err(anyhow!("unknown syscall window")),
             };
@@ -1242,7 +1245,12 @@ mod linux {
                                 matches_directory && match boundary {
                                     "fd-parent-clone" => info.data[2] == libc::F_DUPFD_CLOEXEC as u64
                                         && info.data[3] == 3,
-                                    "fd-directory-open" => info.data[3] & libc::O_DIRECTORY as u64 != 0,
+                                    "fd-directory-open" => {
+                                        // `flags` is the first member of `struct open_how`.
+                                        let flags = read_memory(pid, usize::try_from(info.data[3])?, 8)?;
+                                        u64::from_ne_bytes(<[u8; 8]>::try_from(flags.as_slice())?)
+                                            & libc::O_DIRECTORY as u64 != 0
+                                    }
                                     "fd-lease-open" => path.file_name().is_some_and(|name| name == "claim.download.lock")
                                         && info.data[3] & libc::O_CREAT as u64 != 0,
                                     _ => false,

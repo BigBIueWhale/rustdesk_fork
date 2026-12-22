@@ -127,10 +127,11 @@ async fn stage_partial(fixture: &Fixture, offset: u64, size: u64) -> PathBuf {
 
     // Leave what a killed receiver leaves in a destination that only its user can change.
     let private = |path: &std::path::Path| std::fs::DirBuilder::new().mode(0o700).create(path).unwrap();
-    let container = fixture.0.join(format!(".rustdesk-receive-{:032x}", unsafe { libc::geteuid() }));
+    let name = format!(".rustdesk-receive-{:032x}", unsafe { libc::geteuid() });
+    let container = fixture.0.join(&name);
     private(&container);
     std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
-        .open(container.join("identity")).unwrap();
+        .open(container.join("identity")).unwrap().write_all(name.as_bytes()).unwrap();
     let mut hash = Sha256::new();
     hash.update(b"rustdesk.receive.file.v1\0");
     hash.update(b"incoming");

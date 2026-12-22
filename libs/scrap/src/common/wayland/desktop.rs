@@ -1,7 +1,7 @@
 //! What only the compositor knows, and tells every program: where the monitors are on the desktop, and
 //! what the keys mean. This program has no window, so it never sees a key that is pressed.
 
-use super::locked;
+use super::{locked, turn::Turn};
 use std::{
     io,
     os::{
@@ -25,6 +25,7 @@ pub struct Output {
     pub y: i32,
     pub width: i32,
     pub height: i32,
+    pub turn: Turn,
 }
 
 #[derive(Default)]
@@ -223,8 +224,15 @@ impl Dispatch<wl_output::WlOutput, u32> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let (wl_output::Event::Name { name }, Some(output)) = (event, state.output(*number)) {
-            output.name = name;
+        let Some(output) = state.output(*number) else {
+            return;
+        };
+        match event {
+            wl_output::Event::Name { name } => output.name = name,
+            wl_output::Event::Geometry { transform: WEnum::Value(transform), .. } => {
+                output.turn = Turn(transform as u32)
+            }
+            _ => {}
         }
     }
 }

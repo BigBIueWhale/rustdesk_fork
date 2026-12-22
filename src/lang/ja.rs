@@ -288,7 +288,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Restart remote device", "リモートの端末を再起動"),
         ("Are you sure you want to restart", "本当に再起動しますか"),
         ("Restarting remote device", "リモートデバイスを再起動中"),
-        ("remote_restarting_tip", "リモートコンピューターは再起動中です。このメッセージボックスを閉じて、しばらくした後にパスワードを使用して再接続してください。"),
         ("Copied", "コピーしました"),
         ("Exit Fullscreen", "全画面表示を終了"),
         ("Fullscreen", "全画面表示"),

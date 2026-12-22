@@ -345,6 +345,11 @@ Future<void> showCmWindow() => _changeCmWindow(() async {
       await windowManager.showMinimized();
     });
 
+/// The window can still be open for a message of an earlier session.
+Future<void> minimizeCmWindow() => _changeCmWindow(() async {
+      if (_isCmShown == true) await windowManager.minimize();
+    });
+
 Future<void> hideCmWindow() => _changeCmWindow(() async {
       if (_isCmShown != true) return;
       _isCmShown = false;

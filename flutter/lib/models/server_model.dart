@@ -153,6 +153,7 @@ class ServerModel with ChangeNotifier {
 
   final List<Client> _clients = [];
   int _clientStateRevision = 0;
+  bool _hasSessions = false;
 
   late final ServerStatusRefreshLoop _statusRefreshLoop;
 
@@ -772,6 +773,11 @@ class ServerModel with ChangeNotifier {
   void _commitClientStateMutation() {
     _clientStateRevision += 1;
     parent.target?.cmFileModel.reconcileClients(_clients);
+    final hadSessions = _hasSessions;
+    _hasSessions = _clients.any((client) => !client.disconnected);
+    if (desktopType == DesktopType.cm && _hasSessions && !hadSessions) {
+      unawaited(minimizeCmWindow());
+    }
   }
 
   void jumpTo(int id) {

@@ -105,7 +105,8 @@ case "$(state)" in
     *) exit 0 ;;
 esac
 if [ -z "$sysv" ]; then /bin/systemctl --system daemon-reload; fi
-if is_old; then
+# Of a package that is installed only by half, some files are new and others are not. The new start leads back.
+if is_old || { [ "$(state)" = half-installed ] && ! at_work; }; then
     # A service up to hardened.6 counts on systemd to end whatever it has started, but that was in its own unit.
     if [ -n "$from_old" ]; then /bin/systemctl --system kill --signal=KILL rustdesk.service; fi
     manage restart
@@ -125,16 +126,23 @@ refuse_other_manager() {
     fi
 }
 
+# Whether each file is still the one that was kept, as after an update that dpkg has taken back itself.
+is_kept_version() {
+    find "$former" -type f | while IFS= read -r file; do [ "$file" -ef "$program${file#"$former"}" ] || exit 1; done
+}
+
 # See /usr/lib/rustdesk-fork/way-back. An update that is still on trial leaves the version before it in its place.
 keep_former() {
     program=/usr/share/rustdesk former=/usr/share/rustdesk-former state=/var/lib/rustdesk-former settings=/root/.config/rustdesk
     # A way back that was interrupted ends first: until then, not everything here belongs to one version.
     if [ -e "$state/back" ]; then /usr/lib/rustdesk-fork/way-back start || return 1; fi
+    # This names an update that did not serve, and goes with the version that came back.
+    rm -f "$program/failed-update"
     mkdir -p -m 700 /run/rustdesk
     (
         flock -w 60 9 || exit 1
         rm -f /run/rustdesk/failures-after-update
-        if [ -x "$former/rustdesk" ] && [ -e "$state/unit" ]; then
+        if [ -x "$former/rustdesk" ] && [ -e "$state/unit" ] && ! is_kept_version; then
             echo "$1" >"$state/version" || true
             exit 0
         fi
@@ -155,8 +163,6 @@ case "$1" in
         if [ -d /run/systemd/system ] && ! keep_former "$3"; then
             echo 'rustdesk: the former version cannot be kept, so there is no way back if the new one does not serve' >&2
         fi
-        # It names an update that did not serve, and goes with the version that came back.
-        rm -f /usr/share/rustdesk/failed-update
         # Without its observer, no file is changed.
         if [ -d /run/systemd/system ]; then
             if [ "$(/bin/systemctl --system show --property=MainPID --value rustdesk.service)" = 0 ]; then

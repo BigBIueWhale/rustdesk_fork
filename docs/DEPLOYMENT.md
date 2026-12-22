@@ -122,7 +122,7 @@ After three crashes spread over ten minutes or more, it does so too. A window of
 viewer then name the version that failed, and `sudo journalctl -u rustdesk` says why. Whatever the new version was to repair is then open
 again, so install a better one soon. It is not tried again by itself. After ten good minutes the former version is deleted.
 
-`hardened.1` to `.6` cannot show this message. If the viewer still says after the update that the computer has an old version, look into that log. Do not
+`hardened.1` to `.6` cannot show this message. If each terminal of the viewer still begins with the line that the computer has an older version, look into that log. Do not
 run `apt autoremove` before the next update: `apt` counts the libraries of the old version as no longer needed.
 
 There are no automatic updates. An older version does not install over a newer one; [VERSIONING.md](VERSIONING.md#going-back) says how to

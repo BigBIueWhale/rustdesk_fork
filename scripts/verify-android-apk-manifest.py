@@ -329,6 +329,9 @@ def validate_manifest(tree):
         errors.append("application: dataExtractionRules must reference the backup exclusion resource")
     if app.attrs.get("taskAffinity") != "":
         errors.append("application: taskAffinity must be empty")
+    if [node.attrs.get("value") for node in children(app, "meta-data")
+            if node.attrs.get("name") == "io.flutter.embedding.android.EnableImpeller"] != [False]:
+        errors.append("application: io.flutter.embedding.android.EnableImpeller must be false")
     if "process" in app.attrs:
         errors.append("application: must use the default process")
     if "backupAgent" in app.attrs:

@@ -4068,6 +4068,7 @@ IOS_INFO_KEYS = {
     "CFBundleSignature",
     "CFBundleURLTypes",
     "CFBundleVersion",
+    "FlutterDeepLinkingEnabled",
     "ITSAppUsesNonExemptEncryption",
     "LSRequiresIPhoneOS",
     # iOS 14+ gates connections to local-network hosts behind this usage string; without it the
@@ -4099,6 +4100,7 @@ MACOS_INFO_KEYS = {
     "CFBundleShortVersionString",
     "CFBundleURLTypes",
     "CFBundleVersion",
+    "FLTEnableImpeller",
     "LSMinimumSystemVersion",
     "LSUIElement",
     "NSHumanReadableCopyright",
@@ -4109,6 +4111,10 @@ MACOS_INFO_KEYS = {
 
 ios_info = assert_keys("flutter/ios/Runner/Info.plist", IOS_INFO_KEYS)
 macos_info = assert_keys("flutter/macos/Runner/Info.plist", MACOS_INFO_KEYS)
+if ios_info.get("FlutterDeepLinkingEnabled") is not False:
+    fail("flutter/ios/Runner/Info.plist: FlutterDeepLinkingEnabled must be false; links reach Dart through uni_links only")
+if macos_info.get("FLTEnableImpeller") is not False:
+    fail("flutter/macos/Runner/Info.plist: FLTEnableImpeller must be false until a pixel test on macOS has passed (R-F5)")
 
 for path in ("flutter/third_party/uni_links/ios/Classes/UniLinksPlugin.m",
              "flutter/third_party/uni_links/ios/Classes/UniLinksPlugin.h"):

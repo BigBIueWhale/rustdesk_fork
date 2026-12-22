@@ -9223,6 +9223,21 @@ else
   echo "  FAIL R-S11gc/R-S11e-216: Linux full-peer harness lost its focused VM-isolation, candidate-input, or native-observer source guard (runtime behavior still requires the no-NIC VM transaction)"
   rc=1
 fi
+# R-F5: every Flutter engine of the Windows application is created with the renderer that is in use today. The
+# Linux, Android and macOS selections are checked by verify-flutter-peer-presentation.py, on the built APK by
+# verify-android-apk-manifest.py, and by apple-conform-check.sh.
+if awk '
+    /flutter::DartProject [a-z_]+\(/ { if (open) bad = 1; open = 1; engines++ }
+    /project\.set_impeller_switch\(flutter::ImpellerSwitch::Disabled\);/ { open = 0 }
+    /FlutterViewController>?\(|FlutterWindow [a-z_]+\(project\)/ { if (open) bad = 1 }
+    END { exit !(engines == 2 && !open && !bad) }' \
+    flutter/windows/runner/main.cpp flutter/third_party/desktop_multi_window/windows/flutter_window.cc \
+    && [ "$(grep -rlE 'flutter::DartProject [a-z_]+\(' flutter/windows flutter/third_party --include='*.cpp' --include='*.cc' \
+        --include='*.h' | wc -l)" -eq 2 ]; then
+  echo "  ok  R-F5 both kinds of Windows window select the renderer that is in use"
+else
+  echo "  FAIL R-F5: a Windows Flutter engine starts with the engine's own default renderer"; rc=1
+fi
 grep -qF 'native_video_format_locally_unsupported(&lc.mark_unsupported, format)' src/client.rs ||
   { echo "  FAIL Appendix C #2b/R-T0: video receive loop must drop locally-unsupported peer codecs before recreating a native decoder worker"; rc=1; }
 grep -qF 'local decoder is marked unsupported' src/client.rs ||

@@ -168,6 +168,8 @@ class ServerModel with ChangeNotifier {
 
   bool get serviceNeedsAttention => _androidServiceUiState.needsAttention;
 
+  void permanentPasswordMayHaveChanged() => notifyListeners();
+
   String portStatus({required bool passwordSet}) {
     final status = translate(
         _androidServiceUiState.portStatus(passwordSet: passwordSet));

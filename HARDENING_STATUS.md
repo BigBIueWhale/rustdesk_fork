@@ -123,8 +123,8 @@ directions.
   power cut)
 - An update on Linux from `hardened.6` or older keeps the passwords. Each account had one of its own there, and each goes on
   opening only the desktop of its account, until a new password is set. Without a desktop, and mostly at the login screen,
-  nobody is served until then, as before. The window, the log and the update say so. (used on Debian 12 with LightDM and the
-  published `hardened.5`; GDM only read)
+  nobody is served until then, as before. The window, the log and the update say so. (used with the published
+  `hardened.5` on Debian 12 with LightDM, and on Ubuntu 24.04 with GDM and GNOME on Wayland, with two accounts)
 - The old version ends everything in its RustDesk terminal when it is updated. If `apt` runs there, the new package starts the
   same command once more outside of it before anything has changed. `dpkg -i` cannot do that, nor can `apt` without `apt-utils`:
   then nobody can connect until a restart. The viewer says so in every terminal that it opens on such a computer. (used on
@@ -491,7 +491,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   A dark monitor lights up when somebody connects. Without any monitor, one connector of the graphics card pretends to have one while a
   viewer is there. Two small processes read the picture from the kernel and type through it, each with one right of root and a short
   list of system calls, and only while their session is on display. A key brings the desktop back from an empty text console. (used with
-  GNOME 48 on Debian 13 in a virtual machine)
+  GNOME 48 on Debian 13, and most of it with GNOME 46 on Ubuntu 24.04, in virtual machines)
 - Wayland: several monitors, turned and scaled ones, one that is plugged in or pulled out during a session, also the last one, changing the
   resolution, files and folders by copy and paste in both directions. (used in the same way)
 - "Restart remote device" restarts at once, also when a program with an unsaved document holds the shutdown up. The service does it. If the
@@ -510,8 +510,10 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - **First, Wayland:** real graphics cards. Their buffers have layouts of their own, which the card itself has to turn into a picture
   (`libs/screen/src/gpu.rs`), in a process of its own. That has only been tried with a driver that computes on the processor. If it fails,
   the viewer and the log say which card, driver and format it was.
-- Wayland, not tried yet: GNOME 46 and 50, KDE and others. Changing the resolution is built for GNOME only.
+- Wayland, not tried yet: GNOME 50, KDE and others. Changing the resolution is built for GNOME only.
 - Wayland: letters that the keyboard layout of the desktop lacks are left out when they are typed. Copy and paste brings them over.
+- A viewer on GNOME with Wayland: at the first connection of all, GNOME asks whether RustDesk may have the shortcuts of the desktop, in front of
+  RustDesk's question for the password. What is typed then goes to GNOME. It remembers the answer.
 - Wayland: a monitor that is switched on while a viewer is connected, at the socket that pretends to have one, shows 1920x1080 until half a
   minute after the viewer has left.
 - At a login screen, on X11 and on Wayland, a terminal has only the rights of the account of the login screen, and files wait until somebody
@@ -630,16 +632,27 @@ paste in both directions, and receiving a folder and a file. Installing it over 
   the private files of the app.
 - *Private.* Recordings and logs are in the app's own folder, with "Save all to a folder" for the recordings. Typed text and tap
   positions are not logged. The stored settings are encrypted with a key of the Android key store and excluded from backups.
-- *Service.* The permanent notification names who is connected. The page shows the real state of the port and the reason when it is closed. Stop, a quick Start afterwards and the
+- *Files to and from a controlled phone.* A folder with a file of 1 GB, a name with umlauts and an empty file went to Download and
+  back with equal checksums, at about 70 MB per second. With the network gone for ten seconds in the middle, the copy went on where
+  it was. (used from Linux with Android 14, without the permission for all files, where the phone gives back only what RustDesk
+  itself has put there, and with 16)
+- *Service.* The permanent notification names who is connected. Where Android hides private content on the lock screen, it says only
+  that somebody is. A call can be answered from its notification while the screen is shared, which Android 15 and later prevent for
+  private ones. (both used on 16) The page shows the real state of the port and the reason when it is closed. Stop, a quick Start afterwards and the
   end of a session each finish on their own. If Android does not let the service start again, a notice says so.
 - *Video.* The codecs use the NEON instructions of the processor, which takes a third to a sixth of the work of before. How fast
   a phone is with them has not been measured.
 - *As viewer.* The clip of the phone goes to every open session, whenever it was copied.
 
-**Open: in an emulator and on a phone** sending files, swiping the app away, changing
-the network, Stop during a transfer, a call beside a second session, saving recordings, typing on Android 11 to 16,
-and files without the permission for all files. And the attacks: broken data sent to the exported entry, a window of another
+**Open: in an emulator and on a phone** sending files from a phone as the viewer, swiping the app away, changing
+from one network to another, Stop during a transfer, a call beside a second session, saving recordings, and typing on Android 11 to 16. And the attacks: broken data sent to the exported entry, a window of another
 app over a dangerous button, and twenty crashes of the entry in a row.
+
+**Open, seen in the emulator:**
+
+- A tap on the notification of a call opens the page "Connection". The question whether to accept is on "Share screen".
+- Android shows private content on the lock screen unless its owner turned that off. Then the permanent notification shows the
+  name and the address there, too.
 
 **Open, missing for an unattended phone:**
 
@@ -658,7 +671,6 @@ app over a dangerous button, and twenty crashes of the entry in a row.
 - When the screen got dim and bright again twice within five minutes, Android itself keeps it on for up to ten minutes, also
   after the session. (seen on 14, and read)
 - Not tried yet: a consent that is used only hours later, and crashes on another version than Android 14.
-- A call from an app in the background records silence, because the service lacks the type `microphone`.
 - The service holds the processor awake all the time, also without a connection.
 - An app with hostile controls can hold the main thread for about 12 seconds for one key on Android 11 and 12.
 - The app counts a touch that another program makes, such as Android's service for remote control, as two fingers

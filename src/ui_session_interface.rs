@@ -18,6 +18,7 @@ use hbb_common::{
     config::{Config, LocalConfig, PeerConfig},
     get_version_number, log,
     message_proto::*,
+    path_style::{self, PathStyle},
     rendezvous_proto::ConnType,
     tokio::{
         self,
@@ -355,14 +356,14 @@ impl SessionPermissionConfig {
     pub fn is_text_clipboard_required(&self) -> bool {
         *self.server_clipboard_enabled.read().unwrap()
             && *self.server_keyboard_enabled.read().unwrap()
-            && !self.lc.read().unwrap().disable_clipboard.v
+            && self.lc.read().unwrap().text_clipboard_allowed()
     }
 
     #[cfg(feature = "unix-file-copy-paste")]
     pub fn is_file_clipboard_required(&self) -> bool {
         *self.server_keyboard_enabled.read().unwrap()
             && *self.server_file_transfer_enabled.read().unwrap()
-            && self.lc.read().unwrap().enable_file_copy_paste.v
+            && self.lc.read().unwrap().file_clipboard_allowed()
     }
 }
 
@@ -626,14 +627,14 @@ impl<T: InvokeUiSession> Session<T> {
     pub fn is_text_clipboard_required(&self) -> bool {
         *self.server_clipboard_enabled.read().unwrap()
             && *self.server_keyboard_enabled.read().unwrap()
-            && !self.lc.read().unwrap().disable_clipboard.v
+            && self.lc.read().unwrap().text_clipboard_allowed()
     }
 
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
     pub fn is_file_clipboard_required(&self) -> bool {
         *self.server_keyboard_enabled.read().unwrap()
             && *self.server_file_transfer_enabled.read().unwrap()
-            && self.lc.read().unwrap().enable_file_copy_paste.v
+            && self.lc.read().unwrap().file_clipboard_allowed()
     }
 
     fn request_video_refresh(&self, request: ViewerVideoRefreshRequest) -> ResultType<()> {
@@ -946,6 +947,56 @@ impl<T: InvokeUiSession> Session<T> {
         } else {
             whoami::platform().to_string()
         }
+    }
+
+    fn path_style(&self, is_remote: bool) -> PathStyle {
+        if is_remote {
+            PathStyle::new(self.peer_platform() == crate::PLATFORM_WINDOWS)
+        } else {
+            PathStyle::LOCAL
+        }
+    }
+
+    /// Where the item at `source` goes when the user transfers it into `directory`. With
+    /// `is_remote` the item comes from the peer, which also chose its name.
+    pub fn transfer_destination(
+        &self,
+        source: &str,
+        directory: &str,
+        is_remote: bool,
+    ) -> ResultType<String> {
+        Ok(path_style::item_destination(
+            source,
+            self.path_style(is_remote),
+            directory,
+            self.path_style(!is_remote),
+        )?)
+    }
+
+    /// Where `nested`, a directory inside the transferred item at `source`, goes.
+    pub fn nested_transfer_destination(
+        &self,
+        source: &str,
+        nested: &str,
+        directory: &str,
+        is_remote: bool,
+    ) -> ResultType<String> {
+        Ok(path_style::nested_destination(
+            source,
+            nested,
+            self.path_style(is_remote),
+            directory,
+            self.path_style(!is_remote),
+        )?)
+    }
+
+    /// Checks the names of a transferred item's files against the system that will create them.
+    pub fn check_transferred_files(&self, files: &[FileEntry], is_remote: bool) -> ResultType<()> {
+        path_style::check_listed_files(
+            files,
+            self.path_style(is_remote),
+            self.path_style(!is_remote),
+        )
     }
 
     pub fn get_path_sep(&self, is_remote: bool) -> &'static str {

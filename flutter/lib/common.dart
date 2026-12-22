@@ -809,6 +809,8 @@ class OverlayDialogManager {
     _overlayKeyState = overlayKeyState;
   }
 
+  bool get hasOpenDialog => _dialogs.isNotEmpty;
+
   void dismissAll() {
     final dialogs = _dialogs.values.toList();
     _dialogs.clear();
@@ -2568,7 +2570,15 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
 // just dismisses). The embedded credential / trust-anchor strip is enforced separately (urlLinkToCmdArgs
 // + the Rust core). msgBox (the proven dialog primitive) renders OK+Cancel for a 'custom' type. Only deep
 // links reach this gate — the user-typed CLI is connected directly, ungated.
+//
+// An open dialog may be about to grant something, and msgBox would replace it under the finger of the
+// person. Another app or a web page chooses the moment of a link, so the link waits for a new tap.
 void confirmDeepLinkConnect(String id, VoidCallback onConfirm) {
+  if (gFFI.dialogManager.hasOpenDialog) {
+    showToast(translate(
+        'A link was ignored because a dialog is open. Close the dialog, then open the link again.'));
+    return;
+  }
   msgBox(
     gFFI.sessionId,
     'custom',
@@ -2576,9 +2586,29 @@ void confirmDeepLinkConnect(String id, VoidCallback onConfirm) {
     'Confirm connecting to "$id" requested by an external link.',
     '',
     gFFI.dialogManager,
-    onSubmit: onConfirm,
+    onSubmit: () async {
+      if (await mayGrantAfterTouch()) {
+        onConfirm();
+      } else {
+        confirmDeepLinkConnect(id, onConfirm);
+      }
+    },
     hasCancel: true,
   );
+}
+
+/// Whether the last touch may grant something, and otherwise says why not.
+///
+/// On Android 11 a window of another app can hide what a button means and let the touch through.
+/// Volume panels, toasts and screen filters look the same, so only a grant asks this. Nothing that
+/// takes access away and nothing in a viewer session may depend on it.
+Future<bool> mayGrantAfterTouch() async {
+  if (!isAndroid || await gFFI.invokeMethod('touch_was_covered') == false) {
+    return true;
+  }
+  showToast(translate(
+      'Another window covers a part of the screen. Close it or wait a moment, then tap again.'));
+  return false;
 }
 
 String? urlLinkToForwardUrl(Uri uri) {
@@ -2793,12 +2823,21 @@ connect(BuildContext context, String address,
     }
   } else {
     if (isFileTransfer) {
-      if (isAndroid) {
-        if (!await AndroidPermissionManager.check(kManageExternalStorage)) {
-          if (!await AndroidPermissionManager.request(kManageExternalStorage)) {
-            return;
-          }
-        }
+      if (isAndroid &&
+          !await AndroidPermissionManager.check(kManageExternalStorage) &&
+          !await AndroidPermissionManager.request(kManageExternalStorage)) {
+        msgBox(
+          gFFI.sessionId,
+          'custom',
+          'Storage access',
+          'File transfer needs access to all files on this phone. Open the setting again?',
+          '',
+          gFFI.dialogManager,
+          hasCancel: true,
+          onSubmit: () => connect(context, address,
+              isFileTransfer: true, password: password, connToken: connToken),
+        );
+        return;
       }
       if (isWeb) {
         Navigator.push(

@@ -27,10 +27,10 @@ pub const FLAGS_FD_UNIX_MODE: u32 = 0x08;
 
 // not actual format id, just a placeholder
 pub const FILEDESCRIPTOR_FORMAT_ID: i32 = 49334;
-pub const FILEDESCRIPTORW_FORMAT_NAME: &str = "FileGroupDescriptorW";
+pub const FILEDESCRIPTORW_FORMAT_NAME: &str = crate::exchange::FILE_GROUP_DESCRIPTOR_FORMAT;
 // not actual format id, just a placeholder
 pub const FILECONTENTS_FORMAT_ID: i32 = 49267;
-pub const FILECONTENTS_FORMAT_NAME: &str = "FileContents";
+pub const FILECONTENTS_FORMAT_NAME: &str = crate::exchange::FILE_CONTENTS_FORMAT;
 
 /// block size for fuse, align to our asynchronic request size over FileContentsRequest.
 pub(crate) const BLOCK_SIZE: u32 = 4 * 1024 * 1024;

@@ -17,9 +17,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.ClipboardManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
+import android.view.MotionEvent
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -92,6 +95,7 @@ class MainActivity : FlutterActivity() {
     private var clientSessionOwner: ClientSessionOwner? = null
     private var isActivityStopped = false
     private var permissionRequest: PermissionRequest? = null
+    private var coveredTouchTime: Long? = null
 
     // FlutterActivity.onCreate starts Dart in an engine that it creates itself, but not in this one.
     override fun provideFlutterEngine(context: Context): FlutterEngine? =
@@ -274,10 +278,30 @@ class MainActivity : FlutterActivity() {
             Log.e(logTag, "Failed to allocate an Android client session owner generation")
         }
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            window.setHideOverlayWindows(true)
+        }
         if (_rdClipboardManager == null) {
             _rdClipboardManager = RdClipboardManager(getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
             FFI.setClipboardManager(_rdClipboardManager!!)
         }
+    }
+
+    /**
+     * Only remembers a touch that a window of another app covered. Volume panels, toasts and screen
+     * filters do that too, so nothing but a grant may depend on it: see `mayGrantAfterTouch` in Dart.
+     * Android 11 cannot hide overlays as [onCreate] does from Android 12 on, so there a window over
+     * another part of this one counts too: it can hide what a button means.
+     */
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        var covered = MotionEvent.FLAG_WINDOW_IS_OBSCURED
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            covered = covered or MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED
+        }
+        if ((event.flags and covered) != 0) {
+            coveredTouchTime = SystemClock.elapsedRealtime()
+        }
+        return super.dispatchTouchEvent(event)
     }
 
     override fun onDestroy() {
@@ -398,7 +422,7 @@ class MainActivity : FlutterActivity() {
                         result.success(false)
                         return@setMethodCallHandler
                     }
-                    requestMediaProjection(serviceRuns = status != null)
+                    requestMediaProjection(serviceRuns = MainService.isRunning)
                     result.success(true)
                 }
                 "stop_service" -> {
@@ -406,9 +430,15 @@ class MainActivity : FlutterActivity() {
                     // A capture prompt from before Stop must not start the service again.
                     PermissionRequestTransparentActivity.dismissAll()
                     // The service is only ever started, never bound, so this ends it. onDestroy is
-                    // MainService's sole resource-teardown owner.
+                    // MainService's sole resource-teardown owner. Without a service this repeats
+                    // the cleanup of the last one, in case its listener has not ended.
                     try {
-                        result.success(stopService(Intent(this, MainService::class.java)))
+                        val stopped = stopService(Intent(this, MainService::class.java))
+                        if (!stopped) {
+                            MainService.finishEnding()
+                            MainService.publishRunning()
+                        }
+                        result.success(stopped)
                     } catch (e: RuntimeException) {
                         Log.e(logTag, "Failed to request MainService Stop", e)
                         result.error(
@@ -456,10 +486,7 @@ class MainActivity : FlutterActivity() {
                 }
                 "check_service" -> {
                     val status = MainService.currentStatus()
-                    Companion.flutterMethodChannel?.invokeMethod(
-                        "on_state_changed",
-                        mapOf("name" to "service", "value" to (status != null).toString())
-                    )
+                    MainService.publishRunning()
                     Companion.flutterMethodChannel?.invokeMethod(
                         "on_state_changed",
                         mapOf("name" to "input", "value" to InputService.isOpen.toString())
@@ -472,6 +499,11 @@ class MainActivity : FlutterActivity() {
                         )
                     )
                     result.success(true)
+                }
+                "touch_was_covered" -> {
+                    // A few seconds, so that a window which disappears right after the tap counts.
+                    val time = coveredTouchTime
+                    result.success(time != null && SystemClock.elapsedRealtime() - time < 3000)
                 }
                 "stop_input" -> {
                     InputService.ctx?.disableSelf()

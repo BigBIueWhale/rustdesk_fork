@@ -41,6 +41,7 @@ FileControllerRequests _controllerRequests({
   RemoveFileRequest? removeFile,
   RemoveEmptyDirectoriesRequest? removeEmptyDirectories,
   CreateDirectoryRequest? createDirectory,
+  CreateTransferredDirectoryRequest? createTransferredDirectory,
   RenameFileRequest? renameFile,
 }) =>
     FileControllerRequests(
@@ -55,6 +56,9 @@ FileControllerRequests _controllerRequests({
           (sessionId, actionId, path, isRemote) => Future<void>.value(),
       createDirectory: createDirectory ??
           (sessionId, actionId, path, isRemote) => Future<void>.value(),
+      createTransferredDirectory: createTransferredDirectory ??
+          (sessionId, actionId, path, nested, to, isRemote) =>
+              Future<void>.value(),
       renameFile: renameFile ??
           (sessionId, actionId, path, newName, isRemote) =>
               Future<void>.value(),
@@ -734,7 +738,7 @@ void main() {
     expect(calls[1], {
       'session': session,
       'path': '/source/two',
-      'to': '/destination/two',
+      'to': '/destination',
     });
   });
 

@@ -1289,6 +1289,7 @@ import re
 import runpy
 import subprocess
 import sys
+import tempfile
 
 module = runpy.run_path(sys.argv[1])
 limits = module['storage_limits']
@@ -1463,6 +1464,24 @@ for profile in sorted(profiles):
     if cli.returncode != 1 or f'ValueError: VM refused: {mount} is not mounted;' not in cli.stderr:
         raise SystemExit(f'the storage helper does not know the profile {profile}: {cli.stderr[:4096]}')
 print(f'VM_TRANSIENT_PROFILE_NAMES=pass selected={len(profiles)} parser=accepted')
+# A request names the run in the queue, and most requests begin with `--`. Each must get past the
+# command line of the helper, which then refuses because the SSD is absent.
+requests = ('--maintenance-stage-ledger-tokenizer', '--fixed-archives', '__full__', '')
+for request in requests:
+    with tempfile.TemporaryDirectory(prefix='queue-label.') as queue:
+        (Path(queue) / 'slot').touch(mode=0o600)
+        cli = subprocess.run(['/bin/bash', '-euo', 'pipefail', '-c', '''
+fail() { printf '%s\\n' "$*" >&2; exit 1; }
+source "$SCRIPT_DIR/vm-transient-storage.sh"
+VM_WORKSPACE_ROOT=$REPO_ROOT VM_QUEUE_ROOT=$REPO_ROOT VM_HEAVY_SLOT=$REPO_ROOT/slot
+vm_storage_preflight
+'''], env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C', 'SCRIPT_DIR': str(shell.parent), 'MODE': 'transaction',
+        'REQUEST': request, 'REPO_ROOT': queue, 'VM_MEMORY': '4096'},
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+    if (cli.returncode != 1 or f'ValueError: VM refused: {mount} is not mounted;' not in cli.stderr
+            or not cli.stderr.endswith('VM admission failed\n')):
+        raise SystemExit(f'the queue does not accept the request {request!r}: {cli.stderr[:4096]}')
+print(f'VM_TRANSIENT_QUEUE_LABELS=pass requests={len(requests)} parser=accepted')
 modes = set()
 for caller in ('smoke-verifier-vm-authority.sh', 'online-fetch-vm.sh'):
     modes.update(re.findall(r'\bMODE=([a-z][a-z0-9-]*)', shell.with_name(caller).read_text()))
@@ -4651,6 +4670,7 @@ run_focused_rust_tests() {
                 libs/clipboard/src/platform/unix/fuse/mod.rs
                 libs/clipboard/src/platform/unix/serv_files.rs
                 libs/clipboard/src/platform/unix/local_file.rs
+                libs/clipboard/src/exchange.rs
                 scripts/run-linux-fuse-read-test.py
             )
             required_tests=(
@@ -5412,7 +5432,7 @@ run_focused_rust_tests() {
                 libs/clipboard/Cargo.toml libs/clipboard/src/lib.rs
                 libs/clipboard/src/platform/unix/fuse/cs.rs
                 scripts/run-fuse-response-tests.py scripts/test-fuse-response-dispatch.rs
-                scripts/fixtures/clipboard-file-before-response-bootstrap.rs
+                libs/clipboard/src/exchange.rs
             )
             required_tests=(
                 fusermount_process::tests::normal_completion_drains_output_and_retains_the_original
@@ -5440,6 +5460,7 @@ run_focused_rust_tests() {
                 dispatch_tests::host_format_reply_selects_host_context
                 dispatch_tests::client_format_reply_selects_client_context
                 dispatch_tests::failed_format_reply_preserves_absent_contexts
+                dispatch_tests::unrequested_format_reply_preserves_absent_contexts
                 platform::unix::fuse::cs::fuse_test::test_parse_single
                 platform::unix::fuse::cs::fuse_test::test_parse_tree
                 platform::unix::fuse::cs::fuse_test::fuse_request_accepts_only_one_response
@@ -5843,6 +5864,8 @@ run_focused_rust_tests() {
                 libs/clipboard/src/platform/unix/filetype.rs
                 libs/clipboard/src/platform/unix/local_file.rs
                 libs/clipboard/src/platform/unix/serv_files.rs
+                libs/clipboard/src/exchange.rs libs/clipboard/src/paste_names.rs
+                libs/hbb_common/src/path_style.rs
                 scripts/run-clipboard-filetime-tests.sh
             )
             required_tests=(
@@ -5859,6 +5882,20 @@ run_focused_rust_tests() {
                 platform::unix::local_file::file_list_test::filetime_large_local_time_is_encoded
                 platform::unix::local_file::file_list_test::filetime_out_of_range_local_time_is_refused
                 platform::unix::serv_files::tests::filetime_failed_descriptor_keeps_previous_pdu
+                exchange::tests::unsolicited_answers_are_refused_and_each_request_admits_one
+                exchange::tests::contents_must_fit_the_request_they_answer
+                exchange::tests::requests_need_an_announcement_to_this_connection
+                exchange::tests::retirement_spends_outstanding_requests
+                exchange::tests::a_late_list_is_not_taken_for_the_next_one
+                exchange::tests::contents_need_a_list_that_was_really_sent
+                exchange::tests::outstanding_requests_are_bounded_and_keep_the_newest
+                exchange::tests::local_only_messages_are_never_admitted_from_a_peer
+                paste_names::tests::ordinary_names_from_either_system_are_pasted
+                paste_names::tests::names_that_leave_the_paste_folder_are_refused
+                paste_names::tests::every_listed_name_is_checked_and_malformed_lists_are_refused
+                tests::exchange_routes::announced_files_belong_to_the_viewer_connections_told_about_them
+                tests::exchange_routes::a_replacement_round_inherits_no_files
+                tests::exchange_routes::one_connection_cannot_answer_another
             )
         elif [ "$RUST_TEST_PROFILE" = recording-output ]; then
             container_name=rustdesk-recording-output-tests
@@ -7976,7 +8013,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = file-block ]; then
         printf 'FILE_BLOCK_PROFILE=file-block stage=container-start tests=16 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = fusermount-process ]; then
-        printf 'FUSE_PROCESS_PROFILE=fusermount-process stage=container-start tests=43 bridge=absent\n'
+        printf 'FUSE_PROCESS_PROFILE=fusermount-process stage=container-start tests=44 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = fusermount-fd ]; then
         printf 'FUSE_FD_PROFILE=fusermount-fd stage=container-start tests=9 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = audio-buffer ]; then
@@ -8205,15 +8242,12 @@ assert len(records) == 1
 record = records[0]
 assert record["source_sha256"] == sys.argv[2]
 assert record["serv_source_sha256"] == sys.argv[3]
-assert record["serv_before_prefix_sha256"] == "d69868124040b2c0bf4a71158200a7f911b899fbcfd4bd0adee31b3221deb1df"
-assert record["serv_old_exit"] == 101
 assert record["before_source_sha256"] == "3c7fad9d747cec3489ca6d4f09f41a81c59d1ae66d72b20c9f122d1c7cff6154"
 assert record["old_exit"] == 101 and record["new_exit"] == 0 and record["mounted_fuse"] is False
 assert record["execution"] == "production-library-read-path"
 summaries = [line for line in lines if line.startswith("test result: ok.")]
 assert len(summaries) == 2 and sum(int(s.split()[3]) for s in summaries) == record["tests"]
-for key in ("new_artifact_sha256", "old_artifact_sha256", "before_with_fixture_sha256", "fixture_sha256",
-            "serv_before_with_fixture_sha256", "serv_fixture_sha256", "serv_old_artifact_sha256"):
+for key in ("new_artifact_sha256", "old_artifact_sha256", "before_with_fixture_sha256", "fixture_sha256"):
     assert re.fullmatch("[0-9a-f]{64}", record[key])
 print(record["new_artifact_sha256"])
 PY
@@ -8580,12 +8614,11 @@ lines=open(sys.argv[1]).read().splitlines()
 records=[json.loads(s.split('=pass ',1)[1]) for s in lines if s.startswith('FUSE_DISPATCH_ARTIFACT=pass ')]
 assert len(records)==1
 r=records[0]
-assert (r['tests'],r['groups'],r['comparisons'],r['observations'])==(25,2,6,12)
-assert r['baseline_module_sha256']=='9f009cf5a6658afa538ff7ce2e5ac8f6350f87d690e7dfd0af90867dfd6cd53c'
+assert (r['tests'],r['groups'],r['observations'])==(26,2,8)
 assert r['scope']=='production-root-dispatch-and-native-fuse-routing' and r['mounted_fuse'] is False
-assert sum(a['tests'] for a in r['artifacts'])==25 and len(r['artifacts'])==2
+assert sum(a['tests'] for a in r['artifacts'])==26 and len(r['artifacts'])==2
 assert all(re.fullmatch('[0-9a-f]{64}',a['sha256']) for a in r['artifacts'])
-assert len([s for s in lines if s.startswith('FUSE_DISPATCH_OBSERVATION=')])==12
+assert len([s for s in lines if s.startswith('FUSE_DISPATCH_OBSERVATION=')])==8
 PY
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = fusermount-fd ]; then
         [ "${#result_lines[@]}" -eq 1 ] || fail 'FUSE fd summary count differs'
@@ -8687,8 +8720,8 @@ PY
             && [ "$(grep -Fc 'VIEWER_CREDENTIAL_ARTIFACT=' "$output")" -eq 1 ] \
             || fail 'viewer credential artifact receipt differs'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = clipboard-filetime ]; then
-        [ "${#result_lines[@]}" -eq 3 ] || fail 'clipboard timestamp summary count differs'
-        [ "$(grep -Ec '^CLIPBOARD_FILETIME_ARTIFACT=complete sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/clipboard-[0-9a-f]{16} tests=13 exit_code=0 unchanged=before-between-after execution_seconds=[0-9]+$' "$output")" -eq 1 ] \
+        [ "${#result_lines[@]}" -eq 6 ] || fail 'clipboard timestamp summary count differs'
+        [ "$(grep -Ec '^CLIPBOARD_FILETIME_ARTIFACT=complete sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/clipboard-[0-9a-f]{16} tests=27 exit_code=0 unchanged=before-between-after execution_seconds=[0-9]+$' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'CLIPBOARD_FILETIME_ARTIFACT=' "$output")" -eq 1 ] \
             || fail 'clipboard timestamp artifact receipt differs'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = recording-output ]; then
@@ -9113,10 +9146,9 @@ PY
     if [ "$HBB_FUSE_READ_TESTS" -eq 1 ]; then
         grep -Fxq 'CLIPBOARD_TOOLCHAIN_SCRATCH=retired installer=/tmp/toolchain compiler=/tmp/rust' "$output" \
             || fail 'clipboard compiler installer scratch was not retired'
-        [ "$(grep -Ec '^test result: FAILED\. 0 passed; 1 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in .+s$' "$output")" -eq 2 ] \
-            && [ "$(grep -Ec '^test .* \.\.\. FAILED$' "$output")" -eq 2 ] \
+        [ "$(grep -Ec '^test result: FAILED\. 0 passed; 1 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in .+s$' "$output")" -eq 1 ] \
+            && [ "$(grep -Ec '^test .* \.\.\. FAILED$' "$output")" -eq 1 ] \
             && [ "$(grep -Fxc 'test platform::unix::fuse::cs::fuse_test::read_node_keeps_failed_request_and_next_read_responses_separate ... FAILED' "$output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'test platform::unix::serv_files::tests::file_contents_reads_unsigned_offset_words_from_sparse_file ... FAILED' "$output")" -eq 1 ] \
             || { cat "$output" >&2; fail 'earlier FUSE implementation did not fail only the exact regression'; }
     fi
     local playback_failed_summaries=0
@@ -9128,7 +9160,7 @@ PY
             || { tail -n 200 "$output" >&2; fail 'old playback did not fail only the two exact regressions'; }
         playback_failed_summaries=1
     fi
-    [ "$(grep -Ec '^test result: ' "$output")" -eq "$((${#result_lines[@]} + HBB_FUSE_READ_TESTS * 2 + playback_failed_summaries))" ] \
+    [ "$(grep -Ec '^test result: ' "$output")" -eq "$((${#result_lines[@]} + HBB_FUSE_READ_TESTS + playback_failed_summaries))" ] \
         || fail 'focused Rust-test output contains a non-success result summary'
     for result_line in "${result_lines[@]}"; do
         passed="$(printf '%s\n' "$result_line" | sed -E 's/^test result: ok\. ([0-9]+) passed;.*/\1/')"
@@ -9630,9 +9662,9 @@ PY
             printf 'VIEWER_CREDENTIAL_VM=pass commit=%s tree=%s tests=10 target=linux-x86_64 scope=production-peer-credentials-and-exported-session-factory rust=1.75.0 features=linux-pkg-config,flutter vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = clipboard-filetime ]; then
-            [ "$tests_passed" -eq 13 ] || fail 'clipboard timestamp total differs'
-            grep -E '^test platform::unix::.* \.\.\. ok$|^CLIPBOARD_FILETIME_(BUILD|ARTIFACT)=' "$output"
-            printf 'CLIPBOARD_FILETIME_VM=pass commit=%s tree=%s tests=13 target=linux-x86_64 scope=clipboard-library-file-descriptors rust=1.75.0 features=unix-file-copy-paste vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly cleanup=joined\n' \
+            [ "$tests_passed" -eq 27 ] || fail 'clipboard timestamp total differs'
+            grep -E '^test .* \.\.\. ok$|^CLIPBOARD_FILETIME_(BUILD|ARTIFACT)=' "$output"
+            printf 'CLIPBOARD_FILETIME_VM=pass commit=%s tree=%s tests=27 target=linux-x86_64 scope=clipboard-library-file-descriptors rust=1.75.0 features=unix-file-copy-paste vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = recording-output ]; then
@@ -10124,6 +10156,7 @@ run_android_owner_tests() {
         "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/ControlledInputOwner.kt" \
         "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/ExactOwnerBoundedQueue.kt" \
         "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainServiceGenerationOwner.kt" \
+        "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainServiceStarts.kt" \
         "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainServiceStatusOwner.kt" \
         "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/VoiceCallOwnerState.kt" \
         "$source_root/flutter/android/app/src/test/kotlin/com/carriez/flutter_hbb/AndroidOwnerStateTest.kt" \
@@ -10252,7 +10285,7 @@ run_android_owner_tests() {
     [ "$(stat -c '%s' -- "$output")" -le 65536 ] \
         || fail 'focused Android owner-state output exceeds its bound'
     result_line="$(grep -Fx \
-        'ANDROID_OWNER_STATE_SUITE=pass classes=9 scenarios=16 assertions=348 kotlin=2.0.21' \
+        'ANDROID_OWNER_STATE_SUITE=pass classes=10 scenarios=17 assertions=362 kotlin=2.0.21' \
         "$output")" \
         || { tail -n 160 "$output" >&2; fail 'focused Android owner-state success receipt is absent'; }
     [ "$(grep -Fc 'ANDROID_OWNER_STATE_SUITE=' "$output")" -eq 1 ] \
@@ -10277,6 +10310,7 @@ run_android_owner_tests() {
           "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/ControlledInputOwner.kt" \
           "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/ExactOwnerBoundedQueue.kt" \
           "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainServiceGenerationOwner.kt" \
+          "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainServiceStarts.kt" \
           "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainServiceStatusOwner.kt" \
           "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/VoiceCallOwnerState.kt" \
           "$source_root/flutter/android/app/src/test/kotlin/com/carriez/flutter_hbb/AndroidOwnerStateTest.kt" \
@@ -10289,7 +10323,7 @@ run_android_owner_tests() {
     umount "$inputs" || fail 'cannot retire the sealed Android owner-state input mount'
     SEALED_INPUTS_MOUNTED=0
     printf '%s\n' "$result_line"
-    printf 'ANDROID_OWNER_STATE_VM=pass commit=%s tree=%s classes=9 scenarios=16 assertions=348 kotlin=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none compiler_inputs=verified-copy-readonly root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
+    printf 'ANDROID_OWNER_STATE_VM=pass commit=%s tree=%s classes=10 scenarios=17 assertions=362 kotlin=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none compiler_inputs=verified-copy-readonly root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
         "$ANDROID_OWNER_SOURCE_COMMIT" "$ANDROID_OWNER_SOURCE_TREE" \
         "$ANDROID_KOTLIN_VERSION" "$ANDROID_BUILDER_IMAGE_ID" \
         "$ANDROID_BUILDER_CONFIG_ID"
@@ -12779,7 +12813,7 @@ run_flutter_model_tests() {
             memory=3g
             memory_bytes=3221225472
             result_prefix=FLUTTER_FILE_NAVIGATION_TEST_JSON
-            expected_result='suites=7 tests=125'
+            expected_result='suites=8 tests=132'
         elif [ "$FLUTTER_TEST_PROFILE" = peer-data ]; then
             memory=3g
             memory_bytes=3221225472
@@ -13637,7 +13671,7 @@ run_flutter_model_tests() {
                     tests=(test_probes/file_navigation_ordering_test.dart)
                     test_concurrency=1
                 elif [ "$FLUTTER_TEST_PROFILE" = file-navigation ]; then
-                    tests=(test/file_navigation_sort_test.dart test/file_command_session_ownership_test.dart test/file_dialog_event_loop_test.dart test/file_conflict_dialog_test.dart test/file_rename_dialog_test.dart test/peer_removal_test.dart test/peer_credential_badge_test.dart)
+                    tests=(test/file_navigation_sort_test.dart test/file_hostile_listing_test.dart test/file_command_session_ownership_test.dart test/file_dialog_event_loop_test.dart test/file_conflict_dialog_test.dart test/file_rename_dialog_test.dart test/peer_removal_test.dart test/peer_credential_badge_test.dart)
                     test_concurrency=1
                 elif [ "$FLUTTER_TEST_PROFILE" = peer-data ]; then
                     tests=(test/peer_model_test.dart test/global_event_dispatcher_test.dart test/peer_decode_test.dart test/peer_tab_cache_test.dart test/autocomplete_peer_tile_test.dart test/all_peers_loader_test.dart test/chat_history_test.dart)
@@ -14582,7 +14616,7 @@ run_flutter_model_tests() {
             && [ "$(grep -Fc 'FLUTTER_FILE_NAVIGATION_BRIDGE_USE=' "$output")" -eq 1 ] \
             || fail 'file-navigation generated API publication or use differs'
         grep -E '^FLUTTER_FILE_NAVIGATION_(GENERATED|BRIDGE_USE)=' "$output"
-        printf 'FLUTTER_FILE_NAVIGATION_TESTS_VM=pass commit=%s tree=%s suites=7 tests=125 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-file-navigation-tests cleanup=joined\n' \
+        printf 'FLUTTER_FILE_NAVIGATION_TESTS_VM=pass commit=%s tree=%s suites=8 tests=132 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-file-navigation-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
             "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"

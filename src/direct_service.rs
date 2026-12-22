@@ -988,16 +988,14 @@ pub async fn start_direct_only(
     }
 }
 
-type DirectConnectionTaskResult = (std::net::SocketAddr, ResultType<()>);
+type DirectConnectionTaskResult = ResultType<()>;
 
 fn report_direct_connection_task(
     completed: Result<DirectConnectionTaskResult, tokio::task::JoinError>,
 ) {
     match completed {
-        Ok((_addr, Ok(()))) => {}
-        Ok((addr, Err(error))) => {
-            log::debug!("direct connection from {addr} ended before session completion: {error:?}")
-        }
+        // Strangers cause these at will, and the log is a file. `note_security_event` counts them.
+        Ok(_ended) => {}
         Err(error) => log::error!("owned direct-connection task failed: {error}"),
     }
 }
@@ -1385,7 +1383,7 @@ async fn direct_server(
                             android_generation,
                             connection_cancellation.clone(),
                         );
-                        connection_tasks.spawn(async move { (addr, connection.await) });
+                        connection_tasks.spawn(connection);
                     });
                 }
                 Ok(Err(e)) => {
@@ -1466,13 +1464,10 @@ mod accept_policy_tests {
 #[cfg(test)]
 mod direct_connection_task_tests {
     use super::{drain_direct_connection_tasks, DirectConnectionTaskResult};
-    use hbb_common::{tokio, tokio_util::sync::CancellationToken, ResultType};
-    use std::{
-        net::{Ipv4Addr, SocketAddr, SocketAddrV4},
-        sync::{
-            atomic::{AtomicUsize, Ordering},
-            Arc,
-        },
+    use hbb_common::{tokio, tokio_util::sync::CancellationToken};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
     };
 
     #[tokio::test]
@@ -1485,16 +1480,13 @@ mod direct_connection_task_tests {
         let completed = Arc::new(AtomicUsize::new(0));
         let mut tasks = tokio::task::JoinSet::<DirectConnectionTaskResult>::new();
 
-        for port in [41001, 41002] {
+        for _ in 0..2 {
             let task_cancellation = listener_cancellation.child_token();
             let task_completed = Arc::clone(&completed);
             tasks.spawn(async move {
                 task_cancellation.cancelled().await;
                 task_completed.fetch_add(1, Ordering::AcqRel);
-                (
-                    SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)),
-                    Ok(()) as ResultType<()>,
-                )
+                Ok(())
             });
         }
 

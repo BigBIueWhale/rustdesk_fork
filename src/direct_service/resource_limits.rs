@@ -1,4 +1,4 @@
-use hbb_common::libc;
+use hbb_common::{libc, log};
 use std::io;
 
 /// Enough for `Room` at its full size and for the sessions beside it.

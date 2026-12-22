@@ -12817,12 +12817,13 @@ sandbox implementation and checker-repair history remain in Git.
     reports a password change one lease after storing it. Other local accounts are refused before they
     occupy the credential budget.
   - *Strangers* (`src/direct_service/prekey_admission.rs`). Nobody is refused for lack of room before the
-    password. The oldest connection of the source that takes the most gives way. There are up to 2,048 places
-    for connections that have said nothing, 2,048 for those that wait for their answer and 4,096 for those that
-    have to prove the password, and fewer if the process gets fewer than 16,384 file descriptors. The answers
-    are limited to 2,000 per second, and the sources take turns. Until its first message a connection costs a
-    socket and a task of a few kilobytes. The former 256 slots could be filled by 17 addresses, and the owner
-    was refused then.
+    password. There are up to 2,048 places for connections that have said nothing, 2,048 for those that wait
+    for their answer and 4,096 for those that have to prove the password, and fewer if the process gets fewer
+    than 16,384 file descriptors. In the first and the last group the oldest connection of the source that
+    takes the most gives way. The answers come at 1,024 per second, or fewer so that each viewer has four
+    seconds for its proof. The source whose last answer is the longest ago comes first, and the last in line
+    gives way. Until its first message a connection costs a socket and a task of a few kilobytes. The former
+    256 slots could be filled by 17 addresses, and the owner was refused then.
   - *Accept loop.* It empties the kernel's queue, now 4,096 long, without pauses. Only a lack of resources and a
     listener that fails for good make it wait, at most 0.8 seconds. A connection that ends before the password is
     reset, so that the kernel keeps nothing of it. The server raises its soft limit of file descriptors within

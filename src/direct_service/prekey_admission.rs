@@ -1,22 +1,22 @@
 //! Room for connections that have not proved the password yet (R-T1(b)).
 //!
 //! Nothing distinguishes the owner from a stranger before the password is proved, so nobody is
-//! refused for lack of room. When a stage is full, one connection gives way: the oldest one of the
-//! source that takes the most. A source that has nothing there therefore always gets in, and it
-//! stays as long as the sources are no more than the places, or until as many newer ones have come.
+//! refused for lack of room. When a stage is full, one connection gives way. A connection passes
+//! three stages, each with room of its own, so that what costs a stranger little cannot push out
+//! what costs more:
 //!
-//! A connection passes three stages, each with room of its own, so that what costs a stranger little
-//! cannot push out what costs more:
-//!
-//! 1. `Silent`: it has not sent its first message. It costs a socket and a small task.
-//! 2. `Queued`: it has greeted and waits for its turn. The answer costs a scalar multiplication, so
-//!    the turns are limited to `TURNS_PER_SECOND`. The sources take them in rounds: the first
-//!    connection of every source comes before the second one of any.
-//! 3. `Answered`: it has to prove the password now. Checking the proof costs the same again, and
+//! 1. Silent: it has not sent its first message. It costs a socket and a small task.
+//! 2. In line: it has greeted. The answer costs a scalar multiplication, so the turns come at a
+//!    limited rate. First comes whoever's source had its last turn the longest ago. The last in line
+//!    gives way.
+//! 3. Answered: it has to prove the password now. Checking the proof costs the same again, and
 //!    cannot happen more often than there were turns.
 //!
-//! A flood of greetings can thus delay the owner by one round, which is at most the room of stage 2
-//! divided by the rate, and a source that has just had its turn waits behind one that has not.
+//! In the first and the last stage the oldest connection of the source that has the most gives way.
+//! A source with only one keeps it as long as the sources are no more than the places.
+//!
+//! In line, an address of a flood goes to the end after its turn, and the owner was not there before,
+//! or longer ago. So each address is ahead of him at most once. A thousand of them take a second.
 
 use hbb_common::tokio::{
     self,
@@ -30,18 +30,19 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-/// Two scalar multiplications for each turn take about a quarter of a millisecond of one core.
-const TURNS_PER_SECOND: u32 = 2_000;
+/// A viewer has at least this long for its proof, however many greet: the turns are no more than
+/// what the last stage can hold for so long. A round trip of 600 ms that loses a packet takes 2.4.
+const PROOF_SECONDS: usize = 4;
 /// So many turns may come at once. The timer of the runtime is not finer than a millisecond.
 const TURN_BURST: Duration = Duration::from_millis(16);
+/// A source is remembered for so many turns, which is half a minute at the full rate.
+const REMEMBERED_TURNS: u64 = 1 << 15;
 
 /// How many connections each stage holds.
 #[derive(Clone, Copy, Debug)]
 pub struct Room {
     silent: usize,
-    queued: usize,
-    /// The turns fill this stage at their own rate, so a viewer has at least `answered /
-    /// TURNS_PER_SECOND` seconds for its proof. That has to cover the round trip of a slow phone.
+    in_line: usize,
     answered: usize,
 }
 
@@ -51,9 +52,15 @@ impl Room {
         let places = (descriptors / 4 * 3).min(8192);
         Self {
             silent: places / 4,
-            queued: places / 4,
+            in_line: places / 4,
             answered: places / 2,
         }
+    }
+
+    /// Two scalar multiplications for each turn take about a quarter of a millisecond of one core,
+    /// so the full rate of 1024 in a second takes a quarter of a core.
+    fn time_for_a_turn(&self) -> Duration {
+        Duration::from_secs(PROOF_SECONDS as u64) / self.answered.max(1) as u32
     }
 }
 
@@ -62,77 +69,59 @@ impl Room {
 /// one source.
 fn source_of(address: IpAddr) -> IpAddr {
     match address.to_canonical() {
-        IpAddr::V4(host) if host.is_loopback() => Ipv4Addr::LOCALHOST.into(),
-        IpAddr::V4(host) => host.into(),
-        IpAddr::V6(host) if host.is_loopback() => Ipv4Addr::LOCALHOST.into(),
+        host if host.is_loopback() => Ipv4Addr::LOCALHOST.into(),
         IpAddr::V6(host) => Ipv6Addr::from(u128::from(host) >> 64 << 64).into(),
+        host => host,
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Stage {
-    Silent,
-    Queued,
-    Answered,
-}
+/// Tells a connection in line that it is its turn. If this is dropped, the connection gives way.
+type Notice = oneshot::Sender<()>;
 
-/// The most sources that `next_round` remembers. A longer round ends early.
-const MOST_SOURCES: usize = 1 << 15;
-
-struct Place {
-    /// In `Queued` a message says that it is this connection's turn. Without one, the end of this
-    /// says that the connection has to give way.
-    notice: oneshot::Sender<()>,
-    /// The round in which it may have its turn. Only `Queued` uses this.
-    round: u64,
-}
-
-/// The connections of one stage. Each is known by its source and its age.
+/// The connections of the first or the last stage. Each is known by its source and its age.
 #[derive(Default)]
 struct Crowd {
-    sources: HashMap<IpAddr, BTreeMap<u64, Place>>,
+    sources: HashMap<IpAddr, BTreeMap<u64, Notice>>,
     /// The sources by the number of their connections, and then by the age of the oldest one.
     order: BTreeSet<(usize, Reverse<u64>, IpAddr)>,
     len: usize,
 }
 
 impl Crowd {
-    fn insert(&mut self, source: IpAddr, age: u64, place: Place) {
-        self.change(source, |places| places.insert(age, place));
+    /// Returns the source of the connection that had to give way.
+    fn enter(&mut self, source: IpAddr, age: u64, notice: Notice, room: usize) -> Option<IpAddr> {
+        self.change(source, |ages| ages.insert(age, notice));
         self.len += 1;
+        if self.len <= room {
+            return None;
+        }
+        // While the sources are fewer than the connections, this source has more than one.
+        let (_, Reverse(oldest), heaviest) = *self.order.last()?;
+        self.leave(heaviest, oldest);
+        Some(heaviest)
     }
 
-    fn remove(&mut self, source: IpAddr, age: u64) -> Option<Place> {
-        let place = self.change(source, |places| places.remove(&age))?;
-        self.len -= 1;
-        Some(place)
-    }
-
-    /// The oldest connection of the source that has the most. While the sources are fewer than the
-    /// connections, that source has more than one.
-    fn first_to_go(&self) -> Option<(IpAddr, u64)> {
-        let (_, Reverse(age), source) = self.order.last()?;
-        Some((*source, *age))
+    fn leave(&mut self, source: IpAddr, age: u64) {
+        if self.change(source, |ages| ages.remove(&age)).is_some() {
+            self.len -= 1;
+        }
     }
 
     fn change<T>(
         &mut self,
         source: IpAddr,
-        change: impl FnOnce(&mut BTreeMap<u64, Place>) -> T,
+        change: impl FnOnce(&mut BTreeMap<u64, Notice>) -> T,
     ) -> T {
-        fn position(
-            source: IpAddr,
-            places: &BTreeMap<u64, Place>,
-        ) -> Option<(usize, Reverse<u64>, IpAddr)> {
-            let (oldest, _) = places.first_key_value()?;
-            Some((places.len(), Reverse(*oldest), source))
-        }
-        let places = self.sources.entry(source).or_default();
-        if let Some(before) = position(source, places) {
+        let position = |ages: &BTreeMap<u64, Notice>| {
+            let (oldest, _) = ages.first_key_value()?;
+            Some((ages.len(), Reverse(*oldest), source))
+        };
+        let ages = self.sources.entry(source).or_default();
+        if let Some(before) = position(ages) {
             self.order.remove(&before);
         }
-        let changed = change(places);
-        match position(source, places) {
+        let changed = change(ages);
+        match position(ages) {
             Some(after) => {
                 self.order.insert(after);
             }
@@ -144,89 +133,106 @@ impl Crowd {
     }
 }
 
+/// The place of a connection in line: the last turn of its source when it came, and its age.
+type Rank = (u64, u64);
+
+#[derive(Default)]
+struct Visitor {
+    /// 0 if the source had none, or none that is remembered.
+    last_turn: u64,
+    waiting: usize,
+}
+
+#[derive(Default)]
+struct Line {
+    waiting: BTreeMap<Rank, (IpAddr, Notice)>,
+    /// The sources that wait or had one of the last turns.
+    visitors: HashMap<IpAddr, Visitor>,
+    /// The number of turns that were given.
+    turn: u64,
+}
+
+impl Line {
+    /// Returns the rank of the new connection, and the source of the one that had to give way.
+    fn enter(
+        &mut self,
+        source: IpAddr,
+        age: u64,
+        notice: Notice,
+        room: usize,
+    ) -> (Rank, Option<IpAddr>) {
+        let visitor = self.visitors.entry(source).or_default();
+        // While one of a source waits, its others stand behind every source that had a turn by now.
+        let after = if visitor.waiting == 0 {
+            visitor.last_turn
+        } else {
+            self.turn + 1
+        };
+        visitor.waiting += 1;
+        let rank = (after, age);
+        self.waiting.insert(rank, (source, notice));
+        let mut displaced = None;
+        if self.waiting.len() > room {
+            if let Some((last, (source, _))) = self.waiting.last_key_value() {
+                let last = *last;
+                displaced = Some(*source);
+                self.leave(last);
+            }
+        }
+        (rank, displaced)
+    }
+
+    /// Whoever leaves without a turn owes nothing. Somebody behind the same router could otherwise
+    /// send the owner's address to the end by coming and going.
+    fn leave(&mut self, rank: Rank) -> Option<(IpAddr, Notice)> {
+        let (source, notice) = self.waiting.remove(&rank)?;
+        if let Some(visitor) = self.visitors.get_mut(&source) {
+            visitor.waiting -= 1;
+            if visitor.waiting == 0 && visitor.last_turn == 0 {
+                self.visitors.remove(&source);
+            }
+        }
+        Some((source, notice))
+    }
+
+    /// Gives the next connection its turn. Returns false if none waits.
+    fn serve(&mut self) -> bool {
+        while let Some((&next, _)) = self.waiting.first_key_value() {
+            let Some((source, notice)) = self.leave(next) else {
+                return false;
+            };
+            if notice.send(()).is_err() {
+                continue;
+            }
+            self.turn += 1;
+            self.visitors.entry(source).or_default().last_turn = self.turn;
+            if self.visitors.len() > 2 * REMEMBERED_TURNS as usize {
+                // Whoever is forgotten comes first, as he would for being the longest ago.
+                let turn = self.turn;
+                self.visitors.retain(|_, visitor| {
+                    visitor.waiting > 0 || visitor.last_turn + REMEMBERED_TURNS > turn
+                });
+            }
+            return true;
+        }
+        false
+    }
+}
+
 #[derive(Default)]
 struct State {
     newest: u64,
     silent: Crowd,
-    queued: Crowd,
+    line: Line,
     answered: Crowd,
-    /// The connections of `queued` in the order of their turns: by round, and then by age.
-    turns: BTreeMap<(u64, u64), IpAddr>,
-    /// The round of the last turn, and for each source the first round in which it may take another.
-    round: u64,
-    next_round: HashMap<IpAddr, u64>,
 }
 
-impl State {
-    fn crowd(&mut self, stage: Stage) -> &mut Crowd {
-        match stage {
-            Stage::Silent => &mut self.silent,
-            Stage::Queued => &mut self.queued,
-            Stage::Answered => &mut self.answered,
-        }
-    }
-
-    /// Returns the age of the new connection, and the source of the one that had to give way.
-    fn enter(
-        &mut self,
-        stage: Stage,
-        source: IpAddr,
-        notice: oneshot::Sender<()>,
-        room: usize,
-    ) -> (u64, Option<IpAddr>) {
-        self.newest += 1;
-        let age = self.newest;
-        let mut round = 0;
-        if stage == Stage::Queued {
-            // A round that a source does not use is not given back. It would otherwise come first by
-            // asking and leaving.
-            let next = self.next_round.entry(source).or_default();
-            round = self.round.max(*next);
-            *next = round + 1;
-            self.turns.insert((round, age), source);
-            if self.next_round.len() > MOST_SOURCES {
-                self.begin_round(self.round + 1);
-            }
-        }
-        let crowd = self.crowd(stage);
-        crowd.insert(source, age, Place { notice, round });
-        let mut displaced = None;
-        if crowd.len > room {
-            if let Some((source, age)) = crowd.first_to_go() {
-                self.leave(stage, source, age);
-                displaced = Some(source);
-            }
-        }
-        (age, displaced)
-    }
-
-    fn leave(&mut self, stage: Stage, source: IpAddr, age: u64) {
-        let place = self.crowd(stage).remove(source, age);
-        if let (Stage::Queued, Some(place)) = (stage, place) {
-            self.turns.remove(&(place.round, age));
-        }
-    }
-
-    /// Gives the next connection its turn. Returns false if none waits.
-    fn grant(&mut self) -> bool {
-        while let Some(((round, age), source)) = self.turns.pop_first() {
-            if round > self.round {
-                self.begin_round(round);
-            }
-            let place = self.queued.remove(source, age);
-            if place.map_or(false, |place| place.notice.send(()).is_ok()) {
-                return true;
-            }
-        }
-        // Nobody waits, so nobody has to stand behind anybody.
-        self.next_round.clear();
-        false
-    }
-
-    fn begin_round(&mut self, round: u64) {
-        self.round = round;
-        self.next_round.retain(|_, next| *next > round);
-    }
+/// Where a connection stands, and what is needed to find it there.
+#[derive(Clone, Copy)]
+enum Place {
+    Silent(u64),
+    InLine(Rank),
+    Answered(u64),
 }
 
 /// All connections that have not proved the password.
@@ -262,19 +268,22 @@ impl Strangers {
         let mut stranger = Stranger {
             all: Arc::clone(self),
             source,
-            place: None,
+            held: None,
         };
-        stranger.enter(Stage::Silent);
+        stranger.enter(|state, age, notice, room| {
+            let displaced = state.silent.enter(source, age, notice, room.silent);
+            (Place::Silent(age), displaced)
+        });
         stranger
     }
 
     /// Hands out the turns until it is dropped.
     pub async fn grant_turns(&self) {
-        let cost = Duration::from_secs(1) / TURNS_PER_SECOND;
+        let cost = self.room.time_for_a_turn();
         let mut spent_until = Instant::now();
         loop {
             let greeted = self.greeted.notified();
-            if !self.state.lock().unwrap().grant() {
+            if !self.state.lock().unwrap().line.serve() {
                 greeted.await;
                 continue;
             }
@@ -289,13 +298,12 @@ impl Strangers {
     #[cfg(test)]
     pub(crate) fn count(&self) -> usize {
         let state = self.state.lock().unwrap();
-        state.silent.len + state.queued.len + state.answered.len
+        state.silent.len + state.line.waiting.len() + state.answered.len
     }
 }
 
 struct Held {
-    stage: Stage,
-    age: u64,
+    place: Place,
     notice: oneshot::Receiver<()>,
 }
 
@@ -303,38 +311,47 @@ struct Held {
 pub struct Stranger {
     all: Arc<Strangers>,
     source: IpAddr,
-    place: Option<Held>,
+    held: Option<Held>,
 }
 
 impl Stranger {
-    /// Does `work` while the connection may stay. Returns `None` if it had to give way.
+    /// Does `work` while the connection may stay. Returns `None` if it had to give way before that
+    /// was done.
     pub async fn unless_displaced<T>(
         &mut self,
         work: impl std::future::Future<Output = T>,
     ) -> Option<T> {
-        let place = self.place.as_mut()?;
+        let held = self.held.as_mut()?;
         tokio::select! {
             biased;
-            _ = &mut place.notice => None,
             done = work => Some(done),
+            _ = &mut held.notice => None,
         }
     }
 
-    /// Waits until the connection may be answered. Returns false if it had to give way.
+    /// Waits in line until the connection may be answered. Returns false if it had to give way.
     pub async fn turn(&mut self) -> bool {
-        self.enter(Stage::Queued);
+        let source = self.source;
+        self.enter(|state, age, notice, room| {
+            let (rank, displaced) = state.line.enter(source, age, notice, room.in_line);
+            (Place::InLine(rank), displaced)
+        });
         self.all.greeted.notify_one();
-        let granted = match self.place.as_mut() {
-            Some(place) => (&mut place.notice).await.is_ok(),
+        let granted = match self.held.as_mut() {
+            Some(held) => (&mut held.notice).await.is_ok(),
             None => false,
         };
-        self.place = None;
+        self.leave();
         granted
     }
 
     /// The connection gets its answer now and has to prove the password.
     pub fn answered(&mut self) {
-        self.enter(Stage::Answered);
+        let source = self.source;
+        self.enter(|state, age, notice, room| {
+            let displaced = state.answered.enter(source, age, notice, room.answered);
+            (Place::Answered(age), displaced)
+        });
     }
 
     /// The proof is here. The connection no longer has to give way.
@@ -342,27 +359,35 @@ impl Stranger {
         self.leave();
     }
 
-    fn enter(&mut self, stage: Stage) {
+    fn enter(
+        &mut self,
+        stage: impl FnOnce(&mut State, u64, Notice, &Room) -> (Place, Option<IpAddr>),
+    ) {
         self.leave();
         let (sender, notice) = oneshot::channel();
-        let room = match stage {
-            Stage::Silent => self.all.room.silent,
-            Stage::Queued => self.all.room.queued,
-            Stage::Answered => self.all.room.answered,
-        };
         let mut state = self.all.state.lock().unwrap();
-        let (age, displaced) = state.enter(stage, self.source, sender, room);
+        state.newest += 1;
+        let age = state.newest;
+        let (place, displaced) = stage(&mut state, age, sender, &self.all.room);
         drop(state);
-        self.place = Some(Held { stage, age, notice });
+        self.held = Some(Held { place, notice });
         if let Some(source) = displaced {
             crate::server::note_security_event(crate::server::SecurityEvent::Shed, source);
         }
     }
 
+    /// This also finds a place that is already gone, because the connection gave way or had its turn.
     fn leave(&mut self) {
-        if let Some(Held { stage, age, .. }) = self.place.take() {
-            let mut state = self.all.state.lock().unwrap();
-            state.leave(stage, self.source, age);
+        let Some(Held { place, .. }) = self.held.take() else {
+            return;
+        };
+        let mut state = self.all.state.lock().unwrap();
+        match place {
+            Place::Silent(age) => state.silent.leave(self.source, age),
+            Place::InLine(rank) => {
+                state.line.leave(rank);
+            }
+            Place::Answered(age) => state.answered.leave(self.source, age),
         }
     }
 }
@@ -384,7 +409,7 @@ mod tests {
 
     const ROOM: Room = Room {
         silent: 8,
-        queued: 8,
+        in_line: 8,
         answered: 8,
     };
 
@@ -393,12 +418,8 @@ mod tests {
     }
 
     fn gave_way(stranger: &mut Stranger) -> bool {
-        let nothing = std::future::ready(());
-        stranger
-            .unless_displaced(nothing)
-            .now_or_never()
-            .unwrap()
-            .is_none()
+        let nothing = std::future::pending::<()>();
+        stranger.unless_displaced(nothing).now_or_never().is_some()
     }
 
     #[test]
@@ -455,68 +476,119 @@ mod tests {
         assert!(state.silent.sources.is_empty() && state.silent.order.is_empty());
     }
 
-    /// The sources in the order in which their connections get a turn.
+    #[test]
+    fn what_has_arrived_counts_although_the_connection_had_to_give_way() {
+        let all = Strangers::new(ROOM);
+        let mut early = all.admit(source(1));
+        let _flood: Vec<_> = (2..20).map(|n| all.admit(source(n))).collect();
+        assert!(gave_way(&mut early));
+        let arrived = early.unless_displaced(std::future::ready(7));
+        assert_eq!(arrived.now_or_never(), Some(Some(7)));
+    }
+
+    /// Stands in line without waiting for the turn.
+    fn greet(all: &Arc<Strangers>, index: u32) -> (u32, Stranger) {
+        let mut stranger = all.admit(source(index));
+        let turn = stranger.turn().now_or_never();
+        assert!(matches!(turn, None | Some(false)));
+        (index, stranger)
+    }
+
+    fn still_waits(stranger: &mut Stranger) -> bool {
+        let held = stranger.held.as_mut();
+        held.map_or(false, |held| {
+            held.notice.try_recv() == Err(oneshot::error::TryRecvError::Empty)
+        })
+    }
+
+    fn serve(all: &Arc<Strangers>) -> bool {
+        all.state.lock().unwrap().line.serve()
+    }
+
+    /// Whose connections get a turn, in this order, until none waits.
     fn turns(all: &Arc<Strangers>, waiting: &mut Vec<(u32, Stranger)>) -> Vec<u32> {
         let mut order = Vec::new();
-        while all.state.lock().unwrap().grant() {
-            let granted = waiting
+        while serve(all) {
+            let served = waiting
                 .iter_mut()
                 .position(|(_, stranger)| {
-                    let place = stranger.place.as_mut().unwrap();
-                    place.notice.try_recv().is_ok()
+                    let held = stranger.held.as_mut();
+                    held.map_or(false, |held| held.notice.try_recv().is_ok())
                 })
                 .unwrap();
-            order.push(waiting.remove(granted).0);
+            order.push(waiting.remove(served).0);
         }
         order
     }
 
-    fn greet(all: &Arc<Strangers>, index: u32) -> (u32, Stranger) {
-        let mut stranger = all.admit(source(index));
-        stranger.enter(Stage::Queued);
-        (index, stranger)
-    }
-
     #[test]
-    fn every_source_has_a_turn_before_any_has_a_second_one() {
+    fn whoever_had_no_turn_for_the_longest_time_comes_first() {
         let all = Strangers::new(ROOM);
         let mut waiting: Vec<_> = [1, 1, 1, 2, 2, 3].map(|n| greet(&all, n)).into();
-        assert_eq!(turns(&all, &mut waiting), [1, 2, 3, 1, 2, 1]);
-
-        // The first source has just had a turn when the owner comes, and asks again before him.
-        let mut waiting = vec![greet(&all, 1), greet(&all, 2)];
-        assert!(all.state.lock().unwrap().grant());
-        waiting.remove(0);
-        waiting.push(greet(&all, 1));
-        drop(greet(&all, 1));
-        waiting.push(greet(&all, 9));
-        assert_eq!(turns(&all, &mut waiting), [2, 9, 1]);
-        assert!(all.state.lock().unwrap().next_round.is_empty());
+        assert_eq!(turns(&all, &mut waiting), [1, 2, 3, 1, 1, 2]);
+        let mut waiting: Vec<_> = [2, 1, 3, 9, 9].map(|n| greet(&all, n)).into();
+        assert_eq!(turns(&all, &mut waiting), [9, 3, 1, 2, 9]);
     }
 
     #[test]
-    fn a_full_queue_takes_a_source_that_has_nothing_in_it() {
+    fn the_owner_is_ahead_of_more_addresses_than_there_are_places() {
+        const ADDRESSES: u32 = 100;
         let all = Strangers::new(ROOM);
-        let mut waiting: Vec<_> = (0..40).map(|n| greet(&all, n % 4)).collect();
-        waiting.push(greet(&all, 9));
-        waiting.extend((0..40).map(|n| greet(&all, n % 4)));
-        waiting.retain_mut(|(_, stranger)| {
-            let place = stranger.place.as_mut().unwrap();
-            !matches!(
-                place.notice.try_recv(),
-                Err(oneshot::error::TryRecvError::Closed)
-            )
-        });
-        assert_eq!(waiting.len(), 8);
-        assert!(turns(&all, &mut waiting)[..5].contains(&9));
+        let mut flood = Vec::new();
+        let mut greet_all = |flood: &mut Vec<_>| {
+            for n in 0..ADDRESSES {
+                flood.push(greet(&all, n));
+                flood.push(greet(&all, n));
+            }
+            flood.retain_mut(|(_, stranger)| still_waits(stranger));
+        };
+        for _ in 0..2 * ADDRESSES {
+            greet_all(&mut flood);
+            assert!(serve(&all));
+        }
+        // He has never been here, or not for as many turns as there are addresses.
+        for _ in 0..2 {
+            let (_, mut owner) = greet(&all, 1000);
+            greet_all(&mut flood);
+            assert!(serve(&all));
+            assert!(owner.held.as_mut().unwrap().notice.try_recv().is_ok());
+            for _ in 0..ADDRESSES {
+                greet_all(&mut flood);
+                assert!(serve(&all));
+            }
+        }
+        assert_eq!(all.state.lock().unwrap().line.waiting.len(), 7);
     }
 
     #[test]
-    fn a_long_round_forgets_no_more_than_it_must() {
+    fn coming_and_going_sends_nobody_at_the_same_address_to_the_end() {
         let all = Strangers::new(ROOM);
-        for n in 0..3 * MOST_SOURCES as u32 {
-            drop(greet(&all, n));
-            assert!(all.state.lock().unwrap().next_round.len() <= MOST_SOURCES + 1);
+        for n in 1..=5 {
+            let _stranger = greet(&all, n);
+            assert!(serve(&all));
+        }
+        for _ in 0..1000 {
+            drop(greet(&all, 1));
+            drop(greet(&all, 7));
+        }
+        let mut waiting: Vec<_> = [2, 3, 1].map(|n| greet(&all, n)).into();
+        assert_eq!(turns(&all, &mut waiting), [1, 2, 3]);
+        let state = all.state.lock().unwrap();
+        assert_eq!(
+            state.line.visitors.len(),
+            5,
+            "only who had a turn is remembered"
+        );
+    }
+
+    #[test]
+    fn only_the_last_visitors_are_remembered() {
+        let all = Strangers::new(ROOM);
+        for n in 0..5 * REMEMBERED_TURNS as u32 {
+            let _stranger = greet(&all, n);
+            assert!(serve(&all));
+            let state = all.state.lock().unwrap();
+            assert!(state.line.visitors.len() <= 2 * REMEMBERED_TURNS as usize);
         }
     }
 
@@ -524,15 +596,15 @@ mod tests {
     async fn the_turns_come_at_a_bounded_rate() {
         let all = Strangers::new(Room {
             silent: 8,
-            queued: 100_000,
-            answered: 8,
+            in_line: 100_000,
+            answered: 4096,
         });
         let server = tokio::spawn({
             let all = Arc::clone(&all);
             async move { all.grant_turns().await }
         });
         let started = Instant::now();
-        let mut waiting: Vec<_> = (0..6_000).map(|n| all.admit(source(n))).collect();
+        let mut waiting: Vec<_> = (0..3 * 1024).map(|n| all.admit(source(n))).collect();
         hbb_common::futures::future::join_all(waiting.iter_mut().map(Stranger::turn)).await;
         let took = started.elapsed();
         assert!((2.9..4.0).contains(&took.as_secs_f32()), "{took:?}");
@@ -555,12 +627,13 @@ mod tests {
     }
 
     #[test]
-    fn few_descriptors_leave_room_for_the_sessions() {
+    fn few_descriptors_leave_room_for_the_sessions_and_time_for_the_proof() {
         for descriptors in [256, 1024, 16_384, usize::MAX] {
             let room = Room::within(descriptors);
-            let places = room.silent + room.queued + room.answered;
+            let places = room.silent + room.in_line + room.answered;
             assert!(places <= descriptors / 4 * 3 && places <= 8192);
-            assert!(room.silent >= 48 && room.queued >= 48);
+            assert!(room.silent >= 48 && room.in_line >= 48);
+            assert!(room.time_for_a_turn() * room.answered as u32 >= Duration::from_millis(3999));
         }
     }
 }

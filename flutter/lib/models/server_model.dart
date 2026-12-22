@@ -103,6 +103,23 @@ CmClientStateReconciliation reconcileCmClientState(
   );
 }
 
+/// Asks once about every call that waits for an answer, and withdraws the question when it no longer
+/// waits. A call can be older than this list: the app may have been opened by its notification.
+void askAboutVoiceCalls(List<Client> clients,
+    {required void Function(Client) ask,
+    required void Function(Client) withdraw}) {
+  for (final client in clients.toList()) {
+    if (client.incomingVoiceCall && !client.disconnected) {
+      if (client.askedVoiceCallId == client.voiceCallId) continue;
+      client.askedVoiceCallId = client.voiceCallId;
+      ask(client);
+    } else if (client.askedVoiceCallId != null) {
+      client.askedVoiceCallId = null;
+      withdraw(client);
+    }
+  }
+}
+
 void retireDisconnectedCmPeerClients(
     List<Client> clients, String peerId, void Function(int) removeTab) {
   for (var index = clients.length - 1; index >= 0; index -= 1) {
@@ -605,6 +622,7 @@ class ServerModel with ChangeNotifier {
       notifyListeners();
       if (isAndroid) androidUpdatekeepScreenOn();
     }
+    _askAboutVoiceCalls();
   }
 
   void addConnection(Map<String, dynamic> evt) {
@@ -683,6 +701,15 @@ class ServerModel with ChangeNotifier {
       debugPrint('CM voice response request failed: ${error.runtimeType}');
       showToast(translate('Failed'));
     }
+  }
+
+  void _askAboutVoiceCalls() {
+    final dialogs = parent.target?.dialogManager;
+    if (!isAndroid || dialogs == null || !dialogs.canShow) return;
+    askAboutVoiceCalls(_clients,
+        ask: showVoiceCallDialog,
+        withdraw: (client) =>
+            dialogs.dismissByTag(getLoginDialogTag(client.id)));
   }
 
   showVoiceCallDialog(Client client) {
@@ -826,16 +853,14 @@ class ServerModel with ChangeNotifier {
         current.inVoiceCall = client.inVoiceCall;
         current.incomingVoiceCall = client.incomingVoiceCall;
         _commitClientStateMutation();
-        if (current.incomingVoiceCall &&
+        if (isAndroid) {
+          _askAboutVoiceCalls();
+        } else if (current.incomingVoiceCall &&
             (!wasIncoming || previousCallId != current.voiceCallId)) {
-          if (isAndroid) {
-            showVoiceCallDialog(current);
-          } else {
-            // Has incoming phone call, let's set the window on top.
-            Future.delayed(Duration.zero, () {
-              windowOnTop(null);
-            });
-          }
+          // Has incoming phone call, let's set the window on top.
+          Future.delayed(Duration.zero, () {
+            windowOnTop(null);
+          });
         }
         notifyListeners();
       }
@@ -905,6 +930,9 @@ class Client {
   bool inVoiceCall = false;
   bool incomingVoiceCall = false;
   int voiceCallId = 0;
+
+  /// The call about which this app has already asked, on Android.
+  int? askedVoiceCallId;
 
   RxInt unreadChatMessageCount = 0.obs;
   final RxnInt elapsedSeconds = RxnInt(0);

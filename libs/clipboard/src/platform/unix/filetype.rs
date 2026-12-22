@@ -98,9 +98,9 @@ impl FileDescription {
         let readonly = attributes & 0x01 != 0;
 
         let perm = if from_unix {
-            // as is
-            perm
-            // cannot set as is...
+            // Only the rights. The type comes from the attributes: the bits of a link or a device beside it would
+            // make another type of it, and no pasted program runs as somebody else.
+            perm & 0o777
         } else if normal {
             PERM_RWX
         } else if readonly {
@@ -341,6 +341,29 @@ mod tests {
                 .expect("a colon is valid in a Unix file name"),
             PathBuf::from("logs/12:30.txt")
         );
+    }
+
+    #[test]
+    fn a_pasted_file_has_rights_and_no_other_mode() {
+        use super::{FileType, FLAGS_FD_ATTRIBUTES, FLAGS_FD_UNIX_MODE};
+        let paste = |attributes: u32, mode: u32| {
+            let mut pdu = vec![0; 4 + 592];
+            pdu[0] = 1;
+            pdu[4..8].copy_from_slice(&(FLAGS_FD_ATTRIBUTES | FLAGS_FD_UNIX_MODE).to_le_bytes());
+            pdu[40..44].copy_from_slice(&attributes.to_le_bytes());
+            pdu[56..60].copy_from_slice(&mode.to_le_bytes());
+            pdu[76] = b'a';
+            let file = FileDescription::parse_file_descriptors(pdu, 71).unwrap().remove(0);
+            (file.kind, file.perm)
+        };
+        // A plain file, a link, a block and a character device, a pipe and a socket, each with setuid, setgid and sticky.
+        for kind in [0o100_000, 0o120_000, 0o060_000, 0o020_000, 0o010_000, 0o140_000] {
+            assert_eq!(paste(0x80, kind | 0o7755), (FileType::File, 0o755), "{kind:o}");
+        }
+        assert_eq!(paste(0x10, 0o041_777), (FileType::Directory, 0o777));
+        for rights in [0o644, 0o400, 0o754, 0] {
+            assert_eq!(paste(0x80, 0o100_000 | rights), (FileType::File, rights as u16));
+        }
     }
 
     #[test]

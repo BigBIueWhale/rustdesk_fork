@@ -6,6 +6,21 @@ const TOUCH_PAN_UPDATE: i32 = 5;
 /// (`src/common.rs`).
 const MOUSE_KIND_MASK: i32 = 0x7;
 const MOUSE_MOVE: i32 = 0;
+const MOUSE_WHEEL: i32 = 3;
+
+/// What an event is for `rustPointerInput` in Kotlin, and its mask. The coordinates of a wheel are the steps
+/// that it turned. Because the position of the pointer takes their place, they go into the mask: those to
+/// the side into the upper half, the others into the lower one.
+pub(crate) fn kind_and_mask(is_touch: bool, mask: i32, (x, y): (i32, i32)) -> (i32, i32) {
+    let half = |steps: i32| steps.clamp(i16::MIN.into(), i16::MAX.into());
+    if is_touch {
+        (0, mask)
+    } else if mask & MOUSE_KIND_MASK == MOUSE_WHEEL {
+        (2, half(x) << 16 | half(y) & 0xffff)
+    } else {
+        (1, mask)
+    }
+}
 
 /// Where one peer has put its pointer.
 ///
@@ -61,7 +76,7 @@ fn admit_pointer_coordinates(
 
 #[cfg(test)]
 mod tests {
-    use super::{admit_pointer_coordinates, PeerPointer};
+    use super::{admit_pointer_coordinates, kind_and_mask, PeerPointer};
 
     const SCREEN: Option<(u16, u16)> = Some((1080, 2400));
     const EXTREMES: [i32; 5] = [i32::MIN, -1, 0, 1, i32::MAX];
@@ -82,6 +97,25 @@ mod tests {
     }
 
     #[test]
+    fn a_wheel_brings_its_steps() {
+        // As `mask shr 16` and `mask.toShort()` in Kotlin.
+        let steps = |x, y| match kind_and_mask(false, 3, (x, y)) {
+            (2, mask) => (mask >> 16, i32::from(mask as i16)),
+            other => panic!("{other:?}"),
+        };
+        for x in [-64, -1, 0, 1, 64] {
+            for y in [-64, -1, 0, 1, 64] {
+                assert_eq!(steps(x, y), (x, y));
+            }
+        }
+        assert_eq!(steps(i32::MIN, i32::MAX), (-32768, 32767));
+        for mask in [0, 8, 9, 10, 18, 33, 34, 66] {
+            assert_eq!(kind_and_mask(false, mask, (7, 8)), (1, mask));
+        }
+        assert_eq!(kind_and_mask(true, 3, (7, 8)), (0, 3));
+    }
+
+    #[test]
     fn a_movement_keeps_its_direction_and_is_at_most_the_screen() {
         let admit = |x, y| admit_pointer_coordinates(true, 5, (x, y), SCREEN);
         assert_eq!(admit(-12, 34), (-12, 34));
@@ -97,7 +131,7 @@ mod tests {
         for mask in [9, 10, 18, 66, 33, 34] {
             assert_eq!(pointer.admit(false, mask, (0, 0), SCREEN), (100, 200));
         }
-        for mask in [963, 523331, 4, 5] {
+        for mask in [3, 4, 5] {
             assert_eq!(pointer.admit(false, mask, (-3, 7), SCREEN), (100, 200));
         }
         // The caller may drop this movement. The press after it still belongs to the new place.

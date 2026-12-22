@@ -63,29 +63,36 @@ async fn ask_service_for_ports() {
     }
 }
 
-/// Somebody has proved the password at `own_address`. If he came `from` another computer, the way to that
-/// port is open, and nobody needs the port that was chosen before it. Whoever stores the port learns
-/// that. A login from this computer says nothing about a firewall.
+/// Somebody has proved the password at `own_address`. If he came `from` the internet, the way to that port
+/// is open, at least with the same family. Whoever stores the port learns that, and closes the former one
+/// when nobody needs it any more. A login from this computer or its network says nothing about the
+/// firewall of the router.
 pub(crate) fn note_login(own_address: std::net::SocketAddr, from: std::net::IpAddr) {
     let own_address = public_port::origin(own_address);
-    if from.is_loopback() || from == own_address.ip() {
+    if !public_port::is_from_the_internet(from, own_address.ip()) {
         return;
     }
-    let port = own_address.port();
+    let (port, family) = (own_address.port(), public_port::Family::of(from));
     #[cfg(windows)]
     if crate::common::is_service_owned_server_process() {
-        return crate::platform::windows::note_login(port);
+        return crate::platform::windows::note_login(port, family);
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if crate::common::is_service_owned_server_process() {
         tokio::task::spawn_blocking(move || {
-            if let Err(err) = crate::ipc::public_port::note_login(port) {
+            if let Err(err) = crate::ipc::public_port::note_login(port, family) {
                 log::warn!("The service does not know that port {port} can be reached: {err}");
             }
         });
         return;
     }
-    if let Err(err) = Config::confirm_public_port(port) {
+    confirm_public_port(port, family);
+}
+
+/// In the process that stores the port.
+pub(crate) fn confirm_public_port(port: u16, family: public_port::Family) {
+    let has = public_port::Family::of_this_computer();
+    if let Err(err) = Config::confirm_public_port(port, family, &has) {
         log::error!("The former public port stays open: {err}");
     }
 }
@@ -175,7 +182,7 @@ pub fn android_listener_ui_state() -> String {
 /// listener's LIFETIME. `new()` (called only after the port was opened) publishes `true`;
 /// its `Drop` publishes `false`. It is held INSIDE the `Option<(TcpListener, ListenerBoundGuard)>`
 /// in `direct_server`, so the flag is cleared on EVERY teardown — the graceful common tail (R-T9
-/// shutdown, R-D7a Android service-stop), the `listener = None` replacements (R-T13 rebuild, the
+/// shutdown, R-D7a Android service-stop), the `listener = None` replacement (the
 /// R-S9 no-password park), and an unexpected cancellation or unwind. Android's normal stop path
 /// does not rely on dropping this future: it closes listener admission, cancels and joins every
 /// accepted connection task, and then returns. Because only a thread that binds
@@ -198,15 +205,12 @@ impl Drop for ListenerBoundGuard {
 /// R-D7a: the Android controlled-side server is OWNED by the mandatory `MainService` foreground
 /// service and shares its lifetime — there is no headless `--service` on Android (a Flutter
 /// `cdylib`). `ANDROID_LISTENER_OWNER` serializes generation begin, exact-generation stop, native
-/// worker ownership, and exact-generation activation/network rebuild. A callback queued by an obsolete service
-/// therefore cannot advance the rebuild epoch after a replacement service owns the listener. The
+/// worker ownership, and exact-generation activation. The
 /// accept loop and keep-alive compare the generation they were STARTED UNDER against the current
 /// active ownership snapshot. Deactivation first means "stop requested"; it does not become
 /// inactive until the exact worker has returned from `start_server` after its Tokio runtime was
 /// destroyed. A reservation is refused while any generation remains reserved, starting, active,
-/// stopping, or terminal-but-unreconciled, and
-/// an admitted rebuild advances only the current active generation's epoch and rebinds the same
-/// port.
+/// stopping, or terminal-but-unreconciled.
 ///   - `MainService` startup -> exact-object-authorized JNI `startServer` calls
 ///     `android_begin_generation()` while binding the callback/raw/screen owner and leaves that
 ///     generation RESERVED, not active. After Kotlin commits screen/status/voice ownership and
@@ -385,8 +389,7 @@ pub fn android_generation_is_active(expected_generation: u64) -> bool {
         .lock()
         .unwrap()
         .lifecycle
-        .snapshot(expected_generation)
-        .is_some()
+        .is_active(expected_generation)
 }
 
 /// Confirm that the exact worker passed its terminal guard. `start_server` is a synchronous
@@ -421,41 +424,6 @@ pub fn android_note_worker_exit(expected_generation: u64) -> bool {
     } else {
         false
     }
-}
-
-/// R-T13/R-D7a: request a listener rebuild only for the exact current service generation.
-/// Generation validation and epoch advancement occur under the same lock as begin/stop, so a stale
-/// callback cannot pass validation and then advance the replacement generation's rebuild epoch.
-#[cfg(target_os = "android")]
-pub fn android_request_listener_rebuild(expected_generation: u64, reason: &str) -> bool {
-    let mut owner = ANDROID_LISTENER_OWNER.lock().unwrap();
-    match owner.lifecycle.request_rebuild(expected_generation) {
-        Some(epoch) => {
-            log::info!(
-                "R-T13: direct listener rebuild requested by exact Android service generation {expected_generation} ({reason}); epoch={epoch}"
-            );
-            true
-        }
-        None => {
-            log::warn!(
-                "R-T13: rejected stale or exhausted Android listener rebuild generation {expected_generation}; current generation is {}",
-                owner.lifecycle.generation()
-            );
-            false
-        }
-    }
-}
-
-/// Return the rebuild epoch only while `expected_generation` is still the exact current Android
-/// service generation. The one snapshot prevents a stop/restart from interleaving between a
-/// generation check and an independently loaded rebuild counter.
-#[cfg(target_os = "android")]
-fn android_listener_lifecycle_snapshot(expected_generation: u64) -> Option<u64> {
-    ANDROID_LISTENER_OWNER
-        .lock()
-        .unwrap()
-        .lifecycle
-        .snapshot(expected_generation)
 }
 
 /// R-A4 startup self-check: refuse to listen unless the controlled-side runtime
@@ -972,7 +940,7 @@ pub async fn start_direct_only(
                 tokio::select! {
                     biased;
                     outcome = &mut direct_listener => {
-                        if android_listener_lifecycle_snapshot(my_generation.get()).is_none() {
+                        if !android_generation_is_active(my_generation.get()) {
                             match outcome {
                                 Ok(()) => log::info!(
                                     "R-D7a: Android direct-listener task returned after exact generation deactivation"
@@ -1005,7 +973,7 @@ pub async fn start_direct_only(
                         return;
                     }
                     _ = sleep(1.) => {
-                        if android_listener_lifecycle_snapshot(my_generation.get()).is_none() {
+                        if !android_generation_is_active(my_generation.get()) {
                             log::warn!(
                                 "R-S11hq: Android listener lifecycle closed without its cancellation edge; converging the exact generation"
                             );
@@ -1270,15 +1238,12 @@ async fn direct_server(
         }
     };
     #[cfg(target_os = "android")]
-    let mut seen_rebuild_epoch = match android_listener_lifecycle_snapshot(my_generation) {
-        Some(epoch) => epoch,
-        None => {
-            log::error!(
-                "R-D7a: direct_server generation was inactive or superseded before listener startup — fail closed (not binding)"
-            );
-            return;
-        }
-    };
+    if !android_generation_is_active(my_generation) {
+        log::error!(
+            "R-D7a: direct_server generation was inactive or superseded before listener startup — fail closed (not binding)"
+        );
+        return;
+    }
     // R-T12: the consecutive resource-exhaustion streak, driving the escalating bounded back-off in
     // the error arm below; reset on any successful accept or the benign 1s poll-timeout.
     let mut accept_err_streak: u32 = 0;
@@ -1313,32 +1278,15 @@ async fn direct_server(
         // with the desktop R-T9 edge above; a "service stopped, listener still bound" half-state is
         // unrepresentable. (Desktop/iOS never take this branch.)
         #[cfg(target_os = "android")]
-        {
-            let rebuild_epoch = match android_listener_lifecycle_snapshot(my_generation) {
-                Some(epoch) => epoch,
-                None => {
-                    log::info!(
-                        "R-D7a: Android service stopped — direct_server drops the listener and stops accepting"
-                    );
-                    break 'admission;
-                }
-            };
-            if rebuild_epoch != seen_rebuild_epoch {
-                seen_rebuild_epoch = rebuild_epoch;
-                if listener.is_some() {
-                    // R-T13: an exact-generation network-change rebuild drops the existing listener
-                    // so the next iteration re-enters the audited bind path.
-                    log::info!(
-                        "R-T13: rebuilding direct listener after exact-generation Android network change"
-                    );
-                    // R-G1: dropping the listener tuple publishes false; the next successful bind
-                    // constructs a fresh guard and publishes true.
-                    listener = None;
-                    door = Door::default();
-                    continue;
-                }
-            }
+        if !android_generation_is_active(my_generation) {
+            log::info!(
+                "R-D7a: Android service stopped — direct_server drops the listener and stops accepting"
+            );
+            break 'admission;
         }
+        // The listener stays when the network changes: it is bound to every address, those that come later
+        // included, and Android closes only sockets of an address that went. While it was closed for a
+        // moment, any app on the phone could take the port.
         // R-S9 fail-closed: the "listen IFF a permanent password is set"
         // invariant is enforced at RUNTIME here — this park is now the PRIMARY guard for
         // the empty-password case (the startup exit that used to also cover it was removed

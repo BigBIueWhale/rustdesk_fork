@@ -47,6 +47,10 @@ class Terminal with Observable implements TerminalState, EscapeHandler {
   /// [keyInput], [mouseInput], or [paste].
   void Function(String data)? onOutput;
 
+  /// Whether a pasted text with line breaks is sent to a program that takes
+  /// each of them for the Enter key.
+  Future<bool> Function(String text)? confirmLines;
+
   /// Function that is called when the dimensions of the terminal change.
   void Function(int width, int height, int pixelWidth, int pixelHeight)?
       onResize;
@@ -76,6 +80,7 @@ class Terminal with Observable implements TerminalState, EscapeHandler {
     this.onTitleChange,
     this.onIconChange,
     this.onOutput,
+    this.confirmLines,
     this.onResize,
     this.platform = TerminalTargetPlatform.unknown,
     this.inputHandler = defaultInputHandler,
@@ -324,7 +329,28 @@ class Terminal with Observable implements TerminalState, EscapeHandler {
   ///
   /// See also:
   /// - [textInput]
+  ///
+  /// Control characters other than tab and line breaks are left out. With them
+  /// the text could end the brackets itself, and a shell would run the rest.
+  /// [confirmLines] is asked first if the program would take each line break
+  /// for the Enter key.
   void paste(String text) {
+    text = text.replaceAll(_controls, '');
+    final confirm = confirmLines;
+    if (_bracketedPasteMode || confirm == null || !text.contains(_lineBreak)) {
+      _paste(text);
+      return;
+    }
+    confirm(text).then((confirmed) {
+      if (confirmed) _paste(text);
+    });
+  }
+
+  static final _controls =
+      RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]');
+  static final _lineBreak = RegExp(r'[\r\n]');
+
+  void _paste(String text) {
     if (_bracketedPasteMode) {
       onOutput?.call(_emitter.bracketedPaste(text));
     } else {

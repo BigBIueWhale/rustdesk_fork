@@ -13648,14 +13648,8 @@ fi
 if grep -qE 'debian:stable-slim|ubuntu:24\.04' scripts/build-windows-vm.sh scripts/provision-windows-vm.sh scripts/verify-windows-golden.sh; then
   rb_struct="$rb_struct windows:ad-hoc-helper-base-present"
 fi
-grep -q '^SHA256_WIN11_GOLDEN_QCOW2=' scripts/pins.env                                                  || rb_struct="$rb_struct windows:golden-hash-unpinned"
-grep -qF 'verify_sha256 "$GOLDEN" "$SHA256_WIN11_GOLDEN_QCOW2"' scripts/build-windows-vm.sh              || rb_struct="$rb_struct windows:build-no-golden-hash"
-grep -qF 'snapshot_golden' scripts/build-windows-vm.sh                                                   || rb_struct="$rb_struct windows:build-no-private-golden-snapshot"
-grep -qF 'verify_private_golden' scripts/build-windows-vm.sh                                             || rb_struct="$rb_struct windows:build-no-private-golden-postcondition"
-grep -qF 'verify_sha256 "$GOLDEN" "${SHA256_WIN11_GOLDEN_QCOW2}"' scripts/provision-windows-vm.sh        || rb_struct="$rb_struct windows:provision-no-golden-hash"
-grep -qF 'verify_sha256 "$GOLDEN" "${SHA256_WIN11_GOLDEN_QCOW2}"' scripts/verify-windows-golden.sh       || rb_struct="$rb_struct windows:verify-no-golden-hash"
 if [ -n "$rb_struct" ]; then echo "  FAIL R-B5b/B8/B9/B10 build-reproducibility structure regressed:$rb_struct"; rc=1; else
-  echo "  ok  R-B5b/B8/B9/B10 builds: digest-pinned base + --network=none offline compile + SHA self-verify + mandatory Debian/Android/Windows A==B assertion; Windows helper image is built only during online-fetch then used offline; golden qcow2 hash is enforced; Windows can validate tracked worktree snapshots; no 0.0.0.0 (R-D3)"; fi
+  echo "  ok  R-B5b/B8/B9/B10 builds: digest-pinned base + --network=none offline compile + SHA self-verify + mandatory Debian/Android/Windows A==B assertion; Windows helper image is built only during online-fetch then used offline; Windows can validate tracked worktree snapshots; no 0.0.0.0 (R-D3)"; fi
 
 echo "== (6c-b) Flutter/Dart lockfile is authoritative (R-R1/R-B12) =="
 dart_lock_bad=

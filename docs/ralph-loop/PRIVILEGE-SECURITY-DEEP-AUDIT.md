@@ -155579,8 +155579,8 @@ had been lost. That state has a name in Rust (`unreleased`), and the page now na
 ### Viewer frame ownership — topology events no longer strand or lose a frame (2026-12-21)
 
 Selected blocker: R-F5 and "Android intermittent presentation remains OPEN". Code: `b7d18643`,
-`ca0f73fb` and the corrections after two reviews. Support is reasoning over the source and `rustfmt`
-only: nothing has been compiled or tested. One VM run was tried at `f00e551d` (see "Next step").
+`ca0f73fb` and the corrections after its reviews. Support is reasoning over the source and the tests
+listed under "Evidence". No replay and no device has shown it yet.
 
 **Defects confirmed in the old source**
 
@@ -155698,8 +155698,25 @@ frame that is owed can be late but is not lost.
 **Textures between rounds.** A texture registered while no round is open is accepted. The next round starts
 with a frame of its own, and nothing would have registered the texture again.
 
+**Cursor announced twice (`f236bb8f`).** Found by the first run of its module since the bridge profiles broke;
+the test and the code are from `cdeb22ce`. The state: the viewer already knew the shape, so the mailbox held
+it as a mere reference, without pixels. When the UI attaches a new event stream (`session_start_`; nothing
+else does this, not a resume, although the commit message says so), the mailbox replays the shape with
+pixels, but the copy it kept was still marked as a reference. The acknowledgement then seemed to belong to
+another shape, and the same cursor was announced once more. It ended there. The kept copy is now marked like
+the replayed one.
+
+**Evidence.** At `ed15cb91`, in no-NIC VMs with Flutter 3.47.5: `--flutter-model-tests` passed with 30 suites and
+397 tests, among them `rgba_presenter_test.dart` and `display_view_test.dart`. An earlier run at `2da31184` is no
+evidence beyond the exit status of `flutter test`, because its result checker failed first.
+`--android-client-drain-tests` compiled the library with the `flutter` feature and passed all 55 tests, the
+three `display_list_tests` for the first time; its verdict was red only because of a second, older total in the
+guest script. `--named-tests` passed 107 tests of `client`.
+
 **Limits**
 
+- If the UI cannot decode the replayed cursor shape, the default cursor stays until the host sends another
+  shape. The second announcement used to repeat it once.
 - A selection or refresh that is on its way while the host loses a display is refused by the host, which
   closes the connection (`validate_peer_display_index` in `connection.rs`). OPEN, outside this slice.
 - A reconnect that finds fewer displays than the native selection fails visibly, as R-S11gt requires.
@@ -155714,10 +155731,6 @@ with a frame of its own, and nothing would have registered the texture again.
 - The browser build has no size registration, so the size rule requests nothing there.
 - The recorded `ca569086` relaunch failure is still unattributed.
 
-**Next step.** Make the two launcher modes that hold these tests usable. `--android-client-drain-tests`
-stopped while it generated the bridge, before any Rust was compiled: it resolves `pubspec.lock` with
-Flutter 3.24.5 and the old Pub cache, but since `d8d31d75` the lock requires Flutter 3.47 and
-`sqflite` 2.4.6. `--flutter-model-tests` uses the matching toolchain, but its input
-`online/candidates/flutter-plugin-migration` is absent, so its queued run was withdrawn. Then compile and
-run both, and replay with a second viewer
-joining during changing content, on the old and the new source.
+**Next step.** Replay with the software renderer on the desktop (`use-texture-render=N`), first on the old source
+with conversions slow enough to reach the precondition, then on the new one; then a reconnect while the host
+still holds the dead connection, and a second viewer that joins during changing content.

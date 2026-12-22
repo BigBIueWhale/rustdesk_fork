@@ -9008,12 +9008,13 @@ summary and outer receipt check. The guest copies it beside the immutable valida
 before giving the test process its source workspace; both receive read-only mounts.
 The configured suite inventory and test total, successful non-skipped completion
 and terminal checks remain mandatory. Focused profiles additionally check their
-named cases; the model checkpoint does not yet bind individual names to suites.
-Exact model-case inventory remains OPEN. Preparation `fa342297` aligns the
-reviewed data and fixture with 26 suites/357 cases, but acceptance still uses the
-aggregate. Baseline `oqK3uathmq` proves that renamed, duplicate and wrong-suite
-cases are accepted; these three regressions currently fail the shared parser step.
-The user requested a pivot before implementation.
+named cases, and since `462b4099` the model checkpoint requires each case exactly
+once in its suite. Preparation `fa342297` had aligned the reviewed data and fixture
+with 26 suites/357 cases, and baseline `oqK3uathmq` had proved that renamed,
+duplicate and wrong-suite cases were accepted. Those three regressions pass now.
+Since `ed15cb91` the checkpoint also refuses a test file in `flutter/test` that no
+profile of the checker names. A name there does not prove a run:
+`audio_mute_test.dart` has a profile, but no VM mode runs it. OPEN.
 The shared count removes the stale-summary duplication that rejected an otherwise
 successful native run.
 At `1b9f1d0c` (tree `3b573a19`), both source-bound zero-NIC transactions passed:
@@ -9040,7 +9041,8 @@ snapshot, whole-app behavior or native privilege acceptance.
 
 ### Android runtime — intermittent presentation remains OPEN
 
-**One permanent-freeze path found in the source and corrected; not compiled or run (from `b7d18643`).**
+**One permanent-freeze path found in the source and corrected (from `b7d18643`); its tests pass on Linux,
+but no replay and no device has confirmed it yet.**
 Applies to every viewer without texture rendering: Android and iOS always, macOS by default, and
 Windows and Linux with texture rendering off. With two image conversions running, the next frame
 waited in the Dart lane. A display-topology event then made that frame return before its native
@@ -9066,17 +9068,22 @@ every viewer whenever another one joins, including a reconnect that overlaps its
   server connections, no topology event is known for that moment and its raw logs are gone. It stays
   unattributed. No recorded replay shows the precondition, so earlier passes neither confirm nor
   exclude it.
-- **OPEN:** independent review; compilation and the focused tests below; a replay in which a second
-  viewer joins during changing content; native presentation on each platform; and all R-F5 evidence.
+- **OPEN:** a replay in which a second viewer joins during changing content, with the software renderer
+  that this fix concerns; native presentation on each platform; and all R-F5 evidence. The desktop uses
+  textures by default and no replay has ever selected the software renderer there, so no earlier desktop
+  replay says anything about this fix. macOS and iOS use the software path by default and have no
+  legitimate test environment here.
 - `flutter/test/rgba_presenter_test.dart` holds two conversions, publishes a third frame, delivers one
   topology event and expects the third and fourth frames. `flutter/test/display_view_test.dart` covers
-  display hotplug, bursts of display lists and the follow options. Both are registered in
-  `--flutter-model-tests`; the Rust side, including display lists and late frames through the viewer's
-  message handler, is registered in `--android-client-drain-tests`. **Neither mode can run at present, so
-  nothing in this slice has been compiled or tested.** The first needs
-  `online/candidates/flutter-plugin-migration`, which is absent. The second failed at `f00e551d` before it
-  reached Rust: it resolves `pubspec.lock` with Flutter 3.24.5 and the old Pub cache, and since `d8d31d75`
-  the lock requires Flutter 3.47 and packages that this cache lacks.
+  display hotplug, bursts of display lists and the follow options. The three `display_list_tests` send
+  display lists and late frames through the viewer's own message handler.
+- **Evidence at `ed15cb91`, in no-NIC VMs with Flutter 3.47.5.** `--flutter-model-tests` passed: 30 suites and
+  397 tests, each in its suite. `--android-client-drain-tests` compiled the library with the `flutter`
+  feature, and all 55 tests passed: 52 in `mobile_session_lifecycle_tests` and the 3 `display_list_tests`.
+  That run was still red, because the guest script compared the total with an older one in a second place;
+  this is corrected. `--named-tests` passed 107 tests of `client` without the feature. The Dart tests
+  replace the native mailbox and the canvas, and the Rust tests use a loopback connection. None of them
+  shows a pixel on a screen.
 - **OPEN, adjacent (host side):** a selection or refresh that is on its way while the host loses a
   display names a display the host no longer has, and the host closes the connection.
 

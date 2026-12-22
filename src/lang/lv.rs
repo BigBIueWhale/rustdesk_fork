@@ -288,7 +288,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Restart remote device", "Restartēt attālo ierīci"),
         ("Are you sure you want to restart", "Vai tiešām vēlaties restartēt"),
         ("Restarting remote device", "Attālās ierīces restartēšana"),
-        ("remote_restarting_tip", "Attālā ierīce tiek restartēta, lūdzu, aizveriet šo ziņojuma lodziņu un pēc kāda laika izveidojiet savienojumu ar pastāvīgo paroli"),
         ("Copied", "Kopēts"),
         ("Exit Fullscreen", "Iziet no pilnekrāna"),
         ("Fullscreen", "Pilnekrāna režīms"),

@@ -108,6 +108,13 @@ private fun boundedInputQueuePreservesFifoAndCapacity() {
     expectOwner(queue.poll() == OwnedControlledInput(second, "second"), "input queue violated FIFO at second entry")
     expectOwner(queue.poll() == OwnedControlledInput(first, "third"), "input queue violated FIFO after capacity recovery")
     expectOwner(queue.poll() == null, "drained input queue returned an entry")
+    expectOwner(!queue.isLast(first, "held"), "an empty queue has a last entry")
+    queue.offer(first, "held")
+    expectOwner(queue.isLast(first, "held"), "a repeated key was not recognised")
+    expectOwner(!queue.isLast(second, "held"), "the key of another peer was taken for a repeat")
+    queue.offer(first, "let go")
+    expectOwner(!queue.isLast(first, "held"), "a key that was let go was taken for held")
+    queue.clear()
 }
 
 private fun boundedInputQueueRetiresOnlyExactOwner() {

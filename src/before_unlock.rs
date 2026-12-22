@@ -79,11 +79,14 @@ fn use_value(env: &JNIEnv, value: &JByteArray) -> ResultType<()> {
     result.map(drop)
 }
 
-/// The value with which this phone checks its password, or null without a password.
+/// The value with which this phone checks its password, or nothing without a password, or null if that
+/// cannot be read now.
 #[no_mangle]
 pub extern "system" fn Java_ffi_FFI_passwordValue(env: JNIEnv, _class: JClass) -> jbyteArray {
-    let PermanentPasswordPrsRead::Available(value) = Config::read_permanent_password_prs() else {
-        return JObject::null().into_raw();
+    let value = match Config::read_permanent_password_prs() {
+        PermanentPasswordPrsRead::Available(value) => value,
+        PermanentPasswordPrsRead::Empty if Config::stores_no_password() => String::new(),
+        _ => return JObject::null().into_raw(),
     };
     let mut value = value.into_bytes();
     let array = env.byte_array_from_slice(&value);

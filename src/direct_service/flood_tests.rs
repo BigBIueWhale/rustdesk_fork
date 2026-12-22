@@ -4,6 +4,8 @@
 //! On Linux the connections go through the same thread as in the root service.
 //! The strangers have thousands of addresses in 127.0.0.0/8 and the owner another one at every attempt.
 //! Or they all share one with him, as behind the same router. Then his viewer has a ticket.
+//! Or they have seen this ticket on the line and use it, too: all of them, or a few in each second that
+//! go ahead of the others with it, while the others have one place each and prove nothing.
 
 use super::{super::guesses, *};
 use hbb_common::{
@@ -45,8 +47,9 @@ enum Attack {
 }
 
 /// A valid first message. Whoever sends one needs neither the password nor any computation.
-fn greeting() -> Vec<u8> {
+fn greeting(ticket: Option<Ticket>) -> Vec<u8> {
     message(Union::Step1(CpaceStep1 {
+        ticket: ticket.map_or(Vec::new(), |ticket| ticket.to_vec()).into(),
         sid_a: vec![7; 16].into(),
         ad_a: b"viewer".to_vec().into(),
         ..Default::default()
@@ -128,6 +131,25 @@ async fn attack(attack: Attack, address: Ipv4Addr, listener: SocketAddr, greetin
             }
         }
         while matches!(stream.read(&mut sink).await, Ok(received) if received > 0) {}
+    }
+}
+
+/// So many come with the ticket in each second. More would lose its precedence.
+const SLOWLY: u64 = 15;
+
+async fn come_slowly(listener: SocketAddr, greeting: Vec<u8>) {
+    let mut ticks = tokio::time::interval(Duration::from_millis(1000 / SLOWLY));
+    for index in 0.. {
+        ticks.tick().await;
+        let address = Ipv4Addr::from(0x7f30_0000 + index % ADDRESSES);
+        let greeting = greeting.clone();
+        tokio::spawn(async move {
+            if let Ok(mut stream) = connect_from(address, listener).await {
+                stream.write_all(&greeting).await.ok();
+                let mut sink = [0u8; 256];
+                while matches!(stream.read(&mut sink).await, Ok(received) if received > 0) {}
+            }
+        });
     }
 }
 
@@ -218,7 +240,7 @@ fn the_owner_gets_in_within_seconds_during_a_flood() {
     // The strangers are in this process too, and need as many again.
     assert!(descriptors >= 32_768, "only {descriptors} file descriptors");
     Config::set_permanent_password_prs_for_runtime(&password()).unwrap();
-    let greeting = Arc::new(greeting());
+    let known = guesses::new_ticket().unwrap();
     let processors = std::thread::available_parallelism().unwrap().get();
     let mixture = [
         Attack::Silence,
@@ -226,13 +248,17 @@ fn the_owner_gets_in_within_seconds_during_a_flood() {
         Attack::Greeting,
         Attack::Churn,
     ];
-    for (name, attacks, addresses) in [
-        ("silence", &[Attack::Silence][..], ADDRESSES),
-        ("greetings", &[Attack::Greeting], ADDRESSES),
-        ("guesses", &[Attack::Guess], ADDRESSES),
-        ("mixture", &mixture, ADDRESSES),
-        ("neighbour", &[Attack::Greeting], 1),
+    for (name, attacks, addresses, seen, is_slow) in [
+        ("silence", &[Attack::Silence][..], ADDRESSES, None, false),
+        ("greetings", &[Attack::Greeting], ADDRESSES, None, false),
+        ("ticket", &[Attack::Greeting], ADDRESSES, Some(known), false),
+        ("ticket_slowly", &[Attack::Greeting], ADDRESSES, Some(known), true),
+        ("guesses", &[Attack::Guess], ADDRESSES, None, false),
+        ("mixture", &mixture, ADDRESSES, None, false),
+        ("neighbour", &[Attack::Greeting], 1, None, false),
     ] {
+        let with_ticket = greeting(seen);
+        let greeting = Arc::new(greeting(seen.filter(|_| !is_slow)));
         let shared = addresses == 1;
         let served = runtime(processors);
         let accepted = Arc::new(AtomicU64::new(0));
@@ -272,6 +298,9 @@ fn the_owner_gets_in_within_seconds_during_a_flood() {
             let from = Ipv4Addr::from(0x7f10_0000 + index % addresses);
             flood.spawn(attack(attack_of, from, address, Arc::clone(&greeting)));
         }
+        if is_slow {
+            flood.spawn(come_slowly(address, with_ticket));
+        }
         std::thread::sleep(Duration::from_secs(4));
         let (before, used) = (accepted.load(Ordering::Relaxed), processor_seconds());
         let started = Instant::now();
@@ -282,7 +311,7 @@ fn the_owner_gets_in_within_seconds_during_a_flood() {
             } else {
                 0x7f20_0000 + attempt
             });
-            let ticket = shared.then(|| guesses::new_ticket().unwrap());
+            let ticket = seen.or_else(|| shared.then(|| guesses::new_ticket().unwrap()));
             let delay = Duration::from_millis(if attempt % 2 == 0 { 0 } else { 600 });
             times.push(served.block_on(time_to_get_in(from, address, delay, ticket)));
         }

@@ -371,7 +371,17 @@ class TerminalViewState extends State<TerminalView> {
     return _customTextEditKey.currentState?.hasInputConnection == true;
   }
 
+  /// What an input method inserts beside other text only with a whole
+  /// clipboard. [CustomTextEdit] sends the Enter key by itself.
+  static final _pasted = RegExp(r'[\x00-\x08\x0a-\x1f\x7f-\x9f]');
+
   void _onInsert(String text) {
+    if (text.length > 1 && text.contains(_pasted)) {
+      widget.terminal.paste(text);
+      _scrollToBottom();
+      return;
+    }
+
     final key = charToTerminalKey(text.trim());
 
     // On mobile platforms there is no guarantee that virtual keyboard will

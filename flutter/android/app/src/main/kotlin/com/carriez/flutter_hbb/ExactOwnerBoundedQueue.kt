@@ -25,6 +25,10 @@ internal class ExactOwnerBoundedQueue<T>(private val capacity: Int) {
         return true
     }
 
+    /** Whether the entry that was offered last is this one and still waits. */
+    fun isLast(owner: ControlledInputOwner, value: T): Boolean =
+        entries.peekLast() == OwnedControlledInput(owner, value)
+
     fun poll(): OwnedControlledInput<T>? = entries.pollFirst()
 
     fun removeOwner(owner: ControlledInputOwner) {

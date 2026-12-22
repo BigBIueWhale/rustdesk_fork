@@ -66,6 +66,14 @@ class PermissionRequestTransparentActivity: Activity() {
             !isFinishing
         ) {
             launchService(data)
+        } else if (requestCode == REQ_REQUEST_MEDIA_PROJECTION && !isFinishing &&
+            !intent.getBooleanExtra(EXT_FOR_RUNNING_SERVICE, false) && InputService.isOpen
+        ) {
+            // The person wanted to start the service and allowed Input Control, which shows the screen too.
+            Log.i(logTag, "Launch MainService without a screen capture")
+            startForegroundService(
+                Intent(this, MainService::class.java).setAction(ACT_ENSURE_CONTROLLED_SERVICE)
+            )
         }
 
         finish()

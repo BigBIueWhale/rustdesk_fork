@@ -5,6 +5,7 @@
 //! that connection. A message outside those two rules has no effect.
 
 use crate::{ClipboardFile, CliprdrError};
+use crate::RESPONSE_FAIL;
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
@@ -20,7 +21,6 @@ pub(crate) const FILE_GROUP_DESCRIPTOR_FORMAT: &str = "FileGroupDescriptorW";
 pub(crate) const FILE_CONTENTS_FORMAT: &str = "FileContents";
 
 const RESPONSE_OK: i32 = 1;
-const RESPONSE_FAIL: i32 = 2;
 const FILE_CONTENTS_SIZE: i32 = 1;
 const FILE_CONTENTS_SIZE_BYTES: usize = std::mem::size_of::<u64>();
 

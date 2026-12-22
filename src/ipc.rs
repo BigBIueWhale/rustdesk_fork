@@ -1993,7 +1993,10 @@ pub(crate) enum ServiceIpcRequest {
     PublicPort {},
     SetPublicPort { port: u16 },
     #[cfg(not(target_os = "windows"))]
-    LoginOnPublicPort { port: u16 },
+    LoginOnPublicPort {
+        port: u16,
+        family: hbb_common::public_port::Family,
+    },
     #[cfg(target_os = "linux")]
     IncomingRecordingSetting {},
     #[cfg(target_os = "linux")]

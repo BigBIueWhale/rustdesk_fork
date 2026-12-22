@@ -14,26 +14,9 @@
 # staged separately into ./online (sdkmanager / the gradle offline cache).
 ARG BASE_DIGEST=sha256:0000000000000000000000000000000000000000000000000000000000000000
 FROM ubuntu:24.04@${BASE_DIGEST}
-ARG BASE_DIGEST
-ARG DOCKERFILE_SHA256
 ENV DEBIAN_FRONTEND=noninteractive
-COPY Dockerfile.android-builder /usr/local/share/rustdesk-build-provenance/Dockerfile
 RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential ca-certificates clang cmake curl git \
       libclang-dev libssl-dev nasm ninja-build openjdk-17-jdk-headless \
       pkg-config python3 unzip wget xz-utils yasm zip \
-    && rm -rf /var/lib/apt/lists/* \
-    && printf '%s  %s\n' "$DOCKERFILE_SHA256" /usr/local/share/rustdesk-build-provenance/Dockerfile | sha256sum -c - \
-    && dpkg-query -W -f='${binary:Package}\t${Version}\n' | LC_ALL=C sort > /usr/local/share/rustdesk-build-provenance/dpkg-manifest.tsv \
-    && DPKG_MANIFEST_SHA256="$(sha256sum /usr/local/share/rustdesk-build-provenance/dpkg-manifest.tsv | cut -d ' ' -f 1)" \
-    && printf 'contract=rustdesk-build-image-v1\nrole=android-builder\nbase=ubuntu:24.04@%s\ndockerfile_sha256=%s\ndpkg_manifest_sha256=%s\n' \
-         "$BASE_DIGEST" "$DOCKERFILE_SHA256" "$DPKG_MANIFEST_SHA256" \
-         > /usr/local/share/rustdesk-build-provenance/contract-v1 \
-    && chmod 0444 \
-         /usr/local/share/rustdesk-build-provenance/Dockerfile \
-         /usr/local/share/rustdesk-build-provenance/dpkg-manifest.tsv \
-         /usr/local/share/rustdesk-build-provenance/contract-v1
-LABEL org.rustdesk.build-input.contract="rustdesk-build-image-v1" \
-      org.rustdesk.build-input.role="android-builder" \
-      org.rustdesk.build-input.base="ubuntu:24.04@${BASE_DIGEST}" \
-      org.rustdesk.build-input.dockerfile-sha256="${DOCKERFILE_SHA256}"
+    && rm -rf /var/lib/apt/lists/*

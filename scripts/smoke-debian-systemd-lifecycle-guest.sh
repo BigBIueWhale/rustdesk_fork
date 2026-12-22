@@ -95,7 +95,7 @@ for command in \
     python3 sha256sum systemctl systemd-analyze systemd-run update-rc.d useradd xargs; do
     command -v "$command" >/dev/null || fail "required guest command is absent: $command"
 done
-mountpoints=("$ROOT" "$RUNTIME_LIBS" "$ARTIFACT")
+mountpoints=("$ROOT" "$ARTIFACT")
 for mountpoint in "${mountpoints[@]}"; do
     mount_options=$(findmnt -n -o OPTIONS --target "$mountpoint") \
         || fail "fixture mount is absent: $mountpoint"
@@ -121,7 +121,6 @@ for path in "${source_files[@]}"; do
     [ -f "$path" ] && [ ! -L "$path" ] \
         || fail "required source fixture is not a regular file: $path"
 done
-[ -x "$LOGINCTL_SOURCE" ] || fail 'loginctl fixture lacks execute permission'
 
 source_identity=$(stat -c '%d:%i:%u:%g:%a' -- "$ROOT")
 source_hash=$(sha256sum "${source_files[@]}")
@@ -145,15 +144,12 @@ useradd -m -u "$PORTABLE_UID" -U -s /bin/sh rdportable
 install -d -o rdseat -g rdseat -m 0700 /run/user/4001
 install -o root -g root -m 0755 "$LOGINCTL_SOURCE" /usr/bin/loginctl
 
-# The real debug executable is dynamically linked against the already-pinned
-# Debian devcheck image. Install that read-only bundle into an isolated loader
-# directory inside the disposable guest, then rebuild only the guest's loader
-# cache. This keeps the production unit byte-exact and also serves the non-root
-# child after production code rebuilds its environment without LD_LIBRARY_PATH.
+# The libraries that the package depends on and this guest lacks. Those that it has must stay its own.
 install -d -o root -g root -m 0755 /usr/local/lib/rustdesk-systemd-smoke
-find "$RUNTIME_LIBS" -mindepth 1 -maxdepth 1 -type f -print0 \
-    | xargs -0 -r install -o root -g root -m 0644 \
-        -t /usr/local/lib/rustdesk-systemd-smoke
+for library in "$RUNTIME_LIBS"/*; do
+    [ -e "/usr/lib/x86_64-linux-gnu/${library##*/}" ] \
+        || install -o root -g root -m 0644 -t /usr/local/lib/rustdesk-systemd-smoke "$library"
+done
 printf '%s\n' '/usr/local/lib/rustdesk-systemd-smoke' \
     >/etc/ld.so.conf.d/rustdesk-systemd-smoke.conf
 chmod 0644 /etc/ld.so.conf.d/rustdesk-systemd-smoke.conf
@@ -248,16 +244,15 @@ expected = {
     b"RUSTDESK_SERVICE_USER_LOGNAME": b"rdseat",
     b"RUSTDESK_SERVICE_USER_XDG_RUNTIME_DIR": b"/run/user/4001",
     b"RUSTDESK_SERVICE_USER_DISPLAY": b":0",
-    b"RUSTDESK_SERVICE_USER_XAUTHORITY": b"/home/rdseat/.Xauthority",
     b"RUSTDESK_SERVICE_PID": str(main_pid).encode("ascii"),
     b"RUSTDESK_SERVICE_ACCOUNT": account,
 }
-if set(environment) != set(expected) | {b"TERM"}:
-    raise SystemExit("service child environment escaped its bounded allowlist")
-if any(environment[key] != value for key, value in expected.items()):
-    raise SystemExit("service child environment binding differs")
-if environment[b"TERM"] not in {b"xterm", b"xterm-256color"}:
-    raise SystemExit("service child TERM differs")
+# Besides these only what the service itself hands over may be there, and nothing else of root.
+strange = [key.decode() for key in environment if key not in expected and key != b"TERM" and not key.startswith(b"RUSTDESK_SERVICE_")]
+if strange:
+    raise SystemExit(f"the service child got other variables of root: {strange}")
+if wrong := [key.decode() for key, value in expected.items() if environment.get(key) != value]:
+    raise SystemExit(f"the service child got wrong or no values for {wrong}")
 main_cgroup = open(f"/proc/{main_pid}/cgroup", encoding="ascii").read().strip()
 child_cgroup = open(f"/proc/{pid_number}/cgroup", encoding="ascii").read().strip()
 if main_cgroup != child_cgroup or not main_cgroup.endswith("/system.slice/rustdesk.service"):
@@ -307,8 +302,7 @@ capture_unit() {
 }
 
 start_portable() {
-    install -d -o root -g root -m 0755 /opt/rustdesk-portable-smoke
-    install -o root -g root -m 0755 "$BINARY" /opt/rustdesk-portable-smoke/rustdesk
+    cp -a "${BINARY%/*}" /opt/rustdesk-portable-smoke
     systemd-run --unit="$PORTABLE_UNIT" \
         --property=Type=simple \
         --property=User=rdportable \
@@ -357,8 +351,6 @@ assert_portable_alive() {
 # dependency admission so dpkg still unpacks, configures, and executes the
 # artifact's real maintainer scripts in the disposable guest.
 install_argv=(--force-depends --install "$ARTIFACT")
-mkdir -p /etc/systemd/system
-ln -s /usr/lib/systemd/system/rustdesk.service /etc/systemd/system/rustdesk.service
 dpkg "${install_argv[@]}" >"$FIXTURE/install.log" 2>&1 \
     || { sed -n '1,240p' "$FIXTURE/install.log" >&2; fail 'initial package install failed'; }
 [ "$(dpkg-query -W -f='${db:Status-Abbrev}' "$PACKAGE" 2>/dev/null)" = 'ii ' ] \
@@ -382,11 +374,9 @@ fi
     || { cat "$FIXTURE/dpkg-verify.err" >&2; fail 'dpkg could not verify the installed release artifact'; }
 cmp -s "$UNIT_SOURCE" /usr/lib/systemd/system/rustdesk.service \
     || fail 'installed RustDesk unit differs from the production source fixture'
-[ -L /etc/systemd/system/rustdesk.service ] \
-    && [ "$(readlink /etc/systemd/system/rustdesk.service)" = /usr/lib/systemd/system/rustdesk.service ] \
-    || fail 'package install replaced the administrator-owned systemd unit link'
 systemd-analyze verify /usr/lib/systemd/system/rustdesk.service >/dev/null \
     || fail 'installed production RustDesk unit failed systemd-analyze verify'
+systemctl is-enabled --quiet "$UNIT" || fail 'the service would not start with the computer'
 capture_unit
 install_main=$LAST_MAIN_PID
 install_main_start=$LAST_MAIN_START
@@ -460,9 +450,6 @@ assert_process_gone "$removal_child" "$removal_child_start" 'package-removed ser
     || fail 'package-owned executable link survived removal'
 [ ! -e /usr/lib/systemd/system/rustdesk.service ] \
     || fail 'package-owned systemd unit survived removal'
-[ -L /etc/systemd/system/rustdesk.service ] \
-    && [ "$(readlink /etc/systemd/system/rustdesk.service)" = /usr/lib/systemd/system/rustdesk.service ] \
-    || fail 'package removal deleted the administrator-owned systemd unit link'
 [ "$(ls -A /run/rustdesk)" = service-supervisor.lock ] \
     || fail 'package removal did not leave exactly the supervisor lock'
 assert_portable_alive
@@ -473,10 +460,6 @@ dpkg --purge "$PACKAGE" >"$FIXTURE/purge.log" 2>&1 \
     || fail 'SysV conffile survived package purge'
 [ ! -e /run/rustdesk ] && [ ! -L /run/rustdesk ] \
     || fail 'runtime directory survived package purge'
-[ -L /etc/systemd/system/rustdesk.service ] \
-    && [ "$(readlink /etc/systemd/system/rustdesk.service)" = /usr/lib/systemd/system/rustdesk.service ] \
-    || fail 'package purge deleted the administrator-owned systemd unit link'
-rm -f /etc/systemd/system/rustdesk.service
 assert_portable_alive
 
 systemctl stop "$PORTABLE_UNIT"

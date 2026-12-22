@@ -1,12 +1,18 @@
 //! The session of the server process, and whether it is the one on display.
 
-use crate::rights;
+use crate::{kernel, rights};
 use std::{
     ffi::CString,
     fs::File,
     io::{self, Read as _},
-    os::{fd::FromRawFd as _, unix::fs::FileExt as _},
+    os::{
+        fd::{AsFd as _, FromRawFd as _},
+        unix::fs::FileExt as _,
+    },
+    time::{Duration, Instant},
 };
+
+const SEAT: &str = "/run/systemd/seats/seat0";
 
 pub struct Session {
     id: String,
@@ -41,7 +47,29 @@ impl Session {
             }
         }
         // `sd_seat_get_active` reads the same file.
-        value("/run/systemd/seats/seat0", "ACTIVE=").as_ref() == Some(&self.id)
+        value(SEAT, "ACTIVE=").as_ref() == Some(&self.id)
+    }
+
+    /// Ctrl+Alt+F3 leads to a text console, and from there no key of ours leads back. As long as only
+    /// its prompt is there, and nobody's session, whoever controls the desktop gets it back.
+    pub fn bring_back(&self, consoles: &File) -> io::Result<()> {
+        let Some(terminal) = self
+            .terminal
+            .as_ref()
+            .and_then(|(name, _)| name[3..].parse().ok())
+        else {
+            return Ok(());
+        };
+        if self.is_shown() || value(SEAT, "ACTIVE=").map_or(false, |session| !session.is_empty()) {
+            return Ok(());
+        }
+        kernel::set(consoles.as_fd(), kernel::VT_ACTIVATE, terminal)?;
+        // The compositor takes a moment.
+        let end = Instant::now() + Duration::from_secs(1);
+        while !self.is_shown() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
     }
 
     /// Whether the compositor controls this card. Some get their devices from `seatd` instead of

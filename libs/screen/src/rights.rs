@@ -1,15 +1,17 @@
 //! What is left of root after the start.
 //!
-//! The kernel shows displayed buffers only to `CAP_SYS_ADMIN`. The process for the picture keeps that
-//! right, the one for the input keeps none. Both use an account that nobody uses, and can make no
-//! system calls but those that they need.
+//! Each of the two processes keeps one right of root. Both use an account that nobody uses, and can make
+//! no system calls but those that they need.
 
 use std::io;
 
 /// No system gives this number to an account: it lies above 2^31. Programs of one account may
 /// send each other signals, so this must not be one that others use, such as `nobody`.
 const ACCOUNT: u32 = 3_999_921_118;
-const CAP_SYS_ADMIN: u32 = 21;
+/// Displayed buffers.
+pub const CAP_SYS_ADMIN: u32 = 21;
+/// Which console is displayed.
+pub const CAP_SYS_TTY_CONFIG: u32 = 26;
 
 fn done(result: libc::c_long) -> io::Result<()> {
     if result < 0 {
@@ -23,12 +25,12 @@ fn done(result: libc::c_long) -> io::Result<()> {
 pub fn give_up(
     service: libc::pid_t,
     groups: &[libc::gid_t],
-    keep_admin: bool,
+    capability: u32,
     requests: &[u32],
 ) -> io::Result<()> {
     #[repr(C)]
     struct Head(u32, i32);
-    let keep = u32::from(keep_admin) << CAP_SYS_ADMIN;
+    let keep = 1u32 << capability;
     // `_LINUX_CAPABILITY_VERSION_3`: two times effective, permitted and inheritable.
     let head = Head(0x2008_0522, 0);
     let sets = [[keep, keep, 0], [0u32; 3]];
@@ -119,6 +121,8 @@ fn filter(requests: &[u32]) -> io::Result<()> {
         libc::SYS_madvise,
         libc::SYS_brk,
         libc::SYS_clock_gettime,
+        libc::SYS_clock_nanosleep,
+        libc::SYS_nanosleep,
         libc::SYS_restart_syscall,
         libc::SYS_rt_sigreturn,
         libc::SYS_rt_sigprocmask,

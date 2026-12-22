@@ -207,6 +207,9 @@ pub const UI_SET_REL: u32 = number(W, b'U', 102, 4);
 pub const UI_SET_ABS: u32 = number(W, b'U', 103, 4);
 pub const UI_SET_LED: u32 = number(W, b'U', 105, 4);
 
+/// From `vt.h`.
+pub const VT_ACTIVATE: u32 = 0x5606;
+
 /// What each of the two processes may ask of the kernel's devices.
 pub const OF_CARDS: [u32; 14] = [
     VERSION,
@@ -224,7 +227,8 @@ pub const OF_CARDS: [u32; 14] = [
     GET_PROPERTIES,
     GET_BUFFER,
 ];
-pub const OF_INPUT: [u32; 9] = [
+pub const OF_INPUT: [u32; 10] = [
+    VT_ACTIVATE,
     UI_CREATE,
     UI_DESTROY,
     UI_SETUP,
@@ -272,7 +276,7 @@ mod tests {
             [
                 0xc0406400, 0x40086409, 0x4010640d, 0x641f, 0xc00c642d, 0xc04064a0, 0xc06864a1,
                 0xc01464a6, 0xc05064a7, 0xc04064aa, 0xc01064b5, 0xc02064b6, 0xc02064b9, 0xc06864ce,
-                0x5501, 0x5502, 0x405c5503, 0x401c5504, 0x40045564, 0x40045565, 0x40045566,
+                0x5606, 0x5501, 0x5502, 0x405c5503, 0x401c5504, 0x40045564, 0x40045565, 0x40045566,
                 0x40045567, 0x40045569,
             ]
         );

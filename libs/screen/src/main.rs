@@ -21,6 +21,7 @@ use rustdesk_screen::{ask, Displays, Done, Picture, Request, DARK, NOT_SHOWN, OK
 use session::Session;
 use socket::{receive, send, Received};
 use std::{
+    fs::File,
     io,
     os::{fd::OwnedFd, unix::fs::MetadataExt as _},
     time::{Duration, Instant},
@@ -202,6 +203,8 @@ impl Work for Pictures {
 struct Typing {
     session: Session,
     input: Input,
+    /// Not every computer has virtual terminals.
+    consoles: Option<File>,
 }
 
 impl Typing {
@@ -232,6 +235,11 @@ impl Typing {
 impl Work for Typing {
     fn answer(&mut self, request: &Request) -> io::Result<()> {
         let mut answer = Done::default();
+        if !self.is_shown()? {
+            if let Some(consoles) = &self.consoles {
+                self.session.bring_back(consoles)?;
+            }
+        }
         answer.status = match self.is_shown()? {
             false => NOT_SHOWN,
             true => self.type_(request).map_or_else(status_of, |()| OK),
@@ -269,7 +277,7 @@ fn run() -> io::Result<()> {
                 .collect();
             groups.sort_unstable();
             groups.dedup();
-            rights::give_up(service, &groups, true, &kernel::OF_CARDS)?;
+            rights::give_up(service, &groups, rights::CAP_SYS_ADMIN, &kernel::OF_CARDS)?;
             serve(Pictures {
                 session,
                 cards: Default::default(),
@@ -280,8 +288,13 @@ fn run() -> io::Result<()> {
             let input = Input::open().map_err(|err| {
                 io::Error::new(err.kind(), format!("no typing, /dev/uinput: {err}"))
             })?;
-            rights::give_up(service, &[], false, &kernel::OF_INPUT)?;
-            serve(Typing { session, input })
+            let consoles = File::options().write(true).open("/dev/tty0").ok();
+            rights::give_up(service, &[], rights::CAP_SYS_TTY_CONFIG, &kernel::OF_INPUT)?;
+            serve(Typing {
+                session,
+                input,
+                consoles,
+            })
         }
         _ => Err(io::ErrorKind::InvalidInput.into()),
     }

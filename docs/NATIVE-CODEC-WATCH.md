@@ -24,7 +24,7 @@ For all of them also NVD, OSV and the security trackers of Debian and Ubuntu.
   minute. `build-windows.ps1` does the same on Windows.
 - The build fails if the finished program does not contain the message of our frame limit, because then it does not contain our libvpx.
 - Builds with the feature `linux-pkg-config`, such as the tests of `scripts/fast`, use the libraries of Debian instead. They say nothing about
-  ours. `scripts/build deb` runs the two tests of our libvpx, `frame_size_limit.rs` and `size_change.rs`, before it makes the package.
+  ours. `scripts/build deb` runs `frame_size_limit.rs`, `size_change.rs` and `picture_memory.rs` with our libvpx before it makes the package.
 - Two test paths, the Flutter peer build and the host side of the Android emulator, still read older ready-made libraries. They should use the
   script too.
 
@@ -58,10 +58,18 @@ A hostile computer chooses what the decoder reads. The patches on 1.17.0:
 `0003` to `0005` are for building only. Left out on purpose: upstream `7e000a41a` (we never change the size of a running encoder), `a6d2b2afa` (our
 two strides are equal) and `ac888d610` (a limit for each side; we limit the area).
 
-*Memory.* One VP9 decoder can take about 720 MiB, or 1.3 GiB with full color (4:4:4), and keeps the memory when the pictures get smaller. A budget
-for all decoders together therefore has to count what they hold and not the size of the present pictures. VP9 lets us count its buffers
-exactly (`vpx_codec_set_frame_buffer_functions`); motion vectors and the decoder itself, up to 125 MiB, come on top. VP8 has no such
-function, but allocates anew for each size.
+*Memory.* A hostile computer can make one VP9 decoder take about 720 MiB, or 1.3 GiB with full color (4:4:4), and it can have sixteen displays.
+So all pictures of the program share one budget, two fifths of the memory of the computer (`libs/scrap/src/common/picture_memory.rs`). It counts
+what is held and not the size of the present pictures:
+
+- VP9 gets every buffer from us (`vpx_codec_set_frame_buffer_functions`). A quarter is added for the motion vectors and modes that libvpx
+  allocates by itself. Buffers of a former size are freed. A buffer must have its `priv` set, or libvpx never gives it back.
+- VP8 has no such function. Its key frame tells the size, and the decoder holds 8 bytes for each pixel before libvpx allocates.
+- The converted picture, and four copies for each window with a texture or eight where Dart draws, count from the first picture on.
+
+With our own encoder, a 3840x2160 display holds 78 MiB with VP9 and 94 with VP8, converted picture included, and its window 127 MiB, or 253 where
+Dart draws. Not counted are the encoded frames that wait, at most 24 MiB for each display, and what libvpx allocates before it asks for the first
+buffer, up to 40 MiB, which is freed at once if the display is refused. `libs/scrap/tests/picture_memory.rs` tests the budget.
 
 *On phones* libvpx uses its NEON code, which every arm64 phone has, and in the emulator its x86 code. Compared with plain C, which was used before,
 one processor core of a phone has to execute, in millions of instructions for each picture of a desktop that scrolls:

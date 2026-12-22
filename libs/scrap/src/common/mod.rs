@@ -41,6 +41,7 @@ mod frame_compare;
 pub mod hwcodec;
 #[cfg(feature = "mediacodec")]
 pub mod mediacodec;
+pub mod picture_memory;
 pub mod vpxcodec;
 #[cfg(feature = "vram")]
 pub mod vram;
@@ -66,13 +67,13 @@ pub enum ImageFormat {
 }
 
 #[repr(C)]
-#[derive(Clone)]
 pub struct ImageRgb {
     pub raw: Vec<u8>,
     pub w: usize,
     pub h: usize,
     pub fmt: ImageFormat,
     pub align: usize,
+    held: picture_memory::Held,
 }
 
 impl ImageRgb {
@@ -83,7 +84,14 @@ impl ImageRgb {
             h: 0,
             fmt,
             align,
+            held: Default::default(),
         }
+    }
+
+    /// Frees the picture. The next one makes room for itself.
+    pub fn clear(&mut self) {
+        self.raw = Vec::new();
+        self.held = Default::default();
     }
 
     #[inline]
@@ -358,6 +366,8 @@ pub enum Error {
     /// The peer declared a frame larger than this fork decodes. Asking for another key frame does not
     /// help: the next one has the same size until the peer's display changes.
     FrameTooLarge,
+    /// The pictures of all sessions together would take so many bytes more than they may (`picture_memory`).
+    NoMemory { missing: usize },
 }
 
 impl std::fmt::Display for Error {
@@ -452,7 +462,14 @@ pub trait GoogleImage {
         if decoded_len > MAX_NATIVE_VIDEO_DECODED_BYTES {
             return Err(Error::FrameTooLarge.into());
         }
-        rgb.raw.try_reserve_exact(decoded_len.saturating_sub(rgb.raw.len()))?;
+        rgb.held.resize(decoded_len)?;
+        if rgb.raw.capacity() > decoded_len {
+            // It is from a larger picture and would keep that memory.
+            rgb.raw = Vec::new();
+        }
+        rgb.raw
+            .try_reserve_exact(decoded_len.saturating_sub(rgb.raw.len()))
+            .map_err(|_| Error::NoMemory { missing: decoded_len })?;
         rgb.raw.resize(decoded_len, 0);
         let stride = self.stride();
         let planes = self.planes();

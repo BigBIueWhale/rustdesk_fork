@@ -22,7 +22,7 @@ use std::{
     ffi::c_void,
     ops::Deref,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc, Arc, Condvar, Mutex, RwLock,
     },
 };
@@ -1413,7 +1413,7 @@ impl VideoHandler {
         let format = format.unwrap_or(self.decoder.format());
         self.decoder = Decoder::new(format, None);
         // The next picture makes it anew. The display may have been left for good.
-        self.rgb.raw = Vec::new();
+        self.rgb.clear();
     }
 
 }
@@ -2694,7 +2694,26 @@ impl Default for VideoMailboxState {
     }
 }
 
+/// The size of a frame before it is decoded.
+fn encoded_len(frame: &VideoFrame) -> usize {
+    use hbb_common::message_proto::video_frame::Union::*;
+    match &frame.union {
+        Some(Vp8s(f) | Vp9s(f) | Av1s(f) | H264s(f) | H265s(f)) => f.frames.iter().map(|f| f.data.len()).sum(),
+        _ => 0,
+    }
+}
+
 impl VideoMailboxState {
+    fn queued_bytes(&self) -> usize {
+        self.work
+            .iter()
+            .map(|work| match work {
+                VideoWork::Frame(queued) => encoded_len(&queued.frame),
+                VideoWork::Control(_) => 0,
+            })
+            .sum()
+    }
+
     fn clear_frames(&mut self) {
         self.work
             .retain(|work| matches!(work, VideoWork::Control(_)));
@@ -2815,7 +2834,9 @@ impl VideoMailboxSender {
             return VideoFrameAdmission::RefreshRequired;
         }
 
-        if state.frame_count >= VIDEO_FRAME_QUEUE_CAPACITY {
+        if state.frame_count >= VIDEO_FRAME_QUEUE_CAPACITY
+            || state.queued_bytes() + encoded_len(&frame) > scrap::codec::MAX_NATIVE_VIDEO_BATCH_BYTES
+        {
             let open = state.invalidate_frames();
             drop(state);
             if !open {
@@ -3275,21 +3296,72 @@ impl Drop for OwnedVideoThread {
     }
 }
 
+/// The sentence that stands for the picture of a display that cannot be shown.
+struct NoPicture<'a, T: InvokeUiSession> {
+    session: &'a Session<T>,
+    display: usize,
+    text: Option<String>,
+    /// How much of `scrap::picture_memory` has to be free before the display is worth another try, or zero.
+    /// The viewer's loop then asks for a new frame.
+    wanted_memory: Arc<AtomicUsize>,
+}
+
+impl<T: InvokeUiSession> NoPicture<'_, T> {
+    const TYPE: &'static str = "custom-nook-nocancel-hasclose";
+    const TITLE: &'static str = "No picture";
+
+    /// Says that a picture of this size cannot be shown, if that is what `error` means, and frees what it had taken.
+    /// The next one would fail in the same way, so the caller does not ask for it.
+    fn explain(&mut self, error: &hbb_common::anyhow::Error, handler: &mut VideoHandler) -> bool {
+        let display = self.display + 1;
+        let (text, missing) = match error.downcast_ref::<scrap::Error>() {
+            // The host sends a key frame by itself when the resolution changes.
+            Some(scrap::Error::FrameTooLarge) => {
+                (format!("The resolution of display {{{display}}} is too high to be shown. Choose a lower one."), None)
+            }
+            Some(scrap::Error::NoMemory { missing }) => {
+                (format!("There is not enough memory to show display {{{display}}}. Show fewer displays, or choose a lower resolution."), Some(*missing))
+            }
+            _ => return false,
+        };
+        handler.reset(None);
+        if self.text.as_ref() != Some(&text) {
+            self.end();
+            log::warn!("{text} {error}");
+            self.session.msgbox(Self::TYPE, Self::TITLE, &text, "");
+            self.text = Some(text);
+        }
+        let wanted = missing.map_or(0, |missing| scrap::picture_memory::room().saturating_add(missing));
+        self.wanted_memory.store(wanted, Ordering::Relaxed);
+        true
+    }
+
+    /// There is a picture again, or the display starts anew.
+    fn end(&mut self) {
+        self.wanted_memory.store(0, Ordering::Relaxed);
+        if let Some(text) = self.text.take() {
+            self.session.ui_handler.cancel_msgbox(&format!("{}-{}-{text}-", Self::TYPE, Self::TITLE));
+        }
+    }
+}
+
 /// Start video thread.
 ///
 /// # Arguments
 ///
-/// * `video_callback` - The callback for video frame. Being called when a video frame is ready.
+/// * `video_callback` - The callback for video frame. Being called when a video frame is ready. It fails if there is no
+///   memory to show it.
 pub(crate) fn start_video_thread<F, T>(
     session: Session<T>,
     display: usize,
     video_receiver: VideoMailboxReceiver,
     fps: Arc<RwLock<Option<usize>>>,
     chroma: Arc<RwLock<Option<Chroma>>>,
+    wanted_memory: Arc<AtomicUsize>,
     video_callback: F,
 ) -> std::thread::JoinHandle<()>
 where
-    F: 'static + FnMut(usize, &mut scrap::ImageRgb, *mut c_void, bool) + Send,
+    F: 'static + FnMut(usize, &mut scrap::ImageRgb, *mut c_void, bool) -> scrap::Result<()> + Send,
     T: InvokeUiSession,
 {
     let mut video_callback = video_callback;
@@ -3301,6 +3373,7 @@ where
         let mut decode_rate = DecodeRate::default();
         let mut decoder_generation = None;
         let mut independent_stage_reported = false;
+        let mut no_picture = NoPicture { session: &session, display, text: None, wanted_memory };
         loop {
             if let Some(data) = video_receiver.recv() {
                 match data {
@@ -3400,12 +3473,18 @@ where
                                                 "RUSTDESK_PRESENTATION_STAGE stage=viewer-independent-decoded display={display} wire_generation={wire_generation} mailbox_generation={generation} wall_ms={wall_ms} receive_to_admit_us={receive_to_admit_us} admit_to_dequeue_us={admit_to_dequeue_us} decode_us={decode_us}"
                                             );
                                         }
-                                        video_callback(
+                                        if let Err(error) = video_callback(
                                             display,
                                             &mut handler.rgb,
                                             handler.texture.texture,
                                             pixelbuffer,
-                                        );
+                                        ) {
+                                            no_picture.explain(&error.into(), handler);
+                                            video_receiver.invalidate_generation(generation);
+                                            decoder_generation = None;
+                                            continue;
+                                        }
+                                        no_picture.end();
 
                                         // chroma
                                         if tmp_chroma.is_some() && last_chroma != tmp_chroma {
@@ -3427,7 +3506,9 @@ where
                                 }
                                 Err(e) => {
                                     log::error!("handle video frame error, {}", e);
-                                    if video_receiver.invalidate_generation(generation) {
+                                    if no_picture.explain(&e, handler) {
+                                        video_receiver.invalidate_generation(generation);
+                                    } else if video_receiver.invalidate_generation(generation) {
                                         if let Err(err) = session.refresh_video(display as _) {
                                             log::error!(
                                                 "failed to admit decoder-error recovery for display {display}: {err}"
@@ -3461,6 +3542,7 @@ where
                     }
                     VideoMailboxItem::Control(VideoControl::Reset) => {
                         decoder_generation = None;
+                        no_picture.end();
                         if let Some(handler) = video_handler.as_mut() {
                             handler.reset(None);
                         }

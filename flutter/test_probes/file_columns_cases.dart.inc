@@ -1,6 +1,7 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_hbb/common.dart' show MyTheme, SessionID;
 import 'package:flutter_hbb/desktop/pages/file_manager_page.dart';
 import 'package:flutter_hbb/desktop/widgets/dragable_divider.dart';
@@ -148,6 +149,30 @@ void main() {
       expect(view.width(tester, 'Name'), closeTo(minimum, 0.01));
       expect(view.width(tester, 'Modified'), closeTo(total - minimum, 0.01));
       expect(view.width(tester, 'Size'), closeTo(size, 0.01));
+
+      // The narrowest column is narrower than the file icon, and in a narrow
+      // window also than the sort arrow. Both shrink with it, at any text size.
+      final icon = find.descendant(of: find.byKey(const ValueKey('alpha')),
+          matching: find.byType(SvgPicture));
+      final arrow = find.ancestor(
+          of: find.byIcon(Icons.keyboard_arrow_up_rounded),
+          matching: find.byType(FittedBox)).first;
+      expect(tester.getSize(icon).width, closeTo(minimum, 0.01));
+      expect(tester.getSize(arrow).width, 24);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      // The columns follow the window, not only the surface laid out in it.
+      tester.view.physicalSize =
+          const Size(600, 600) * tester.view.devicePixelRatio;
+      addTearDown(tester.view.resetPhysicalSize);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final narrow = view.width(tester, 'Name');
+      expect(narrow, lessThan(24));
+      expect(tester.getSize(icon).width, closeTo(narrow, 0.01));
+      expect(tester.getSize(arrow).width, closeTo(narrow, 0.01));
     });
 
     testWidgets('file columns ${direction.name} last divider clamps rendered Size width',

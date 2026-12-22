@@ -73,11 +73,12 @@ objects=$(sed 's/^source\/\(.*\)\.cc$/\1.o/' <<<"$sources")
 cp -r include/libyuv include/libyuv.h "$output/include/"
 
 unpack opus "$inputs/vcpkg-distfiles/opus-v1.5.2.tar.gz" 1
-# opus asks for CMake 3.16, the Debian builder has 3.10; it uses nothing newer.
+# opus asks for CMake 3.16, the Debian builder has 3.10; it uses nothing newer. Its AVX2 code needs GCC 9, and the port leaves it out.
 sed -i '1s/VERSION 3.16/VERSION 3.10/' CMakeLists.txt
 mkdir out
 cd out
 logged cmake "${opus[@]}" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DPACKAGE_VERSION=1.5.2 \
+    -DOPUS_X86_MAY_HAVE_AVX2=OFF \
     -DCMAKE_C_FLAGS="-ffile-prefix-map=$work/opus=opus" ..
 logged make -j"$jobs"
 cp libopus.a "$output/lib/"

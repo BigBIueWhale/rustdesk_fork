@@ -861,10 +861,9 @@ class InputService : AccessibilityService() {
         textToCommit: String?,
         budget: NodeBudget,
     ): Boolean {
-        if (!budget.take()) {
+        if (!budget.take() || !node.refresh()) {
             return false
         }
-        node.refresh()
         this.fakeEditTextForTextStateCalculation?.setSelection(0,0)
         this.fakeEditTextForTextStateCalculation?.setText(null)
 
@@ -893,7 +892,7 @@ class InputService : AccessibilityService() {
             if ((textSelectionStart == -1) || (textSelectionEnd == -1)) {
                 val newText = textToCommit
                 this.fakeEditTextForTextStateCalculation?.setText(newText)
-                success = updateTextForAccessibilityNode(node)
+                success = updateTextForAccessibilityNode(node, budget)
             } else if (text != null) {
                 this.fakeEditTextForTextStateCalculation?.setText(text)
                 this.fakeEditTextForTextStateCalculation?.setSelection(
@@ -938,7 +937,13 @@ class InputService : AccessibilityService() {
         return success
     }
 
-    fun updateTextForAccessibilityNode(node: AccessibilityNodeInfo): Boolean {
+    private fun updateTextForAccessibilityNode(
+        node: AccessibilityNodeInfo,
+        budget: NodeBudget,
+    ): Boolean {
+        if (!budget.take()) {
+            return false
+        }
         var success = false
         this.fakeEditTextForTextStateCalculation?.text?.let {
             val arguments = Bundle()
@@ -955,7 +960,7 @@ class InputService : AccessibilityService() {
         node: AccessibilityNodeInfo,
         budget: NodeBudget,
     ): Boolean {
-        var success = updateTextForAccessibilityNode(node)
+        var success = updateTextForAccessibilityNode(node, budget)
 
         if (success && budget.take()) {
             val selectionStart = this.fakeEditTextForTextStateCalculation?.selectionStart

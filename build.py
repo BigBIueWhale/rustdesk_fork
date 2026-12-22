@@ -47,14 +47,8 @@ DEBIAN_DATA_EXECUTABLES = {
     "usr/share/rustdesk/files/openrc/rustdesk",
     "usr/share/rustdesk/files/runit/run",
     "usr/share/rustdesk/rustdesk",
-    "usr/share/rustdesk/rustdesk-service-child",
 }
 DEBIAN_DATA_MODES = {name: 0o755 for name in DEBIAN_DATA_EXECUTABLES}
-# Keep the ordinary installed/UI image readable so same-uid RustDesk processes can
-# retain their existing /proc executable proofs. Only the byte-identical image used
-# for active-user service children is execute-only; with fs.suid_dumpable=0 that
-# preserves nondumpability across the child's exec transition.
-DEBIAN_DATA_MODES["usr/share/rustdesk/rustdesk-service-child"] = 0o711
 DEBIAN_FLUTTER_LIBRARIES = {
     "usr/share/rustdesk/lib/libapp.so",
     "usr/share/rustdesk/lib/libdesktop_drop_plugin.so",
@@ -116,7 +110,6 @@ DEBIAN_DATA_REQUIRED_FILES = {
     "usr/share/rustdesk/files/native-xdo-COPYRIGHT",
     "usr/share/rustdesk/files/native-xdo-SOURCE.txt",
     "usr/share/rustdesk/rustdesk",
-    "usr/share/rustdesk/rustdesk-service-child",
 }
 DEBIAN_DATA_REQUIRED_FILES.update(DEBIAN_FLUTTER_LIBRARIES)
 DEBIAN_DATA_REQUIRED_SYMLINKS = {
@@ -575,7 +568,6 @@ def package_flutter_deb(version, bundle, staging, destination):
             ('rustdesk-link.desktop', 'usr/share/applications/rustdesk-link.desktop'),
             ('com.carriez.RustDesk.policy', 'usr/share/polkit-1/actions/com.carriez.RustDesk.policy')):
         shutil.copyfile(resources / source, staging / target)
-    shutil.copyfile(application / 'rustdesk', application / 'rustdesk-service-child')
     os.symlink('../share/rustdesk/rustdesk', staging / 'usr/bin/rustdesk')
     stage_debian_control_files(version, resources / 'DEBIAN', staging / 'DEBIAN')
     finalize_debian_package_tree(staging)

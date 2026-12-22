@@ -2,7 +2,9 @@ package com.carriez.flutter_hbb
 
 import android.app.Activity
 import android.content.Intent
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 
@@ -43,10 +45,15 @@ class PermissionRequestTransparentActivity: Activity() {
             // A recreated Activity still has its prompt above it, or the answer is on its way.
             val mediaProjectionManager =
                 getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            startActivityForResult(
-                mediaProjectionManager.createScreenCaptureIntent(),
-                REQ_REQUEST_MEDIA_PROJECTION,
-            )
+            // From Android 14 on the question also offers a single app, where nothing else would show.
+            val question = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                mediaProjectionManager.createScreenCaptureIntent(
+                    MediaProjectionConfig.createConfigForDefaultDisplay()
+                )
+            } else {
+                mediaProjectionManager.createScreenCaptureIntent()
+            }
+            startActivityForResult(question, REQ_REQUEST_MEDIA_PROJECTION)
         }
     }
 

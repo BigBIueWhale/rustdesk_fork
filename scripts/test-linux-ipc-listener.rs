@@ -35,9 +35,6 @@ mod recording_policy {
     use super::*;
     include!("recording_outcome.rs");
     // This fixture exercises service liveness and framing, not policy authority.
-    pub(super) async fn read_service_policy() -> ServiceIpcResponse {
-        panic!("recording policy is outside the listener fixture")
-    }
     pub(super) async fn read_service_setting() -> ServiceIpcResponse {
         panic!("recording policy is outside the listener fixture")
     }
@@ -90,7 +87,6 @@ use config::Config;
 mod password {
     pub const USER_PASSWORD_IPC_POSTFIX: &str = "_password";
     pub const SERVICE_PASSWORD_IPC_POSTFIX: &str = "_service_password";
-    pub const SERVICE_CREDENTIAL_IPC_POSTFIX: &str = "_service_credential";
 }
 mod common {
     pub const CM_LAUNCH_TOKEN_ENV: &str = "UNUSED_CM_TOKEN";
@@ -116,7 +112,8 @@ async fn authenticate_cm_endpoint_launch_proof(_: &mut ConnectionTmpl<ConnClient
 }
 fn authenticate_cm_endpoint(_: &ConnectionTmpl<ConnClient>, _: u32, _: u32) -> ResultType<()> { panic!("outside fixture") }
 fn current_linux_process_identity() -> ResultType<()> { panic!("outside fixture") }
-fn ensure_linux_process_identity_matches(_: &ConnectionTmpl<ConnClient>, _: &(), _: &str) -> ResultType<()> { panic!("outside fixture") }
+// `connect_for_uid` has compared the endpoint's owner by now. The start time is outside this fixture.
+fn ensure_linux_process_identity_matches<T>(_: &ConnectionTmpl<ConnClient>, _: &T, _: &str) -> ResultType<()> { Ok(()) }
 mod ipc {
     pub(super) use super::*;
     pub(super) mod ipc_fs {
@@ -177,25 +174,25 @@ async fn admission_fixture(scenario: &str, main: bool) {
     use std::task::Poll;
     use tokio::io::AsyncReadExt;
 
-    async fn accept(listeners: &mut [IpcListener], next: &mut usize, password_first: &mut bool) -> (usize, Conn) {
-        match listeners {
-            [password, main] => match next_main_ipc_event(
-                main.next(), next_sensitive_main_listener_event(password), password_first,
+    async fn accept(
+        listeners: &mut [Option<IpcListener>; 2], next: &mut usize, password_first: &mut bool, main: bool,
+    ) -> (usize, Conn) {
+        let [password, other] = listeners;
+        let other = other.as_mut().unwrap();
+        if main {
+            return match next_main_ipc_event(
+                other.next(), next_sensitive_main_listener_event(password), password_first,
             ).await {
                 MainIpcListenerEvent::Password(SensitiveMainListenerEvent::Accepted(stream)) => (0, stream),
                 MainIpcListenerEvent::Main(stream) => (1, stream.unwrap().unwrap()),
                 _ => panic!("unexpected password listener failure"),
-            },
-            [credential, password, service] => {
-                let (kind, stream) = match next_service_ipc_connection(credential, password, service, next).await {
-                    ServiceIpcAccept::Credential(stream) => (0, stream),
-                    ServiceIpcAccept::Password(stream) => (1, stream),
-                    ServiceIpcAccept::Service(stream) => (2, stream),
-                };
-                (kind, stream.unwrap().unwrap())
-            }
-            _ => panic!("unexpected listener count"),
+            };
         }
+        let (kind, stream) = match next_service_ipc_connection(password.as_mut().unwrap(), other, next).await {
+            ServiceIpcAccept::Password(stream) => (0, stream),
+            ServiceIpcAccept::Service(stream) => (1, stream),
+        };
+        (kind, stream.unwrap().unwrap())
     }
 
     async fn label((kind, mut stream): (usize, Conn)) -> usize {
@@ -208,15 +205,13 @@ async fn admission_fixture(scenario: &str, main: bool) {
     }
 
     let uid = unsafe { libc::geteuid() };
-    let postfixes: &[&str] = if main { &["_password", ""] }
-        else if uid == 0 { &["_service_credential", "_service_password", "_service"] }
-        else { &["_password", "", "_url"] };
+    let postfixes = if !main && uid == 0 { ["_service_password", "_service"] } else { ["_password", ""] };
     let count = postfixes.len();
     let before = fd_count();
     {
-        let mut listeners = Vec::new();
-        for postfix in postfixes {
-            listeners.push(new_listener(postfix).await.unwrap());
+        let mut listeners = [None, None];
+        for (listener, postfix) in listeners.iter_mut().zip(postfixes) {
+            *listener = Some(new_listener(postfix).await.unwrap());
         }
         let mut next = 0;
         let mut password_first = true;
@@ -233,7 +228,7 @@ async fn admission_fixture(scenario: &str, main: bool) {
                     let mut served = 0;
                     for _ in 0..count {
                         let accepted = timeout(1000, accept(
-                            &mut listeners, &mut next, &mut password_first,
+                            &mut listeners, &mut next, &mut password_first, main,
                         )).await.unwrap();
                         served |= 1 << label(accepted).await;
                     }
@@ -249,7 +244,7 @@ async fn admission_fixture(scenario: &str, main: bool) {
                         let descriptors = fd_count();
                         {
                             let pending = accept(
-                                &mut listeners, &mut next, &mut password_first,
+                                &mut listeners, &mut next, &mut password_first, main,
                             );
                             tokio::pin!(pending);
                             poll_fn(|cx| {
@@ -262,7 +257,7 @@ async fn admission_fixture(scenario: &str, main: bool) {
                     }
                     let client = connect(kind);
                     let accepted = timeout(1000, accept(
-                        &mut listeners, &mut next, &mut password_first,
+                        &mut listeners, &mut next, &mut password_first, main,
                     )).await.unwrap();
                     assert_eq!(label(accepted).await, kind);
                     drop(client);
@@ -1459,7 +1454,7 @@ fn main() {
         return;
     }
     let postfix = &args[2];
-    assert!(["", "_password", "_service_password", "_service_credential", "_service"].contains(&postfix.as_str()));
+    assert!(["", "_password", "_service_password", "_service"].contains(&postfix.as_str()));
     let path = Config::ipc_path(postfix);
     if let Some(parameters) = args[1].strip_prefix("main-peer-server-") {
         let values: Vec<u32> = parameters.split('-').map(|value| value.parse().unwrap()).collect();

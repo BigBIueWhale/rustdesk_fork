@@ -56,14 +56,14 @@ use hbb_common::{
     },
     ResultType,
 };
-#[cfg(target_os = "linux")]
-use ipc_auth::authenticate_linux_service_owned_password_parent;
-#[cfg(target_os = "linux")]
-use ipc_auth::authenticate_linux_service_owned_password_replica_server;
+#[cfg(target_os = "macos")]
+use ipc_auth::active_uid;
 #[cfg(target_os = "macos")]
 pub(crate) use ipc_auth::authenticate_macos_cm_endpoint;
 #[cfg(target_os = "windows")]
 pub(crate) use ipc_auth::authenticate_windows_cm_endpoint;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use ipc_auth::authorize_service_scoped_ipc_connection;
 #[cfg(windows)]
 pub(crate) use ipc_auth::current_windows_process_identity_key;
 #[cfg(windows)]
@@ -80,12 +80,9 @@ pub(crate) use ipc_auth::log_rejected_windows_ipc_connection;
 pub(crate) use ipc_auth::seal_windows_cm_launch_parent_handle;
 #[cfg(target_os = "macos")]
 pub(crate) use ipc_auth::macos_deployed_helper_matches_installed_app_bytes;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use ipc_auth::{active_uid, authorize_service_scoped_ipc_connection};
 #[cfg(target_os = "linux")]
 pub(crate) use ipc_auth::{
-    authenticate_cm_endpoint, authenticate_linux_service_owned_main_server,
-    authenticate_linux_service_owned_password_requester,
+    authenticate_cm_endpoint, authenticate_linux_service_owned_password_requester,
     current_linux_process_identity, ensure_linux_process_identity_matches,
     ensure_linux_root_service_connection, ensure_linux_root_service_stream,
     linux_cm_child_identity_is_live, linux_process_identity_is_live,
@@ -249,38 +246,13 @@ struct ServiceOwnedRuntimePrsReplica {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 impl ServiceOwnedRuntimePrsReplica {
+    #[cfg(target_os = "macos")]
     fn as_sensitive_password(&self) -> &SensitivePassword {
         &self.value
     }
 
     fn install_for_runtime(self) -> ResultType<bool> {
         Config::set_permanent_password_prs_for_runtime(self.value.as_str())
-    }
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-enum MainPasswordMutationRequest<'a> {
-    UserOwned(&'a MainPasswordMutationValue),
-    #[cfg(target_os = "linux")]
-    ServiceOwnedRuntimePrs(&'a ServiceOwnedRuntimePrsReplica),
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-impl MainPasswordMutationRequest<'_> {
-    fn value(&self) -> &SensitivePassword {
-        match self {
-            Self::UserOwned(value) => value,
-            #[cfg(target_os = "linux")]
-            Self::ServiceOwnedRuntimePrs(replica) => replica.as_sensitive_password(),
-        }
-    }
-
-    fn is_service_owned(&self) -> bool {
-        match self {
-            Self::UserOwned(_) => false,
-            #[cfg(target_os = "linux")]
-            Self::ServiceOwnedRuntimePrs(_) => true,
-        }
     }
 }
 
@@ -292,9 +264,13 @@ static SERVICE_IPC_TRANSACTION_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new()
 const SERVICE_PASSWORD_IPC_TRANSACTION_BUDGET: usize = 4;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 static SERVICE_PASSWORD_IPC_TRANSACTION_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+/// Root's own places. A program of the desktop's user can hold the others with prompts for a
+/// password that nobody answers, and an intruder must not keep the owner from changing his.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+static ROOT_PASSWORD_IPC_TRANSACTION_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+#[cfg(target_os = "macos")]
 const SERVICE_CREDENTIAL_IPC_TRANSACTION_BUDGET: usize = 2;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 static SERVICE_CREDENTIAL_IPC_TRANSACTION_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 const MAIN_PASSWORD_IPC_TRANSACTION_BUDGET: usize = 16;
@@ -619,7 +595,7 @@ thread_local! {
 }
 
 #[must_use = "bind this guard to a local variable to keep the IPC scope active"]
-/// Thread-local guard for routing root main IPC to the active user on Linux/macOS.
+/// Thread-local guard for a root command that talks to the main IPC of the server that is running.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) struct UserMainIpcScope {
     previous: bool,
@@ -779,8 +755,14 @@ fn try_acquire_service_ipc_transaction_slot() -> Option<OwnedSemaphorePermit> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn try_acquire_service_password_ipc_transaction_slot() -> Option<OwnedSemaphorePermit> {
-    let semaphore = SERVICE_PASSWORD_IPC_TRANSACTION_SLOTS
+fn try_acquire_service_password_ipc_transaction_slot(
+    peer_uid: Option<u32>,
+) -> Option<OwnedSemaphorePermit> {
+    let slots = match peer_uid {
+        Some(0) => &ROOT_PASSWORD_IPC_TRANSACTION_SLOTS,
+        _ => &SERVICE_PASSWORD_IPC_TRANSACTION_SLOTS,
+    };
+    let semaphore = slots
         .get_or_init(|| Arc::new(Semaphore::new(SERVICE_PASSWORD_IPC_TRANSACTION_BUDGET)))
         .clone();
     match semaphore.try_acquire_owned() {
@@ -794,7 +776,7 @@ fn try_acquire_service_password_ipc_transaction_slot() -> Option<OwnedSemaphoreP
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 fn try_acquire_service_credential_ipc_transaction_slot() -> Option<OwnedSemaphorePermit> {
     let semaphore = SERVICE_CREDENTIAL_IPC_TRANSACTION_SLOTS
         .get_or_init(|| Arc::new(Semaphore::new(SERVICE_CREDENTIAL_IPC_TRANSACTION_BUDGET)))
@@ -1055,41 +1037,6 @@ struct LinuxServiceOwnedPasswordAdmission {
     requester: PeerProcessIdentity,
 }
 
-#[cfg(target_os = "linux")]
-struct LinuxServiceOwnedPasswordReplicaWriter {
-    stream: ConnClient,
-    server: PeerProcessIdentity,
-}
-
-#[cfg(target_os = "linux")]
-enum LinuxServiceOwnedPasswordReplicaAttempt {
-    Status(PasswordMutationStatus),
-    NotSent(anyhow::Error),
-    Uncertain(anyhow::Error),
-}
-
-#[cfg(target_os = "linux")]
-struct LinuxServiceOwnedPasswordReplicaReceiver {
-    parent: LinuxProcessIdentity,
-}
-
-#[cfg(target_os = "linux")]
-struct LinuxServiceOwnedRuntimePrsAdmission {
-    _receiver: LinuxServiceOwnedPasswordReplicaReceiver,
-}
-
-#[cfg(target_os = "linux")]
-struct LinuxServiceOwnedCredentialReplicaReceiver {
-    stream: ConnClient,
-    parent: LinuxProcessIdentity,
-}
-
-#[cfg(target_os = "linux")]
-struct LinuxServiceOwnedCredentialRuntimePrsAdmission {
-    _receiver: LinuxServiceOwnedCredentialReplicaReceiver,
-    replica: ServiceOwnedRuntimePrsReplica,
-}
-
 #[cfg(target_os = "macos")]
 const MACOS_CREDENTIAL_FINAL_PROOF_RESERVE_MS: u64 = 250;
 
@@ -1108,8 +1055,6 @@ struct MacosServiceOwnedRuntimePrsAdmission {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 enum SensitiveMainPasswordAuthority {
     UserOwned,
-    #[cfg(target_os = "linux")]
-    ServiceOwnedRuntimePrs(LinuxServiceOwnedPasswordReplicaReceiver),
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1117,102 +1062,7 @@ impl SensitiveMainPasswordAuthority {
     fn mutation_kind(&self) -> PasswordMutationKind {
         match self {
             Self::UserOwned => PasswordMutationKind::UserOwned,
-            #[cfg(target_os = "linux")]
-            Self::ServiceOwnedRuntimePrs(_) => PasswordMutationKind::ServiceOwned,
         }
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl LinuxServiceOwnedPasswordReplicaReceiver {
-    fn authenticate<T>(stream: &T) -> ResultType<Self>
-    where
-        T: std::os::unix::io::AsRawFd,
-    {
-        if !crate::common::is_service_owned_server_process() {
-            bail!(
-                "Linux service-owned password replica receiver requires the exact service-owned server role"
-            );
-        }
-        let parent = authenticate_linux_service_owned_password_parent(
-            stream,
-            password::USER_PASSWORD_IPC_POSTFIX,
-        )?;
-        Ok(Self { parent })
-    }
-
-    fn admit<T>(self, stream: &T) -> ResultType<LinuxServiceOwnedRuntimePrsAdmission>
-    where
-        T: std::os::unix::io::AsRawFd,
-    {
-        if !crate::common::is_service_owned_server_process() {
-            bail!(
-                "Linux service-owned password replica receiver lost its exact service-owned server role"
-            );
-        }
-        let refreshed = authenticate_linux_service_owned_password_parent(
-            stream,
-            password::USER_PASSWORD_IPC_POSTFIX,
-        )?;
-        if refreshed != self.parent {
-            bail!("Linux service-owned password replica parent identity changed before admission");
-        }
-        Ok(LinuxServiceOwnedRuntimePrsAdmission { _receiver: self })
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl LinuxServiceOwnedCredentialReplicaReceiver {
-    async fn connect(deadline: tokio::time::Instant) -> ResultType<Self> {
-        if !crate::common::is_service_owned_server_process() {
-            bail!("Linux service credential snapshots require the exact service-owned server role");
-        }
-        let path = Config::ipc_path_for_uid(0, password::SERVICE_CREDENTIAL_IPC_POSTFIX);
-        let stream = timeout(
-            password::remaining_millis(deadline)?,
-            connect_unix_endpoint(&path),
-        )
-        .await??;
-        let parent = authenticate_linux_service_owned_password_parent(
-            &stream,
-            password::SERVICE_CREDENTIAL_IPC_POSTFIX,
-        )?;
-        password::remaining_millis(deadline)?;
-        Ok(Self { stream, parent })
-    }
-
-    async fn receive_and_admit(
-        mut self,
-        deadline: tokio::time::Instant,
-    ) -> ResultType<LinuxServiceOwnedCredentialRuntimePrsAdmission> {
-        if !crate::common::is_service_owned_server_process() {
-            bail!("Linux service credential receiver lost the exact service-owned server role");
-        }
-        let operation_id = hbb_common::uuid::Uuid::new_v4();
-        password::send_credential_snapshot_request_unix(&mut self.stream, operation_id, deadline)
-            .await?;
-        let value =
-            password::receive_credential_replica_unix(&mut self.stream, operation_id, deadline)
-                .await?;
-        let refreshed = authenticate_linux_service_owned_password_parent(
-            &self.stream,
-            password::SERVICE_CREDENTIAL_IPC_POSTFIX,
-        )?;
-        password::remaining_millis(deadline)?;
-        if refreshed != self.parent {
-            bail!("Linux service credential parent identity changed before runtime PRS admission");
-        }
-        Ok(LinuxServiceOwnedCredentialRuntimePrsAdmission {
-            _receiver: self,
-            replica: ServiceOwnedRuntimePrsReplica { value },
-        })
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl LinuxServiceOwnedCredentialRuntimePrsAdmission {
-    fn install(self) -> ResultType<bool> {
-        self.replica.install_for_runtime()
     }
 }
 
@@ -1276,154 +1126,6 @@ impl MacosServiceOwnedCredentialReplicaReceiver {
 impl MacosServiceOwnedRuntimePrsAdmission {
     fn install(self) -> ResultType<bool> {
         self.replica.install_for_runtime()
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl LinuxServiceOwnedPasswordReplicaWriter {
-    async fn connect(deadline: tokio::time::Instant) -> ResultType<Self> {
-        if !crate::platform::is_root() || !crate::common::is_service_supervisor_process() {
-            bail!(
-                "Linux service-owned password replica writer requires the exact root service supervisor role"
-            );
-        }
-        let expected_uid = user_main_ipc_server_uid()?;
-        let path = Config::ipc_path_for_uid(expected_uid, password::USER_PASSWORD_IPC_POSTFIX);
-        let stream = timeout(
-            password::remaining_millis(deadline)?,
-            Endpoint::connect(path),
-        )
-        .await??;
-        let server = authenticate_linux_service_owned_password_replica_server(
-            &stream,
-            password::USER_PASSWORD_IPC_POSTFIX,
-        )?;
-        if server.uid() != expected_uid {
-            bail!(
-                "service-owned password replica uid mismatch: expected={}, actual={}",
-                expected_uid,
-                server.uid()
-            );
-        }
-        password::remaining_millis(deadline)?;
-        Ok(Self { stream, server })
-    }
-
-    fn reauthenticate(&self) -> ResultType<()> {
-        if !crate::platform::is_root() || !crate::common::is_service_supervisor_process() {
-            bail!(
-                "Linux service-owned password replica writer lost its root service supervisor role"
-            );
-        }
-        let refreshed = authenticate_linux_service_owned_password_replica_server(
-            &self.stream,
-            password::USER_PASSWORD_IPC_POSTFIX,
-        )?;
-        if refreshed != self.server {
-            bail!("Linux service-owned password replica server identity changed before write");
-        }
-        Ok(())
-    }
-
-    async fn begin(
-        mut self,
-        operation_id: hbb_common::uuid::Uuid,
-        replica: &ServiceOwnedRuntimePrsReplica,
-        deadline: tokio::time::Instant,
-    ) -> LinuxServiceOwnedPasswordReplicaAttempt {
-        if let Err(err) = self.reauthenticate() {
-            return LinuxServiceOwnedPasswordReplicaAttempt::NotSent(err);
-        }
-        match password::send_request_unix(
-            &mut self.stream,
-            operation_id,
-            replica.as_sensitive_password(),
-            None,
-            deadline,
-        )
-        .await
-        {
-            Ok(()) => match password::receive_status_unix(
-                &mut self.stream,
-                operation_id,
-                deadline,
-            )
-            .await
-            {
-                Ok(status) => LinuxServiceOwnedPasswordReplicaAttempt::Status(status),
-                Err(err) => LinuxServiceOwnedPasswordReplicaAttempt::Uncertain(err),
-            },
-            Err(password::UnixSensitivePasswordSendError::NotSent(err)) => {
-                LinuxServiceOwnedPasswordReplicaAttempt::NotSent(err)
-            }
-            Err(password::UnixSensitivePasswordSendError::Uncertain(err)) => {
-                LinuxServiceOwnedPasswordReplicaAttempt::Uncertain(err)
-            }
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-struct LinuxServiceOwnedCredentialReplicaRequester {
-    identity: PeerProcessIdentity,
-}
-
-#[cfg(target_os = "linux")]
-struct LinuxServiceOwnedCredentialReplicaAdmission {
-    _requester: LinuxServiceOwnedCredentialReplicaRequester,
-    operation_id: hbb_common::uuid::Uuid,
-}
-
-#[cfg(target_os = "linux")]
-impl LinuxServiceOwnedCredentialReplicaRequester {
-    fn authenticate<T>(stream: &T) -> ResultType<Self>
-    where
-        T: std::os::unix::io::AsRawFd,
-    {
-        let identity = authenticate_linux_service_owned_password_replica_server(
-            stream,
-            password::SERVICE_CREDENTIAL_IPC_POSTFIX,
-        )?;
-        Ok(Self { identity })
-    }
-
-    fn admit<T>(
-        self,
-        stream: &T,
-        operation_id: hbb_common::uuid::Uuid,
-    ) -> ResultType<LinuxServiceOwnedCredentialReplicaAdmission>
-    where
-        T: std::os::unix::io::AsRawFd,
-    {
-        let refreshed = Self::authenticate(stream)?;
-        if refreshed.identity != self.identity {
-            bail!("Linux service credential requester identity changed after its request");
-        }
-        Ok(LinuxServiceOwnedCredentialReplicaAdmission {
-            _requester: self,
-            operation_id,
-        })
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl LinuxServiceOwnedCredentialReplicaAdmission {
-    async fn respond(
-        self,
-        stream: &mut Conn,
-        deadline: tokio::time::Instant,
-    ) -> ResultType<()> {
-        let replica = service_owned_runtime_prs_replica("Linux").map_err(|err| {
-            log::error!("Linux root service credential snapshot is unavailable: {err}");
-            err
-        })?;
-        password::send_credential_replica_unix(
-            stream,
-            self.operation_id,
-            replica.as_sensitive_password(),
-            deadline,
-        )
-        .await
     }
 }
 
@@ -1760,21 +1462,6 @@ impl PasswordMutationCoordinator {
         }
     }
 
-    #[cfg(target_os = "linux")]
-    fn prepare_linux_service_owned_runtime_prs(
-        &self,
-        _admission: LinuxServiceOwnedRuntimePrsAdmission,
-        operation_id: &str,
-        replica: &ServiceOwnedRuntimePrsReplica,
-    ) -> PasswordMutationPreparation {
-        self.prepare_if_allowed(
-            operation_id,
-            PasswordMutationKind::ServiceOwned,
-            replica.as_sensitive_password().as_str(),
-            replica.as_sensitive_password().as_str().len() <= UNATTENDED_PASSWORD_MAX_BYTES,
-        )
-    }
-
     #[cfg(target_os = "macos")]
     fn prepare_macos_service_owned(
         &self,
@@ -1991,34 +1678,6 @@ fn spawn_password_mutation(
     })
 }
 
-#[cfg(target_os = "linux")]
-fn spawn_linux_service_owned_runtime_prs_mutation(
-    operation_id: String,
-    replica: ServiceOwnedRuntimePrsReplica,
-    permit: OwnedSemaphorePermit,
-) -> tokio::task::JoinHandle<IpcMutationResult> {
-    let coordinator = Arc::clone(password_mutations());
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        let kind = PasswordMutationKind::ServiceOwned;
-        let mut completion = PasswordMutationCompletion {
-            coordinator,
-            operation_id,
-            kind,
-            result: IpcMutationResult::InternalFailure,
-        };
-        let result = match replica.install_for_runtime() {
-            Ok(_) => IpcMutationResult::Applied,
-            Err(err) => {
-                log::error!("service-owned runtime PRS installation failed: {err}");
-                IpcMutationResult::InternalFailure
-            }
-        };
-        completion.result = result;
-        result
-    })
-}
-
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn password_mutations() -> &'static Arc<PasswordMutationCoordinator> {
     PASSWORD_MUTATIONS.get_or_init(|| Arc::new(PasswordMutationCoordinator::new()))
@@ -2159,6 +1818,52 @@ pub struct CmFileDirectory {
     pub id: i32,
     pub path: String,
     pub entries: Vec<CmFileEntry>,
+    pub piece: Option<CmFileListPiece>,
+}
+
+/// The same as `FileListPiece` in the session protocol.
+#[derive(Debug, Serialize, Deserialize, Clone, Eq, PartialEq)]
+pub struct CmFileListPiece {
+    pub first: i32,
+    pub size_before: u64,
+    pub more: bool,
+    pub empty_dirs: Vec<String>,
+    /// How many names were changed, and one of them before and after that.
+    pub changed_names: Option<(i32, String, String)>,
+}
+
+/// How a viewer wants the list of a download, see `FileTransferSendRequest`.
+#[derive(Debug, Serialize, Deserialize, Clone, Eq, PartialEq)]
+pub struct CmPieces {
+    pub for_windows: bool,
+    pub start_at: String,
+}
+
+impl From<hbb_common::message_proto::FileListPiece> for CmFileListPiece {
+    fn from(piece: hbb_common::message_proto::FileListPiece) -> Self {
+        Self {
+            first: piece.first,
+            size_before: piece.size_before,
+            more: piece.more,
+            empty_dirs: piece.empty_dirs,
+            changed_names: piece.changed_names.into_option().map(|names| (names.count, names.name, names.stored)),
+        }
+    }
+}
+
+impl From<CmFileListPiece> for hbb_common::message_proto::FileListPiece {
+    fn from(piece: CmFileListPiece) -> Self {
+        Self {
+            first: piece.first,
+            size_before: piece.size_before,
+            more: piece.more,
+            empty_dirs: piece.empty_dirs,
+            changed_names: piece.changed_names.map(|(count, name, stored)| hbb_common::message_proto::ChangedNames {
+                count, name, stored, ..Default::default()
+            }).into(),
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Eq, PartialEq)]
@@ -2179,6 +1884,7 @@ pub enum CmWriteDigestResult {
         file_size: u64,
         is_identical: bool,
         transferred_size: u64,
+        exists: bool,
     },
     Error(String),
 }
@@ -2249,6 +1955,12 @@ pub enum CmFileResponseKind {
         generation: u64,
         result: Result<CmFileDirectory, String>,
     },
+    /// The next piece of the list of a read job.
+    ReadList {
+        id: i32,
+        generation: u64,
+        result: Result<CmFileDirectory, String>,
+    },
     ReadBlock {
         id: i32,
         generation: u64,
@@ -2287,6 +1999,13 @@ pub enum CmFileResponseKind {
         generation: u64,
         file_num: i32,
         error: String,
+    },
+    /// This file could not be saved, and the job goes on.
+    WriteSkipped {
+        id: i32,
+        generation: u64,
+        file_num: i32,
+        reason: String,
     },
     WriteCancelled {
         id: i32,
@@ -2357,11 +2076,24 @@ pub enum FS {
         id: i32,
         file_num: i32,
         files: Vec<CmReceiveFile>,
+        piece: Option<CmFileListPiece>,
         overwrite_detection: bool,
         total_size: u64,
+        /// See `TransferJob::age`.
+        age: u64,
         conn_id: i32,
         generation: u64,
     },
+    /// The next piece of the list of a write job.
+    WriteList {
+        id: i32,
+        files: Vec<CmReceiveFile>,
+        piece: Option<CmFileListPiece>,
+        conn_id: i32,
+        generation: u64,
+    },
+    /// Every second while there are write jobs, see `TransferJob::tick`.
+    WriteTick,
     CancelWrite {
         id: i32,
         conn_id: i32,
@@ -2429,6 +2161,8 @@ pub enum FS {
         include_hidden: bool,
         conn_id: i32,
         overwrite_detection: bool,
+        // The viewer takes the list in pieces.
+        pieces: Option<CmPieces>,
         generation: u64,
     },
     CancelRead {
@@ -2447,6 +2181,8 @@ pub enum FS {
         path: String,
         id: i32,
         include_hidden: bool,
+        // Only the first piece is wanted.
+        piece: bool,
         conn_id: i32,
         request_id: u64,
     },
@@ -2482,8 +2218,6 @@ impl CmAuthConnType {
 pub(crate) enum ServiceIpcRequest {
     LivenessProbe {},
     #[cfg(target_os = "linux")]
-    IncomingRecordingPolicy {},
-    #[cfg(target_os = "linux")]
     IncomingRecordingSetting {},
     #[cfg(target_os = "linux")]
     SetIncomingRecordingPolicy { operation_id: String, enabled: bool },
@@ -2500,8 +2234,6 @@ pub(crate) enum ServiceIpcRequest {
 #[serde(tag = "t", deny_unknown_fields)]
 pub(crate) enum ServiceIpcResponse {
     Liveness {},
-    #[cfg(target_os = "linux")]
-    IncomingRecordingPolicy { enabled: Option<bool> },
     #[cfg(target_os = "linux")]
     IncomingRecordingSetting(crate::incoming_recording_status::IncomingRecordingSetting),
     #[cfg(target_os = "linux")]
@@ -3514,7 +3246,12 @@ enum SensitiveMainListenerEvent {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-async fn next_sensitive_main_listener_event(listener: &mut IpcListener) -> SensitiveMainListenerEvent {
+async fn next_sensitive_main_listener_event(
+    listener: &mut Option<IpcListener>,
+) -> SensitiveMainListenerEvent {
+    let Some(listener) = listener.as_mut() else {
+        return std::future::pending().await;
+    };
     match listener.next().await {
         Some(Ok(stream)) => SensitiveMainListenerEvent::Accepted(stream),
         Some(Err(err)) => SensitiveMainListenerEvent::AcceptFailed(err.to_string()),
@@ -3577,8 +3314,9 @@ async fn next_main_ipc_event(
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 struct PreparedMainIpc {
     incoming: IpcListener,
+    /// A Linux service child has none. Its password comes only from its supervisor.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    password_events: IpcListener,
+    password_events: Option<IpcListener>,
     #[cfg(target_os = "windows")]
     password_events:
         Option<mpsc::Receiver<crate::platform::windows::WindowsUserOwnedPasswordRequest>>,
@@ -3591,7 +3329,11 @@ struct PreparedMainIpc {
 async fn prepare_main_ipc() -> ResultType<PreparedMainIpc> {
     let incoming = new_listener("").await?;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let password_events = new_listener(password::USER_PASSWORD_IPC_POSTFIX).await?;
+    let password_events = if cfg!(target_os = "linux") && is_service_owned_server_process() {
+        None
+    } else {
+        Some(new_listener(password::USER_PASSWORD_IPC_POSTFIX).await?)
+    };
     #[cfg(target_os = "windows")]
     let (password_events, password_listener) = if crate::common::is_service_owned_server_process() {
         (None, None)
@@ -3747,17 +3489,6 @@ async fn run_main_ipc(listeners: PreparedMainIpc) -> ResultType<()> {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn sensitive_main_ipc_authority(stream: &Conn) -> Option<SensitiveMainPasswordAuthority> {
-    #[cfg(target_os = "linux")]
-    if MainIpcAuthority::for_current_process() == MainIpcAuthority::ServiceOwned {
-        return match LinuxServiceOwnedPasswordReplicaReceiver::authenticate(stream) {
-            Ok(receiver) => Some(SensitiveMainPasswordAuthority::ServiceOwnedRuntimePrs(receiver)),
-            Err(err) => {
-                log::warn!("Rejected service-owned main password IPC client: {err}");
-                None
-            }
-        };
-    }
-
     match ensure_user_owned_password_client_is_trusted(stream, password::USER_PASSWORD_IPC_POSTFIX)
     {
         Ok(()) => Some(SensitiveMainPasswordAuthority::UserOwned),
@@ -3807,25 +3538,6 @@ async fn handle_sensitive_main_ipc_transaction(
                 authority_allowed,
             )
         }
-        #[cfg(target_os = "linux")]
-        SensitiveMainPasswordAuthority::ServiceOwnedRuntimePrs(receiver) => {
-            match receiver.admit(&stream) {
-                Ok(admission) => begin_linux_service_owned_runtime_prs_mutation(
-                    admission,
-                    operation_id.to_string(),
-                    ServiceOwnedRuntimePrsReplica { value },
-                ),
-                Err(err) => {
-                    log::warn!(
-                        "Rejected stale Linux service-owned password replica parent: {err}"
-                    );
-                    (
-                        PasswordMutationStatus::Complete(IpcMutationResult::Rejected),
-                        None,
-                    )
-                }
-            }
-        }
     };
     if let Err(err) = password::send_status_unix(&mut stream, operation_id, status, deadline).await
     {
@@ -3842,6 +3554,7 @@ async fn handle_sensitive_main_ipc_transaction(
 struct PreparedServiceIpc {
     incoming: IpcListener,
     password_incoming: IpcListener,
+    #[cfg(target_os = "macos")]
     credential_incoming: IpcListener,
     listener_guard: LocalIpcListenerGuard,
 }
@@ -3853,6 +3566,7 @@ async fn prepare_service_ipc(postfix: &str) -> ResultType<PreparedServiceIpc> {
     }
     let incoming = new_listener(postfix).await?;
     let password_incoming = new_listener(password::SERVICE_PASSWORD_IPC_POSTFIX).await?;
+    #[cfg(target_os = "macos")]
     let credential_incoming = new_listener(password::SERVICE_CREDENTIAL_IPC_POSTFIX).await?;
     let listener_guard = LocalIpcListenerGuard::activate(
         &SERVICE_IPC_LISTENER_STATE,
@@ -3861,6 +3575,7 @@ async fn prepare_service_ipc(postfix: &str) -> ResultType<PreparedServiceIpc> {
     Ok(PreparedServiceIpc {
         incoming,
         password_incoming,
+        #[cfg(target_os = "macos")]
         credential_incoming,
         listener_guard,
     })
@@ -3902,12 +3617,6 @@ enum LinuxServiceAuthorizationCompletion {
         stream: Conn,
         permit: OwnedSemaphorePermit,
         identity: ResultType<PeerProcessIdentity>,
-        deadline: std::time::Instant,
-    },
-    Credential {
-        stream: Conn,
-        permit: OwnedSemaphorePermit,
-        requester: ResultType<LinuxServiceOwnedCredentialReplicaRequester>,
         deadline: std::time::Instant,
     },
     PasswordAdmission {
@@ -3968,20 +3677,6 @@ impl LinuxServiceAuthorizationCompletion {
             Self::Password { identity: Err(err), .. } => {
                 log::warn!("Rejected Linux service password IPC peer: {err}");
             }
-            Self::Credential {
-                stream,
-                permit,
-                requester: Ok(requester),
-                deadline,
-            }
-                if !stopping && std::time::Instant::now() < deadline => {
-                transactions.spawn(handle_linux_service_credential_snapshot_transaction(
-                    stream, requester, permit,
-                ));
-            }
-            Self::Credential { requester: Err(err), .. } => {
-                log::warn!("Rejected Linux service credential replica requester: {err}");
-            }
             Self::PasswordAdmission { reply, result } => {
                 if let Err(result) = reply.send(result) {
                     log::error!("Linux password authorization lost its retained transaction: {result:?}");
@@ -3995,12 +3690,47 @@ impl LinuxServiceAuthorizationCompletion {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 enum ServiceIpcAccept {
+    #[cfg(target_os = "macos")]
     Credential(Option<std::io::Result<Conn>>),
     Password(Option<std::io::Result<Conn>>),
     Service(Option<std::io::Result<Conn>>),
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
+async fn next_service_ipc_connection(
+    password: &mut IpcListener,
+    service: &mut IpcListener,
+    next: &mut usize,
+) -> ServiceIpcAccept {
+    use std::{
+        future::{poll_fn, Future},
+        task::Poll,
+    };
+
+    let password = password.next();
+    let service = service.next();
+    tokio::pin!(password, service);
+    // Take turns after each completed accept, including errors, so that a full queue at one
+    // endpoint cannot hold up the other.
+    poll_fn(|cx| {
+        for offset in 0..2 {
+            let index = (*next + offset) % 2;
+            let accepted = if index == 0 {
+                password.as_mut().poll(cx).map(ServiceIpcAccept::Password)
+            } else {
+                service.as_mut().poll(cx).map(ServiceIpcAccept::Service)
+            };
+            if accepted.is_ready() {
+                *next = (index + 1) % 2;
+                return accepted;
+            }
+        }
+        Poll::Pending
+    })
+    .await
+}
+
+#[cfg(target_os = "macos")]
 async fn next_service_ipc_connection(
     credential: &mut IpcListener,
     password: &mut IpcListener,
@@ -4041,6 +3771,7 @@ async fn run_service_ipc(postfix: &str, listeners: PreparedServiceIpc) -> Result
     let PreparedServiceIpc {
         mut incoming,
         mut password_incoming,
+        #[cfg(target_os = "macos")]
         mut credential_incoming,
         listener_guard,
     } = listeners;
@@ -4114,52 +3845,13 @@ async fn run_service_ipc(postfix: &str, listeners: PreparedServiceIpc) -> Result
                 }
             }
             accepted = next_service_ipc_connection(
-                &mut credential_incoming, &mut password_incoming, &mut incoming,
+                #[cfg(target_os = "macos")]
+                &mut credential_incoming,
+                &mut password_incoming, &mut incoming,
                 &mut next_service_listener,
             ) => match accepted {
+                #[cfg(target_os = "macos")]
                 ServiceIpcAccept::Credential(result) => {
-                    #[cfg(target_os = "linux")]
-                    {
-                        let Some(result) = result else {
-                            listener_error = Some("protected service credential IPC listener ended unexpectedly".to_owned());
-                            crate::server::request_graceful_shutdown_after_listener_failure();
-                            break;
-                        };
-                        let stream = match result {
-                            Ok(stream) => stream,
-                            Err(err) => {
-                                log::error!("Could not accept protected service credential IPC client: {err}");
-                                continue;
-                            }
-                        };
-                        // Any local account can connect. Only root and the account of the desktop
-                        // may occupy the budget that the start of the server child depends on.
-                        if !ipc_auth::service_scoped_ipc_peer_uid_is_admitted(
-                            &stream,
-                            password::SERVICE_CREDENTIAL_IPC_POSTFIX,
-                        ) {
-                            continue;
-                        }
-                        let Some(permit) = try_acquire_service_credential_ipc_transaction_slot() else {
-                            continue;
-                        };
-                        let shutdown = shutdown.clone();
-                        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(SERVICE_IPC_REQUEST_TIMEOUT_MS);
-                        authorization_workers.spawn_blocking(move || {
-                            let requester = if shutdown.is_cancelled() || std::time::Instant::now() >= deadline {
-                                Err(anyhow::anyhow!("Linux credential requester authorization cancelled"))
-                            } else {
-                                LinuxServiceOwnedCredentialReplicaRequester::authenticate(&stream)
-                            };
-                            let requester = requester.and_then(|requester| {
-                                if shutdown.is_cancelled() || std::time::Instant::now() >= deadline {
-                                    bail!("Linux credential requester authorization expired");
-                                }
-                                Ok(requester)
-                            });
-                            LinuxServiceAuthorizationCompletion::Credential { stream, permit, requester, deadline }
-                        });
-                    }
                     #[cfg(target_os = "macos")]
                     {
                         let Some(result) = result else {
@@ -4238,7 +3930,11 @@ async fn run_service_ipc(postfix: &str, listeners: PreparedServiceIpc) -> Result
                     ) {
                         continue;
                     }
-                    let Some(permit) = try_acquire_service_password_ipc_transaction_slot() else {
+                    let peer_uid = ipc_auth::peer_uid_from_fd(
+                        std::os::fd::AsRawFd::as_raw_fd(&stream),
+                    );
+                    let Some(permit) = try_acquire_service_password_ipc_transaction_slot(peer_uid)
+                    else {
                         continue;
                     };
                     #[cfg(target_os = "linux")]
@@ -4423,34 +4119,6 @@ async fn handle_sensitive_linux_service_ipc_transaction(
     }
 }
 
-#[cfg(target_os = "linux")]
-async fn handle_linux_service_credential_snapshot_transaction(
-    mut stream: Conn,
-    requester: LinuxServiceOwnedCredentialReplicaRequester,
-    _permit: OwnedSemaphorePermit,
-) {
-    let deadline = tokio::time::Instant::now()
-        + std::time::Duration::from_millis(SERVICE_IPC_REQUEST_TIMEOUT_MS);
-    let operation_id =
-        match password::receive_credential_snapshot_request_unix(&mut stream, deadline).await {
-            Ok(operation_id) => operation_id,
-            Err(err) => {
-                log::trace!("Linux service credential snapshot request was rejected: {err}");
-                return;
-            }
-        };
-    let admission = match requester.admit(&stream, operation_id) {
-        Ok(admission) => admission,
-        Err(err) => {
-            log::warn!("Rejected stale Linux service credential replica requester: {err}");
-            return;
-        }
-    };
-    if let Err(err) = admission.respond(&mut stream, deadline).await {
-        log::trace!("Linux service credential snapshot could not be returned: {err}");
-    }
-}
-
 #[cfg(target_os = "macos")]
 async fn handle_macos_service_credential_snapshot_transaction(
     mut stream: Conn,
@@ -4624,52 +4292,6 @@ fn begin_user_owned_password_mutation(
     (PasswordMutationStatus::Prepared, Some(worker))
 }
 
-#[cfg(target_os = "linux")]
-fn begin_linux_service_owned_runtime_prs_mutation(
-    admission: LinuxServiceOwnedRuntimePrsAdmission,
-    operation_id: String,
-    replica: ServiceOwnedRuntimePrsReplica,
-) -> (
-    PasswordMutationStatus,
-    Option<tokio::task::JoinHandle<IpcMutationResult>>,
-) {
-    let kind = PasswordMutationKind::ServiceOwned;
-    let preparation = password_mutations().prepare_linux_service_owned_runtime_prs(
-        admission,
-        &operation_id,
-        &replica,
-    );
-    if !preparation.owns_preparation {
-        return (preparation.status, None);
-    }
-
-    let value = replica.as_sensitive_password().as_str();
-    let Some(permit) = try_acquire_main_ipc_blocking_mutation_slot() else {
-        if !password_mutations().fail_admitted(&operation_id, kind, value) {
-            log::error!("service-owned runtime PRS capacity failure could not be finalized");
-        }
-        return (
-            PasswordMutationStatus::Complete(IpcMutationResult::InternalFailure),
-            None,
-        );
-    };
-    if !password_mutations().acknowledge(&operation_id, kind, value) {
-        log::error!("service-owned runtime PRS preparation could not be acknowledged");
-        if !password_mutations().fail_admitted(&operation_id, kind, value) {
-            log::error!(
-                "service-owned runtime PRS acknowledgement failure could not be finalized"
-            );
-        }
-        return (
-            PasswordMutationStatus::Complete(IpcMutationResult::InternalFailure),
-            None,
-        );
-    }
-    let worker =
-        spawn_linux_service_owned_runtime_prs_mutation(operation_id.clone(), replica, permit);
-    (PasswordMutationStatus::Prepared, Some(worker))
-}
-
 #[cfg(target_os = "windows")]
 fn begin_windows_user_owned_password_mutation(
     _admission: WindowsUserOwnedPasswordAdmission,
@@ -4714,13 +4336,6 @@ async fn handle_main_ipc_request(request: MainIpcRequest, stream: &Connection) -
             };
             #[cfg(not(target_os = "windows"))]
             let file_transfer_enabled = None;
-            #[cfg(target_os = "linux")]
-            if is_service_owned_server_process() {
-                if let Err(err) = recording_policy::refresh_for_server().await {
-                    log::warn!("Main IPC recording policy is unavailable: {err}");
-                    return MainIpcResponse::RequestFailed(IpcMutationResult::InternalFailure);
-                }
-            }
             let options = match MainStatusOptions::from_config() {
                 Ok(options) => options,
                 Err(err) => {
@@ -6369,49 +5984,64 @@ where
 
 #[cfg(target_os = "linux")]
 async fn commit_service_owned_unattended_password_change(
-    operation_id: String,
     value: SensitivePassword,
 ) -> ResultType<IpcMutationResult> {
-    let durable_value = value.clone();
     let durable_result = tokio::task::spawn_blocking(move || {
-        Config::set_permanent_password_persisted(durable_value.as_str())
+        Config::set_permanent_password_persisted(value.as_str())
     })
     .await
     .map_err(|err| anyhow::anyhow!("Linux root credential writer failed to join: {err}"))??;
     if !durable_result {
         return Ok(IpcMutationResult::Rejected);
     }
-    let replica = match service_owned_runtime_prs_replica("Linux") {
-        Ok(replica) => replica,
-        Err(err) => {
-            crate::server::request_graceful_shutdown_after_authority_failure();
-            return Err(anyhow::anyhow!(
-                "Linux durable credential changed but its runtime replica is unavailable; service generation is stopping: {err}"
-            ));
-        }
-    };
-    let ms_timeout = 1_000;
-    match complete_main_password_mutation(
-        operation_id,
-        MainPasswordMutationRequest::ServiceOwnedRuntimePrs(&replica),
-        ms_timeout,
-    )
-    .await
-    {
-        Ok(PasswordMutationOutcome::Applied) => Ok(IpcMutationResult::Applied),
-        Ok(result) => {
-            crate::server::request_graceful_shutdown_after_authority_failure();
-            bail!(
-                "Linux durable credential changed but its runtime replica finished as {result:?}; service generation is stopping"
-            )
-        }
-        Err(err) => {
-            crate::server::request_graceful_shutdown_after_authority_failure();
-            Err(anyhow::anyhow!(
-                "Linux durable credential changed but its runtime replica did not converge; service generation is stopping: {err}"
-            ))
-        }
+    // Before this returns, the child uses the new password, or it never runs again.
+    if let Err(err) = update_linux_service_child().await {
+        crate::server::request_graceful_shutdown_after_authority_failure();
+        return Err(err);
     }
+    Ok(IpcMutationResult::Applied)
+}
+
+/// Bring the server child in line with what root has stored.
+#[cfg(target_os = "linux")]
+async fn update_linux_service_child() -> ResultType<()> {
+    tokio::task::spawn_blocking(|| {
+        crate::platform::linux::update_service_child(read_linux_service_child_state)
+    })
+    .await?
+}
+
+/// What root has stored for its server child. A setting that cannot be read must not keep the owner
+/// out, and without a password that can be read, nobody gets in.
+#[cfg(target_os = "linux")]
+pub(crate) fn read_linux_service_child_state(
+) -> ResultType<crate::platform::linux::ServiceChildState> {
+    let record_incoming = Config::read_incoming_recording_enabled().unwrap_or_else(|err| {
+        log::error!("The recording setting cannot be read, so nothing is recorded: {err}");
+        false
+    });
+    let prs = service_owned_runtime_prs_replica("Linux").map_or_else(
+        |err| {
+            log::error!("The stored password cannot be read, set it again: {err}");
+            SensitivePassword::new(String::new())
+        },
+        |replica| replica.value,
+    );
+    Ok(crate::platform::linux::ServiceChildState {
+        prs,
+        record_incoming,
+    })
+}
+
+/// In the server child: use what root has stored, now and after every change.
+#[cfg(target_os = "linux")]
+pub(crate) fn follow_linux_service() -> ResultType<()> {
+    crate::platform::linux::follow_supervisor(|state| {
+        // The setting goes first: a session with the new password already finds it.
+        recording_policy::install_for_server(state.record_incoming);
+        ServiceOwnedRuntimePrsReplica { value: state.prs }.install_for_runtime()?;
+        Ok(())
+    })
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -6471,7 +6101,6 @@ async fn execute_linux_service_owned_unattended_password_request(
         log::warn!("Rejected service-owned unattended password change");
         return PasswordMutationStatus::Complete(IpcMutationResult::Rejected);
     }
-    let commit_operation_id = operation_id.clone();
     let mut commit_value = Some(value.clone());
     let result = match execute_linux_service_owned_password_operation(
         linux_password_admissions(),
@@ -6481,14 +6110,13 @@ async fn execute_linux_service_owned_unattended_password_request(
         password_authorizations,
         || {
             let value = commit_value.take();
-            let operation_id = commit_operation_id.clone();
             async move {
                 let value = value.ok_or_else(|| {
                     hbb_common::anyhow::anyhow!(
                         "Linux password operation attempted more than one commit"
                     )
                 })?;
-                commit_service_owned_unattended_password_change(operation_id, value).await
+                commit_service_owned_unattended_password_change(value).await
             }
         },
     )
@@ -7353,15 +6981,6 @@ async fn handle_service_request(
 ) {
     match request {
         #[cfg(target_os = "linux")]
-        ServiceIpcRequest::IncomingRecordingPolicy {} => {
-            let response = recording_policy::read_service_policy().await;
-            if let Err(err) = stream.send_service_response_timeout(
-                &response, SERVICE_IPC_REQUEST_TIMEOUT_MS,
-            ).await {
-                log::debug!("Failed to return incoming recording policy: {err}");
-            }
-        }
-        #[cfg(target_os = "linux")]
         ServiceIpcRequest::IncomingRecordingSetting {} => {
             let response = recording_policy::read_service_setting().await;
             if let Err(err) = stream.send_service_response_timeout(
@@ -7458,7 +7077,7 @@ async fn connect_with_path(
     ) {
         bail!("sensitive password endpoints require the raw transport");
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "macos")]
     if postfix == password::SERVICE_CREDENTIAL_IPC_POSTFIX {
         bail!("the service credential endpoint requires the raw transport");
     }
@@ -7592,7 +7211,7 @@ fn open_windows_named_pipe_client(path: &str) -> std::io::Result<ConnClient> {
     unsafe { ConnClient::from_raw_handle(handle.0 as RawHandle) }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 #[inline]
 fn select_server_uid_for_user_main_ipc(
     server_uids: &[u32],
@@ -7626,7 +7245,7 @@ fn select_server_uid_for_user_main_ipc(
     bail!("Multiple --server processes found for user main IPC");
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 fn running_server_uids_for_current_exe() -> ResultType<Vec<u32>> {
     let current_exe = std::env::current_exe()?;
     let current_exe_path = std::fs::canonicalize(&current_exe)?;
@@ -7655,14 +7274,21 @@ fn running_server_uids_for_current_exe() -> ResultType<Vec<u32>> {
     Ok(server_uids)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 fn user_main_ipc_server_uid() -> ResultType<u32> {
     let server_uids = running_server_uids_for_current_exe()?;
-    #[cfg(target_os = "linux")]
-    let prefer_root = crate::platform::linux::is_login_screen_wayland();
-    #[cfg(target_os = "macos")]
-    let prefer_root = false;
-    select_server_uid_for_user_main_ipc(&server_uids, active_uid(), prefer_root)
+    select_server_uid_for_user_main_ipc(&server_uids, active_uid(), false)
+}
+
+/// The server child belongs to the account of the desktop, or to root at a login screen on Wayland.
+#[cfg(target_os = "linux")]
+fn user_main_ipc_server_uid() -> ResultType<u32> {
+    if crate::platform::linux::is_login_screen_wayland() {
+        return Ok(0);
+    }
+    crate::platform::linux::get_active_userid()
+        .parse()
+        .map_err(|_| anyhow::anyhow!("Nobody uses a desktop on this computer"))
 }
 
 pub async fn connect(ms_timeout: u64, postfix: &str) -> ResultType<ConnectionTmpl<ConnClient>> {
@@ -7682,7 +7308,7 @@ pub async fn connect(ms_timeout: u64, postfix: &str) -> ResultType<ConnectionTmp
     ) {
         bail!("sensitive password endpoints require the raw transport");
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "macos")]
     if postfix == password::SERVICE_CREDENTIAL_IPC_POSTFIX {
         bail!("the service credential endpoint requires the raw transport");
     }
@@ -8492,23 +8118,15 @@ async fn connect_user_owned_password_stream(
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 async fn complete_main_password_mutation(
     operation_id: String,
-    mutation: MainPasswordMutationRequest<'_>,
+    value: &MainPasswordMutationValue,
     ms_timeout: u64,
 ) -> ResultType<PasswordMutationOutcome> {
-    let service_owned = mutation.is_service_owned();
-    let value = mutation.value();
     let operation_uuid = hbb_common::uuid::Uuid::parse_str(&operation_id)
         .map_err(|err| hbb_common::anyhow::anyhow!("invalid password operation UUID: {err}"))?;
     let mut query_only = false;
-    let mut recovery_required = service_owned;
+    let mut recovery_required = false;
     let recovery_deadline = tokio::time::Instant::now() + PASSWORD_MUTATION_RECOVERY_TIMEOUT;
     loop {
-        #[cfg(target_os = "linux")]
-        if service_owned && crate::platform::linux::service_owned_children_are_absent()? {
-            // The supervisor counted every launch before fork and joined every child.
-            // Persistence precedes this observation; a later launch bootstraps that state.
-            return Ok(PasswordMutationOutcome::Applied);
-        }
         if recovery_required && tokio::time::Instant::now() >= recovery_deadline {
             return Ok(PasswordMutationOutcome::Uncertain);
         }
@@ -8523,57 +8141,15 @@ async fn complete_main_password_mutation(
                     continue;
                 }
             };
-            let stream = if service_owned {
-                #[cfg(target_os = "linux")]
-                {
-                    let stream = {
-                        let _scope = UserMainIpcScope::new();
-                        connect(remaining, "").await
-                    };
-                    match stream {
-                        Ok(stream) => {
-                            if let Err(err) = authenticate_linux_service_owned_main_server(&stream)
-                            {
-                                log::warn!(
-                                    "Retrying admitted password mutation after child identity failure: {err}"
-                                );
-                                hbb_common::sleep(0.1).await;
-                                continue;
-                            }
-                            if let Err(err) = password::remaining_millis(deadline) {
-                                log::warn!(
-                                    "Retrying admitted password mutation after child proof exceeded its deadline: {err}"
-                                );
-                                hbb_common::sleep(0.1).await;
-                                continue;
-                            }
-                            stream
-                        }
-                        Err(err) => {
-                            log::warn!(
-                                "Retrying accepted password mutation after reconnect failure: {err}"
-                            );
-                            hbb_common::sleep(0.1).await;
-                            continue;
-                        }
-                    }
-                }
-                #[cfg(not(target_os = "linux"))]
-                {
-                    bail!("service-owned main password mutation is unsupported on this platform");
-                }
-            } else {
-                match connect_user_owned_password_main(remaining).await
-                {
-                    Ok(stream) => stream,
-                    Err(err) if !recovery_required => return Err(err),
-                    Err(err) => {
-                        log::warn!(
-                            "Retrying accepted password mutation after reconnect failure: {err}"
-                        );
-                        hbb_common::sleep(0.1).await;
-                        continue;
-                    }
+            let stream = match connect_user_owned_password_main(remaining).await {
+                Ok(stream) => stream,
+                Err(err) if !recovery_required => return Err(err),
+                Err(err) => {
+                    log::warn!(
+                        "Retrying accepted password mutation after reconnect failure: {err}"
+                    );
+                    hbb_common::sleep(0.1).await;
+                    continue;
                 }
             };
             let response = main_ipc_request_on_stream_deadline(
@@ -8627,37 +8203,7 @@ async fn complete_main_password_mutation(
         }
 
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let response: ResultType<PasswordMutationStatus> = if service_owned {
-            #[cfg(target_os = "linux")]
-            {
-                let writer = match LinuxServiceOwnedPasswordReplicaWriter::connect(deadline).await {
-                    Ok(writer) => writer,
-                    Err(err) => {
-                        log::warn!("Retrying admitted password mutation after child identity failure: {err}");
-                        hbb_common::sleep(0.1).await;
-                        continue;
-                    }
-                };
-                let replica = match &mutation {
-                    MainPasswordMutationRequest::ServiceOwnedRuntimePrs(replica) => *replica,
-                    MainPasswordMutationRequest::UserOwned(_) => {
-                        bail!("service-owned password mutation has no typed runtime PRS")
-                    }
-                };
-                match writer.begin(operation_uuid, replica, deadline).await {
-                    LinuxServiceOwnedPasswordReplicaAttempt::Status(status) => Ok(status),
-                    LinuxServiceOwnedPasswordReplicaAttempt::NotSent(err) => Err(err),
-                    LinuxServiceOwnedPasswordReplicaAttempt::Uncertain(err) => {
-                        recovery_required = true;
-                        Err(err)
-                    }
-                }
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                bail!("service-owned main password mutation is unsupported on this platform");
-            }
-        } else {
+        let response: ResultType<PasswordMutationStatus> = {
             let mut stream = match connect_user_owned_password_stream(deadline).await {
                 Ok(stream) => stream,
                 Err(err) if !recovery_required => return Err(err),
@@ -8800,23 +8346,6 @@ pub async fn refresh_macos_service_owned_permanent_password_snapshot(
     admission.install()
 }
 
-#[cfg(target_os = "linux")]
-pub async fn refresh_linux_service_owned_permanent_password_snapshot(
-    ms_timeout: u64,
-) -> ResultType<bool> {
-    if !crate::common::is_service_owned_server_process() {
-        bail!("Linux service credential snapshots require the exact service-owned server role");
-    }
-    if crate::platform::linux::service_child_is_unsupervised_recovery_fixture() {
-        Config::set_permanent_password_prs_for_runtime("")?;
-        return Ok(false);
-    }
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(ms_timeout);
-    let receiver = LinuxServiceOwnedCredentialReplicaReceiver::connect(deadline).await?;
-    let admission = receiver.receive_and_admit(deadline).await?;
-    admission.install()
-}
-
 /// `None` if the server does not answer.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn is_permanent_password_set() -> Option<bool> {
@@ -8935,12 +8464,7 @@ async fn set_user_owned_permanent_password_with_ack_async(
     validate_unattended_password_value(&v)?;
     let ms_timeout = 5_000;
     let operation_id = hbb_common::uuid::Uuid::new_v4().to_string();
-    complete_main_password_mutation(
-        operation_id,
-        MainPasswordMutationRequest::UserOwned(&v),
-        ms_timeout,
-    )
-    .await
+    complete_main_password_mutation(operation_id, &v, ms_timeout).await
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -9609,6 +9133,19 @@ pub async fn close_windows_service_owned_main_server(
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn root_can_change_the_password_while_a_user_holds_every_other_place() {
+        let held: Vec<_> = std::iter::from_fn(|| {
+            try_acquire_service_password_ipc_transaction_slot(Some(1000))
+        })
+        .take(SERVICE_PASSWORD_IPC_TRANSACTION_BUDGET + 1)
+        .collect();
+        assert_eq!(held.len(), SERVICE_PASSWORD_IPC_TRANSACTION_BUDGET);
+        assert!(try_acquire_service_password_ipc_transaction_slot(None).is_none());
+        assert!(try_acquire_service_password_ipc_transaction_slot(Some(0)).is_some());
+    }
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
@@ -12773,7 +12310,7 @@ mod test {
         );
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "macos")]
     #[test]
     fn test_select_server_uid_uses_active_uid_when_no_server_found() {
         assert_eq!(
@@ -12782,7 +12319,7 @@ mod test {
         );
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "macos")]
     #[test]
     fn test_select_server_uid_uses_single_server_uid() {
         assert_eq!(
@@ -12791,7 +12328,7 @@ mod test {
         );
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "macos")]
     #[test]
     fn test_select_server_uid_prefers_active_uid_with_multiple_servers() {
         assert_eq!(
@@ -12800,7 +12337,7 @@ mod test {
         );
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "macos")]
     #[test]
     fn test_select_server_uid_prefers_root_on_wayland_login_screen() {
         assert_eq!(
@@ -12809,7 +12346,7 @@ mod test {
         );
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "macos")]
     #[test]
     fn test_select_server_uid_fails_when_multiple_servers_are_ambiguous() {
         assert!(select_server_uid_for_user_main_ipc(&[501, 502], None, false).is_err());

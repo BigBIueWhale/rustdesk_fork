@@ -1307,16 +1307,9 @@ pub async fn start_server() {
 
     #[cfg(target_os = "linux")]
     if crate::common::is_service_owned_server_process() {
-        if let Err(err) =
-            crate::ipc::refresh_linux_service_owned_permanent_password_snapshot(10_000).await
-        {
-            log::error!(
-                "Linux service-owned credential snapshot failed before admission: {err}"
-            );
+        if let Err(err) = crate::ipc::follow_linux_service() {
+            log::error!("The server child got nothing from its service: {err}");
             std::process::exit(1);
-        }
-        if !crate::platform::linux::service_child_is_unsupervised_recovery_fixture() {
-            crate::ipc::recording_policy::obtain_for_server().await;
         }
     }
     // Until the root service has released the credential, this process has none. An ended lease

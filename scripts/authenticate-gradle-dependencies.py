@@ -8,9 +8,14 @@ checks every cached file in two independent ways, as R-B12 requires, and records
   2. Something that the repository does not control must confirm the file: the publisher's detached
      signature, or else identical bytes at a separately operated mirror.
 
-A file that the repository publishes no digest for needs the signature. The record names the
-signing key but cannot say who owns it: anybody can publish a key under any name. Review the diff of
-the output, and above all a key that is new for its group.
+A file that the repository publishes no digest for needs the signature. For some files the publisher
+gives only a SHA-1: their SHA-256 is then that of identical bytes from both sources.
+
+The repository serves the signature too, so a signature counts only when signing-keys.tsv lists its
+key for the group of the file. Nobody can say who owns a key: anybody can publish one under any name.
+A key that signed nothing of a group before is therefore refused. With --accept-new-keys it is printed
+with the name that it claims and added to the list instead, for a person to check. The list holds no
+names. A key that a service uses for everybody is listed with the group "-" and never counts.
 
 A file that fails either check, or has a bad signature, is an error, and then nothing is written.
 Only digests, signatures, their keys and the mirror copies are downloaded. The cache is never changed.
@@ -18,6 +23,7 @@ Only digests, signatures, their keys and the mirror copies are downloaded. The c
 
 import argparse
 import base64
+import collections
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -46,6 +52,9 @@ NAMES = {GOOGLE: "Google Maven", CENTRAL: "Maven Central", PORTAL: "Gradle plugi
 SIDECAR_LIMIT = 64 * 1024
 FILE_LIMIT = 256 * 1024 * 1024
 LOCK = threading.Lock()
+KEYS = {}  # fingerprint: groups
+NEW_KEYS = {}  # (group, fingerprint): the name that the key claims
+NOTES = collections.Counter()  # of the signatures that this run checked
 KEY_LOCKS = {}
 
 
@@ -143,8 +152,23 @@ def key_file(work, key):
     return target
 
 
-def signature(work, base, path, source):
-    """Return the primary key whose signature over the cached file verifies, and why there is none."""
+def read_keys(path):
+    for line in path.read_text().splitlines():
+        if line and not line.startswith("#"):
+            fingerprint, groups = line.split("\t")
+            KEYS[fingerprint] = set(groups.split())
+
+
+def write_keys(path):
+    lines = ["# Signing keys that authenticate-gradle-dependencies.py accepts, and the groups that they may sign.",
+             "# The group - marks a key that a service uses for everybody: it identifies nobody and never counts."]
+    for fingerprint, groups in sorted(KEYS.items(), key=lambda item: (sorted(item[1]), item[0])):
+        lines.append(fingerprint + "\t" + " ".join(sorted(groups)))
+    path.write_text("\n".join(lines + [""]))
+
+
+def signature(work, base, path, group, source):
+    """Return the key whose signature over the cached file verifies, or why there is none."""
     armored = fetch(f"{base}/{path}.asc")
     if armored is None:
         return None, None
@@ -164,10 +188,25 @@ def signature(work, base, path, source):
         if re.search(r"^\[GNUPG:\] REVKEYSIG", result.stdout, re.M):
             missing.append(key + " (revoked)")
             continue
-        valid = re.search(r"^\[GNUPG:\] VALIDSIG ([0-9A-F]{40}) .* ([0-9A-F]{40})$", result.stdout, re.M)
-        if valid:
-            return valid.group(2), None
-        missing.append(key)
+        valid = re.search(r"^\[GNUPG:\] VALIDSIG [0-9A-F]{40}(?: \S+){6} (\d+) \S+ ([0-9A-F]{40})$", result.stdout, re.M)
+        if not valid:
+            missing.append(key)
+            continue
+        hash_algorithm, primary = valid.groups()
+        status = re.search(r"^\[GNUPG:\] (GOODSIG|EXPKEYSIG|EXPSIG) \S+ (.*)$", result.stdout, re.M)
+        if status is None:
+            raise ValueError(f"gpgv reports no status for the signature by {key}")
+        groups = KEYS.get(primary, set())
+        if "-" in groups:
+            missing.append(primary + " (shared by a service)")
+            continue
+        if group not in groups:
+            with LOCK:
+                NEW_KEYS[group, primary] = ascii(status.group(2))
+        with LOCK:
+            NOTES["by a key that has expired since"] += status.group(1) != "GOODSIG"
+            NOTES["over SHA-1"] += hash_algorithm == "2"
+        return primary + (" over SHA-1" if hash_algorithm == "2" else ""), None
     return None, "no usable signing key: " + " ".join(missing)
 
 
@@ -189,7 +228,7 @@ def authenticate(work, group, name, version, source):
         if value is not None and digest is None:
             continue
         try:
-            signer, unsigned = signature(work, base, path, source)
+            signer, unsigned = signature(work, base, path, group, source)
         except ValueError as error:
             refusals.append(f"{NAMES[base]}: {error}")
             continue
@@ -200,7 +239,8 @@ def authenticate(work, group, name, version, source):
         operator, mirror = MIRRORS[base]
         copy = fetch(f"{mirror}/{path}", FILE_LIMIT)
         if copy is not None and hashlib.sha256(copy).hexdigest() == sha256:
-            return sha256, "mirror", f"{digest}, same bytes at {operator}'s mirror" + (f", {unsigned}" if unsigned else "")
+            agreed = "same bytes" if digest.endswith("SHA-256") else "SHA-256 of identical bytes there and"
+            return sha256, "mirror", f"{digest}, {agreed} at {operator}'s mirror" + (f", {unsigned}" if unsigned else "")
         refusals.append(f"{digest} matches, but neither a signature nor {operator}'s mirror confirms the file")
     return sha256, None, "; ".join(refusals) or "no repository publishes a digest or a verifiable signature"
 
@@ -232,8 +272,12 @@ def main():
                         help="a file that another reviewed pin or lock file already authenticates, and which one")
     parser.add_argument("--skip-group", action="append", default=[],
                         help="leave a group out of the output, which makes Gradle refuse it")
+    parser.add_argument("--keys", type=Path, required=True, help="signing-keys.tsv")
+    parser.add_argument("--accept-new-keys", type=Path, metavar="FILE",
+                        help="write the list with the new keys to FILE instead of refusing them")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    read_keys(args.keys)
     for name in ("asc", "keys", "home"):
         (args.work / name).mkdir(mode=0o700, parents=True, exist_ok=True)
     results = args.work / "results.json"
@@ -248,7 +292,9 @@ def main():
         key = "|".join((group, name, version, source.name))
         sha256 = hashlib.sha256(source.read_bytes()).hexdigest()
         if key in done and done[key][0] == sha256 and done[key][1]:
-            return key, done[key]
+            signer = re.search(r", signature ([0-9A-F]{40})", done[key][2])
+            if signer is None or group in KEYS.get(signer.group(1), ()):
+                return key, done[key]
         return key, list(authenticate(args.work, group, name, version, source))
 
     failures, entries, counts = [], {}, {}
@@ -271,11 +317,18 @@ def main():
         if hashlib.sha256(Path(file).read_bytes()).hexdigest() != sha256:
             failures.append((coordinates, "the pinned file differs from its SHA-256"))
         rendered[(group, name, version, Path(file).name)] = (sha256, origin)
-    print("files", len(files), "by check", counts)
+    print("files", len(files), "by check", counts, "signatures checked now", dict(NOTES))
+    for (group, fingerprint), name in sorted(NEW_KEYS.items()):
+        print("NEW KEY", fingerprint, "for", group, "claims the name", name)
+        if args.accept_new_keys is None:
+            failures.append((group, "is signed by a key that signing-keys.tsv does not list for it: " + fingerprint))
+        KEYS.setdefault(fingerprint, set()).add(group)
     for key, reason in failures:
         print("REFUSED", key, reason)
     if failures:
         sys.exit(1)
+    if args.accept_new_keys is not None:
+        write_keys(args.accept_new_keys)
     args.output.write_text(render(rendered))
 
 

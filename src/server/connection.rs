@@ -8013,7 +8013,10 @@ impl Connection {
             res.set_peer_info(pi);
             let mut msg_out = Message::new();
             msg_out.set_login_response(res);
-            self.send(msg_out).await;
+            if let Err(error) = self.send_login_response(msg_out, auth_conn_type).await {
+                log::warn!("#{}: a tunnel gets no login response: {error}", self.inner.id());
+                return None;
+            }
             return Some(CmLoginFollowup::NoAction);
         }
         if self.file_transfer.is_some() || self.terminal {

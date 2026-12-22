@@ -4,6 +4,10 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 
+/// Where the source of this changed version is, which the licence obliges us to say.
+const kLicenseAndSource =
+    'GNU AGPL 3.0, no warranty. Source: https://github.com/BigBIueWhale/rustdesk_fork';
+
 const int kMaxVirtualDisplayCount = 4;
 const int kAllVirtualDisplay = -1;
 

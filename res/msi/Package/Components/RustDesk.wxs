@@ -7,7 +7,8 @@
 		<DirectoryRef Id="App.InstallFolder" FileSource="$(var.BuildDir)">
 			<Component Id="App.exe" Guid="A049CAF3-0873-5F23-B2F7-97F6766662F9">
 				<File Id="App.exe" Name="$(var.Product).exe" KeyPath="yes" Checksum="yes">
-					<fire:FirewallException Id="App.Firewall" Name="$(var.Product) Service" Port="21118" Protocol="tcp" Scope="any" IgnoreFailure="no" />
+					<!-- Somebody may have switched the firewall service off. That must not stop the installation. -->
+					<fire:FirewallException Id="App.Firewall" Name="$(var.Product) Service" Port="21118" Protocol="tcp" Scope="any" IgnoreFailure="yes" />
 				</File>
 				<ServiceInstall Id="App.Service.Install"
 					Name="$(var.Product)"

@@ -14,6 +14,8 @@ mod package_format;
 const ELEVATED_INSTALL_ARG: &str = "--rustdesk-protected-install";
 #[cfg(any(windows, test))]
 const ELEVATED_SILENT_INSTALL_ARG: &str = "--rustdesk-protected-silent-install";
+#[cfg(windows)]
+const FINISH_UPDATE_ARG: &str = "--rustdesk-finish-update";
 
 #[cfg(any(windows, test))]
 fn parse_installer_invocation(args: &[std::ffi::OsString]) -> Result<(bool, bool), String> {
@@ -35,12 +37,19 @@ fn is_accepted_msi_exit_code(code: u32) -> bool {
     matches!(code, 0 | 3010)
 }
 
-/// Every release of this fork carries its own version in its library, and the original does not.
+/// The number of a release up to hardened.6. Every release of this fork carries its version in its library, and the
+/// original does not.
 #[cfg(any(windows, test))]
-fn is_former_release(library: &[u8]) -> bool {
+fn former_release_number(library: &[u8]) -> Option<u32> {
     const FORK: &[u8] = b"1.4.7-hardened.";
-    library.windows(FORK.len()).any(|part| part == FORK)
+    let found = library.windows(FORK.len()).position(|part| part == FORK)?;
+    let digits = library[found + FORK.len()..].iter().take(4).take_while(|byte| byte.is_ascii_digit());
+    let number = digits.fold(0, |number, digit| number * 10 + u32::from(digit - b'0'));
+    (1..=6).contains(&number).then_some(number)
 }
+
+#[cfg(windows)]
+mod replace_former;
 
 #[cfg(windows)]
 fn has_reparse_point(metadata: &std::fs::Metadata) -> bool {
@@ -57,6 +66,13 @@ fn main() {
         std::process::exit(1);
     }
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if args == [FINISH_UPDATE_ARG] {
+        if let Err(err) = replace_former::run_service() {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let (silent, protected) = match parse_installer_invocation(&args) {
         Ok(invocation) => invocation,
         Err(err) => {
@@ -122,14 +138,14 @@ mod win {
                 },
                 LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32},
                 Registry::{
-                    RegGetValueW, HKEY_LOCAL_MACHINE, REG_ROUTINE_FLAGS, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
-                    RRF_SUBKEY_WOW6464KEY,
+                    RegCloseKey, RegFlushKey, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE,
+                    KEY_READ, REG_ROUTINE_FLAGS, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY,
                 },
                 SystemInformation::GetSystemDirectoryW,
                 Threading::{
                     CreateProcessW, GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
                     QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
-                    CREATE_BREAKAWAY_FROM_JOB, DETACHED_PROCESS, INFINITE, PROCESS_INFORMATION,
+                    CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, DETACHED_PROCESS, INFINITE, PROCESS_INFORMATION,
                     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
                     PROCESS_TERMINATE, STARTUPINFOW,
                 },
@@ -140,7 +156,7 @@ mod win {
                     ShellExecuteExW, KF_FLAG_DEFAULT, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
                 },
                 WindowsAndMessaging::{
-                    MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MESSAGEBOX_STYLE,
+                    MessageBoxW, IDOK, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MB_OKCANCEL, MESSAGEBOX_STYLE,
                     SW_SHOWNORMAL,
                 },
             },
@@ -148,7 +164,7 @@ mod win {
     };
 
     use crate::{
-        is_accepted_msi_exit_code, InstallerPackage, ELEVATED_INSTALL_ARG,
+        is_accepted_msi_exit_code, replace_former::Former, InstallerPackage, ELEVATED_INSTALL_ARG,
         ELEVATED_SILENT_INSTALL_ARG, INSTALLER_MSI_NAME,
     };
 
@@ -188,18 +204,19 @@ mod win {
         }
     }
 
-    pub(super) fn show_error(text: &str) {
+    pub(crate) fn show_error(text: &str) {
         show_message(text, MB_ICONERROR);
     }
 
-    pub(super) fn tell_user_to_restart() {
-        show_message(
-            "RustDesk is installed. Restart Windows to finish the installation.",
-            MB_ICONINFORMATION,
-        );
+    pub(crate) fn tell(text: &str) {
+        show_message(text, MB_ICONINFORMATION);
     }
 
-    struct HandleGuard(HANDLE);
+    pub(super) fn tell_user_to_restart() {
+        tell("RustDesk is installed. Restart Windows to finish the installation.");
+    }
+
+    pub(crate) struct HandleGuard(HANDLE);
 
     impl Drop for HandleGuard {
         fn drop(&mut self) {
@@ -211,8 +228,16 @@ mod win {
         }
     }
 
-    struct StagingDir {
+    pub(crate) struct StagingDir {
         path: PathBuf,
+    }
+
+    impl StagingDir {
+        pub(crate) fn keep(self) -> PathBuf {
+            let path = self.path.clone();
+            std::mem::forget(self);
+            path
+        }
     }
 
     impl Drop for StagingDir {
@@ -243,11 +268,11 @@ mod win {
         }
     }
 
-    fn wide(value: &OsStr) -> Vec<u16> {
+    pub(crate) fn wide(value: &OsStr) -> Vec<u16> {
         value.encode_wide().chain(Some(0)).collect()
     }
 
-    fn wide_text(value: &str) -> Vec<u16> {
+    pub(crate) fn wide_text(value: &str) -> Vec<u16> {
         OsStr::new(value).encode_wide().chain(Some(0)).collect()
     }
 
@@ -294,7 +319,7 @@ mod win {
         Ok(staging != final_dir && !staging.starts_with(&(final_dir + "\\")))
     }
 
-    fn create_staging_dir() -> Result<StagingDir, String> {
+    pub(crate) fn create_staging_dir() -> Result<StagingDir, String> {
         let root = program_files_dir()?;
         ensure_non_reparse_dir(&root)?;
         for attempt in 0..32 {
@@ -502,25 +527,20 @@ mod win {
     ///
     /// This process can end halfway. The staged package stays behind then, until the next setup.
     fn run_staged_msi(msi: &Path, silent: bool) -> Result<u32, String> {
-        let mut system = vec![0u16; 1024];
-        let length = unsafe { GetSystemDirectoryW(Some(&mut system)) } as usize;
-        if length == 0 || length >= system.len() {
-            return Err("Windows does not name its system directory".to_owned());
-        }
-        let system = PathBuf::from(OsString::from_wide(&system[..length]));
-        let program = system.join("msiexec.exe");
+        end_tray_icon();
         let quiet = if silent { " /qn" } else { "" };
-        let mut command_line = wide_text(&format!(
-            "\"{}\" /i \"{}\"{quiet} {}",
-            program.display(),
-            msi.display(),
-            msi_properties()
-        ));
+        run_msiexec(&format!("/i \"{}\"{quiet} REBOOT=ReallySuppress", msi.display())).and_then(accept_msi_exit_code)
+    }
+
+    /// Returns the exit code.
+    pub(crate) fn run_msiexec(arguments: &str) -> Result<u32, String> {
+        let program = system_program("msiexec.exe")?;
+        let system = program.parent().unwrap_or(&program);
+        let mut command_line = wide_text(&format!("\"{}\" {arguments}", program.display()));
         let startup = STARTUPINFOW {
             cb: std::mem::size_of::<STARTUPINFOW>() as u32,
             ..Default::default()
         };
-        end_tray_icon();
         let mut started = PROCESS_INFORMATION::default();
         let mut start = |flags| unsafe {
             CreateProcessW(
@@ -541,11 +561,14 @@ mod win {
             .or_else(|_| start(DETACHED_PROCESS))
             .map_err(|err| format!("failed to start {}: {err}", program.display()))?;
         drop(HandleGuard(started.hThread));
-        wait_for_exit_code(HandleGuard(started.hProcess)).and_then(accept_msi_exit_code)
+        wait_for_exit_code(HandleGuard(started.hProcess))
     }
 
     /// Removes what earlier runs left behind that ended halfway.
     fn remove_abandoned_staging_dirs() {
+        if crate::replace_former::is_going_on() {
+            return;
+        }
         let Ok(entries) = program_files_dir().and_then(|root| {
             fs::read_dir(root).map_err(|err| err.to_string())
         }) else {
@@ -559,11 +582,8 @@ mod win {
                 .and_then(|metadata| metadata.modified())
                 .is_ok_and(|time| time.elapsed().is_ok_and(|age| age.as_secs() > 60 * 60));
             if is_old && name.to_string_lossy().starts_with(&format!("{INSTALL_STAGING_PREFIX}-")) {
-                let staging = StagingDir { path: entry.path() };
-                if let Err(err) =
-                    remove_payload_file(&staging.path, &staging.path.join(INSTALLER_MSI_NAME))
-                {
-                    eprintln!("{err}");
+                if let Err(err) = fs::remove_dir_all(entry.path()) {
+                    eprintln!("failed to remove {}: {err}", entry.path().display());
                 }
             }
         }
@@ -576,31 +596,99 @@ mod win {
         unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key, name, kind, None, Some(value), Some(&mut size)) }.is_ok()
     }
 
-    /// Whether the installed program is a release of ours up to hardened.5, whose setup copied the files itself.
-    /// Windows Installer does not know such a program. The original did the same, and is not ours to replace.
-    fn replaces_former_release() -> bool {
-        let mut by_windows_installer = [1u16; 2];
-        let mut folder = [0u16; 1024];
-        if !read_uninstall_value(w!("WindowsInstaller"), RRF_RT_REG_DWORD, &mut by_windows_installer)
-            || by_windows_installer != [0; 2]
-            || !read_uninstall_value(w!("InstallLocation"), RRF_RT_REG_SZ, &mut folder)
-        {
-            return false;
+    const UNINSTALL_KEYS: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
+
+    /// What Windows still has in memory of the list of services is lost if the power fails.
+    pub(crate) fn write_registry_of_services() -> Result<(), String> {
+        let mut key = HKEY::default();
+        let flush = |key| unsafe { RegFlushKey(key) };
+        let services = w!("SYSTEM\\CurrentControlSet\\Services");
+        let result = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, services, None, KEY_READ, &mut key) }.ok();
+        let result = result.and_then(|_| {
+            let result = flush(key).ok();
+            let _ = unsafe { RegCloseKey(key) };
+            result
+        });
+        result.map_err(|err| format!("the list of services cannot be written: {err}"))
+    }
+
+    fn read_uninstall_text(name: PCWSTR) -> Option<String> {
+        let mut text = [0u16; 1024];
+        if !read_uninstall_value(name, RRF_RT_REG_SZ, &mut text) {
+            return None;
         }
-        let length = folder.iter().position(|unit| *unit == 0).unwrap_or(folder.len());
-        let library = PathBuf::from(OsString::from_wide(&folder[..length])).join("librustdesk.dll");
-        fs::read(library).is_ok_and(|library| crate::is_former_release(&library))
+        let length = text.iter().position(|unit| *unit == 0)?;
+        String::from_utf16(&text[..length]).ok().filter(|text| !text.is_empty())
+    }
+
+    /// The code of an installed release after hardened.6. Only they write it down.
+    pub(crate) fn new_product() -> Option<String> {
+        read_uninstall_text(w!("HardenedProductCode"))
+    }
+
+    pub(crate) fn installed_folder() -> Option<PathBuf> {
+        read_uninstall_text(w!("InstallLocation")).map(PathBuf::from)
+    }
+
+    fn installed_former_release() -> Option<Former> {
+        let folder = installed_folder()?;
+        let number = crate::former_release_number(&fs::read(folder.join("librustdesk.dll")).ok()?)?;
+        new_product().is_none().then_some(Former { number, folder })
+    }
+
+    pub(crate) fn system_program(name: &str) -> Result<PathBuf, String> {
+        let mut system = [0u16; 1024];
+        let length = unsafe { GetSystemDirectoryW(Some(&mut system)) } as usize;
+        if length == 0 || length >= system.len() {
+            return Err("Windows does not name its system directory".to_owned());
+        }
+        Ok(PathBuf::from(OsString::from_wide(&system[..length])).join(name))
+    }
+
+    pub(crate) fn run_system_program(name: &str, arguments: &str) -> Result<(), String> {
+        use std::os::windows::process::CommandExt;
+        let program = system_program(name)?;
+        let status = std::process::Command::new(&program).raw_arg(arguments).creation_flags(CREATE_NO_WINDOW.0).status();
+        match status {
+            Ok(status) if status.success() => Ok(()),
+            Ok(status) => Err(format!("{name} {arguments}: {status}")),
+            Err(err) => Err(format!("failed to start {name}: {err}")),
+        }
+    }
+
+    /// The entries by which Windows, and the next setup, know a release that installed itself.
+    pub(crate) fn register_self_installed(folder: &Path) -> Result<(), String> {
+        let key = format!("HKLM\\{UNINSTALL_KEYS}\\RustDesk");
+        let folder = folder.display();
+        for (name, kind, value) in [
+            ("DisplayName", "REG_SZ", "RustDesk".to_owned()),
+            ("InstallLocation", "REG_SZ", folder.to_string().trim_end_matches('\\').to_owned()),
+            ("UninstallString", "REG_SZ", format!("\\\"{folder}\\RustDesk.exe\\\" --uninstall")),
+            ("WindowsInstaller", "REG_DWORD", "0".to_owned()),
+        ] {
+            run_system_program("reg.exe", &format!("add \"{key}\" /f /reg:64 /v {name} /t {kind} /d \"{value}\""))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn allow_through_firewall(program: &Path) -> Result<(), String> {
+        let rule = "advfirewall firewall add rule name=\"RustDesk Service\" dir=in action=allow enable=yes";
+        run_system_program("netsh.exe", &format!("{rule} program=\"{}\"", program.display()))
+    }
+
+    pub(crate) fn ask(question: &str) -> bool {
+        let question = wide_text(question);
+        let style = MB_OKCANCEL | MB_ICONINFORMATION;
+        unsafe { MessageBoxW(None, PCWSTR(question.as_ptr()), w!("RustDesk Setup"), style) == IDOK }
     }
 
     /// Ends the tray icon of the installed release. Those up to hardened.5 do not end it when Windows asks, which then
     /// waits for 30 seconds with the service stopped, and wants a restart. The new service starts a new one.
-    fn end_tray_icon() {
-        let mut folder = [0u16; 1024];
-        if !read_uninstall_value(w!("InstallLocation"), RRF_RT_REG_SZ, &mut folder) {
+    pub(crate) fn end_tray_icon() {
+        let Some(folder) = installed_folder() else {
             return;
-        }
-        let length = folder.iter().position(|unit| *unit == 0).unwrap_or(folder.len());
-        let program = PathBuf::from(OsString::from_wide(&folder[..length])).join("rustdesk.exe");
+        };
+        let program = folder.join("rustdesk.exe");
         let Ok(processes) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }).map(HandleGuard) else {
             return;
         };
@@ -647,15 +735,7 @@ mod win {
         String::from_utf16_lossy(text).trim_end().ends_with(" --tray")
     }
 
-    fn msi_properties() -> &'static str {
-        if replaces_former_release() {
-            "REBOOT=ReallySuppress REPLACES_FORMER_RELEASE=1"
-        } else {
-            "REBOOT=ReallySuppress"
-        }
-    }
-
-    fn accept_msi_exit_code(code: u32) -> Result<u32, String> {
+    pub(crate) fn accept_msi_exit_code(code: u32) -> Result<u32, String> {
         if is_accepted_msi_exit_code(code) {
             Ok(code)
         } else {
@@ -678,6 +758,9 @@ mod win {
         }
 
         remove_abandoned_staging_dirs();
+        if let Some(former) = installed_former_release() {
+            return crate::replace_former::replace(former, package, silent);
+        }
         let staging = create_staging_dir()?;
         let result = package
             .write_to_new_file(&staging.path)
@@ -690,7 +773,7 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_accepted_msi_exit_code, is_former_release, parse_installer_invocation, ELEVATED_INSTALL_ARG,
+        former_release_number, is_accepted_msi_exit_code, parse_installer_invocation, ELEVATED_INSTALL_ARG,
         ELEVATED_SILENT_INSTALL_ARG, RESTART_REQUIRED,
     };
 
@@ -777,10 +860,18 @@ mod tests {
     }
 
     #[test]
-    fn only_releases_of_this_fork_are_replaced() {
-        assert!(is_former_release(b"\0usage\x001.4.7-hardened.5\nBuild"));
-        for other in [&b""[..], b"1.4.7", b"\x001.4.7\n1.4.7-1", b"hardened.5"] {
-            assert!(!is_former_release(other));
+    fn only_the_first_releases_of_this_fork_are_replaced() {
+        for (library, number) in [
+            (&b"\0usage\x001.4.7-hardened.5\nBuild"[..], Some(5)),
+            (b"1.4.7-hardened.1", Some(1)),
+            (b"1.4.7-hardened.6\0", Some(6)),
+            (b"1.4.7-hardened.7", None),
+            (b"1.4.7-hardened.12", None),
+            (b"1.4.7-hardened.", None),
+            (b"\x001.4.7\n1.4.7-1", None),
+            (b"", None),
+        ] {
+            assert_eq!(former_release_number(library), number);
         }
     }
 }

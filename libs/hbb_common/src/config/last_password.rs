@@ -185,13 +185,10 @@ impl Config {
     }
 
     /// Takes over the password from the settings of a release up to hardened.5, which kept them in another place.
-    /// If it was `in_force` until now, it replaces what is known here. Otherwise it counts only while there have never
-    /// been settings here: somebody may have removed the password since. Returns whether it was taken.
+    /// It replaces the one that is known here, and the port as well, which nobody could choose at that time. Returns
+    /// whether there was one.
     #[cfg(any(windows, test))]
-    pub fn take_former_password(settings: &std::path::Path, in_force: bool) -> Result<bool> {
-        if !in_force && Self::file().exists() {
-            return Ok(false);
-        }
+    pub fn take_former_password(settings: &std::path::Path) -> Result<bool> {
         let text = match std::fs::read_to_string(settings) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
             text => text?,
@@ -202,7 +199,8 @@ impl Config {
         let mut generation = PERMANENT_PASSWORD_CREDENTIAL_GENERATION.write().unwrap();
         let mut config = CONFIG.write().unwrap();
         let mut next = config.clone();
-        next.hold_password(&prs).ok_or_else(|| anyhow!("the former password cannot be sealed"))?;
+        let needed = Needed { prs, public_ports: Vec::new() };
+        next.hold(needed).ok_or_else(|| anyhow!("the former password cannot be sealed"))?;
         // As with every change, the copy goes first.
         next.store_result_without(Some(&file()))?;
         *config = next;
@@ -363,7 +361,7 @@ mod tests {
     fn the_password_of_a_former_release_moves_here() {
         with_empty_settings(|settings| {
             let former = settings.with_file_name("former.toml");
-            assert!(!Config::take_former_password(&former, true).unwrap());
+            assert!(!Config::take_former_password(&former).unwrap());
 
             set("former password");
             fs::copy(settings, &former).unwrap();
@@ -371,25 +369,22 @@ mod tests {
                 fs::remove_file(file).unwrap();
             }
             *CONFIG.write().unwrap() = Config::default();
-            assert!(Config::take_former_password(&former, false).unwrap());
+            assert!(Config::take_former_password(&former).unwrap());
             assert_eq!(after_restart(), prs("former password"));
 
-            // hardened.6 already had its own place, and an older file may still lie in the other one.
-            set("newer password");
-            assert!(!Config::take_former_password(&former, false).unwrap());
-            assert_eq!(after_restart(), prs("newer password"));
-            set("");
-            assert!(!Config::take_former_password(&former, false).unwrap());
-            assert_eq!(after_restart(), None);
-            assert!(Config::take_former_password(&former, true).unwrap());
+            // It was in force until now, unlike one that a later release has left here.
+            set("password of a release that was removed");
+            Config::set_public_ports(&[4443]).unwrap();
+            assert!(Config::take_former_password(&former).unwrap());
             assert_eq!(after_restart(), prs("former password"));
+            assert_eq!(Config::public_ports(), [DIRECT_PORT as u16]);
             Config::repair_stored_password();
-            assert_eq!(read(), prs("former password"));
+            assert_eq!(copied_password(), prs("former password"));
 
             fs::write(&former, "id = 'x'").unwrap();
-            assert!(!Config::take_former_password(&former, true).unwrap());
+            assert!(!Config::take_former_password(&former).unwrap());
             fs::write(&former, "not a file of ours").unwrap();
-            assert!(Config::take_former_password(&former, true).is_err());
+            assert!(Config::take_former_password(&former).is_err());
             assert_eq!(after_restart(), prs("former password"));
             fs::remove_file(&former).unwrap();
         });

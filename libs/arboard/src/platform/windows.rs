@@ -10,6 +10,7 @@ and conditions of the chosen license apply to this file.
 
 use crate::{
 	common::{into_unknown, private, Error, ImageData, ImageRgba},
+	item::{self, Mark, Room},
 	ClipboardData, ClipboardFormat,
 };
 use clipboard_win::options;
@@ -379,64 +380,27 @@ impl<'clipboard> Get<'clipboard> {
 
 	pub(crate) fn text(self) -> Result<String, Error> {
 		let _clipboard_assertion = self.clipboard?;
-		Self::text_()
+		Self::text_(Room::new())
 	}
 
-	fn text_() -> Result<String, Error> {
-		const FORMAT: u32 = clipboard_win::formats::CF_UNICODETEXT;
-
-		// XXX: ToC/ToU race conditions are not possible because we are the sole owners of the clipboard currently.
-		if !clipboard_win::is_format_avail(FORMAT) {
-			return Err(Error::ContentNotAvailable);
-		}
-
-		let Some(text_size) = clipboard_win::raw::size(FORMAT) else {
-			return Err(last_error("failed to read clipboard text size"));
-		};
-
-		// Allocate the specific number of WTF-16 characters we need to receive.
-		// This division is always accurate because Windows uses 16-bit characters.
-		let mut out: Vec<u16> = crate::item::buffer(text_size.get() / 2)?;
-
-		let bytes_read = {
-			// SAFETY: The source slice has a greater alignment than the resulting one.
-			let out: &mut [u8] =
-				unsafe { std::slice::from_raw_parts_mut(out.as_mut_ptr().cast(), out.len() * 2) };
-
-			let mut bytes_read = clipboard_win::raw::get(FORMAT, out)
-				.map_err(|e| map_error_code("failed to read clipboard string", e))?;
-
-			// Convert the number of bytes read to the number of `u16`s
-			bytes_read /= 2;
-
-			// Remove the NUL terminator, if it existed.
-			if let Some(last) = out.last().copied() {
-				if last == 0 {
-					bytes_read -= 1;
-				}
-			}
-
-			bytes_read
-		};
-
-		// Create a UTF-8 string from WTF-16 data, if it was valid.
-		String::from_utf16(&out[..bytes_read])
-			.map_err(|e| into_unknown("failed to convert string from utf16", e))
+	fn text_(room: Room) -> Result<String, Error> {
+		let data = Self::item(clipboard_win::formats::CF_UNICODETEXT, room.raw_bytes())?;
+		item::utf16(&data, room.bytes)
 	}
 
 	pub(crate) fn rtf(self) -> Result<String, Error> {
 		let _clipboard_assertion = self.clipboard?;
-		Self::rtf_()
+		Self::rtf_(Room::new())
 	}
 
 	#[inline]
-	fn rtf_() -> Result<String, Error> {
-		let data = Self::item(register_format_(CFSTR_MIME_RICHTEXT)?)?;
-		Ok(String::from_utf8_lossy(&data).into_owned())
+	fn rtf_(room: Room) -> Result<String, Error> {
+		let data = Self::item(register_format_(CFSTR_MIME_RICHTEXT)?, room.bytes)?;
+		item::utf8_lossy(data, room.bytes)
 	}
 
-	/// Copies an item of the clipboard once its size is known to be within the limit.
-	fn item(format: u32) -> Result<Vec<u8>, Error> {
+	/// Copies an item of the clipboard once its size is known to be within `limit`.
+	fn item(format: u32, limit: usize) -> Result<Vec<u8>, Error> {
 		// XXX: ToC/ToU race conditions are not possible because we are the sole owners of the clipboard currently.
 		if !clipboard_win::is_format_avail(format) {
 			return Err(Error::ContentNotAvailable);
@@ -445,7 +409,7 @@ impl<'clipboard> Get<'clipboard> {
 		let Some(size) = clipboard_win::raw::size(format) else {
 			return Err(last_error("failed to read the size of a clipboard item"));
 		};
-		let mut data: Vec<u8> = crate::item::buffer(size.get())?;
+		let mut data = item::buffer(size.get(), limit)?;
 		let bytes_read = clipboard_win::raw::get(format, &mut data)
 			.map_err(|e| map_error_code("failed to read a clipboard item", e))?;
 		data.truncate(bytes_read);
@@ -454,29 +418,29 @@ impl<'clipboard> Get<'clipboard> {
 
 	pub(crate) fn html(self) -> Result<String, Error> {
 		let _clipboard_assertion = self.clipboard?;
-		Self::html_()
+		Self::html_(Room::new())
 	}
 
-	fn html_() -> Result<String, Error> {
-		crate::item::html_fragment(Self::item(register_format_("HTML Format")?)?)
+	fn html_(room: Room) -> Result<String, Error> {
+		item::html_fragment(Self::item(register_format_("HTML Format")?, room.raw_bytes())?)
 	}
 
 	pub(crate) fn image(self) -> Result<ImageData<'static>, Error> {
 		let _clipboard_assertion = self.clipboard?;
-		Self::image_()
+		Self::image_(Room::new())
 	}
 
-	fn image_() -> Result<ImageData<'static>, Error> {
-		match Self::image_svg() {
-			Err(Error::ContentNotAvailable) => match Self::image_png() {
-				Err(Error::ContentNotAvailable) => Self::image_dibv5(),
+	fn image_(room: Room) -> Result<ImageData<'static>, Error> {
+		match Self::image_svg(room) {
+			Err(Error::ContentNotAvailable) => match Self::image_png(room) {
+				Err(Error::ContentNotAvailable) => Self::image_dibv5(room),
 				result => result,
 			},
 			result => result,
 		}
 	}
 
-	fn image_dibv5() -> Result<ImageData<'static>, Error> {
+	fn image_dibv5(room: Room) -> Result<ImageData<'static>, Error> {
 		const FORMAT: u32 = clipboard_win::formats::CF_DIBV5;
 
 		if !clipboard_win::is_format_avail(FORMAT) {
@@ -491,7 +455,7 @@ impl<'clipboard> Get<'clipboard> {
 			let _ = clipboard_win::raw::get_clipboard_data(clipboard_win::formats::CF_DIB);
 		}
 
-		crate::dib::read_cf_dibv5(Self::item(FORMAT)?)
+		crate::dib::read_cf_dibv5(Self::item(FORMAT, room.raw_bytes())?, room)
 	}
 
 	/// Whether CF_BITMAP comes before CF_DIB and CF_DIBV5 in the clipboard's format list. Windows
@@ -505,122 +469,42 @@ impl<'clipboard> Get<'clipboard> {
 			.map_or(true, |f| f == CF_BITMAP)
 	}
 
-	fn image_png() -> Result<ImageData<'static>, Error> {
-		let data = Self::item(register_format_(CFSTR_MIME_PNG)?)?;
+	fn image_png(room: Room) -> Result<ImageData<'static>, Error> {
+		let data = Self::item(register_format_(CFSTR_MIME_PNG)?, room.bytes)?;
 		Ok(ImageData::png(data.into()))
 	}
 
-	fn image_svg() -> Result<ImageData<'static>, Error> {
-		let data = Self::item(register_format_(CFSTR_MIME_SVG_XML)?)?;
-		Ok(ImageData::Svg(String::from_utf8_lossy(&data).into_owned()))
+	fn image_svg(room: Room) -> Result<ImageData<'static>, Error> {
+		let data = Self::item(register_format_(CFSTR_MIME_SVG_XML)?, room.bytes)?;
+		item::utf8_lossy(data, room.bytes).map(ImageData::Svg)
 	}
 
 	pub(crate) fn special(self, format_name: &str) -> Result<Vec<u8>, Error> {
 		let _clipboard_assertion = self.clipboard?;
-		Self::special_(format_name)
+		Self::special_(format_name, Room::new())
 	}
 
-	fn special_(format_name: &str) -> Result<Vec<u8>, Error> {
-		Self::item(register_format_(format_name)?)
+	fn special_(format_name: &str, room: Room) -> Result<Vec<u8>, Error> {
+		Self::item(register_format_(format_name)?, room.bytes)
 	}
 
-	pub(crate) fn formats(self, formats: &[ClipboardFormat]) -> Result<Vec<ClipboardData>, Error> {
+	pub(crate) fn formats(
+		self,
+		mark: Option<Mark>,
+		formats: &[ClipboardFormat],
+	) -> Result<Option<Vec<ClipboardData>>, Error> {
 		let _clipboard_assertion = self.clipboard?;
 
-		let mut results = Vec::new();
-		let mut err = None;
-		let mut err_count = 0;
-		for format in formats.iter() {
-			let mut cur_err = None;
-			match format {
-				ClipboardFormat::Text => match Self::text_() {
-					Ok(text) => {
-						results.push(ClipboardData::Text(text));
-					}
-					Err(Error::ContentNotAvailable) => {
-						results.push(ClipboardData::None);
-					}
-					Err(e) => {
-						log::debug!("Error reading text from clipboard: {}", e);
-						cur_err = Some(e);
-					}
-				},
-				ClipboardFormat::Rtf => match Self::rtf_() {
-					Ok(rtf) => results.push(ClipboardData::Rtf(rtf)),
-					Err(Error::ContentNotAvailable) => results.push(ClipboardData::None),
-					Err(e) => {
-						log::debug!("Error reading RTF from clipboard: {}", e);
-						cur_err = Some(e);
-					}
-				},
-				ClipboardFormat::Html => match Self::html_() {
-					Ok(html) => results.push(ClipboardData::Html(html)),
-					Err(Error::ContentNotAvailable) => results.push(ClipboardData::None),
-					Err(e) => {
-						log::debug!("Error reading HTML from clipboard, {:?}", e);
-						cur_err = Some(e);
-					}
-				},
-				ClipboardFormat::ImageRgba => match Self::image_dibv5() {
-					Ok(image) => results.push(ClipboardData::Image(image)),
-					Err(Error::ContentNotAvailable) => results.push(ClipboardData::None),
-					Err(e) => {
-						log::debug!("Error reading image from clipboard, {:?}", e);
-						cur_err = Some(e);
-					}
-				},
-				ClipboardFormat::ImagePng => match Self::image_png() {
-					Ok(image) => results.push(ClipboardData::Image(image)),
-					Err(Error::ContentNotAvailable) => results.push(ClipboardData::None),
-					Err(e) => {
-						log::debug!("Error reading PNG from clipboard, {:?}", e);
-						cur_err = Some(e);
-					}
-				},
-				ClipboardFormat::ImageSvg => match Self::image_svg() {
-					Ok(image) => results.push(ClipboardData::Image(image)),
-					Err(Error::ContentNotAvailable) => results.push(ClipboardData::None),
-					Err(e) => {
-						log::debug!("Error reading SVG from clipboard, {:?}", e);
-						cur_err = Some(e);
-					}
-				},
-				ClipboardFormat::Special(format_name) => match Self::special_(format_name) {
-					Ok(data) => {
-						results.push(ClipboardData::Special((format_name.to_string(), data)))
-					}
-					Err(Error::ContentNotAvailable) => results.push(ClipboardData::None),
-					Err(e) => {
-						log::debug!("Error reading special format from clipboard, {:?}", e);
-						cur_err = Some(e);
-					}
-				},
-			}
-			if let Some(e) = cur_err {
-				match e {
-					Error::ClipboardOccupied => {
-						// If the clipboard is occupied, we need to stop trying to read from it.
-						return Err(e);
-					}
-					_ => {
-						results.push(ClipboardData::None);
-						err = Some(e);
-						err_count += 1
-					}
-				}
-			}
-		}
-
-		if err_count == formats.len() {
-			if let Some(e) = err {
-				Err(e)
-			} else {
-				// unreachable!() because `err_count == formats.len()`
-				Ok(results)
-			}
-		} else {
-			Ok(results)
-		}
+		item::read_formats(Room::new(), mark, formats, |format, room| match format {
+			ClipboardFormat::Text => Self::text_(room).map(ClipboardData::Text),
+			ClipboardFormat::Rtf => Self::rtf_(room).map(ClipboardData::Rtf),
+			ClipboardFormat::Html => Self::html_(room).map(ClipboardData::Html),
+			ClipboardFormat::ImageRgba => Self::image_dibv5(room).map(ClipboardData::Image),
+			ClipboardFormat::ImagePng => Self::image_png(room).map(ClipboardData::Image),
+			ClipboardFormat::ImageSvg => Self::image_svg(room).map(ClipboardData::Image),
+			ClipboardFormat::Special(name) => Self::special_(name, room)
+				.map(|data| ClipboardData::Special((name.to_string(), data))),
+		})
 	}
 }
 

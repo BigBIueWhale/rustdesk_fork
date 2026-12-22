@@ -40,13 +40,9 @@ fast = load("fast")
 INPUTS = fast.ONLINE / "inputs"
 STORE = fast.queue.STORAGE_PROJECT / "build"
 PINS = dict(re.findall(r'^(\w+)="([^"]*)"', (SCRIPTS / "pins.env").read_text(), re.MULTILINE))
-# The version of Flutter that flutter/pubspec.lock asks for, with its packages.
-FLUTTER_VERSION = PINS["FLUTTER_PRESENTATION_CANDIDATE_VERSION"]
-FLUTTER = fast.ONLINE / f"candidates/flutter-presentation/flutter-{FLUTTER_VERSION}.tar.xz"
-FLUTTER_SHA256 = PINS["SHA256_FLUTTER_PRESENTATION_CANDIDATE"]
-FLUTTER_TOOLS_LOCK = PINS["SHA256_FLUTTER_PRESENTATION_CANDIDATE_TOOLS_LOCK"]
-PUB_CACHE = fast.ONLINE / "candidates/flutter-plugin-migration/pub-cache"
-PUB_CACHE_SHA256 = PINS["SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE"]
+FLUTTER_VERSION, FLUTTER_SHA256 = PINS["FLUTTER_VERSION"], PINS["SHA256_FLUTTER_LINUX"]
+FLUTTER_TOOLS_LOCK = PINS["SHA256_FLUTTER_TOOLS_LOCK"]
+FLUTTER, PUB_CACHE, PUB_CACHE_SHA256 = fast.flutter_inputs(PINS)
 
 ENVIRONMENT = {
     "PATH": "/tmp/shim:/opt/flutter/bin:/opt/flutter/bin/cache/dart-sdk/bin:/opt/rust/bin:/online/frb-tool/bin"

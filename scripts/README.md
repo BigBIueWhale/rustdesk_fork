@@ -25,8 +25,8 @@ removed before the final one can be installed. `scripts/build apk-x86_64` makes 
 Whatever opens a port, installs something or starts the program does not belong on your computer. It runs in a VM without a network:
 
 ```sh
-bash scripts/smoke-verifier-vm-authority.sh                  # lists what can be tried, with a line for each
-bash scripts/smoke-verifier-vm-authority.sh --native-tests   # for example the tests that need a display, a sound server or logind
+bash scripts/smoke-verifier-vm-authority.sh                              # lists what can be tried, with a line for each
+bash scripts/smoke-verifier-vm-authority.sh --debian-systemd-lifecycle   # for example your package on a real Debian
 ```
 
 The VMs wait for each other and for memory; [VMS.md](./VMS.md) says how, and what to do when a run was interrupted.
@@ -93,6 +93,16 @@ bash scripts/smoke-verifier-vm-authority.sh --native-tests accounts sound     # 
 | `whiteboard` | the whiteboard program and the end of its parent |
 | `sound` | a sound server: recording, playing, changing and losing devices |
 | `logind` | real sessions of systemd's logind |
+
+Before the first time, get the X server and the sound server for them:
+
+```
+bash scripts/online-fetch.sh --flutter-peer-archives
+bash scripts/online-fetch.sh --maintenance-stage-pa-runtime-candidate
+```
+
+The archive of the second names the image `devcheck` in which it was made. With an image of your own, put its size, its SHA-256 and that of its
+`manifest.tsv` into `PA_RUNTIME_CANDIDATE_…` in `pins.env`.
 
 A new test needs only the mark, and its name in [native-tests.py](./native-tests.py) if its group does not run it already.
 

@@ -1303,9 +1303,9 @@ if [ "$MODE" = rust-tests ]; then
         && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$CARGO_VENDOR_ROOT")" = "$HOST_UID:$HOST_GID:500" ] \
         || fail 'sealed Cargo vendor root metadata differs'
     if [ "${RUST_TEST_COMMAND[0]}" = native ]; then
-        [ -f "$PA_RUNTIME_CANDIDATE" ] && [ ! -L "$PA_RUNTIME_CANDIDATE" ] || fail 'the sound server is not prepared'
+        [ -f "$PA_RUNTIME_CANDIDATE" ] && [ ! -L "$PA_RUNTIME_CANDIDATE" ] || fail 'the sound server is missing; scripts/online-fetch.sh --maintenance-stage-pa-runtime-candidate gets it'
         verify_sha256 "$PA_RUNTIME_CANDIDATE" "$PA_RUNTIME_CANDIDATE_ARCHIVE_SHA256"
-        engine_xvfb_input_inventory >/dev/null || fail 'the X server is not prepared'
+        engine_xvfb_input_inventory >/dev/null || fail 'the X server is missing or damaged; scripts/online-fetch.sh --flutter-peer-archives gets it'
     fi
 elif [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ]; then
     [ -d "$ONLINE_INPUTS" ] && [ ! -L "$ONLINE_INPUTS" ] \

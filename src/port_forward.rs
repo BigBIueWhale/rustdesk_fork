@@ -898,37 +898,54 @@ mod tests {
         assert_phase_cancellation(TunnelPhase::Relay).await;
     }
 
-    /// The question for the password was closed at once by a message with the same text and no field.
+    /// The question for the password was closed at once by a message with the same text and no field, and the answer
+    /// waited for ever for the thread of the tunnel.
     #[cfg(all(feature = "flutter", target_os = "linux"))]
-    #[tokio::test]
-    async fn a_tunnel_without_a_password_only_asks_for_it() {
+    #[test]
+    fn a_tunnel_without_a_password_only_asks_for_it_and_goes_on_with_the_answer() {
         use crate::{ui_session_interface::Session, viewer_pipeline_smoke_tests::ViewerPipelineUi};
-        use hbb_common::tokio::io::AsyncReadExt;
-        let session = Session::<ViewerPipelineUi>::default();
-        session.lc.write().unwrap().initialize("127.0.0.1:1".to_owned(), ConnType::PORT_FORWARD, None);
+        use std::{io::Read, net::TcpStream, time::Instant};
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let (control, receiver) = port_forward_control();
-        let listening = tokio::spawn(listen_one_off(
-            "127.0.0.1:1".to_owned(),
-            port.into(),
-            session.clone(),
-            receiver,
-            "localhost".to_owned(),
-            80,
-        ));
-        let mut program = loop {
-            match TcpStream::connect(("127.0.0.1", port)).await {
-                Ok(program) => break program,
-                Err(_) => hbb_common::tokio::time::sleep(Duration::from_millis(10)).await,
-            }
+        let session = Session::<ViewerPipelineUi>::default();
+        {
+            let mut lc = session.lc.write().unwrap();
+            lc.initialize("127.0.0.1:1".to_owned(), ConnType::PORT_FORWARD, None);
+            lc.add_port_forward(&(port.into(), "localhost".to_owned(), 80)).unwrap();
+        }
+        assert!(session.start_io_thread().unwrap());
+        // The tunnel closes the connection of a program that it cannot serve.
+        let use_it = || {
+            let begun = Instant::now();
+            let mut program = loop {
+                match TcpStream::connect(("127.0.0.1", port)) {
+                    Ok(program) => break program,
+                    Err(error) => assert!(begun.elapsed() < Duration::from_secs(5), "{error}"),
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            program.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            let _ = program.read(&mut [0; 1]);
+            std::thread::sleep(Duration::from_millis(100));
         };
-        // The tunnel closes the connection of the program.
-        let _ = program.read(&mut [0; 1]).await;
-        control.close();
-        listening.await.unwrap().unwrap();
+        use_it();
         let shown = session.ui_handler.message_box().expect("a question");
         assert!(shown.contains("Enter the password"), "{shown}");
         assert_eq!(session.ui_handler.message_boxes(), 1);
+
+        let round = session.require_credential_replacement().expect("it is still open");
+        let (answered, answer) = std::sync::mpsc::channel();
+        let asked = session.clone();
+        std::thread::spawn(move || {
+            let entered = |round| asked.set_connect_password_and_reconnect(round, "secret".to_owned(), false);
+            answered.send((entered(round), entered(round))).unwrap();
+        });
+        let answer = answer.recv_timeout(Duration::from_secs(5)).expect("the window does not freeze");
+        assert_eq!(answer, (true, false), "a question has one answer");
+        // The same tunnel tries it: nobody is at that address, but the password is not missing any more.
+        use_it();
+        let shown = session.ui_handler.message_box().expect("another message");
+        assert!(!shown.contains("Enter the password"), "{shown}");
+        assert!(session.close_and_join());
     }
 
     #[tokio::test]

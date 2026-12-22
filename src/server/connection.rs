@@ -6514,6 +6514,12 @@ impl Connection {
         } = mailboxes;
         // The connection is dropped before the mailboxes that its services still send to.
         let mut conn = self;
+        #[cfg(target_os = "android")]
+        if crate::before_unlock::is_active() {
+            conn.clipboard = false;
+            conn.file = false;
+            conn.audio = false;
+        }
         let id = conn.inner.id();
         let mut rx_video = rx_video.with_connection_owner(id);
         let addr = hbb_common::try_into_v4(addr);
@@ -9046,6 +9052,14 @@ impl Connection {
             if !self.settle_session_place().await {
                 return false;
             }
+            #[cfg(target_os = "android")]
+            if crate::before_unlock::is_active()
+                && AuthConnType::requested_by(&lr) != AuthConnType::Remote
+            {
+                // A transfer that was interrupted by the restart goes on after the unlocking.
+                self.ask_to_retry(crate::before_unlock::ONLY_CONTROL).await;
+                return false;
+            }
             match lr.union {
                 Some(login_request::Union::FileTransfer(ft)) => {
                     if !Self::permission(
@@ -10402,6 +10416,10 @@ impl Connection {
                     Some(misc::Union::TogglePrivacyMode(t)) => {
                         self.toggle_privacy_mode(t).await;
                     }
+                    #[cfg(target_os = "android")]
+                    Some(misc::Union::ChatMessage(_)) if crate::before_unlock::is_active() => {
+                        self.explain_nobody_is_there("Chat").await;
+                    }
                     Some(misc::Union::ChatMessage(c)) => {
                         if let Some(text) = self.peer_text_gate.admit_chat(c.text) {
                             self.send_to_cm(ipc::Data::ChatMessage { text }).await;
@@ -10612,6 +10630,13 @@ impl Connection {
                 }
                 Some(message::Union::VoiceCallRequest(request)) => {
                     if request.is_connect {
+                        #[cfg(target_os = "android")]
+                        if crate::before_unlock::is_active() {
+                            self.explain_nobody_is_there("Voice call").await;
+                            let refusal = new_voice_call_response(request.req_timestamp, false);
+                            self.send(refusal).await;
+                            return true;
+                        }
                         if !self.can_drive_voice_call() {
                             return true;
                         }
@@ -10853,6 +10878,18 @@ impl Connection {
                    them. You can still send files to folders such as Download. To see all files, \
                    allow the access on the phone, on the page \"Share screen\"."
                 .to_owned(),
+            ..Default::default()
+        });
+        self.send(msg_out).await;
+    }
+
+    #[cfg(target_os = "android")]
+    async fn explain_nobody_is_there(&mut self, title: &str) {
+        let mut msg_out = Message::new();
+        msg_out.set_message_box(MessageBox {
+            msgtype: "nook-nocancel-hasclose".to_owned(),
+            title: title.to_owned(),
+            text: crate::before_unlock::NO_CALLS.to_owned(),
             ..Default::default()
         });
         self.send(msg_out).await;
@@ -13272,6 +13309,10 @@ impl Connection {
     }
 
     fn can_drive_voice_call(&self) -> bool {
+        #[cfg(target_os = "android")]
+        if crate::before_unlock::is_active() {
+            return false;
+        }
         self.is_authed_remote_conn() || self.is_authed_view_camera_conn()
     }
 

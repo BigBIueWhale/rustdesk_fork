@@ -34,6 +34,7 @@ internal object ServiceKeeper {
     private const val SECOND_START_MILLIS = 2 * 60_000L
     private const val REPEATING_ALARM = 0
     private const val SECOND_START_ALARM = 1
+    private const val ANY_PID = 0
 
     /**
      * Whether the service belongs on this phone: it ran before, and no person has stopped it since.
@@ -41,6 +42,9 @@ internal object ServiceKeeper {
      * asks for before the first start.
      */
     fun shouldRun(context: Context): Boolean {
+        if (BeforeUnlock.isActive) {
+            return BeforeUnlock.isPrepared(context)
+        }
         val preferences = preferences(context)
         return !preferences.getBoolean(KEY_STOPPED, false) &&
             (preferences.contains(KEY_PID) ||
@@ -48,7 +52,10 @@ internal object ServiceKeeper {
     }
 
     fun serviceRuns(context: Context) {
-        preferences(context).edit().putInt(KEY_PID, Process.myPid()).remove(KEY_STOPPED).apply()
+        if (!BeforeUnlock.isActive) {
+            preferences(context).edit().putInt(KEY_PID, Process.myPid()).remove(KEY_STOPPED).apply()
+            BeforeUnlock.serviceRuns(context)
+        }
         // Repeating, so that it goes on when the app crashes before it could set the next one.
         context.getSystemService(AlarmManager::class.java).setInexactRepeating(
             AlarmManager.ELAPSED_REALTIME_WAKEUP,
@@ -65,6 +72,7 @@ internal object ServiceKeeper {
         if (!preferences(context).edit().putBoolean(KEY_STOPPED, true).remove(KEY_PID).commit()) {
             Log.e(TAG, "Could not store that a person has stopped the service")
         }
+        BeforeUnlock.serviceStopped(context)
         val alarms = context.getSystemService(AlarmManager::class.java)
         alarms.cancel(alarm(context, REPEATING_ALARM))
         alarms.cancel(alarm(context, SECOND_START_ALARM))
@@ -74,24 +82,46 @@ internal object ServiceKeeper {
     /** The process has just started, for whatever reason. */
     fun processStarted(context: Context) {
         try {
-            val pid = preferences(context).getInt(KEY_PID, 0)
-            if (pid == 0) {
+            if (!comesBack(context)) {
                 return
             }
-            if (endedByPerson(context, pid)) {
-                serviceStopped(context)
-            } else {
-                context.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
-                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                    SystemClock.elapsedRealtime() + SECOND_START_MILLIS,
-                    alarm(context, SECOND_START_ALARM),
-                )
-                start(context)
-            }
+            context.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                SystemClock.elapsedRealtime() + SECOND_START_MILLIS,
+                alarm(context, SECOND_START_ALARM),
+            )
+            start(context)
         } catch (e: RuntimeException) {
             // The app itself must start in any case.
             Log.e(TAG, "Could not check how the service ended", e)
         }
+    }
+
+    /** Whether the service was running when the last process or the phone ended. */
+    private fun comesBack(context: Context): Boolean {
+        // Whichever process was the last one, before or after the first unlocking, unless a person has
+        // started the service since.
+        val lastWasEnded = endedByPerson(context, ANY_PID, BeforeUnlock.changedAt(context))
+        if (BeforeUnlock.isActive) {
+            if (lastWasEnded) {
+                BeforeUnlock.serviceStopped(context)
+            }
+            return shouldRun(context)
+        }
+        if (lastWasEnded || BeforeUnlock.wasStopped(context)) {
+            // Also if the power failed before Android had stored it in the preferences.
+            serviceStopped(context)
+            return false
+        }
+        val pid = preferences(context).getInt(KEY_PID, 0)
+        if (pid == 0) {
+            return false
+        }
+        if (endedByPerson(context, pid)) {
+            serviceStopped(context)
+            return false
+        }
+        return true
     }
 
     fun start(context: Context) {
@@ -114,7 +144,8 @@ internal object ServiceKeeper {
     )
 
     /**
-     * Whether a person stopped process [pid] in Android's list of active apps or in the settings.
+     * Whether a person stopped process [pid], or the last one for [ANY_PID], after [since] in Android's
+     * list of active apps or in the settings.
      *
      * The reasons "user requested" and "user stopped" do not tell: Android also gives them when an app
      * is swiped away, cleaned up or updated, and when the phone changes its user. Only the text does.
@@ -122,10 +153,11 @@ internal object ServiceKeeper {
      * alone, and the older versions have no such list. Whatever is unknown means that the service comes
      * back: after a stop in the settings nothing starts the app before a person opens it.
      */
-    private fun endedByPerson(context: Context, pid: Int): Boolean {
+    private fun endedByPerson(context: Context, pid: Int, since: Long = 0): Boolean {
         val text = context.getSystemService(ActivityManager::class.java)
             .getHistoricalProcessExitReasons(null, pid, 0)
             .firstOrNull { it.processName == context.applicationInfo.processName }
+            ?.takeIf { it.timestamp > since }
             ?.description
             ?: return false
         return listOf("[STOP APP]", "[FORCE STOP]", "by user request").any { it in text }

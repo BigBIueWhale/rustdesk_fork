@@ -47,6 +47,7 @@ DEBIAN_DATA_EXECUTABLES = {
     "usr/share/rustdesk/files/openrc/rustdesk",
     "usr/share/rustdesk/files/runit/run",
     "usr/share/rustdesk/rustdesk",
+    "usr/share/rustdesk/rustdesk-screen",
 }
 DEBIAN_DATA_MODES = {name: 0o755 for name in DEBIAN_DATA_EXECUTABLES}
 DEBIAN_FLUTTER_LIBRARIES = {
@@ -70,8 +71,12 @@ DEBIAN_DATA_REQUIRED_DIRECTORIES = {
     "usr/bin",
     "usr/lib",
     "usr/lib/rustdesk-fork",
+    "usr/lib/firmware",
+    "usr/lib/firmware/edid",
     "usr/lib/systemd",
     "usr/lib/systemd/system",
+    "usr/lib/udev",
+    "usr/lib/udev/rules.d",
     "usr/share",
     "usr/share/applications",
     "usr/share/icons",
@@ -93,7 +98,9 @@ DEBIAN_DATA_REQUIRED_DIRECTORIES = {
 }
 DEBIAN_DATA_REQUIRED_FILES = {
     "etc/init.d/rustdesk",
+    "usr/lib/firmware/edid/rustdesk-monitor.bin",
     "usr/lib/systemd/system/rustdesk.service",
+    "usr/lib/udev/rules.d/60-rustdesk.rules",
     "usr/lib/rustdesk-fork/libxdo.so.3",
     "usr/share/applications/rustdesk-link.desktop",
     "usr/share/applications/rustdesk.desktop",
@@ -110,6 +117,7 @@ DEBIAN_DATA_REQUIRED_FILES = {
     "usr/share/rustdesk/files/native-xdo-COPYRIGHT",
     "usr/share/rustdesk/files/native-xdo-SOURCE.txt",
     "usr/share/rustdesk/rustdesk",
+    "usr/share/rustdesk/rustdesk-screen",
 }
 DEBIAN_DATA_REQUIRED_FILES.update(DEBIAN_FLUTTER_LIBRARIES)
 DEBIAN_DATA_REQUIRED_SYMLINKS = {
@@ -527,6 +535,7 @@ def ffi_bindgen_function_refactor():
 def build_flutter_deb(version, features):
     if not skip_cargo:
         system2(f'cargo build --locked --features {features} --lib --release')
+        system2('cargo build --locked --package rustdesk-screen --release')
         ffi_bindgen_function_refactor()
     os.chdir('flutter')
     system2('/bin/rm -rf build/linux')
@@ -549,7 +558,7 @@ def package_flutter_deb(version, bundle, staging, destination):
     for directory in ('etc/init.d', 'usr/bin', 'usr/lib/systemd/system',
                       'usr/lib/rustdesk-fork', 'usr/share/icons/hicolor/256x256/apps',
                       'usr/share/icons/hicolor/scalable/apps', 'usr/share/applications',
-                      'usr/share/polkit-1/actions'):
+                      'usr/share/polkit-1/actions', 'usr/lib/udev/rules.d', 'usr/lib/firmware/edid'):
         (staging / directory).mkdir(parents=True, mode=0o755)
     native_xdo = SOURCE_ROOT / "libs/libxdo-sys-stub/native"
     native_output = (staging / 'usr/lib/rustdesk-fork/libxdo.so.3').absolute()
@@ -566,8 +575,12 @@ def package_flutter_deb(version, bundle, staging, destination):
             ('scalable.svg', 'usr/share/icons/hicolor/scalable/apps/rustdesk.svg'),
             ('rustdesk.desktop', 'usr/share/applications/rustdesk.desktop'),
             ('rustdesk-link.desktop', 'usr/share/applications/rustdesk-link.desktop'),
-            ('com.carriez.RustDesk.policy', 'usr/share/polkit-1/actions/com.carriez.RustDesk.policy')):
+            ('com.carriez.RustDesk.policy', 'usr/share/polkit-1/actions/com.carriez.RustDesk.policy'),
+            ('60-rustdesk.rules', 'usr/lib/udev/rules.d/60-rustdesk.rules')):
         shutil.copyfile(resources / source, staging / target)
+    monitor = runpy.run_path(str(resources / 'monitor.py'))['edid']()
+    (staging / 'usr/lib/firmware/edid/rustdesk-monitor.bin').write_bytes(monitor)
+    shutil.copyfile(SOURCE_ROOT / 'target/release/rustdesk-screen', application / 'rustdesk-screen')
     os.symlink('../share/rustdesk/rustdesk', staging / 'usr/bin/rustdesk')
     stage_debian_control_files(version, resources / 'DEBIAN', staging / 'DEBIAN')
     finalize_debian_package_tree(staging)

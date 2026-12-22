@@ -2480,6 +2480,11 @@ pub fn main_get_common(key: String) -> String {
         return crate::platform::linux::has_gnome_shortcuts_inhibitor_permission().to_string();
         #[cfg(not(target_os = "linux"))]
         return false.to_string();
+    } else if key == "desktop-ending" {
+        #[cfg(target_os = "linux")]
+        return crate::platform::linux::is_desktop_ending().to_string();
+        #[cfg(not(target_os = "linux"))]
+        return false.to_string();
     } else if key == "permanent-password-is-common" {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         return crate::ipc::is_permanent_password_common()

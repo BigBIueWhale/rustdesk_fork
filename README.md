@@ -31,7 +31,7 @@ describes the version in [FORK_VERSION](FORK_VERSION). If the newest release the
 `hardened.1` and `hardened.5` lack most of what is described here. macOS and iOS exist as source only.
 
 Nearly everything has been tried on virtual computers and in emulators, not on real ones. Linux desktops can be controlled on Xorg and,
-with GNOME, on Wayland.
+with GNOME and KDE Plasma, on Wayland.
 
 To find out in a few seconds whether RustDesk can show and control a Wayland desktop with your graphics card, open a terminal on that
 computer and run `sudo /usr/share/rustdesk/rustdesk-screen test`: it says for each monitor whether it works, or why not, and leaves nothing

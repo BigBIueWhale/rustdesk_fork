@@ -23,8 +23,12 @@ the one when you want the other, and neither of you notices. A password that is 
 reason and an example of a good one; one that is in use already keeps working.
 
 **The desktop can run on Xorg or on Wayland.** On Wayland, picture and keys go through the kernel, so the login screen and the lock screen
-work as well. That has been tried with GNOME in virtual machines only. `sudo /usr/share/rustdesk/rustdesk-screen test` says in a few
+work as well. That has been tried with GNOME and KDE Plasma in virtual machines only. `sudo /usr/share/rustdesk/rustdesk-screen test` says in a few
 seconds whether it works with your graphics card. With an NVIDIA card, `nvidia_drm.modeset=1` is needed.
+
+**Do not let the computer sleep.** Nobody can connect to a sleeping computer. KDE Plasma puts it to sleep after 15 minutes without a
+user, also on mains power, and so does GNOME in some distributions. Switch that off in the settings, under *Power Management* or *Power*, for each account and for the
+login screen, or for all at once: `sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target`.
 
 ## Windows
 

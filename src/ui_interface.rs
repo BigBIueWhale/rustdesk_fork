@@ -536,7 +536,7 @@ pub fn get_error() -> String {
 #[inline]
 pub fn current_is_wayland() -> bool {
     #[cfg(target_os = "linux")]
-    return crate::platform::linux::current_is_wayland();
+    return crate::platform::linux::has_wayland_windows();
     #[cfg(not(target_os = "linux"))]
     return false;
 }

@@ -92,9 +92,9 @@ fn room(mode: &Mode, scale: f64, on_its_side: bool, is_physical: bool) -> [i32; 
 
 /// A monitor on the desktop: where it begins and how long it is, across and down.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Area {
-    from: [i32; 2],
-    size: [i32; 2],
+pub(super) struct Area {
+    pub(super) from: [i32; 2],
+    pub(super) size: [i32; 2],
 }
 
 impl Area {
@@ -122,7 +122,7 @@ fn is_accepted(areas: &[Area]) -> bool {
 }
 
 /// Where the monitors go when one gets another size. Each follows those that it stands beside.
-fn rearranged(areas: &[Area], changed: usize, size: [i32; 2]) -> Vec<Area> {
+pub(super) fn rearranged(areas: &[Area], changed: usize, size: [i32; 2]) -> Vec<Area> {
     let mut new = areas.to_vec();
     new[changed].size = size;
     for axis in [0, 1] {

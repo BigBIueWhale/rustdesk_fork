@@ -284,6 +284,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - The service holds the public port open for as long as it runs and gives every server process the same socket. A
   connection that comes while one is being replaced waits for the next, and no other program can take the port in
   between. The socket itself is tested on Linux.
+- While the service does not run, a persistent reservation of Windows keeps the port for administrators, so no program
+  takes it before the service starts after boot. It goes when somebody stops the service and when it is removed.
 - If another program had the port before, the service keeps trying, and the main window says so.
 - The service puts the protection of its folder in `ProgramData` right at each start and does not trust a password file that
   another account could have put there. Its pipes are below a prefix that only administrators can create.

@@ -3,7 +3,7 @@ use super::{
     CursorData, ResultType,
 };
 use crate::{
-    direct_service::door::{open_public_port, Door},
+    direct_service::door::Door,
     ipc,
 };
 use hbb_common::{
@@ -152,6 +152,7 @@ use windows_service::{
 use winreg::{enums::*, RegKey};
 
 mod ipc_listener;
+mod port_reservation;
 mod server_page;
 pub(crate) use ipc_listener::WindowsIpcListener;
 use server_page::ServerPage;
@@ -2608,7 +2609,8 @@ impl WindowsServerChild {
         status_transition: &Mutex<()>,
     ) {
         let has_password = Config::has_permanent_password();
-        if self.door.follow(has_password, Instant::now(), open_public_port) {
+        let open = port_reservation::open_public_port;
+        if self.door.follow(has_password, Instant::now(), open) {
             // It gets the port when it starts, and must not keep one that is closed. Without a
             // password or without the port it has no sessions that could end.
             self.stop(true, None).await;
@@ -2773,7 +2775,8 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                             );
                         }
                     }
-                    if stop_tx.send(()).is_err() {
+                    let shuts_down = matches!(control_event, ServiceControl::Preshutdown);
+                    if stop_tx.send(shuts_down).is_err() {
                         log::warn!("Windows service stop arrived after the service loop ended");
                     }
                 }
@@ -2875,15 +2878,15 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
     let mut service_tick = tokio::time::interval(Duration::from_millis(super::SERVICE_INTERVAL));
     service_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     service_tick.tick().await;
-    loop {
+    let shuts_down = loop {
         turns.fetch_add(1, Ordering::Relaxed);
         tokio::select! {
             biased;
             stop = stop_rx.recv() => {
-                if stop.is_none() {
-                    bail!("Windows service control channel closed");
+                match stop {
+                    Some(shuts_down) => break shuts_down,
+                    None => bail!("Windows service control channel closed"),
                 }
-                break;
             }
             Some(request) = credential_request_rx.recv() => {
                 let WindowsServiceOwnedPasswordRequest {
@@ -3083,7 +3086,7 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                 }
             }
         }
-    }
+    };
 
     if let Some(password_listener) = password_listener.as_ref() {
         let quiesced = tokio::time::timeout(
@@ -3146,6 +3149,10 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
     }
     stop_reporter.report_progress();
     server.stop(true, Some(&mut stop_reporter)).await;
+    drop(server);
+    if !shuts_down {
+        port_reservation::release();
+    }
     status_handle.set_service_status(windows_service_status(
         ServiceState::Stopped,
         ServiceControlAccept::empty(),

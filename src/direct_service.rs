@@ -1076,7 +1076,7 @@ fn pause_after_accept_error(
 /// Flutter viewer/server stack in a disposable zero-interface VM. Its non-default probe build is
 /// additionally compile-confined to loopback, so the runtime evidence can never create a wildcard bind.
 /// Release-artifact compilation never enables this feature.
-fn public_address() -> std::net::SocketAddr {
+pub(crate) fn public_address() -> std::net::SocketAddr {
     let only_loopback = cfg!(all(windows, feature = "windows-full-peer-presentation-probe"));
     let address = if only_loopback { [127, 0, 0, 1] } else { [0; 4] };
     (address, get_direct_port() as u16).into()

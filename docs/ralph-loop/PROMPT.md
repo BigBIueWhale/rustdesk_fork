@@ -149,13 +149,11 @@ account the no non-127.0.0.1 network policy, and do not interfere with the host 
 1. What the user has just said.
 2. Confirmed security holes, local privilege escalation included, by reach and severity; lost functions; faults that
    lock the owner out or lose data; crashes, hangs and slowness.
-3. Whatever brings finished, working programs of the current code nearer.
-4. The libraries that handle foreign data, and other suspected weaknesses.
-5. Open requirements, and deleting what only gets in the way.
+3. The libraries that handle foreign data, and other suspected weaknesses.
+4. Missing functions, open requirements, and deleting what only gets in the way.
 
-Finish what is started and land it before opening something new. New audits and hardening ideas come after working
-builds. Progress is measured by what works and is safe, not by commits, tests, ledger lines or hours. Planned release
-candidate builds are allowed when they are the next step; publishing is not.
+This says what comes first, not what may be left out. Progress is measured by what works and is safe, not by commits,
+tests, ledger lines or hours.
 
 ## Working a slice
 

@@ -34,6 +34,9 @@ mod main_config;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub use main_config::MainConfigKey;
 #[cfg(target_os = "linux")]
+#[path = "ipc/own_server.rs"]
+pub(crate) mod own_server;
+#[cfg(target_os = "linux")]
 #[path = "ipc/recording_policy.rs"]
 pub(crate) mod recording_policy;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1941,6 +1944,12 @@ pub enum FS {
         generation: u64,
     },
     CancelRead {
+        id: i32,
+        conn_id: i32,
+        generation: u64,
+    },
+    /// The line has taken a message that a read job of the connection manager has made.
+    ReadTaken {
         id: i32,
         conn_id: i32,
         generation: u64,
@@ -7463,7 +7472,7 @@ fn set_user_owned_permanent_password_sensitive(
 
 #[cfg(target_os = "linux")]
 pub fn can_request_service_owned_unattended_password_change() -> bool {
-    crate::platform::is_installed()
+    crate::platform::is_installed() && !own_server::stands_in_now()
 }
 
 #[cfg(target_os = "windows")]

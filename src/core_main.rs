@@ -39,10 +39,15 @@ fn port_cli_input(args: &[String]) -> Result<Option<u16>, &'static str> {
 
 /// Why the service or the server gave no answer.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn port_problem(err: &hbb_common::anyhow::Error) -> String {
-    match err.downcast_ref::<std::io::Error>() {
-        Some(err) if err.kind() == std::io::ErrorKind::PermissionDenied && cfg!(unix) => {
-            "only the user of the desktop and root can ask for it. Use sudo.".to_owned()
+fn no_answer(err: &hbb_common::anyhow::Error) -> String {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound, PermissionDenied};
+    match err.downcast_ref::<std::io::Error>().map(|err| err.kind()) {
+        Some(PermissionDenied) if cfg!(unix) => {
+            "Only the user of the desktop and root can do this. Use sudo.".to_owned()
+        }
+        Some(NotFound | ConnectionRefused) if cfg!(target_os = "linux") => {
+            "RustDesk does not run here, neither its service nor a `rustdesk --server` of this account."
+                .to_owned()
         }
         _ => err.to_string(),
     }
@@ -99,7 +104,7 @@ fn run_port_cli(args: &[String]) -> i32 {
                 0
             }
             Err(err) => {
-                eprintln!("The port is not known: {}", port_problem(&err));
+                eprintln!("The port is not known: {}", no_answer(&err));
                 1
             }
         };
@@ -110,7 +115,7 @@ fn run_port_cli(args: &[String]) -> i32 {
     }
     let show = || match public_port::current() {
         Ok(report) => println!("{}", describe_ports(&report)),
-        Err(err) => eprintln!("How it stands now is not known: {}", port_problem(&err)),
+        Err(err) => eprintln!("How it stands now is not known: {}", no_answer(&err)),
     };
     let refused = match public_port::change(port) {
         Ok(PublicPortChange::Open) => {
@@ -139,7 +144,7 @@ fn run_port_cli(args: &[String]) -> i32 {
         Ok(PublicPortChange::Denied) => "only an administrator can do this. Use sudo.".to_owned(),
         Ok(PublicPortChange::Failed) => "it could not be stored. The log says why.".to_owned(),
         Err(err) => {
-            eprintln!("No answer came: {}", port_problem(&err));
+            eprintln!("No answer came: {}", no_answer(&err));
             return 1;
         }
     };
@@ -257,6 +262,26 @@ fn set_cli_permanent_password(
     password: crate::ipc::SensitivePassword,
 ) -> hbb_common::ResultType<()> {
     crate::ipc::set_permanent_password_sensitive(password)?.into_result()
+}
+
+#[cfg(target_os = "linux")]
+fn account_that_root_means() -> Option<crate::ipc::own_server::Account> {
+    crate::ipc::own_server::Account::that_root_means().unwrap_or_else(|err| {
+        eprintln!("{err}");
+        std::process::exit(1)
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn run_as(
+    account: &crate::ipc::own_server::Account,
+    args: &[String],
+    password: Option<&crate::ipc::SensitivePassword>,
+) -> ! {
+    std::process::exit(account.run(args, password).unwrap_or_else(|err| {
+        eprintln!("{err}");
+        1
+    }))
 }
 
 /// shared by flutter and sciter main function
@@ -508,6 +533,22 @@ pub fn core_main() -> Option<Vec<String>> {
         #[cfg(windows)]
         hbb_common::platform::windows::start_cpu_performance_monitor();
     } else {
+        #[cfg(target_os = "linux")]
+        let account = match args[0].as_str() {
+            "--password" | "--password-stdin" => account_that_root_means(),
+            "--port" | "--option" => {
+                if let Some(account) = account_that_root_means() {
+                    run_as(&account, &args, None);
+                }
+                None
+            }
+            _ => None,
+        };
+        #[cfg(target_os = "linux")]
+        let asks_own_server =
+            is_user_main_ipc_scope_cli_command(&args) && crate::ipc::own_server::stands_in_now();
+        #[cfg(not(target_os = "linux"))]
+        let asks_own_server = false;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         // Root CLI management commands that remain user-owned talk to the user `--server` main IPC.
         // Example: `sudo rustdesk --option custom-rendezvous-server` should query the
@@ -516,6 +557,7 @@ pub fn core_main() -> Option<Vec<String>> {
         let _user_main_ipc_scope = if crate::platform::is_installed()
             && is_root()
             && is_user_main_ipc_scope_cli_command(&args)
+            && !asks_own_server
         {
             Some(crate::ipc::UserMainIpcScope::new())
         } else {
@@ -660,8 +702,12 @@ pub fn core_main() -> Option<Vec<String>> {
                     std::process::exit(1);
                 }
             };
+            #[cfg(target_os = "linux")]
+            if let Some(account) = account {
+                run_as(&account, &["--password-stdin".to_owned()], Some(&password));
+            }
             if let Err(err) = set_cli_permanent_password(password) {
-                eprintln!("{err}");
+                eprintln!("{}", no_answer(&err));
                 std::process::exit(1);
             }
             println!("Done!");
@@ -683,7 +729,7 @@ pub fn core_main() -> Option<Vec<String>> {
                 eprintln!("Settings are disabled!");
                 std::process::exit(1);
             }
-            if crate::platform::is_installed() && is_root() {
+            if crate::platform::is_installed() && (is_root() || asks_own_server) {
                 if args.len() == 2 {
                     let options = match crate::ipc::get_options() {
                         Ok(options) => options,
@@ -1007,9 +1053,9 @@ mod tests {
         }
 
         let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-        assert_eq!(port_problem(&denied.into()).ends_with("Use sudo."), cfg!(unix));
+        assert_eq!(no_answer(&denied.into()).ends_with("Use sudo."), cfg!(unix));
         let other = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
-        assert!(!port_problem(&other.into()).contains("sudo"));
+        assert!(!no_answer(&other.into()).contains("sudo"));
     }
 
     #[test]

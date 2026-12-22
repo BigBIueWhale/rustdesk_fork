@@ -13,7 +13,7 @@ use crate::{
         AudioFormatAdmission, AudioFrameAdmission, Client, ConnectionErrorPresentation, Data, Interface,
         LoginConfigHandler, OwnedMediaThread, OwnedVideoThread, QualityStatus, VideoControl,
         VideoControlAdmission, VideoFrameAdmission, ViewerCommandReceiver, ViewerCommandSender,
-        MAX_PEER_VIDEO_DISPLAYS, MILLI1, SEC30,
+        MAX_PEER_VIDEO_DISPLAYS, SEC30,
     },
     clipboard::wire,
     common::get_default_sound_input,
@@ -1788,6 +1788,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         log::error!("Failed to refuse a list of files to the peer: {err}");
                         break;
                     }
+                    let file_goes_on = self.read_jobs.iter().any(|job| job.is_read_step_ready());
                     let handler = &self.handler;
                     let last = peer.remote_addr();
                     let find = || Client::find_again(handler.clone(), last).boxed();
@@ -2029,7 +2030,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         // A file waits while the session keeps enough of it for the next connection.
                         _ = async {
                             signals.room().await;
-                            self.timer.tick().await
+                            crate::common::next_file_step(file_goes_on, &mut self.timer).await
                         }, if !self.file_writes.has_transfer_data() => {
                             // Otherwise the keeper decides.
                             if last_recv_time.elapsed() >= SEC30 && !peer.can_move() {
@@ -3522,7 +3523,7 @@ impl<T: InvokeUiSession> Remote<T> {
             self.write_jobs.push(job);
         } else {
             self.read_jobs.push(job);
-            self.timer = crate::rustdesk_interval(time::interval(MILLI1));
+            self.timer = crate::rustdesk_interval(time::interval(crate::common::FILE_CLOCK));
         }
     }
 
@@ -3654,7 +3655,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 if receiving { self.write_jobs.push(job); }
                 else {
                     self.read_jobs.push(job);
-                    self.timer = crate::rustdesk_interval(time::interval(MILLI1));
+                    self.timer = crate::rustdesk_interval(time::interval(crate::common::FILE_CLOCK));
                 }
                 if let Some(request) = completion.confirmation {
                     return self.send_tracked_file_action(peer, &new_send_confirm(request)).await;

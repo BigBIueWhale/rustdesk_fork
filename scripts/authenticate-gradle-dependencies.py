@@ -11,6 +11,10 @@ checks every cached file in two independent ways, as R-B12 requires, and records
 A file that the repository publishes no digest for needs the signature. For some files the publisher
 gives only a SHA-1: their SHA-256 is then that of identical bytes from both sources.
 
+Flutter publishes only the MD5 that Google Storage keeps for each engine file, and every mirror of it
+passes on that same object. The second source is therefore the pinned SDK archive: its flutter.jar
+files must hold every class and library of an engine file, and its POM generator must write the POM.
+
 The repository serves the signature too, so a signature counts only when signing-keys.tsv lists its
 key for the group of the file. Nobody can say who owns a key: anybody can publish one under any name.
 A key that signed nothing of a group before is therefore refused. With --accept-new-keys it is printed
@@ -29,12 +33,16 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from xml.sax.saxutils import quoteattr
 
 GOOGLE = "https://dl.google.com/dl/android/maven2"
@@ -43,7 +51,8 @@ PORTAL = "https://plugins.gradle.org/m2"
 JITPACK = "https://jitpack.io"
 JITPACK_MODULES = {("com.github.getActivity", "XXPermissions")}
 FLUTTER = "https://storage.googleapis.com/download.flutter.io"
-FLUTTER_MIRROR = "https://storage.flutter-io.cn/download.flutter.io"
+SDK_FILES = re.compile(r"flutter/(bin/cache/artifacts/engine/android-[a-z0-9-]+/flutter\.jar"
+                       r"|engine/src/flutter/tools/androidx/(generate_pom_file\.py|files\.json))")
 KEYSERVER = "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x"
 # Each mirror is run by another operator than the repository that it copies.
 MIRRORS = {GOOGLE: ("Aliyun", "https://maven.aliyun.com/repository/google"),
@@ -60,18 +69,15 @@ NOTES = collections.Counter()  # of the signatures that this run checked
 KEY_LOCKS = {}
 
 
-def fetch(url, limit=SIDECAR_LIMIT):
-    """Return the body, or None when the server says that there is no such file."""
+def ask(url, use, method="GET"):
+    """Return what `use` makes of the response, or None when the server says that there is no such file."""
     for attempt in range(5):
         try:
-            request = urllib.request.Request(url, headers={"User-Agent": "gradle-dependency-check"})
+            request = urllib.request.Request(url, method=method, headers={"User-Agent": "gradle-dependency-check"})
             with urllib.request.urlopen(request, timeout=60) as response:
                 if not response.geturl().startswith("https://"):
                     raise ValueError("redirect left HTTPS: " + url)
-                body = response.read(limit + 1)
-            if len(body) > limit:
-                raise ValueError("response exceeds its bound: " + url)
-            return body
+                return use(response)
         except urllib.error.HTTPError as error:
             if error.code in (403, 404):
                 return None
@@ -83,13 +89,58 @@ def fetch(url, limit=SIDECAR_LIMIT):
         time.sleep(2 ** attempt)
 
 
+def fetch(url, limit=SIDECAR_LIMIT):
+    body = ask(url, lambda response: response.read(limit + 1))
+    if body is not None and len(body) > limit:
+        raise ValueError("response exceeds its bound: " + url)
+    return body
+
+
 def storage_md5(url):
     """Return the MD5 that Google Storage reports for an object."""
-    request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "gradle-dependency-check"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        hashes = ",".join(response.headers.get_all("x-goog-hash") or ())
-    match = re.search(r"md5=([A-Za-z0-9+/]{22}==)", hashes)
+    hashes = ask(url, lambda response: ",".join(response.headers.get_all("x-goog-hash") or ()), "HEAD")
+    match = re.search(r"md5=([A-Za-z0-9+/]{22}==)", hashes or "")
     return base64.b64decode(match.group(1)).hex() if match else None
+
+
+def unpack_flutter(archive, sdk):
+    """Take the Android engine libraries and the POM generator out of the pinned SDK archive."""
+    with tarfile.open(archive, "r|xz") as source:
+        for member in source:
+            if member.isfile() and SDK_FILES.fullmatch(member.name):
+                (sdk / member.name).parent.mkdir(parents=True, exist_ok=True)
+                with source.extractfile(member) as body, (sdk / member.name).open("wb") as target:
+                    shutil.copyfileobj(body, target)
+
+
+def zip_entries(path):
+    with zipfile.ZipFile(path) as archive:
+        return {(entry.filename, hashlib.sha256(archive.read(entry)).hexdigest()): entry.file_size
+                for entry in archive.infolist()}
+
+
+def engine_difference(sdk, name, version, source):
+    """Say in what a file of Flutter's engine differs from the pinned SDK, or return None."""
+    if source.suffix == ".pom":
+        command = [sys.executable, "-I", "-S", "-W", "ignore", str(sdk / "flutter/engine/src/flutter/tools/androidx/generate_pom_file.py"),
+                   "--engine-artifact-id", name, "--engine-version", version.removeprefix("1.0.0-")]
+        if name.startswith("flutter_embedding_"):
+            command += ["--include-embedding-dependencies", "true"]
+        with tempfile.TemporaryDirectory(dir=sdk) as output:
+            subprocess.run(command + ["--destination", output], check=True)
+            same = (Path(output) / f"{name}.pom").read_bytes() == source.read_bytes()
+        return None if same else "it is not what the POM generator of the SDK writes"
+    if source.suffix != ".jar":
+        return "the SDK holds nothing to compare it with"
+    mode = name.rpartition("_")[2]
+    jars = [jar for jar in sdk.glob("flutter/bin/cache/artifacts/engine/android-*/flutter.jar")
+            if jar.parent.name.rpartition("-")[2] == mode
+            or mode == "debug" and not jar.parent.name.endswith(("-release", "-profile"))]
+    known = set().union(*map(zip_entries, jars))
+    for entry, size in zip_entries(source).items():
+        if entry not in known and size and entry[0] != "META-INF/MANIFEST.MF":
+            return "no flutter.jar of the SDK holds the same " + entry[0]
+    return None
 
 
 def published(base, path, kind, length):
@@ -228,10 +279,12 @@ def authenticate(work, group, name, version, source):
     if group == "io.flutter":
         if storage_md5(f"{FLUTTER}/{path}") != hashlib.md5(data).hexdigest():
             return sha256, None, "Google Storage reports another MD5, or none"
-        copy = fetch(f"{FLUTTER_MIRROR}/{path}", FILE_LIMIT)
-        if copy is None or hashlib.sha256(copy).hexdigest() != sha256:
-            return sha256, None, "the Flutter mirror does not confirm the file"
-        return sha256, "mirror", "Google Storage MD5, same bytes at the China Flutter User Group's mirror"
+        difference = engine_difference(work / "sdk", name, version, source)
+        if difference is not None:
+            return sha256, None, difference
+        return sha256, "SDK", "Google Storage MD5, " + (
+            "same as the POM generator" if source.suffix == ".pom" else "same classes and libraries as flutter.jar"
+        ) + " in the pinned Flutter SDK"
     bases = [JITPACK] if (group, name) in JITPACK_MODULES else [GOOGLE, CENTRAL, PORTAL]
     refusals = []
     for base in bases:
@@ -257,7 +310,6 @@ def authenticate(work, group, name, version, source):
         operator, mirror = MIRRORS[base]
         copy = fetch(f"{mirror}/{path}", FILE_LIMIT)
         if copy is not None and hashlib.sha256(copy).hexdigest() == sha256:
-            # The publisher names no SHA-256 for some files: then this one is ours, of bytes that two sources agree on.
             agreed = "same bytes" if digest.endswith("SHA-256") else "SHA-256 of identical bytes there and"
             return sha256, "mirror", f"{digest}, {agreed} at {operator}'s mirror" + (f", {unsigned}" if unsigned else "")
         refusals.append(f"{digest} matches, but neither a signature nor {operator}'s mirror confirms the file")
@@ -294,17 +346,23 @@ def main():
     parser.add_argument("--keys", type=Path, required=True, help="signing-keys.tsv")
     parser.add_argument("--accept-new-keys", type=Path, metavar="FILE",
                         help="write the list with the new keys to FILE instead of refusing them")
+    parser.add_argument("--flutter-sdk", type=Path, metavar="ARCHIVE",
+                        help="the pinned Linux SDK archive, needed for the group io.flutter")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     read_keys(args.keys)
-    for name in ("asc", "keys", "home"):
+    for name in ("asc", "keys", "home", "sdk"):
         (args.work / name).mkdir(mode=0o700, parents=True, exist_ok=True)
+    if args.flutter_sdk is not None:
+        unpack_flutter(args.flutter_sdk, args.work / "sdk")
     results = args.work / "results.json"
     done = json.loads(results.read_text()) if results.exists() else {}
     files = sorted(path for path in args.cache.glob("*/*/*/*/*") if path.is_file() and not path.is_symlink()
                    and path.relative_to(args.cache).parts[0] not in args.skip_group)
     if not files:
         parser.error("the cache holds no files")
+    if args.flutter_sdk is None and any(path.relative_to(args.cache).parts[0] == "io.flutter" for path in files):
+        parser.error("the group io.flutter needs --flutter-sdk")
 
     def check(source):
         group, name, version = source.relative_to(args.cache).parts[:3]

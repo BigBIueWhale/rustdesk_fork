@@ -254,6 +254,7 @@ readonly VCPKG_NATIVE_PRODUCER="$SCRIPT_DIR/build-vcpkg-native-output.sh"
 readonly RETIRED_ONLINE_INPUT_ROOT="$ONLINE_STATE_ROOT/retired"
 readonly ONLINE_CANDIDATE_ROOT="$ONLINE_STATE_ROOT/candidates"
 readonly FLUTTER_PRESENTATION_CANDIDATE_ROOT="$ONLINE_CANDIDATE_ROOT/flutter-presentation"
+readonly NEXT_FLUTTER_ROOT="$ONLINE_CANDIDATE_ROOT/flutter-sdk"
 readonly ANDROID_EMULATOR_CANDIDATE_ROOT="$ONLINE_CANDIDATE_ROOT/android-emulator"
 readonly VCPKG_FIXED_ARCHIVE_MANIFEST="$REPO_ROOT/res/vcpkg/libvpx/fixed-archive-acquisition-v1.txt"
 readonly FLUTTER_PEER_PACKAGE_MANIFEST="$SCRIPT_DIR/smoke-xvfb-packages.tsv"
@@ -3133,15 +3134,24 @@ PY
 }
 
 # The SDKs that replace FLUTTER_VERSION, beside the old ones until every builder has moved.
+# The builders demand exactly one Flutter archive in ./online/inputs, so these stay outside it.
 maintenance_stage_next_flutter() {
-    stage_archive_bundle next-flutter "$ONLINE_DIR" .rustdesk-next-flutter-archives \
+    local directory
+    for directory in "$ONLINE_CANDIDATE_ROOT" "$NEXT_FLUTTER_ROOT"; do
+        [ -e "$directory" ] || [ -L "$directory" ] || /usr/bin/install -d -m 0700 -- "$directory"
+        [ -d "$directory" ] && [ ! -L "$directory" ] \
+            && [ "$(/usr/bin/stat -c '%u:%g:%a:%d' -- "$directory")" = \
+                 "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700:$(/usr/bin/stat -c '%d' -- "$ONLINE_DIR")" ] \
+            || die "the Flutter SDK candidate root is not one private directory: $directory"
+    done
+    stage_archive_bundle next-flutter "$NEXT_FLUTTER_ROOT" .rustdesk-next-flutter-archives \
         "pinned Flutter $NEXT_FLUTTER_VERSION SDKs for Linux and Windows"
 }
 
 # Learn which files Gradle needs and publish their authenticated list, never the files.
 maintenance_discover_gradle_dependencies() {
-    local builder="$ANDROID_BUILDER_CONFIG_ID" runtime status=0
-    local sdk="$ONLINE_DIR/flutter-$NEXT_FLUTTER_VERSION.tar.xz"
+    local builder="$ANDROID_BUILDER_CONFIG_ID" runtime name status=0
+    local sdk="$NEXT_FLUTTER_ROOT/flutter-$NEXT_FLUTTER_VERSION.tar.xz"
     local cache_root="$ONLINE_CANDIDATE_ROOT/flutter-plugin-migration"
     local work="$ONLINE_FETCH_TMP/gradle-discovery" checks="$ONLINE_FETCH_TMP/gradle-checks"
     local pub="$ONLINE_FETCH_TMP/gradle-discovery-pub" output="$ONLINE_CANDIDATE_ROOT/gradle-dependencies"
@@ -3188,6 +3198,8 @@ maintenance_discover_gradle_dependencies() {
     # The cache is data from here on: this container runs nothing that Gradle downloaded.
     online_docker_run_archive_acquisition \
         --mount "type=bind,source=$GRADLE_SOURCE_AUTHORITY/scripts/authenticate-gradle-dependencies.py,target=/authority/authenticate.py,readonly" \
+        --mount "type=bind,source=$GRADLE_SOURCE_AUTHORITY/flutter/android/gradle/signing-keys.tsv,target=/authority/signing-keys.tsv,readonly" \
+        --mount "type=bind,source=$sdk,target=/inputs/flutter.tar.xz,readonly" \
         --mount "type=bind,source=$work/gradle-home/caches/modules-2/files-2.1,target=/cache,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$GRADLE_MAVEN_PROJECTION,target=/maven,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$checks,target=/checks,bind-recursive=disabled" \
@@ -3196,7 +3208,12 @@ maintenance_discover_gradle_dependencies() {
             /maven/rustls/rustls-platform-verifier/0.1.1/rustls-platform-verifier-0.1.1.aar \
             "$SHA256_RUSTLS_PLATFORM_VERIFIER_AAR" \
             "crates.io checksum of rustls-platform-verifier-android 0.1.1 in Cargo.lock" \
-            --output /checks/verification-metadata.xml \
+            --pinned rustls:rustls-platform-verifier:0.1.1 \
+            /maven/rustls/rustls-platform-verifier/0.1.1/rustls-platform-verifier-0.1.1.pom \
+            "$SHA256_RUSTLS_PLATFORM_VERIFIER_POM" \
+            "crates.io checksum of rustls-platform-verifier-android 0.1.1 in Cargo.lock" \
+            --flutter-sdk /inputs/flutter.tar.xz --keys /authority/signing-keys.tsv \
+            --accept-new-keys /checks/signing-keys.tsv --output /checks/verification-metadata.xml \
         || die "a Gradle dependency could not be authenticated"
     verify_gradle_source_unchanged
     retire_gradle_source_build
@@ -3204,11 +3221,14 @@ maintenance_discover_gradle_dependencies() {
         || die "Gradle discovery inputs changed"
     retire_gradle_jvm_input_projections
     /usr/bin/install -d -m 0700 "$output"
-    /usr/bin/install -m 0400 "$checks/verification-metadata.xml" "$output/.verification-metadata.xml.new"
-    /usr/bin/sync -- "$output/.verification-metadata.xml.new"
-    /usr/bin/mv -T -- "$output/.verification-metadata.xml.new" "$output/verification-metadata.xml"
-    printf 'GRADLE_DEPENDENCIES=pass sha256=%s path=online/candidates/gradle-dependencies/verification-metadata.xml\n' \
-        "$(/usr/bin/sha256sum "$output/verification-metadata.xml" | /usr/bin/awk '{print $1}')"
+    # A person checks both lists, and above all each "NEW KEY" that the tool printed, before a commit.
+    for name in signing-keys.tsv verification-metadata.xml; do
+        /usr/bin/install -m 0400 "$checks/$name" "$output/.$name.new"
+        /usr/bin/sync -- "$output/.$name.new"
+        /usr/bin/mv -T -- "$output/.$name.new" "$output/$name"
+        printf 'GRADLE_DEPENDENCIES=pass sha256=%s path=online/candidates/gradle-dependencies/%s\n' \
+            "$(/usr/bin/sha256sum "$output/$name" | /usr/bin/awk '{print $1}')" "$name"
+    done
 }
 
 maintenance_probe_android_candidate_gradle() {

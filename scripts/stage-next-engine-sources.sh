@@ -39,7 +39,7 @@ if [ -e "$STAGING" ] || [ -L "$STAGING" ]; then
 fi
 /usr/bin/mkdir -m 0700 -- "$STAGING"
 {
-    printf 'ENGINE_SOURCES="%s"\nSDK_DIRECTORY="%s"\n' "$STAGING" "$REPO/online/inputs"
+    printf 'ENGINE_SOURCES="%s"\nSDK_DIRECTORY="%s"\n' "$STAGING" "$REPO/online/candidates/flutter-sdk"
     printf 'FLUTTER_PRESENTATION_CANDIDATE_VERSION="%s"\n' "$NEXT_FLUTTER_VERSION"
     printf 'SIZE_FLUTTER_PRESENTATION_CANDIDATE="%s"\n' "$SIZE_NEXT_FLUTTER_LINUX"
     printf 'SHA256_FLUTTER_PRESENTATION_CANDIDATE="%s"\n' "$SHA256_NEXT_FLUTTER_LINUX"

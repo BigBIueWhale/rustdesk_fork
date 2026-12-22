@@ -89,7 +89,9 @@ for name, changes in {
         (r'distributionSha256Sum=[0-9a-f]{64}', f'distributionSha256Sum={digest}')),
     'settings.gradle': (
         (r'("com\.android\.application" version )"[0-9.]+"', rf'\1"{agp}"'),
-        (r'("org\.jetbrains\.kotlin\.android" version )"[0-9.]+"', rf'\1"{kotlin}"')),
+        (r'("org\.jetbrains\.kotlin\.android" version )"[0-9.]+"', rf'\1"{kotlin}"'),
+        # The project refuses any mode but strict. This copy must see the lenient mode take effect.
+        (r'(DependencyVerificationMode)\.STRICT', r'\1.LENIENT')),
     'app/build.gradle': (
         (r'strictly\("[0-9.]+"\)', f'strictly("{kotlin}")'),
         (r'(compileSdkVersion [0-9]+\n)', rf'\1    ndkVersion "{ndk}"\n')),
@@ -128,7 +130,7 @@ flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs \
 ! grep -Fq '[SEVERE]' "$WORK/codegen.log" || { tail -n 80 "$WORK/codegen.log" >&2; exit 1; }
 rm -rf -- "${TOOLCHAIN:?}/$llvm"
 
-printf 'systemProp.org.gradle.dependency.verification=lenient\n' >"$GRADLE_USER_HOME/gradle.properties"
+printf 'org.gradle.dependency.verification=lenient\n' >"$GRADLE_USER_HOME/gradle.properties"
 cd flutter
 # No native library is present: which files Gradle resolves does not depend on it.
 logged application flutter build apk --release --target-platform android-arm64 --split-per-abi

@@ -18,8 +18,9 @@ use std::{collections::{BTreeMap, VecDeque}, convert::TryFrom};
 /// So many files, and about so many bytes, are asked for ahead. It is what a fast line takes in a tenth of a second.
 pub const MAX_FILES: usize = 256;
 const MAX_BYTES: u64 = 16 << 20;
-/// The receiver looks at the files of one message before it does anything else.
-pub(super) const FILES_IN_A_MESSAGE: usize = 64;
+/// The receiver looks at the files of one message, or opens them, before it does anything else. Each open one has two
+/// descriptors, and a process may have no more than 1024.
+pub(super) const FILES_IN_A_MESSAGE: usize = super::receive::Group::FILES;
 /// Files of this size share a message with others.
 pub(super) const SMALL: u64 = 64 * 1024;
 

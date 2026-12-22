@@ -98,9 +98,10 @@ impl FilesAhead {
         let Some((_, files)) = files.as_mut().filter(|(owner, _)| *owner == conn_id) else {
             return (Found::Nothing, Vec::new());
         };
-        let found = files.read(index, offset, length);
+        let now = Instant::now();
+        let found = files.read(index, offset, length, now);
         let end = offset.saturating_add(length);
-        (found, files.next_requests(end, Instant::now(), || allocate_fuse_stream_id(&FUSE_STREAM_ID).ok()))
+        (found, files.next_requests(end, now, || allocate_fuse_stream_id(&FUSE_STREAM_ID).ok()))
     }
 
     /// Returns whether it is the answer to one of these requests.
@@ -124,7 +125,7 @@ impl FilesAhead {
         let mut files = self.files.lock();
         loop {
             let Some((_, ahead)) = files.as_mut().filter(|(owner, _)| *owner == conn_id) else { return Ok(None) };
-            match ahead.read(index, offset, length) {
+            match ahead.read(index, offset, length, Instant::now()) {
                 Found::Content(content) => return Ok(Some(content)),
                 Found::Nothing => return Ok(None),
                 Found::OnTheWay => {}

@@ -9,8 +9,8 @@ pub(super) struct Report {
     failures: Vec<Failure>,
     length: usize,
     more: usize,
-    /// Files that got another name than their own.
-    renamed: String,
+    /// Files that got another name than their own, by their numbers.
+    renamed: Vec<(i32, String)>,
     /// Failures that the other computer does not know yet. It needs them if the connection is lost.
     untold: Vec<(i32, String)>,
 }
@@ -32,6 +32,8 @@ pub(super) fn line(name: &str, reason: &str) -> String {
 
 /// Senders of earlier versions have put all of their failures into one text.
 const NOT_TRANSFERRED: &str = "not transferred: ";
+/// The receiver tells a new name like a failure, but it is none.
+const RENAMED: &str = "saved under another name, because another file has got the name meanwhile: ";
 
 impl Report {
     pub(super) fn add(&mut self, file_num: i32, name: &str, reason: &str) {
@@ -60,26 +62,50 @@ impl Report {
 
     pub(super) fn take_untold(&mut self) -> Vec<(i32, String)> { std::mem::take(&mut self.untold) }
 
-    pub(super) fn rename(&mut self, name: &str, other: &str) {
-        if self.renamed.len() > 1024 { return; }
-        if !self.renamed.is_empty() { self.renamed.push_str("; "); }
-        self.renamed.push_str(&format!("{} as \"{}\"", short(name), short(other)));
+    /// Also tells it to the sender, because the connection may be lost before the end.
+    pub(super) fn rename(&mut self, file_num: i32, name: &str, other: &str) {
+        let renamed = format!("{} as \"{}\"", short(name), short(other));
+        if self.untold.len() < 100 { self.untold.push((file_num, format!("{RENAMED}{renamed}"))); }
+        self.add_renamed(file_num, renamed);
     }
 
-    /// What a later attempt that starts at this number does not find out again.
+    fn add_renamed(&mut self, file_num: i32, renamed: String) {
+        if renamed.is_empty() || self.renamed.iter().any(|(_, known)| *known == renamed)
+            || self.renamed.iter().map(|(_, known)| known.len()).sum::<usize>() > 1024 { return; }
+        self.renamed.push((file_num, renamed));
+    }
+
+    /// What the receiver has told about a file.
+    pub(super) fn add_told(&mut self, file_num: i32, told: &str) {
+        match told.strip_prefix(RENAMED) {
+            Some(renamed) => self.add_renamed(file_num, renamed.chars().take(320).collect()),
+            None => self.add(file_num, "", told),
+        }
+    }
+
+    /// What has happened before the file with this number.
     pub(super) fn before(&self, file_num: i32) -> SavedReport {
+        let renamed = self.renamed.iter().filter(|(number, _)| *number < file_num);
+        self.saved_with(file_num, renamed)
+    }
+
+    /// What a later attempt that starts at this number does not find out again. A file that has got another name keeps
+    /// it.
+    pub(super) fn saved(&self, file_num: i32) -> SavedReport { self.saved_with(file_num, self.renamed.iter()) }
+
+    fn saved_with<'a>(&self, file_num: i32, renamed: impl Iterator<Item = &'a (i32, String)>) -> SavedReport {
         SavedReport {
             failures: self.failures.iter().filter(|failure| failure.file_num < file_num)
                 .map(|failure| (failure.name.clone(), failure.reason.clone())).collect(),
             more: self.more,
-            renamed: self.renamed.clone(),
+            renamed: renamed.map(|(_, renamed)| renamed.as_str()).collect::<Vec<_>>().join("; "),
         }
     }
 
     pub(super) fn restore(&mut self, saved: &SavedReport) {
         for (name, reason) in &saved.failures { self.add(-1, name, reason); }
         self.more += saved.more;
-        self.renamed.push_str(&saved.renamed);
+        self.add_renamed(-1, saved.renamed.clone());
     }
 
     pub(super) fn message(&self) -> Option<String> {
@@ -92,8 +118,8 @@ impl Report {
             parts.push(format!("{NOT_TRANSFERRED}{}{more}", failures.join("; ")));
         }
         if !self.renamed.is_empty() {
-            parts.push(format!("saved under another name, because another file has got the name meanwhile: {}",
-                self.renamed));
+            let renamed: Vec<_> = self.renamed.iter().map(|(_, renamed)| renamed.as_str()).collect();
+            parts.push(format!("{RENAMED}{}", renamed.join("; ")));
         }
         (!parts.is_empty()).then(|| parts.join(". "))
     }

@@ -80,7 +80,9 @@ impl ReadAhead {
     }
 
     /// A program reads `length` bytes of a file from `offset` on.
-    pub(crate) fn read(&mut self, index: i32, offset: u64, length: u64) -> Found {
+    pub(crate) fn read(&mut self, index: i32, offset: u64, length: u64, now: Instant) -> Found {
+        // An answer that is lost must not make the program wait once more.
+        self.asked.retain(|asked| asked.content.is_some() || now.duration_since(asked.at) < DEADLINE);
         if self.current != Some(index) {
             let is_next = self.current.and_then(|current| self.next_file(current)).map_or(false, |(next, _)| next == index);
             // One that the program leaves out, for example because it exists, does not matter.
@@ -98,7 +100,6 @@ impl ReadAhead {
 
     /// What to ask for now. Call it after `read`, when that comes to the `end` of the file.
     pub(crate) fn next_requests(&mut self, end: u64, now: Instant, mut new_id: impl FnMut() -> Option<i32>) -> Vec<Request> {
-        self.asked.retain(|asked| asked.content.is_some() || now.duration_since(asked.at) < DEADLINE);
         let mut requests = Vec::new();
         let Some(current) = self.current.filter(|_| self.in_order >= FILES_IN_ORDER) else { return requests };
         // The rest of a large file goes first.
@@ -201,7 +202,7 @@ impl Pastes {
         let Some(paste) = self.pastes.get_mut(&conn_id) else { return vec![Step::Ask(request, offset)] };
         let (index, length) = (request.index, u64::try_from(request.length).unwrap_or(0));
         paste.waiting = None;
-        let first = match paste.ahead.read(index, offset, length) {
+        let first = match paste.ahead.read(index, offset, length, now) {
             Found::Content(content) => Some(Step::Give(request.stream_id, content)),
             Found::OnTheWay => {
                 paste.waiting = Some((request, offset));
@@ -226,7 +227,7 @@ impl Pastes {
             paste.waiting = Some((request, offset));
             return Some(Vec::new());
         }
-        Some(vec![match paste.ahead.read(index, offset, u64::try_from(request.length).unwrap_or(0)) {
+        Some(vec![match paste.ahead.read(index, offset, u64::try_from(request.length).unwrap_or(0), now) {
             Found::Content(content) => Step::Give(request.stream_id, content),
             // The program hears why, or it works this time.
             _ => Step::Ask(request, offset),
@@ -266,7 +267,7 @@ mod tests {
         /// A program reads a whole file. Returns what it finds, and which files are asked for then.
         fn read(&mut self, index: i32) -> (Found, Vec<Request>) {
             let size = self.ahead.sizes[index as usize].unwrap();
-            let found = self.ahead.read(index, 0, size);
+            let found = self.ahead.read(index, 0, size, self.now);
             let ids = &mut self.ids;
             let requests = self.ahead.next_requests(size, self.now, || { *ids += 1; Some(*ids) });
             (found, requests)
@@ -298,14 +299,14 @@ mod tests {
         assert_eq!(paste.read(6).0, Found::OnTheWay);
         paste.answer(&requests, SOON);
         assert_eq!(paste.read(6).0, Found::Content(vec![6; 1000]));
-        assert_eq!(paste.ahead.read(6, 990, 100), Found::Content(vec![6; 10]));
-        assert_eq!(paste.ahead.read(6, 1000, 100), Found::Content(vec![]));
+        assert_eq!(paste.ahead.read(6, 990, 100, paste.now), Found::Content(vec![6; 10]));
+        assert_eq!(paste.ahead.read(6, 1000, 100, paste.now), Found::Content(vec![]));
         assert_eq!(paste.read(7).0, Found::Content(vec![7; 1000]));
         // The large file is read by the program itself, and only its end leads on.
-        assert_eq!(paste.ahead.read(8, 0, 100_000), Found::Nothing);
+        assert_eq!(paste.ahead.read(8, 0, 100_000, paste.now), Found::Nothing);
         let mut id = || Some(100);
         assert!(paste.ahead.next_requests(100_000, paste.now, &mut id).is_empty());
-        assert_eq!(paste.ahead.read(8, 100_000, 100_000), Found::Nothing);
+        assert_eq!(paste.ahead.read(8, 100_000, 100_000, paste.now), Found::Nothing);
         let requests = paste.ahead.next_requests(200_000, paste.now, &mut id);
         assert_eq!(indexes(&requests), (9..41).collect::<Vec<_>>());
     }
@@ -326,7 +327,7 @@ mod tests {
         // Late answers belong to nobody.
         assert_eq!(paste.ahead.take(more[0].stream_id, Some(vec![1]), paste.now), None);
         // No file, and one that the list does not have.
-        for index in [-1, 200, i32::MAX] { assert_eq!(paste.ahead.read(index, 0, 10), Found::Nothing); }
+        for index in [-1, 200, i32::MAX] { assert_eq!(paste.ahead.read(index, 0, 10, paste.now), Found::Nothing); }
     }
 
     #[test]
@@ -345,9 +346,11 @@ mod tests {
         // A file that has become shorter ends where it ends.
         assert_eq!(paste.read(5).0, Found::Content(vec![5; 400]));
         assert_eq!(paste.read(6).0, Found::OnTheWay);
-        // Answers that never come leave room for new questions.
+        // An answer that never comes: when the program tries again, it does not wait for it once more. There is room for new
+        // questions, too.
         paste.now += DEADLINE;
-        assert_eq!(indexes(&paste.read(6).1), (7..39).collect::<Vec<_>>());
+        let (found, requests) = paste.read(6);
+        assert_eq!((found, indexes(&requests)), (Found::Nothing, (7..39).collect::<Vec<_>>()));
         // And if nothing can be sent, the program waits for nothing.
         paste.ahead.give_up();
         assert_eq!(paste.read(7), (Found::Nothing, vec![]));
@@ -371,7 +374,7 @@ mod tests {
                 }
                 // How long a picture would have to wait now, after the first files.
                 if index > 200 { worst = worst.max(free.saturating_duration_since(paste.now + Duration::from_millis(way))); }
-                while match paste.ahead.read(index, 0, 20_000) { Found::Content(_) => false, _ => true } {
+                while match paste.ahead.read(index, 0, 20_000, paste.now) { Found::Content(_) => false, _ => true } {
                     let (at, request) = on_the_way.pop_front().unwrap();
                     paste.now = paste.now.max(at);
                     if request.stream_id == -1 { break; }

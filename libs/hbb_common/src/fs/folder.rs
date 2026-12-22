@@ -83,15 +83,24 @@ impl Folder {
         self.directory.metadata().map(|found| (found.dev(), found.ino()))
     }
 
+    /// A name in here for a system call.
+    fn name(&self, name: &OsStr, purpose: &str) -> io::Result<std::ffi::CString> {
+        #[cfg(all(test, target_os = "linux"))]
+        let found = super::tests::found_in_any_case(&self.directory, name);
+        #[cfg(all(test, target_os = "linux"))]
+        let name = found.as_deref().unwrap_or(name);
+        super::cstring_from_os_str(name, purpose)
+    }
+
     /// The directory decides about that.
     pub(super) fn can_replace(&self, _name: &OsStr) -> io::Result<()> { Ok(()) }
 
     pub(super) fn create_file(&self, name: &OsStr) -> io::Result<File> {
-        create_new_file(&self.directory, &super::cstring_from_os_str(name, "received file")?)
+        create_new_file(&self.directory, &self.name(name, "received file")?)
     }
 
     pub(super) fn open_file(&self, name: &OsStr) -> io::Result<File> {
-        let name = super::cstring_from_os_str(name, "received file")?;
+        let name = self.name(name, "received file")?;
         super::open_regular_child(&self.directory, &name)
     }
 
@@ -172,7 +181,7 @@ impl Folder {
     /// What has this name. Fails if that is a directory.
     pub(super) fn existing(&self, name: &OsStr) -> io::Result<Option<Existing>> {
         use std::os::unix::io::AsRawFd;
-        let name = super::cstring_from_os_str(name, "destination")?;
+        let name = self.name(name, "destination")?;
         let Some(found) = super::unix_optional_fstatat_no_follow(self.directory.as_raw_fd(), &name)? else {
             return Ok(None);
         };
@@ -193,7 +202,7 @@ impl Folder {
 
     pub(super) fn holds(&self, name: &OsStr, file: &File) -> io::Result<bool> {
         use std::os::unix::io::AsRawFd;
-        let name = super::cstring_from_os_str(name, "received file")?;
+        let name = self.name(name, "received file")?;
         Ok(match super::unix_optional_fstatat_no_follow(self.directory.as_raw_fd(), &name)? {
             Some(named) => super::unix_same_object(&named, &super::unix_fstat(file)?),
             None => false,
@@ -203,8 +212,8 @@ impl Folder {
     pub(super) fn rename(&self, from: &OsStr, _file: &File, to: &OsStr) -> io::Result<()> {
         use std::os::unix::io::AsRawFd;
         let folder = self.directory.as_raw_fd();
-        let from = super::cstring_from_os_str(from, "received file")?;
-        let to = super::cstring_from_os_str(to, "destination")?;
+        let from = self.name(from, "received file")?;
+        let to = self.name(to, "destination")?;
         if unsafe { libc::renameat(folder, from.as_ptr(), folder, to.as_ptr()) } != 0 {
             return Err(io::Error::last_os_error());
         }
@@ -213,15 +222,14 @@ impl Folder {
 
     /// Fails with `AlreadyExists` if something has the name.
     pub(super) fn rename_new(&self, from: &OsStr, _file: &File, to: &OsStr) -> io::Result<()> {
-        super::unix_rename_no_replace(&self.directory, &super::cstring_from_os_str(from, "received file")?,
-            &super::cstring_from_os_str(to, "destination")?)
+        super::unix_rename_no_replace(&self.directory, &self.name(from, "received file")?, &self.name(to, "destination")?)
     }
 
     /// Removes `name` if it is still `file`.
     pub(super) fn remove(&self, name: &OsStr, file: &File) -> io::Result<()> {
         use std::os::unix::io::AsRawFd;
         if !self.holds(name, file)? { return Ok(()); }
-        let name = super::cstring_from_os_str(name, "received file")?;
+        let name = self.name(name, "received file")?;
         if unsafe { libc::unlinkat(self.directory.as_raw_fd(), name.as_ptr(), 0) } != 0 {
             let error = io::Error::last_os_error();
             if error.kind() != io::ErrorKind::NotFound { return Err(error); }

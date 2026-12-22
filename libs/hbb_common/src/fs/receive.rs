@@ -250,20 +250,36 @@ fn remove_leftovers(folder: &Folder, name: &OsStr) -> io::Result<()> {
     })
 }
 
-/// Whether the drive with `path` refuses names as Windows does. Some of its folders may not be here yet.
-pub(super) fn refuses_names(path: &Path) -> bool {
+/// Which names a drive can keep.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum DriveNames {
+    All,
+    /// All, but two that differ only in their case are one. So it is with many network drives, and on a Mac.
+    OneOfEachCase,
+    /// Those that Windows can keep.
+    OfWindows,
+}
+
+/// What the drive with `path` can keep. Some of its folders may not be here yet.
+pub(super) fn names_of_drive(path: &Path) -> DriveNames {
     let folder = path.ancestors().find_map(|folder| Folder::open(folder, Path::new(""), false, None).ok());
-    let Some(folder) = folder else { return false };
-    let can_create = |name: &str| {
+    let Some(folder) = folder else { return DriveNames::All };
+    // Whether it can be created, and is found under the same name in capitals.
+    let create = |name: &str| {
         let name = random_part_name(OsStr::new(name));
-        let created = folder.create_file(&name);
-        if let Ok(file) = &created {
-            if let Err(error) = folder.remove(&name, file) { log::warn!("cannot remove {name:?}: {error}"); }
-        }
-        created.is_ok()
+        let file = folder.create_file(&name).ok()?;
+        let in_capitals = name.to_string_lossy().to_uppercase();
+        let is_found = matches!(folder.existing(OsStr::new(&in_capitals)), Ok(Some(_)));
+        if let Err(error) = folder.remove(&name, &file) { log::warn!("cannot remove {name:?}: {error}"); }
+        Some(is_found)
     };
-    // Where nothing can be created, no name helps.
-    !can_create("a<>:\"|?*\\\u{1}") && can_create("a")
+    match create("a<>:\"|?*\\\u{1}") {
+        Some(true) => DriveNames::OneOfEachCase,
+        Some(false) => DriveNames::All,
+        None if create("a").is_some() => DriveNames::OfWindows,
+        // Where nothing can be created, no name helps.
+        None => DriveNames::All,
+    }
 }
 
 /// How many bytes of this file are here already, and what it would replace. With `may_wait`, it fails with
@@ -314,12 +330,13 @@ impl Incoming {
         if let Some(saved) = open_saved(&folder, &known) { folder.remove(&known, &saved)?; }
         // The first name can be taken, by another transfer of the same file or by another account.
         let mut failure = None;
-        for part in [known, random_part_name(&name), random_part_name(OsStr::new(""))] {
+        for (is_known, part) in [(true, known), (false, random_part_name(&name)), (false, random_part_name(OsStr::new("")))] {
             match folder.create_file(&part) {
                 Ok(file) => {
                     let lease = Lease::new(&folder, &part, target.connection);
                     let replaces = existing.as_ref().map_or(false, |existing| !target.protects(existing));
-                    let incoming = Self { folder, name, part, file, resumable: digest.size > 0,
+                    // A later attempt looks only for the known name.
+                    let incoming = Self { folder, name, part, file, resumable: is_known && digest.size > 0,
                         replaces, cleans: first_in_folder, lease, finished: false };
                     super::try_lock(&incoming.file);
                     // Whoever may not read the old file may not read the new one while it arrives.
@@ -513,6 +530,17 @@ impl Group {
     }
 
     pub(super) fn is_empty(&self) -> bool { self.files.is_empty() }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize { self.files.len() }
+
+    /// The number and the name of the first one.
+    pub(super) fn first(&self) -> Option<(i32, String)> {
+        self.files.first().map(|(file_num, listed, _)| (*file_num, listed.clone()))
+    }
+
+    /// Whether so many more files would be too many.
+    pub(super) fn has_place_for(&self, files: usize) -> bool { self.files.len() + files <= Self::FILES }
 
     pub(super) fn is_due(&self) -> bool {
         self.files.len() >= Self::FILES || self.bytes >= Self::BYTES
@@ -790,6 +818,23 @@ mod tests {
                 assert_eq!(std::fs::read(dir.0.join("file (1)")).unwrap(), b"ABCDEF");
             }
         }
+    }
+
+    #[test]
+    fn a_part_stays_only_where_a_later_attempt_looks_for_it() {
+        let dir = Dir::new();
+        let begin = || {
+            let incoming = Incoming::create(&dir.file("file"), &DIGEST, true, false).unwrap();
+            incoming.stream(0).unwrap().write_all(b"abc").unwrap();
+            incoming
+        };
+        // The connection of the first one is lost without a notice, so the second one gets another name.
+        let (first, second) = (begin(), begin());
+        assert_eq!(dir.names().len(), 2);
+        drop(second);
+        assert_eq!(dir.names().len(), 1);
+        drop(first);
+        assert_eq!(inspect(&dir.file("file"), &DIGEST, false).unwrap().0, 3);
     }
 
     #[test]

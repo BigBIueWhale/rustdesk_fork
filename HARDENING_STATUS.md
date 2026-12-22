@@ -399,8 +399,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   by a network folder, stays behind, and the next one starts beside it (used), up to twenty for each account. If another program had the port before, the
   service tries again every five seconds (used), and the main window says so. (read)
 - Without a desktop and a login screen, for example when an update of a driver leaves only a text prompt, root serves after
-  30 seconds, with a terminal and the files of root. (used) Only a desktop ends that, and not somebody who logs in at the text
-  prompt. (tested in part)
+  30 seconds, with a terminal and the files of root. Only a desktop ends that, and not somebody who logs in at the text prompt.
+  (used)
 - A server that the user has started by hand does not keep the one of the service from starting. (used)
 - When the login manager answers late, everything stays as it was. Without somebody at the screen, the desktop that is
   controlled stays when another account logs in through xrdp or VNC, and only its user can change the password and the
@@ -422,7 +422,9 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   the terminal.
 - Another local account can neither stop logins nor the start of the server, nor read the password. The server process cannot
   be inspected by programs of the desktop's account. (tested; logins also while another account floods an installed service)
-  The sockets of the service belong to the user of the desktop, so no other account can connect to them. (read)
+  The sockets of the service belong to the user of the desktop, so no other account can connect to them. While sixteen of his
+  own processes send connections that take an hour to close, root still changes the password within a second or two. (used on
+  Linux 6.1)
 - An update does not interrupt itself, also when it is started in the RustDesk terminal and the connection breaks. A service
   that was running runs again afterwards. (tested with the real `dpkg`, `apt` and systemd; used)
 - Wayland: picture, pointer, keys and text at the login screen, on the desktop and at the lock screen, and text through the clipboard.

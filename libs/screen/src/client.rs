@@ -10,7 +10,7 @@ use std::{
     io::{self, Write as _},
     os::fd::{AsFd as _, OwnedFd},
     sync::{Mutex, MutexGuard},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// The kernel answers in microseconds. A driver that hangs must not hang the sessions.
@@ -254,20 +254,23 @@ pub fn set_layout(areas: Vec<Area>) {
     *locked(&LAYOUT) = areas;
 }
 
-pub fn origin(display: u32) -> Option<(i32, i32)> {
-    locked(&LAYOUT)
-        .iter()
-        .find(|area| area.id == display)
-        .map(|area| area.origin)
+static LAST_MOVE: Mutex<Option<((i32, i32), Instant)>> = Mutex::new(None);
+
+/// Where `move_to` has put the pointer last, and when, if nothing of ours has moved it since.
+pub fn last_move() -> Option<((i32, i32), Instant)> {
+    *locked(&LAST_MOVE)
 }
 
 /// In pixels of our desktop.
 pub fn move_to(x: i32, y: i32) -> io::Result<()> {
-    let (x, y) = pointer_position(&locked(&LAYOUT), x, y).ok_or(io::ErrorKind::NotFound)?;
-    typing(|link| link.input(ask::MOVE_TO, x, y)).map(drop)
+    let (across, down) = pointer_position(&locked(&LAYOUT), x, y).ok_or(io::ErrorKind::NotFound)?;
+    typing(|link| link.input(ask::MOVE_TO, across, down))?;
+    *locked(&LAST_MOVE) = Some(((x, y), Instant::now()));
+    Ok(())
 }
 
 pub fn move_by(x: i32, y: i32) -> io::Result<()> {
+    *locked(&LAST_MOVE) = None;
     typing(|link| link.input(ask::MOVE_BY, x as u32, y as u32)).map(drop)
 }
 

@@ -1,4 +1,5 @@
-//! `rustdesk-screen picture|input SESSION VT SERVICE`, `rustdesk-screen convert CARD`
+//! `rustdesk-screen test`: see `trial.rs`.
+//! `rustdesk-screen picture|input SESSION VT SERVICE`, `rustdesk-screen convert CARD`: these are started by RustDesk.
 //!
 //! The service starts it twice beside the server process of a Wayland desktop. The kernel shows
 //! displayed buffers and takes typing only from root, and GNOME refuses its own interfaces to everybody
@@ -17,6 +18,7 @@ mod kernel;
 mod rights;
 mod session;
 mod socket;
+mod trial;
 
 use card::Card;
 use gpu::Gpu;
@@ -316,10 +318,15 @@ fn run() -> io::Result<()> {
             *rest == ["any"],
         );
     }
+    match &arguments[..] {
+        ["test"] => return trial::run(),
+        ["look", picture, input] => return trial::look(picture, input),
+        _ => {}
+    }
     let [part, id, vt, service] = arguments[..] else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "the service starts this program",
+            "to test this computer, start it as: sudo rustdesk-screen test",
         ));
     };
     socket::check()?;

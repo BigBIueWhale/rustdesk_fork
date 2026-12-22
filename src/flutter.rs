@@ -46,13 +46,17 @@ pub(crate) const APP_TYPE_CM: &str = "main";
 // pub(crate) const APP_TYPE_DESKTOP_FILE_TRANSFER: &str = "file transfer";
 // pub(crate) const APP_TYPE_DESKTOP_PORT_FORWARD: &str = "port forward";
 
-const MAX_REMOTE_CURSOR_PIXELS: usize = 1024 * 1024;
+/// Real cursors have at most 256 pixels on a side. The window systems end the program, or freeze it, over very long ones.
+const MAX_REMOTE_CURSOR_SIDE: usize = 1024;
+const MAX_REMOTE_CURSOR_PIXELS: usize = MAX_REMOTE_CURSOR_SIDE * MAX_REMOTE_CURSOR_SIDE;
 const MAX_REMOTE_CURSOR_RGBA_BYTES: usize = MAX_REMOTE_CURSOR_PIXELS * 4;
 const CURSOR_SHAPE_CACHE_MAX_ENTRIES: usize = 64;
 const CURSOR_SHAPE_CACHE_MAX_RGBA_BYTES: usize = 16 * 1024 * 1024;
 // A terminal service holds at most this many sessions (`MAX_SESSIONS_PER_SERVICE`), so a longer
 // restore list can only come from a peer that does not follow the protocol.
 const MAX_RESTORED_TERMINAL_SESSIONS: usize = 64;
+/// The most terminal output in one message. Our hosts send at most 256 KiB.
+const MAX_TERMINAL_OUTPUT_BYTES: usize = 1024 * 1024;
 
 pub type FlutterSession = Arc<Session<FlutterHandler>>;
 
@@ -131,14 +135,14 @@ impl AndroidClientOwnerState {
 fn remote_cursor_rgba_len(width: i32, height: i32) -> Option<usize> {
     let width = usize::try_from(width).ok()?;
     let height = usize::try_from(height).ok()?;
-    if width == 0 || height == 0 {
+    if width == 0
+        || height == 0
+        || width > MAX_REMOTE_CURSOR_SIDE
+        || height > MAX_REMOTE_CURSOR_SIDE
+    {
         return None;
     }
-    let pixels = width.checked_mul(height)?;
-    if pixels > MAX_REMOTE_CURSOR_PIXELS {
-        return None;
-    }
-    pixels.checked_mul(4)
+    Some(width * height * 4)
 }
 
 fn remote_cursor_rgba_for_ui(cd: &CursorData) -> Option<Vec<u8>> {
@@ -2629,18 +2633,19 @@ impl InvokeUiSession for FlutterHandler {
         }
     }
 
-    fn handle_terminal_response(&self, response: TerminalResponse) {
+    fn handle_terminal_response(&self, response: TerminalResponse) -> u64 {
         use hbb_common::message_proto::terminal_response::Union;
 
-        match response.union {
+        let mut cost = crate::terminal_flow::output_cost(0);
+        let mut event: Vec<(&str, serde_json::Value)> = match response.union {
             Some(Union::Opened(opened)) => {
-                let mut event_data: Vec<(&str, serde_json::Value)> = vec![
+                let mut event = vec![
                     ("type", json!("opened")),
                     ("terminal_id", json!(opened.terminal_id)),
                     ("success", json!(opened.success)),
-                    ("message", json!(&opened.message)),
+                    ("message", json!(crate::peer_text::bound_peer_notification_details(opened.message))),
                     ("pid", json!(opened.pid)),
-                    ("service_id", json!(&opened.service_id)),
+                    ("service_id", json!(hbb_common::config::bound_peer_config_string(&opened.service_id))),
                     (
                         "replay_terminal_output",
                         json!(opened.replay_terminal_output),
@@ -2656,61 +2661,72 @@ impl InvokeUiSession for FlutterHandler {
                             restored.len()
                         );
                     }
-                    event_data.push(("persistent_sessions", json!(restored)));
+                    event.push(("persistent_sessions", json!(restored)));
                 }
-                self.push_event_("terminal_response", &event_data, &[], &[]);
+                event
             }
             Some(Union::Data(data)) => {
-                let output_data = if data.compressed {
-                    match hbb_common::compress::try_decompress(&data.data) {
-                        Ok(output) => output,
-                        Err(err) => {
-                            log::warn!(
-                                "refusing compressed output for terminal {}: {}",
-                                data.terminal_id,
-                                err
-                            );
-                            let event_data = [
-                                ("type", json!("error")),
-                                ("terminal_id", json!(data.terminal_id)),
-                                ("message", json!("Failed to decode terminal output")),
-                            ];
-                            self.push_event_("terminal_response", &event_data, &[], &[]);
-                            return;
-                        }
-                    }
+                let output = if data.compressed {
+                    hbb_common::compress::try_decompress_with_limit(
+                        &data.data,
+                        MAX_TERMINAL_OUTPUT_BYTES,
+                    )
+                    .map(Into::into)
+                } else if data.data.len() > MAX_TERMINAL_OUTPUT_BYTES {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "output exceeds limit",
+                    ))
                 } else {
-                    data.data.to_vec()
+                    Ok(data.data)
                 };
-
-                let encoded = crate::encode64(&output_data);
-                let event_data: Vec<(&str, serde_json::Value)> = vec![
-                    ("type", json!("data")),
-                    ("terminal_id", json!(data.terminal_id)),
-                    ("data", json!(&encoded)),
-                ];
-                self.push_event_("terminal_response", &event_data, &[], &[]);
+                match output {
+                    Ok(output) => {
+                        cost = crate::terminal_flow::output_cost(output.len());
+                        vec![
+                            ("type", json!("data")),
+                            ("terminal_id", json!(data.terminal_id)),
+                            ("data", json!(crate::encode64(&output))),
+                        ]
+                    }
+                    Err(err) => {
+                        log::warn!("refusing output for terminal {}: {}", data.terminal_id, err);
+                        vec![
+                            ("type", json!("error")),
+                            ("terminal_id", json!(data.terminal_id)),
+                            ("message", json!("Failed to decode terminal output")),
+                        ]
+                    }
+                }
             }
-            Some(Union::Closed(closed)) => {
-                let event_data: Vec<(&str, serde_json::Value)> = vec![
-                    ("type", json!("closed")),
-                    ("terminal_id", json!(closed.terminal_id)),
-                    ("exit_code", json!(closed.exit_code)),
-                ];
-                self.push_event_("terminal_response", &event_data, &[], &[]);
-            }
-            Some(Union::Error(error)) => {
-                let event_data: Vec<(&str, serde_json::Value)> = vec![
-                    ("type", json!("error")),
-                    ("terminal_id", json!(error.terminal_id)),
-                    ("message", json!(&error.message)),
-                ];
-                self.push_event_("terminal_response", &event_data, &[], &[]);
-            }
-            None => {}
+            Some(Union::Closed(closed)) => vec![
+                ("type", json!("closed")),
+                ("terminal_id", json!(closed.terminal_id)),
+                ("exit_code", json!(closed.exit_code)),
+            ],
+            Some(Union::Error(error)) => vec![
+                ("type", json!("error")),
+                ("terminal_id", json!(error.terminal_id)),
+                ("message", json!(crate::peer_text::bound_peer_notification_details(error.message))),
+            ],
+            None => return 0,
             Some(_) => {
                 log::warn!("Unhandled terminal response type");
+                return 0;
             }
+        };
+        event.push(("cost", json!(cost)));
+        self.push_event_("terminal_response", &event, &[], &[]);
+        let has_window = self
+            .session_handlers
+            .read()
+            .unwrap()
+            .values()
+            .any(|handler| handler.event_stream.is_some());
+        if has_window {
+            cost
+        } else {
+            0
         }
     }
 }
@@ -4918,6 +4934,17 @@ mod compressed_ui_handoff_tests {
     }
 
     #[test]
+    fn terminal_output_of_one_message_is_limited() {
+        let handler = terminal_handler();
+        let output = vec![b'x'; MAX_TERMINAL_OUTPUT_BYTES + 1];
+        let compressed = hbb_common::compress::compress(&output).expect("compress terminal fixture");
+        for (data, compressed) in [(output, false), (compressed, true)] {
+            terminal_data(&handler, data, compressed);
+            assert_terminal_decode_error();
+        }
+    }
+
+    #[test]
     fn valid_terminal_output_preserves_binary_and_empty_events() {
         let handler = terminal_handler();
         for compressed in [false, true] {
@@ -4938,6 +4965,7 @@ mod compressed_ui_handoff_tests {
                             "type": "data",
                             "terminal_id": 23,
                             "data": crate::encode64(payload),
+                            "cost": payload.len() + 1024,
                         }))
                     );
                 });
@@ -4956,6 +4984,17 @@ mod compressed_ui_handoff_tests {
             ..Default::default()
         };
         assert_eq!(remote_cursor_rgba_for_ui(&cursor), Some(vec![1, 2, 3, 4]));
+        // Few pixels, but X11 ends a program over such a side.
+        for (width, height, accepted) in [(1, 1024, true), (1, 40_000, false), (40_000, 1, false)] {
+            let colors = hbb_common::compress::compress(&vec![0; (width * height * 4) as usize]);
+            let long = CursorData {
+                width,
+                height,
+                colors: colors.expect("compress cursor fixture").into(),
+                ..Default::default()
+            };
+            assert_eq!(remote_cursor_rgba_for_ui(&long).is_some(), accepted, "{width}x{height}");
+        }
         let mut truncated = cursor.colors.to_vec();
         assert!(truncated.pop().is_some());
         for encoded in [

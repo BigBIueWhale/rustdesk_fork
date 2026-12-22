@@ -37,7 +37,7 @@ pub mod terminal_helper;
 pub mod terminal_service;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod clipboard_service;
-// A controlled phone does not send its clipboard yet (HARDENING_STATUS.md, "Clips from a phone").
+// A controlled phone does not send its clipboard yet (HARDENING_STATUS.md, "Clipboard").
 #[cfg(target_os = "android")]
 mod clipboard_service {
     pub use crate::clipboard::CLIPBOARD_NAME as NAME;
@@ -1263,6 +1263,7 @@ pub async fn start_server(
     // established (android_begin_generation's return) and captured before spawning this thread;
     // pass it through so the accept loop runs under exactly it, never a late re-load (the
     // orphaned-listener race). iOS never starts a controlled listener, so this is Android's path.
+    Config::repair_stored_password();
     crate::direct_service::start_direct_only(
         Some(generation),
         #[cfg(target_os = "android")]
@@ -1286,6 +1287,10 @@ pub async fn start_server() {
         #[cfg(windows)]
         hbb_common::platform::windows::start_cpu_performance_monitor();
     });
+    // The password of a service belongs to the service, which looks after it.
+    if !crate::common::is_service_owned_server_process() {
+        Config::repair_stored_password();
+    }
 
     #[cfg(target_os = "linux")]
     if crate::common::is_service_owned_server_process() {

@@ -139,20 +139,8 @@ class _ConnectionPageState extends State<ConnectionPage> {
                         Peer emptyPeer = Peer.fromJson({'id': ''});
                         _autocompleteOpts = [emptyPeer];
                       } else {
-                        final textToFind =
-                            textEditingValue.text.toLowerCase();
-
-                        _autocompleteOpts = _allPeersLoader.peers
-                            .where((peer) =>
-                                peer.id.toLowerCase().contains(textToFind) ||
-                                peer.username
-                                    .toLowerCase()
-                                    .contains(textToFind) ||
-                                peer.hostname
-                                    .toLowerCase()
-                                    .contains(textToFind) ||
-                                peer.alias.toLowerCase().contains(textToFind))
-                            .toList();
+                        _autocompleteOpts =
+                            _allPeersLoader.suggestionsFor(textEditingValue.text);
                       }
                       return _autocompleteOpts;
                     },

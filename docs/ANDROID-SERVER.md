@@ -4,7 +4,7 @@ Android controlled-host operation uses a foreground service for authenticated
 direct-IP connections. Screen sharing also needs a live Android capture grant; remote input
 needs the accessibility input service. The permanent password remains the sole
 network authenticator. See the [threat model](../requirements.html#threat),
-[R-S14](../requirements.html#sec), [R-D7a](../requirements.html#deploy), and the
+[R-S14](../requirements.html#R-S14), [R-D7a](../requirements.html#R-D7a), and the
 [current platform evidence](../HARDENING_STATUS.md#current-verdict).
 
 For a Debian/Ubuntu controlled host, see [DEPLOYMENT.md](./DEPLOYMENT.md).

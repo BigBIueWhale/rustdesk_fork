@@ -67,7 +67,8 @@ use winapi::{
             FILE_ATTRIBUTE_DIRECTORY, FILE_READ_ATTRIBUTES,
             FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, HANDLE,
             JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZE,
+            JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZE,
             TOKEN_ELEVATION, TOKEN_QUERY,
         },
         winreg::HKEY_CURRENT_USER,
@@ -2306,11 +2307,15 @@ mod windows_service_supervision_tests {
     }
 }
 
-fn create_windows_service_process_job() -> ResultType<ServiceOwnedWindowsHandle> {
+/// If `may_leave` is set, a program in the job can start another one outside of it on purpose.
+fn create_windows_service_process_job(may_leave: bool) -> ResultType<ServiceOwnedWindowsHandle> {
     let raw_job = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
     let job = ServiceOwnedWindowsHandle::new(raw_job, "service-owned process job")?;
     let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { mem::zeroed() };
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if may_leave {
+        limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+    }
     if unsafe {
         SetInformationJobObject(
             job.raw(),
@@ -2381,7 +2386,8 @@ fn launch_windows_service_server(session_id: DWORD) -> ResultType<WindowsService
     if let Err(err) = Config::maintain_windows_service_root() {
         log::warn!("Could not check the configuration before launching the server: {err}");
     }
-    let job = create_windows_service_process_job()?;
+    // An update that the owner starts in the terminal has to outlive this service.
+    let job = create_windows_service_process_job(true)?;
     let exe = require_current_exe_is_fixed_service_runtime()?;
     let supervisor_identity = ipc::current_windows_process_identity_key()?;
     let supervisor_pid = supervisor_identity.pid.to_string();
@@ -2717,6 +2723,8 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
         let program_data = program_data_dir()?;
         Config::initialize_windows_service_owned_root(&program_data, true)?;
         hbb_common::init_log(false, "service");
+        // Before the child reads them.
+        Config::repair_stored_password();
         Ok(())
     })();
     // The end of the process is what makes Windows start the service again. During an installation
@@ -3632,7 +3640,7 @@ impl WindowsWhiteboardProcess {
 pub(crate) fn launch_whiteboard_user_helper(launch_token: &str) -> ResultType<WindowsWhiteboardProcess> {
     let environment = windows_whiteboard_launch_environment(launch_token)?;
     let exe = std::env::current_exe()?;
-    let job = create_windows_service_process_job()?;
+    let job = create_windows_service_process_job(false)?;
     let launched = if is_root() {
         let session_id = get_current_process_session_id()
             .ok_or_else(|| anyhow!("whiteboard launch has no current session"))?;
@@ -3683,7 +3691,7 @@ pub(crate) fn run_connection_manager_user_helper(
     .map_err(|err| {
         anyhow!("Failed to prepare the Windows connection-manager launch proof: {err:#}")
     })?;
-    let job = create_windows_service_process_job()?;
+    let job = create_windows_service_process_job(false)?;
     let launched = if is_root() {
         let Some(session_id) = get_current_process_session_id() else {
             bail!("Failed to get current process session id");

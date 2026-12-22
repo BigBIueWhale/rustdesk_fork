@@ -21,6 +21,7 @@ use sodiumoxide::{base64, crypto::auth::hmacsha256};
 use tokio::sync::watch;
 
 mod permanent_password;
+mod last_password;
 
 #[cfg(target_os = "linux")]
 mod linux_directory;
@@ -1323,8 +1324,9 @@ mod windows_machine_config {
         match displace(parent, name, path, reason) {
             Ok(_) => {
                 windows_config_acl::report_event(&format!(
-                    "The service runs without '{}'. If it held the password for remote access, that \
-                     stays off until an administrator sets a new one.",
+                    "The service runs without '{}'. If it held the password for remote access, and \
+                     the copy of that is of no use either, remote access stays off until an \
+                     administrator sets a new one.",
                     path.display()
                 ));
                 io::Error::from(io::ErrorKind::NotFound)
@@ -1429,7 +1431,7 @@ mod windows_machine_config {
                 FileState::Missing | FileState::Untrusted => true,
             };
             if rewrite {
-                store_file(path, bytes, ConfigStoreFault::None)?;
+                store_file(path, bytes, ConfigStoreFault::None, None)?;
                 windows_config_acl::report_event(&format!(
                     "Restored '{}' from memory, because other accounts could have changed or \
                      replaced it. {SET_NEW_PASSWORD}",
@@ -1719,7 +1721,13 @@ mod windows_machine_config {
         }
     }
 
-    pub(super) fn store(path: &Path, bytes: &[u8], fault: ConfigStoreFault) -> Result<()> {
+    /// `obsolete` is a file that has to be gone before the new one takes its place.
+    pub(super) fn store(
+        path: &Path,
+        bytes: &[u8],
+        fault: ConfigStoreFault,
+        obsolete: Option<&Path>,
+    ) -> Result<()> {
         let mut durable = durable()?;
         let durable = durable.get_or_insert_with(Durable::default);
         if let Some(root) = ROOT.get().filter(|root| root.write_authority) {
@@ -1727,12 +1735,38 @@ mod windows_machine_config {
             // `maintain` reports it.
             let _ = restore_configuration(root, durable)?;
         }
-        store_file(path, bytes, fault)?;
+        if let Some(obsolete) = obsolete {
+            durable.files.remove(obsolete);
+        }
+        store_file(path, bytes, fault, obsolete)?;
         durable.files.insert(path.to_path_buf(), bytes.to_vec());
         Ok(())
     }
 
-    fn store_file(path: &Path, bytes: &[u8], fault: ConfigStoreFault) -> io::Result<()> {
+    fn remove_file(path: &Path) -> io::Result<()> {
+        with_parent(path, true, |parent, name| {
+            let file = retry_sharing(|| unsafe {
+                open_at(
+                    parent,
+                    name,
+                    DELETE,
+                    FILE_OPEN,
+                    FILE_NON_DIRECTORY_FILE,
+                )
+            });
+            match file {
+                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+                file => unsafe { mark_delete(file?.as_raw_handle() as HANDLE) },
+            }
+        })
+    }
+
+    fn store_file(
+        path: &Path,
+        bytes: &[u8],
+        fault: ConfigStoreFault,
+        obsolete: Option<&Path>,
+    ) -> io::Result<()> {
         with_parent(path, true, |parent, final_name| {
             if let Some(reason) = obstacle(parent, final_name)? {
                 displace(parent, final_name, path, reason)?;
@@ -1769,6 +1803,7 @@ mod windows_machine_config {
                 let precommit = (|| -> io::Result<()> {
                     file.write_all(bytes)?;
                     file.sync_all()?;
+                    super::require_written(&mut file, bytes)?;
                     if fault == ConfigStoreFault::BeforeReplace {
                         return Err(io::Error::new(
                             io::ErrorKind::Other,
@@ -1780,6 +1815,9 @@ mod windows_machine_config {
                             io::ErrorKind::Other,
                             "machine config temporary file identity changed",
                         ));
+                    }
+                    if let Some(obsolete) = obsolete {
+                        remove_file(obsolete)?;
                     }
                     Ok(())
                 })();
@@ -4073,14 +4111,60 @@ fn config_temp_file_name(path: &Path, attempt: u32) -> Result<String> {
     ))
 }
 
-#[cfg(unix)]
 fn store_config_bytes_transaction(path: &Path, data: &[u8], fault: ConfigStoreFault) -> Result<()> {
+    store_config_bytes_without(path, data, fault, None)
+}
+
+/// Whether the file system has kept what was written. Only then may the old file go.
+fn require_written(file: &mut fs::File, data: &[u8]) -> io::Result<()> {
+    use std::io::Seek;
+
+    let mut written = Vec::with_capacity(data.len());
+    file.seek(io::SeekFrom::Start(0))?;
+    file.read_to_end(&mut written)?;
+    if written != data {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "a new config file does not hold what was written",
+        ));
+    }
+    Ok(())
+}
+
+/// Replaces a file, and removes `obsolete` beside it when the new file is complete, but before it
+/// takes its place.
+#[cfg(unix)]
+fn store_config_bytes_without(
+    path: &Path,
+    data: &[u8],
+    fault: ConfigStoreFault,
+    obsolete: Option<&Path>,
+) -> Result<()> {
+    use std::os::unix::{ffi::OsStrExt, io::AsRawFd};
+
+    let obsolete = match obsolete {
+        Some(path) => Some(std::ffi::CString::new(checked_config_file_name(path)?.as_bytes())?),
+        None => None,
+    };
     store_config_bytes_transaction_unix(
         path,
         data,
         fault,
         &fatal_config_durability,
-        &|_, _, _| Ok(()),
+        &|parent, _, _| {
+            let Some(name) = &obsolete else {
+                return Ok(());
+            };
+            if unsafe { crate::libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() != io::ErrorKind::NotFound {
+                    return Err(anyhow!("Failed to remove an obsolete config file: {err}"));
+                }
+            }
+            // The replacement that follows syncs the folder again and says so if that fails.
+            parent.sync_all().ok();
+            Ok(())
+        },
     )
 }
 
@@ -4376,7 +4460,7 @@ fn store_config_bytes_transaction_unix_at(
             crate::libc::openat(
                 parent_fd,
                 temp_name.as_ptr(),
-                crate::libc::O_WRONLY
+                crate::libc::O_RDWR
                     | crate::libc::O_CREAT
                     | crate::libc::O_EXCL
                     | crate::libc::O_CLOEXEC
@@ -4403,6 +4487,7 @@ fn store_config_bytes_transaction_unix_at(
             verify_file(&temp, path)?;
             temp.write_all(data)?;
             sync_temp_file(&temp)?;
+            require_written(&mut temp, data)?;
             before_replace(&parent, &temp_name, &temp)?;
             if fault == ConfigStoreFault::BeforeReplace {
                 return Err(anyhow!("injected config failure before replacement"));
@@ -4464,7 +4549,12 @@ fn store_config_bytes_transaction_unix_at(
 }
 
 #[cfg(windows)]
-fn store_config_bytes_transaction(path: &Path, data: &[u8], fault: ConfigStoreFault) -> Result<()> {
+fn store_config_bytes_without(
+    path: &Path,
+    data: &[u8],
+    fault: ConfigStoreFault,
+    obsolete: Option<&Path>,
+) -> Result<()> {
     use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt};
     use winapi::um::{
         errhandlingapi::GetLastError,
@@ -4476,13 +4566,14 @@ fn store_config_bytes_transaction(path: &Path, data: &[u8], fault: ConfigStoreFa
     };
 
     if windows_machine_config::contains(path) {
-        return windows_machine_config::store(path, data, fault);
+        return windows_machine_config::store(path, data, fault, obsolete);
     }
     windows_config_acl::prepare_config_path_for_store(path)?;
     for attempt in 0..128 {
         let temp_name = config_temp_file_name(path, attempt)?;
         let temp_path = path.with_file_name(temp_name);
         let mut temp = match fs::OpenOptions::new()
+            .read(true)
             .write(true)
             .create_new(true)
             // Without delete sharing the name stays with this file while its ACL is set by path.
@@ -4499,8 +4590,15 @@ fn store_config_bytes_transaction(path: &Path, data: &[u8], fault: ConfigStoreFa
             windows_config_acl::verify_config_file(&temp_path)?;
             temp.write_all(data)?;
             temp.sync_all()?;
+            require_written(&mut temp, data)?;
             if fault == ConfigStoreFault::BeforeReplace {
                 return Err(anyhow!("injected config failure before replacement"));
+            }
+            if let Some(obsolete) = obsolete {
+                match fs::remove_file(obsolete) {
+                    Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err.into()),
+                    _ => {}
+                }
             }
             Ok(())
         })();
@@ -4599,9 +4697,17 @@ fn store_config_bytes_transaction(path: &Path, data: &[u8], fault: ConfigStoreFa
 }
 
 #[cfg(not(any(unix, windows)))]
-fn store_config_bytes_transaction(path: &Path, data: &[u8], fault: ConfigStoreFault) -> Result<()> {
+fn store_config_bytes_without(
+    path: &Path,
+    data: &[u8],
+    fault: ConfigStoreFault,
+    obsolete: Option<&Path>,
+) -> Result<()> {
     if fault != ConfigStoreFault::None {
         return Err(anyhow!("config fault injection is unavailable"));
+    }
+    if let Some(obsolete) = obsolete {
+        fs::remove_file(obsolete).ok();
     }
     fs::write(path, data)?;
     Ok(())
@@ -4617,6 +4723,7 @@ impl Config {
     fn load() -> Config {
         let file = Self::file_("");
         let mut config = Config::load_::<Config>("");
+        config.restore_last_password();
         // F1: a stored Config always carries some persisted state. So a STILL-PRESENT file
         // that loads as an all-default Config is never a genuine first run (that has no file)
         // and never a parse corruption (load_path already renamed those aside, vacating the
@@ -4737,6 +4844,11 @@ impl Config {
     }
 
     fn store_result(&self) -> crate::ResultType<()> {
+        self.store_result_without(None)
+    }
+
+    /// See `store_config_bytes_without`.
+    fn store_result_without(&self, obsolete: Option<&Path>) -> crate::ResultType<()> {
         let mut config = self.clone();
         Self::prepare_config_for_store(&mut config);
         if !config.password.is_empty()
@@ -4760,7 +4872,13 @@ impl Config {
             config.enc_id.clear();
         }
         config.id = "".to_owned();
-        store_path(Self::file_(""), &config)
+        let serialized = toml::to_string_pretty(&config)?;
+        store_config_bytes_without(
+            &Self::file_(""),
+            serialized.as_bytes(),
+            ConfigStoreFault::None,
+            obsolete,
+        )
     }
 
     fn store(&self) {
@@ -4843,7 +4961,7 @@ impl Config {
         if write_authority {
             // The durable writer can only restore what it has read, and a file it cannot trust has
             // to be out of the way before the server child looks for it.
-            for file in [Self::file(), Config2::file()] {
+            for file in [Self::file(), Config2::file(), last_password::file()] {
                 match windows_machine_config::read(&file) {
                     Err(err) if err.kind() != io::ErrorKind::NotFound => {
                         Self::report_windows_event(&format!(
@@ -5211,7 +5329,7 @@ impl Config {
     }
 
     pub fn set_permanent_password_persisted(password: &str) -> crate::ResultType<bool> {
-        Self::set_permanent_password_with_store(password, Config::store_result)
+        Self::set_permanent_password_with_store(password, Config::store_password)
     }
 
     fn set_permanent_password_with_store<F>(password: &str, persist: F) -> crate::ResultType<bool>
@@ -7531,21 +7649,21 @@ unrelated = "preserved"
         println!("LINUX_SERVICE_CONFIG_CASE=pass name={case} uid={uid}");
     }
 
-    static CONFIG_STATE_TEST_LOCK: Mutex<()> = Mutex::new(());
+    pub(super) static CONFIG_STATE_TEST_LOCK: Mutex<()> = Mutex::new(());
 
-    struct ConfigStateTestGuard {
+    pub(super) struct ConfigStateTestGuard {
         original_config: Config,
         original_hard_settings: HashMap<String, String>,
         original_runtime_prs: Option<String>,
     }
 
-    struct ConfigFileRestoreGuard {
+    pub(super) struct ConfigFileRestoreGuard {
         path: PathBuf,
         original_content: Option<Vec<u8>>,
     }
 
     impl ConfigStateTestGuard {
-        fn new(config: Config) -> Self {
+        pub(in crate::config) fn new(config: Config) -> Self {
             let mut generation = PERMANENT_PASSWORD_CREDENTIAL_GENERATION.write().unwrap();
             let original_config = CONFIG.read().unwrap().clone();
             let original_hard_settings = std::mem::take(&mut *HARD_SETTINGS.write().unwrap());
@@ -7572,7 +7690,7 @@ unrelated = "preserved"
     }
 
     impl ConfigFileRestoreGuard {
-        fn new(path: PathBuf) -> Self {
+        pub(in crate::config) fn new(path: PathBuf) -> Self {
             let original_content = fs::read(&path).ok();
             Self {
                 path,

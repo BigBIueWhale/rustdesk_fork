@@ -53,7 +53,10 @@ class _LineReflow {
 
   final int newWidth;
 
-  _LineReflow(this.oldWidth, this.newWidth);
+  /// The number of lines that the buffer can hold. More of them are not kept.
+  final int maxLines;
+
+  _LineReflow(this.oldWidth, this.newWidth, this.maxLines);
 
   final _lines = <BufferLine>[];
 
@@ -119,8 +122,11 @@ class _LineReflow {
         lineFilled = true;
       }
 
-      // Leave the last cell to the next iteration if it's a wide char.
-      if (lineFilled && line.getWidth(from + cellsToCopy - 1) == 2) {
+      // Leave the last cell to the next iteration if it's a wide char, unless
+      // no line has room for it.
+      if (lineFilled &&
+          newWidth > 1 &&
+          line.getWidth(from + cellsToCopy - 1) == 2) {
         cellsToCopy--;
       }
 
@@ -138,6 +144,7 @@ class _LineReflow {
       // Create a new line if the buffer is filled up.
       if (lineFilled) {
         _lines.add(_builder.take(wrapped: _lines.isNotEmpty));
+        if (_lines.length >= 2 * maxLines) _lines.removeRange(0, maxLines);
       }
     }
 
@@ -165,29 +172,28 @@ List<BufferLine> reflow(
   int oldWidth,
   int newWidth,
 ) {
-  final result = <BufferLine>[];
+  // From the newest line back, and no more than the buffer can hold: a very
+  // narrow view would make millions of lines out of a long output.
+  final parts = <List<BufferLine>>[];
+  var length = 0;
 
-  for (var i = 0; i < lines.length; i++) {
-    final line = lines[i];
-
-    final reflow = _LineReflow(oldWidth, newWidth);
-
-    reflow.add(line);
-
-    for (var offset = i + 1; offset < lines.length; offset++) {
-      final nextLine = lines[offset];
-
-      if (!nextLine.isWrapped) {
-        break;
-      }
-
-      i++;
-
-      reflow.add(nextLine);
+  for (var end = lines.length; end > 0 && length < lines.maxLength;) {
+    var start = end - 1;
+    while (start > 0 && lines[start].isWrapped) {
+      start--;
     }
 
-    result.addAll(reflow.finish());
+    final reflow = _LineReflow(oldWidth, newWidth, lines.maxLength);
+    for (var i = start; i < end; i++) {
+      reflow.add(lines[i]);
+    }
+
+    parts.add(reflow.finish());
+    length += parts.last.length;
+    end = start;
   }
+
+  final result = [for (final part in parts.reversed) ...part];
 
   for (var line in result) {
     line.resize(newWidth);

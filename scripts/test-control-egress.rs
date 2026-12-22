@@ -89,22 +89,16 @@ include!(env!("CM_EGRESS_SOURCE"));
 include!(env!("CM_DIRECTORY_SOURCE"));
 mod fs {
     use crate::{bail, message_proto::FileEntry, ResultType};
-    use std::{convert::TryFrom, path::{Path, PathBuf}, time::{Duration, UNIX_EPOCH}};
     include!(env!("CM_DIRECTORY_ENUM_LIMIT"));
     include!(env!("CM_PROTO_FS"));
 }
 include!(env!("CM_DIRECTORY_SIZE_SOURCE"));
-mod config {
-    use std::{collections::HashMap, sync::RwLock};
-    include!(env!("CM_PROTO_CONFIG"));
-}
-include!(env!("CM_PROTO_GETTER"));
+include!(env!("CM_PROTO_RESULT"));
 mod ui_cm_interface {
     pub(crate) use crate::{CmEgressItem, CmEgressReceiver};
-    use crate::{config::keys::OPTION_FILE_TRANSFER_MAX_FILES, fs, ipc, CmEgressSender, Data};
+    use crate::{fs, ipc, CmEgressSender, Data};
     use serde_derive::Serialize;
     use std::{collections::HashMap, fmt, sync::RwLock};
-    include!(env!("CM_PROTO_COUNT"));
     include!(env!("CM_CHAT_REGISTRY"));
     include!(env!("CM_CHAT_GLOBALS"));
     include!(env!("CM_CHAT_SENDER"));
@@ -866,19 +860,17 @@ fn assert_connection_batch(actual: &[FileDirectory], expected: &[ipc::CmFileDire
 
 #[test]
 fn cm_directory_proto_conversion_preserves_fields_and_validation() {
-    assert!(config::BUILTIN_SETTINGS.read().unwrap().is_empty());
-    let limit = ui_cm_interface::get_max_validated_files();
-    assert_eq!(limit, fs::DEFAULT_FILE_TRANSFER_MAX_FILES);
+    let many = 10_001;
     for allow in [false, true] {
-        for count in [0, 1, 5, 64, limit] {
+        for count in [0, 1, 5, 64, many] {
             let directory = connection_directory(count);
             let expected = directory.clone();
             let result = DirectoryConnection::cm_file_directory_to_proto(directory, allow).unwrap();
             assert_connection_directory(&result, &expected);
         }
     }
-    for count in [0, 1, 5, 64, limit] {
-        let directories = connection_batch(count, if count == limit { 0 } else { 5 });
+    for count in [0, 1, 5, 64, many] {
+        let directories = connection_batch(count, if count == many { 0 } else { 5 });
         let expected = directories.clone();
         assert_connection_batch(&DirectoryConnection::cm_directories_to_proto(directories).unwrap(), &expected);
     }
@@ -896,13 +888,7 @@ fn cm_directory_proto_conversion_preserves_fields_and_validation() {
         directory.path = "/".into();
         assert!(DirectoryConnection::cm_file_directory_to_proto(directory, allow).unwrap_err().contains("drive"));
         refusals += 1;
-        assert!(DirectoryConnection::cm_file_directory_to_proto(connection_directory(limit + 1), allow).unwrap_err().contains("too many files"));
-        refusals += 1;
     }
-    let mut directory = connection_directory(1);
-    directory.entries[0].modified_time = u64::MAX;
-    assert!(DirectoryConnection::cm_file_directory_to_proto(directory, false).unwrap_err().contains("modification time"));
-    refusals += 1;
     let mut directory = connection_directory(2);
     directory.entries[1].name.clear();
     assert!(DirectoryConnection::cm_file_directory_to_proto(directory, false).is_err());
@@ -922,10 +908,8 @@ fn cm_directory_proto_conversion_preserves_fields_and_validation() {
         assert!(DirectoryConnection::cm_directories_to_proto(directories).is_err());
         refusals += 1;
     }
-    assert!(DirectoryConnection::cm_directories_to_proto(connection_batch(limit + 1, 0)).unwrap_err().contains("too many files"));
-    refusals += 1;
-    assert_eq!(refusals, 18);
-    println!("CM_PROTO_CONTROL=pass directories=10 batches=5 empty_single=accepted refusals=18 fields=exact wire=exact count_boundary=preserved validators=production builtin=empty");
+    assert_eq!(refusals, 14);
+    println!("CM_PROTO_CONTROL=pass directories=10 batches=5 empty_single=accepted refusals=14 fields=exact wire=exact validators=production");
 }
 
 #[test]
@@ -957,7 +941,6 @@ fn cm_directory_proto_allocation_refusal_reports_error_and_retries() {
             observe(false, 31, || std::hint::black_box(Vec::<u8>::with_capacity(31)));
             panic!("connection directory allocation-refusal probe returned");
         }
-        assert_eq!(ui_cm_interface::get_max_validated_files(), fs::DEFAULT_FILE_TRANSFER_MAX_FILES);
         let parts: Vec<_> = case.split(':').collect();
         assert_eq!(parts.len(), 3);
         let batch = parts[0] == "batch";

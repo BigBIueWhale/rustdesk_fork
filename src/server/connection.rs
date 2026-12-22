@@ -1222,7 +1222,7 @@ fn cm_write_cancellation_outcome(
             if error.len() <= MAX_CM_FILE_ERROR_BYTES {
                 error
             } else {
-                "partial receive cleanup failed (details exceeded limit)".to_owned()
+                "the incomplete file could not be removed (details exceeded limit)".to_owned()
             },
         )),
         (Some((file_num, error)), Err(cleanup_error)) => {
@@ -1232,7 +1232,7 @@ fn cm_write_cancellation_outcome(
             } else {
                 Some((
                     file_num,
-                    "digest refused; partial receive cleanup failed (details exceeded limit)"
+                    "digest refused; the incomplete file could not be removed (details exceeded limit)"
                         .to_owned(),
                 ))
             }
@@ -6515,7 +6515,8 @@ impl Connection {
                             }
                         }
                         Err(error) => {
-                            conn.send(fs::new_error(completion.id, error, completion.file_num)).await;
+                            conn.send(fs::new_error(completion.id, fs::explain(&error, fs::Task::Read),
+                                completion.file_num)).await;
                         }
                     }
                 }
@@ -8234,6 +8235,22 @@ impl Connection {
         }
     }
 
+    /// The peer has ended the session on purpose, so what arrived of its unfinished files is removed.
+    /// After a lost connection it stays, and the next session can continue there.
+    async fn discard_unfinished_files(&mut self) {
+        let jobs: Vec<_> = self.cm_write_jobs.iter().map(|(id, job)| (*id, job.generation)).collect();
+        if jobs.is_empty() { return; }
+        for (id, generation) in jobs {
+            let cancel = ipc::FS::CancelWrite { id, conn_id: self.inner.id(), generation };
+            if self.send_fs(cancel).await.is_err() { return; }
+        }
+        // The end of the connection overtakes commands that are still queued.
+        for _ in 0..100 {
+            if self.tx_to_cm.capacity() == self.tx_to_cm.max_capacity() { return; }
+            time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     #[inline]
     async fn send_fs(&mut self, data: ipc::FS) -> Result<(), String> {
         if !cm_file_request_session_authorized(
@@ -8660,6 +8677,7 @@ impl Connection {
             // Move the CloseReason forward, as this message needs to be received when unauthorized, especially for kcp.
             if let Some(misc::Union::CloseReason(s)) = &misc.union {
                 log::info!("receive close reason: {}", s);
+                self.discard_unfinished_files().await;
                 self.on_close("Peer close", true).await;
                 return false;
             }
@@ -9452,31 +9470,17 @@ impl Connection {
                                                 return true;
                                             }
                                         };
-                                    let budget =
-                                        crate::ui_cm_interface::file_transfer_enumeration_budget();
-                                    match fs::get_recursive_files_with_budget(
-                                        &f.path,
-                                        f.include_hidden,
-                                        budget,
-                                    ) {
+                                    match fs::get_recursive_files(&f.path, f.include_hidden) {
                                         Err(err) => {
                                             log::error!(
                                                 "Failed to get recursive files for {}: {}",
                                                 f.path,
                                                 err
                                             );
-                                            self.send(fs::new_error(f.id, err, -1)).await;
+                                            self.send(fs::new_error(f.id, fs::explain(&err, fs::Task::Read), -1)).await;
                                         }
                                         Ok(files) => {
-                                            if let Err(msg) =
-                                                crate::ui_cm_interface::check_file_count_limit(
-                                                    files.len(),
-                                                )
-                                            {
-                                                self.send(fs::new_error(f.id, msg, -1)).await;
-                                            } else {
-                                                self.send(fs::new_dir(f.id, f.path, files)).await;
-                                            }
+                                            self.send(fs::new_dir(f.id, f.path, files)).await;
                                         }
                                     }
                                 }
@@ -9542,7 +9546,6 @@ impl Connection {
                                                 s.include_hidden,
                                                 od,
                                                 path,
-                                                true, // check file count limit
                                             )
                                             .await;
                                         }
@@ -9557,19 +9560,8 @@ impl Connection {
                                 let od = can_enable_overwrite_detection(get_version_number(
                                     &self.lr.version,
                                 ));
-                                if let Err(msg) =
-                                    crate::ui_cm_interface::check_file_count_limit(r.files.len())
-                                {
-                                    self.send(fs::new_error(r.id, msg, r.file_num)).await;
-                                    return true;
-                                }
                                 let files = r.files.to_vec();
-                                let base = PathBuf::from(&r.path);
-                                if let Err(err) = fs::validate_transfer_file_list(
-                                    Some(&base),
-                                    &files,
-                                    crate::ui_cm_interface::get_max_validated_files(),
-                                ) {
+                                if let Err(err) = fs::validate_transfer_file_list(&files) {
                                     self.send(fs::new_error(r.id, err, r.file_num)).await;
                                     return true;
                                 }
@@ -9931,6 +9923,23 @@ impl Connection {
                         {
                             self.cm_write_jobs.remove(&d.id);
                             self.send(fs::new_error(d.id, error, d.file_num)).await;
+                        }
+                    }
+                    Some(file_response::Union::Error(e)) if e.transfer_continues => {
+                        let Some(generation) = self.active_cm_write_generation(e.id, "Error") else {
+                            return true;
+                        };
+                        if let Err(error) = self.send_fs(ipc::FS::SkipWrite {
+                            id: e.id,
+                            file_num: e.file_num,
+                            conn_id: self.inner.id(),
+                            reason: e.error,
+                            generation,
+                        })
+                        .await
+                        {
+                            self.cm_write_jobs.remove(&e.id);
+                            self.send(fs::new_error(e.id, error, e.file_num)).await;
                         }
                     }
                     Some(file_response::Union::Error(e)) => {
@@ -11681,7 +11690,6 @@ impl Connection {
         directory: ipc::CmFileDirectory,
         allow_windows_virtual_drives: bool,
     ) -> Result<FileDirectory, String> {
-        crate::ui_cm_interface::check_file_count_limit(directory.entries.len())?;
         let mut entries = Vec::new();
         entries.try_reserve_exact(directory.entries.len())
             .map_err(|_| "Not enough memory for directory entries".to_owned())?;
@@ -11734,12 +11742,7 @@ impl Connection {
             {
                 return Err("unexpected connection manager drive entry".to_owned());
             }
-            fs::validate_transfer_file_list(
-                None,
-                &entries,
-                crate::ui_cm_interface::get_max_validated_files(),
-            )
-            .map_err(|error| format!("invalid connection manager directory: {}", error))?;
+            fs::validate_transfer_file_list(&entries).map_err(|error| format!("invalid connection manager directory: {}", error))?;
         }
         let directory = FileDirectory {
             id: directory.id,
@@ -11934,7 +11937,6 @@ impl Connection {
                     return;
                 }
                 match result.and_then(|directories| {
-                    crate::ui_cm_interface::check_file_count_limit(directories.len())?;
                     let mut converted = Vec::new();
                     converted.try_reserve_exact(directories.len())
                         .map_err(|_| "Not enough memory for directories".to_owned())?;
@@ -12120,7 +12122,20 @@ impl Connection {
                 generation,
                 file_num,
                 error,
+                continues,
             } => {
+                if continues {
+                    // Files that are not in the list have no number.
+                    let known = if file_num < 0 {
+                        self.cm_read_jobs.get(&id).map_or(false, |job| job.generation == generation)
+                    } else {
+                        self.advance_cm_read(id, generation, file_num)
+                    };
+                    if known {
+                        self.send(fs::new_file_error(id, Self::valid_cm_file_error(error), file_num)).await;
+                    }
+                    return;
+                }
                 if !self.remove_cm_read_authority(id, generation, file_num, false) {
                     return;
                 }
@@ -12554,7 +12569,6 @@ impl Connection {
         include_hidden: bool,
         overwrite_detection: bool,
         path: String,
-        check_file_limit: bool,
     ) {
         if let Err(msg) = self.ensure_can_start_read_job(id) {
             self.send(fs::new_error(id, msg, -1)).await;
@@ -12567,8 +12581,7 @@ impl Connection {
                 return;
             }
         };
-        let budget = crate::ui_cm_interface::file_transfer_enumeration_budget();
-        match fs::TransferJob::new_read_with_budget(
+        match fs::TransferJob::new_read(
             id,
             job_type,
             "".to_string(),
@@ -12577,20 +12590,11 @@ impl Connection {
             include_hidden,
             false,
             overwrite_detection,
-            budget,
         ) {
             Err(err) => {
-                self.send(fs::new_error(id, err, 0)).await;
+                self.send(fs::new_error(id, fs::explain(&err, fs::Task::Read), 0)).await;
             }
             Ok(job) => {
-                if check_file_limit {
-                    if let Err(msg) =
-                        crate::ui_cm_interface::check_file_count_limit(job.files().len())
-                    {
-                        self.send(fs::new_error(id, msg, -1)).await;
-                        return;
-                    }
-                }
                 self.process_new_read_job(job, path).await;
             }
         }
@@ -13141,7 +13145,7 @@ mod cm_file_response_authority_tests {
             ),
             Some((
                 0,
-                "partial receive cleanup failed (details exceeded limit)".to_owned()
+                "the incomplete file could not be removed (details exceeded limit)".to_owned()
             ))
         );
         assert_eq!(
@@ -13156,11 +13160,11 @@ mod cm_file_response_authority_tests {
             cm_write_cancellation_outcome(
                 Some((2, "digest refused".to_owned())),
                 0,
-                Err("partial receive cleanup failed: generation changed".to_owned())
+                Err("the incomplete file could not be removed: generation changed".to_owned())
             ),
             Some((
                 2,
-                "digest refused; partial receive cleanup failed: generation changed".to_owned()
+                "digest refused; the incomplete file could not be removed: generation changed".to_owned()
             ))
         );
         assert_eq!(
@@ -13171,7 +13175,7 @@ mod cm_file_response_authority_tests {
             ),
             Some((
                 2,
-                "digest refused; partial receive cleanup failed (details exceeded limit)"
+                "digest refused; the incomplete file could not be removed (details exceeded limit)"
                     .to_owned()
             ))
         );

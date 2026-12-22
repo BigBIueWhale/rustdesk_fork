@@ -77,6 +77,23 @@ flutter {
     source '../..'
 }
 
+// The app has to show the licence of each Java library, so their names are written down and compared in every build.
+tasks.register("checkJavaLibraries") {
+    doLast {
+        def used = configurations.getByName("releaseRuntimeClasspath").incoming.resolutionResult.allComponents
+            .collect { it.id }
+            .findAll { it instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier }
+            .findAll { it.group != "io.flutter" && !it.module.endsWith("-bom") } // Flutter shows its own licence.
+            .collect { "$it.group:$it.module".toString() } as TreeSet
+        def named = file("../java-libraries.txt").readLines().findAll { it && !it.startsWith("#") } as TreeSet
+        if (used != named) {
+            throw new GradleException("Correct flutter/android/java-libraries.txt.\nMissing there: ${used - named}\n" +
+                "Not in the app: ${named - used}")
+        }
+    }
+}
+tasks.configureEach { if (name == "compileFlutterBuildRelease") dependsOn("checkJavaLibraries") }
+
 dependencies {
     implementation 'com.google.protobuf:protobuf-javalite:3.25.5'
     implementation "androidx.media:media:1.6.0"

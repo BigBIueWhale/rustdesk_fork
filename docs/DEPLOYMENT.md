@@ -8,7 +8,7 @@ The same package is needed on both sides. The computer that you want to reach is
 ## Debian and Ubuntu
 
 ```sh
-sudo apt install ./rustdesk-x86_64.deb
+sudo apt install ./rustdesk-1.4.7-hardened.7.deb
 sudo rustdesk --password
 ```
 
@@ -81,7 +81,7 @@ After a power cut, `apt` may ask for `sudo dpkg --configure -a` first.
 end their own terminal, update the host once like this, with the full path of the file:
 
 ```sh
-sudo systemd-run --collect apt-get install --yes /home/me/rustdesk-x86_64.deb
+sudo systemd-run --collect apt-get install --yes /home/me/rustdesk-1.4.7-hardened.7.deb
 ```
 
 There are no automatic updates. An older version does not install over a newer one; [VERSIONING.md](VERSIONING.md#going-back) says how to

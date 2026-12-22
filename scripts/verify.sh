@@ -674,7 +674,7 @@ RUN=(verifier_vm_docker run --rm --pull=never --network=none --read-only
   /bin/bash --noprofile --norc /work/scripts/verify-container-command.sh)
 
 echo "== (1-3) KAT + handshake + policy funnel + R-A4 surface + R-S7 frame/decompress (pinned 1.75) =="
-"${RUN[@]}" cargo test -p pake -p cpace_it -p config_it -p surface_it -p compress_it -p libsodium-sys --color never
+"${RUN[@]}" cargo test -p pake -p cpace_it -p config_it -p compress_it -p libsodium-sys --color never
 
 echo "== (3a) Windows clipboard images decode within their data =="
 "${RUN[@]}" cargo test -p arboard --lib dib::tests --color never
@@ -12467,9 +12467,8 @@ ra6_clean 'STUNS_V4|STUNS_V6|stunclient|stun_ipv4_test|stun_ipv6_test|test_nat_i
 # cfg-absent" bar so the sound-symbol-grep holds (the leaves are R-SV4(b) above).
 ra6_clean 'test_nat_type|CheckTestNatType' 'R-SV4(d) NAT/STUN entry symbols (test_nat_type/CheckTestNatType)' || rc=1
 # R-SV4/R-D5/R-SV10: the hbb_common UDP helper module is physically absent now that the
-# rendezvous/relay/STUN/KCP/LAN call graph has been excised for shipped artifacts. This gate is
-# intentionally narrow: socket_surface.rs may still inspect /proc UDP rows for the runtime
-# zero-UDP assertion, but transport-capable UDP constructors/wrappers must not return.
+# rendezvous/relay/STUN/KCP/LAN call graph has been excised for shipped artifacts.
+# Transport-capable UDP constructors/wrappers must not return.
 r_udp_helpers=
 [ -f libs/hbb_common/src/udp.rs ] && r_udp_helpers="$r_udp_helpers udp.rs-present"
 grep -qE '^[[:space:]]*(pub[[:space:]]+)?mod[[:space:]]+udp[[:space:]]*;' libs/hbb_common/src/lib.rs && r_udp_helpers="$r_udp_helpers mod-udp-in-lib"

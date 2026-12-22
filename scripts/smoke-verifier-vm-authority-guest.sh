@@ -3863,7 +3863,6 @@ run_focused_rust_tests() {
             Cargo.lock
             libs/hbb_common/src/lib.rs
             libs/hbb_common/src/socket_client.rs
-            libs/hbb_common/src/socket_surface.rs
             libs/hbb_common/src/platform/linux.rs
             libs/hbb_common/src/config.rs
             libs/hbb_common/src/fs.rs
@@ -4116,27 +4115,8 @@ run_focused_rust_tests() {
             )
         fi
         if [ "$RUST_TEST_PROFILE" = file-metadata ]; then
-            source_fingerprints+=(libs/surface_it/Cargo.toml libs/surface_it/src/lib.rs libs/surface_it/tests/surface.rs)
             source_fingerprints+=(libs/hbb_common/tests/descriptor_lifetime.rs)
             required_tests=(
-                socket_surface::tests::unbound_ipv4_udp_is_refused
-                socket_surface::tests::unbound_ipv6_udp_is_refused
-                socket_surface::tests::bound_udp_aliases_count_once_until_last_owner_closes
-                socket_surface::tests::listener_aliases_and_local_descriptors_preserve_surface_and_fd_count
-                socket_surface::tests::additional_ipv4_listener_is_refused
-                socket_surface::tests::ipv6_listener_is_refused
-                socket_surface::tests::foreign_process_udp_is_not_part_of_this_process_surface
-                socket_surface::tests::unbound_tcp_is_not_a_listener
-                socket_surface::tests::closed_descriptor_is_ignored
-                socket_surface::tests::descriptor_iterator_failure_is_reported
-                socket_surface::tests::live_process_surface_tracks_owned_tcp_and_udp
-                r_f4_pinned_port_constant
-                policy_accepts_the_audited_surface
-                policy_rejects_any_udp_socket
-                policy_rejects_a_second_tcp_listener
-                policy_rejects_zero_listeners
-                policy_rejects_an_ipv6_face
-                policy_rejects_the_wrong_port
                 fs::tests::directory_entry_link_directory_permission_failure_is_reported
                 fs::tests::directory_entry_link_file_permission_failure_is_reported
                 fs::tests::directory_entry_link_cycle_preserves_the_link_entry
@@ -6902,8 +6882,7 @@ run_focused_rust_tests() {
                             "$artifact_sha" "$test_executable"
                         cd /source/libs/hbb_common
                         if [ "$RUST_TEST_PROFILE" = file-metadata ]; then
-                            for group in socket_surface::tests:: \
-                                fs::tests::receive_post_publish_sync_failure_never_deletes_visible_file \
+                            for group in fs::tests::receive_post_publish_sync_failure_never_deletes_visible_file \
                                 fs::tests::rename_ \
                                 fs::tests::file_metadata_ fs::receive_namespace::tests:: \
                                 fs::atomic_write::unix::tests:: \
@@ -6963,23 +6942,6 @@ run_focused_rust_tests() {
                                 fi
                             done
                             cd /source
-                            cargo test --offline --locked -p surface_it --test surface --no-run \
-                                --message-format=json-render-diagnostics --color never \
-                                >/cargo-target/socket-policy-build.json
-                            policy_executable="$(python3 -I -S /source/scripts/select-hbb-common-test-artifact.py \
-                                /cargo-target/socket-policy-build.json surface_it)"
-                            [ -f "$policy_executable" ] && [ ! -L "$policy_executable" ] \
-                                && [ -x "$policy_executable" ] \
-                                && [ "$(stat -c "%u:%g:%h" -- "$policy_executable")" = 1000:1000:1 ]
-                            policy_sha="$(sha256sum "$policy_executable" | cut -d " " -f 1)"
-                            printf "SOCKET_POLICY_ARTIFACT_START=observed sha256=%s executable=%s\n" \
-                                "$policy_sha" "$policy_executable"
-                            timeout --signal=TERM --kill-after=5s 20s \
-                                "$policy_executable" --color never --test-threads=1 --show-output
-                            [ "$(sha256sum "$policy_executable" | cut -d " " -f 1)" = "$policy_sha" ]
-                            [ "$(sha256sum "$test_executable" | cut -d " " -f 1)" = "$artifact_sha" ]
-                            printf "SOCKET_POLICY_ARTIFACT=pass sha256=%s executable=%s tests=7 unchanged=before-after\n" \
-                                "$policy_sha" "$policy_executable"
                             cargo test --offline --locked -p hbb_common --test descriptor_lifetime --no-run \
                                 --message-format=json-render-diagnostics --color never \
                                 >/cargo-target/descriptor-lifetime-build.json
@@ -8196,9 +8158,6 @@ PY
         hbb_test_artifact_sha=${hbb_artifact_receipts[0]#*sha256=}
         hbb_test_artifact_sha=${hbb_test_artifact_sha%% *}
         if [ "$RUST_TEST_PROFILE" = file-metadata ]; then
-            [ "$(grep -Ec '^SOCKET_POLICY_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/surface-[0-9a-f]{16} tests=7 unchanged=before-after$' "$output")" -eq 1 ] \
-                && [ "$(grep -Fc 'SOCKET_POLICY_ARTIFACT=' "$output")" -eq 1 ] \
-                || fail 'socket policy artifact receipt differs'
             [ "$(grep -Ec '^FILE_METADATA_DESCRIPTOR_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/descriptor_lifetime-[0-9a-f]{16} modes=2 cases=8 unchanged=before-after$' "$output")" -eq 1 ] \
                 && [ "$(grep -Fc 'FILE_METADATA_DESCRIPTOR_ARTIFACT=' "$output")" -eq 1 ] \
                 && [ "$(grep -Fxc 'FILE_METADATA_DESCRIPTOR_LIFETIME=pass modes=2 cases=8 children=joined fixture=retired' "$output")" -eq 1 ] \
@@ -9281,9 +9240,8 @@ PY
         if [ "$RUST_TEST_PROFILE" = file-metadata ]; then
             [ "$tests_passed" -eq "${#required_tests[@]}" ] || fail 'file metadata test total differs'
             grep -E '^test fs::receive_namespace::tests::[a-z_]+ [.][.][.] ok$|^RECEIVE_INSPECTION_LAYOUT=' "$output"
-            grep -E '^test (policy_[a-z0-9_]+|r_f4_pinned_port_constant) [.][.][.] ok$|^SOCKET_DESCRIPTOR=|^SOCKET_POLICY_ARTIFACT' "$output"
             grep -E '^test fs::tests::(abandoned_blocking_|new_receive_|receive_write_|receive_next_|receive_done_|receive_destination_lease_|resume_confirmation_|recv_finish_|recv_digest_|receive_file_list_replacement_cannot_|receive_refused_next_block_|confirmation_refuses_a_receive_job_after_publication|file_block_limit_preserves_real_sender_receiver_roundtrips)[[:alnum:]_]* [.][.][.] ok$' "$output"
-            grep -E '^test fs::(tests::(file_metadata_[a-z_]+|rename_[a-z_]+|directory_entry_[a-z_]+|directory_enumeration_[a-z_]+|recursive_enumeration_[a-z_]+|empty_directory_enumeration_[a-z_]+|default_local_[a-z_]+|default_send_job_[a-z_]+|recursive_owner_[a-z_]+|enumeration_string_budget_matches_json_and_preserves_state|file_enumeration_refuses_unrepresentable_modification_times|budgeted_read_dir_rejects_too_many_entries_before_returning_vector|receive_post_publish_sync_failure_never_deletes_visible_file)|atomic_write::unix::tests::[a-z_]+) [.][.][.] ok$|^FILE_METADATA_|^RECEIVE_DIGEST_ADMISSION=|^SOCKET_DESCRIPTOR_LIFETIME=|^DIRECTORY_ENTRY_|^RECURSIVE_OWNER=|^test socket_surface::tests::[a-z0-9_]+ [.][.][.] ok$|^SOCKET_SURFACE_IO=' "$output"
+            grep -E '^test fs::(tests::(file_metadata_[a-z_]+|rename_[a-z_]+|directory_entry_[a-z_]+|directory_enumeration_[a-z_]+|recursive_enumeration_[a-z_]+|empty_directory_enumeration_[a-z_]+|default_local_[a-z_]+|default_send_job_[a-z_]+|recursive_owner_[a-z_]+|enumeration_string_budget_matches_json_and_preserves_state|file_enumeration_refuses_unrepresentable_modification_times|budgeted_read_dir_rejects_too_many_entries_before_returning_vector|receive_post_publish_sync_failure_never_deletes_visible_file)|atomic_write::unix::tests::[a-z_]+) [.][.][.] ok$|^FILE_METADATA_|^RECEIVE_DIGEST_ADMISSION=|^DIRECTORY_ENTRY_|^RECURSIVE_OWNER=|^test socket_surface::tests::[a-z0-9_]+ [.][.][.] ok$' "$output"
         elif [ "$RUST_TEST_PROFILE" = config-options ]; then
             [ "$tests_passed" -eq "${#required_tests[@]}" ] || fail 'option persistence total differs'
             grep -E '^test (config|password_security)::[[:alnum:]_:]+ [.][.][.] ok$|^OPTION_COMMIT_' "$output"

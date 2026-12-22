@@ -182,6 +182,7 @@ class _AudioInputState extends State<AudioInput> {
         final devices = data.devices;
         if (devices.isEmpty) return const Offstage();
         return widget.builder(devices, currentDevice, (device) async {
+          if (_writePending) return;
           // A menu closes before it calls this, and takes this widget with it.
           if (!mounted) {
             try {
@@ -191,9 +192,7 @@ class _AudioInputState extends State<AudioInput> {
             }
             return;
           }
-          if (_writePending ||
-              !identical(owner, _owner) ||
-              !identical(read, _devices)) return;
+          if (!identical(owner, _owner) || !identical(read, _devices)) return;
           setState(() {
             _writePending = true;
             _writeFailed = false;

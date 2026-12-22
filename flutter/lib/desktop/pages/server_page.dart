@@ -53,12 +53,17 @@ class _DesktopServerPageState extends State<DesktopServerPage>
 
   @override
   void onWindowClose() {
+    super.onWindowClose();
+    // The end of `_close` asks once more.
+    if (_isClosing) return;
+    _isClosing = true;
     _close().catchError((Object error) {
       debugPrint('CM close request failed: ${error.runtimeType}');
       if (mounted) showToast(translate('Failed'));
-    });
-    super.onWindowClose();
+    }).whenComplete(() => _isClosing = false);
   }
+
+  bool _isClosing = false;
 
   Future<void> _close() async {
     if (await _isDesktopEnding()) {
@@ -77,8 +82,8 @@ class _DesktopServerPageState extends State<DesktopServerPage>
     if (isMacOS) {
       RdPlatformChannel.instance.terminate();
     } else {
-      windowManager.setPreventClose(false);
-      windowManager.close();
+      await windowManager.setPreventClose(false);
+      await windowManager.close();
     }
   }
 

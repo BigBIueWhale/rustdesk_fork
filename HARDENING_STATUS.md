@@ -87,7 +87,7 @@ directions.
   addresses while the owner logs in. (tested on Linux)
 - Guessing: five wrong passwords are free, then there is a pause of 30 seconds after each one. Only for whoever has tried
   more than twenty it grows, up to ten minutes, with the number of guessers. That is some 2,900 guesses a day from one
-  address and 720,000 from 5,000 addresses. A viewer that has proved the password once has a ticket: it comes first in
+  address and 720,000 from 5,000 addresses. An IPv6 network of the size /48 counts as one address. A viewer that has proved the password once has a ticket: it comes first in
   line, and only its own mistakes count against it. The ticket opens nothing, and it ends with the password. (tested)
 - A new password that strangers try first is refused, with the reason and an offer of a random one: common words with a
   year or a few digits, rows of keys, the name of the computer or its user (`src/password_rules.rs`). Nothing but the
@@ -98,8 +98,11 @@ directions.
   comes back that way, and a change that fails leaves both files as they were. (tested on Linux; not with a full disk or a
   power cut)
 - The viewer takes an IPv4 or IPv6 address or a host name, each with or without a port. A name with addresses of both
-  families is tried in turns, so a network without IPv6 costs a quarter of a second at most. Looking up a name counts
-  against the 18 seconds of a connection and ends with the session. (tested without a real name server)
+  families is tried in turns, ten of them at most, so a network without IPv6 costs a quarter of a second. Looking up a
+  name counts against the 18 seconds of a connection and ends with the session. A saved computer is found again however its
+  address is written. (tested without a real name server)
+- A false computer learns little from a forgotten window: after five proofs of the password in a row that led to nothing, the
+  window proves it once in five minutes only. Whoever sits there can enter the password or open a new window. (tested)
 - The viewer says in plain words why a connection failed and how long to wait, and tries again by itself when the reason
   was the network.
 - A changed password ends every session of the former one, tunnels included. Its terminals stop after ten minutes. (tested
@@ -119,6 +122,8 @@ directions.
   faster than the limit allows. The service has to keep the counts, for example in memory that it shares with each process.
 - A dead tunnel keeps its place for a minute or longer. `TCP_USER_TIMEOUT` on the accepted socket would bound that.
 - The system's resolver may use UDP to look up a host name.
+- If the system has no IPv6 yet when the port is opened, the port serves IPv4 only, and is opened again for both within a
+  minute after IPv6 has come. Not so with an installed service on Windows, where the server process would have to end.
 
 ## Sessions
 

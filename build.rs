@@ -1,10 +1,8 @@
 use std::{env, error::Error, fs, io, path::PathBuf};
 
-#[cfg(windows)]
 #[path = "res/windows_resource.rs"]
 mod windows_resource;
 
-#[cfg(windows)]
 fn build_windows() {
     let file = "src/platform/windows.cc";
     cc::Build::new().file(file).compile("windows");
@@ -27,7 +25,6 @@ fn build_mac() {
     println!("cargo:rerun-if-changed={}", file);
 }
 
-#[cfg(windows)]
 fn build_manifest(version: &str) -> Result<(), Box<dyn Error>> {
     if env::var("PROFILE")? != "release" {
         return Ok(());
@@ -233,11 +230,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     emit_fork_version(&version)?;
     generate_version(&version)?;
     install_android_deps();
-    #[cfg(windows)]
-    build_manifest(&version)?;
-    #[cfg(windows)]
-    build_windows();
+    // `#[cfg]` in a build script describes the machine that builds, not the target.
     let target_os = env::var("CARGO_CFG_TARGET_OS")?;
+    if target_os == "windows" {
+        build_manifest(&version)?;
+        build_windows();
+    }
     if target_os == "macos" {
         #[cfg(target_os = "macos")]
         build_mac();

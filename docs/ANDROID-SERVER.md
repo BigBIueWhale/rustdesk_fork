@@ -1,7 +1,7 @@
 # Control a phone
 
-An Android phone (version 11 or later) can be controlled like a computer, within what Android allows. It has been tried in emulators, not on a
-real phone yet; see [the status](../HARDENING_STATUS.md#android).
+An Android phone (version 11 or later) can be controlled like a computer, within what Android allows. It has been tried in emulators with Android 11, 14
+and 16, not on a real phone yet; see [the status](../HARDENING_STATUS.md#android).
 
 ## Set it up
 
@@ -23,7 +23,8 @@ home, a router can forward the port.
   not.
 - **After a restart, a crash or an update** the phone can be reached again by itself, also before its PIN is entered. Until Android may record the
   screen again, “RustDesk Input” shows it, slower and without sound, so you can unlock the phone and answer Android's question from afar. Type
-  the PIN on your keyboard: the field for it is black, but the phone shows how many digits there were. From
+  the PIN on your keyboard: the field for it is black, but the phone shows how many digits there were. On Android 11 and 12 you see the field;
+  press the digits in the picture there. From
   the second release of Android 16 on, only a person at the phone can answer it. After you have pressed Stop, only a person starts it again.
 - Protected windows, such as those of banking apps, stay black. Android does not let other apps see them.
 - Input goes through Android's accessibility service. It covers touch, the usual buttons and text, but not everything that a keyboard does.

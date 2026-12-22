@@ -1068,7 +1068,7 @@ class __FileTransferLogPageState extends State<_FileTransferLogPage> {
                                         ).paddingSymmetric(vertical: 10),
                                         if (item.totalSize > 0)
                                           Text(
-                                            '${translate("Total")} ${readableFileSize(item.totalSize.toDouble())}',
+                                            '${translate("Total")} ${readableFileSize(item.totalSize.toDouble())}${item.listGoesOn ? '+' : ''}',
                                             style: TextStyle(
                                               fontSize: 12,
                                               color: MyTheme.darkGray,
@@ -1099,7 +1099,7 @@ class __FileTransferLogPageState extends State<_FileTransferLogPage> {
                                             ),
                                           ),
                                         ),
-                                        if (item.totalSize > 0)
+                                        if (item.totalSize > 0 && !item.listGoesOn)
                                           Offstage(
                                             offstage: item.state !=
                                                 JobState.inProgress,

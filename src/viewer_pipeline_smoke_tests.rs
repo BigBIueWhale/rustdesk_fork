@@ -51,6 +51,7 @@ fn assert_file_absent(path: &str) {
 
 #[derive(Clone, Debug, Default)]
 struct ViewerPipelineState {
+    connects_again: bool,
     connected: bool,
     peer_info: bool,
     initial_display_owner: Option<usize>,
@@ -138,6 +139,9 @@ impl ViewerPipelineUi {
         let state = self.state.0.lock().unwrap();
         (state.recording_status, state.published_frames, state.stall_released.is_some())
     }
+
+    /// Whether the window tries again after the last message.
+    pub(crate) fn connects_again(&self) -> bool { self.state.0.lock().unwrap().connects_again }
 
     pub(crate) fn take_errors(&self) -> Vec<String> {
         std::mem::take(&mut self.state.0.lock().unwrap().errors)
@@ -338,22 +342,20 @@ impl InvokeUiSession for ViewerPipelineUi {
         entries: &Vec<FileEntry>,
         path: String,
         is_local: bool,
-        only_count: bool,
+        _more: bool,
     ) {
-        if self.file_transfer && id == FILE_JOB_ID && !is_local && !only_count {
+        let _ = (id, entries, path, is_local);
+    }
+
+    fn update_job_totals(&self, id: i32, files: usize, size: u64, complete: bool) {
+        if self.file_transfer && id == FILE_JOB_ID {
             self.update(|state| {
                 state.file_listing_count += 1;
-                let matches = if let Some(expected) = &self.file_manifest {
-                    let mut actual: Vec<_> = entries.iter()
-                        .map(|entry| (entry.name.clone(), entry.size)).collect();
-                    actual.sort();
-                    path == format!("{EXACT_FILE_HOME}/directory-source")
-                        && actual == **expected
-                        && entries.iter().all(|entry| entry.entry_type.enum_value() == Ok(FileType::File))
-                } else {
-                    entries.len() == 1 && entries[0].size == self.file_size.unwrap_or(FILE_LENGTH as u64)
+                let expected = match &self.file_manifest {
+                    Some(expected) => (expected.len(), expected.iter().map(|(_, size)| *size).sum()),
+                    None => (1, self.file_size.unwrap_or(FILE_LENGTH as u64)),
                 };
-                if !matches {
+                if (files, size) != expected || !complete {
                     state.record_error("remote file listing did not match the fixture".to_owned());
                 } else {
                     state.file_listing_seen = true;
@@ -426,7 +428,8 @@ impl InvokeUiSession for ViewerPipelineUi {
         }
     }
 
-    fn msgbox(&self, msgtype: &str, title: &str, text: &str, _link: &str, _retry: bool) {
+    fn msgbox(&self, msgtype: &str, title: &str, text: &str, _link: &str, retry: bool) {
+        self.update(|state| state.connects_again = retry);
         if msgtype == "error" || msgtype == "custom-error" || msgtype == "connect-password-prompt" {
             self.update(|state| state.record_error(format!("{msgtype}: {title}: {text}")));
         }

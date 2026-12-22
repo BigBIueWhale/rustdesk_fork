@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 
-CASES = ("creator-thread", "shutdown", "bad-proof", "proof-timeout", "proof-close", "stream-close", "window-close")
+CASES = ("creator-thread", "shutdown", "stream-close", "window-close")
 
 
 def require(condition, message):
@@ -363,11 +363,11 @@ def observe_owner(executable, environment, display, server, parent_exit=False):
                         owner.stdin.write(acknowledgement)
                         owner.stdin.flush()
                     elif text == ("WHITEBOARD_HELPER_WRONG_PARENT=pass same_image=true role=server "
-                                  "copied_token=true outcome=preproof-eof child=joined"):
+                                  "copied_token=true outcome=eof child=joined"):
                         require(active is not None and active[0] == "shutdown" and wrong_parent == 0,
                                 "wrong-parent observation differs")
                         wrong_parent += 1
-                    elif text == "WHITEBOARD_HELPER_CREATOR=pass thread=joined owner=alive helper=live proof=mutual pixels=two-owner-clear":
+                    elif text == "WHITEBOARD_HELPER_CREATOR=pass thread=joined owner=alive helper=live pixels=two-owner-clear":
                         require(active is not None and active[0] == "creator-thread" and creator == 0
                                 and phases["creator-thread"] == ["draw", "clear"] and owner.poll() is None,
                                 "creator-thread retirement was not observed with live authenticated rendering")
@@ -1049,10 +1049,10 @@ def main():
                 sys.stderr.write(Path("/tmp/whiteboard-xvfb.log").read_text())
             require(server.returncode == 0 and not os.path.lexists(x_socket) and not os.path.lexists(lock),
                     "Xvfb did not retire normally with its endpoints")
-    print("WHITEBOARD_HELPER_NATIVE=pass cases=8 cli=core-main parent=kernel-admitted "
-          "wrong_parent=preproof-eof listener=retired-before-proof helper=normal-exit "
+    print("WHITEBOARD_HELPER_NATIVE=pass cases=5 cli=core-main parent=kernel-admitted "
+          "wrong_parent=eof listener=retired-at-connect helper=normal-exit "
           "worker=absent-before-exit window=badwindow-before-exit reconnect=refused address=rebindable "
-          "overlay=two-owner-clear window_close=authenticated-cancel creator_thread=joined-live parent_exit=preproof-retired client_phase=retained-before-exit xvfb=joined", flush=True)
+          "overlay=two-owner-clear window_close=authenticated-cancel creator_thread=joined-live parent_exit=retired client_phase=retained-before-exit xvfb=joined", flush=True)
 
 
 if __name__ == "__main__":

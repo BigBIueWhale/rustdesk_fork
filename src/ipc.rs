@@ -112,7 +112,10 @@ pub(crate) use ipc_auth::{
     WindowsServiceCredentialRequester,
 };
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) use ipc_auth::{authorize_cm_ipc_connection, authorize_whiteboard_ipc_connection};
+pub(crate) use ipc_auth::{
+    authorize_cm_ipc_connection, authorize_whiteboard_ipc_connection,
+    whiteboard_endpoint_belongs_to,
+};
 #[cfg(windows)]
 use ipc_auth::{authorize_windows_main_ipc_connection, authorize_windows_url_ipc_connection};
 #[cfg(windows)]
@@ -288,9 +291,6 @@ const MAIN_IPC_BLOCKING_MUTATION_BUDGET: usize = 1;
 static MAIN_IPC_BLOCKING_MUTATION_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 static PASSWORD_MUTATIONS: OnceLock<Arc<PasswordMutationCoordinator>> = OnceLock::new();
-#[cfg(target_os = "linux")]
-static LINUX_PASSWORD_ADMISSIONS: OnceLock<Arc<LinuxPasswordAdmissionCoordinator>> =
-    OnceLock::new();
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 static MAIN_IPC_LISTENER_STATE: AtomicU8 = AtomicU8::new(0);
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1024,19 +1024,6 @@ enum MacosServiceOwnedPasswordPreparation {
     },
 }
 
-#[cfg(target_os = "linux")]
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct LinuxPasswordCaller {
-    pid: u32,
-    uid: u32,
-    start_time: String,
-}
-
-#[cfg(target_os = "linux")]
-struct LinuxServiceOwnedPasswordAdmission {
-    requester: PeerProcessIdentity,
-}
-
 #[cfg(target_os = "macos")]
 const MACOS_CREDENTIAL_FINAL_PROOF_RESERVE_MS: u64 = 250;
 
@@ -1126,269 +1113,6 @@ impl MacosServiceOwnedCredentialReplicaReceiver {
 impl MacosServiceOwnedRuntimePrsAdmission {
     fn install(self) -> ResultType<bool> {
         self.replica.install_for_runtime()
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl From<&PeerProcessIdentity> for LinuxPasswordCaller {
-    fn from(identity: &PeerProcessIdentity) -> Self {
-        Self {
-            pid: identity.pid(),
-            uid: identity.uid(),
-            start_time: identity.start_time().to_owned(),
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum LinuxPasswordAdmissionState {
-    Authorizing,
-    Committing,
-    Recoverable,
-    Complete(IpcMutationResult, std::time::Instant),
-}
-
-#[cfg(target_os = "linux")]
-struct LinuxPasswordAdmissionEntry {
-    kind: PasswordMutationKind,
-    fingerprint: PasswordMutationFingerprint,
-    caller: LinuxPasswordCaller,
-    state: LinuxPasswordAdmissionState,
-}
-
-#[cfg(target_os = "linux")]
-struct LinuxPasswordAdmissionLedger {
-    shutting_down: bool,
-    fingerprint_key: hbb_common::sodiumoxide::crypto::auth::hmacsha256::Key,
-    entries: HashMap<String, LinuxPasswordAdmissionEntry>,
-}
-
-#[cfg(target_os = "linux")]
-impl LinuxPasswordAdmissionLedger {
-    fn new() -> Self {
-        Self {
-            shutting_down: false,
-            fingerprint_key: hbb_common::sodiumoxide::crypto::auth::hmacsha256::gen_key(),
-            entries: HashMap::new(),
-        }
-    }
-
-    fn fingerprint(&self, value: &str) -> PasswordMutationFingerprint {
-        password_mutation_fingerprint(&self.fingerprint_key, value)
-    }
-
-    fn clear_sensitive_state(&mut self) {
-        self.entries.clear();
-        zeroize_sensitive_bytes(&mut self.fingerprint_key.0);
-    }
-
-    fn evict_oldest_complete(&mut self) -> bool {
-        let oldest = self
-            .entries
-            .iter()
-            .filter_map(|(operation_id, entry)| match entry.state {
-                LinuxPasswordAdmissionState::Complete(_, completed_at) => {
-                    Some((operation_id.clone(), completed_at))
-                }
-                LinuxPasswordAdmissionState::Authorizing
-                | LinuxPasswordAdmissionState::Committing
-                | LinuxPasswordAdmissionState::Recoverable => None,
-            })
-            .min_by_key(|(_, completed_at)| *completed_at)
-            .map(|(operation_id, _)| operation_id);
-        oldest
-            .and_then(|operation_id| self.entries.remove(&operation_id))
-            .is_some()
-    }
-}
-
-#[cfg(target_os = "linux")]
-struct LinuxPasswordAdmissionCoordinator {
-    ledger: std::sync::Mutex<LinuxPasswordAdmissionLedger>,
-    changed: Notify,
-    commit_slot: Semaphore,
-}
-
-#[cfg(target_os = "linux")]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum LinuxPasswordAdmissionDecision {
-    Authorize,
-    Wait,
-    Recover,
-    Complete(IpcMutationResult),
-    Rejected,
-    ShuttingDown,
-}
-
-#[cfg(target_os = "linux")]
-impl LinuxPasswordAdmissionCoordinator {
-    fn new() -> Self {
-        Self {
-            ledger: std::sync::Mutex::new(LinuxPasswordAdmissionLedger::new()),
-            changed: Notify::new(),
-            commit_slot: Semaphore::new(1),
-        }
-    }
-
-    fn begin(
-        &self,
-        operation_id: &str,
-        kind: PasswordMutationKind,
-        value: &str,
-        caller: &LinuxPasswordCaller,
-    ) -> LinuxPasswordAdmissionDecision {
-        let mut ledger = self.ledger.lock().unwrap();
-        let fingerprint = ledger.fingerprint(value);
-        if let Some(entry) = ledger.entries.get_mut(operation_id) {
-            if entry.kind != kind || entry.fingerprint != fingerprint || entry.caller != *caller {
-                return LinuxPasswordAdmissionDecision::Rejected;
-            }
-            return match entry.state {
-                LinuxPasswordAdmissionState::Authorizing
-                | LinuxPasswordAdmissionState::Committing => LinuxPasswordAdmissionDecision::Wait,
-                LinuxPasswordAdmissionState::Recoverable => {
-                    entry.state = LinuxPasswordAdmissionState::Committing;
-                    LinuxPasswordAdmissionDecision::Recover
-                }
-                LinuxPasswordAdmissionState::Complete(result, _) => {
-                    LinuxPasswordAdmissionDecision::Complete(result)
-                }
-            };
-        }
-        if ledger.shutting_down {
-            return LinuxPasswordAdmissionDecision::ShuttingDown;
-        }
-        if ledger.entries.len() >= PASSWORD_MUTATION_RESULT_BUDGET
-            && !ledger.evict_oldest_complete()
-        {
-            return LinuxPasswordAdmissionDecision::Rejected;
-        }
-        ledger.entries.insert(
-            operation_id.to_owned(),
-            LinuxPasswordAdmissionEntry {
-                kind,
-                fingerprint,
-                caller: caller.clone(),
-                state: LinuxPasswordAdmissionState::Authorizing,
-            },
-        );
-        LinuxPasswordAdmissionDecision::Authorize
-    }
-
-    fn admit_authorized(
-        &self,
-        admission: &LinuxServiceOwnedPasswordAdmission,
-        operation_id: &str,
-        value: &str,
-        lookup: &hbb_common::platform::linux::LoginctlLookup<'_>,
-    ) -> std::io::Result<bool> {
-        let caller = LinuxPasswordCaller::from(&admission.requester);
-        let mut ledger = self.ledger.lock().unwrap();
-        lookup.check_pending()?;
-        if ledger.shutting_down {
-            return Ok(false);
-        }
-        let fingerprint = ledger.fingerprint(value);
-        let Some(entry) = ledger.entries.get_mut(operation_id) else {
-            return Ok(false);
-        };
-        if entry.kind != PasswordMutationKind::ServiceOwned
-            || entry.fingerprint != fingerprint
-            || entry.caller != caller
-            || entry.state != LinuxPasswordAdmissionState::Authorizing
-        {
-            return Ok(false);
-        }
-        entry.state = LinuxPasswordAdmissionState::Committing;
-        drop(ledger);
-        self.changed.notify_waiters();
-        Ok(true)
-    }
-
-    fn cancel_authorization(
-        &self,
-        operation_id: &str,
-        value: &str,
-        caller: &LinuxPasswordCaller,
-    ) -> bool {
-        let mut ledger = self.ledger.lock().unwrap();
-        let fingerprint = ledger.fingerprint(value);
-        let Some(entry) = ledger.entries.get(operation_id) else {
-            return false;
-        };
-        if entry.kind != PasswordMutationKind::ServiceOwned
-            || entry.fingerprint != fingerprint
-            || entry.caller != *caller
-            || entry.state != LinuxPasswordAdmissionState::Authorizing
-        {
-            return false;
-        }
-        ledger.entries.remove(operation_id);
-        drop(ledger);
-        self.changed.notify_waiters();
-        true
-    }
-
-    fn complete(
-        &self,
-        operation_id: &str,
-        caller: &LinuxPasswordCaller,
-        result: IpcMutationResult,
-    ) -> bool {
-        let mut ledger = self.ledger.lock().unwrap();
-        let Some(entry) = ledger.entries.get_mut(operation_id) else {
-            return false;
-        };
-        if entry.caller != *caller {
-            return false;
-        }
-        if let LinuxPasswordAdmissionState::Complete(existing, _) = entry.state {
-            return existing == result;
-        }
-        if entry.state != LinuxPasswordAdmissionState::Committing {
-            return false;
-        }
-        entry.state = LinuxPasswordAdmissionState::Complete(result, std::time::Instant::now());
-        drop(ledger);
-        self.changed.notify_waiters();
-        true
-    }
-
-    fn release_failed_commit(&self, operation_id: &str, caller: &LinuxPasswordCaller) -> bool {
-        let mut ledger = self.ledger.lock().unwrap();
-        let Some(entry) = ledger.entries.get_mut(operation_id) else {
-            return false;
-        };
-        if entry.caller != *caller || entry.state != LinuxPasswordAdmissionState::Committing {
-            return false;
-        }
-        entry.state = LinuxPasswordAdmissionState::Recoverable;
-        drop(ledger);
-        self.changed.notify_waiters();
-        true
-    }
-
-    fn begin_shutdown(&self) {
-        let mut ledger = self.ledger.lock().unwrap();
-        ledger.shutting_down = true;
-        drop(ledger);
-        self.changed.notify_waiters();
-    }
-
-    fn clear_after_transactions_drain(&self) {
-        let mut ledger = self.ledger.lock().unwrap();
-        if !ledger
-            .entries
-            .values()
-            .all(|entry| matches!(entry.state, LinuxPasswordAdmissionState::Complete(_, _)))
-        {
-            log::error!(
-                "Linux password admission transactions drained with unresolved authority; terminating instead of evicting replay authority"
-            );
-            std::process::abort();
-        }
-        ledger.clear_sensitive_state();
     }
 }
 
@@ -1683,11 +1407,6 @@ fn password_mutations() -> &'static Arc<PasswordMutationCoordinator> {
     PASSWORD_MUTATIONS.get_or_init(|| Arc::new(PasswordMutationCoordinator::new()))
 }
 
-#[cfg(target_os = "linux")]
-fn linux_password_admissions() -> &'static Arc<LinuxPasswordAdmissionCoordinator> {
-    LINUX_PASSWORD_ADMISSIONS.get_or_init(|| Arc::new(LinuxPasswordAdmissionCoordinator::new()))
-}
-
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn password_mutation_id_is_valid(operation_id: &str) -> bool {
     operation_id.len() == PASSWORD_MUTATION_ID_BYTES
@@ -1818,6 +1537,78 @@ pub struct CmFileDirectory {
     pub id: i32,
     pub path: String,
     pub entries: Vec<CmFileEntry>,
+    pub piece: Option<CmFileListPiece>,
+}
+
+/// The same as `FileListPiece` in the session protocol.
+#[derive(Debug, Serialize, Deserialize, Clone, Eq, PartialEq)]
+pub struct CmFileListPiece {
+    pub first: i32,
+    pub size_before: u64,
+    pub more: bool,
+    pub empty_dirs: Vec<String>,
+    /// How many names were changed, and one of them before and after that.
+    pub changed_names: Option<(i32, String, String)>,
+    pub windows_names: Option<CmWindowsNames>,
+}
+
+/// The same as `WindowsNames` in the session protocol.
+#[derive(Debug, Serialize, Deserialize, Clone, Eq, PartialEq)]
+pub struct CmWindowsNames {
+    pub names: Vec<String>,
+    pub stored: Vec<String>,
+    pub changed_names: Option<(i32, String, String)>,
+}
+
+fn cm_changed_names(names: Option<hbb_common::message_proto::ChangedNames>) -> Option<(i32, String, String)> {
+    names.map(|names| (names.count, names.name, names.stored))
+}
+
+pub fn changed_names_message((count, name, stored): (i32, String, String)) -> hbb_common::message_proto::ChangedNames {
+    hbb_common::message_proto::ChangedNames { count, name, stored, ..Default::default() }
+}
+
+/// How a viewer wants the list of a download, see `FileTransferSendRequest`.
+#[derive(Debug, Serialize, Deserialize, Clone, Eq, PartialEq)]
+pub struct CmPieces {
+    pub for_windows: bool,
+    pub start_at: String,
+}
+
+impl From<hbb_common::message_proto::FileListPiece> for CmFileListPiece {
+    fn from(piece: hbb_common::message_proto::FileListPiece) -> Self {
+        Self {
+            first: piece.first,
+            size_before: piece.size_before,
+            more: piece.more,
+            empty_dirs: piece.empty_dirs,
+            changed_names: cm_changed_names(piece.changed_names.into_option()),
+            windows_names: piece.windows_names.into_option().map(|names| CmWindowsNames {
+                names: names.names,
+                stored: names.stored,
+                changed_names: cm_changed_names(names.changed_names.into_option()),
+            }),
+        }
+    }
+}
+
+impl From<CmFileListPiece> for hbb_common::message_proto::FileListPiece {
+    fn from(piece: CmFileListPiece) -> Self {
+        Self {
+            first: piece.first,
+            size_before: piece.size_before,
+            more: piece.more,
+            empty_dirs: piece.empty_dirs,
+            changed_names: piece.changed_names.map(changed_names_message).into(),
+            windows_names: piece.windows_names.map(|names| hbb_common::message_proto::WindowsNames {
+                names: names.names,
+                stored: names.stored,
+                changed_names: names.changed_names.map(changed_names_message).into(),
+                ..Default::default()
+            }).into(),
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Eq, PartialEq)]
@@ -1838,6 +1629,7 @@ pub enum CmWriteDigestResult {
         file_size: u64,
         is_identical: bool,
         transferred_size: u64,
+        exists: bool,
     },
     Error(String),
 }
@@ -1908,6 +1700,12 @@ pub enum CmFileResponseKind {
         generation: u64,
         result: Result<CmFileDirectory, String>,
     },
+    /// The next piece of the list of a read job.
+    ReadList {
+        id: i32,
+        generation: u64,
+        result: Result<CmFileDirectory, String>,
+    },
     ReadBlock {
         id: i32,
         generation: u64,
@@ -1946,6 +1744,19 @@ pub enum CmFileResponseKind {
         generation: u64,
         file_num: i32,
         error: String,
+    },
+    /// This file could not be saved, and the job goes on.
+    WriteSkipped {
+        id: i32,
+        generation: u64,
+        file_num: i32,
+        reason: String,
+    },
+    /// The drive refuses some names, and the files have got others. How many, and one of them.
+    WriteRenamed {
+        id: i32,
+        generation: u64,
+        names: (i32, String, String),
     },
     WriteCancelled {
         id: i32,
@@ -2016,11 +1827,24 @@ pub enum FS {
         id: i32,
         file_num: i32,
         files: Vec<CmReceiveFile>,
+        piece: Option<CmFileListPiece>,
         overwrite_detection: bool,
         total_size: u64,
+        /// See `TransferJob::age`.
+        age: u64,
         conn_id: i32,
         generation: u64,
     },
+    /// The next piece of the list of a write job.
+    WriteList {
+        id: i32,
+        files: Vec<CmReceiveFile>,
+        piece: Option<CmFileListPiece>,
+        conn_id: i32,
+        generation: u64,
+    },
+    /// Every second while there are write jobs, see `TransferJob::tick`.
+    WriteTick,
     CancelWrite {
         id: i32,
         conn_id: i32,
@@ -2088,6 +1912,8 @@ pub enum FS {
         include_hidden: bool,
         conn_id: i32,
         overwrite_detection: bool,
+        // The viewer takes the list in pieces.
+        pieces: Option<CmPieces>,
         generation: u64,
     },
     CancelRead {
@@ -2106,6 +1932,8 @@ pub enum FS {
         path: String,
         id: i32,
         include_hidden: bool,
+        // Only the first piece is wanted.
+        piece: bool,
         conn_id: i32,
         request_id: u64,
     },
@@ -2240,22 +2068,6 @@ fn validate_desktop_url_ipc_open_url(url: &str) -> ResultType<()> {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-#[derive(Debug, Serialize, Deserialize, Clone, Eq, PartialEq)]
-#[serde(tag = "t", deny_unknown_fields)]
-pub(crate) enum WhiteboardOwnerHandshake {
-    ServerProof { proof: String },
-    EndpointChallenge { challenge: String },
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-#[derive(Debug, Serialize, Deserialize, Clone, Eq, PartialEq)]
-#[serde(tag = "t", deny_unknown_fields)]
-pub(crate) enum WhiteboardHelperHandshake {
-    ServerChallenge { challenge: String },
-    EndpointProof { proof: String },
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(tag = "t", deny_unknown_fields)]
 pub(crate) enum WhiteboardIpcCommand {
@@ -2325,22 +2137,6 @@ pub enum Data {
         file_transfer_enabled: bool,
         privacy_mode: bool,
         cm_auth_token: String,
-    },
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    CmEndpointChallenge {
-        challenge: String,
-    },
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    CmEndpointProof {
-        proof: String,
-    },
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    CmServerChallenge {
-        challenge: String,
-    },
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    CmServerProof {
-        proof: String,
     },
     ChatMessage {
         text: String,
@@ -3518,95 +3314,36 @@ fn protected_service_ipc_result(listener_error: Option<String>) -> ResultType<()
     }
 }
 
+/// Whether the sender may use this endpoint, found out by `check` on a thread of its own, because
+/// logind can take its time. Nothing means that the sender is refused or that the time is over.
 #[cfg(target_os = "linux")]
-struct LinuxPasswordAuthorizationRequest {
-    coordinator: Arc<LinuxPasswordAdmissionCoordinator>,
-    operation_id: String,
-    value: SensitivePassword,
-    identity: PeerProcessIdentity,
-    reply: oneshot::Sender<ResultType<bool>>,
-}
-
-#[cfg(target_os = "linux")]
-enum LinuxServiceAuthorizationCompletion {
-    Service {
-        stream: Connection,
-        permit: OwnedSemaphorePermit,
-        postfix: String,
-        authorization: ResultType<()>,
-        deadline: std::time::Instant,
-    },
-    Password {
-        stream: Conn,
-        permit: OwnedSemaphorePermit,
-        identity: ResultType<PeerProcessIdentity>,
-        deadline: std::time::Instant,
-    },
-    PasswordAdmission {
-        reply: oneshot::Sender<ResultType<bool>>,
-        result: ResultType<bool>,
-    },
-}
-
-#[cfg(target_os = "linux")]
-enum LinuxServiceAuthorizationEvent {
-    Completed(Option<Result<LinuxServiceAuthorizationCompletion, tokio::task::JoinError>>),
-    PasswordRequest(Option<LinuxPasswordAuthorizationRequest>),
-}
-
-#[cfg(target_os = "linux")]
-impl LinuxServiceAuthorizationCompletion {
-    fn finish(
-        self,
-        transactions: &mut JoinSet<()>,
-        password_authorizations: &mpsc::Sender<LinuxPasswordAuthorizationRequest>,
-        stopping: bool,
-    ) {
-        match self {
-            Self::Service {
-                stream,
-                permit,
-                postfix,
-                authorization: Ok(()),
-                deadline,
-            }
-                if !stopping && std::time::Instant::now() < deadline => {
-                transactions.spawn(async move {
-                    let _permit = permit;
-                    handle_service_ipc_transaction(stream, &postfix, ()).await;
-                });
-            }
-            Self::Service {
-                authorization: Err(err),
-                ..
-            } => {
-                log::warn!("Rejected Linux service IPC peer: {err}");
-            }
-            Self::Password {
-                stream,
-                permit,
-                identity: Ok(identity),
-                deadline,
-            }
-                if !stopping && std::time::Instant::now() < deadline => {
-                transactions.spawn(handle_sensitive_linux_service_ipc_transaction(
-                    stream,
-                    identity,
-                    permit,
-                    password_authorizations.clone(),
-                    tokio::time::Instant::from_std(deadline),
-                ));
-            }
-            Self::Password { identity: Err(err), .. } => {
-                log::warn!("Rejected Linux service password IPC peer: {err}");
-            }
-            Self::PasswordAdmission { reply, result } => {
-                if let Err(result) = reply.send(result) {
-                    log::error!("Linux password authorization lost its retained transaction: {result:?}");
-                    crate::server::request_graceful_shutdown_after_authority_failure();
-                }
-            }
-            _ => {}
+async fn check_linux_service_peer<S: Send + 'static, T: Send + 'static>(
+    stream: S,
+    deadline: std::time::Instant,
+    check: impl FnOnce(&S, &mut hbb_common::platform::linux::LoginctlLookup<'_>) -> ResultType<T>
+        + Send
+        + 'static,
+) -> Option<(S, T)> {
+    let checked = tokio::task::spawn_blocking(move || -> ResultType<(S, T)> {
+        let shutdown = crate::server::shutdown_token();
+        let cancelled = || shutdown.is_cancelled();
+        let mut lookup =
+            hbb_common::platform::linux::LoginctlLookup::new(deadline, &cancelled);
+        lookup.check_pending()?;
+        let peer = check(&stream, &mut lookup)?;
+        lookup.check_pending()?;
+        Ok((stream, peer))
+    })
+    .await;
+    match checked {
+        Ok(Ok(checked)) => Some(checked),
+        Ok(Err(err)) => {
+            log::warn!("Rejected Linux service IPC peer: {err}");
+            None
+        }
+        Err(err) => {
+            log::error!("The check of a Linux service IPC peer failed: {err}");
+            None
         }
     }
 }
@@ -3701,65 +3438,11 @@ async fn run_service_ipc(postfix: &str, listeners: PreparedServiceIpc) -> Result
     let mut next_service_listener = 0;
     let mut transactions = JoinSet::new();
     let shutdown = crate::server::shutdown_token();
-    #[cfg(target_os = "linux")]
-    let mut authorization_workers = JoinSet::<LinuxServiceAuthorizationCompletion>::new();
-    #[cfg(target_os = "linux")]
-    let (password_authorizations, mut password_authorization_requests) =
-        mpsc::channel::<LinuxPasswordAuthorizationRequest>(SERVICE_PASSWORD_IPC_TRANSACTION_BUDGET);
     let mut listener_error = None;
     loop {
         tokio::select! {
             biased;
             _ = shutdown.cancelled() => break,
-            authorization_event = async {
-                #[cfg(target_os = "linux")]
-                {
-                    tokio::select! {
-                        biased;
-                        completed = authorization_workers.join_next(), if !authorization_workers.is_empty() => {
-                            LinuxServiceAuthorizationEvent::Completed(completed)
-                        }
-                        request = password_authorization_requests.recv() => {
-                            LinuxServiceAuthorizationEvent::PasswordRequest(request)
-                        }
-                    }
-                }
-                #[cfg(target_os = "macos")]
-                std::future::pending::<()>().await
-            } => {
-                #[cfg(target_os = "linux")]
-                match authorization_event {
-                    LinuxServiceAuthorizationEvent::Completed(Some(Ok(completed))) => {
-                        completed.finish(&mut transactions, &password_authorizations, false);
-                    }
-                    LinuxServiceAuthorizationEvent::Completed(Some(Err(err))) => {
-                        log::error!("Linux service authorization worker failed: {err}");
-                        crate::server::request_graceful_shutdown_after_authority_failure();
-                    }
-                    LinuxServiceAuthorizationEvent::PasswordRequest(Some(request)) => {
-                        let shutdown = shutdown.clone();
-                        authorization_workers.spawn_blocking(move || {
-                            let LinuxPasswordAuthorizationRequest {
-                                coordinator,
-                                operation_id,
-                                value,
-                                identity,
-                                reply,
-                            } = request;
-                            let cancelled = || shutdown.is_cancelled() || reply.is_closed();
-                            let result = authorize_and_admit_linux_password_request(
-                                &coordinator,
-                                &operation_id,
-                                value.as_str(),
-                                &identity,
-                                &cancelled,
-                            );
-                            LinuxServiceAuthorizationCompletion::PasswordAdmission { reply, result }
-                        });
-                    }
-                    _ => {}
-                }
-            }
             completed = transactions.join_next(), if !transactions.is_empty() => {
                 if let Some(Err(err)) = completed {
                     log::error!("protected _service IPC transaction failed: {err}");
@@ -3862,18 +3545,21 @@ async fn run_service_ipc(postfix: &str, listeners: PreparedServiceIpc) -> Result
                     };
                     #[cfg(target_os = "linux")]
                     {
-                        let shutdown = shutdown.clone();
                         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(SERVICE_IPC_REQUEST_TIMEOUT_MS);
-                        authorization_workers.spawn_blocking(move || {
-                            let cancelled = || shutdown.is_cancelled();
-                            let mut lookup = hbb_common::platform::linux::LoginctlLookup::new(deadline, &cancelled);
-                            let identity = lookup.check_pending().map_err(anyhow::Error::from)
-                                .and_then(|_| authenticate_linux_service_owned_password_requester(&stream, &mut lookup))
-                                .and_then(|identity| {
-                                    lookup.check_pending()?;
-                                    Ok(identity)
-                                });
-                            LinuxServiceAuthorizationCompletion::Password { stream, permit, identity, deadline }
+                        transactions.spawn(async move {
+                            let _permit = permit;
+                            if let Some((stream, identity)) = check_linux_service_peer(
+                                stream,
+                                deadline,
+                                authenticate_linux_service_owned_password_requester,
+                            )
+                            .await
+                            {
+                                handle_sensitive_linux_service_ipc_transaction(
+                                    stream, identity, deadline.into(),
+                                )
+                                .await;
+                            }
                         });
                     }
                     #[cfg(target_os = "macos")]
@@ -3925,21 +3611,25 @@ async fn run_service_ipc(postfix: &str, listeners: PreparedServiceIpc) -> Result
                     };
                     #[cfg(target_os = "linux")]
                     {
-                        let shutdown = shutdown.clone();
                         let postfix = postfix.to_owned();
                         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(SERVICE_IPC_REQUEST_TIMEOUT_MS);
-                        authorization_workers.spawn_blocking(move || {
-                            let cancelled = || shutdown.is_cancelled();
-                            let mut lookup = hbb_common::platform::linux::LoginctlLookup::new(deadline, &cancelled);
-                            let authorization = (|| {
-                                lookup.check_pending()?;
-                                if !ipc_auth::authorize_linux_service_connection(&stream, &postfix, &mut lookup) {
-                                    bail!("Linux service requester authority was not proved");
-                                }
-                                lookup.check_pending()?;
-                                Ok(())
-                            })();
-                            LinuxServiceAuthorizationCompletion::Service { stream, permit, postfix, authorization, deadline }
+                        transactions.spawn(async move {
+                            let _permit = permit;
+                            let endpoint = postfix.clone();
+                            if let Some((stream, ())) = check_linux_service_peer(
+                                stream,
+                                deadline,
+                                move |stream, lookup| {
+                                    if !ipc_auth::authorize_linux_service_connection(stream, &endpoint, lookup) {
+                                        bail!("the sender may not use the service");
+                                    }
+                                    Ok(())
+                                },
+                            )
+                            .await
+                            {
+                                handle_service_ipc_transaction(stream, &postfix, ()).await;
+                            }
                         });
                     }
                     #[cfg(target_os = "macos")]
@@ -3966,18 +3656,6 @@ async fn run_service_ipc(postfix: &str, listeners: PreparedServiceIpc) -> Result
     }
     #[cfg(target_os = "macos")]
     password_mutations().begin_shutdown();
-    #[cfg(target_os = "linux")]
-    {
-        linux_password_admissions().begin_shutdown();
-        password_authorization_requests.close();
-        while password_authorization_requests.try_recv().is_ok() {}
-        while let Some(result) = authorization_workers.join_next().await {
-            match result {
-                Ok(completed) => completed.finish(&mut transactions, &password_authorizations, true),
-                Err(err) => log::error!("Linux service authorization worker did not drain cleanly: {err}"),
-            }
-        }
-    }
     while let Some(result) = transactions.join_next().await {
         if let Err(err) = result {
             log::error!("protected _service IPC transaction did not drain cleanly: {err}");
@@ -3988,8 +3666,6 @@ async fn run_service_ipc(postfix: &str, listeners: PreparedServiceIpc) -> Result
         password_mutations().drain().await;
         password_mutations().clear_after_transactions_drain();
     }
-    #[cfg(target_os = "linux")]
-    linux_password_admissions().clear_after_transactions_drain();
     drop(listener_guard);
     protected_service_ipc_result(listener_error)
 }
@@ -3998,8 +3674,6 @@ async fn run_service_ipc(postfix: &str, listeners: PreparedServiceIpc) -> Result
 async fn handle_sensitive_linux_service_ipc_transaction(
     mut stream: Conn,
     identity: PeerProcessIdentity,
-    _permit: OwnedSemaphorePermit,
-    password_authorizations: mpsc::Sender<LinuxPasswordAuthorizationRequest>,
     request_deadline: tokio::time::Instant,
 ) {
     if tokio::time::Instant::now() >= request_deadline {
@@ -4026,13 +3700,7 @@ async fn handle_sensitive_linux_service_ipc_transaction(
             return;
         }
     };
-    let status = execute_linux_service_owned_unattended_password_request(
-        operation_id.to_string(),
-        value,
-        identity,
-        &password_authorizations,
-    )
-    .await;
+    let status = execute_linux_service_owned_unattended_password_request(value, identity).await;
     let response_deadline = tokio::time::Instant::now()
         + std::time::Duration::from_millis(SERVICE_IPC_REQUEST_TIMEOUT_MS);
     if let Err(err) =
@@ -5008,24 +4676,6 @@ fn current_process_allows_user_owned_permanent_password_write() -> bool {
     MainIpcAuthority::for_current_process().allows_main_channel_user_owned_password_write()
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-const CM_ENDPOINT_PROOF_CONTEXT: &[u8] = b"rustdesk.cm.endpoint-proof.v1";
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-const CM_SERVER_PROOF_CONTEXT: &[u8] = b"rustdesk.cm.server-proof.v1";
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-const CM_ENDPOINT_AUTH_TIMEOUT_MS: u64 = 1_000;
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-const WHITEBOARD_ENDPOINT_PROOF_CONTEXT: &[u8] = b"rustdesk.whiteboard.endpoint-proof.v1";
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-const WHITEBOARD_SERVER_PROOF_CONTEXT: &[u8] = b"rustdesk.whiteboard.server-proof.v1";
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-const WHITEBOARD_ENDPOINT_NAME_CONTEXT: &[u8] = b"rustdesk.whiteboard.endpoint-name.v1";
-
 #[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
 const WHITEBOARD_ENDPOINT_POSTFIX_PREFIX: &str = "_whiteboard_";
 
@@ -5042,235 +4692,22 @@ pub(crate) fn whiteboard_ipc_postfix_is_valid(postfix: &str) -> bool {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-const WHITEBOARD_PROCESS_ROLE: &str = "--whiteboard";
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn helper_endpoint_hmac_key(
-    helper_name: &str,
-    launch_token: &str,
-) -> ResultType<hbb_common::sodiumoxide::crypto::auth::hmacsha256::Key> {
-    if launch_token.is_empty() {
-        bail!("missing {helper_name} launch token");
-    }
-    let token = match crate::decode64(launch_token) {
-        Ok(token) => token,
-        Err(err) => bail!("invalid {helper_name} launch token: {err}"),
-    };
-    if token.len() != hbb_common::sodiumoxide::crypto::auth::hmacsha256::KEYBYTES {
-        bail!("invalid {helper_name} launch token length");
-    }
-    let mut key = [0u8; hbb_common::sodiumoxide::crypto::auth::hmacsha256::KEYBYTES];
-    key.copy_from_slice(&token);
-    Ok(hbb_common::sodiumoxide::crypto::auth::hmacsha256::Key(key))
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn helper_launch_proof_message(
-    helper_name: &str,
-    context: &[u8],
-    challenge: &str,
-) -> ResultType<Vec<u8>> {
-    if challenge.is_empty() {
-        bail!("missing {helper_name} endpoint challenge");
-    }
-    let mut message = Vec::with_capacity(context.len() + 1 + challenge.len());
-    message.extend_from_slice(context);
-    message.push(0);
-    message.extend_from_slice(challenge.as_bytes());
-    Ok(message)
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn helper_launch_proof_for_challenge(
-    helper_name: &str,
-    context: &[u8],
-    challenge: &str,
-    launch_token: &str,
-) -> ResultType<String> {
-    let key = helper_endpoint_hmac_key(helper_name, launch_token)?;
-    let message = helper_launch_proof_message(helper_name, context, challenge)?;
-    let proof = hbb_common::sodiumoxide::crypto::auth::hmacsha256::authenticate(&message, &key);
-    Ok(crate::encode64(proof.as_ref()))
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn verify_helper_launch_proof(
-    helper_name: &str,
-    context: &[u8],
-    challenge: &str,
-    proof: &str,
-    launch_token: &str,
-) -> ResultType<()> {
-    let key = helper_endpoint_hmac_key(helper_name, launch_token)?;
-    let message = helper_launch_proof_message(helper_name, context, challenge)?;
-    let proof = match crate::decode64(proof) {
-        Ok(proof) => proof,
-        Err(err) => bail!("invalid {helper_name} endpoint proof: {err}"),
-    };
-    let Some(proof) = hbb_common::sodiumoxide::crypto::auth::hmacsha256::Tag::from_slice(&proof)
-    else {
-        bail!("invalid {helper_name} endpoint proof length");
-    };
-    if !hbb_common::sodiumoxide::crypto::auth::hmacsha256::verify(&proof, &message, &key) {
-        bail!("{helper_name} endpoint proof rejected");
-    }
-    Ok(())
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn cm_role_bound_challenge(role: &str, challenge: &str) -> ResultType<String> {
-    if !matches!(role, "--cm" | "--cm-no-ui") {
-        bail!("invalid connection-manager role");
-    }
-    if challenge.is_empty() {
-        bail!("missing connection-manager endpoint challenge");
-    }
-    Ok(format!("{role}\0{challenge}"))
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn cm_launch_proof_for_challenge(
-    context: &[u8],
-    challenge: &str,
-    launch_token: &str,
-    role: &str,
-) -> ResultType<String> {
-    let challenge = cm_role_bound_challenge(role, challenge)?;
-    helper_launch_proof_for_challenge("connection-manager", context, &challenge, launch_token)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn verify_cm_launch_proof(
-    context: &[u8],
-    challenge: &str,
-    proof: &str,
-    launch_token: &str,
-    role: &str,
-) -> ResultType<()> {
-    let challenge = cm_role_bound_challenge(role, challenge)?;
-    verify_helper_launch_proof(
-        "connection-manager",
-        context,
-        &challenge,
-        proof,
-        launch_token,
+/// A new name for the endpoint of a whiteboard. Nobody can take it before the whiteboard does.
+pub(crate) fn new_whiteboard_endpoint_postfix() -> String {
+    format!(
+        "{WHITEBOARD_ENDPOINT_POSTFIX_PREFIX}{:032x}",
+        hbb_common::rand::random::<u128>()
     )
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-pub(crate) fn cm_endpoint_proof_for_challenge(
-    challenge: &str,
-    launch_token: &str,
-    role: &str,
-) -> ResultType<String> {
-    cm_launch_proof_for_challenge(CM_ENDPOINT_PROOF_CONTEXT, challenge, launch_token, role)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-pub(crate) fn verify_cm_endpoint_proof(
-    challenge: &str,
-    proof: &str,
-    launch_token: &str,
-    role: &str,
-) -> ResultType<()> {
-    verify_cm_launch_proof(
-        CM_ENDPOINT_PROOF_CONTEXT,
-        challenge,
-        proof,
-        launch_token,
-        role,
-    )
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn cm_server_proof_for_challenge(
-    challenge: &str,
-    launch_token: &str,
-    role: &str,
-) -> ResultType<String> {
-    cm_launch_proof_for_challenge(CM_SERVER_PROOF_CONTEXT, challenge, launch_token, role)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn verify_cm_server_proof(
-    challenge: &str,
-    proof: &str,
-    launch_token: &str,
-    role: &str,
-) -> ResultType<()> {
-    verify_cm_launch_proof(
-        CM_SERVER_PROOF_CONTEXT,
-        challenge,
-        proof,
-        launch_token,
-        role,
-    )
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn whiteboard_endpoint_name_suffix(launch_token: &str) -> ResultType<String> {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let key = helper_endpoint_hmac_key("whiteboard", launch_token)?;
-    let tag = hbb_common::sodiumoxide::crypto::auth::hmacsha256::authenticate(
-        WHITEBOARD_ENDPOINT_NAME_CONTEXT,
-        &key,
-    );
-    let mut out = String::with_capacity(32);
-    for byte in tag.as_ref().iter().take(16) {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    Ok(out)
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn whiteboard_role_bound_challenge(role: &str, challenge: &str) -> ResultType<String> {
-    if role != WHITEBOARD_PROCESS_ROLE {
-        bail!("invalid whiteboard role");
-    }
-    if challenge.is_empty() {
-        bail!("missing whiteboard endpoint challenge");
-    }
-    Ok(format!("{WHITEBOARD_PROCESS_ROLE}\0{challenge}"))
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn whiteboard_launch_proof_for_challenge(
-    context: &[u8],
-    challenge: &str,
-    launch_token: &str,
-    role: &str,
-) -> ResultType<String> {
-    let challenge = whiteboard_role_bound_challenge(role, challenge)?;
-    helper_launch_proof_for_challenge("whiteboard", context, &challenge, launch_token)
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn verify_whiteboard_launch_proof(
-    context: &[u8],
-    challenge: &str,
-    proof: &str,
-    launch_token: &str,
-    role: &str,
-) -> ResultType<()> {
-    let challenge = whiteboard_role_bound_challenge(role, challenge)?;
-    verify_helper_launch_proof("whiteboard", context, &challenge, proof, launch_token)
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) fn whiteboard_endpoint_postfix(launch_token: &str) -> ResultType<String> {
-    Ok(format!(
-        "{}{}",
-        WHITEBOARD_ENDPOINT_POSTFIX_PREFIX,
-        whiteboard_endpoint_name_suffix(launch_token)?
-    ))
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn whiteboard_endpoint_postfix_from_env() -> ResultType<String> {
-    let launch_token = std::env::var(crate::common::WHITEBOARD_LAUNCH_TOKEN_ENV)
-        .map_err(|err| hbb_common::anyhow::anyhow!("missing whiteboard launch token: {err}"))?;
-    whiteboard_endpoint_postfix(&launch_token)
+    let postfix = std::env::var(crate::common::WHITEBOARD_ENDPOINT_ENV)
+        .map_err(|err| hbb_common::anyhow::anyhow!("missing whiteboard endpoint: {err}"))?;
+    if !whiteboard_ipc_postfix_is_valid(&postfix) {
+        bail!("invalid whiteboard endpoint");
+    }
+    Ok(postfix)
 }
 
 #[cfg(target_os = "linux")]
@@ -5298,286 +4735,15 @@ impl LinuxWhiteboardListener {
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) fn whiteboard_endpoint_proof_for_challenge(
-    challenge: &str,
-    launch_token: &str,
-    role: &str,
-) -> ResultType<String> {
-    whiteboard_launch_proof_for_challenge(
-        WHITEBOARD_ENDPOINT_PROOF_CONTEXT,
-        challenge,
-        launch_token,
-        role,
-    )
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) fn verify_whiteboard_endpoint_proof(
-    challenge: &str,
-    proof: &str,
-    launch_token: &str,
-    role: &str,
-) -> ResultType<()> {
-    verify_whiteboard_launch_proof(
-        WHITEBOARD_ENDPOINT_PROOF_CONTEXT,
-        challenge,
-        proof,
-        launch_token,
-        role,
-    )
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn whiteboard_server_proof_for_challenge(
-    challenge: &str,
-    launch_token: &str,
-    role: &str,
-) -> ResultType<String> {
-    whiteboard_launch_proof_for_challenge(
-        WHITEBOARD_SERVER_PROOF_CONTEXT,
-        challenge,
-        launch_token,
-        role,
-    )
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn verify_whiteboard_server_proof(
-    challenge: &str,
-    proof: &str,
-    launch_token: &str,
-    role: &str,
-) -> ResultType<()> {
-    verify_whiteboard_launch_proof(
-        WHITEBOARD_SERVER_PROOF_CONTEXT,
-        challenge,
-        proof,
-        launch_token,
-        role,
-    )
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn current_whiteboard_process_role() -> ResultType<String> {
-    let mut args = std::env::args();
-    let _executable = args.next();
-    let role = args
-        .next()
-        .ok_or_else(|| hbb_common::anyhow::anyhow!("whiteboard process role is unavailable"))?;
-    if args.next().is_some() || role != WHITEBOARD_PROCESS_ROLE {
-        bail!("invalid whiteboard process role");
-    }
-    Ok(role)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-pub(crate) async fn authenticate_cm_endpoint_launch_proof<T>(
-    stream: &mut ConnectionTmpl<T>,
-    launch_token: &str,
-    expected_role: &str,
-) -> ResultType<()>
-where
-    T: AsyncRead + AsyncWrite + std::marker::Unpin,
-{
-    match stream.next_timeout(CM_ENDPOINT_AUTH_TIMEOUT_MS).await? {
-        Some(Data::CmServerChallenge { challenge }) => {
-            let proof = cm_server_proof_for_challenge(&challenge, launch_token, expected_role)?;
-            stream
-                .send_json_timeout(&Data::CmServerProof { proof }, CM_ENDPOINT_AUTH_TIMEOUT_MS)
-                .await?;
-        }
-        _ => bail!("connection-manager server launch challenge missing"),
-    }
-
-    let challenge = crate::encode64(hbb_common::rand::random::<[u8; 32]>());
-    stream
-        .send_json_timeout(
-            &Data::CmEndpointChallenge {
-                challenge: challenge.clone(),
-            },
-            CM_ENDPOINT_AUTH_TIMEOUT_MS,
-        )
-        .await?;
-    match stream.next_timeout(CM_ENDPOINT_AUTH_TIMEOUT_MS).await? {
-        Some(Data::CmEndpointProof { proof }) => {
-            verify_cm_endpoint_proof(&challenge, &proof, launch_token, expected_role)
-        }
-        _ => bail!("connection-manager endpoint did not prove launch authority"),
-    }
-}
-
 #[cfg(target_os = "windows")]
 pub(crate) async fn connect_authenticated_windows_cm(
     ms_timeout: u64,
     expected_arg: &str,
-    launch_token: &str,
     expected_identity: ipc_auth::WindowsProcessIdentityKey,
 ) -> ResultType<ConnectionTmpl<ConnClient>> {
-    let mut stream = connect(ms_timeout, "_cm").await?;
+    let stream = connect(ms_timeout, "_cm").await?;
     authenticate_windows_cm_endpoint(&stream, expected_arg, expected_identity)?;
-    authenticate_cm_endpoint_launch_proof(&mut stream, launch_token, expected_arg).await?;
     Ok(stream)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn current_cm_process_role() -> ResultType<String> {
-    let mut args = std::env::args();
-    let _executable = args.next();
-    let role = args
-        .next()
-        .ok_or_else(|| hbb_common::anyhow::anyhow!("connection-manager role is unavailable"))?;
-    if args.next().is_some() || !matches!(role.as_str(), "--cm" | "--cm-no-ui") {
-        bail!("invalid connection-manager process role");
-    }
-    Ok(role)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-pub(crate) async fn answer_cm_endpoint_challenge<T>(
-    stream: &mut ConnectionTmpl<T>,
-) -> ResultType<()>
-where
-    T: AsyncRead + AsyncWrite + std::marker::Unpin,
-{
-    let launch_token = match std::env::var(crate::common::CM_LAUNCH_TOKEN_ENV) {
-        Ok(token) => token,
-        Err(err) => bail!("missing connection-manager launch token: {err}"),
-    };
-    let role = current_cm_process_role()?;
-    let server_challenge = crate::encode64(hbb_common::rand::random::<[u8; 32]>());
-    stream
-        .send_json_timeout(
-            &Data::CmServerChallenge {
-                challenge: server_challenge.clone(),
-            },
-            CM_ENDPOINT_AUTH_TIMEOUT_MS,
-        )
-        .await?;
-    match stream.next_timeout(CM_ENDPOINT_AUTH_TIMEOUT_MS).await? {
-        Some(Data::CmServerProof { proof }) => {
-            verify_cm_server_proof(&server_challenge, &proof, &launch_token, &role)?;
-        }
-        _ => bail!("connection-manager server launch proof missing"),
-    }
-
-    match stream.next_timeout(CM_ENDPOINT_AUTH_TIMEOUT_MS).await? {
-        Some(Data::CmEndpointChallenge { challenge }) => {
-            let proof = cm_endpoint_proof_for_challenge(&challenge, &launch_token, &role)?;
-            stream
-                .send_json_timeout(
-                    &Data::CmEndpointProof { proof },
-                    CM_ENDPOINT_AUTH_TIMEOUT_MS,
-                )
-                .await
-        }
-        _ => bail!("connection-manager endpoint challenge missing"),
-    }
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) async fn authenticate_whiteboard_endpoint_launch_proof<T>(
-    stream: &mut ConnectionTmpl<T>,
-    launch_token: &str,
-) -> ResultType<()>
-where
-    T: AsyncRead + AsyncWrite + std::marker::Unpin,
-{
-    match stream
-        .next_whiteboard_helper_handshake_timeout(WHITEBOARD_IPC_IO_TIMEOUT_MS)
-        .await?
-    {
-        WhiteboardHelperHandshake::ServerChallenge { challenge } => {
-            let proof = whiteboard_server_proof_for_challenge(
-                &challenge,
-                launch_token,
-                WHITEBOARD_PROCESS_ROLE,
-            )?;
-            stream
-                .send_whiteboard_owner_handshake_timeout(
-                    &WhiteboardOwnerHandshake::ServerProof { proof },
-                    WHITEBOARD_IPC_IO_TIMEOUT_MS,
-                )
-                .await?;
-        }
-        WhiteboardHelperHandshake::EndpointProof { .. } => {
-            bail!("whiteboard server launch challenge missing")
-        }
-    }
-
-    let challenge = crate::encode64(hbb_common::rand::random::<[u8; 32]>());
-    stream
-        .send_whiteboard_owner_handshake_timeout(
-            &WhiteboardOwnerHandshake::EndpointChallenge {
-                challenge: challenge.clone(),
-            },
-            WHITEBOARD_IPC_IO_TIMEOUT_MS,
-        )
-        .await?;
-    match stream
-        .next_whiteboard_helper_handshake_timeout(WHITEBOARD_IPC_IO_TIMEOUT_MS)
-        .await?
-    {
-        WhiteboardHelperHandshake::EndpointProof { proof } => verify_whiteboard_endpoint_proof(
-            &challenge,
-            &proof,
-            launch_token,
-            WHITEBOARD_PROCESS_ROLE,
-        ),
-        WhiteboardHelperHandshake::ServerChallenge { .. } => {
-            bail!("whiteboard endpoint did not prove launch authority")
-        }
-    }
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) async fn answer_whiteboard_endpoint_challenge<T>(
-    stream: &mut ConnectionTmpl<T>,
-) -> ResultType<()>
-where
-    T: AsyncRead + AsyncWrite + std::marker::Unpin,
-{
-    let launch_token = std::env::var(crate::common::WHITEBOARD_LAUNCH_TOKEN_ENV)
-        .map_err(|err| hbb_common::anyhow::anyhow!("missing whiteboard launch token: {err}"))?;
-    let role = current_whiteboard_process_role()?;
-    let server_challenge = crate::encode64(hbb_common::rand::random::<[u8; 32]>());
-    stream
-        .send_whiteboard_helper_handshake_timeout(
-            &WhiteboardHelperHandshake::ServerChallenge {
-                challenge: server_challenge.clone(),
-            },
-            WHITEBOARD_IPC_IO_TIMEOUT_MS,
-        )
-        .await?;
-    match stream
-        .next_whiteboard_owner_handshake_timeout(WHITEBOARD_IPC_IO_TIMEOUT_MS)
-        .await?
-    {
-        WhiteboardOwnerHandshake::ServerProof { proof } => {
-            verify_whiteboard_server_proof(&server_challenge, &proof, &launch_token, &role)?;
-        }
-        WhiteboardOwnerHandshake::EndpointChallenge { .. } => {
-            bail!("whiteboard server launch proof missing")
-        }
-    }
-
-    match stream
-        .next_whiteboard_owner_handshake_timeout(WHITEBOARD_IPC_IO_TIMEOUT_MS)
-        .await?
-    {
-        WhiteboardOwnerHandshake::EndpointChallenge { challenge } => {
-            let proof = whiteboard_endpoint_proof_for_challenge(&challenge, &launch_token, &role)?;
-            stream
-                .send_whiteboard_helper_handshake_timeout(
-                    &WhiteboardHelperHandshake::EndpointProof { proof },
-                    WHITEBOARD_IPC_IO_TIMEOUT_MS,
-                )
-                .await
-        }
-        WhiteboardOwnerHandshake::ServerProof { .. } => {
-            bail!("whiteboard endpoint challenge missing")
-        }
-    }
 }
 
 #[cfg(target_os = "linux")]
@@ -5762,16 +4928,10 @@ fn linux_pkcheck_authorizes_service_action(
 }
 
 #[cfg(target_os = "linux")]
-fn authorize_and_admit_linux_password_request(
-    coordinator: &LinuxPasswordAdmissionCoordinator,
-    operation_id: &str,
-    value: &str,
+fn authorize_linux_password_request(
     identity: &PeerProcessIdentity,
     cancelled: &dyn Fn() -> bool,
 ) -> ResultType<bool> {
-    if cancelled() {
-        return Ok(false);
-    }
     if !linux_pkcheck_authorizes_service_action(
         identity,
         LinuxServiceAction::SetUnattendedPassword,
@@ -5783,126 +4943,12 @@ fn authorize_and_admit_linux_password_request(
         std::time::Instant::now() + std::time::Duration::from_millis(SERVICE_IPC_REQUEST_TIMEOUT_MS),
         cancelled,
     );
-    lookup.check_pending()?;
     if !linux_service_owned_password_requester_is_live(identity, &mut lookup) {
         log::warn!("Rejected service-owned unattended password change: requester changed after pkcheck authorization");
         return Ok(false);
     }
-    LinuxServiceOwnedPasswordAdmission {
-        requester: identity.clone(),
-    }
-    .admit_commit(coordinator, operation_id, value, &mut lookup)
-}
-
-#[cfg(target_os = "linux")]
-impl LinuxServiceOwnedPasswordAdmission {
-    fn admit_commit(
-        self,
-        coordinator: &LinuxPasswordAdmissionCoordinator,
-        operation_id: &str,
-        value: &str,
-        lookup: &mut hbb_common::platform::linux::LoginctlLookup<'_>,
-    ) -> ResultType<bool> {
-        if !password_mutation_id_is_valid(operation_id)
-            || !service_owned_password_value_is_valid("Linux", value)
-            || !linux_service_owned_password_requester_is_live(&self.requester, lookup)
-        {
-            return Ok(false);
-        }
-        Ok(coordinator.admit_authorized(&self, operation_id, value, lookup)?)
-    }
-}
-
-#[cfg(target_os = "linux")]
-async fn execute_linux_service_owned_password_operation<Commit, CommitFuture>(
-    coordinator: &Arc<LinuxPasswordAdmissionCoordinator>,
-    operation_id: &str,
-    value: &str,
-    identity: &PeerProcessIdentity,
-    password_authorizations: &mpsc::Sender<LinuxPasswordAuthorizationRequest>,
-    mut commit: Commit,
-) -> ResultType<IpcMutationResult>
-where
-    Commit: FnMut() -> CommitFuture,
-    CommitFuture: std::future::Future<Output = ResultType<IpcMutationResult>>,
-{
-    let kind = PasswordMutationKind::ServiceOwned;
-    let caller = LinuxPasswordCaller::from(identity);
-    let shutdown = crate::server::shutdown_token();
-    loop {
-        let changed = coordinator.changed.notified();
-        match coordinator.begin(operation_id, kind, value, &caller) {
-            LinuxPasswordAdmissionDecision::Authorize => {
-                let (reply, result) = oneshot::channel();
-                let request = LinuxPasswordAuthorizationRequest {
-                    coordinator: coordinator.clone(),
-                    operation_id: operation_id.to_owned(),
-                    value: SensitivePassword::new(value.to_owned()),
-                    identity: identity.clone(),
-                    reply,
-                };
-                let admitted = if password_authorizations.send(request).await.is_ok() {
-                    match result.await {
-                        Ok(Ok(admitted)) => admitted,
-                        Ok(Err(err)) => {
-                            log::warn!("Linux password authorization refused: {err}");
-                            false
-                        }
-                        Err(err) => {
-                            log::warn!("Linux password authorization owner stopped: {err}");
-                            false
-                        }
-                    }
-                } else {
-                    log::warn!("Linux password authorization queue closed before admission");
-                    false
-                };
-                if !admitted {
-                    if !coordinator.cancel_authorization(operation_id, value, &caller) {
-                        bail!("Linux password denial could not cancel its authorization claim");
-                    }
-                    return Ok(IpcMutationResult::Rejected);
-                }
-            }
-            LinuxPasswordAdmissionDecision::Wait => {
-                tokio::select! {
-                    _ = changed => {}
-                    _ = shutdown.cancelled() => {
-                        bail!("Linux password authorization stopped during service shutdown")
-                    }
-                }
-                continue;
-            }
-            LinuxPasswordAdmissionDecision::Recover => {}
-            LinuxPasswordAdmissionDecision::Complete(result) => return Ok(result),
-            LinuxPasswordAdmissionDecision::Rejected => return Ok(IpcMutationResult::Rejected),
-            LinuxPasswordAdmissionDecision::ShuttingDown => {
-                bail!("Linux password admission is shutting down")
-            }
-        }
-
-        // Persistence and replica convergence form one service-owned transaction.
-        // Already admitted requests wait here without cancelling on requester exit.
-        let committed = match coordinator.commit_slot.acquire().await {
-            Ok(_permit) => commit().await,
-            Err(err) => Err(anyhow::anyhow!(
-                "Linux password commit owner is unavailable: {err}"
-            )),
-        };
-        let result = match committed {
-            Ok(result) => result,
-            Err(err) => {
-                if !coordinator.release_failed_commit(operation_id, &caller) {
-                    bail!("Linux password commit ownership changed after a commit failure");
-                }
-                return Err(err);
-            }
-        };
-        if !coordinator.complete(operation_id, &caller, result) {
-            bail!("Linux admitted password operation could not record its terminal result");
-        }
-        return Ok(result);
-    }
+    lookup.check_pending()?;
+    Ok(true)
 }
 
 #[cfg(target_os = "linux")]
@@ -6013,47 +5059,36 @@ fn validate_unattended_password_value(password: &SensitivePassword) -> ResultTyp
 
 #[cfg(target_os = "linux")]
 async fn execute_linux_service_owned_unattended_password_request(
-    operation_id: String,
     value: SensitivePassword,
     identity: PeerProcessIdentity,
-    password_authorizations: &mpsc::Sender<LinuxPasswordAuthorizationRequest>,
 ) -> PasswordMutationStatus {
-    if !password_mutation_id_is_valid(&operation_id)
-        || !service_owned_password_value_is_valid("Linux", value.as_str())
-    {
-        log::warn!("Rejected service-owned unattended password change");
-        return PasswordMutationStatus::Complete(IpcMutationResult::Rejected);
-    }
-    let mut commit_value = Some(value.clone());
-    let result = match execute_linux_service_owned_password_operation(
-        linux_password_admissions(),
-        &operation_id,
-        value.as_str(),
-        &identity,
-        password_authorizations,
-        || {
-            let value = commit_value.take();
-            async move {
-                let value = value.ok_or_else(|| {
-                    hbb_common::anyhow::anyhow!(
-                        "Linux password operation attempted more than one commit"
-                    )
-                })?;
-                commit_service_owned_unattended_password_change(value).await
-            }
-        },
-    )
-    .await
-    {
+    /// One change after the other: what is stored last is also what the server child uses.
+    static CHANGE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    let change = async {
+        if !service_owned_password_value_is_valid("Linux", value.as_str()) {
+            log::warn!("Rejected service-owned unattended password change");
+            return Ok(IpcMutationResult::Rejected);
+        }
+        let shutdown = crate::server::shutdown_token();
+        let authorized = tokio::task::spawn_blocking(move || {
+            authorize_linux_password_request(&identity, &|| shutdown.is_cancelled())
+        })
+        .await??;
+        if !authorized {
+            return Ok(IpcMutationResult::Rejected);
+        }
+        // From here on the change is finished, also when its sender has gone.
+        let _turn = CHANGE.lock().await;
+        commit_service_owned_unattended_password_change(value).await
+    };
+    match change.await {
         Ok(result) => PasswordMutationStatus::Complete(result),
         Err(err) => {
-            log::warn!(
-                "Linux service-owned password operation remains unresolved after transport failure: {err}"
-            );
-            PasswordMutationStatus::Pending
+            log::error!("The unattended password could not be changed: {err}");
+            PasswordMutationStatus::Complete(IpcMutationResult::InternalFailure)
         }
-    };
-    result
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -7709,36 +6744,6 @@ where
             );
         }
         Ok(Some(frame))
-    }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    pub(crate) async fn send_whiteboard_owner_handshake_timeout(
-        &mut self,
-        message: &WhiteboardOwnerHandshake,
-        ms_timeout: u64,
-    ) -> ResultType<()> {
-        self.send_json_timeout(message, ms_timeout).await
-    }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    pub(crate) async fn next_whiteboard_owner_handshake_timeout(
-        &mut self,
-        ms_timeout: u64,
-    ) -> ResultType<WhiteboardOwnerHandshake> {
-        Ok(timeout(ms_timeout, self.next_json_strict()).await??)
-    }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    pub(crate) async fn send_whiteboard_helper_handshake_timeout(
-        &mut self,
-        message: &WhiteboardHelperHandshake,
-        ms_timeout: u64,
-    ) -> ResultType<()> {
-        self.send_json_timeout(message, ms_timeout).await
-    }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    pub(crate) async fn next_whiteboard_helper_handshake_timeout(
-        &mut self,
-        ms_timeout: u64,
-    ) -> ResultType<WhiteboardHelperHandshake> {
-        Ok(timeout(ms_timeout, self.next_json_strict()).await??)
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub(crate) async fn send_whiteboard_command_timeout(
@@ -10721,44 +9726,6 @@ mod test {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[tokio::test(flavor = "current_thread")]
     async fn whiteboard_channel_uses_closed_directional_bounded_protocols() {
-        let owner_proof = WhiteboardOwnerHandshake::ServerProof {
-            proof: "owner-proof".to_owned(),
-        };
-        let encoded_owner = serde_json::to_vec(&owner_proof).unwrap();
-        assert_eq!(
-            encoded_owner,
-            br#"{"t":"ServerProof","proof":"owner-proof"}"#
-        );
-        assert_eq!(
-            serde_json::from_slice::<WhiteboardOwnerHandshake>(&encoded_owner).unwrap(),
-            owner_proof
-        );
-        assert!(
-            serde_json::from_slice::<WhiteboardHelperHandshake>(&encoded_owner).is_err()
-        );
-        assert!(
-            serde_json::from_slice::<WhiteboardOwnerHandshake>(
-                br#"{"t":"ServerProof","proof":"owner-proof","extra":true}"#
-            )
-            .is_err()
-        );
-
-        let helper_challenge = WhiteboardHelperHandshake::ServerChallenge {
-            challenge: "helper-challenge".to_owned(),
-        };
-        let encoded_helper = serde_json::to_vec(&helper_challenge).unwrap();
-        assert_eq!(
-            encoded_helper,
-            br#"{"t":"ServerChallenge","challenge":"helper-challenge"}"#
-        );
-        assert_eq!(
-            serde_json::from_slice::<WhiteboardHelperHandshake>(&encoded_helper).unwrap(),
-            helper_challenge
-        );
-        assert!(
-            serde_json::from_slice::<WhiteboardOwnerHandshake>(&encoded_helper).is_err()
-        );
-
         let command = WhiteboardIpcCommand::Bind {
             conn_id: 7,
             token: "token".to_owned(),
@@ -10769,24 +9736,12 @@ mod test {
             br#"{"t":"Bind","conn_id":7,"token":"token"}"#
         );
         assert!(
-            serde_json::from_slice::<WhiteboardOwnerHandshake>(&encoded_command).is_err()
-        );
-        assert!(
-            serde_json::from_slice::<WhiteboardHelperHandshake>(&encoded_command).is_err()
-        );
-        assert!(
             serde_json::from_slice::<WhiteboardIpcCommand>(
                 br#"{"t":"Bind","conn_id":7,"token":"token","extra":true}"#
             )
             .is_err()
         );
         let cross_purpose = serde_json::to_vec(&Data::Close).unwrap();
-        assert!(
-            serde_json::from_slice::<WhiteboardOwnerHandshake>(&cross_purpose).is_err()
-        );
-        assert!(
-            serde_json::from_slice::<WhiteboardHelperHandshake>(&cross_purpose).is_err()
-        );
         assert!(serde_json::from_slice::<WhiteboardIpcCommand>(&cross_purpose).is_err());
 
         let (owner_end, helper_end) = tokio::io::duplex(WHITEBOARD_IPC_MAX_FRAME_BYTES * 2);
@@ -10795,34 +9750,6 @@ mod test {
         assert_eq!(
             owner.inner.decoder().max_packet_length(),
             WHITEBOARD_IPC_MAX_FRAME_BYTES
-        );
-        helper
-            .send_whiteboard_helper_handshake_timeout(
-                &helper_challenge,
-                WHITEBOARD_IPC_IO_TIMEOUT_MS,
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            owner
-                .next_whiteboard_helper_handshake_timeout(WHITEBOARD_IPC_IO_TIMEOUT_MS)
-                .await
-                .unwrap(),
-            helper_challenge
-        );
-        owner
-            .send_whiteboard_owner_handshake_timeout(
-                &owner_proof,
-                WHITEBOARD_IPC_IO_TIMEOUT_MS,
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            helper
-                .next_whiteboard_owner_handshake_timeout(WHITEBOARD_IPC_IO_TIMEOUT_MS)
-                .await
-                .unwrap(),
-            owner_proof
         );
         owner
             .send_whiteboard_command_timeout(&command, WHITEBOARD_IPC_IO_TIMEOUT_MS)
@@ -11625,339 +10552,6 @@ mod test {
         drain.await.unwrap();
     }
 
-    #[cfg(target_os = "linux")]
-    fn linux_password_admission_for_test(
-        caller: &LinuxPasswordCaller,
-    ) -> LinuxServiceOwnedPasswordAdmission {
-        LinuxServiceOwnedPasswordAdmission {
-            requester: PeerProcessIdentity::for_test(
-                caller.pid,
-                caller.uid,
-                caller.start_time.clone(),
-                vec!["rustdesk".to_owned()],
-            ),
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    fn admit_linux_password_for_test(
-        coordinator: &LinuxPasswordAdmissionCoordinator,
-        admission: &LinuxServiceOwnedPasswordAdmission,
-        operation_id: &str,
-        value: &str,
-    ) -> bool {
-        let lookup = hbb_common::platform::linux::LoginctlLookup::new(
-            std::time::Instant::now() + std::time::Duration::from_secs(1),
-            &|| false,
-        );
-        coordinator
-            .admit_authorized(admission, operation_id, value, &lookup)
-            .unwrap()
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_password_admission_shutdown_refuses_outstanding_authorization() {
-        let coordinator = LinuxPasswordAdmissionCoordinator::new();
-        let operation_id = hbb_common::uuid::Uuid::new_v4().to_string();
-        let caller = LinuxPasswordCaller {
-            pid: 100,
-            uid: 1000,
-            start_time: "10".to_owned(),
-        };
-        assert_eq!(
-            coordinator.begin(&operation_id, PasswordMutationKind::ServiceOwned, "secret", &caller),
-            LinuxPasswordAdmissionDecision::Authorize,
-        );
-        coordinator.begin_shutdown();
-        let admission = linux_password_admission_for_test(&caller);
-        assert!(!admit_linux_password_for_test(&coordinator, &admission, &operation_id, "secret"));
-        assert!(coordinator.cancel_authorization(&operation_id, "secret", &caller));
-        coordinator.clear_after_transactions_drain();
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_password_admission_rechecks_lookup_deadline_after_waiting_for_lock() {
-        let coordinator = Arc::new(LinuxPasswordAdmissionCoordinator::new());
-        let operation_id = hbb_common::uuid::Uuid::new_v4().to_string();
-        let caller = LinuxPasswordCaller {
-            pid: 100,
-            uid: 1000,
-            start_time: "10".to_owned(),
-        };
-        assert_eq!(
-            coordinator.begin(&operation_id, PasswordMutationKind::ServiceOwned, "secret", &caller),
-            LinuxPasswordAdmissionDecision::Authorize,
-        );
-        let owner = Arc::clone(&coordinator);
-        let worker_id = operation_id.clone();
-        let admission = linux_password_admission_for_test(&caller);
-        let (ready, started) = std::sync::mpsc::channel();
-        let result = std::thread::scope(|scope| {
-            let locked = coordinator.ledger.lock().unwrap();
-            let worker = scope.spawn(move || {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-                let lookup = hbb_common::platform::linux::LoginctlLookup::new(deadline, &|| false);
-                lookup.check_pending().unwrap();
-                ready.send(deadline).unwrap();
-                owner.admit_authorized(&admission, &worker_id, "secret", &lookup)
-            });
-            let deadline = started.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
-            std::thread::sleep(deadline.saturating_duration_since(std::time::Instant::now()));
-            drop(locked);
-            worker.join().unwrap()
-        });
-        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
-        assert!(coordinator.cancel_authorization(&operation_id, "secret", &caller));
-        coordinator.clear_after_transactions_drain();
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_admitted_replay_after_lost_response_uses_terminal_result() {
-        let coordinator = LinuxPasswordAdmissionCoordinator::new();
-        let operation_id = hbb_common::uuid::Uuid::new_v4().to_string();
-        let caller = LinuxPasswordCaller {
-            pid: 100,
-            uid: 1000,
-            start_time: "10".to_owned(),
-        };
-        assert_eq!(
-            coordinator.begin(
-                &operation_id,
-                PasswordMutationKind::ServiceOwned,
-                "new-password",
-                &caller,
-            ),
-            LinuxPasswordAdmissionDecision::Authorize
-        );
-        let admission = linux_password_admission_for_test(&caller);
-        assert!(admit_linux_password_for_test(&coordinator, &admission, &operation_id, "new-password"));
-        assert!(coordinator.complete(&operation_id, &caller, IpcMutationResult::Applied));
-        assert_eq!(
-            coordinator.begin(
-                &operation_id,
-                PasswordMutationKind::ServiceOwned,
-                "new-password",
-                &caller,
-            ),
-            LinuxPasswordAdmissionDecision::Complete(IpcMutationResult::Applied)
-        );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_password_admission_denials_do_not_consume_replay_capacity() {
-        let coordinator = LinuxPasswordAdmissionCoordinator::new();
-        let caller = LinuxPasswordCaller {
-            pid: 100,
-            uid: 1000,
-            start_time: "10".to_owned(),
-        };
-        for index in 0..=PASSWORD_MUTATION_RESULT_BUDGET {
-            let operation_id = hbb_common::uuid::Uuid::from_u128(index as u128 + 1).to_string();
-            assert_eq!(
-                coordinator.begin(
-                    &operation_id,
-                    PasswordMutationKind::ServiceOwned,
-                    "secret",
-                    &caller,
-                ),
-                LinuxPasswordAdmissionDecision::Authorize
-            );
-            assert!(coordinator.cancel_authorization(&operation_id, "secret", &caller));
-        }
-        assert!(coordinator.ledger.lock().unwrap().entries.is_empty());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_password_admission_evicts_only_completed_replay_entries() {
-        let coordinator = LinuxPasswordAdmissionCoordinator::new();
-        let caller = LinuxPasswordCaller {
-            pid: 100,
-            uid: 1000,
-            start_time: "10".to_owned(),
-        };
-        let first_id = hbb_common::uuid::Uuid::from_u128(1).to_string();
-        for index in 0..PASSWORD_MUTATION_RESULT_BUDGET {
-            let operation_id = hbb_common::uuid::Uuid::from_u128(index as u128 + 1).to_string();
-            assert_eq!(
-                coordinator.begin(
-                    &operation_id,
-                    PasswordMutationKind::ServiceOwned,
-                    "secret",
-                    &caller,
-                ),
-                LinuxPasswordAdmissionDecision::Authorize
-            );
-            let admission = linux_password_admission_for_test(&caller);
-            assert!(admit_linux_password_for_test(&coordinator, &admission, &operation_id, "secret"));
-            assert!(coordinator.complete(&operation_id, &caller, IpcMutationResult::Applied));
-            if index == 0 {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-        }
-
-        let replacement_id = hbb_common::uuid::Uuid::from_u128(10_000).to_string();
-        assert_eq!(
-            coordinator.begin(
-                &replacement_id,
-                PasswordMutationKind::ServiceOwned,
-                "secret",
-                &caller,
-            ),
-            LinuxPasswordAdmissionDecision::Authorize
-        );
-        assert!(!coordinator
-            .ledger
-            .lock()
-            .unwrap()
-            .entries
-            .contains_key(&first_id));
-
-        let live = LinuxPasswordAdmissionCoordinator::new();
-        for index in 0..PASSWORD_MUTATION_RESULT_BUDGET {
-            let operation_id = hbb_common::uuid::Uuid::from_u128(index as u128 + 1).to_string();
-            assert_eq!(
-                live.begin(
-                    &operation_id,
-                    PasswordMutationKind::ServiceOwned,
-                    "secret",
-                    &caller,
-                ),
-                LinuxPasswordAdmissionDecision::Authorize
-            );
-        }
-        assert_eq!(
-            live.begin(
-                &hbb_common::uuid::Uuid::from_u128(10_000).to_string(),
-                PasswordMutationKind::ServiceOwned,
-                "secret",
-                &caller,
-            ),
-            LinuxPasswordAdmissionDecision::Rejected
-        );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_password_commit_has_one_owner_and_one_recovery_claimant() {
-        let coordinator = LinuxPasswordAdmissionCoordinator::new();
-        let operation_id = hbb_common::uuid::Uuid::new_v4().to_string();
-        let caller = LinuxPasswordCaller {
-            pid: 100,
-            uid: 1000,
-            start_time: "10".to_owned(),
-        };
-        assert_eq!(
-            coordinator.begin(
-                &operation_id,
-                PasswordMutationKind::ServiceOwned,
-                "secret",
-                &caller,
-            ),
-            LinuxPasswordAdmissionDecision::Authorize
-        );
-        let admission = linux_password_admission_for_test(&caller);
-        assert!(admit_linux_password_for_test(&coordinator, &admission, &operation_id, "secret"));
-        assert_eq!(
-            coordinator.begin(
-                &operation_id,
-                PasswordMutationKind::ServiceOwned,
-                "secret",
-                &caller,
-            ),
-            LinuxPasswordAdmissionDecision::Wait
-        );
-        assert!(coordinator.release_failed_commit(&operation_id, &caller));
-        assert_eq!(
-            coordinator.begin(
-                &operation_id,
-                PasswordMutationKind::ServiceOwned,
-                "secret",
-                &caller,
-            ),
-            LinuxPasswordAdmissionDecision::Recover
-        );
-        assert_eq!(
-            coordinator.begin(
-                &operation_id,
-                PasswordMutationKind::ServiceOwned,
-                "secret",
-                &caller,
-            ),
-            LinuxPasswordAdmissionDecision::Wait
-        );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_admitted_unresolved_replay_recovers_without_new_authorization() {
-        let coordinator = LinuxPasswordAdmissionCoordinator::new();
-        let operation_id = hbb_common::uuid::Uuid::new_v4().to_string();
-        let caller = LinuxPasswordCaller {
-            pid: 101,
-            uid: 1000,
-            start_time: "11".to_owned(),
-        };
-        assert_eq!(
-            coordinator.begin(
-                &operation_id,
-                PasswordMutationKind::ServiceOwned,
-                "new-password",
-                &caller,
-            ),
-            LinuxPasswordAdmissionDecision::Authorize
-        );
-        let admission = linux_password_admission_for_test(&caller);
-        assert!(admit_linux_password_for_test(&coordinator, &admission, &operation_id, "new-password"));
-        assert!(coordinator.release_failed_commit(&operation_id, &caller));
-        assert_eq!(
-            coordinator.begin(
-                &operation_id,
-                PasswordMutationKind::ServiceOwned,
-                "new-password",
-                &caller,
-            ),
-            LinuxPasswordAdmissionDecision::Recover
-        );
-        assert!(coordinator.complete(&operation_id, &caller, IpcMutationResult::Applied));
-        assert_eq!(
-            coordinator.begin(
-                &operation_id,
-                PasswordMutationKind::ServiceOwned,
-                "new-password",
-                &caller,
-            ),
-            LinuxPasswordAdmissionDecision::Complete(IpcMutationResult::Applied)
-        );
-
-        let mismatched_caller = LinuxPasswordCaller {
-            pid: 102,
-            ..caller.clone()
-        };
-        assert_eq!(
-            coordinator.begin(
-                &operation_id,
-                PasswordMutationKind::ServiceOwned,
-                "new-password",
-                &mismatched_caller,
-            ),
-            LinuxPasswordAdmissionDecision::Rejected
-        );
-        assert_eq!(
-            coordinator.begin(
-                &operation_id,
-                PasswordMutationKind::ServiceOwned,
-                "different-password",
-                &caller,
-            ),
-            LinuxPasswordAdmissionDecision::Rejected
-        );
-    }
-
     #[test]
     fn cm_connection_codec_switches_between_aggregate_and_block_limits() {
         assert!(CM_FILE_BLOCK_MAX_FRAME_BYTES < CM_IPC_MAX_FRAME_BYTES);
@@ -11986,103 +10580,12 @@ mod test {
         ));
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    #[test]
-    fn r_s11e95_cm_endpoint_proof_is_launch_token_and_role_bound() {
-        let challenge = crate::encode64([7u8; 32]);
-        let other_challenge = crate::encode64([8u8; 32]);
-        let launch_token = crate::encode64([9u8; 32]);
-        let other_launch_token = crate::encode64([10u8; 32]);
-        let role = "--cm";
-        let proof = cm_endpoint_proof_for_challenge(&challenge, &launch_token, role).unwrap();
-        let server_proof = cm_server_proof_for_challenge(&challenge, &launch_token, role).unwrap();
-
-        assert!(verify_cm_endpoint_proof(&challenge, &proof, &launch_token, role).is_ok());
-        assert!(verify_cm_endpoint_proof(&other_challenge, &proof, &launch_token, role).is_err());
-        assert!(verify_cm_endpoint_proof(&challenge, &proof, &other_launch_token, role).is_err());
-        assert!(verify_cm_endpoint_proof(&challenge, &proof, &launch_token, "--cm-no-ui").is_err());
-        assert!(verify_cm_server_proof(&challenge, &server_proof, &launch_token, role).is_ok());
-        assert!(
-            verify_cm_server_proof(&other_challenge, &server_proof, &launch_token, role).is_err()
-        );
-        assert!(verify_cm_server_proof(&challenge, &proof, &launch_token, role).is_err());
-        assert!(verify_cm_endpoint_proof(&challenge, &server_proof, &launch_token, role).is_err());
-        assert!(cm_endpoint_proof_for_challenge("", &launch_token, role).is_err());
-        assert!(cm_endpoint_proof_for_challenge(&challenge, "", role).is_err());
-        assert!(cm_endpoint_proof_for_challenge(&challenge, &launch_token, "--server").is_err());
-        assert!(cm_server_proof_for_challenge("", &launch_token, role).is_err());
-        assert!(cm_server_proof_for_challenge(&challenge, "", role).is_err());
-    }
-
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
-    fn r_s11e96_whiteboard_endpoint_proof_is_launch_token_and_role_bound() {
-        let challenge = crate::encode64([11u8; 32]);
-        let other_challenge = crate::encode64([12u8; 32]);
-        let launch_token = crate::encode64([13u8; 32]);
-        let other_launch_token = crate::encode64([14u8; 32]);
-        let role = WHITEBOARD_PROCESS_ROLE;
-        let endpoint_proof =
-            whiteboard_endpoint_proof_for_challenge(&challenge, &launch_token, role).unwrap();
-        let server_proof =
-            whiteboard_server_proof_for_challenge(&challenge, &launch_token, role).unwrap();
-        let endpoint = whiteboard_endpoint_postfix(&launch_token).unwrap();
-        let other_endpoint = whiteboard_endpoint_postfix(&other_launch_token).unwrap();
-
-        assert!(endpoint.starts_with("_whiteboard_"));
-        assert_ne!(endpoint, other_endpoint);
-        assert!(
-            verify_whiteboard_endpoint_proof(&challenge, &endpoint_proof, &launch_token, role)
-                .is_ok()
-        );
-        assert!(verify_whiteboard_endpoint_proof(
-            &other_challenge,
-            &endpoint_proof,
-            &launch_token,
-            role,
-        )
-        .is_err());
-        assert!(verify_whiteboard_endpoint_proof(
-            &challenge,
-            &endpoint_proof,
-            &other_launch_token,
-            role,
-        )
-        .is_err());
-        assert!(verify_whiteboard_endpoint_proof(
-            &challenge,
-            &endpoint_proof,
-            &launch_token,
-            "--server",
-        )
-        .is_err());
-        assert!(
-            verify_whiteboard_server_proof(&challenge, &server_proof, &launch_token, role).is_ok()
-        );
-        assert!(verify_whiteboard_server_proof(
-            &other_challenge,
-            &server_proof,
-            &launch_token,
-            role,
-        )
-        .is_err());
-        assert!(
-            verify_whiteboard_server_proof(&challenge, &endpoint_proof, &launch_token, role,)
-                .is_err()
-        );
-        assert!(
-            verify_whiteboard_endpoint_proof(&challenge, &server_proof, &launch_token, role,)
-                .is_err()
-        );
-        assert!(whiteboard_endpoint_proof_for_challenge("", &launch_token, role).is_err());
-        assert!(whiteboard_endpoint_proof_for_challenge(&challenge, "", role).is_err());
-        assert!(
-            whiteboard_endpoint_proof_for_challenge(&challenge, &launch_token, "--server",)
-                .is_err()
-        );
-        assert!(whiteboard_server_proof_for_challenge("", &launch_token, role).is_err());
-        assert!(whiteboard_server_proof_for_challenge(&challenge, "", role).is_err());
-        assert!(whiteboard_endpoint_postfix("").is_err());
+    fn a_new_whiteboard_endpoint_is_valid_and_different_each_time() {
+        let names = [(); 2].map(|_| new_whiteboard_endpoint_postfix());
+        assert!(names.iter().all(|name| whiteboard_ipc_postfix_is_valid(name)));
+        assert_ne!(names[0], names[1]);
     }
 
     #[cfg(target_os = "linux")]

@@ -6,13 +6,13 @@ verify. So each file has to prove its origin itself. When the list changes, make
 windows-vs-layout.py acquire, then run this and test-authenticate-windows-vs-layout.py on a machine without network
 access, and commit the new record; online-fetch.sh refuses a list that has none:
 
-    authenticate-windows-vs-layout.py --layout vs-buildtools.layout.tar --certificates CERTIFICATES.pem \\
-        --olefile olefile-0.47-py2.py3-none-any.whl --dotnet-releases releases.json \\
-        --output windows-vs-layout-record.tsv
+    authenticate-windows-vs-layout.py --layout vs-buildtools.layout.tar \\
+        --olefile olefile-0.47-py2.py3-none-any.whl --output windows-vs-layout-record.tsv
 
-CERTIFICATES.pem holds the roots of ROOT_SHA256 and the intermediate certificates that packages do not carry.
-Only the roots are trusted. They were compared with the pinned Windows medium, not with the host that served the
-layout: they are in SystemCertificates/ROOT of the SOFTWARE hive in image 2 of its sources/boot.wim.
+Microsoft's roots are in windows-vs-layout-roots.pem, and the intermediate certificates that packages do not carry in
+windows-vs-layout-intermediates.pem. Only the roots are trusted. They were compared with the pinned Windows medium,
+not with the host that served the layout: they are in SystemCertificates/ROOT of the SOFTWARE hive in image 2 of its
+sources/boot.wim.
 
 The checks for each file:
 
@@ -20,13 +20,12 @@ The checks for each file:
 - the signature is valid, and its certificate is for code signing and leads to one of ROOT_SHA256;
 - a trusted time stamp shows that the certificates were valid when it was made;
 - the signer is one of SIGNERS;
-- the file is the one that its place calls for. Programs, the installer and the .NET archives must match the names and
-  versions noted below, which a person read from them. For an MSI the product code, and for a package the name,
-  version, architecture and language, must be those of the catalog. A cabinet must fit exactly one MSI in the whole
-  layout, by the names and sizes of its files, and that MSI must be beside it.
+- the file is the one that its place calls for. Programs and the installer must match the names and versions noted
+  below, which a person read from them. For an MSI the product code, and for a package the name, version, architecture
+  and language, must be those of the catalog. A cabinet must fit exactly one MSI in the whole layout, by the names and
+  sizes of its files, and that MSI must be beside it.
 
-The two .NET archives are unsigned. Their SHA-512 must be in .NET's release metadata. Every file of the Windows SDK
-must also be in the list of paths, sizes and SHA-1 digests inside the signed winsdksetup.exe.
+Every file of the Windows SDK must also be in the list of paths, sizes and SHA-1 digests inside the signed winsdksetup.exe.
 
 Not proven: the catalog and the channel manifest, which tell the installer which of these files to run and how. A
 false catalog that names older packages, together with these older packages, would pass: the comparison shows that the
@@ -94,7 +93,6 @@ PROGRAMS = {
 }
 SILENT = {"MicrosoftEdgeWebView2RuntimeInstallerX64.exe": ", which is the updater; the runtime inside is not visible"}
 INSTALLER_VERSION = "3.14.2094.42856"
-DOTNET_VERSION = "10.0.16"  # the newest on 2026-12-22
 SIGNERS = {"Microsoft Corporation", "Microsoft Windows Kits Publisher", ".NET"}
 UNPROVEN = {"Catalog.json", "ChannelManifest.json"}
 TIME_STAMP, COUNTERSIGNATURE, NESTED = "1.3.6.1.4.1.311.3.3.1", "1.2.840.113549.1.9.6", "1.3.6.1.4.1.311.2.4.1"
@@ -628,18 +626,10 @@ class Layout:
     def __init__(self, arguments):
         sys.path.insert(0, arguments.olefile)
         self.olefile = importlib.import_module("olefile")
-        with open(arguments.certificates, "rb") as stream:
-            given = x509.load_pem_x509_certificates(stream.read())
-        roots = [entry for entry in given if entry.fingerprint(hashes.SHA256()).hex() in ROOT_SHA256]
-        need(len(roots) == len(ROOT_SHA256), "the certificate file lacks a pinned root")
-        self.trust = roots, [entry for entry in given if entry not in roots]
-        with open(arguments.dotnet_releases, encoding="utf-8") as stream:
-            self.dotnet = {}
-            for release in json.load(stream)["releases"]:
-                for part in ("runtime", "aspnetcore-runtime", "windowsdesktop"):
-                    for entry in (release.get(part) or {}).get("files", ()):
-                        self.dotnet[entry["hash"].lower()] = release[part]["version"], entry["name"]
-        sys.dont_write_bytecode = True
+        roots, intermediates = (x509.load_pem_x509_certificates((HERE / f"windows-vs-layout-{name}.pem").read_bytes())
+                                for name in ("roots", "intermediates"))
+        need({entry.fingerprint(hashes.SHA256()).hex() for entry in roots} == ROOT_SHA256, "the roots are not the pinned ones")
+        self.trust = roots, intermediates
         specification = importlib.util.spec_from_file_location("windows_vs_layout", HERE / "windows-vs-layout.py")
         self.maker = importlib.util.module_from_spec(specification)
         specification.loader.exec_module(self.maker)
@@ -647,7 +637,7 @@ class Layout:
         self.archive = tarfile.open(arguments.layout)
         self.members = {member.name: member for member in self.archive.getmembers()}
         need(len(self.members) == len(self.archive.getmembers())
-             and set(self.members) == set(self.pinned) | {self.maker.RESPONSE},
+             and set(self.members) == set(self.pinned) | set(self.maker.own_files()),
              "the layout does not have exactly the files of windows-vs-layout.tsv")
         self.entries = {}
         for package in json.loads(self.read("Catalog.json"))["packages"]:
@@ -670,14 +660,9 @@ class Layout:
         folder, _, name = path.rpartition("/")
         package = self.entries.get(path.split("/", 1)[0].lower(), {})
         kind = name.rsplit(".", 1)[-1].lower()
-        if path == self.maker.RESPONSE:
-            need(data == self.maker.response_file(), "it is not what windows-vs-layout.py writes")
+        if path in self.maker.own_files():
+            need(data == self.maker.own_files()[path], "it is not what windows-vs-layout.py writes")
             return "ours", None, "written by windows-vs-layout.py", ()
-        if kind == "zip":
-            version, official = self.dotnet.get(hashlib.sha512(data).hexdigest(), ("", ""))
-            need(version == DOTNET_VERSION and official.replace("-win-", "-") == name,
-                 f"in .NET's release metadata it is {official or 'missing'} {version}")
-            return "dotnet-metadata", None, f"{official} {version}", ()
         if kind in ("vsix", "opc"):
             opened, result, loose = package_signature(data, *self.trust)
             if kind == "opc":
@@ -741,7 +726,7 @@ class Layout:
 
 def options():
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    for name in ("layout", "certificates", "olefile", "dotnet-releases"):
+    for name in ("layout", "olefile"):
         parser.add_argument(f"--{name}", required=True)
     return parser
 

@@ -469,9 +469,10 @@ th,td{border:1px solid var(--line);padding:.4em .6em;text-align:left;vertical-al
 <section class="req" id="R-D7a">
 <p class="t"><a class="id" href="#R-D7a">R-D7a</a> <a class="id" href="#R-S11hq" id="R-S11hq">R-S11hq</a> A phone as host</p>
 <ul>
-<li>A service in the foreground keeps the phone reachable. It is independent of the windows of the app, and swiping them away does not end it. It comes back after a restart and after a crash as far as Android allows.</li>
-<li>The app shows whether the phone can really be reached and, if not, why. Stop ends everything and is always offered while something runs.</li>
-<li>Showing the screen needs the consent that Android asks for, and controlling needs its accessibility service. The program never goes around them. It keeps a consent for as long as Android lets it, so that later sessions need nobody at the phone.</li>
+<li>A service in the foreground keeps the phone reachable. It is independent of the windows of the app, and swiping them away does not end it. It comes back after a restart, a crash and an update as far as Android allows, and tries that without an end.</li>
+<li>The app shows whether the phone can really be reached and, if not, why. Stop ends everything and is always offered while something runs. It holds until a person starts the service again, also over a restart and an update.</li>
+<li>The screen is shown through the screen capture of Android and controlled through its accessibility service. A person at the phone allows both. While Android gives no capture, the accessibility service also shows the screen, with fewer pictures and without sound, so that a restart, a crash or a locked screen does not keep the owner out. A consent is kept for as long as Android lets it.</li>
+<li>The owner who is logged in may answer every question that Android lets him answer. What Android keeps for a person at the phone, the program does not get around, and the app says so.</li>
 <li>What cannot be offered without a permission does not take away the rest. Without access to all files, a transfer still reaches the files that Android allows.</li>
 <li>A controlled phone gives and takes the clipboard like a computer, as far as Android allows.</li>
 <li>Recordings and logs lie where other apps cannot read them. The user can save recordings elsewhere.</li>
@@ -760,7 +761,7 @@ Café (U+00E9, or e + U+0301)   Frw5NS9/T/5NOfL20AtdW0OvA6aw+JB2cOBS3B5UOmQ=</pr
 </section>
 <section class="req" id="R-B9">
 <p class="t"><a class="id" href="#R-B9">R-B9</a> <a class="id" href="#R-B10" id="R-B10">R-B10</a> Building</p>
-<p>One command makes a package from a commit. It uses only inputs whose SHA-256 is written in the source, runs without a network and without special rights, and stops with a clear message when an input is missing or different. Downloading is a separate step.</p>
+<p>One command makes a package from a commit. It uses only inputs whose SHA-256 is written in the source, runs without a network and without special rights, and stops with a clear message when an input is missing or different. Downloading is a separate step. The key that signs a package is not there while it is built.</p>
 </section>
 <section class="req" id="R-B12">
 <p class="t"><a class="id" href="#R-B12">R-B12</a> Where the inputs come from</p>

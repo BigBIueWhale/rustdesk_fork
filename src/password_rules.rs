@@ -71,22 +71,12 @@ pub fn names() -> Vec<String> {
 /// alike. It has some 90 bits.
 pub fn suggestion() -> String {
     const CHARACTERS: &[u8] = b"abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    loop {
-        let group = |_| -> String {
-            (0..4)
-                .map(|_| char::from(CHARACTERS[OsRng.gen_range(0..CHARACTERS.len())]))
-                .collect()
-        };
-        let password = [0; 4].map(group).join("-");
-        let has = |kind: fn(&char) -> bool| password.chars().any(|character| kind(&character));
-        // The dialog wants one of each.
-        if has(char::is_ascii_lowercase)
-            && has(char::is_ascii_uppercase)
-            && has(char::is_ascii_digit)
-        {
-            return password;
-        }
-    }
+    let group = |_| -> String {
+        (0..4)
+            .map(|_| char::from(CHARACTERS[OsRng.gen_range(0..CHARACTERS.len())]))
+            .collect()
+    };
+    [0; 4].map(group).join("-")
 }
 
 /// The program does not know the password that is in use, only what it has derived from it. This is

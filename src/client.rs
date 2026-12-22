@@ -1009,6 +1009,7 @@ impl ClientClipboardHandler {
                         ),
                         Err(e) => {
                             log::error!("Failed to list clipboard files: {}", e);
+                            clipboard::tell_unreadable_copy(true, &e);
                             return false;
                         }
                     }
@@ -1563,6 +1564,8 @@ pub struct LoginConfigHandler {
     /// Why the saved settings of this host could not be read. The session then starts with the
     /// protective ones, the user changes them as usual, and nothing is saved over the file.
     unread_settings: Option<config::HostSettingsError>,
+    // The numbers of the jobs that the user has cancelled in this window. No other job here gets them.
+    cancelled_transfers: std::collections::HashSet<i32>,
     is_settings_notice_shown: bool,
     /// The host confirmed privacy mode on this connection and has not ended it since. This is what the
     /// session shows; the saved choice only says what to ask for.
@@ -1783,12 +1786,36 @@ impl LoginConfigHandler {
         }
     }
 
-    pub fn save_transfer(&mut self, transfer: hbb_common::config::TransferSerde) -> ResultType<()> {
+    pub fn save_transfer(&mut self, mut transfer: hbb_common::config::TransferSerde) -> ResultType<()> {
+        // A connection that has not noticed the cancellation saves its jobs when it ends.
+        Self::without_transfers(&mut transfer, |id| self.cancelled_transfers.contains(&id));
         match PeerConfig::set_transfer(&self.id, &transfer) {
             Err(err) if self.unread_settings.is_none() => return Err(err),
             _ => self.config.transfer = transfer,
         }
         Ok(())
+    }
+
+    pub fn saved_transfers(&self) -> ResultType<hbb_common::config::TransferSerde> {
+        Ok(PeerConfig::load(&self.id)?.transfer)
+    }
+
+    /// Forgets a transfer that the user cancels, whether there is a connection or not.
+    pub fn forget_transfer(&mut self, id: i32) -> ResultType<()> {
+        self.cancelled_transfers.insert(id);
+        let forget = |transfer: &mut hbb_common::config::TransferSerde| Self::without_transfers(transfer, |job| job == id);
+        match PeerConfig::change_transfer(&self.id, forget) {
+            Ok(transfer) => self.config.transfer = transfer,
+            Err(err) if self.unread_settings.is_none() => return Err(err),
+            Err(_) => forget(&mut self.config.transfer),
+        }
+        Ok(())
+    }
+
+    fn without_transfers(transfer: &mut hbb_common::config::TransferSerde, is_gone: impl Fn(i32) -> bool) {
+        for jobs in [&mut transfer.read_jobs, &mut transfer.write_jobs] {
+            jobs.retain(|job| serde_json::from_str::<hbb_common::fs::TransferJobMeta>(job).map_or(true, |job| !is_gone(job.id)));
+        }
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2311,6 +2338,11 @@ impl LoginConfigHandler {
     /// Whether a new connection asks for privacy mode without a click.
     fn asks_for_privacy_mode(&self) -> bool {
         self.config.privacy_mode.v && !self.privacy_mode_ended_by_host
+    }
+
+    /// Whether the peer takes and sends the list of the files of a transfer in pieces.
+    pub fn takes_file_lists_in_pieces(&self) -> bool {
+        self.features.as_ref().map_or(false, |features| features.file_list_pieces)
     }
 
     pub fn is_privacy_mode_supported(&self) -> bool {

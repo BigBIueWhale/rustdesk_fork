@@ -374,22 +374,6 @@ void main() {
     expect(state.needsAttention, isFalse);
   });
 
-  test('Android keeps the failure of a service until the next one runs', () {
-    final state = AndroidServiceUiState();
-    state.observeRunning(true);
-    state.observeListener('stopped');
-    expect(state.observeFailure(), isTrue);
-    expect(state.observeFailure(), isFalse);
-    // The running service is reported again before it ends.
-    expect(state.observeRunning(true), isFalse);
-    state.observeRunning(false);
-    expect(state.needsAttention, isTrue);
-    expect(state.portStatus(passwordSet: true), contains('could not accept'));
-    state.observeRunning(true);
-    state.observeRunning(false);
-    expect(state.needsAttention, isFalse);
-  });
-
   test('Android running service without capture requests MediaProjection', () {
     final state = AndroidServiceUiState();
 

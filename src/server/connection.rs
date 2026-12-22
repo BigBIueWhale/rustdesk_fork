@@ -70,6 +70,7 @@ use video_peer::VideoPeer;
 use hbb_common::{
     config::{self, keys, Config},
     fs::{self, can_enable_overwrite_detection, JobType},
+    path_style::PathStyle,
     futures::{
         future::{BoxFuture, OptionFuture},
         stream::FuturesUnordered,
@@ -182,7 +183,30 @@ struct CmReadAuthority {
     phase: CmReadPhase,
     path: String,
     first_file_num: i32,
+    // How many files the lists have had so far, and whether another list follows.
     file_count: Option<usize>,
+    list_goes_on: bool,
+}
+
+impl CmReadAuthority {
+    /// Admits the first list of this job or the next one.
+    fn admit_list(&mut self, list: &FileDirectory) -> bool {
+        let first = usize::try_from(list.piece.first).ok();
+        let continues = match (&self.phase, self.file_count) {
+            (CmReadPhase::Initializing, None) => true,
+            // All files before it are done with.
+            (CmReadPhase::Reading { file_num }, Some(count)) => self.list_goes_on && first == Some(count)
+                && usize::try_from(*file_num).map_or(false, |file_num| file_num == count || file_num + 1 == count),
+            _ => false,
+        };
+        let Some(count) = first.and_then(|first| first.checked_add(list.entries.len())) else { return false };
+        if !continues || list.path != self.path || usize::try_from(self.first_file_num).map_or(true, |file| file > count) {
+            return false;
+        }
+        self.file_count = Some(count);
+        self.list_goes_on = list.piece.more;
+        true
+    }
 }
 
 #[derive(Debug)]
@@ -691,11 +715,6 @@ lazy_static::lazy_static! {
     static ref CM_PEER_IDENTITIES: Mutex<CmPeerIdentityRegistry> = Default::default();
 }
 
-#[cfg(target_os = "linux")]
-lazy_static::lazy_static! {
-    static ref CM_LAUNCH_TOKEN: String = crate::encode64(hbb_common::rand::random::<[u8; 32]>());
-}
-
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 trait CmOwnedProcess: Send {
     type Identity: Copy + Eq + fmt::Debug;
@@ -707,7 +726,6 @@ trait CmOwnedProcess: Send {
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 struct CmProcessGeneration<P: CmOwnedProcess> {
     role: &'static str,
-    launch_token: String,
     identity: P::Identity,
     process: StdMutex<P>,
 }
@@ -741,7 +759,7 @@ fn lease_or_launch_cm_process<P, F>(
 ) -> ResultType<Arc<CmProcessGeneration<P>>>
 where
     P: CmOwnedProcess,
-    F: FnOnce(&str) -> ResultType<P>,
+    F: FnOnce() -> ResultType<P>,
 {
     let mut state = state
         .lock()
@@ -769,11 +787,9 @@ where
         state.take();
     }
 
-    let launch_token = crate::encode64(hbb_common::rand::random::<[u8; 32]>());
-    let process = launch(&launch_token)?;
+    let process = launch()?;
     let generation = Arc::new(CmProcessGeneration {
         role,
-        launch_token,
         identity: process.identity(),
         process: StdMutex::new(process),
     });
@@ -1133,6 +1149,14 @@ fn cm_file_request_session_authorized(
     authorized && is_file_transfer && file_capability && cm_file_login_published
 }
 
+fn cm_receive_files(files: Vec<FileEntry>) -> Vec<ipc::CmReceiveFile> {
+    files.into_iter().map(|file| ipc::CmReceiveFile {
+        name: file.name,
+        size: file.size,
+        modified_time: file.modified_time,
+    }).collect()
+}
+
 fn cm_read_file_num_authorized(
     authority: &CmReadAuthority,
     file_num: i32,
@@ -1170,7 +1194,7 @@ fn cm_read_terminal_authorized(authority: &CmReadAuthority, file_num: i32, done:
     match authority.phase {
         CmReadPhase::Reading {
             file_num: _current_file_num,
-        } if done => authority.file_count == usize::try_from(file_num).ok(),
+        } if done => !authority.list_goes_on && authority.file_count == usize::try_from(file_num).ok(),
         CmReadPhase::Reading {
             file_num: current_file_num,
         } => file_num == current_file_num || current_file_num.checked_add(1) == Some(file_num),
@@ -5035,7 +5059,7 @@ mod cm_process_generation_tests {
         let state = StdMutex::new(None);
         let launches = AtomicUsize::new(0);
         let reaps = Arc::new(AtomicUsize::new(0));
-        let launch = |_: &str| {
+        let launch = || {
             let identity = launches.fetch_add(1, Ordering::SeqCst) as u64 + 1;
             Ok(FakeCmProcess {
                 identity,
@@ -5069,7 +5093,7 @@ mod cm_process_generation_tests {
     fn failed_authentication_retires_only_the_unshared_exited_generation() {
         let state = StdMutex::new(None);
         let reaps = Arc::new(AtomicUsize::new(0));
-        let generation = lease_or_launch_cm_process(&state, "--cm", |_| {
+        let generation = lease_or_launch_cm_process(&state, "--cm", || {
             Ok(FakeCmProcess {
                 identity: 7,
                 exited: true,
@@ -5107,7 +5131,7 @@ mod cm_process_generation_tests {
                 let start = start.clone();
                 workers.push(scope.spawn(move || {
                     start.wait();
-                    lease_or_launch_cm_process(&state, "--cm", |_| {
+                    lease_or_launch_cm_process(&state, "--cm", || {
                         let identity = launches.fetch_add(1, Ordering::SeqCst) as u64 + 1;
                         Ok(FakeCmProcess {
                             identity,
@@ -5133,7 +5157,7 @@ mod cm_process_generation_tests {
         let state = StdMutex::new(None);
         let launches = AtomicUsize::new(0);
         let reaps = Arc::new(AtomicUsize::new(0));
-        let generation = lease_or_launch_cm_process(&state, "--cm", |_| {
+        let generation = lease_or_launch_cm_process(&state, "--cm", || {
             launches.fetch_add(1, Ordering::SeqCst);
             Ok(FakeCmProcess {
                 identity: 11,
@@ -5145,7 +5169,7 @@ mod cm_process_generation_tests {
         .unwrap();
         drop(generation);
 
-        assert!(lease_or_launch_cm_process(&state, "--cm", |_| {
+        assert!(lease_or_launch_cm_process(&state, "--cm", || {
             launches.fetch_add(1, Ordering::SeqCst);
             Ok(FakeCmProcess {
                 identity: 12,
@@ -7071,6 +7095,13 @@ impl Connection {
                     }
                 },
                 _ = second_timer.tick() => {
+                    // The peer can be gone without a notice. Its files are saved, and its next session finds
+                    // the unfinished one free.
+                    if !conn.cm_write_jobs.is_empty() {
+                        if let Err(error) = conn.send_fs(ipc::FS::WriteTick).await {
+                            log::warn!("#{id}: the files in progress are not looked after: {error}");
+                        }
+                    }
                     #[cfg(windows)]
                     conn.portable_check();
                     #[cfg(target_os = "linux")]
@@ -7983,6 +8014,7 @@ impl Connection {
             privacy_mode: privacy_mode::is_privacy_mode_supported(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             terminal,
+            file_list_pieces: true,
             ..Default::default()
         })
         .into();
@@ -8501,22 +8533,6 @@ impl Connection {
         }
     }
 
-    /// The peer has ended the session on purpose, so what arrived of its unfinished files is removed.
-    /// After a lost connection it stays, and the next session can continue there.
-    async fn discard_unfinished_files(&mut self) {
-        let jobs: Vec<_> = self.cm_write_jobs.iter().map(|(id, job)| (*id, job.generation)).collect();
-        if jobs.is_empty() { return; }
-        for (id, generation) in jobs {
-            let cancel = ipc::FS::CancelWrite { id, conn_id: self.inner.id(), generation };
-            if self.send_fs(cancel).await.is_err() { return; }
-        }
-        // The end of the connection overtakes commands that are still queued.
-        for _ in 0..100 {
-            if self.tx_to_cm.capacity() == self.tx_to_cm.max_capacity() { return; }
-            time::sleep(Duration::from_millis(10)).await;
-        }
-    }
-
     #[inline]
     async fn send_fs(&mut self, data: ipc::FS) -> Result<(), String> {
         if !cm_file_request_session_authorized(
@@ -9016,7 +9032,6 @@ impl Connection {
             // Move the CloseReason forward, as this message needs to be received when unauthorized, especially for kcp.
             if let Some(misc::Union::CloseReason(s)) = &misc.union {
                 log::info!("receive close reason: {}", hbb_common::log_field(s));
-                self.discard_unfinished_files().await;
                 self.on_close("Peer close", true).await;
                 return false;
             }
@@ -9809,6 +9824,7 @@ impl Connection {
                                         path: f.path,
                                         id: f.id,
                                         include_hidden: f.include_hidden,
+                                        piece: f.piece,
                                         conn_id: self.inner.id(),
                                         request_id,
                                     })
@@ -9828,7 +9844,7 @@ impl Connection {
                                                 return true;
                                             }
                                         };
-                                    match fs::get_recursive_files(&f.path, f.include_hidden) {
+                                    match fs::list_to_remove(f.id, f.path.clone(), f.include_hidden, f.piece) {
                                         Err(err) => {
                                             log::error!(
                                                 "Failed to get recursive files for {}: {}",
@@ -9837,8 +9853,8 @@ impl Connection {
                                             );
                                             self.send(fs::new_error(f.id, fs::explain(&err, fs::Task::Read), -1)).await;
                                         }
-                                        Ok(files) => {
-                                            self.send(fs::new_dir(f.id, f.path, files)).await;
+                                        Ok(list) => {
+                                            self.send(fs::new_list(list)).await;
                                         }
                                     }
                                 }
@@ -9884,6 +9900,10 @@ impl Connection {
                                                 include_hidden: s.include_hidden,
                                                 conn_id: self.inner.id(),
                                                 overwrite_detection: od,
+                                                pieces: s.pieces.then(|| ipc::CmPieces {
+                                                    for_windows: s.for_windows,
+                                                    start_at: s.start_at.clone(),
+                                                }),
                                                 generation,
                                             })
                                             .await
@@ -9895,6 +9915,10 @@ impl Connection {
                                             }
                                         } else {
                                             // Handle file reading in Connection on non-Windows
+                                            let pieces = s.pieces.then(|| fs::Pieces {
+                                                styles: (PathStyle::LOCAL, PathStyle::new(s.for_windows)),
+                                                start_at: s.start_at,
+                                            });
                                             let source_path = PathBuf::from(&path);
                                             self.create_and_start_read_job(
                                                 id,
@@ -9903,7 +9927,7 @@ impl Connection {
                                                 s.file_num,
                                                 s.include_hidden,
                                                 od,
-                                                path,
+                                                pieces,
                                             )
                                             .await;
                                         }
@@ -9918,11 +9942,6 @@ impl Connection {
                                 let od = can_enable_overwrite_detection(get_version_number(
                                     &self.lr.version,
                                 ));
-                                let files = r.files.to_vec();
-                                if let Err(err) = fs::validate_transfer_file_list(&files) {
-                                    self.send(fs::new_error(r.id, err, r.file_num)).await;
-                                    return true;
-                                }
                                 let generation = match self.reserve_write_job(r.id) {
                                     Ok(generation) => generation,
                                     Err(msg) => {
@@ -9934,16 +9953,11 @@ impl Connection {
                                     path: r.path.clone(),
                                     id: r.id,
                                     file_num: r.file_num,
-                                    files: files
-                                        .into_iter()
-                                        .map(|f| ipc::CmReceiveFile {
-                                            name: f.name,
-                                            size: f.size,
-                                            modified_time: f.modified_time,
-                                        })
-                                        .collect(),
+                                    files: cm_receive_files(r.files),
+                                    piece: r.piece.into_option().map(Into::into),
                                     overwrite_detection: od,
                                     total_size: r.total_size,
+                                    age: r.age,
                                     conn_id: self.inner.id(),
                                     generation,
                                 })
@@ -10281,6 +10295,23 @@ impl Connection {
                         {
                             self.cm_write_jobs.remove(&d.id);
                             self.send(fs::new_error(d.id, error, d.file_num)).await;
+                        }
+                    }
+                    Some(file_response::Union::Dir(list)) => {
+                        let Some(generation) = self.active_cm_write_generation(list.id, "Dir") else {
+                            return true;
+                        };
+                        if let Err(error) = self.send_fs(ipc::FS::WriteList {
+                            id: list.id,
+                            files: cm_receive_files(list.entries),
+                            piece: list.piece.into_option().map(Into::into),
+                            conn_id: self.inner.id(),
+                            generation,
+                        })
+                        .await
+                        {
+                            self.cm_write_jobs.remove(&list.id);
+                            self.send(fs::new_error(list.id, error, -1)).await;
                         }
                     }
                     Some(file_response::Union::Error(e)) if e.transfer_continues => {
@@ -12110,6 +12141,7 @@ impl Connection {
             id: directory.id,
             path: directory.path,
             entries,
+            piece: directory.piece.map(Into::into).into(),
             ..Default::default()
         };
         let serialized_len = directory.compute_size();
@@ -12412,19 +12444,11 @@ impl Connection {
                 match result
                     .and_then(|directory| Self::cm_file_directory_to_proto(directory, false))
                 {
-                    Ok(directory)
-                        if directory.id == id
-                            && directory.path == authority.path
-                            && usize::try_from(authority.first_file_num)
-                                .map(|file_num| file_num <= directory.entries.len())
-                                .unwrap_or(false) =>
-                    {
-                        authority.file_count = Some(directory.entries.len());
+                    Ok(directory) if directory.id == id && authority.admit_list(&directory) => {
                         authority.phase = CmReadPhase::Reading {
                             file_num: authority.first_file_num,
                         };
-                        self.send(fs::new_dir(id, directory.path, directory.entries))
-                            .await;
+                        self.send(fs::new_list(directory)).await;
                         self.file_transferred = true;
                     }
                     Ok(_) => {
@@ -12440,6 +12464,22 @@ impl Connection {
                         self.cm_read_jobs.remove(&id);
                         self.send(fs::new_error(id, Self::valid_cm_file_error(error), 0))
                             .await;
+                    }
+                }
+            }
+            ipc::CmFileResponseKind::ReadList { id, generation, result } => {
+                let Some(authority) = self.cm_read_jobs.get_mut(&id).filter(|job| job.generation == generation) else {
+                    return;
+                };
+                let admitted = result.and_then(|list| Self::cm_file_directory_to_proto(list, false)).and_then(|list| {
+                    if list.id == id && authority.admit_list(&list) { Ok(list) }
+                    else { Err("connection manager read job metadata mismatch".to_owned()) }
+                });
+                match admitted {
+                    Ok(list) => self.send(fs::new_list(list)).await,
+                    Err(error) => {
+                        self.cm_read_jobs.remove(&id);
+                        self.send(fs::new_error(id, Self::valid_cm_file_error(error), 0)).await;
                     }
                 }
             }
@@ -12551,6 +12591,18 @@ impl Connection {
                 ))
                 .await;
             }
+            ipc::CmFileResponseKind::WriteSkipped { id, generation, file_num, reason } => {
+                if self.cm_write_jobs.get(&id).map_or(false, |job| job.generation == generation) {
+                    self.send(fs::new_file_error(id, Self::valid_cm_file_error(reason), file_num)).await;
+                }
+            }
+            ipc::CmFileResponseKind::WriteRenamed { id, generation, names } => {
+                if self.cm_write_jobs.get(&id).map_or(false, |job| job.generation == generation) {
+                    let mut message = fs::new_file_error(id, "", -1);
+                    message.mut_file_response().mut_error().changed_names = Some(ipc::changed_names_message(names)).into();
+                    self.send(message).await;
+                }
+            }
             ipc::CmFileResponseKind::WriteCancelled {
                 id,
                 generation,
@@ -12654,6 +12706,7 @@ impl Connection {
                         file_size,
                         is_identical,
                         transferred_size,
+                        exists,
                     } => {
                         authority.phase = CmWritePhase::AwaitingPeerConfirm { file_num };
                         let digest = FileTransferDigest {
@@ -12664,6 +12717,7 @@ impl Connection {
                             is_upload: true,
                             is_identical,
                             transferred_size,
+                            exists,
                             ..Default::default()
                         };
                         let mut response = FileResponse::new();
@@ -12816,6 +12870,7 @@ impl Connection {
                     path,
                     first_file_num,
                     file_count: None,
+                    list_goes_on: false,
                 },
             )
             .is_some()
@@ -12858,10 +12913,8 @@ impl Connection {
         Ok(generation)
     }
 
-    async fn process_new_read_job(&mut self, mut job: fs::TransferJob, path: String) {
-        let files = job.files().to_owned();
-        self.send(fs::new_dir(job.id, path.clone(), files.clone()))
-            .await;
+    async fn process_new_read_job(&mut self, mut job: fs::TransferJob) {
+        self.send(fs::new_list(job.list_for_receiver())).await;
         job.is_remote = true;
         job.conn_id = self.inner.id();
         self.read_jobs.push(job);
@@ -12931,7 +12984,7 @@ impl Connection {
         file_num: i32,
         include_hidden: bool,
         overwrite_detection: bool,
-        path: String,
+        pieces: Option<fs::Pieces>,
     ) {
         if let Err(msg) = self.ensure_can_start_read_job(id) {
             self.send(fs::new_error(id, msg, -1)).await;
@@ -12944,21 +12997,19 @@ impl Connection {
                 return;
             }
         };
-        match fs::TransferJob::new_read(
-            id,
-            job_type,
-            "".to_string(),
-            source_path,
-            file_num,
-            include_hidden,
-            false,
-            overwrite_detection,
-        ) {
+        let listed = tokio::task::spawn_blocking(move || if let Some(pieces) = pieces {
+            fs::TransferJob::new_read_in_pieces(id, job_type, String::new(), source_path, file_num, include_hidden,
+                false, overwrite_detection, pieces)
+        } else {
+            fs::TransferJob::new_read(id, job_type, String::new(), source_path, file_num, include_hidden, false,
+                overwrite_detection)
+        }).await;
+        match listed.map_err(Into::into).and_then(|job| job) {
             Err(err) => {
                 self.send(fs::new_error(id, fs::explain(&err, fs::Task::Read), 0)).await;
             }
             Ok(job) => {
-                self.process_new_read_job(job, path).await;
+                self.process_new_read_job(job).await;
             }
         }
     }
@@ -13383,6 +13434,7 @@ mod cm_file_response_authority_tests {
             path: "/source".to_owned(),
             first_file_num: 1,
             file_count: Some(3),
+            list_goes_on: false,
         };
         assert!(!cm_read_progress_authorized(&authority, 1));
 
@@ -13400,6 +13452,38 @@ mod cm_file_response_authority_tests {
         assert!(!cm_read_terminal_authorized(&authority, 3, true));
         assert!(cm_read_terminal_authorized(&authority, 1, false));
         assert!(!cm_read_terminal_authorized(&authority, 2, false));
+    }
+
+    #[test]
+    fn read_lists_continue_only_after_their_files() {
+        let list = |first, files, more, path: &str| FileDirectory {
+            path: path.to_owned(),
+            entries: vec![FileEntry::default(); files],
+            piece: Some(FileListPiece { first, more, ..Default::default() }).into(),
+            ..Default::default()
+        };
+        let mut authority = CmReadAuthority {
+            generation: 1,
+            phase: CmReadPhase::Initializing,
+            path: "/a".to_owned(),
+            first_file_num: 4,
+            file_count: None,
+            list_goes_on: false,
+        };
+        // A transfer that goes on starts in the piece in which it stopped.
+        assert!(!authority.admit_list(&list(0, 3, true, "/a")) && !authority.admit_list(&list(-1, 9, true, "/a")));
+        assert!(authority.admit_list(&list(3, 2, true, "/a")));
+        authority.phase = CmReadPhase::Reading { file_num: 4 };
+        assert!(cm_read_progress_authorized(&authority, 4) && !cm_read_progress_authorized(&authority, 5));
+        // Not finished, although all known files are sent.
+        assert!(!cm_read_terminal_authorized(&authority, 5, true));
+        for wrong in [list(4, 2, true, "/a"), list(6, 2, true, "/a"), list(5, 2, true, "/b")] {
+            assert!(!authority.admit_list(&wrong));
+        }
+        assert!(authority.admit_list(&list(5, 0, true, "/a")) && authority.admit_list(&list(5, 3, false, "/a")));
+        assert!(cm_read_progress_authorized(&authority, 5) && !authority.admit_list(&list(8, 1, false, "/a")));
+        authority.phase = CmReadPhase::Reading { file_num: 7 };
+        assert!(cm_read_terminal_authorized(&authority, 8, true) && !authority.admit_list(&list(8, 1, false, "/a")));
     }
 
     #[test]
@@ -13844,28 +13928,20 @@ mod cm_startup_lifecycle_tests {
     }
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) fn cm_launch_token() -> &'static str {
-    &CM_LAUNCH_TOKEN
-}
-
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn cm_launch_env(launch_token: &str) -> Vec<(&'static str, String)> {
-    vec![
-        (crate::common::CM_LAUNCH_TOKEN_ENV, launch_token.to_owned()),
-        (
-            crate::common::CM_LAUNCH_PARENT_ENV,
-            std::process::id().to_string(),
-        ),
-    ]
+fn cm_launch_env() -> [(&'static str, String); 1] {
+    [(
+        crate::common::CM_LAUNCH_PARENT_ENV,
+        std::process::id().to_string(),
+    )]
 }
 
 #[cfg(target_os = "macos")]
 fn lease_or_launch_platform_cm(
     expected_role: &'static str,
 ) -> ResultType<Arc<CmProcessGeneration<PlatformCmProcess>>> {
-    lease_or_launch_cm_process(&OWNED_CM_PROCESS, expected_role, |launch_token| {
-        let child = crate::run_me_with_env(vec![expected_role], cm_launch_env(launch_token))?;
+    lease_or_launch_cm_process(&OWNED_CM_PROCESS, expected_role, || {
+        let child = crate::run_me_with_env(vec![expected_role], cm_launch_env())?;
         Ok(MacosCmProcess(child))
     })
 }
@@ -13877,16 +13953,16 @@ fn lease_or_launch_platform_cm(
     if expected_role != "--cm" {
         bail!("unsupported Windows connection-manager role {expected_role}");
     }
-    lease_or_launch_cm_process(&OWNED_CM_PROCESS, expected_role, |launch_token| {
-        crate::platform::run_connection_manager_user_helper(launch_token)
+    lease_or_launch_cm_process(&OWNED_CM_PROCESS, expected_role, || {
+        crate::platform::run_connection_manager_user_helper()
     })
 }
 
 #[cfg(all(target_os = "windows", feature = "windows-cm-lifecycle-probe"))]
 pub fn windows_cm_lifecycle_probe_lease(
-) -> ResultType<(crate::ipc::WindowsProcessIdentityKey, String)> {
+) -> ResultType<crate::ipc::WindowsProcessIdentityKey> {
     let generation = lease_or_launch_platform_cm("--cm")?;
-    Ok((generation.identity, generation.launch_token.clone()))
+    Ok(generation.identity)
 }
 
 #[cfg(target_os = "linux")]
@@ -13898,10 +13974,9 @@ async fn connect_authenticated_cm(
     ipc::ConnectionTmpl<parity_tokio_ipc::ConnectionClient>,
     crate::ipc::LinuxProcessIdentity,
 )> {
-    let mut stream = crate::ipc::connect_for_uid(ms_timeout, uid, "_cm").await?;
-    let identity = crate::ipc::authenticate_cm_endpoint(&stream, uid, std::process::id())?;
-    crate::ipc::authenticate_cm_endpoint_launch_proof(&mut stream, cm_launch_token(), expected_arg)
-        .await?;
+    let stream = crate::ipc::connect_for_uid(ms_timeout, uid, "_cm").await?;
+    let identity =
+        crate::ipc::authenticate_cm_endpoint(&stream, uid, std::process::id(), expected_arg)?;
     Ok((stream, identity))
 }
 
@@ -13911,14 +13986,8 @@ async fn connect_authenticated_cm_inner(
     expected_arg: &'static str,
 ) -> ResultType<ipc::ConnectionTmpl<parity_tokio_ipc::ConnectionClient>> {
     let generation = lease_existing_cm_process(&OWNED_CM_PROCESS, expected_arg)?;
-    let mut stream = crate::ipc::connect(ms_timeout, "_cm").await?;
+    let stream = crate::ipc::connect(ms_timeout, "_cm").await?;
     crate::ipc::authenticate_macos_cm_endpoint(&stream, expected_arg, generation.identity)?;
-    crate::ipc::authenticate_cm_endpoint_launch_proof(
-        &mut stream,
-        &generation.launch_token,
-        expected_arg,
-    )
-    .await?;
     Ok(stream)
 }
 
@@ -13931,7 +14000,6 @@ async fn connect_authenticated_cm_inner(
     crate::ipc::connect_authenticated_windows_cm(
         ms_timeout,
         expected_arg,
-        &generation.launch_token,
         generation.identity,
     )
     .await
@@ -14126,7 +14194,7 @@ async fn start_ipc(
                 #[cfg(target_os = "linux")]
                 let child = crate::common::run_me_with_env_and_parent_death(
                     args,
-                    cm_launch_env(cm_launch_token()),
+                    cm_launch_env(),
                 )?;
                 #[cfg(target_os = "linux")]
                 super::CHILD_PROCESS.lock().unwrap().push(child);

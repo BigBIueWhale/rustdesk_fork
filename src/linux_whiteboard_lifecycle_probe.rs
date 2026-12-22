@@ -1,5 +1,5 @@
 //! Native fixture, compiled only for the isolated same-image CLI/helper probe.
-use crate::ipc::{self, WhiteboardHelperHandshake, WhiteboardIpcCommand, WhiteboardOwnerHandshake};
+use crate::ipc::{self, WhiteboardIpcCommand};
 use hbb_common::{anyhow::{bail, ensure}, tokio, ResultType};
 use std::{io::{Read, Write}, process::{Child, Command, Stdio}, time::Duration};
 
@@ -24,9 +24,9 @@ pub(crate) fn report_desktop_ipc_thread() -> ResultType<()> {
 
 fn spawn_role_command(role: &'static str, envs: Vec<(&'static str, String)>, inherited_io: bool) -> ResultType<Child> {
     let mut command = if role == "--whiteboard" {
-        let token = envs.iter().find(|(key, _)| *key == crate::common::WHITEBOARD_LAUNCH_TOKEN_ENV)
-            .ok_or_else(|| hbb_common::anyhow::anyhow!("fixture launch token is absent"))?;
-        crate::whiteboard::whiteboard_helper_command(&token.1)?
+        let endpoint = envs.iter().find(|(key, _)| *key == crate::common::WHITEBOARD_ENDPOINT_ENV)
+            .ok_or_else(|| hbb_common::anyhow::anyhow!("fixture endpoint is absent"))?;
+        crate::whiteboard::whiteboard_helper_command(&endpoint.1)?
     } else {
         let mut command = Command::new(std::env::current_exe()?);
         command.arg(role);
@@ -107,7 +107,7 @@ async fn wrong_parent() -> ResultType<()> {
     ensure!(peer.uid() == 1000 && peer.pid() == Some(expected_helper), "wrong-parent fixture reached another helper");
     let mut byte = [0];
     ensure!(tokio::time::timeout(Duration::from_secs(1), stream.read(&mut byte)).await?? == 0,
-        "copied-token wrong parent received proof bytes");
+        "wrong parent with the endpoint name received data");
     Ok(())
 }
 
@@ -148,7 +148,7 @@ async fn overlay_phase(phase: &str, acknowledgement: &'static [u8]) -> ResultTyp
     observer_ack(acknowledgement).await
 }
 
-async fn exercise(child: &mut Child, case: &str, token: &str, postfix: &str, address: &str) -> ResultType<()> {
+async fn exercise(child: &mut Child, case: &str, postfix: &str, address: &str) -> ResultType<()> {
     if let Some(status) = child.try_wait()? {
         bail!("helper exited after its creating thread joined: {status}");
     }
@@ -158,20 +158,19 @@ async fn exercise(child: &mut Child, case: &str, token: &str, postfix: &str, add
 
     if case == "shutdown" {
         let mut peer = spawn_role("--server", vec![
-            (crate::common::WHITEBOARD_LAUNCH_TOKEN_ENV, token.to_owned()),
+            (crate::common::WHITEBOARD_ENDPOINT_ENV, postfix.to_owned()),
             (crate::common::WHITEBOARD_LAUNCH_PARENT_ENV, std::process::id().to_string()),
             ("WHITEBOARD_PROBE_HELPER_PID", child.id().to_string()),
         ]).await?;
         let result = wait_normal_exit(&mut peer).await;
         reap(peer, result).await?;
-        println!("WHITEBOARD_HELPER_WRONG_PARENT=pass same_image=true role=server copied_token=true outcome=preproof-eof child=joined");
+        println!("WHITEBOARD_HELPER_WRONG_PARENT=pass same_image=true role=server copied_token=true outcome=eof child=joined");
     }
 
     let mut stream = ipc::connect(1000, postfix).await?;
     ensure!(stream.peer_pid() == Some(child.id()), "owner reached another helper");
     match case {
         "shutdown" | "stream-close" | "window-close" | "creator-thread" => {
-            ipc::authenticate_whiteboard_endpoint_launch_proof(&mut stream, token).await?;
             require_listener_refused(address).await?;
             if case == "shutdown" {
                 stream.send_whiteboard_command_timeout(&WhiteboardIpcCommand::Shutdown, 1000).await?;
@@ -196,7 +195,7 @@ async fn exercise(child: &mut Child, case: &str, token: &str, postfix: &str, add
                     overlay_phase("cancel", b"cancelled\n").await?;
                 } else {
                     ensure!(child.try_wait()?.is_none(), "helper died after creator retirement and authenticated drawing");
-                    println!("WHITEBOARD_HELPER_CREATOR=pass thread=joined owner=alive helper=live proof=mutual pixels=two-owner-clear");
+                    println!("WHITEBOARD_HELPER_CREATOR=pass thread=joined owner=alive helper=live pixels=two-owner-clear");
                     stream.send_whiteboard_command_timeout(&WhiteboardIpcCommand::Close {
                         conn_id: 8, token: crate::encode64(&[8; 32]),
                     }, 1000).await?;
@@ -204,20 +203,10 @@ async fn exercise(child: &mut Child, case: &str, token: &str, postfix: &str, add
                 }
             }
         }
-        "bad-proof" | "proof-timeout" | "proof-close" => {
-            ensure!(matches!(stream.next_whiteboard_helper_handshake_timeout(1000).await?,
-                WhiteboardHelperHandshake::ServerChallenge { .. }), "kernel-admitted owner did not receive a challenge");
-            require_listener_refused(address).await?;
-            if case == "bad-proof" {
-                stream.send_whiteboard_owner_handshake_timeout(&WhiteboardOwnerHandshake::ServerProof {
-                    proof: crate::encode64(&[0; 32]),
-                }, 1000).await?;
-            }
-        }
         _ => bail!("unknown whiteboard lifecycle case"),
     }
-    // Keep proof-timeout and window-close streams alive until the real helper returns.
-    let mut stream = if matches!(case, "proof-close" | "stream-close") {
+    // Keep the window-close stream alive until the real helper returns.
+    let mut stream = if case == "stream-close" {
         drop(stream);
         None
     } else {
@@ -655,11 +644,10 @@ pub async fn run() -> ResultType<()> {
         return client_generation().await;
     }
     if std::env::var_os("WHITEBOARD_PROBE_PARENT_EXIT").is_some() {
-        let token = crate::encode64(&[8; 32]);
-        let postfix = ipc::whiteboard_endpoint_postfix(&token)?;
+        let postfix = ipc::new_whiteboard_endpoint_postfix();
         let address = ipc::linux_whiteboard_endpoint_address(&postfix)?;
         let mut child = tokio::task::spawn_blocking(move || spawn_role_command("--whiteboard", vec![
-            (crate::common::WHITEBOARD_LAUNCH_TOKEN_ENV, token),
+            (crate::common::WHITEBOARD_ENDPOINT_ENV, postfix),
             (crate::common::WHITEBOARD_LAUNCH_PARENT_ENV, std::process::id().to_string()),
             ("WHITEBOARD_PROBE_PARENT_EXIT", "1".to_owned()),
         ], true)).await??;
@@ -674,13 +662,11 @@ pub async fn run() -> ResultType<()> {
         // Deliberate fixture parent-process exit. The observer becomes this child's subreaper.
         return Ok(());
     }
-    for (index, case) in ["creator-thread", "shutdown", "bad-proof", "proof-timeout", "proof-close", "stream-close", "window-close"].into_iter().enumerate() {
-        // Public fixture data, unique to each launch; this is never a product credential.
-        let token = crate::encode64(&[index as u8 + 1; 32]);
-        let postfix = ipc::whiteboard_endpoint_postfix(&token)?;
+    for case in ["creator-thread", "shutdown", "stream-close", "window-close"] {
+        let postfix = ipc::new_whiteboard_endpoint_postfix();
         let address = ipc::linux_whiteboard_endpoint_address(&postfix)?;
         let envs = vec![
-            (crate::common::WHITEBOARD_LAUNCH_TOKEN_ENV, token.clone()),
+            (crate::common::WHITEBOARD_ENDPOINT_ENV, postfix.clone()),
             (crate::common::WHITEBOARD_LAUNCH_PARENT_ENV, std::process::id().to_string()),
         ];
         let mut child = if case == "creator-thread" {
@@ -689,7 +675,7 @@ pub async fn run() -> ResultType<()> {
             spawn_role("--whiteboard", envs).await?
         };
         let pid = child.id();
-        let result = exercise(&mut child, case, &token, &postfix, &address).await;
+        let result = exercise(&mut child, case, &postfix, &address).await;
         reap(child, result).await?;
         require_listener_refused(&address).await?;
         println!("WHITEBOARD_HELPER_DONE case={case} pid={pid} status=0");

@@ -47,9 +47,11 @@ const QUOTA: &str = "the storage quota of this account is used up";
 const READ_ONLY: &str = "the drive is read-only";
 const TOO_LARGE: &str = "the file is too large for this drive";
 pub(super) const NAME: &str = "the file name is not allowed on this drive";
+pub(super) const CHANGED: &str = "there is a file with this name that was changed after the transfer began";
 const LONG_NAME: &str = "the file name is too long for this drive";
 const NOT_EMPTY: &str = "the folder is not empty";
 const IN_USE: &str = "another program is using it";
+pub(super) const DEVICE: &str = "it is a device, a pipe or a socket";
 const DRIVE: &str = "the drive was removed or is damaged";
 const NETWORK: &str = "the network drive does not answer";
 

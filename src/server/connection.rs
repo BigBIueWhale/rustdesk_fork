@@ -8603,7 +8603,11 @@ impl Connection {
                 true
             }
             Ok(Err(e)) => {
-                log::warn!("Port forward connect failed for {}: {}", addr, e);
+                log::warn!(
+                    "Port forward connect failed for {}: {}",
+                    hbb_common::log_field(&addr),
+                    e
+                );
                 if is_rdp {
                     addr = "RDP".to_owned();
                 }
@@ -8615,7 +8619,11 @@ impl Connection {
                 false
             }
             Err(e) => {
-                log::warn!("Port forward connect timed out for {}: {}", addr, e);
+                log::warn!(
+                    "Port forward connect timed out for {}: {}",
+                    hbb_common::log_field(&addr),
+                    e
+                );
                 if is_rdp {
                     addr = "RDP".to_owned();
                 }
@@ -8854,7 +8862,7 @@ impl Connection {
         if let Some(message::Union::Misc(misc)) = &msg.union {
             // Move the CloseReason forward, as this message needs to be received when unauthorized, especially for kcp.
             if let Some(misc::Union::CloseReason(s)) = &misc.union {
-                log::info!("receive close reason: {}", s);
+                log::info!("receive close reason: {}", hbb_common::log_field(s));
                 self.discard_unfinished_files().await;
                 self.on_close("Peer close", true).await;
                 return false;
@@ -9659,7 +9667,7 @@ impl Connection {
                                         Err(err) => {
                                             log::error!(
                                                 "Failed to get recursive files for {}: {}",
-                                                f.path,
+                                                hbb_common::log_field(&f.path),
                                                 err
                                             );
                                             self.send(fs::new_error(f.id, fs::explain(&err, fs::Task::Read), -1)).await;
@@ -11265,7 +11273,7 @@ impl Connection {
     }
 
     async fn update_options(&mut self, o: &OptionMessage) -> ResultType<()> {
-        log::info!("Option update: {:?}", o);
+        log::info!("Option update: {}", crate::peer_text::option_message_for_log(o));
         if let Ok(q) = o.disable_keyboard.enum_value() {
             if q != BoolOption::NotSet {
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]

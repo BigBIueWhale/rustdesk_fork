@@ -2727,7 +2727,11 @@ async fn handle_fs(
                 overwrite_detection,
             );
             if let Err(e) = job.set_files(file_entries) {
-                log::warn!("Reject unsafe transfer file list for {}: {}", path, e);
+                log::warn!(
+                    "Reject unsafe transfer file list for {}: {}",
+                    hbb_common::log_field(&path),
+                    e
+                );
                 reject_write_job(responder, id, generation, file_num, e.to_string())?;
                 return Ok(None);
             }

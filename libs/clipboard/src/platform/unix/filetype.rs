@@ -3,6 +3,7 @@ use crate::CliprdrError;
 use hbb_common::{
     bytes::{Buf, Bytes},
     log,
+    path_style::{storable_paths, PathStyle},
 };
 use serde_derive::{Deserialize, Serialize};
 use std::{
@@ -188,13 +189,26 @@ impl FileDescription {
         Ok(files)
     }
 
-    /// Reject peer-supplied descriptor names that try to escape the paste target
-    /// directory (absolute, parent/current-dir, NUL, separator, or overlong
-    /// components) before any parent-process filesystem use. `:` is an ordinary
-    /// character in a Unix file name, so it does not make a name unsafe here.
+    /// Rejects names that try to leave the paste target directory (absolute, parent/current-dir, NUL
+    /// or separator), and gives the others one that this system can store. Windows counts characters,
+    /// so its names in many scripts are longer than Linux allows.
     pub fn sanitize_relative_names(mut files: Vec<Self>) -> Result<Vec<Self>, CliprdrError> {
-        for file in &mut files {
-            file.name = Self::normalize_relative_name(&file.name)?;
+        let mut names = Vec::with_capacity(files.len());
+        for file in &files {
+            let name = Self::normalize_relative_name(&file.name)?;
+            names.push(name.to_string_lossy().into_owned());
+        }
+        let adapted = storable_paths(
+            names.iter().map(String::as_str),
+            PathStyle::Unix,
+            PathStyle::Unix,
+        )
+        .map_err(|error| CliprdrError::InvalidRequest {
+            description: error.to_string(),
+        })?;
+        let names = adapted.map_or(names, |(adapted, _)| adapted);
+        for (file, name) in files.iter_mut().zip(names) {
+            file.name = PathBuf::from(name);
         }
         Ok(files)
     }
@@ -215,9 +229,6 @@ impl FileDescription {
                     }
                     if bytes.contains(&b'\\') {
                         return Err(unsafe_name_error(name, "platform separator"));
-                    }
-                    if bytes.len() > MAX_NAME_LEN {
-                        return Err(unsafe_name_error(name, "path component too long"));
                     }
                     normalized.push(part);
                     parts += 1;

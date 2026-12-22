@@ -37,7 +37,7 @@ pub mod terminal_helper;
 pub mod terminal_service;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod clipboard_service;
-// A controlled phone does not send its clipboard yet (HARDENING_STATUS.md, "Clips from a phone").
+// A controlled phone does not send its clipboard yet (HARDENING_STATUS.md, "Clipboard").
 #[cfg(target_os = "android")]
 mod clipboard_service {
     pub use crate::clipboard::CLIPBOARD_NAME as NAME;

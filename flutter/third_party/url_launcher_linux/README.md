@@ -13,4 +13,4 @@ The [changelog](CHANGELOG.md) records upstream package history;
 
 For changes and verification, follow the fork's
 [contribution guide](../../../docs/CONTRIBUTING.md) and
-[build execution boundary](../../../scripts/README.md#execution-boundary).
+[build guide](../../../scripts/README.md).

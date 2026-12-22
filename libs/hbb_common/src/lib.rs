@@ -25,6 +25,8 @@ mod tcp_constructor_before_resolution_boundary;
 pub use env_logger;
 pub use log;
 pub mod bytes_codec;
+mod log_text;
+pub use log_text::log_field;
 pub use anyhow::{self, bail};
 pub use futures_util;
 pub mod config;
@@ -415,12 +417,55 @@ fn file_logger(
         } else {
             WriteMode::Direct
         })
-        .format(opt_format)
+        .format(log_text::format_record)
         .rotate(
             Criterion::AgeOrSize(Age::Day, 4 * 1024 * 1024),
             Naming::Timestamps,
             Cleanup::KeepLogFiles(31),
         ))
+}
+
+/// Keeps other accounts out of a directory of this account, whatever the modes of the files in it.
+#[cfg(all(
+    unix,
+    not(any(target_os = "android", target_os = "ios")),
+    any(test, not(debug_assertions))
+))]
+fn make_directory_private(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)?;
+    let directory = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)?;
+    if directory.metadata()?.mode() & 0o077 == 0 {
+        return Ok(());
+    }
+    directory.set_permissions(std::fs::Permissions::from_mode(0o700))
+}
+
+/// The logger creates its files with the default mode, and they name addresses, accounts and files.
+/// Earlier releases left saved passwords readable in the configuration directory.
+#[cfg(all(
+    unix,
+    not(any(target_os = "android", target_os = "ios")),
+    any(test, not(debug_assertions))
+))]
+#[cfg_attr(debug_assertions, allow(dead_code))] // only a release build logs to files
+fn close_directories_to_others(logs: &std::path::Path) {
+    let mut directories = vec![logs.to_owned()];
+    if cfg!(target_os = "linux") {
+        directories.extend(config::Config::file().parent().map(|path| path.to_owned()));
+    }
+    for directory in directories {
+        if let Err(err) = make_directory_private(&directory) {
+            eprintln!("{directory:?} may be open to other accounts: {err}");
+        }
+    }
 }
 
 pub fn init_log(_is_async: bool, _name: &str) -> Option<flexi_logger::LoggerHandle> {
@@ -442,6 +487,8 @@ pub fn init_log(_is_async: bool, _name: &str) -> Option<flexi_logger::LoggerHand
                 return;
             }
             let mut path = config::Config::log_path();
+            #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+            close_directories_to_others(&path);
             if !_name.is_empty() {
                 path.push(_name);
             }
@@ -492,6 +539,28 @@ mod test {
         fn drop(&mut self) {
             std::fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn other_accounts_cannot_enter_a_private_directory() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let parent = LogDirectory::new();
+        let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().mode() & 0o777;
+        let logs = parent.0.join("logs").join("app");
+        make_directory_private(&logs).unwrap();
+        assert_eq!(mode(&logs), 0o700);
+        std::fs::set_permissions(&logs, std::fs::Permissions::from_mode(0o755)).unwrap();
+        make_directory_private(&logs).unwrap();
+        assert_eq!(mode(&logs), 0o700);
+
+        // A link leads to a directory that may serve something else too.
+        let link = parent.0.join("link");
+        std::fs::set_permissions(&logs, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&logs, &link).unwrap();
+        assert!(make_directory_private(&link).is_err());
+        assert_eq!(mode(&logs), 0o755);
     }
 
     fn write_log_records(logger: &dyn log::Log, count: usize) {

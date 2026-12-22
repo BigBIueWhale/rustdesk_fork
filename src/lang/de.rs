@@ -639,5 +639,13 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("chat-history-limited-tip", "Ein Teil des Chatverlaufs wird nicht mehr angezeigt."),
         ("Password change was denied.", ""),
         ("The password change could not be confirmed. It may have been applied.", ""),
+        ("This password is easy to guess.", "Dieses Passwort ist leicht zu erraten."),
+        ("It consists of common words and a few characters, which strangers try first.", "Es besteht aus häufigen Wörtern und ein paar Zeichen, die Fremde zuerst ausprobieren."),
+        ("Rows of keys, counted or repeated characters and dates are easy to guess.", "Tastenreihen, fortlaufende oder wiederholte Zeichen und Jahreszahlen sind leicht zu erraten."),
+        ("The name of the computer or of its user is easy to guess.", "Der Name des Computers oder seines Benutzers ist leicht zu erraten."),
+        ("It is too short.", "Es ist zu kurz."),
+        ("Suggest a good password", "Gutes Passwort vorschlagen"),
+        ("Keep it now. It is not shown again.", "Jetzt notieren. Es wird nicht noch einmal angezeigt."),
+        ("The password of this computer is one of the first that strangers try. Please choose another one.", "Das Passwort dieses Computers gehört zu den ersten, die Fremde ausprobieren. Bitte wählen Sie ein anderes."),
     ].iter().cloned().collect();
 }

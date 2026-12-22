@@ -16753,7 +16753,7 @@ sandbox implementation and checker-repair history remain in Git.
   | zstd 1.5.6 can output up to 64 KiB of stale heap (CVE-2026-124851) | An authenticated peer: the bytes land in a file or clipboard content that it sent (`src/clipboard/limits.rs:61`), and it can read a received file back | Needs zstd 1.6.0: follow-up commit |
   | arboard passed CF_DIBV5 data to GDI at the offset and size that its header claims | Any program that can set the Windows clipboard; the pixels go to the peer | Fixed: decoded in safe Rust in `libs/arboard/src/dib.rs`, at most 64 MiB |
   | clipboard-win 5.4.0 copies an HTML fragment from an unchecked start offset (upstream issue 42) | The same programs; the reader crashes or its heap goes to the peer | Fixed: `libs/arboard/src/item.rs` cuts the fragment out within the data |
-  | arboard copied an item of any size before a limit applied, and aborted when memory was short | The same programs | Fixed: more than 65 MiB (text: 65 Mi UTF-16 units) is refused before the copy |
+  | arboard copied an item of any size before a limit applied, and aborted when memory was short | The same programs | Fixed on every platform: see "Reading the clipboard" below |
   | Colours or a colour profile before the pixels were decoded as pixels | A wrong image, no memory fault | Fixed in `dib.rs`; profiles before and after the pixels are read |
   | Reading CF_DIBV5 first after PrtSc makes Windows shift what other programs paste later by three pixels | The user's other programs, while a session shares the clipboard | Fix taken from rustdesk-org/arboard (`c4e55f0`, `e993c4d`, `cb51d0e`), not run on Windows |
 
@@ -16765,7 +16765,7 @@ sandbox implementation and checker-repair history remain in Git.
   length, every value of every header byte, every pair of HTML offsets, and the size limit. The main crate compiles
   for Linux with the smaller lockfile, without the `flutter` feature; 30 clipboard and `common` tests pass, and 8
   that need an X11 display are ignored. The code that calls Windows in `libs/arboard/src/platform/windows.rs` has
-  been read only, not compiled. The Linux and macOS readers of that crate still copy an item of any size.
+  been read only, not compiled.
 
   On an installed Windows machine the clipboard is read by the `--cm` process with the logged-on user's token from
   `WTSQueryUserToken` (`run_connection_manager_user_helper`, `windows.cc:90`); without such a token it is not
@@ -16805,6 +16805,37 @@ sandbox implementation and checker-repair history remain in Git.
   the candidates and run `--rust-audit` and `--dart-audit`; (5) pin the whole input closure again. Also open:
   removing the never-enabled `hwcodec`, `vram` and `mediacodec` features with their code, and the independently
   archived image distribution of R-B2/R-B10. `scripts/native-codec-watch.sh` covers the vcpkg codecs.
+- **Reading the clipboard — bounded in source; the Windows and macOS code is not compiled, and no real X server or
+  Wayland compositor has been used: OPEN.** Any program on the desktop chooses what the clipboard holds. Every
+  reader copied items of any size, on Linux as well as on Windows.
+
+  | Platform | Process that reads | Where |
+  | --- | --- | --- |
+  | Linux host | The service child `--server`, as the selected desktop's user, or as root for a root desktop and at a Wayland login screen (`linux.rs:328`) | `clipboard_service.rs:113`, `:171` |
+  | Windows host | `--cm`, or `--server` without the service | see the entry above |
+  | macOS host | `--server` | `clipboard_service.rs:113`, `:175` |
+  | Viewer | The app | `client.rs:891`, `:912`, `io_loop.rs:3293` |
+
+  arboard's Wayland code is reachable in this fork: it is used whenever `WAYLAND_DISPLAY` is set and the compositor
+  offers wlr data-control, and the supervisor passes that variable to the service child (`linux.rs:1994`).
+
+  One read keeps at most 64 MiB over all formats (`libs/arboard/src/item.rs`), because the receiver refuses a whole
+  update above that total (`src/clipboard/limits.rs`). A format that does not fit is left out, the others are sent,
+  and the session goes on. Before, a large image sent as RGBA and PNG could lose the whole update. 64 KiB stay free
+  for items of up to 4 KiB, so that the mark by which RustDesk recognises its own clipboard is always read.
+  Converted text and images are counted before memory for them is requested, and that request may fail. The
+  unconverted data of the one item being read comes on top, at most twice what the item may keep plus 1 MiB, so
+  arboard holds at most about 193 MiB.
+
+  On Linux a read ends after 10 seconds, or when the owner pauses for 1 second (X11) or 4 (Wayland). Without a
+  limit were: an owner that never closed its Wayland pipe, or that sent an X11 transfer in small parts. X11 parts
+  are counted as they arrive, whatever size was announced. A small PNG could make Linux decode 512 MiB, in any
+  image format that the build knows; now it decodes only PNG, within the budget.
+
+  Not bounded: the copy that Windows and macOS make in our process before we see the size, how long their call
+  waits for the owner, an X server that does not answer, and the copies that `src/clipboard.rs` makes of the at
+  most 64 MiB afterwards. The viewer reads the clipboard inside its network loop when it connects
+  (`io_loop.rs:3293`), so a stalled owner can delay that session by 10 seconds.
 - **Peer-avatar remote-image egress — ✅ CLOSED 2026-07-01.** The 2026-07-01
   completion review found the sole open gap: a CPace-authenticated peer's
   `LoginRequest.avatar` (`connection.rs:1447` → CM `Client`) was rendered by

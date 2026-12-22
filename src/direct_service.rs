@@ -5,6 +5,7 @@ use hbb_common::{
     futures::FutureExt,
     log, sleep, tokio, ResultType,
 };
+pub mod guesses;
 mod prekey_admission;
 pub use prekey_admission::{Room, Stranger, Strangers};
 #[cfg(unix)]
@@ -17,7 +18,7 @@ use std::sync::Mutex;
 use crate::android_listener_lifecycle::AndroidListenerLifecycle;
 #[cfg(not(target_os = "android"))]
 use crate::server::check_zombie;
-use crate::server::{new as new_server, SecurityEvent, ServerPtr};
+use crate::server::{new as new_server, ServerPtr};
 
 // R-D4 (Stage 2): the rendezvous-mediator PROTOCOL is removed from the tree. The
 // registration loop, `register_pk`, the relay / punch-hole / intranet handlers, the
@@ -984,20 +985,16 @@ fn room_for_strangers() -> Room {
     room
 }
 
-/// Decide about a just accepted connection before a task is spent on it.
+/// Gives a just accepted connection its place before a task is spent on it.
 fn admit_connection(
     strangers: &std::sync::Arc<Strangers>,
     stream: &tokio::net::TcpStream,
     source: std::net::IpAddr,
-) -> Option<Stranger> {
+) -> Stranger {
     // Until it has proved the password, a connection ends with a reset. The kernel would otherwise
     // keep what is left of each one for up to minutes.
     stream.set_linger(Some(std::time::Duration::ZERO)).ok();
-    if !hbb_common::cpace::guess_limiter_allows(source) {
-        crate::server::note_security_event(SecurityEvent::RateLimited, source);
-        return None;
-    }
-    Some(strangers.admit(source))
+    strangers.admit(source)
 }
 
 /// Set up the socket of a connection that has proved the password.
@@ -1067,9 +1064,8 @@ fn take_connections(
 ) {
     let waiting = std::iter::from_fn(|| listener.accept().now_or_never()?.ok());
     for (stream, addr) in std::iter::once(accepted).chain(waiting.take(64)) {
-        if let Some(stranger) = admit_connection(strangers, &stream, addr.ip()) {
-            serve(stream, addr, stranger);
-        }
+        let stranger = admit_connection(strangers, &stream, addr.ip());
+        serve(stream, addr, stranger);
     }
 }
 

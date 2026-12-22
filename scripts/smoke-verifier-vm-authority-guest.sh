@@ -63,7 +63,6 @@ X11_CURSOR_IMAGE_ONLY=0
 LINUX_RECEIVER_PROFILE=focused
 PEER_BUILD_PROFILE=default
 SERVICE_ARTIFACT_ONLY=0
-SERVER_GUESS_LIMITER=0
 CM_DIRECTORY_DOWNLOAD=0
 case "$#:${8:-}" in
     8:--network-impairment-tests)
@@ -121,7 +120,7 @@ case "$#:${8:-}" in
     8:--host-network-tests)
         MODE=host-network-tests
         ;;
-    12:--linux-service-receiver-tests|12:--linux-service-convergence-failure-tests|12:--linux-service-notification-failure-tests|12:--linux-service-network-drain-tests|12:--linux-service-authorization-timeout-tests|12:--linux-service-committed-requester-exit-tests|12:--linux-service-startup-tests|12:--linux-service-incumbent-tests|12:--linux-service-collision-tests|12:--linux-service-exclusive-tests|12:--linux-service-desktop-exclusive-tests|12:--linux-service-crash-tests|12:--linux-service-child-crash-tests|12:--linux-service-parent-death-tests|12:--linux-service-handoff-tests|12:--linux-service-stopped-child-tests|12:--linux-service-record-cleanup-tests|12:--linux-service-recovery-refusal-tests|12:--linux-service-openrc-tests|12:--linux-service-limiter-tests|12:--linux-service-owner-access-tests)
+    12:--linux-service-receiver-tests|12:--linux-service-convergence-failure-tests|12:--linux-service-notification-failure-tests|12:--linux-service-network-drain-tests|12:--linux-service-authorization-timeout-tests|12:--linux-service-committed-requester-exit-tests|12:--linux-service-startup-tests|12:--linux-service-incumbent-tests|12:--linux-service-collision-tests|12:--linux-service-exclusive-tests|12:--linux-service-desktop-exclusive-tests|12:--linux-service-crash-tests|12:--linux-service-child-crash-tests|12:--linux-service-parent-death-tests|12:--linux-service-handoff-tests|12:--linux-service-stopped-child-tests|12:--linux-service-record-cleanup-tests|12:--linux-service-recovery-refusal-tests|12:--linux-service-openrc-tests|12:--linux-service-owner-access-tests)
         MODE=linux-service-receiver-tests
         if [ "${8}" = --linux-service-convergence-failure-tests ]; then
             LINUX_RECEIVER_PROFILE=convergence-failure
@@ -153,8 +152,6 @@ case "$#:${8:-}" in
             LINUX_RECEIVER_PROFILE=handoff
         elif [ "${8}" = --linux-service-openrc-tests ]; then
             LINUX_RECEIVER_PROFILE=openrc
-        elif [ "${8}" = --linux-service-limiter-tests ]; then
-            LINUX_RECEIVER_PROFILE=limiter
         elif [ "${8}" = --linux-service-owner-access-tests ]; then
             LINUX_RECEIVER_PROFILE=owner-access
         elif [ "${8}" = --linux-service-stopped-child-tests ]; then
@@ -213,7 +210,6 @@ case "$#:${8:-}" in
             --version-number) RUST_TEST_PROFILE=version-number ;;
             --nfc-conformance) RUST_TEST_PROFILE=nfc-conformance ;;
             --prs-derivation) RUST_TEST_PROFILE=prs-derivation ;;
-            --guess-limiter) RUST_TEST_PROFILE=guess-limiter ;;
             --config-options) RUST_TEST_PROFILE=config-options ;;
             --compression) RUST_TEST_PROFILE=compression ;;
             --file-logging) RUST_TEST_PROFILE=file-logging ;;
@@ -292,7 +288,6 @@ case "$#:${8:-}" in
         case "${13}" in
             --linux-service-build) ;;
             --linux-service-artifact-build) SERVICE_ARTIFACT_ONLY=1 ;;
-            --linux-server-limiter-tests) SERVER_GUESS_LIMITER=1 ;;
             *) exit 2 ;;
         esac
         MODE=android-peer-build
@@ -1106,8 +1101,6 @@ run_linux_service_receiver_tests() {
         native_args+=(--handoff)
     elif [ "$LINUX_RECEIVER_PROFILE" = openrc ]; then
         native_args+=(--openrc)
-    elif [ "$LINUX_RECEIVER_PROFILE" = limiter ]; then
-        native_args+=(--limiter)
     elif [ "$LINUX_RECEIVER_PROFILE" = owner-access ]; then
         native_args+=(--owner-access)
     elif [ "$LINUX_RECEIVER_PROFILE" = stopped-child ]; then
@@ -4387,7 +4380,7 @@ run_focused_rust_tests() {
                 buffered_truncation_at_key_transition_is_terminal
             )
         fi
-        if [[ "$RUST_TEST_PROFILE" = writer-retirement || "$RUST_TEST_PROFILE" = guess-limiter ]]; then
+        if [ "$RUST_TEST_PROFILE" = writer-retirement ]; then
             source_fingerprints+=(libs/hbb_common/src/cpace.rs)
         fi
         if [ "$RUST_TEST_PROFILE" = version-number ]; then
@@ -4458,13 +4451,6 @@ run_focused_rust_tests() {
                 tcp::seal_tests::allocation_refusal_retires_the_native_writer
                 cpace::open_tests::owned_frame_opens_with_rust_allocations_refused
                 tcp::open_tests::decoder_reuses_the_authenticated_frame_storage
-            )
-        fi
-        if [ "$RUST_TEST_PROFILE" = guess-limiter ]; then
-            required_tests=(
-                cpace::guess_limiter_tests::distinct_source_flood_bounds_retained_state
-                cpace::guess_limiter_tests::mapped_sources_share_one_guess_budget
-                cpace::guess_limiter_tests::expired_window_recovers_without_success_or_restart
             )
         fi
         if [ "$HBB_FUSE_READ_TESTS" -eq 1 ]; then
@@ -4540,7 +4526,6 @@ run_focused_rust_tests() {
             wrong_password_aborts_at_confirmation
             initiator_eof_before_step2_remains_plain_io
             initiator_invalid_step4_tag_remains_confirmation
-            guess_limiter_blocks_after_threshold
             directional_cipher_refuses_identical_keys
             r_t3_full_writer_channel_drops_not_blocks
             responder_rejects_out_of_order_first_frame
@@ -6932,17 +6917,6 @@ run_focused_rust_tests() {
                                     exit "$group_status"
                                 fi
                             done
-                        elif [ "$RUST_TEST_PROFILE" = guess-limiter ]; then
-                            group_status=0
-                            timeout --signal=TERM --kill-after=5s 90s \
-                                "$test_executable" cpace::guess_limiter_tests:: --color never --test-threads=1 --show-output \
-                                || group_status=$?
-                            [ "$(sha256sum "$test_executable" | cut -d " " -f 1)" = "$artifact_sha" ]
-                            if [ "$group_status" -ne 0 ]; then
-                                printf "GUESS_LIMITER_ARTIFACT_STOP=observed sha256=%s status=%s unchanged=before-after\n" \
-                                    "$artifact_sha" "$group_status"
-                                exit "$group_status"
-                            fi
                         elif [ "$HBB_SEND_DIGEST_TESTS" -eq 1 ]; then
                             timeout --signal=TERM --kill-after=5s 20s \
                                 "$test_executable" fs::tests::send_digest_ --color never --test-threads=1 --show-output
@@ -7764,7 +7738,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
             awk '/^HBB_COMMON_FS_ARTIFACT_START=observed / { print; exit }' "$output" >&2 \
                 || printf 'Shared-library failure artifact metadata could not be read\n' >&2
             awk '
-                /^test (tcp::(writer_receipt_tests|eof_tests|writer_lifetime_tests|exclusive_listener_tests|seal_tests|open_tests)|cpace::(seal_tests|open_tests|guess_limiter_tests)|bytes_codec::tests)::[[:alnum:]_]+ \.\.\. (ok|FAILED)$/ {
+                /^test (tcp::(writer_receipt_tests|eof_tests|writer_lifetime_tests|exclusive_listener_tests|seal_tests|open_tests)|cpace::(seal_tests|open_tests)|bytes_codec::tests)::[[:alnum:]_]+ \.\.\. (ok|FAILED)$/ {
                     if (++cases <= 64) print
                 }
                 /^test result: (ok|FAILED)\./ { if (++summaries <= 32) print }
@@ -7773,8 +7747,6 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
                 /^WRITER_(FATAL_RETURN|RETIRE_CANCEL|BUFFER_LIFETIME|FAILURE_READ|RETIREMENT_ARTIFACT_STOP)=/ { if (++writer_observations <= 32) print }
                 /^(CIPHER_SEAL_ALLOCATION|TCP_SEAL_ALLOCATION|CIPHER_KEY_GUARD)/ { if (++seal_observations <= 20) print }
                 /^(RECEIVE_CIPHER|RECEIVE_CODEC)/ { if (++receive_observations <= 20) print }
-                /^GUESS_LIMITER_(ALIAS|EXPIRY|CAPACITY)/ { if (++limiter_observations <= 10) print }
-                /^GUESS_LIMITER_ARTIFACT_STOP=/ { if (++limiter_artifacts <= 1) print }
             ' "$output" >&2 || printf 'Transport failure diagnostics could not be read\n' >&2
             awk '/^FILE_PEER_PROBE_ARTIFACT_START=observed / { print; exit }' "$output" >&2 \
                 || printf 'File-peer probe failure artifact metadata could not be read\n' >&2
@@ -7899,7 +7871,6 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
         if [ "$RUST_TEST_PROFILE" = version-number ]; then expected_groups=1; fi
         if [ "$RUST_TEST_PROFILE" = nfc-conformance ]; then expected_groups=1; fi
         if [ "$RUST_TEST_PROFILE" = prs-derivation ]; then expected_groups=1; fi
-        if [ "$RUST_TEST_PROFILE" = guess-limiter ]; then expected_groups=1; fi
         if [ "$RUST_TEST_PROFILE" = compression ]; then expected_groups=2; fi
         if [ "$RUST_TEST_PROFILE" = file-logging ]; then expected_groups=1; fi
         if [ "$RUST_TEST_PROFILE" = file-send-log ]; then expected_groups=4; fi
@@ -7987,10 +7958,6 @@ PY
                 [ "$(grep -Ec "^test ${group}::[[:alnum:]_]+ [.][.][.] ok$" "$output")" -eq "$count" ] \
                     || fail "writer retirement test group differs: $group"
             done
-        elif [ "$RUST_TEST_PROFILE" = guess-limiter ]; then
-            [ "$(grep -Ec '^test result: ok\. 3 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in .+s$' "$output")" -eq 1 ] \
-                && [ "$(grep -Ec '^test [[:alnum:]_:]+ [.][.][.] ok$' "$output")" -eq 3 ] \
-                || fail 'source limiter must execute exactly its three tests'
         fi
     elif [ "$MODE" = cpace-recovery-tests ]; then
         [ "${#result_lines[@]}" -eq 6 ] \
@@ -9028,9 +8995,6 @@ PY
         elif [ "$RUST_TEST_PROFILE" = writer-retirement ]; then
             [ "$tests_passed" -eq "${#required_tests[@]}" ] || fail 'writer retirement test total differs'
             grep -E '^test (tcp::(writer_receipt_tests|eof_tests|writer_lifetime_tests|exclusive_listener_tests|seal_tests|open_tests)|cpace::(seal_tests|open_tests)|bytes_codec::tests|socket_client::tests)::[[:alnum:]_]+ [.][.][.] ok$|^test test::(test_get_version_number|test_try_into_v4) [.][.][.] ok$|^DIRECT_ADDRESS_NORMALIZATION=|^VERSION_NUMBER_(OVERFLOW|RANGE)=|^WRITER_(FATAL_RETURN|RETIRE_CANCEL|BUFFER_LIFETIME|FAILURE_READ)=|^READ_JOB_BACKPRESSURE(_CASE)?=|^(CIPHER_SEAL_ALLOCATION|TCP_SEAL_ALLOCATION|CIPHER_KEY_GUARD|RECEIVE_CIPHER|RECEIVE_CODEC)' "$output"
-        elif [ "$RUST_TEST_PROFILE" = guess-limiter ]; then
-            [ "$tests_passed" -eq "${#required_tests[@]}" ] || fail 'source limiter test total differs'
-            grep -E '^test cpace::guess_limiter_tests::[[:alnum:]_]+ [.][.][.] ok$|^GUESS_LIMITER_(ALIAS|EXPIRY|CAPACITY)' "$output"
         elif [ "$RUST_TEST_PROFILE" = compression ]; then
             [ "$tests_passed" -eq "${#required_tests[@]}" ] || fail 'decompression test total differs'
             grep -E '^test (fs::file_block|compress)::tests::[[:alnum:]_]+ [.][.][.] ok$|^DECOMPRESSION_(WINDOW|INPUT)' "$output"
@@ -9103,10 +9067,6 @@ PY
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = prs-derivation ]; then
             printf 'PRS_DERIVATION_VM=pass commit=%s tree=%s tests=%s artifact_sha256=%s rust=1.75.0 vendor=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
-                "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" "$hbb_test_artifact_sha" \
-                "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
-        elif [ "$RUST_TEST_PROFILE" = guess-limiter ]; then
-            printf 'GUESS_LIMITER_VM=pass commit=%s tree=%s tests=%s artifact_sha256=%s rust=1.75.0 vendor=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" "$hbb_test_artifact_sha" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = file-logging ]; then
@@ -10338,9 +10298,7 @@ run_android_peer_build() {
         build_cpus=2
         build_jobs=2
         build_stage=linux-service-build
-        if [ "$SERVER_GUESS_LIMITER" -eq 1 ]; then
-            build_stage=linux-server-limiter-build
-        elif [ "$SERVICE_ARTIFACT_ONLY" -eq 1 ]; then
+        if [ "$SERVICE_ARTIFACT_ONLY" -eq 1 ]; then
             build_stage=linux-service-artifact-build
         fi
         profile_environment+=(--env CARGO_PROFILE_DEV_DEBUG=0)
@@ -10390,11 +10348,6 @@ run_android_peer_build() {
         "$source_root/scripts/smoke-server-stage.sh" "$source_root/scripts/android-peer-artifact.py" \
         "$source_root/scripts/publish-artifact-result.py" "$source_root/Cargo.lock")"
 
-    if [ "$SERVER_GUESS_LIMITER" -eq 1 ]; then
-        setpriv --reuid=1000 --regid=1000 --clear-groups \
-            env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
-            /bin/bash "$source_root/scripts/test-verifier-vm-run-admission.sh"
-    fi
 
     mkdir "$inputs" "$artifact_output"
     mount -t virtiofs -o ro,nodev,nosuid rustdesk-sealed-inputs "$inputs" \
@@ -10469,10 +10422,7 @@ run_android_peer_build() {
         || { tail -n 200 "$output" >&2; fail "Android peer build failed: $status"; }
     [ "$(grep -Fc 'ANDROID_PEER_BUILD=pass server=production auth=cpace source=x11-changing files=7 network=none' "$output")" -eq 1 ] \
         || fail 'Android peer build receipt differs'
-    if [ "$SERVER_GUESS_LIMITER" -eq 1 ]; then
-        [ "$(grep -Fxc 'SERVER_GUESS_LIMITER=pass auth=cpace eof=12 threshold=10 unrelated=keyed checkpoints=0,20,40 recovered=64s server=same listener=same cleanup=server-joined' "$output")" -eq 1 ] \
-            || fail 'native server limiter result differs'
-    elif [ "$SERVICE_ARTIFACT_ONLY" -eq 1 ]; then
+    if [ "$SERVICE_ARTIFACT_ONLY" -eq 1 ]; then
         [ "$(grep -Fxc 'LINUX_SERVICE_ARTIFACT_BUILD=pass files=7 product=not-run' "$output")" -eq 1 ] \
             || fail 'Linux service artifact-only build result differs'
     elif [ "$PEER_BUILD_PROFILE" = bounded ]; then

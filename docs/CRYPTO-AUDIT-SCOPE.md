@@ -149,8 +149,8 @@ does not establish constant-time execution on every input or target.
   the `Cpace` oneof.
 - `libs/hbb_common/src/cpace.rs`: `exact`, `send_cpace`, `recv_cpace`,
   `run_initiator_with_transcript`, `run_responder_with_transcript`,
-  `HandshakeError::is_password_guess`, `guess_limiter_allows`, and
-  `record_handshake_failure`.
+  `HandshakeError::is_password_guess`, and `Ticket`.
+- `src/direct_service/guesses.rs`: who may try a password, and the tickets.
 - `libs/hbb_common/src/stream.rs`: the sole transport variant and the
   `set_session_keys`/`is_secured` forwarding boundary.
 - `src/client.rs`: `key_initiator`, its `run_initiator` call, and its one key
@@ -188,8 +188,8 @@ retain or reuse a key or nonce after an error.
 
 ### Evidence and residuals
 
-- `libs/cpace_it/tests/handshake.rs` and
-  `libs/cpace_it/tests/guess_limiter_cap.rs`.
+- `libs/cpace_it/tests/handshake.rs` and the tests in
+  `src/direct_service/guesses.rs`.
 - `libs/config_it/tests/prs_derivation.rs` and the PRS/storage tests in
   `libs/config_it/tests/lockdown.rs`.
 - `scripts/audit.sh`, `deny.toml`, and the relevant pinned

@@ -11516,13 +11516,15 @@ impl Connection {
         // The lease ends only once the connection manager will learn that the call is over, because on
         // Android that is what switches the recorder back. If it cannot be told, this connection ends,
         // and `on_close` releases the lease.
-        if self.send_to_cm(Data::VoiceCallEvent(
+        let told = self.send_to_cm(Data::VoiceCallEvent(
             ipc::CmVoiceCallEvent::Closed { call_id, reason: String::new() },
-        )).await {
+        )).await;
+        // The connection manager of Android runs in this task, so it acts only after this wait.
+        self.stop_controlled_audio().await;
+        if told {
             drop(self.voice_call_input.take());
             self.update_audio_subscriptions();
         }
-        self.stop_controlled_audio().await;
         true
     }
 

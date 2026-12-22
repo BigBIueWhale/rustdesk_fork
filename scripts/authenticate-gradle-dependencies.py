@@ -18,8 +18,9 @@ files must hold every class and library of an engine file, and its POM generator
 The repository serves the signature too, so a signature counts only when signing-keys.tsv lists its
 key for the group of the file. Nobody can say who owns a key: anybody can publish one under any name.
 A key that signed nothing of a group before is therefore refused. With --accept-new-keys it is printed
-with the name that it claims and added to the list instead, for a person to check. The list holds no
-names. A key that a service uses for everybody is listed with the group "-" and never counts.
+with the name that it claims and added to the list instead, for a person to check, and the mirror must
+confirm every file that it signed. The list holds no names. A key that a service uses for everybody is
+listed with the group "-" and never counts.
 
 A file that fails either check, or has a bad signature, is an error, and then nothing is written.
 Only digests, signatures, their keys and the mirror copies are downloaded. The cache is never changed.
@@ -303,16 +304,21 @@ def authenticate(work, group, name, version, source):
         except ValueError as error:
             refusals.append(f"{NAMES[base]}: {error}")
             continue
-        if signer is not None:
+        new_key = signer is not None and group not in KEYS.get(signer[:40], ())
+        if signer is not None and not new_key:
             return sha256, "signature", f"{digest or NAMES[base]}, signature {signer}"
-        if digest is None:
+        if digest is None and not new_key:
             continue
         operator, mirror = MIRRORS[base]
         copy = fetch(f"{mirror}/{path}", FILE_LIMIT)
         if copy is not None and hashlib.sha256(copy).hexdigest() == sha256:
+            if new_key:
+                return sha256, "new key and mirror", (f"{digest or NAMES[base]}, signature {signer}"
+                                                      f" (key new for the group), same bytes at {operator}'s mirror")
             agreed = "same bytes" if digest.endswith("SHA-256") else "SHA-256 of identical bytes there and"
             return sha256, "mirror", f"{digest}, {agreed} at {operator}'s mirror" + (f", {unsigned}" if unsigned else "")
-        refusals.append(f"{digest} matches, but neither a signature nor {operator}'s mirror confirms the file")
+        refusals.append(f"{operator}'s mirror does not confirm the file, which a new key signed" if new_key else
+                        f"{digest} matches, but neither a signature nor {operator}'s mirror confirms the file")
     return sha256, None, "; ".join(refusals) or "no repository publishes a digest or a verifiable signature"
 
 

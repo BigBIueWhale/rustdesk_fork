@@ -12338,15 +12338,17 @@ sandbox implementation and checker-repair history remain in Git.
   `scripts/authenticate-gradle-dependencies.py` wrote its 1,785 entries from the staged `online/inputs/gradle-home`,
   which until now had been trusted on first use. For 1,218 files a signature by a listed key verifies; for 565 the
   publisher's digest matches and a mirror of another operator serves the same bytes; two are vendored crate files
-  that `Cargo.lock` authenticates. No staged file differed. Fifteen altered files were all refused.
+  that `Cargo.lock` authenticates. No staged file differed. Fifteen altered files were all refused. On 2026-12-22
+  a mirror also served the same bytes for each of the 1,218 signed files, so the first list of keys rests on both.
   - `flutter/android/gradle/signing-keys.tsv` lists the 80 keys and the groups that each may sign. The tool refuses
-    any other key. The list was itself learned from these files: it stops a later change of signer, but it does
+    any other key, and a new one counts only with a mirror. The list was learned from these files, so it does
     not prove who owns a key.
   - *Weak records.* 434 of the signatures were made by keys that have expired since, and 209 sign a SHA-1. Of the
     files that a mirror confirms, 49 have only a SHA-1 from the publisher. Bintray signed 9 with one key for all its users, so
     those files rely on a mirror instead. The owner of key `5FA41C40…`, which signs `org.json`, could not be confirmed.
     `XXPermissions` is built by JitPack, not by its author.
-  - `flutter/android/settings.gradle` refuses to build when verification is off or lenient, when the file trusts
+  - `flutter/android/settings.gradle` refuses to build when verification is off, lenient or replaced by one of
+    Gradle's writing options, when the file trusts
     anything without a SHA-256, or when `FLUTTER_STORAGE_BASE_URL` redirects the engine. The Flutter tool setup
     and the Windows builder refuse that variable too.
   - `flutter/android/build.gradle` uses Maven Central instead of `jcenter()`. JitPack may serve only
@@ -12376,7 +12378,9 @@ sandbox implementation and checker-repair history remain in Git.
     same POM files. This held for the six files of 3.47.9 on 2026-12-22, and an added class and a changed POM were
     refused. The SDK archive itself still has only Google as its source.
   - The engine run compares each CIPD package whose version is unchanged with the package of the present engine.
-  - A firewall rule in the acquisition guest denies the host's loopback and private networks. No run has tested it yet.
+  - Firewall rules in the acquisition guest deny the host's loopback, the addresses that the host has at the
+    start, and private networks. `scripts/online-fetch.sh --self-test-vm-authority` lets a container try the host and
+    requires that a rule counts it. It has not run yet and comes before any other acquisition.
   - *Engine.* `--linux-flutter-engine-build` runs from any landed commit. The 3.47.5 build took 724 seconds on
     another machine with a 16 GiB guest and four jobs, which needs 23 GiB of free host memory and up to 16 GiB of
     scratch on the SSD. A build with less memory has not been tried.
@@ -13479,7 +13483,8 @@ sandbox implementation and checker-repair history remain in Git.
   owns each acquisition container and only its typed cache outputs. Host Docker, root, a live-source mount,
   host forwarding/TAP/bridge, a published port, and a non-loopback management listener are absent.
 
-  Listener refusal decides by ownership (`scripts/vm-run-sockets.py`); its guest test is OPEN. Until
+  Listener refusal decides by ownership (`scripts/vm-run-sockets.py`); its cases passed in the guest at
+  `93cde5cc` on 2026-12-22 (`--host-network-tests`). Until
   2026-12-22 the launcher compared the whole host's listeners, so another project's port 127.0.0.1:38085 failed
   an acquisition. It now refuses a run only when one of the run's own processes has a listening TCP or a bound
   UDP socket on any address, or cannot be read: before QEMU starts, about every two seconds while it runs, and

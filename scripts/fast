@@ -230,7 +230,8 @@ def sandbox(setup, mounts, script, *arguments, show=print):
 def inside(image):
     """The mounts that every sandbox has: the tools, the inputs and an empty /tmp."""
     pub = ONLINE / "candidates/flutter-plugin-migration/pub-cache"
-    return ["--ro-bind", image, "/", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--dir", "/tmp/home",
+    return ["--ro-bind", image, "/", "--proc", "/proc", "--dev", "/dev", "--perms", "0700", "--tmpfs", "/tmp",
+            "--dir", "/tmp/home",
             "--ro-bind", ONLINE / "inputs", "/online", "--tmpfs", "/online/pub-cache",
             *(word for name in ("hosted", "hosted-hashes", "git")
               for word in ("--ro-bind", pub / name, f"/online/pub-cache/{name}")),
@@ -312,12 +313,16 @@ def main():
     tests, hiding = [], False
 
     def show(line):
-        # Of a compiler's warnings only their number is shown: the code has hundreds.
+        # Of a compiler's warnings only their number is shown: the code has hundreds. A line that does not clearly
+        # continue a warning is shown.
         nonlocal hiding
-        hidden, summary = hiding, re.match(r"warning: `[^`]+` \(.*\) generated ", line)
-        hiding = not summary and (line.startswith("warning: ") or hiding and line != "")
-        if not hiding and (line or not hidden):
+        if line.startswith("warning: "):
+            hiding = not re.match(r"warning: `[^`]+` \(.*\) generated ", line)
+        elif not re.match(r"\s+[^A-Z\s]|\d+ +[|+~-]|\.\.\.|help: |note: |$", line):
+            hiding = False
+        if not hiding:
             print(line, flush=True)
+        hiding = hiding and line != ""
         if match := re.match(r"test (\S+) \.\.\. ", line):
             tests.append(match[1])
 

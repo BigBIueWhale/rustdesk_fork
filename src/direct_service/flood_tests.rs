@@ -21,6 +21,8 @@ use std::{
 };
 
 const ADDRESSES: u32 = 5_000;
+/// With two for each address there are more than the listener holds, so many come back all the time.
+const CONNECTIONS: u32 = 2 * ADDRESSES;
 
 #[derive(Clone, Copy)]
 enum Attack {
@@ -90,13 +92,15 @@ async fn attack(attack: Attack, address: Ipv4Addr, listener: SocketAddr, greetin
     }
 }
 
-/// The owner's viewer tries until it gets in. `delay` is the round trip of its link.
+/// The owner's viewer tries until it gets in, after 1, 2, 4 ... 30 seconds like `model.dart`.
+/// `delay` is the round trip of its link.
 async fn time_to_get_in(
     address: Ipv4Addr,
     listener: SocketAddr,
     delay: Duration,
 ) -> (Duration, u32) {
     let started = Instant::now();
+    let mut pause = 1;
     for attempt in 1.. {
         let connected =
             tokio::time::timeout(Duration::from_secs(5), connect_from(address, listener));
@@ -125,7 +129,8 @@ async fn time_to_get_in(
                 return (started.elapsed(), attempt);
             }
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(Duration::from_secs(pause)).await;
+        pause = (pause * 2).min(30);
     }
     unreachable!()
 }
@@ -209,9 +214,9 @@ fn the_owner_gets_in_within_seconds_during_a_flood() {
         ));
 
         let flood = runtime(2);
-        for index in 0..ADDRESSES {
+        for index in 0..CONNECTIONS {
             let attack_of = attacks[index as usize % attacks.len()];
-            let from = Ipv4Addr::from(0x7f10_0000 + index);
+            let from = Ipv4Addr::from(0x7f10_0000 + index % ADDRESSES);
             flood.spawn(attack(attack_of, from, address, Arc::clone(&greeting)));
         }
         std::thread::sleep(Duration::from_secs(4));
@@ -226,7 +231,7 @@ fn the_owner_gets_in_within_seconds_during_a_flood() {
         let seconds = started.elapsed().as_secs_f64();
         let per_second = (accepted.load(Ordering::Relaxed) - before) as f64 / seconds;
         println!(
-            "FLOOD={name} addresses={ADDRESSES} connections_per_second={per_second:.0} \
+            "FLOOD={name} addresses={ADDRESSES} connections={CONNECTIONS} connections_per_second={per_second:.0} \
              waiting={} processors_used={:.1}/{processors} seconds_and_attempts_of_owner={:.1?}",
             strangers.count(),
             (processor_seconds() - used) / seconds,

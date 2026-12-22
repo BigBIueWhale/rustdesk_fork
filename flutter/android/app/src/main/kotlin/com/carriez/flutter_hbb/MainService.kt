@@ -54,6 +54,8 @@ const val DEFAULT_NOTIFY_TEXT = "Service is running"
 const val DEFAULT_NOTIFY_ID = 1
 const val NOTIFY_CHANNEL_ID = "RustDesk"
 private const val FILE_ACCESS_NOTIFY_ID = 3
+// A peer can connect again and again, and a dismissed notice would ring each time.
+private const val FILE_ACCESS_NOTICE_MILLIS = 30_000L
 private const val NOTIFY_ID_OFFSET = 100
 
 internal fun clientNotificationId(clientId: Int): Int = clientId + NOTIFY_ID_OFFSET
@@ -278,13 +280,15 @@ class MainService : Service() {
         return true
     }
 
-    /** Whether peers can see the files of this phone. Only a person at the phone can change that. */
+    /** Whether peers can see all files of this phone. If not, a person there can change that. */
     @Keep
     fun rustHasFileAccess(): Boolean {
         val granted = isPermissionGranted(this, Manifest.permission.MANAGE_EXTERNAL_STORAGE)
-        if (!granted) {
+        val now = SystemClock.elapsedRealtime()
+        if (!granted && now >= nextFileAccessNotice) {
+            nextFileAccessNotice = now + FILE_ACCESS_NOTICE_MILLIS
             showNotice(this, FILE_ACCESS_NOTIFY_ID, translate(
-                "A device could not transfer files, because RustDesk may not access all files. " +
+                "A device sees only a part of the files, because RustDesk may not access all of them. " +
                     "Open RustDesk and allow it on the page \"Share screen\"."))
         }
         return granted
@@ -498,6 +502,8 @@ class MainService : Service() {
     @Volatile
     private var captureActive = false
     private var permissionScreenCloseTime = 0L
+    @Volatile
+    private var nextFileAccessNotice = 0L
     @Volatile
     private var acceptingControlledConnections = false
     @Volatile
@@ -932,7 +938,7 @@ class MainService : Service() {
         while (thread.isAlive) {
             try {
                 thread.join()
-            } catch (_: InterruptedException) {
+            } catch (e: InterruptedException) {
                 interrupted = true
             }
         }

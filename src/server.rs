@@ -35,9 +35,15 @@ pub mod audio_service;
 pub mod terminal_helper;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod terminal_service;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod clipboard_service;
+// A controlled phone does not send its clipboard yet (HARDENING_STATUS.md, "Clips from a phone").
+#[cfg(target_os = "android")]
+mod clipboard_service {
+    pub use crate::clipboard::CLIPBOARD_NAME as NAME;
+}
 cfg_if::cfg_if! {
 if #[cfg(not(target_os = "ios"))] {
-mod clipboard_service;
 #[cfg(target_os = "linux")]
 pub(crate) mod wayland;
 // R-X13 (§8): the uinput + rdp_input injection modules are EXCISED — Wayland uinput (the cross-uid
@@ -736,6 +742,7 @@ fn new_with_audio(
             #[cfg(target_os = "android")]
             android_generation.get(),
         )));
+        #[cfg(not(target_os = "android"))]
         server.add_service(Box::new(clipboard_service::new(
             clipboard_service::NAME.to_owned(),
         )));
@@ -829,7 +836,15 @@ pub(crate) async fn authenticate_tcp_stream(
             bail!(DISPLACED);
         };
         let greeting = greeting.map_err(refused_handshake)?;
-        if !stranger.turn().await {
+        // A viewer is silent until it has the answer. If anything can be read before, the peer has
+        // left, or it sends what nobody reads and the kernel would have to keep.
+        let mut surplus = [0];
+        let granted = tokio::select! {
+            biased;
+            _ = stream.peek(&mut surplus) => bail!("The peer did not wait for the answer"),
+            granted = stranger.turn() => granted,
+        };
+        if !granted {
             bail!(DISPLACED);
         }
         // The PRS is this process's current credential, read from memory for each connection
@@ -893,7 +908,12 @@ pub(crate) async fn authenticate_tcp_stream(
     }
     #[cfg(target_os = "linux")]
     if crate::common::is_service_owned_server_process() {
-        crate::ipc::recording_policy::refresh_for_server().await?;
+        // In a box it takes no memory for connections that never get here.
+        let refresh = Box::pin(crate::ipc::recording_policy::refresh_for_server());
+        if let Err(error) = refresh.await {
+            log::error!("A session cannot start without the recording policy: {error}");
+            return Err(error);
+        }
     }
     let local_addr = stream
         .local_addr()
@@ -1620,7 +1640,8 @@ mod stranger_tests {
         assert_eq!(strangers.count(), 1);
 
         client.write_all(&[0xff; 8]).await.unwrap();
-        let ended = tokio::time::timeout(Duration::from_millis(500), client.read(&mut [0u8; 8]));
+        let mut buffer = [0u8; 8];
+        let ended = tokio::time::timeout(Duration::from_millis(500), client.read(&mut buffer));
         assert!(!matches!(ended.await.unwrap(), Ok(1..)));
         assert!(connection.await.unwrap().is_err());
         assert_eq!(strangers.count(), 0);

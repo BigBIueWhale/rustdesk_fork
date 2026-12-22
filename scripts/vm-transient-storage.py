@@ -182,7 +182,7 @@ def storage_limits(profile, memory_mib):
         require(memory_mib == 4096, f'{profile} requires its 4 GiB guest')
         return 6 * GIB, 4 * GIB
     if profile == 'gradle-discovery':
-        require(memory_mib == 6144, 'Gradle discovery requires its 6 GiB guest')
+        require(memory_mib == 8192, 'Gradle discovery requires its 8 GiB guest')
         # Builder image 2, SDK copies 2, toolchains 4, Gradle home 4 and build outputs 1 GiB.
         return 18 * GIB, 16 * GIB
     if profile == 'engine-sources':

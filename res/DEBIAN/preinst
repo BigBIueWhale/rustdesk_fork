@@ -106,7 +106,8 @@ refuse_other_manager() {
 keep_former() {
     former=/usr/share/rustdesk-former state=/var/lib/rustdesk-former
     if [ -e "$former" ] && [ -e "$state" ]; then return 0; fi
-    rm -rf "$former" "$former.new" "$former.deleted" "$state" "$state.deleted" /run/rustdesk/failures-after-update
+    rm -rf "$former" "$former.new" "$former.deleted" "$state" "$state.deleted" /usr/share/rustdesk.failed \
+        /run/rustdesk/failures-after-update
     mkdir -m 700 "$state" &&
         cp -p /usr/lib/systemd/system/rustdesk.service "$state/unit" &&
         if [ -d /root/.config/rustdesk ]; then cp -a /root/.config/rustdesk "$state/settings"; fi &&

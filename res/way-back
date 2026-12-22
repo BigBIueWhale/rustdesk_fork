@@ -55,8 +55,6 @@ go_back() {
     fi
     cp "$state/back" "$program/failed-update"
     chmod 644 "$program/failed-update"
-    cp -p "$state/unit" "$unit.new"
-    mv "$unit.new" "$unit"
     if [ -d "$state/settings" ]; then
         rm -rf "$settings.new"
         if cp -a "$state/settings" "$settings.new"; then
@@ -64,7 +62,10 @@ go_back() {
             mv "$settings.new" "$settings"
         fi
     fi
+    # The last step that has to happen, because a unit of hardened.7 or older does not call this script.
+    cp -p "$state/unit" "$unit.new"
     sync
+    mv "$unit.new" "$unit"
     systemctl daemon-reload
     rm -rf "$program.failed" "$failures"
     delete "$state"

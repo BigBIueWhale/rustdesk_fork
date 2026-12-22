@@ -17,6 +17,10 @@ mod windows_restarts;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
+// It uses nothing of macOS, so its tests run everywhere.
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "macos/cursor_snapshot.rs"]
+mod macos_cursor_snapshot;
 
 // R-B6/R-R2: `mod delegate` (the macOS Sciter NSApplication menubar/dock app-handler over
 // `sciter::Host`) is DELETED with the Sciter UI — its only callers were in the deleted src/ui.rs,

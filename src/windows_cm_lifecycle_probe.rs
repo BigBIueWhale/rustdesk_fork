@@ -31,7 +31,11 @@ const CM_EXIT_TIMEOUT_MS: u32 = 10_000;
 struct NoopConnectionManager;
 
 impl crate::ui_cm_interface::InvokeUiCM for NoopConnectionManager {
-    fn add_connection(&self, _client: &crate::ui_cm_interface::Client) {}
+    fn admit_connection(&self, _client: &crate::ui_cm_interface::Client) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn publish_connection(&self, _client: &crate::ui_cm_interface::Client) {}
 
     fn remove_connection(&self, _id: i32, _registry_generation: i64, _close: bool) {}
 

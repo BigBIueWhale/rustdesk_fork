@@ -999,8 +999,7 @@ def main():
     libc.prctl.argtypes = [c.c_int, c.c_ulong, c.c_ulong, c.c_ulong, c.c_ulong]
     libc.prctl.restype = c.c_int
     require(libc.prctl(36, 1, 0, 0, 0) == 0, "owned observer could not become a child subreaper")
-    require(len(sys.argv) == 2 and sys.argv[1] == "/cargo-target/whiteboard-helper-probe",
-            "compiled helper probe path differs")
+    require(len(sys.argv) == 2, "usage: run-whiteboard-helper-probe.py PROGRAM")
     executable = Path(sys.argv[1])
     metadata = executable.lstat()
     require(stat.S_ISREG(metadata.st_mode) and metadata.st_uid == 1000

@@ -2,10 +2,10 @@
 //! ABI bindings call the real libraries; this does not exercise the protected loader or application.
 extern crate self as hbb_common;
 extern crate self as libxdo_sys;
-include!("/build/enigo-api.rs");
-include!("/build/xdo-input-state.rs");
+include!("/cargo-target/x11/enigo-api.rs");
+include!("/cargo-target/x11/xdo-input-state.rs");
 mod platform {
-    #[path = "/work/libs/hbb_common/src/platform/x11_display.rs"]
+    #[path = "/source/libs/hbb_common/src/platform/x11_display.rs"]
     pub mod x11_display;
 }
 pub mod libc { pub use std::ffi::c_int; }
@@ -72,12 +72,12 @@ extern "C" {
     fn XQueryPointer(display: *mut Display, window: c_ulong, root: *mut c_ulong, child: *mut c_ulong,
                      root_x: *mut c_int, root_y: *mut c_int, x: *mut c_int, y: *mut c_int, mask: *mut c_uint) -> c_int;
 }
-#[path = "/work/libs/enigo/src/linux/xdo.rs"]
+#[path = "/source/libs/enigo/src/linux/xdo.rs"]
 mod backend;
 mod xdo {
     pub(super) use super::backend::EnigoXdo;
 }
-#[path = "/work/libs/enigo/src/linux/nix_impl.rs"]
+#[path = "/source/libs/enigo/src/linux/nix_impl.rs"]
 mod nix_impl;
 
 static NAMES: Mutex<Vec<(bool, Option<String>)>> = Mutex::new(Vec::new());
@@ -188,7 +188,7 @@ mod lock_modes {
         Ok(())
     }
     fn retry_lock_key_click(key: RdevKey) { complete_lock_key_click(key).unwrap(); }
-    include!("/build/lock-modes-handler.rs");
+    include!("/cargo-target/x11/lock-modes-handler.rs");
 
     pub fn run(baseline: usize) {
         let mut cases = 0;

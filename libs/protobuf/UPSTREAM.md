@@ -37,6 +37,5 @@ v3.7.2 commit `4cb84f305c05f0376ff51b555a2740c5251c1280`, SHA-256
 `src/lib.rs` uses this local test-only module instead of the upstream sibling path.
 
 The generated production-schema regressions live in `libs/protobuf_it`.
-Run them through `scripts/smoke-verifier-vm-authority.sh --protobuf-parser-tests`, and the memory
-tests in `libs/protobuf_it/tests` with `scripts/fast protobuf_it test:message_memory -`.
+Run them with `scripts/fast protobuf_it lib,test:message_memory -`.
 Upstream source: <https://github.com/stepancheg/rust-protobuf/tree/v3.7.2/protobuf>.

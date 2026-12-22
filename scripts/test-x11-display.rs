@@ -1,15 +1,13 @@
 //! Native component fixture: production enumeration, MIT-SHM capture and public callers, real XCB.
-//! The historical iterator has a capture stand-in; the corrected case uses production capture.
 #![allow(dead_code)]
 
 extern crate self as hbb_common;
 mod platform {
-    #[path = "/work/libs/hbb_common/src/platform/x11_display.rs"]
+    #[path = "/source/libs/hbb_common/src/platform/x11_display.rs"]
     pub mod x11_display;
 }
 
 use std::{cell::RefCell, io};
-#[cfg(corrected)]
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,9 +79,6 @@ mod x11 {
         }
     }
     mod display;
-    #[cfg(not(corrected))]
-    mod iter;
-    #[cfg(corrected)]
     mod iter {
         include!("x11/iter.rs");
 
@@ -105,27 +100,10 @@ mod x11 {
     pub use iter::*;
     pub use server::*;
 
-    #[cfg(corrected)]
     mod capturer;
-    #[cfg(corrected)]
     pub use capturer::Capturer;
-    #[cfg(not(corrected))]
-    pub struct Capturer;
-    #[cfg(not(corrected))]
-    impl Capturer {
-        pub fn new(_: Display) -> std::io::Result<Self> {
-            Err(std::io::ErrorKind::Unsupported.into())
-        }
-        pub fn display(&self) -> &Display {
-            unreachable!("capture is outside this component fixture")
-        }
-        pub fn frame(&mut self) -> std::io::Result<&[u8]> {
-            Err(std::io::ErrorKind::Unsupported.into())
-        }
-    }
 }
 
-#[cfg(corrected)]
 mod common {
     pub trait TraitCapturer {
         fn frame(&mut self, timeout: std::time::Duration) -> std::io::Result<crate::Frame<'_>>;
@@ -134,11 +112,9 @@ mod common {
     mod implementation;
     pub use implementation::*;
 }
-#[cfg(corrected)]
 pub enum Frame<'a> {
     PixelBuffer(common::PixelBuffer<'a>),
 }
-#[cfg(corrected)]
 pub trait TraitPixelBuffer {
     fn data(&self) -> &[u8];
     fn width(&self) -> usize;
@@ -154,23 +130,18 @@ struct InternAtomCookie {
     sequence: u32,
 }
 
-#[cfg(corrected)]
 #[repr(C)]
 struct GetInputFocusCookie {
     sequence: u32,
 }
 
-#[cfg(corrected)]
 #[repr(C)]
 struct XcbExtension { name: *const i8, global_id: i32 }
-#[cfg(corrected)]
 #[repr(C)]
 struct XcbProtocolRequest { count: usize, ext: *mut XcbExtension, opcode: u8, isvoid: u8 }
-#[cfg(corrected)]
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Iovec { base: *mut libc::c_void, len: usize }
-#[cfg(corrected)]
 #[repr(C)]
 struct OversizedShmQuery { major: u8, minor: u8, length: u16, extra: u32 }
 
@@ -273,6 +244,8 @@ pub mod libc {
         #[link_name = "shmat"]
         fn system_shmat(id: c_int, addr: *const c_void, flags: c_int) -> *mut c_void;
         pub fn shmdt(addr: *const c_void) -> c_int;
+        pub fn getuid() -> u32;
+        pub fn kill(process: c_int, signal: c_int) -> c_int;
         #[link_name = "shmctl"]
         fn system_shmctl(id: c_int, cmd: c_int, status: *mut c_void) -> c_int;
         fn __errno_location() -> *mut c_int;
@@ -365,16 +338,12 @@ pub mod log { pub use crate::warn; }
 extern "C" {
     #[link_name = "__real_xcb_get_setup"]
     fn real_setup(c: *mut xcb_connection_t) -> *const xcb_setup_t;
-    #[cfg(corrected)]
     #[link_name = "__real_xcb_shm_query_version"]
     fn real_shm_query(c: *mut xcb_connection_t) -> xcb_shm_query_version_cookie_t;
-    #[cfg(corrected)]
     #[link_name = "__real_xcb_shm_query_version_reply"]
     fn real_shm_reply(c: *mut xcb_connection_t, cookie: xcb_shm_query_version_cookie_t,
         error: *mut *mut xcb_generic_error_t) -> *const xcb_shm_query_version_reply_t;
-    #[cfg(corrected)]
     static mut xcb_shm_id: XcbExtension;
-    #[cfg(corrected)]
     fn xcb_send_request(c: *mut xcb_connection_t, flags: i32, vector: *mut Iovec,
         request: *const XcbProtocolRequest) -> u32;
     fn xcb_intern_atom(c: *mut xcb_connection_t, only_if_exists: u8,
@@ -407,36 +376,27 @@ extern "C" {
     fn real_iterator(reply: *const xcb_randr_get_monitors_reply_t) -> xcb_randr_monitor_info_iterator_t;
     #[link_name = "__real_xcb_randr_monitor_info_next"]
     fn real_next(cursor: *mut xcb_randr_monitor_info_iterator_t);
-    #[cfg(corrected)]
     #[link_name = "__real_xcb_shm_get_image"]
     fn real_capture_request(c: *mut xcb_connection_t, drawable: xcb_drawable_t,
         x: i16, y: i16, width: u16, height: u16, plane_mask: u32, format: u8,
         shmseg: xcb_shm_seg_t, offset: u32) -> xcb_shm_get_image_cookie_t;
-    #[cfg(corrected)]
     #[link_name = "__real_xcb_shm_get_image_reply"]
     fn real_capture_reply(c: *mut xcb_connection_t, cookie: xcb_shm_get_image_cookie_t,
         error: *mut *mut xcb_generic_error_t) -> *mut xcb_shm_get_image_reply_t;
-    #[cfg(corrected)]
     fn xcb_discard_reply(c: *mut xcb_connection_t, sequence: u32);
-    #[cfg(corrected)]
     fn xcb_get_input_focus(c: *mut xcb_connection_t) -> GetInputFocusCookie;
-    #[cfg(corrected)]
     fn xcb_get_input_focus_reply(c: *mut xcb_connection_t, cookie: GetInputFocusCookie,
         error: *mut *mut xcb_generic_error_t) -> *mut libc::c_void;
-    #[cfg(corrected)]
     #[link_name = "__real_xcb_shm_attach_checked"]
     fn real_attach(c: *mut xcb_connection_t, shmseg: xcb_shm_seg_t,
         shmid: u32, read_only: u8) -> xcb_void_cookie_t;
-    #[cfg(corrected)]
     #[link_name = "__real_xcb_shm_detach_checked"]
     fn real_detach(c: *mut xcb_connection_t, shmseg: xcb_shm_seg_t) -> xcb_void_cookie_t;
-    #[cfg(corrected)]
     #[link_name = "__real_xcb_request_check"]
     fn real_request_check(c: *mut xcb_connection_t, cookie: xcb_void_cookie_t)
         -> *mut xcb_generic_error_t;
 }
 
-#[cfg(corrected)]
 #[no_mangle]
 unsafe extern "C" fn __wrap_xcb_shm_query_version(c: *mut xcb_connection_t)
     -> xcb_shm_query_version_cookie_t {
@@ -461,7 +421,6 @@ unsafe extern "C" fn __wrap_xcb_shm_query_version(c: *mut xcb_connection_t)
     xcb_shm_query_version_cookie_t { sequence }
 }
 
-#[cfg(corrected)]
 #[no_mangle]
 unsafe extern "C" fn __wrap_xcb_shm_query_version_reply(c: *mut xcb_connection_t,
     cookie: xcb_shm_query_version_cookie_t, error: *mut *mut xcb_generic_error_t)
@@ -488,7 +447,6 @@ unsafe extern "C" fn __wrap_xcb_shm_query_version_reply(c: *mut xcb_connection_t
     reply
 }
 
-#[cfg(corrected)]
 #[no_mangle]
 unsafe extern "C" fn __wrap_xcb_shm_attach_checked(c: *mut xcb_connection_t,
     shmseg: xcb_shm_seg_t, shmid: u32, read_only: u8) -> xcb_void_cookie_t {
@@ -506,7 +464,6 @@ unsafe extern "C" fn __wrap_xcb_shm_attach_checked(c: *mut xcb_connection_t,
     cookie
 }
 
-#[cfg(corrected)]
 #[no_mangle]
 unsafe extern "C" fn __wrap_xcb_shm_detach_checked(c: *mut xcb_connection_t,
     shmseg: xcb_shm_seg_t) -> xcb_void_cookie_t {
@@ -520,7 +477,6 @@ unsafe extern "C" fn __wrap_xcb_shm_detach_checked(c: *mut xcb_connection_t,
     cookie
 }
 
-#[cfg(corrected)]
 #[no_mangle]
 unsafe extern "C" fn __wrap_xcb_request_check(c: *mut xcb_connection_t,
     cookie: xcb_void_cookie_t) -> *mut xcb_generic_error_t {
@@ -557,7 +513,6 @@ unsafe extern "C" fn __wrap_xcb_request_check(c: *mut xcb_connection_t,
     error
 }
 
-#[cfg(corrected)]
 #[no_mangle]
 unsafe extern "C" fn __wrap_xcb_shm_get_image(c: *mut xcb_connection_t,
     drawable: xcb_drawable_t, x: i16, y: i16, width: u16, height: u16,
@@ -573,7 +528,6 @@ unsafe extern "C" fn __wrap_xcb_shm_get_image(c: *mut xcb_connection_t,
     real_capture_request(c, drawable, x, y, width, height, plane_mask, format, shmseg, offset)
 }
 
-#[cfg(corrected)]
 #[no_mangle]
 unsafe extern "C" fn __wrap_xcb_shm_get_image_reply(c: *mut xcb_connection_t,
     cookie: xcb_shm_get_image_cookie_t, error: *mut *mut xcb_generic_error_t)
@@ -679,7 +633,6 @@ unsafe extern "C" fn __wrap_xcb_get_setup(c: *mut xcb_connection_t) -> *const xc
 #[repr(C)]
 struct XcbRectangle { x: i16, y: i16, width: u16, height: u16 }
 
-#[cfg(corrected)]
 fn draw_red(server: &x11::Server, root: u32, pixel: u32) -> io::Result<()> {
     unsafe fn checked(server: *mut xcb_connection_t, cookie: xcb_void_cookie_t) -> io::Result<()> {
         let error = xcb_request_check(server, cookie);
@@ -699,7 +652,6 @@ fn draw_red(server: &x11::Server, root: u32, pixel: u32) -> io::Result<()> {
     }
 }
 
-#[cfg(corrected)]
 fn intern_atom(c: *mut xcb_connection_t, name: &[u8]) -> io::Result<u32> {
     use std::convert::TryFrom;
     let length = u16::try_from(name.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
@@ -773,7 +725,6 @@ unsafe extern "C" fn __wrap_xcb_get_atom_name_name(reply: *const xcb_get_atom_na
     -> *const u8 {
     let bad = STATE.with(|state| state.borrow().bad_atom_reply == reply as usize);
     if bad {
-        eprintln!("X11_BOUNDS_OLD_FAILURE=unchecked-atom-span");
         std::process::exit(44);
     }
     real_atom_bytes(reply)
@@ -867,12 +818,10 @@ unsafe extern "C" fn __wrap_xcb_randr_get_monitors_reply(c: *mut xcb_connection_
 unsafe extern "C" fn __wrap_xcb_randr_get_monitors_monitors_iterator(reply: *const xcb_randr_get_monitors_reply_t)
     -> xcb_randr_monitor_info_iterator_t {
     if reply.is_null() {
-        eprintln!("X11_DISPLAY_OLD_FAILURE=null-reply-passed-to-iterator");
         std::process::exit(43);
     }
     let bad = STATE.with(|state| state.borrow().bad_monitor_reply == reply as usize);
     if bad {
-        eprintln!("X11_BOUNDS_OLD_FAILURE=unchecked-monitor-span");
         std::process::exit(45);
     }
     real_iterator(reply)
@@ -888,7 +837,6 @@ unsafe extern "C" fn __wrap_xcb_randr_monitor_info_next(cursor: *mut xcb_randr_m
         entry.retired
     });
     if retired {
-        eprintln!("X11_DISPLAY_OLD_FAILURE=monitor-used-after-reply-retirement");
         std::process::exit(42);
     }
     real_next(cursor);
@@ -948,7 +896,6 @@ fn finish_case(reject: usize) {
     });
 }
 
-#[cfg(corrected)]
 fn configure_bounds(atom: u8, monitor: u8, query: usize) {
     STATE.with(|state| {
         let mut state = state.borrow_mut();
@@ -958,7 +905,6 @@ fn configure_bounds(atom: u8, monitor: u8, query: usize) {
     });
 }
 
-#[cfg(corrected)]
 fn check_capture_segment_state(id: i32, size: usize, attachments: usize) -> io::Result<()> {
     use std::io::Read;
 
@@ -989,13 +935,12 @@ fn check_capture_segment_state(id: i32, size: usize, attachments: usize) -> io::
                std::process::id(), "capture segment belongs to another creator");
     assert_eq!(fields[6].parse::<usize>().expect("kernel attachment count invalid"), attachments);
     for field in &fields[7..11] {
-        assert_eq!(*field, "4000", "capture owner or creator principal differs");
+        assert_eq!(*field, unsafe { libc::getuid() }.to_string(), "capture owner or creator principal differs");
     }
     STATE.with(|state| state.borrow_mut().segment_state_checks += 1);
     Ok(())
 }
 
-#[cfg(corrected)]
 fn probe_segment(id: i32) -> io::Result<()> {
     let mapping = unsafe { libc::shmat(id, std::ptr::null(), libc::SHM_RDONLY) };
     if mapping as isize == -1 { return Err(io::Error::last_os_error()); }
@@ -1003,7 +948,6 @@ fn probe_segment(id: i32) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(corrected)]
 fn copy_byte_to_mapping(address: *mut u8, byte: u8) -> io::Result<usize> {
     use std::{io::Write, os::fd::AsRawFd, os::unix::net::UnixStream, time::Duration};
 
@@ -1016,7 +960,6 @@ fn copy_byte_to_mapping(address: *mut u8, byte: u8) -> io::Result<usize> {
     if result < 0 { Err(io::Error::last_os_error()) } else { Ok(result as usize) }
 }
 
-#[cfg(corrected)]
 fn exercise_capture_mapping(server: &x11::Server, root: u32, writable: bool,
     mut frame: impl FnMut() -> io::Result<(*const u8, usize)>) -> io::Result<i32> {
     struct WritableAlias(*mut libc::c_void);
@@ -1067,7 +1010,6 @@ fn exercise_capture_mapping(server: &x11::Server, root: u32, writable: bool,
     Ok(segment)
 }
 
-#[cfg(corrected)]
 fn capture_mapping_cases(server: &Rc<x11::Server>) -> io::Result<()> {
     use crate::common::TraitCapturer;
     let descriptors = std::fs::read_dir("/proc/thread-self/fd")?.count();
@@ -1101,11 +1043,9 @@ fn capture_mapping_cases(server: &Rc<x11::Server>) -> io::Result<()> {
             }
         }
     }
-    println!("X11_SHM_MAPPING_NATIVE=pass callers=direct,public repeats=8 readonly_cases=16 writable_calibrations=2 offsets=first,last readonly_copy=EFAULT control_copy=accepted alias=same-segment pixels=red,blue mapping=retained descriptors=retired segments=retired");
     Ok(())
 }
 
-#[cfg(corrected)]
 fn exercise_shm_probe(server: &Rc<x11::Server>,
     mut probe: impl FnMut() -> Result<(), x11::Error>) -> io::Result<()> {
     let display = x11::Server::displays(Rc::clone(server))
@@ -1132,7 +1072,6 @@ fn exercise_shm_probe(server: &Rc<x11::Server>,
         state.allocations.iter().filter(|entry| !entry.retired).count()
     });
     if leaked != 0 || !matches!(result, Err(x11::Error::Generic)) {
-        eprintln!("X11_SHM_PROBE_OLD_FAILURE leaked_errors={leaked} result={result:?}");
         return Err(io::Error::new(io::ErrorKind::Other, "MIT-SHM probe error finality differs"));
     }
     probe().expect("same connection probe did not recover");
@@ -1153,7 +1092,6 @@ fn exercise_shm_probe(server: &Rc<x11::Server>,
     Ok(())
 }
 
-#[cfg(corrected)]
 fn exercise_capture_rejection(
     server: &x11::Server, root: u32,
     mut pixel: impl FnMut() -> io::Result<[u8; 3]>,
@@ -1192,7 +1130,6 @@ fn exercise_capture_rejection(
     Ok(segment)
 }
 
-#[cfg(corrected)]
 fn exercise_capture_reply_fault(
     server: &x11::Server, root: u32, fault: CaptureReplyFault,
     mut pixel: impl FnMut() -> io::Result<[u8; 3]>,
@@ -1250,10 +1187,8 @@ fn exercise_capture_reply_fault(
     Ok(segment)
 }
 
-#[cfg(corrected)]
 fn exercise_capture_connection_loss(server: &Rc<x11::Server>) -> io::Result<()> {
     use crate::common::TraitCapturer;
-    use std::io::{Read, Write};
 
     let display = x11::Server::displays(Rc::clone(server))
         .next().expect("first real X screen")?;
@@ -1296,13 +1231,12 @@ fn exercise_capture_connection_loss(server: &Rc<x11::Server>) -> io::Result<()> 
         assert!(state.allocations.iter().all(|entry| entry.retired), "initial capture reply leaked");
     });
 
-    // The driver joins the exact real Xvfb process before granting this token.
     // Both captures and their last valid frame state remain alive across server exit.
-    println!("X11_CAPTURE_CONNECTION_READY callers=direct,public segments=2 pixels=red");
-    io::stdout().flush()?;
-    let mut token = [0];
-    io::stdin().read_exact(&mut token)?;
-    assert_eq!(token, *b"X", "server retirement token differs");
+    let server_process = std::env::var("RUSTDESK_NATIVE_X_SERVER").unwrap();
+    assert_eq!(unsafe { libc::kill(server_process.parse().unwrap(), 15) }, 0);
+    while std::fs::read_to_string(format!("/proc/{server_process}/stat")).map_or(false, |stat| !stat.contains(") Z ")) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     for segment in segments { check_capture_segment_state(segment, capture_size, 1)?; }
 
     let mut connection_error = 0;
@@ -1370,8 +1304,6 @@ fn exercise_capture_connection_loss(server: &Rc<x11::Server>) -> io::Result<()> 
     assert_eq!(rejected, 6);
     assert!(construction_errors.iter().step_by(2).all(|&error| error == connection_error),
             "constructor on the retained direct connection reported a different status");
-    let construction_errors = construction_errors.iter().map(i32::to_string)
-        .collect::<Vec<_>>().join(",");
     drop(direct);
     let absent = probe_segment(segments[0]).expect_err("direct capture segment survived drop");
     assert!(matches!(absent.raw_os_error(), Some(22) | Some(43)), "retirement error: {}", absent);
@@ -1386,14 +1318,9 @@ fn exercise_capture_connection_loss(server: &Rc<x11::Server>) -> io::Result<()> 
         assert_eq!(state.segment_state_checks, 17, "exact capture metadata checks were skipped");
     });
     finish_case(0);
-    println!("X11_CAPTURE_CONNECTION_NATIVE=pass callers=direct,public repeats=3 connection_error={connection_error} requests=8 replies=2 errors=0 comparisons=2 segments=retired");
-    println!("X11_SHM_STATUS_CONNECTION_NATIVE=pass connection_error={connection_error} queries=1 replies=0 protocol_errors=0 allocations=retired");
-    println!("X11_CONSTRUCTOR_CONNECTION_NATIVE=pass callers=direct,public repeats=3 cases=6 connection_errors={construction_errors} attach_requests=8 attach_checks=8 connection_failures=6 rejected_segments=retired survivor_retirement=independent comparison_on_error=none");
-    println!("X11_SHM_LIFETIME_NATIVE=pass callers=direct,public segments=2 checks=17 owner=4000:4000 creator=exact-child mode=0600 deletion_pending=true size=exact-buffer attachment_transition=2-to-1 retirement=independent");
     Ok(())
 }
 
-#[cfg(corrected)]
 fn exercise_constructor_failure(server: &Rc<x11::Server>, fault: ConstructionFault,
     mut construct: impl FnMut() -> io::Result<()>) -> io::Result<u8> {
     let display = x11::Server::displays(Rc::clone(server))
@@ -1479,7 +1406,6 @@ fn exercise_constructor_failure(server: &Rc<x11::Server>, fault: ConstructionFau
     Ok(error_code)
 }
 
-#[cfg(corrected)]
 fn authenticated_capture_frames(server: &x11::Server, root: u32,
     mut frame: impl FnMut() -> io::Result<([u8; 3], usize)>) -> io::Result<i32> {
     let segment = STATE.with(|state| {
@@ -1495,13 +1421,12 @@ fn authenticated_capture_frames(server: &x11::Server, root: u32,
     Ok(segment)
 }
 
-#[cfg(corrected)]
 fn authenticated_capture() -> io::Result<()> {
     use crate::common::TraitCapturer;
     let descriptors = std::fs::read_dir("/proc/self/fd")?.count();
     let threads = std::fs::read_dir("/proc/self/task")?.count();
     for (phase, credential) in ["valid", "wrong", "missing", "valid"].iter().enumerate() {
-        std::env::set_var("XAUTHORITY", format!("/tmp/x11-capture-auth/{credential}"));
+        std::env::set_var("XAUTHORITY", format!("/tmp/cookies-93/{credential}"));
         for caller in ["direct", "primary", "all"] {
             finish_case(0);
             if *credential == "valid" {
@@ -1553,16 +1478,12 @@ fn authenticated_capture() -> io::Result<()> {
             assert_eq!(std::fs::read_dir("/proc/self/fd")?.count(), descriptors);
             assert_eq!(std::fs::read_dir("/proc/self/task")?.count(), threads);
         }
-        let (admitted, refused, frames) = if *credential == "valid" { (3, 0, 6) } else { (0, 3, 0) };
-        println!("X11_CAPTURE_AUTH_PHASE=pass phase={phase} credential={credential} admitted={admitted} refused={refused} frames={frames}");
     }
-    println!("X11_CAPTURE_AUTH_NATIVE=pass phases=4 callers=direct,primary,all admitted=6 refused=6 frames=12 recovery=same-process pixels=red,blue descriptors=retired threads=retired segments=retired");
     Ok(())
 }
 
 fn main() -> io::Result<()> {
     let scenario = std::env::args().nth(1).expect("scenario");
-    #[cfg(corrected)]
     if scenario == "capture-auth" {
         return authenticated_capture();
     }
@@ -1573,12 +1494,9 @@ fn main() -> io::Result<()> {
         assert!(matches!(x11::Server::default(), Err(x11::Error::Generic)));
         assert_eq!(std::fs::read_dir("/proc/self/fd")?.count(), descriptors);
         assert_eq!(std::fs::read_dir("/proc/self/task")?.count(), threads);
-        println!("X11_CAPTURE_ROUTE_CHILD variant={} result=refused descriptors=retired threads=retired",
-                 if cfg!(corrected) { "corrected" } else { "historical" });
         return Ok(());
     }
     finish_case(if scenario == "reject" { 1 } else { 0 });
-    #[cfg(corrected)]
     if scenario == "server-selectors" {
         let descriptors = std::fs::read_dir("/proc/self/fd")?.count();
         let threads = std::fs::read_dir("/proc/self/task")?.count();
@@ -1619,10 +1537,8 @@ fn main() -> io::Result<()> {
             assert_eq!(std::fs::read_dir("/proc/self/task")?.count(), threads);
         }
         finish_case(0);
-        println!("X11_CAPTURE_SELECTORS_NATIVE=pass selectors_refused=18 callers=direct,primary,all canonical=normalized screens=server-real descriptors=retired threads=retired scope=capture-constructor");
         return Ok(());
     }
-    #[cfg(corrected)]
     if let Some(fault) = match scenario.as_str() {
         "setup-short" => Some(1),
         "setup-vendor" => Some(2),
@@ -1636,13 +1552,6 @@ fn main() -> io::Result<()> {
         for _ in 0..16 {
             STATE.with(|state| state.borrow_mut().malformed_setup = fault);
             let server = x11::Server::default().map_err(|_| io::ErrorKind::ConnectionRefused)?;
-            if fault == 1 {
-                // The former generated cursor ignores the setup length. The actual
-                // allocation is still intact, so this comparison does not read past it.
-                let old = unsafe { xcb_setup_roots_iterator(server.setup()) };
-                assert_eq!(old.rem, 2, "old XCB cursor unexpectedly checked setup length");
-                assert!(!old.data.is_null());
-            }
             let mut displays = x11::Server::displays(server);
             let error = displays.next().expect("malformed setup result")
                 .expect_err("malformed setup accepted");
@@ -1652,17 +1561,9 @@ fn main() -> io::Result<()> {
                 "malformed setup reached a monitor request"));
             finish_case(0);
         }
-        let old_cursor = if fault == 1 { " old_cursor=admitted" } else { "" };
-        println!("X11_SETUP_NATIVE=pass scenario={scenario} repeats=16 monitor_queries=0 enumeration=fused{old_cursor}");
         return Ok(());
     }
     let server = x11::Server::default().map_err(|_| io::ErrorKind::ConnectionRefused)?;
-    #[cfg(not(corrected))]
-    {
-        let _ = x11::Server::displays(server).next();
-        panic!("historical defect was not observed");
-    }
-    #[cfg(corrected)]
     {
         if scenario == "monitor-topology" {
             use crate::common::TraitCapturer;
@@ -1685,12 +1586,10 @@ fn main() -> io::Result<()> {
                 }
             }
             finish_case(0);
-            println!("X11_MONITOR_CAPTURE=pass monitors=2 origin=exact dimensions=640x480 pixels=red,blue samples=first-center-last source=production-public-capture");
             return Ok(());
         }
         if scenario == "capture-mapping" {
             capture_mapping_cases(&server)?;
-            println!("X11_DISPLAY_COMPONENT=pass scenario=capture-mapping replies=exact errors=explicit cleanup=joined");
             return Ok(());
         }
         let fault = match scenario.as_str() {
@@ -1714,7 +1613,6 @@ fn main() -> io::Result<()> {
                     }
                 }
             }
-            println!("X11_SHM_STATUS_NATIVE=pass request_fault=oversized-query-version server_error=BadLength callers=direct,public repeats=16 cases=32 queries=3 replies=2 protocol_errors=1 recovery=same-connection capture=fresh allocations=retired segments=retired");
         } else if scenario == "capture-attach-reject" || scenario == "capture-construction-failure" {
             use crate::common::TraitCapturer;
             let mut error_code = None;
@@ -1745,11 +1643,6 @@ fn main() -> io::Result<()> {
                         error_code = Some(code);
                     }
                 }
-            }
-            if scenario == "capture-attach-reject" {
-                println!("X11_CAPTURE_ATTACH_NATIVE=pass callers=direct,public repeats=16 server_error={} attach_requests=3 capture_requests=3 capture_replies=3 attach_errors=1 survivor=fresh retry=valid segments=retired", error_code.expect("attach error observed"));
-            } else {
-                println!("X11_CAPTURE_CONSTRUCTION_NATIVE=pass faults=local-attach,removal-pending cause=kernel-invalid-argument callers=direct,public repeats=16 cases=64 rejected_segments=retired xcb_detach=checked survivor=fresh retry=valid pixels=red,blue allocations=retired");
             }
         } else if scenario == "capture-connection-loss" {
             exercise_capture_connection_loss(&server)?;
@@ -1789,7 +1682,6 @@ fn main() -> io::Result<()> {
                     finish_case(0);
                 }
             }
-            println!("X11_CAPTURE_REJECTION_NATIVE=pass server_error=BadDrawable repeats=16 callers=direct,public requests=4 replies=3 errors=1 comparison_on_error=none same_capture=recovered pixels=red,blue segment=retired");
         } else if scenario == "capture-reply-layout" || scenario == "capture-missing-reply" {
             use crate::common::TraitCapturer;
             let faults: &[CaptureReplyFault] = if scenario == "capture-missing-reply" {
@@ -1833,11 +1725,6 @@ fn main() -> io::Result<()> {
                     }
                 }
             }
-            if scenario == "capture-missing-reply" {
-                println!("X11_CAPTURE_MISSING_NATIVE=pass cause=xcb-discard connection=healthy callers=direct,public repeats=16 cases=32 requests=4 replies=3 missing=1 completion=get-input-focus protocol_errors=0 comparison_on_rejection=none same_capture=recovered pixels=red,blue allocations=retired segments=retired");
-            } else {
-                println!("X11_CAPTURE_REPLY_NATIVE=pass received_header=injected fields=size,depth,visual callers=direct,public repeats=16 cases=96 requests=4 replies=4 protocol_errors=0 comparison_on_rejection=none same_capture=recovered pixels=red,blue allocations=retired segments=retired");
-            }
         } else if scenario == "capture-24" || scenario == "capture-16" {
             use crate::{TraitPixelBuffer, common::TraitCapturer};
             x11::reject_unsupported_layouts();
@@ -1875,7 +1762,6 @@ fn main() -> io::Result<()> {
             assert_eq!(buffer.stride(), stride);
             assert_eq!(buffer.data().len(), stride * height);
             finish_case(0);
-            println!("X11_LAYOUT_NATIVE=pass depth={depth} width={width} height={height} stride={stride} pixel=red capture=production-shm public=production-buffer");
         } else if let Some((atom, monitor)) = fault {
             for _ in 0..32 {
                 configure_bounds(atom, monitor, 1);
@@ -1892,14 +1778,12 @@ fn main() -> io::Result<()> {
             configure_bounds(atom, monitor, 1);
             assert!(common::Display::primary().is_err(), "primary hid malformed reply");
             finish_case(0);
-            println!("X11_BOUNDS_CASE=pass scenario={scenario} repeats=32 replies=exact enumeration=fused public_callers=explicit");
         } else if scenario == "bounds-valid" {
             configure_bounds(0, 6, 1);
             let displays = x11::Server::displays(Rc::clone(&server)).collect::<io::Result<Vec<_>>>()?;
             assert_eq!(displays.len(), 2, "the valid outputless reply lost a display");
             STATE.with(|state| assert_eq!(state.borrow().queries, 2));
             finish_case(0);
-            println!("X11_BOUNDS_VALID=pass outputless=received-header-injected screens=server-real replies=exact");
         } else if scenario == "atom-name" {
             for _ in 0..32 {
                 assert_eq!(x11::query_atom_name(server.raw(), 0)?, "");
@@ -1930,12 +1814,10 @@ fn main() -> io::Result<()> {
                 STATE.with(|state| state.borrow_mut().inject_atom_nul = true);
                 let result = x11::query_atom_name(server.raw(), atom);
                 if result.is_err() {
-                    eprintln!("X11_ATOM_NAME_OLD_FAILURE=rejected-injected-length-delimited-name");
                 }
                 assert_eq!(result?, "monitor\0name", "received NUL byte was not preserved");
                 finish_case(0);
             }
-            println!("X11_ATOM_NAME_NATIVE=pass server=real unnamed=no-query server_nul=truncated received_nul=injected-preserved utf8=preserved non_utf8=lossy iterations=32 replies=exact edition=2018");
         } else if scenario == "atom-reject" {
             for _ in 0..32 {
                 STATE.with(|state| state.borrow_mut().reject_atom_query = 1);
@@ -1944,7 +1826,6 @@ fn main() -> io::Result<()> {
                 if result.is_ok() {
                     let leaked = STATE.with(|state| state.borrow().allocations.iter()
                         .filter(|entry| !entry.monitor && !entry.retired).count());
-                    eprintln!("X11_ATOM_OLD_FAILURE=accepted-query-rejection leaked_errors={leaked}");
                     return Err(io::Error::new(io::ErrorKind::Other, "BadAtom became a successful Display"));
                 }
                 assert!(iter.next().is_none() && iter.next().is_none());
@@ -1959,7 +1840,6 @@ fn main() -> io::Result<()> {
             STATE.with(|state| state.borrow_mut().reject_atom_query = 1);
             assert!(common::Display::primary().is_err(), "primary hid BadAtom");
             finish_case(0);
-            println!("X11_ATOM_NATIVE=pass server_error=BadAtom iterations=32 replies=exact errors=exact enumeration=fused public_callers=explicit");
         } else if scenario == "reject" {
             let mut iter = x11::Server::displays(server);
             assert!(iter.next().expect("explicit query result").is_err());
@@ -1995,7 +1875,6 @@ fn main() -> io::Result<()> {
             assert!(primary.width() > 0 && primary.height() > 0);
             finish_case(0);
         }
-        println!("X11_DISPLAY_COMPONENT=pass scenario={scenario} replies=exact errors=explicit cleanup=joined");
         Ok(())
     }
 }

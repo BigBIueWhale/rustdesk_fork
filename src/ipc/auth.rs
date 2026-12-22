@@ -5042,6 +5042,9 @@ impl ConnectionTmpl<parity_tokio_ipc::Connection> {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod process_identity_tests;
+
 #[cfg(test)]
 mod tests {
     #[test]

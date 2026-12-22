@@ -1,12 +1,15 @@
-// Included inside the production listener module by the isolated component fixture.
+//! The clipboard listener with a real X server. `scripts/native-tests.py` starts the server, and each test alone:
+//! they count what the whole process has open.
+
 use super::*;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
+use hbb_common::libc;
 use x11rb_listener as x11rb;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{ConnectionExt, CreateWindowAux, WindowClass};
-use x11rb::protocol::{xfixes, Event};
+use x11rb::protocol::xfixes;
 
 fn wait_finished(thread: &JoinHandle<()>, deadline: Instant) -> bool {
     while !thread.is_finished() && Instant::now() < deadline {
@@ -16,7 +19,8 @@ fn wait_finished(thread: &JoinHandle<()>, deadline: Instant) -> bool {
 }
 
 #[test]
-fn a_retired_startup_observer() {
+#[ignore = "needs an X server: runs in the VM with --native-tests x11"]
+fn a_listener_starts_when_nobody_waits_for_it() {
     struct ObserverLog(AtomicUsize);
     impl log::Log for ObserverLog {
         fn enabled(&self, _: &log::Metadata<'_>) -> bool { true }
@@ -43,7 +47,6 @@ fn a_retired_startup_observer() {
     assert_eq!(OBSERVER_LOG.0.load(Ordering::Relaxed), 1,
                "retired observer did not reach the successfully constructed master");
     assert!(subscribers.lock().unwrap().terminal.is_some());
-    println!("CLIPBOARD_NATIVE_STARTUP=pass observer=retired worker=joined");
 }
 
 fn resources() -> (usize, usize) {
@@ -77,7 +80,6 @@ fn change_and_observe(
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut observed = vec![false; receivers.len()];
     let mut sequence = 0;
-    let mut native_events = 0;
     while observed.iter().any(|received| !received) {
         assert!(Instant::now() < deadline, "actual XFixes callback did not arrive");
         connection.set_selection_owner(windows[sequence % 2], selection, x11rb::CURRENT_TIME)
@@ -95,18 +97,7 @@ fn change_and_observe(
                 }
             }
         }
-        while let Some(event) = connection.poll_for_event().unwrap() {
-            if matches!(event, Event::XfixesSelectionNotify(_)) {
-                native_events += 1;
-            }
-        }
-        if sequence == 1 || sequence % 25 == 0 {
-            let listener = CLIPBOARD_LISTENER.lock().unwrap();
-            let registry = listener.subscribers.lock().unwrap();
-            println!("CLIPBOARD_NATIVE_CHANGE requests={} server_events={} observed={:?} members={} terminal={:?} master_finished={}",
-                     sequence, native_events, observed, registry.subscribers.len(), registry.terminal,
-                     listener.handle.as_ref().unwrap().1.is_finished());
-        }
+        while connection.poll_for_event().unwrap().is_some() {}
     }
 }
 
@@ -142,7 +133,8 @@ fn assert_native_window_retired(connection: &x11rb::rust_connection::RustConnect
 }
 
 #[test]
-fn b_native_startup_failure_retires_exact_state() {
+#[ignore = "needs an X server: runs in the VM with --native-tests x11"]
+fn a_display_that_is_refused_leaves_nothing_behind() {
     let display = std::env::var("DISPLAY").unwrap();
     let baseline = resources();
     std::env::set_var("DISPLAY", "127.0.0.1:94.0");
@@ -164,12 +156,11 @@ fn b_native_startup_failure_retires_exact_state() {
     drop(owner);
     assert_native_window_retired(&connection, &children);
     assert_eq!(resources(), native_baseline);
-    println!("CLIPBOARD_NATIVE_STARTUP_FAILURE=pass selector=refused subscription=removed worker=joined next_start=working resources=retired");
 }
 
 #[test]
-fn c_native_thread_creation_failure_retires_exact_state() {
-    assert_eq!(unsafe { libc::getuid() }, 4000);
+#[ignore = "needs an X server: runs in the VM with --native-tests x11"]
+fn a_thread_that_is_refused_leaves_nothing_behind() {
     struct ThreadLimit(libc::rlimit);
     impl Drop for ThreadLimit {
         fn drop(&mut self) {
@@ -190,8 +181,6 @@ fn c_native_thread_creation_failure_retires_exact_state() {
         }
     }
     let baseline = resources();
-    println!("CLIPBOARD_NATIVE_THREAD_LIMIT=ready kernel=EAGAIN soft=0 hard=unchanged");
-    std::io::stdout().flush().unwrap();
     for _ in 0..4 {
         let error = match subscribe("thread-budget".to_owned()) {
             Err(error) => error,
@@ -216,11 +205,11 @@ fn c_native_thread_creation_failure_retires_exact_state() {
     drop(owner);
     assert_native_window_retired(&connection, &children);
     assert_eq!(resources(), native_baseline);
-    println!("CLIPBOARD_NATIVE_THREAD_FAILURE=pass kernel=EAGAIN refusals=4 subscription=removed lock=usable next_start=working resources=retired");
 }
 
 #[test]
-fn d_native_busy_retirement() {
+#[ignore = "needs an X server: runs in the VM with --native-tests x11"]
+fn the_last_subscriber_ends_the_listener_in_busy_traffic() {
     let (connection, selection, windows) = native_selection_driver();
     let root = connection.setup().roots[0].root;
     // Remove only the fixture's redundant observer, not the production subscription.
@@ -299,14 +288,13 @@ fn d_native_busy_retirement() {
             drop(stop_on_exit);
             let changes = producer.join().unwrap();
             assert_resources_retired(baseline);
-            println!("CLIPBOARD_NATIVE_BUSY_TIMING cycle={cycle} before_retirement={before_retirement} after_join={after_join} changes={changes} retirement_us={}", retirement.as_micros());
         });
     }
-    println!("CLIPBOARD_NATIVE_BUSY=pass cycles=4 source=live first_retirement=preserved last_retirement=joined native_window=retired resources=baseline");
 }
 
 #[test]
-fn e_native_startup_deadline() {
+#[ignore = "needs an X server: runs in the VM with --native-tests x11"]
+fn a_silent_server_is_given_up() {
     use std::io::Read;
     use std::os::unix::net::UnixListener;
     use x11rb::x11_utils::Serialize;
@@ -350,8 +338,6 @@ fn e_native_startup_deadline() {
                 assert!((4..=512).contains(&length));
                 socket.read_exact(&mut vec![0u8; length - 4]).unwrap();
             }
-            println!("CLIPBOARD_NATIVE_STALL_READY case={case} transport=unix setup_request=actual");
-            std::io::stdout().flush().unwrap();
             let mut byte = [0u8; 1];
             match socket.read(&mut byte) {
                 Ok(0) => true,
@@ -366,7 +352,6 @@ fn e_native_startup_deadline() {
         std::env::set_var("DISPLAY", &display);
         let closed = peer.join().unwrap();
         std::fs::remove_file(path).unwrap();
-        println!("CLIPBOARD_NATIVE_STALL_RESULT case={case} startup_ms={} peer_closed={closed}", elapsed.as_millis());
         let error = match result {
             Err(error) => error,
             Ok(_) => panic!("stalled native startup was admitted"),
@@ -388,11 +373,11 @@ fn e_native_startup_deadline() {
         assert_native_window_retired(&connection, &children);
         assert_resources_retired(baseline);
     }
-    println!("CLIPBOARD_NATIVE_DEADLINE=pass cases=3 source=production transport=unix budget=one peer=closed startup_worker=joined next_start=working resources=baseline");
 }
 
 #[test]
-fn g_native_same_name_replacement() {
+#[ignore = "needs an X server: runs in the VM with --native-tests x11"]
+fn an_old_subscription_does_not_end_the_new_one_of_the_same_name() {
     let (connection, selection, windows) = native_selection_driver();
     let baseline = resources();
     let children = root_children(&connection);
@@ -450,14 +435,13 @@ fn g_native_same_name_replacement() {
             }
             assert_native_window_retired(&connection, &children);
             assert_resources_retired(baseline);
-            println!("CLIPBOARD_NATIVE_REPLACEMENT_CYCLE survivor={keep_other} receiver_first={retire_receiver} duplicate=refused stale_handles=retired replacement=working resources=baseline");
         }
     }
-    println!("CLIPBOARD_NATIVE_REPLACEMENT=pass cycles=4 duplicate=refused same_name=reused stale_close=ignored stale_drop=concurrent callbacks=actual survivor=working native_window=retired resources=baseline");
 }
 
 #[test]
-fn f_native_cookie_authentication() {
+#[ignore = "needs an X server: runs in the VM with --native-tests x11"]
+fn only_the_right_cookie_opens_the_server() {
     let correct = std::env::var("XAUTHORITY").unwrap();
     // Keep one FIFO writer live; another FIFO has no writer at all. The
     // production loader must refuse both without waiting for stream input.
@@ -490,8 +474,6 @@ fn f_native_cookie_authentication() {
         ("CLIPBOARD_TEST_FIRST_AUTHORITY", "X11 setup failed"),
     ] {
         std::env::set_var("XAUTHORITY", std::env::var(variable).unwrap());
-        println!("CLIPBOARD_NATIVE_AUTH_FILE_READY case={variable}");
-        std::io::stdout().flush().unwrap();
         let started = Instant::now();
         let result = subscribe("cookie-authority".to_owned());
         let elapsed = started.elapsed();
@@ -502,7 +484,6 @@ fn f_native_cookie_authentication() {
         };
         assert!(error.to_string().contains(expected), "wrong refusal for {variable}: {error}");
         assert!(elapsed < Duration::from_secs(1), "authority-file refusal was not prompt: {variable}");
-        println!("CLIPBOARD_NATIVE_AUTH_FILE_RESULT case={variable} refused_ms={}", elapsed.as_millis());
         {
             let listener = CLIPBOARD_LISTENER.lock().unwrap();
             assert!(listener.handle.is_none());
@@ -528,26 +509,20 @@ fn f_native_cookie_authentication() {
         drop(owner);
         assert_native_window_retired(&connection, &children);
         assert_resources_retired(baseline);
-        println!("CLIPBOARD_NATIVE_AUTH_FILE_VALID case={variable}");
     }
-    println!("CLIPBOARD_NATIVE_AUTH=pass server=cookie-required valid=17 refusals=12 nonregular=4 malformed=2 oversized=1 unreadable=1 first_match=preserved selectors=local-wildcard-filtered-boundary symlink=regular-only startup_budget=disarmed next_start=working resources=baseline");
 }
 
 #[test]
-fn y_native_x11_warm_restart() {
+#[ignore = "needs an X server: runs in the VM with --native-tests x11"]
+fn the_listener_can_start_again() {
     let (connection, selection, windows) = native_selection_driver();
     let baseline = resources();
     let children = root_children(&connection);
     for cycle in 0..4 {
-        println!("CLIPBOARD_NATIVE_CYCLE cycle={cycle} stage=subscribe");
         let (owner, receiver) = subscribe(format!("native-cycle-{cycle}")).unwrap();
-        if !HISTORICAL_CLIPBOARD_ERROR {
-            assert_eq!(root_children(&connection).len(), children.len() + 1,
-                       "a native subscription did not own exactly one window");
-        }
-        let started = Instant::now();
+        assert_eq!(root_children(&connection).len(), children.len() + 1,
+                   "a native subscription did not own exactly one window");
         change_and_observe(&connection, selection, windows, &[&receiver]);
-        println!("CLIPBOARD_NATIVE_WARM_TIMING cycle={cycle} callback_ms={}", started.elapsed().as_millis());
         drop(receiver);
         drop(owner);
         let listener = CLIPBOARD_LISTENER.lock().unwrap();
@@ -556,10 +531,8 @@ fn y_native_x11_warm_restart() {
         assert!(registry.subscribers.is_empty() && registry.terminal.is_none());
         drop(registry);
         drop(listener);
-        if !HISTORICAL_CLIPBOARD_ERROR {
-            assert_native_window_retired(&connection, &children);
-            assert_eq!(resources(), baseline);
-        }
+        assert_native_window_retired(&connection, &children);
+        assert_eq!(resources(), baseline);
         for change in 0..1000 {
             connection.set_selection_owner(windows[change % 2], selection, x11rb::CURRENT_TIME)
                 .unwrap();
@@ -567,38 +540,28 @@ fn y_native_x11_warm_restart() {
         connection.flush().unwrap();
         assert_eq!(connection.get_selection_owner(selection).unwrap().reply().unwrap().owner, windows[1]);
     }
-    println!("CLIPBOARD_NATIVE_WARM=pass callbacks=4 normal_cycles=4 workers=joined");
 }
 
 #[test]
-fn z_native_x11_peer_retirement() {
+#[ignore = "needs an X server: runs in the VM with --native-tests x11"]
+fn the_end_of_the_server_ends_the_listener() {
     let (connection, selection, windows) = native_selection_driver();
     let baseline = resources();
     let (first, first_receiver) = subscribe("native-first".to_owned()).unwrap();
     let (second, second_receiver) = subscribe("native-second".to_owned()).unwrap();
     change_and_observe(&connection, selection, windows, &[&first_receiver, &second_receiver]);
-    println!("CLIPBOARD_NATIVE_READY callbacks=2 subscribers=2");
-    std::io::stdout().flush().unwrap();
-    // The external driver retires and joins only this fixture's Unix-only Xvfb.
-    let terminal_at = Instant::now();
+    let server = std::env::var("RUSTDESK_NATIVE_X_SERVER").unwrap().parse().unwrap();
+    assert_eq!(unsafe { libc::kill(server, libc::SIGTERM) }, 0);
     assert!(matches!(first_receiver.recv_timeout(Duration::from_secs(3)), Some(CallbackResult::StopWithError(_))));
     assert!(matches!(second_receiver.recv_timeout(Duration::from_secs(1)), Some(CallbackResult::StopWithError(_))));
     let finished = {
         let listener = CLIPBOARD_LISTENER.lock().unwrap();
         wait_finished(&listener.handle.as_ref().unwrap().1, Instant::now() + Duration::from_secs(2))
     };
-    if HISTORICAL_CLIPBOARD_ERROR {
-        assert!(!finished, "historical error callback unexpectedly retired the worker");
-        println!("CLIPBOARD_NATIVE_OLD=retained terminal=delivered worker=live process_reset=required");
-        std::io::stdout().flush().unwrap();
-        // An ordinary join would hang. End this exact isolated historical process explicitly.
-        std::process::exit(86);
-    }
     assert!(finished, "terminal native worker did not finish");
     for attempt in 0..64 {
         assert!(subscribe(format!("native-late-{attempt}")).is_err());
     }
-    let termination_ms = terminal_at.elapsed().as_millis();
     drop(first_receiver);
     drop(first);
     assert!(CLIPBOARD_LISTENER.lock().unwrap().handle.is_some());
@@ -613,7 +576,4 @@ fn z_native_x11_peer_retirement() {
     let final_resources = resources();
     assert_eq!(final_resources, baseline,
             "listener retirement retained resources: {baseline:?} -> {final_resources:?}");
-    println!("CLIPBOARD_NATIVE_FINAL threads_before={} threads_after={} fds_before={} fds_after={} terminal_ms={}",
-             baseline.0, final_resources.0, baseline.1, final_resources.1, termination_ms);
-    println!("CLIPBOARD_NATIVE_CURRENT=pass callbacks=2 subscribers=2 late_refusals=64 workers=joined");
 }

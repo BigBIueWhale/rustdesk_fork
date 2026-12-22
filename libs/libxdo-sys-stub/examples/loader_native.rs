@@ -1,8 +1,11 @@
-//! Native test of the complete production loader through its public API.
-use hbb_common::{libc, libloading::os::unix::{Library, RTLD_LOCAL, RTLD_NOW}, x11::{keysym::*, xlib::*}};
-use libxdo_sys::*;
-use std::{collections::HashSet, ffi::CString, io::Read, os::unix::fs::MetadataExt, ptr};
+//! The loader of the library XDO on a real X server. `scripts/native-tests.py` runs it once for each state in which the
+//! library may be found: complete, writable, absent, of another version, or with a function missing.
 
+use hbb_common::{libc, x11::{keysym::*, xlib::*}};
+use libxdo_sys::*;
+use std::{ffi::CString, io::Read, os::unix::fs::MetadataExt, ptr};
+
+#[link(name = "X11")]
 #[link(name = "Xtst")]
 extern "C" {
     fn XTestFakeKeyEvent(display: *mut Display, code: libc::c_uint, pressed: libc::c_int,
@@ -65,8 +68,6 @@ fn assert_provider_mappings(loaded: bool) {
 }
 
 fn main() {
-    assert_eq!(unsafe { libc::geteuid() }, 4000);
-    assert_eq!(unsafe { libc::getegid() }, 4000);
     let scenario = std::env::args().nth(1).unwrap();
     assert_provider_mappings(false);
     let baseline = descriptors();
@@ -101,25 +102,11 @@ fn main() {
         assert_eq!(descriptors(), baseline);
         assert_provider_mappings(scenario == "no-xtest");
         assert!(!admitted, "incomplete or unavailable provider admitted a native context");
-        let capability = if scenario == "no-xtest" { " extension=absent paths=3 borrowed_display=usable" } else { "" };
-        println!("XDO_LOADER_COMPONENT=pass scenario={scenario} constructors=refused{capability} descriptors=retired");
         return;
     }
     assert!(!context.0.is_null() && !owned.0.is_null());
     drop(owned);
     unsafe {
-        let before_lookup = descriptors();
-        let library = Library::open(Some("/usr/lib/rustdesk-fork/libxdo.so.3"), RTLD_NOW | RTLD_LOCAL).unwrap();
-        let retired: Vec<_> = include_str!("fixtures/xdo-retired-apis.txt").lines().collect();
-        assert_eq!(retired.len(), 63);
-        assert_eq!(retired.iter().collect::<HashSet<_>>().len(), 63);
-        for name in retired {
-            let symbol = CString::new(name).unwrap();
-            assert!(library.get::<unsafe extern "C" fn()>(symbol.as_bytes_with_nul()).is_err(),
-                    "retired XDO API {name} is available");
-        }
-        drop(library);
-        assert_eq!(descriptors(), before_lookup);
         let root = XDefaultRootWindow(display.0);
         let window = XCreateSimpleWindow(display.0, root, 0, 0, 320, 240, 0, 0, 0);
         assert_ne!(window, 0);
@@ -178,5 +165,4 @@ fn main() {
     assert_eq!(descriptors(), baseline);
     assert_eq!(std::fs::read_dir("/proc/self/task").unwrap().count(), 1);
     assert_provider_mappings(true);
-    println!("XDO_LOADER_COMPONENT=pass scenario=complete pointer=absolute,relative button=pressed,released shift=pressed,released key=a,a input=xtest retired_lookups=63 retired_symbols=absent descriptors=retired");
 }

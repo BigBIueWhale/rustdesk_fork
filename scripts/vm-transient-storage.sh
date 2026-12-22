@@ -17,22 +17,13 @@ VM_ARTIFACT_ROOT=
 VM_RESULT_ROOT=
 VM_STORAGE_SECONDS=
 readonly VM_STORAGE_SOURCE="$SCRIPT_DIR/vm-transient-storage.py"
-if [ "${MODE:-}" = ledger-token-count ]; then
-    readonly VM_STORAGE_PROFILE=ledger-token-count
-elif [ "${MODE:-}" = fixed-archive-tests ] || [ "${MODE:-}" = windows-service-result-tests ] \
-    || [ "${MODE:-}" = pe-canonicalizer-tests ]; then
-    readonly VM_STORAGE_PROFILE=fixed-archive-tests
-elif [ "${MODE:-}" = debian-package-tests ] || [ "${MODE:-}" = linux-launcher-tests ]; then
-    readonly VM_STORAGE_PROFILE=debian-package-tests
-elif [ "${MODE:-}" = libyuv-port-tests ]; then
+if [ "${MODE:-}" = libyuv-port-tests ]; then
     readonly VM_STORAGE_PROFILE=libyuv-port
 elif [ "${MODE:-}:${MEDIA_NOKHWA:-0}" = media-kernel-tests:1 ]; then
     readonly VM_STORAGE_PROFILE=media-nokhwa
 elif [ "${MODE:-}" = media-kernel-tests ]; then
     readonly VM_STORAGE_PROFILE=media-kernel-tests
-elif [ "${MODE:-}" = authority-smoke ] || [ "${MODE:-}" = dependency-inventory ] \
-    || [ "${MODE:-}" = debian-maintainer-tests ] || [ "${MODE:-}" = android-runtime-log-tests ] \
-    || [ "${MODE:-}" = network-impairment-probe ]; then
+elif [ "${MODE:-}" = debian-maintainer-tests ]; then
     readonly VM_STORAGE_PROFILE=authority-smoke
 elif [ "${MODE:-}:${REQUEST:-}" = transaction:--maintenance-stage-xrandr-runtime-candidate ]; then
     readonly VM_STORAGE_PROFILE=xrandr-acquisition
@@ -40,24 +31,13 @@ elif [ "${MODE:-}:${REQUEST:-}" = transaction:--maintenance-discover-gradle-depe
     readonly VM_STORAGE_PROFILE=gradle-discovery
 elif [ "${MODE:-}:${REQUEST:-}" = transaction:--maintenance-stage-flutter-engine-sources ]; then
     readonly VM_STORAGE_PROFILE=engine-sources
-elif [ "${MODE:-}" = cpace-recovery-tests ]; then
-    readonly VM_STORAGE_PROFILE=cpace-recovery-tests
-elif [ "${MODE:-}" = linux-service-uid-tests ] || [ "${MODE:-}" = linux-ipc-parent-tests ]; then
+elif [ "${MODE:-}:${RUST_TEST_COMMAND[*]:-}" = "rust-tests:pake --allocation" ]; then
+    readonly VM_STORAGE_PROFILE=pake-allocation
+elif [ "${MODE:-}:${RUST_TEST_COMMAND:-}" = rust-tests:pake ]; then
+    # Its measurements need the machine for themselves.
+    readonly VM_STORAGE_PROFILE=pake-timing
+elif [ "${MODE:-}:${RUST_TEST_COMMAND:-}" = rust-tests:ipc ]; then
     readonly VM_STORAGE_PROFILE=linux-service-uid-tests
-elif [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:installer-package ]; then
-    readonly VM_STORAGE_PROFILE=installer-package
-elif [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = hbb-common-fs:protobuf-parser ]; then
-    readonly VM_STORAGE_PROFILE=protobuf-parser
-elif [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = hbb-common-fs:tcp-key-transition ]; then
-    readonly VM_STORAGE_PROFILE=tcp-key-transition
-elif [ "${MODE:-}:${HBB_LOGIND_NATIVE:-}" = hbb-common-fs:1 ]; then
-    readonly VM_STORAGE_PROFILE=linux-logind
-elif [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = hbb-common-fs:file-metadata ]; then
-    # Its image is larger than the one of the other library tests.
-    readonly VM_STORAGE_PROFILE=linux-parent-libtest
-elif [ "${MODE:-}" = hbb-common-fs ] && [ "${HBB_LOGIND_NATIVE:-}" = 0 ] \
-    && [ "${HBB_FUSE_READ_TESTS:-}" = 0 ]; then
-    readonly VM_STORAGE_PROFILE=hbb-common-fs
 elif [ "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:locales ]; then
     readonly VM_STORAGE_PROFILE=flutter-locales
 elif [ "${MODE:-}:${FLUTTER_TEST_PROFILE:-}" = flutter-model-tests:password-fields ]; then
@@ -135,70 +115,11 @@ elif [ "${MODE:-}" = android-emulator-app ]; then
     readonly VM_STORAGE_PROFILE=android-app
 elif [ "${MODE:-}" = android-emulator-runtime ]; then
     readonly VM_STORAGE_PROFILE=android-replay
-elif [ "${MODE:-}" = android-frame-tests ] \
-    || [ "${MODE:-}:${X11_FOCUS_ONLY:-0}" = x11-display-tests:1 ]; then
-    readonly VM_STORAGE_PROFILE=x11-focus
-elif [ "${MODE:-}:${X11_KEY_INPUT_ONLY:-0}" = x11-display-tests:1 ]; then
-    readonly VM_STORAGE_PROFILE=x11-key-input
-elif [ "${MODE:-}" = linux-pa-authority-tests ] \
-    || [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:video-qos ] \
-    || [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:video-qos-controller ] \
-    || [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:video-vpx ] \
-    || [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:option-ack ] \
-    || [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:viewer-video ] \
-    || [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:recording-output ] \
-    || [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:clipboard-filetime ] \
-    || [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:resolution-parent ] \
-    || [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:viewer-credentials ] \
-    || [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:remote-restart ] \
-    || [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:viewer-resume ] \
-    || [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:local-file-listing ] \
-    || [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:android-client-drain ] \
-    || [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:cm-read-tick ] \
-    || [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:cm-file-log ] \
-    || [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:cm-duration ] \
-    || [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:idle-timeout ] \
-    || [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:file-receive-caller ] \
-    || [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:input-revocation ] \
-    || [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:clipboard ]; then
-    readonly VM_STORAGE_PROFILE=linux-parent-libtest
-elif [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:pake-allocation ]; then
-    readonly VM_STORAGE_PROFILE=pake-allocation
-elif [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:pake-timing ] \
-    || [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:pake-backend-default ] \
-    || [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:pake-backend-serial ]; then
-    readonly VM_STORAGE_PROFILE=pake-timing
-elif [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:main-config-key ] \
-    || [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:windows-service-protocol ]; then
-    readonly VM_STORAGE_PROFILE=main-config-key
-elif [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:language-selection ]; then
-    readonly VM_STORAGE_PROFILE=language-selection
-elif [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:windows-pointer ]; then
-    readonly VM_STORAGE_PROFILE=windows-pointer
-elif [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:linux-resolution-lifetime ]; then
-    readonly VM_STORAGE_PROFILE=linux-resolution-lifetime
-elif [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:fusermount-process ]; then
-    readonly VM_STORAGE_PROFILE=fusermount-process
-elif [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:audio-buffer ]; then
-    readonly VM_STORAGE_PROFILE=audio-buffer
-elif [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:audio-mailbox ]; then
-    readonly VM_STORAGE_PROFILE=audio-mailbox
-elif [ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:control-egress ]; then
-    readonly VM_STORAGE_PROFILE=control-egress
-elif [[ "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:file-block \
-    || "${MODE:-}:${RUST_TEST_PROFILE:-}" = android-rust-lifecycle-tests:android-key-modifiers ]]; then
-    readonly VM_STORAGE_PROFILE=file-block
 else
     case "${MODE:-}" in
-        android-emulator-boot|android-emulator-runtime|\
-        android-execution-probe|android-owner-tests|android-peer-build|\
-        android-rust-lifecycle-tests|android-rust-target-check|\
-        apple-conform|cm-file-replay|dart-audit|debian-elf-role-tests|\
-        debian-polkit-tests|debian-systemd-lifecycle|\
-        flutter-model-tests|flutter-peer-presentation|\
-        hbb-common-fs|host-network-tests|linux-flutter-artifact-tests|\
-        linux-service-receiver-tests|\
-        linux-systemd-notification-tests|rust-audit|transaction|x11-display-tests)
+        android-emulator-boot|android-owner-tests|android-peer-build|apple-conform|cm-file-replay|dart-audit|\
+        debian-systemd-lifecycle|flutter-model-tests|flutter-peer-presentation|harness-tests|\
+        linux-service-receiver-tests|rust-audit|rust-tests|transaction)
             readonly VM_STORAGE_PROFILE=standard
             ;;
         *) fail 'VM workload has no admitted storage profile' ;;

@@ -13,8 +13,8 @@ network and no privileges, sees only the worktree and the pinned inputs, both re
 directory of that worktree on the SSD. That directory is kept, so a second run compiles only what changed.
 
 Ubuntu lets a program create a user namespace only if it has an AppArmor profile for that. rootlesskit has one, so it
-opens the namespace, and bubblewrap builds the sandbox in it. Only one account exists there: tests that need files of
-a second one (root's files, or an ACL for somebody else) fail here and belong in the VM, with --named-tests.
+opens the namespace, and bubblewrap builds the sandbox in it. Tests that need what it lacks - a second account, an X
+server, a sound server, logind - are marked #[ignore] and run in the VM: smoke-verifier-vm-authority.sh --native-tests.
 """
 
 import fcntl
@@ -93,13 +93,7 @@ CHECK = "check --offline --locked --color never --lib --features"
 CHECKS = {
     "linux": f"cargo {CHECK} linux-pkg-config",
     "flutter": f"cargo {CHECK} flutter,linux-pkg-config",
-    # The headers and stand-ins for Microsoft's tools are those of the complete check in the VM.
-    "windows": f"""rm -rf /cargo-target/windows-tools /cargo-target/windows-native
-exec python3 -I -c 'import importlib.util, os
-spec = importlib.util.spec_from_file_location("check", "/source/scripts/run-windows-rust-check.py")
-check = importlib.util.module_from_spec(spec); spec.loader.exec_module(check); check.prepare()
-os.environ.update(CARGO_BUILD_JOBS="8", CARGO_INCREMENTAL="1")
-os.execvp("cargo", "cargo {CHECK} flutter --target x86_64-pc-windows-msvc".split())'""",
+    "windows": "exec python3 -I -S scripts/windows-check.py",
     # Nothing is linked, so this machine's libsodium does for its build script.
     "android": f"""export VCPKG_ROOT=/online/vcpkg PKG_CONFIG_ALLOW_CROSS=1 PATH=/online/cargo-ndk-tool/bin:$PATH
 sysroot=/online/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot

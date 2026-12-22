@@ -43,29 +43,12 @@ readonly MAIN_CHECKOUT="${GIT_COMMON_ROOT%/.git}"
     || { echo 'verifier-VM authority smoke: the main checkout is ambiguous' >&2; exit 1; }
 
 MODE=
-BASE_READONLY_TEST=0
 FLUTTER_TEST_PROFILE=models
-RUST_TEST_PROFILE=integration
-NAMED_TEST_ARGUMENTS=()
-NAMED_TEST_GROUPS=()
-HBB_LOGIND_NATIVE=0
-HBB_CONFIG_NATIVE=0
-HBB_FUSE_READ_TESTS=0
-HBB_SEND_DIGEST_TESTS=0
-COUNT_REQUIREMENTS=0
+RUST_TEST_COMMAND=()
 ENGINE_COMPOSITOR_ONLY=0
 MEDIA_NOKHWA=0
-LINUX_PA_PLAYBACK=0
 APPLE_CURSOR_ONLY=0
 APPLE_FILE_MODE_ONLY=0
-X11_CLIPBOARD_ONLY=0
-X11_KEY_INPUT_ONLY=0
-X11_FOCUS_ONLY=0
-X11_CAPTURE_MAPPING_ONLY=0
-X11_CAPTURE_AUTH_ONLY=0
-X11_CONTEXTS_ONLY=0
-X11_MONITOR_TOPOLOGY_ONLY=0
-X11_CURSOR_IMAGE_ONLY=0
 LINUX_RECEIVER_PROFILE=focused
 PEER_BUILD_PROFILE=default
 SERVICE_ARTIFACT_ONLY=0
@@ -121,504 +104,67 @@ ANDROID_RUNTIME_EXTENSION=
 ANDROID_STORAGE_TESTS=0
 ANDROID_RUNTIME_PEER_COMMIT=
 ANDROID_RUNTIME_PEER_MANIFEST_SHA256=
+if [ "${1:-}" != --debian-systemd-lifecycle ] \
+    && [ -n "${VERIFIER_VM_INPUT_ROOT+x}${VERIFIER_VM_RUN_ROOT+x}" ]; then
+    echo 'only the Debian lifecycle takes its own input and run roots' >&2
+    exit 2
+fi
 case "$#:${1:-}" in
     1:--queue)
         exec /usr/bin/python3 -I -S "$SCRIPT_DIR/vm-transient-storage.py" queue
         ;;
-    1:--base-readonly-test)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'base read-only test input/run overrides are forbidden' >&2; exit 2; }
-        BASE_READONLY_TEST=1
-        MODE=ledger-token-count
-        ;;
-    1:--hbb-common-fs|1:--linux-logind-tests|1:--linux-fuse-read-tests|1:--file-send-digest-tests|1:--file-send-log-tests|1:--file-metadata-tests|1:--writer-retirement-tests|1:--version-number-tests|1:--nfc-conformance-tests|1:--prs-derivation-tests|1:--config-options-tests|1:--compression-tests|1:--file-logging-tests|1:--protobuf-parser-tests|1:--tcp-key-transition-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'focused Rust-test input/run overrides are forbidden' >&2; exit 2; }
-        MODE=hbb-common-fs
-        if [ "$1" = --linux-logind-tests ]; then
-            HBB_LOGIND_NATIVE=1
-        elif [ "$1" = --linux-fuse-read-tests ]; then
-            HBB_FUSE_READ_TESTS=1
-        elif [ "$1" = --file-send-digest-tests ]; then
-            HBB_SEND_DIGEST_TESTS=1
-        elif [ "$1" = --file-send-log-tests ]; then
-            RUST_TEST_PROFILE=file-send-log
-        elif [ "$1" = --file-metadata-tests ]; then
-            RUST_TEST_PROFILE=file-metadata
-        elif [ "$1" = --writer-retirement-tests ]; then
-            RUST_TEST_PROFILE=writer-retirement
-        elif [ "$1" = --version-number-tests ]; then
-            RUST_TEST_PROFILE=version-number
-        elif [ "$1" = --nfc-conformance-tests ]; then
-            RUST_TEST_PROFILE=nfc-conformance
-        elif [ "$1" = --prs-derivation-tests ]; then
-            RUST_TEST_PROFILE=prs-derivation
-        elif [ "$1" = --config-options-tests ]; then
-            RUST_TEST_PROFILE=config-options
-        elif [ "$1" = --compression-tests ]; then
-            RUST_TEST_PROFILE=compression
-        elif [ "$1" = --file-logging-tests ]; then
-            RUST_TEST_PROFILE=file-logging
-        elif [ "$1" = --protobuf-parser-tests ]; then
-            RUST_TEST_PROFILE=protobuf-parser
-        elif [ "$1" = --tcp-key-transition-tests ]; then
-            RUST_TEST_PROFILE=tcp-key-transition
-        fi
-        ;;
-    2:--config-options-tests)
-        [ "$2" = --service-root ] \
-            && [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'native service-config arguments or overrides are invalid' >&2; exit 2; }
-        MODE=hbb-common-fs
-        RUST_TEST_PROFILE=config-options
-        HBB_CONFIG_NATIVE=1
-        ;;
-    1:--cpace-recovery-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'focused CPace-recovery input/run overrides are forbidden' >&2; exit 2; }
-        MODE=cpace-recovery-tests
-        ;;
-    1:--linux-pa-authority-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'focused Linux PulseAudio input/run overrides are forbidden' >&2; exit 2; }
-        MODE=linux-pa-authority-tests
-        ;;
-    2:--linux-pa-authority-tests)
-        [ "$2" = --playback ] && [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'invalid playback shard or input/run override' >&2; exit 2; }
-        MODE=linux-pa-authority-tests
-        LINUX_PA_PLAYBACK=1
-        ;;
-    1:--linux-service-uid-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'focused Linux UID-policy input/run overrides are forbidden' >&2; exit 2; }
-        MODE=linux-service-uid-tests
-        ;;
     1:--linux-ipc-parent-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'IPC parent input/run overrides are forbidden' >&2; exit 2; }
-        MODE=linux-ipc-parent-tests
+        MODE=rust-tests
+        RUST_TEST_COMMAND=(ipc)
         ;;
-    1:--linux-systemd-notification-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'notification-test input/run overrides are forbidden' >&2; exit 2; }
-        MODE=linux-systemd-notification-tests
-        ;;
-    1:--resolution-restoration-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'resolution-restoration input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=resolution-restoration
-        ;;
-    1:--audio-mailbox-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'audio-mailbox input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=audio-mailbox
-        ;;
-    1:--clipboard-filetime-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'clipboard timestamp input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=clipboard-filetime
-        ;;
-    1:--cliprdr-read-component-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'cliprdr component input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=cliprdr-read
-        ;;
-    1:--control-egress-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'controlled-egress input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=control-egress
-        ;;
-    1:--android-key-modifier-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'Android key modifier input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=android-key-modifiers
-        ;;
-    1:--file-block-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'file-block input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=file-block
-        ;;
-    1:--fusermount-process-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'FUSE process-test input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=fusermount-process
-        ;;
-    1:--fusermount-fd-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'FUSE fd-test input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=fusermount-fd
-        ;;
-    1:--audio-buffer-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'audio-buffer input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=audio-buffer
-        ;;
-    1:--linux-resolution-lifetime-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'resolution-lifetime input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=linux-resolution-lifetime
-        ;;
-    1:--cm-duration-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'CM duration input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=cm-duration
-        ;;
-    1:--cm-file-log-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'CM file-log input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=cm-file-log
-        ;;
-    1:--idle-timeout-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'Idle timeout input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=idle-timeout
-        ;;
-    1:--cm-read-tick-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'CM read-tick input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=cm-read-tick
-        ;;
-    1:--android-client-drain-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'Android client-drain input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=android-client-drain
-        ;;
-    1:--viewer-resume-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'viewer resume-test input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=viewer-resume
-        ;;
-    1:--local-file-listing-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'local file-listing input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=local-file-listing
-        ;;
-    1:--remote-restart-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'remote restart-test input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=remote-restart
-        ;;
-    1:--viewer-credential-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'viewer credential-test input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=viewer-credentials
-        ;;
-    1:--recording-output-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'recording output input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=recording-output
-        ;;
-    1:--viewer-video-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'viewer video test input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=viewer-video
-        ;;
-    [5-9]:--named-tests|[1-7][0-9]:--named-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'named-test input/run overrides are forbidden' >&2; exit 2; }
-        # The guest command line carries these words unquoted, so their alphabet is closed. A name
-        # starts with a letter or digit, so that cargo cannot read it as an option.
-        named_test_name='[A-Za-z0-9][A-Za-z0-9_-]{0,63}'
-        named_test_target="(lib|(test|bin):$named_test_name)"
-        named_test_group=()
-        for named_test_word in "${@:2}" +; do
-            if [ "$named_test_word" != + ]; then
-                named_test_group+=("$named_test_word")
-                continue
-            fi
-            [ "${#named_test_group[@]}" -ge 4 ] \
-                && [[ "${named_test_group[0]}" =~ ^$named_test_name$ ]] \
-                && [[ "${named_test_group[1]}" =~ ^$named_test_target(,$named_test_target){0,15}$ ]] \
-                && [[ "${named_test_group[2]}" =~ ^(-|$named_test_name(,$named_test_name){0,15})$ ]] \
-                || { echo 'usage: --named-tests PACKAGE lib|test:NAME|bin:NAME[,...] FEATURE[,...]|- FILTER...|--all [+ PACKAGE ...]' >&2; exit 2; }
-            case ",${named_test_group[2]}," in
-                *,flutter,*)
-                    echo '--named-tests cannot build the flutter feature: it has no generated Rust bridge' >&2
-                    exit 2
-                    ;;
-            esac
-            if [ "${named_test_group[*]:3}" != --all ]; then
-                for named_test_filter in "${named_test_group[@]:3}"; do
-                    [[ "$named_test_filter" =~ ^[A-Za-z0-9_:]{1,200}$ ]] \
-                        || { echo "invalid test filter: $named_test_filter" >&2; exit 2; }
-                done
-            fi
-            NAMED_TEST_GROUPS+=("package=${named_test_group[0]} targets=${named_test_group[1]} features=${named_test_group[2]}")
-            named_test_group=()
+    [1-9]:--native-tests|1[0-2]:--native-tests)
+        for word in "${@:2}"; do
+            [[ "$word" =~ ^(accounts|x11|capture|whiteboard|sound|logind|keys|contexts|focus|screen|cursor)$ ]] \
+                || { echo "no such group of native tests: $word" >&2; exit 2; }
         done
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=named-tests
-        NAMED_TEST_ARGUMENTS=("${@:2}")
-        ;;
-    1:--windows-rust-check)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'Windows Rust check input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=windows-rust-check
-        ;;
-    1:--option-ack-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'option acknowledgement input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=option-ack
-        ;;
-    1:--video-qos-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'video QoS test input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=video-qos
-        ;;
-    1:--video-qos-controller-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'video QoS controller input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=video-qos-controller
-        ;;
-    1:--video-vpx-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'VPX input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=video-vpx
-        ;;
-    1:--linux-resolution-parent-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'resolution parent-test input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=resolution-parent
-        ;;
-    1:--linux-file-receive-caller-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'file-receive caller-test input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=file-receive-caller
-        ;;
-    1:--pake-allocation-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'PAKE allocation input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=pake-allocation
+        MODE=rust-tests
+        RUST_TEST_COMMAND=(native "${@:2}")
         ;;
     1:--pake-timing-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'PAKE timing input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=pake-timing
+        MODE=rust-tests
+        RUST_TEST_COMMAND=(pake)
         ;;
-    1:--pake-backend-default-tests|1:--pake-backend-serial-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'PAKE backend input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=${1#--}
-        RUST_TEST_PROFILE=${RUST_TEST_PROFILE%-tests}
-        ;;
-    1:--windows-service-protocol-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'service protocol input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=windows-service-protocol
-        ;;
-    1:--main-config-key-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'main config-key input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=main-config-key
-        ;;
-    1:--language-selection-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'language-selection input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=language-selection
-        ;;
-    1:--windows-pointer-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'Windows pointer-test input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=windows-pointer
-        ;;
-    1:--linux-xrandr-query-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'xrandr-query input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=linux-xrandr-query
-        ;;
-    1:--installer-package-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'installer-package input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=installer-package
-        ;;
-    1:--linux-password-admission-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'Linux password admission input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=linux-password-admission
-        ;;
-    1:--android-rust-lifecycle-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'focused Android Rust-lifecycle input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        ;;
-    2:--android-rust-lifecycle-tests)
-        [[ "$2" = --clipboard || "$2" = --whiteboard-presentation \
-            || "$2" = --whiteboard-display-lifetime || "$2" = --whiteboard-client \
-            || "$2" = --whiteboard-helper-lifetime || "$2" = --input-revocation || "$2" = --input-release || "$2" = --input-lifetime ]] \
-            && [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'focused Rust shard or input/run authority differs' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=${2#--}
-        ;;
-    1:--android-rust-target-check)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'Android Rust target-check input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-target-check
+    1:--pake-allocation-tests|1:--pake-backend-default-tests|1:--pake-backend-serial-tests)
+        MODE=rust-tests
+        RUST_TEST_COMMAND=(pake "--${1#--pake-}")
+        RUST_TEST_COMMAND[1]=${RUST_TEST_COMMAND[1]%-tests}
         ;;
     1:--flutter-model-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'focused Flutter-test input/run overrides are forbidden' >&2; exit 2; }
         MODE=flutter-model-tests
         ;;
     2:--flutter-model-tests)
         [[ "$2" = --frame-queue || "$2" = --direct-address || "$2" = --file-metadata || "$2" = --password-fields || "$2" = --share-rdp || "$2" = --connect-password || "$2" = --credential-dialog || "$2" = --terminal-output || "$2" = --settings-navigation || "$2" = --recording-directory || "$2" = --settings-sidebar || "$2" = --mobile-build-date || "$2" = --cm-duration || "$2" = --desktop-theme || "$2" = --window-dispatch || "$2" = --keyboard-layout || "$2" = --menu-button || "$2" = --help-button || "$2" = --hold-drag || "$2" = --locales || "$2" = --path-labels || "$2" = --setting-checkbox || "$2" = --draggable-divider || "$2" = --list-search || "$2" = --credential-badge || "$2" = --peer-search || "$2" = --tab-selection || "$2" = --connection-page || "$2" = --status-refresh || "$2" = --peer-data || "$2" = --file-progress || "$2" = --file-search || "$2" = --file-columns || "$2" = --screenshot-save || "$2" = --clipboard-keystrokes || "$2" = --floating-position || "$2" = --virtual-joystick || "$2" = --virtual-mouse-buttons || "$2" = --restart-dialog || "$2" = --custom-scale || "$2" = --trackpad-speed || "$2" = --audio-input || "$2" = --reconnect || "$2" = --file-navigation || "$2" = --directory-ordering || "$2" = --modifier-release || "$2" = --auto-disconnect || "$2" = --combo-box || "$2" = --image-quality ]] \
-            && [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
             || { echo 'focused Flutter shard or input/run authority differs' >&2; exit 2; }
         MODE=flutter-model-tests
         FLUTTER_TEST_PROFILE=${2#--}
         ;;
     1:--android-owner-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'focused Android owner-state input/run overrides are forbidden' >&2; exit 2; }
         MODE=android-owner-tests
         ;;
-    1:--network-impairment-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'network impairment-probe input/run overrides are forbidden' >&2; exit 2; }
-        MODE=network-impairment-probe
-        ;;
-    1:--android-execution-probe)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'Android execution-probe input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-execution-probe
-        ;;
-    1:--android-runtime-log-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'Android runtime-log test input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-runtime-log-tests
-        ;;
-    1:--pe-canonicalizer-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'PE canonicalizer input/run overrides are forbidden' >&2; exit 2; }
-        MODE=pe-canonicalizer-tests
-        ;;
-    1:--windows-service-result-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'Windows service-result input/run overrides are forbidden' >&2; exit 2; }
-        MODE=windows-service-result-tests
-        ;;
-    1:--fixed-archive-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'fixed-archive test input/run overrides are forbidden' >&2; exit 2; }
-        MODE=fixed-archive-tests
-        ;;
-    1:--debian-elf-role-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'Debian ELF-role input/run overrides are forbidden' >&2; exit 2; }
-        MODE=debian-elf-role-tests
-        ;;
-    1:--debian-polkit-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'Debian polkit-test input/run overrides are forbidden' >&2; exit 2; }
-        MODE=debian-polkit-tests
-        ;;
     1:--debian-maintainer-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'Debian maintainer-test input/run overrides are forbidden' >&2; exit 2; }
         MODE=debian-maintainer-tests
         ;;
     1:--libyuv-port-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'libyuv port input/run overrides are forbidden' >&2; exit 2; }
         MODE=libyuv-port-tests
         ;;
-    1:--linux-launcher-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'Linux launcher input/run overrides are forbidden' >&2; exit 2; }
-        MODE=linux-launcher-tests
-        ;;
-    1:--debian-package-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'Debian package-test input/run overrides are forbidden' >&2; exit 2; }
-        MODE=debian-package-tests
-        ;;
-    1:--dependency-inventory)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'dependency inventory input/run overrides are forbidden' >&2; exit 2; }
-        MODE=dependency-inventory
-        ;;
-    1:--ledger-token-count|2:--ledger-token-count)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'ledger token-count input/run overrides are forbidden' >&2; exit 2; }
-        if [ "$#" -eq 2 ]; then
-            [ "$2" = --requirements ] || { echo 'unknown token-count option' >&2; exit 2; }
-            COUNT_REQUIREMENTS=1
-        fi
-        MODE=ledger-token-count
-        ;;
     1:--media-kernel-tests|2:--media-kernel-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'media kernel input/run overrides are forbidden' >&2; exit 2; }
         MODE=media-kernel-tests
         if [ "$#" -eq 2 ]; then
             [ "$2" = --nokhwa ] || { echo 'unknown media workload' >&2; exit 2; }
             MEDIA_NOKHWA=1
         fi
         ;;
-    1:--host-network-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'host network test input/run overrides are forbidden' >&2; exit 2; }
-        MODE=host-network-tests
+    1:--harness-tests)
+        MODE=harness-tests
         ;;
     5:--linux-service-receiver-tests|5:--linux-service-superseded-child-tests|5:--linux-service-network-drain-tests|5:--linux-service-authorization-timeout-tests|5:--linux-service-committed-requester-exit-tests|5:--linux-service-startup-tests|5:--linux-service-incumbent-tests|5:--linux-service-collision-tests|5:--linux-service-exclusive-tests|5:--linux-service-desktop-exclusive-tests|5:--linux-service-crash-tests|5:--linux-service-child-crash-tests|5:--linux-service-parent-death-tests|5:--linux-service-handoff-tests|5:--linux-service-stopped-child-tests|5:--linux-service-openrc-tests|5:--linux-service-owner-access-tests)
         [ "$2" = --peer-commit ] && [ "$4" = --peer-manifest-sha256 ] \
             && [[ "$3" =~ ^[0-9a-f]{40}$ ]] && [[ "$5" =~ ^[0-9a-f]{64}$ ]] \
-            && [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
             || { echo 'Linux receiver artifact arguments or overrides differ' >&2; exit 2; }
         MODE=linux-service-receiver-tests
         if [ "$1" = --linux-service-superseded-child-tests ]; then
@@ -657,52 +203,18 @@ case "$#:${1:-}" in
         ANDROID_RUNTIME_PEER_COMMIT=$3
         ANDROID_RUNTIME_PEER_MANIFEST_SHA256=$5
         ;;
-    1:--linux-flutter-artifact-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'Linux Flutter artifact-test input/run overrides are forbidden' >&2; exit 2; }
-        MODE=linux-flutter-artifact-tests
-        ;;
     1:--linux-flutter-engine-prepare)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'engine preparation input/run overrides are forbidden' >&2; exit 2; }
         MODE=linux-flutter-engine-prepare
         ;;
     1:--linux-flutter-engine-build)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'engine build input/run overrides are forbidden' >&2; exit 2; }
         MODE=linux-flutter-engine-build
         ;;
     2:--linux-flutter-engine-prepare)
-        [ "$2" = --compositor ] && [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] || exit 2
+        [ "$2" = --compositor ] || exit 2
         MODE=linux-flutter-engine-prepare
         ENGINE_COMPOSITOR_ONLY=1
         ;;
-    1:--android-frame-tests|1:--x11-display-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'Android frame-test input/run overrides are forbidden' >&2; exit 2; }
-        MODE=${1#--}
-        ;;
-    2:--x11-display-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'X11 shard input/run overrides are forbidden' >&2; exit 2; }
-        MODE=x11-display-tests
-        case "$2" in
-            --clipboard-listener) X11_CLIPBOARD_ONLY=1 ;;
-            --key-input) X11_KEY_INPUT_ONLY=1 ;;
-            --focus) X11_FOCUS_ONLY=1 ;;
-            --capture-mapping) X11_CAPTURE_MAPPING_ONLY=1 ;;
-            --capture-auth) X11_CAPTURE_AUTH_ONLY=1 ;;
-            --contexts) X11_CONTEXTS_ONLY=1 ;;
-            --monitor-topology) X11_MONITOR_TOPOLOGY_ONLY=1 ;;
-            --cursor-image) X11_CURSOR_IMAGE_ONLY=1 ;;
-            *) echo 'unknown X11 shard' >&2; exit 2 ;;
-        esac
-        ;;
     1:--android-peer-build|1:--linux-service-build|1:--linux-service-artifact-build)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'Android peer-build input/run overrides are forbidden' >&2; exit 2; }
         MODE=android-peer-build
         if [ "$1" != --android-peer-build ]; then
             PEER_BUILD_PROFILE=bounded
@@ -712,8 +224,6 @@ case "$#:${1:-}" in
         fi
         ;;
     1:--cm-file-replay|2:--cm-file-replay)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'CM file replay input/run overrides are forbidden' >&2; exit 2; }
         MODE=cm-file-replay
         if [ "$#" -eq 2 ]; then
             [ "$2" = --directory-download ] || exit 2
@@ -721,21 +231,14 @@ case "$#:${1:-}" in
         fi
         ;;
     1:--android-emulator-boot)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'Android emulator boot input/run overrides are forbidden' >&2; exit 2; }
         MODE=android-emulator-boot
         ;;
     2:--android-emulator-boot)
         [ "$2" = --storage-key-tests ] || exit 2
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] || exit 2
         MODE=android-emulator-boot
         ANDROID_STORAGE_TESTS=1
         ;;
     1:--android-emulator-app)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'Android emulator app input/run overrides are forbidden' >&2; exit 2; }
         MODE=android-emulator-app
         ;;
     9:--android-emulator-runtime)
@@ -744,9 +247,6 @@ case "$#:${1:-}" in
             || { echo 'invalid Android emulator runtime argument order' >&2; exit 2; }
         { [ "$9" = recents ] || [ "$9" = backup-transfer ]; } \
             || { echo 'this Android replay requires a peer commit and manifest digest' >&2; exit 2; }
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'Android emulator runtime input/run overrides are forbidden' >&2; exit 2; }
         MODE=android-emulator-runtime
         ANDROID_RUNTIME_ARTIFACT_COMMIT=$3
         ANDROID_RUNTIME_APK_SHA256=$5
@@ -759,9 +259,6 @@ case "$#:${1:-}" in
             && { [ "$9" = peer-lifecycle ] || [ "$9" = controlled-cm ] || [ "$9" = storage-reload ]; } \
             && [ "${10}" = --peer-commit ] && [ "${12}" = --peer-manifest-sha256 ] \
             || { echo 'invalid Android peer replay argument order' >&2; exit 2; }
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'Android emulator runtime input/run overrides are forbidden' >&2; exit 2; }
         MODE=android-emulator-runtime
         ANDROID_RUNTIME_ARTIFACT_COMMIT=$3
         ANDROID_RUNTIME_APK_SHA256=$5
@@ -775,15 +272,10 @@ case "$#:${1:-}" in
         fi
         ;;
     1:--apple-conform)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'Apple conformance input/run overrides are forbidden' >&2; exit 2; }
         MODE=apple-conform
         ;;
     2:--apple-conform)
         [[ "$2" = --cursor-compile || "$2" = --file-mode-compile ]] \
-            && [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
             || { echo 'invalid focused Apple compile arguments or overrides' >&2; exit 2; }
         MODE=apple-conform
         if [ "$2" = --cursor-compile ]; then
@@ -793,15 +285,9 @@ case "$#:${1:-}" in
         fi
         ;;
     1:--dart-audit)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'focused Dart-audit input/run overrides are forbidden' >&2; exit 2; }
         MODE=dart-audit
         ;;
     1:--rust-audit)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'focused Rust-audit input/run overrides are forbidden' >&2; exit 2; }
         MODE=rust-audit
         ;;
     11:--linux-flutter-app-replay|12:--linux-flutter-app-replay)
@@ -895,8 +381,6 @@ case "$#:${1:-}" in
         [ "$2" = --app-commit ] && [ "$4" = --app-manifest-sha256 ] \
             && [[ "$3" =~ ^[0-9a-f]{40}$ ]] && [[ "$5" =~ ^[0-9a-f]{64}$ ]] \
             || { echo 'Linux Flutter replay requires an exact app commit and manifest digest' >&2; exit 2; }
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'Linux Flutter replay input/run overrides are forbidden' >&2; exit 2; }
         MODE=flutter-peer-presentation
         FLUTTER_APP_REPLAY=1
         FLUTTER_APP_COMMIT=$3
@@ -908,8 +392,6 @@ case "$#:${1:-}" in
         FLUTTER_APP_ENGINE_MANIFEST_SHA256=${11}
         ;;
     7:--linux-flutter-app-build)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'Linux Flutter app-build input/run overrides are forbidden' >&2; exit 2; }
         MODE=flutter-peer-presentation
         FLUTTER_APP_BUILD_ONLY=1
         [ "$2" = --engine-commit ] && [ "$4" = --engine-archive-sha256 ] \
@@ -932,128 +414,9 @@ case "$#:${1:-}" in
             || { echo 'Debian systemd lifecycle requires private VM input and run roots' >&2; exit 2; }
         ;;
     *)
-        printf 'Original offline engine setup: %s --linux-flutter-engine-prepare\n' "${0##*/}" >&2
-        printf 'Explicit offline engine integration build: %s --linux-flutter-engine-build\n' "${0##*/}" >&2
-        printf 'Source-bound Linux app producer: %s --linux-flutter-app-build --engine-commit COMMIT --engine-archive-sha256 SHA256 --engine-manifest-sha256 SHA256\n' "${0##*/}" >&2
-        printf 'Source-bound Linux app replay: %s --linux-flutter-app-replay --app-commit COMMIT --app-manifest-sha256 SHA256 --engine-commit COMMIT --engine-archive-sha256 SHA256 --engine-manifest-sha256 SHA256 [--viewer-suspend|--viewer-isolation|--viewer-soak|--congestion-soak|--input-latency|--input-recovery|--input-loss|--input-congestion|--input-soak|--input-congestion-soak|--network-impairment|--network-loss|--network-congestion|--clipboard-text|--clipboard-images|--keyboard-input|--keyboard-modes|--view-only|--view-only-save-failure|--keyboard-retirement|--mouse-input|--mouse-retirement|--screenshot-save|--recording-directory|--view-scaling|--session-close|--wake-lock|--background-close|--theme-restart|--theme-appearance|--theme-save-failure|--credential-retry|--credential-restart|--credential-rotation|--credential-forget|--credential-menu|--credential-menu-accessible]\n' "${0##*/}" >&2
-        printf 'Focused native Docker log-lifetime check: %s --android-runtime-log-tests\n' "${0##*/}" >&2
-        printf 'PE artifact canonicalization checks: %s --pe-canonicalizer-tests\n' "${0##*/}" >&2
-        printf 'Windows service-result file checks: %s --windows-service-result-tests\n' "${0##*/}" >&2
-        printf 'Focused archive transaction fixtures: %s --fixed-archive-tests\n' "${0##*/}" >&2
-        printf 'Focused Debian authorization dependency tests: %s --debian-polkit-tests\n' "${0##*/}" >&2
-        printf 'Compiled Debian archive integration tests: %s --debian-package-tests\n' "${0##*/}" >&2
-        printf 'Patched libyuv port against its pinned source, x64 GCC 8: %s --libyuv-port-tests\n' "${0##*/}" >&2
-        printf 'Native Linux launcher tests: %s --linux-launcher-tests\n' "${0##*/}" >&2
-        printf 'Native Debian maintainer remove/purge regression: %s --debian-maintainer-tests\n' "${0##*/}" >&2
-        printf 'Real VM boot from a private read-only base copy: %s --base-readonly-test\n' "${0##*/}" >&2
-        printf 'Focused native Linux app-capsule check: %s --linux-flutter-artifact-tests\n' "${0##*/}" >&2
-        printf 'Focused native framebuffer check: %s --android-frame-tests\n' "${0##*/}" >&2
-        printf 'Quality presets: use --image-quality, --quality-restart or --image-quality-save-failure with the source-bound Linux app replay arguments above.\n' >&2
-        printf 'Keyboard restoration: use --keyboard-restart with the source-bound Linux app replay arguments above.\n' >&2
-        printf 'Keyboard save refusal/retry: use --keyboard-save-failure with the source-bound Linux app replay arguments above.\n' >&2
-        printf 'Translate keyboard mode: use --keyboard-translate with the source-bound Linux app replay arguments above.\n' >&2
-        printf 'Held-key repeat: use --keyboard-repeat with the source-bound Linux app replay arguments above.\n' >&2
-        printf 'Active-session Mute persistence and save refusal: use --audio-mute with the source-bound Linux app replay arguments above.\n' >&2
-        printf 'Native language selection across viewer restarts: use --language-restart with the source-bound Linux app replay arguments above.\n' >&2
-        printf 'Native Hebrew language direction: use --language-direction with the source-bound Linux app replay arguments above.\n' >&2
-        printf 'Native camera refusal and subsequent Remote control: use --camera-unavailable with the source-bound Linux app replay arguments above.\n' >&2
-        printf 'Focused production X11 enumeration/capture check: %s --x11-display-tests\n' "${0##*/}" >&2
-        printf 'Focused macOS cursor adapter compilation: %s --apple-conform --cursor-compile\n' "${0##*/}" >&2
-        printf 'Focused macOS file-mode compilation: %s --apple-conform --file-mode-compile\n' "${0##*/}" >&2
-        printf 'Current-source CM file replay: %s --cm-file-replay [--directory-download]\n' "${0##*/}" >&2
-        printf 'Focused production frame-queue runtime: %s --flutter-model-tests --frame-queue\n' "${0##*/}" >&2
-        printf 'Focused direct-address validation: %s --flutter-model-tests --direct-address\n' "${0##*/}" >&2
-        printf 'Focused password keyboard policy: %s --flutter-model-tests --password-fields\n' "${0##*/}" >&2
-        printf 'Focused RDP-sharing UI lifetime: %s --flutter-model-tests --share-rdp\n' "${0##*/}" >&2
-        printf 'Focused connection password input: %s --flutter-model-tests --connect-password\n' "${0##*/}" >&2
-        printf 'Focused credential dialog lifetime: %s --flutter-model-tests --credential-dialog\n' "${0##*/}" >&2
-        printf 'Focused terminal output and model lifetime: %s --flutter-model-tests --terminal-output\n' "${0##*/}" >&2
-        printf 'Rendered settings navigation: %s --flutter-model-tests --settings-navigation\n' "${0##*/}" >&2
-        printf 'Rendered CM duration: %s --flutter-model-tests --cm-duration\n' "${0##*/}" >&2
-        printf 'Rendered settings sidebar: %s --flutter-model-tests --settings-sidebar\n' "${0##*/}" >&2
-        printf 'Mobile Settings build date: %s --flutter-model-tests --mobile-build-date\n' "${0##*/}" >&2
-        printf 'Rendered desktop theme and settings controls: %s --flutter-model-tests --desktop-theme\n' "${0##*/}" >&2
-        printf 'Focused desktop window error replies: %s --flutter-model-tests --window-dispatch\n' "${0##*/}" >&2
-        printf 'Focused status refresh retirement: %s --flutter-model-tests --status-refresh\n' "${0##*/}" >&2
-        printf 'Rendered menu button accessibility: %s --flutter-model-tests --menu-button\n' "${0##*/}" >&2
-        printf 'Rendered help button layout: %s --flutter-model-tests --help-button\n' "${0##*/}" >&2
-        printf 'Rendered keyboard layout choices: %s --flutter-model-tests --keyboard-layout\n' "${0##*/}" >&2
-        printf 'Saved-credential badge accessibility: %s --flutter-model-tests --credential-badge\n' "${0##*/}" >&2
-        printf 'Rendered tap-and-hold drag: %s --flutter-model-tests --hold-drag\n' "${0##*/}" >&2
-        printf 'Rendered filename accessibility: %s --flutter-model-tests --path-labels\n' "${0##*/}" >&2
-        printf 'Rendered settings checkbox accessibility: %s --flutter-model-tests --setting-checkbox\n' "${0##*/}" >&2
-        printf 'Rendered file-column divider dragging: %s --flutter-model-tests --draggable-divider\n' "${0##*/}" >&2
-        printf 'Rendered list-search focus lifetime: %s --flutter-model-tests --list-search\n' "${0##*/}" >&2
-        printf 'Rendered peer-search focus lifetime: %s --flutter-model-tests --peer-search\n' "${0##*/}" >&2
-        printf 'Rendered connection-tab selection: %s --flutter-model-tests --tab-selection\n' "${0##*/}" >&2
-        printf 'Focused peer decode privacy: %s --flutter-model-tests --peer-data\n' "${0##*/}" >&2
-        printf 'Focused file progress privacy: %s --flutter-model-tests --file-progress\n' "${0##*/}" >&2
-        printf 'Focused reconnect timer and countdown: %s --flutter-model-tests --reconnect\n' "${0##*/}" >&2
-        printf 'Focused combo-box controls: %s --flutter-model-tests --combo-box\n' "${0##*/}" >&2
-        printf 'Focused image-quality controls: %s --flutter-model-tests --image-quality\n' "${0##*/}" >&2
-        printf 'Focused custom scale controls: %s --flutter-model-tests --custom-scale\n' "${0##*/}" >&2
-        printf 'Focused trackpad speed accessibility: %s --flutter-model-tests --trackpad-speed\n' "${0##*/}" >&2
-        printf 'Focused virtual mouse buttons lifetime: %s --flutter-model-tests --virtual-mouse-buttons\n' "${0##*/}" >&2
-        printf 'Focused virtual joystick lifetime: %s --flutter-model-tests --virtual-joystick\n' "${0##*/}" >&2
-        printf 'Focused floating position loading: %s --flutter-model-tests --floating-position\n' "${0##*/}" >&2
-        printf 'Focused screenshot Save As errors: %s --flutter-model-tests --screenshot-save\n' "${0##*/}" >&2
-        printf 'Focused clipboard keystroke admission: %s --flutter-model-tests --clipboard-keystrokes\n' "${0##*/}" >&2
-        printf 'Focused file-manager keyboard search: %s --flutter-model-tests --file-search\n' "${0##*/}" >&2
-        printf 'Rendered file-column geometry: %s --flutter-model-tests --file-columns\n' "${0##*/}" >&2
-        printf 'Focused file-navigation sorting: %s --flutter-model-tests --file-navigation\n' "${0##*/}" >&2
-        printf 'Focused modifier release bookkeeping: %s --flutter-model-tests --modifier-release\n' "${0##*/}" >&2
-        printf 'Focused directory-ordering publication and home correlation: %s --flutter-model-tests --directory-ordering\n' "${0##*/}" >&2
-        printf 'Installed Linux authorization deadline: %s --linux-service-authorization-timeout-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
-        printf 'Installed Linux admitted requester exit: %s --linux-service-committed-requester-exit-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
-        printf 'Installed-layout OpenRC lifecycle: %s --linux-service-openrc-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
-        printf 'Installed service while another account floods its sockets, with sudo in the terminal: %s --linux-service-owner-access-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
-        printf 'Installed Linux IPC startup: %s --linux-service-startup-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
-        printf 'Bounded Linux service artifacts (compile only): %s --linux-service-artifact-build\n' "${0##*/}" >&2
-        printf 'Installed Linux live IPC preservation: %s --linux-service-incumbent-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
-        printf 'Installed Linux non-socket IPC preservation: %s --linux-service-collision-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
-        printf 'Installed Linux exclusive supervisor ownership: %s --linux-service-exclusive-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
-        printf 'Installed Linux desktop supervisor ownership: %s --linux-service-desktop-exclusive-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
-        printf 'Installed Linux automatic crash recovery: %s --linux-service-crash-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
-        printf 'Installed Linux child crash recovery: %s --linux-service-child-crash-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
-        printf 'Installed Linux stopped-child shutdown: %s --linux-service-stopped-child-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
-        printf 'Linux manual supervisor parent-death cleanup: %s --linux-service-parent-death-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
-        printf 'Linux desktop session handoff: %s --linux-service-handoff-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
-        printf 'Exact CM read-tick ownership: %s --cm-read-tick-tests\n' "${0##*/}" >&2
-        printf 'Native CM transfer outcome logs: %s --cm-file-log-tests\n' "${0##*/}" >&2
-        printf 'Native CM connection duration: %s --cm-duration-tests\n' "${0##*/}" >&2
-        printf 'Native inactivity timeout bounds: %s --idle-timeout-tests\n' "${0##*/}" >&2
-        printf 'Blocked-worker owner transitions: %s --android-client-drain-tests\n' "${0##*/}" >&2
-        printf 'Send digest/read admission and terminal retirement: %s --file-send-digest-tests\n' "${0##*/}" >&2
-        printf 'Direct sender terminal logs: %s --file-send-log-tests\n' "${0##*/}" >&2
-        printf 'File metadata admission/finality: %s --file-metadata-tests\n' "${0##*/}" >&2
-        printf 'TCP writer retirement: %s --writer-retirement-tests\n' "${0##*/}" >&2
-        printf 'Optimized peer version arithmetic: %s --version-number-tests\n' "${0##*/}" >&2
-        printf 'Unicode 15.1 NFC conformance: %s --nfc-conformance-tests\n' "${0##*/}" >&2
-        printf 'Independent password derivation: %s --prs-derivation-tests\n' "${0##*/}" >&2
-        printf 'Buffered TCP key transition: %s --tcp-key-transition-tests\n' "${0##*/}" >&2
-        printf 'Shared and file-block decompression: %s --compression-tests\n' "${0##*/}" >&2
-        printf 'Ordinary option persistence: %s --config-options-tests [--service-root]\n' "${0##*/}" >&2
-        printf 'File log rotation and retention: %s --file-logging-tests\n' "${0##*/}" >&2
-        printf 'Generated protobuf parser limits: %s --protobuf-parser-tests\n' "${0##*/}" >&2
-        printf 'Focused production clipboard tests: %s --android-rust-lifecycle-tests --clipboard\n' "${0##*/}" >&2
-        printf 'Focused installer encoder/decoder tests: %s --installer-package-tests\n' "${0##*/}" >&2
-        printf 'Windows service IPC framing (Linux component): %s --windows-service-protocol-tests\n' "${0##*/}" >&2
-        printf 'Closed main-IPC config query keys: %s --main-config-key-tests\n' "${0##*/}" >&2
-        printf 'Optimized PAKE primitive timing: %s --pake-timing-tests\n' "${0##*/}" >&2
-        printf 'PAKE backend comparison: %s --pake-backend-{default,serial}-tests\n' "${0##*/}" >&2
-        printf 'PAKE secret encoding allocations: %s --pake-allocation-tests\n' "${0##*/}" >&2
-        printf 'Production translation and locale selection: %s --language-selection-tests\n' "${0##*/}" >&2
-        printf 'Windows pointer arithmetic (Linux component): %s --windows-pointer-tests\n' "${0##*/}" >&2
-        printf 'Type check, on Linux, of the Rust code that the features and target of the Windows release select: %s --windows-rust-check\n' "${0##*/}" >&2
-        printf 'Focused whiteboard presentation state tests: %s --android-rust-lifecycle-tests --whiteboard-presentation\n' "${0##*/}" >&2
-        printf 'Focused whiteboard client state tests: %s --android-rust-lifecycle-tests --whiteboard-client\n' "${0##*/}" >&2
-        printf 'Native Linux whiteboard display ownership: %s --android-rust-lifecycle-tests --whiteboard-display-lifetime\n' "${0##*/}" >&2
-        printf 'Native Linux whiteboard CLI/helper lifetime: %s --android-rust-lifecycle-tests --whiteboard-helper-lifetime\n' "${0##*/}" >&2
-        printf 'Native Linux keyboard restriction: %s --android-rust-lifecycle-tests --input-revocation\n' "${0##*/}" >&2
-        printf 'Native Linux physical-key teardown: %s --android-rust-lifecycle-tests --input-release\n' "${0##*/}" >&2
-        printf 'Native Linux input-worker/global lifetime: %s --android-rust-lifecycle-tests --input-lifetime\n' "${0##*/}" >&2
-        printf 'Native Linux logind session selection: %s --linux-logind-tests\n' "${0##*/}" >&2
-        printf 'usage: %s [--hbb-common-fs | --cpace-recovery-tests | --linux-pa-authority-tests | --linux-service-uid-tests | --android-rust-lifecycle-tests | --android-rust-target-check | --flutter-model-tests | --android-owner-tests | --android-execution-probe | --android-peer-build | --android-emulator-boot | --android-emulator-app | --android-emulator-runtime --artifact-commit COMMIT --apk-sha256 SHA256 --test-apk-sha256 SHA256 --scenario recents | --android-emulator-runtime --artifact-commit COMMIT --apk-sha256 SHA256 --test-apk-sha256 SHA256 --scenario {peer-lifecycle|controlled-cm|storage-reload} --peer-commit COMMIT --peer-manifest-sha256 SHA256 | --apple-conform | --linux-flutter-app-build | --linux-flutter-app-replay --app-commit COMMIT --app-manifest-sha256 SHA256 | --dart-audit | --rust-audit | --debian-systemd-lifecycle --release-deb ABSOLUTE_DEB --sha256 SHA256 --commit COMMIT --devcheck-archive ABSOLUTE_ARCH]\n' "${0##*/}" >&2
+        echo 'usage: smoke-verifier-vm-authority.sh MODE [ARGUMENTS]; scripts/README.md explains the modes:' >&2
+        /usr/bin/grep -E '^    [^ ]+:--[^ ]+\)$' "$SCRIPT_DIR/smoke-verifier-vm-authority.sh" | /usr/bin/grep -oE -- '--[a-z0-9-]+' \
+            | /usr/bin/sort -u >&2
         exit 2
         ;;
 esac
@@ -1087,7 +450,7 @@ readonly FLUTTER_INPUT_LATENCY
 readonly FLUTTER_INPUT_SOAK
 readonly FLUTTER_CREDENTIAL_RESTART
 readonly FLUTTER_TEST_PROFILE
-readonly RUST_TEST_PROFILE NAMED_TEST_ARGUMENTS NAMED_TEST_GROUPS
+readonly RUST_TEST_COMMAND
 readonly FLUTTER_APP_ENGINE_COMMIT FLUTTER_APP_ENGINE_ARCHIVE_SHA256 FLUTTER_APP_ENGINE_MANIFEST_SHA256
 if [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ] || [ "$FLUTTER_APP_REPLAY" -eq 1 ]; then
     [[ "$FLUTTER_APP_ENGINE_COMMIT" =~ ^[0-9a-f]{40}$ ]] \
@@ -1099,7 +462,6 @@ readonly MODE LIFECYCLE_ARTIFACT LIFECYCLE_ARTIFACT_SHA256 LIFECYCLE_COMMIT \
     DEV_CHECK_ARCHIVE FLUTTER_APP_BUILD_ONLY ANDROID_RUNTIME_ARTIFACT_COMMIT \
     ANDROID_RUNTIME_APK_SHA256 ANDROID_RUNTIME_SCENARIO \
     ANDROID_RUNTIME_PEER_COMMIT ANDROID_RUNTIME_PEER_MANIFEST_SHA256
-readonly BASE_READONLY_TEST
 readonly ANDROID_STORAGE_TESTS
 readonly INPUT_ROOT="${VERIFIER_VM_INPUT_ROOT:-$PROJECT_STORAGE/.harness-state/verifier-vm}"
 readonly IMAGE_NAME="debian-12-genericcloud-amd64-${DEBIAN_SYSTEMD_SMOKE_IMAGE_BUILD}.qcow2"
@@ -1133,111 +495,29 @@ readonly PA_RUNTIME_CANDIDATE="$PROJECT_STORAGE/online/candidates/pa-runtime/pa-
 readonly APPLE_CHECK_IMAGE_ARCHIVE="$ONLINE_INPUTS/verifier-images/apple-check.docker.tar.gz"
 readonly DART_AUDIT_IMAGE_ARCHIVE="$ONLINE_INPUTS/verifier-images/dart-audit.docker.tar.gz"
 readonly RUST_AUDIT_IMAGE_ARCHIVE="$ONLINE_INPUTS/verifier-images/rust-audit.docker.tar.gz"
-FLUTTER_PEER_TOOLS_MODE=offline-resolved
 SEALED_INPUT_ROOT=$ONLINE_INPUTS
 if [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-app ] \
    || [ "$MODE" = android-emulator-runtime ]; then
     SEALED_INPUT_ROOT=$PROJECT_STORAGE/online
 fi
-readonly FLUTTER_PEER_TOOLS_MODE SEALED_INPUT_ROOT
+readonly SEALED_INPUT_ROOT
 readonly OUTER_SOURCE="$SCRIPT_DIR/smoke-verifier-vm-authority.sh"
 readonly GUEST_SCRIPT="$SCRIPT_DIR/smoke-verifier-vm-authority-guest.sh"
-readonly DEBIAN_CONTROL_SOURCE="$REPO_ROOT/build.py"
-readonly ENTRY_PREFLIGHT="$SCRIPT_DIR/verify-vm-entry-preflight.sh"
-readonly RELEASE_PUBLISHER_SOURCE="$SCRIPT_DIR/publish-github-release.sh"
-readonly RUN_ADMISSION_TEST="$SCRIPT_DIR/test-verifier-vm-run-admission.sh"
-readonly STORAGE_WATCH_TEST="$SCRIPT_DIR/test-vm-storage-watch.py"
 readonly ANDROID_PEER_ARTIFACT_SOURCE="$SCRIPT_DIR/android-peer-artifact.py"
-readonly ANDROID_PEER_ARTIFACT_TEST="$SCRIPT_DIR/test-android-peer-artifact.py"
-readonly ANDROID_RUNTIME_PROGRESS_TEST="$SCRIPT_DIR/test-android-runtime-progress.py"
 readonly LINUX_FLUTTER_ARTIFACT_SOURCE="$SCRIPT_DIR/linux-flutter-artifact.py"
-readonly LINUX_FLUTTER_ARTIFACT_TEST="$SCRIPT_DIR/test-linux-flutter-artifact.py"
-readonly FORK_VERSION_SOURCE="$SCRIPT_DIR/fork-version.sh"
-readonly APPLE_CHECK_SOURCE="$SCRIPT_DIR/apple-conform-check.sh"
-readonly APPLE_TOOLCHAIN_RELEASE_SOURCE="$SCRIPT_DIR/apple-toolchain-release.py"
-readonly FLUTTER_PEER_SOURCE="$SCRIPT_DIR/smoke-flutter-peer-presentation.sh"
-readonly FLUTTER_TOOLS_FINALIZER_SOURCE="$SCRIPT_DIR/finalize-flutter-tools-offline.sh"
-readonly VERIFY_SCAN_SOURCE="$SCRIPT_DIR/verify-scan.sh"
-readonly FRB_CODEGEN_SOURCE="$SCRIPT_DIR/frb-codegen.sh"
-readonly SMOKE_SERVER_SOURCE="$SCRIPT_DIR/smoke-server.sh"
-readonly RUST_AUDIT_SOURCE="$SCRIPT_DIR/audit.sh"
-readonly RUST_AUDIT_POLICY_SOURCE="$SCRIPT_DIR/rust-audit-policy.py"
-readonly RUST_AUDIT_DOCKERFILE_SOURCE="$SCRIPT_DIR/Dockerfile.audit"
-readonly ANDROID_KEYSTORE_SOURCE="$SCRIPT_DIR/gen-android-keystore.sh"
-readonly ANDROID_KEYSTORE_INNER="$SCRIPT_DIR/android-keystore-generate.sh"
-readonly ANDROID_BUILDER_SOURCE="$SCRIPT_DIR/build-android.sh"
-readonly ANDROID_APK_BUILD_SOURCE="$SCRIPT_DIR/android-apk-build.sh"
-readonly ANDROID_GRADLE_SOURCE="$SCRIPT_DIR/test-android-gradle-cache.sh"
-readonly SYSTEMD_RUNTIME_LIBS_SOURCE="$SCRIPT_DIR/stage-debian-systemd-runtime-libs.sh"
-readonly SYSTEMD_LIFECYCLE_GUEST_SOURCE="$SCRIPT_DIR/smoke-debian-systemd-lifecycle-guest.sh"
-readonly SYSTEMD_LOGINCTL_SOURCE="$SCRIPT_DIR/smoke-debian-systemd-loginctl.sh"
 readonly DEBIAN_PACKAGE_AUTHORITY_SOURCE="$SCRIPT_DIR/verify-debian-package-authority.py"
-readonly SYSTEMD_UNIT_SOURCE="$REPO_ROOT/res/rustdesk.service"
 readonly DEV_CHECK_DOCKERFILE_SOURCE="$SCRIPT_DIR/Dockerfile.devcheck"
-readonly WINDOWS_HELPER_RUNTIME_TEST="$SCRIPT_DIR/test-windows-helper-vm-runtime.sh"
-readonly ANDROID_BUILDER_DOCKERFILE="$SCRIPT_DIR/Dockerfile.android-builder"
-readonly DEB_BUILDER_DOCKERFILE="$SCRIPT_DIR/Dockerfile.deb-builder"
-readonly WIN_HELPER_DOCKERFILE="$SCRIPT_DIR/Dockerfile.win-helper"
-readonly BUILDER_BOOTSTRAP_SEAL_DOCKERFILE="$SCRIPT_DIR/Dockerfile.builder-bootstrap-seal"
-readonly ANDROID_BUILDER_CERTIFICATION_DOCKERFILE="$SCRIPT_DIR/Dockerfile.android-builder-certify"
-readonly DEB_BUILDER_CERTIFICATION_DOCKERFILE="$SCRIPT_DIR/Dockerfile.deb-builder-certify"
-readonly WIN_HELPER_CERTIFICATION_DOCKERFILE="$SCRIPT_DIR/Dockerfile.win-helper-certify"
-readonly WINDOWS_HELPER_RUNTIME_SOURCE="$SCRIPT_DIR/windows-helper-runtime.sh"
-readonly WINDOWS_HELPER_EXTRACTOR="$SCRIPT_DIR/windows-helper-extract-kernel.py"
-readonly WINDOWS_GOLDEN_INSPECTOR="$SCRIPT_DIR/windows-golden-inspect.sh"
-readonly WINDOWS_BUILD_SOURCE="$SCRIPT_DIR/build-windows-vm.sh"
-readonly WINDOWS_PROVISION_SOURCE="$SCRIPT_DIR/provision-windows-vm.sh"
-readonly WINDOWS_GOLDEN_SOURCE="$SCRIPT_DIR/verify-windows-golden.sh"
-readonly ANDROID_RUST_SOURCE="$SCRIPT_DIR/android-rust-check.sh"
-readonly ANDROID_EMULATOR_BOOT_SOURCE="$SCRIPT_DIR/smoke-android-emulator-boot.sh"
-readonly ANDROID_EMULATOR_APP_SOURCE="$SCRIPT_DIR/android-emulator-app-check.sh"
-readonly ANDROID_EMULATOR_RUNTIME_SOURCE="$SCRIPT_DIR/android-emulator-runtime-check.sh"
-readonly ANDROID_RECENTS_DRIVER_SOURCE="$SCRIPT_DIR/AndroidRecentsDismiss.java"
 readonly ANDROID_EMULATOR_OBSERVER_DEPENDENCIES="$SCRIPT_DIR/android-emulator-frame-observer-dependencies.tsv"
-readonly ANDROID_EMULATOR_APK_VERIFIER="$SCRIPT_DIR/verify-android-emulator-apk.py"
-readonly ANDROID_APK_MANIFEST_VERIFIER="$SCRIPT_DIR/verify-android-apk-manifest.py"
 readonly ARTIFACT_RESULT_PUBLISHER_SOURCE="$SCRIPT_DIR/publish-artifact-result.py"
 readonly ANDROID_ARTIFACT_DESTINATION=android-x86_64-test
-readonly OFFLINE_IMAGE_PROVENANCE_SOURCE="$SCRIPT_DIR/offline-image-provenance.py"
-readonly ONLINE_FETCH_SOURCE="$SCRIPT_DIR/online-fetch.sh"
-readonly ONLINE_FETCH_VM_SOURCE="$SCRIPT_DIR/online-fetch-vm.sh"
-readonly ONLINE_FETCH_VM_GUEST_SOURCE="$SCRIPT_DIR/online-fetch-vm-guest.sh"
-readonly ONLINE_FETCH_ENTRY_PREFLIGHT="$SCRIPT_DIR/verify-online-fetch-vm-entry.sh"
-readonly FIXED_ARCHIVE_HELPER="$SCRIPT_DIR/online-fixed-archive-output.py"
-readonly PE_CANONICALIZER_SOURCE="$SCRIPT_DIR/canonicalize-pe.py"
-readonly WINDOWS_SERVICE_RESULT_SOURCE="$SCRIPT_DIR/verify-windows-installed-service-result.py"
-readonly WINDOWS_SERVICE_HASH_TEST="$SCRIPT_DIR/test-windows-installed-service-hash.py"
-readonly FIXED_ARCHIVE_MANIFEST="$REPO_ROOT/res/vcpkg/libvpx/fixed-archive-acquisition-v1.txt"
-readonly FIXED_ARCHIVE_WINDOWS_TOOLS="$REPO_ROOT/res/vcpkg/libvpx/windows-tools.sha512"
-readonly FIXED_ARCHIVE_WIX_RETIRE="$SCRIPT_DIR/online-wix-nuget-retire.py"
-readonly BASE_METADATA_TEST="$SCRIPT_DIR/test-verifier-vm-base-metadata.sh"
 readonly BASE_METADATA_SOURCE="$SCRIPT_DIR/verifier-vm-base-metadata.sh"
-readonly ONLINE_PUB_CACHE_OUTPUT_SOURCE="$SCRIPT_DIR/online-pub-cache-output.py"
-readonly ONLINE_GRADLE_OUTPUT_SOURCE="$SCRIPT_DIR/online-gradle-output.py"
-readonly ANDROID_GRADLE_CACHE_PROJECTOR="$SCRIPT_DIR/android-gradle-cache.py"
-readonly ANDROID_GRADLE_WRAPPER_PROPERTIES="$REPO_ROOT/flutter/android/gradle/wrapper/gradle-wrapper.properties"
-readonly DART_AUDIT_SOURCE="$SCRIPT_DIR/dart-audit.sh"
-readonly DART_AUDIT_RESULT_SOURCE="$SCRIPT_DIR/dart-audit-result.py"
-readonly REQUIREMENTS_SOURCE="$REPO_ROOT/requirements.html"
-readonly HARDENING_SOURCE="$REPO_ROOT/HARDENING_STATUS.md"
-readonly LEDGER_TOKEN_COUNT_SOURCE="$SCRIPT_DIR/count-ledger-tokens.py"
 readonly MEDIA_BOOT_SOURCE="$SCRIPT_DIR/verifier-media-boot.py"
 readonly MEDIA_GUEST_SOURCE="$SCRIPT_DIR/verifier-media-guest.py"
 readonly MEDIA_KERNEL_PACKAGE="$PROJECT_STORAGE/online/candidates/verifier-media-kernel/linux-image-6.1.0-50-amd64_6.1.176-1_amd64.deb"
-readonly VM_HOST_NETWORK_SOURCE="$SCRIPT_DIR/vm-host-network.py"
-readonly VM_HOST_NETWORK_TEST="$SCRIPT_DIR/test-vm-host-network.py"
-readonly VM_RUN_SOCKETS_SOURCE="$SCRIPT_DIR/vm-run-sockets.py"
-readonly LEDGER_TOKENIZER_ARCHIVE="$PROJECT_STORAGE/online/candidates/ledger-tokenizer/ledger-tokenizer-inputs.tar.gz"
 readonly BOOT_DERIVER="$SCRIPT_DIR/derive-verifier-vm-boot-assets.sh"
 readonly CAPTURE_HELPER="$SCRIPT_DIR/bounded-unix-stream-capture.py"
 readonly CLEANUP_HELPER="$SCRIPT_DIR/verify-private-tree-closure.py"
-readonly LIB_SOURCE="$SCRIPT_DIR/lib.sh"
 readonly PIN_SOURCE="$SCRIPT_DIR/pins.env"
-readonly ENGINE_PREPARE_SOURCE="$SCRIPT_DIR/prepare-flutter-linux-engine.py"
-readonly ENGINE_RETIREMENT_PATCH="$REPO_ROOT/res/flutter/linux-accessibility-retirement.patch"
-readonly ENGINE_RETIREMENT_TEST="$SCRIPT_DIR/test-flutter-linux-accessible-retirement.cc"
-readonly ENGINE_SETTINGS_TEST="$SCRIPT_DIR/test-flutter-linux-settings.cc"
-readonly ENGINE_COMPOSITOR_TEST="$SCRIPT_DIR/test-flutter-linux-compositor.cc"
 readonly ENGINE_GRAPH_ROOT="$PROJECT_STORAGE/online/candidates/flutter-engine-$FLUTTER_VERSION/flutter-linux-engine-graph"
 readonly ENGINE_METADATA_ROOT="$PROJECT_STORAGE/online/candidates/flutter-engine-$FLUTTER_VERSION/flutter-linux-engine-git-metadata"
 readonly ENGINE_SYSROOTS_ROOT="$PROJECT_STORAGE/online/candidates/flutter-engine-$FLUTTER_VERSION/flutter-linux-engine-sysroots"
@@ -1261,75 +541,13 @@ elif [ "$MODE" = debian-systemd-lifecycle ]; then
     readonly VM_TIMEOUT_SECONDS=480
     readonly OVERLAY_SIZE=8G
     readonly VM_MEMORY=2048
-elif [ "$MODE" = android-rust-lifecycle-tests ]; then
-    if [[ "$RUST_TEST_PROFILE" = named-tests || "$RUST_TEST_PROFILE" = viewer-video || "$RUST_TEST_PROFILE" = video-qos || "$RUST_TEST_PROFILE" = option-ack || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = resolution-parent || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = viewer-resume ]]; then
-        readonly VM_TIMEOUT_SECONDS=900
-    elif [[ "$RUST_TEST_PROFILE" = recording-output || "$RUST_TEST_PROFILE" = video-vpx || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout ]]; then
-        readonly VM_TIMEOUT_SECONDS=600
-    elif [[ "$RUST_TEST_PROFILE" = pake-backend-default || "$RUST_TEST_PROFILE" = pake-backend-serial ]]; then
-        readonly VM_TIMEOUT_SECONDS=660
-    elif [[ "$RUST_TEST_PROFILE" != integration && "$RUST_TEST_PROFILE" != windows-rust-check ]]; then
-        readonly VM_TIMEOUT_SECONDS=300
-    else
-        readonly VM_TIMEOUT_SECONDS=2400
-    fi
-    readonly OVERLAY_SIZE=40G
-    if [[ "$RUST_TEST_PROFILE" = named-tests || "$RUST_TEST_PROFILE" = clipboard-filetime || "$RUST_TEST_PROFILE" = recording-output || "$RUST_TEST_PROFILE" = viewer-video || "$RUST_TEST_PROFILE" = video-qos || "$RUST_TEST_PROFILE" = video-qos-controller || "$RUST_TEST_PROFILE" = video-vpx || "$RUST_TEST_PROFILE" = option-ack || "$RUST_TEST_PROFILE" = resolution-parent || "$RUST_TEST_PROFILE" = file-receive-caller \
-        || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration \
-        || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = input-revocation \
-        || "$RUST_TEST_PROFILE" = clipboard || "$RUST_TEST_PROFILE" = windows-rust-check ]]; then
-        readonly VM_MEMORY=6144
-    elif [[ "$RUST_TEST_PROFILE" = installer-package || "$RUST_TEST_PROFILE" = pake-timing || "$RUST_TEST_PROFILE" = pake-allocation \
-        || "$RUST_TEST_PROFILE" = pake-backend-default || "$RUST_TEST_PROFILE" = pake-backend-serial ]]; then
-        readonly VM_MEMORY=4096
-    elif [[ "$RUST_TEST_PROFILE" = windows-service-protocol || "$RUST_TEST_PROFILE" = main-config-key || "$RUST_TEST_PROFILE" = language-selection || "$RUST_TEST_PROFILE" = windows-pointer || "$RUST_TEST_PROFILE" = linux-xrandr-query || "$RUST_TEST_PROFILE" = resolution-restoration \
-        || "$RUST_TEST_PROFILE" = linux-resolution-lifetime || "$RUST_TEST_PROFILE" = audio-mailbox \
-        || "$RUST_TEST_PROFILE" = audio-buffer || "$RUST_TEST_PROFILE" = fusermount-fd \
-        || "$RUST_TEST_PROFILE" = fusermount-process || "$RUST_TEST_PROFILE" = file-block \
-        || "$RUST_TEST_PROFILE" = control-egress || "$RUST_TEST_PROFILE" = android-key-modifiers \
-        || "$RUST_TEST_PROFILE" = cliprdr-read ]]; then
-        readonly VM_MEMORY=2048
-    else
-        readonly VM_MEMORY=16384
-    fi
-elif [[ "$MODE" = linux-service-uid-tests || "$MODE" = linux-systemd-notification-tests || "$MODE" = linux-ipc-parent-tests ]]; then
-    readonly VM_TIMEOUT_SECONDS=300
-    readonly OVERLAY_SIZE=8G
-    readonly VM_MEMORY=2048
-elif [ "$MODE" = android-rust-target-check ]; then
-    readonly VM_TIMEOUT_SECONDS=3600
-    readonly OVERLAY_SIZE=40G
-    readonly VM_MEMORY=16384
-elif [ "$MODE" = hbb-common-fs ]; then
-    if [ "$RUST_TEST_PROFILE" = protobuf-parser ]; then
-        readonly VM_TIMEOUT_SECONDS=300
-        readonly VM_MEMORY=2048
-    elif [ "$RUST_TEST_PROFILE" = tcp-key-transition ]; then
-        readonly VM_TIMEOUT_SECONDS=300
-        readonly VM_MEMORY=4096
-    elif [ "$HBB_LOGIND_NATIVE" -eq 1 ]; then
-        readonly VM_TIMEOUT_SECONDS=300
-        readonly VM_MEMORY=8192
-    elif [ "$HBB_FUSE_READ_TESTS" -eq 1 ]; then
-        readonly VM_TIMEOUT_SECONDS=300
-        readonly VM_MEMORY=6144
-    elif [ "$RUST_TEST_PROFILE" = file-metadata ]; then
-        readonly VM_TIMEOUT_SECONDS=600
-        readonly VM_MEMORY=6144
-    else
-        # Accepted runs took up to 299 seconds.
-        readonly VM_TIMEOUT_SECONDS=450
-        readonly VM_MEMORY=6144
-    fi
-    readonly OVERLAY_SIZE=16G
-elif [ "$MODE" = cpace-recovery-tests ]; then
-    readonly VM_TIMEOUT_SECONDS=900
-    readonly OVERLAY_SIZE=16G
-    readonly VM_MEMORY=8192
-elif [ "$MODE" = linux-pa-authority-tests ]; then
-    readonly VM_TIMEOUT_SECONDS=900
-    readonly OVERLAY_SIZE=16G
-    readonly VM_MEMORY=6144
+elif [ "$MODE" = rust-tests ]; then
+    case "${RUST_TEST_COMMAND[0]}" in
+        native) VM_TIMEOUT_SECONDS=2400; OVERLAY_SIZE=40G; VM_MEMORY=6144 ;;
+        pake) VM_TIMEOUT_SECONDS=1200; OVERLAY_SIZE=8G; VM_MEMORY=4096 ;;
+        *) VM_TIMEOUT_SECONDS=300; OVERLAY_SIZE=8G; VM_MEMORY=2048 ;;
+    esac
+    readonly VM_TIMEOUT_SECONDS OVERLAY_SIZE VM_MEMORY
 elif [ "$MODE" = flutter-model-tests ]; then
     # Accepted runs that generate the bridge first took up to 303 seconds.
     if [[ "$FLUTTER_TEST_PROFILE" = file-columns || "$FLUTTER_TEST_PROFILE" = trackpad-speed || "$FLUTTER_TEST_PROFILE" = file-progress || "$FLUTTER_TEST_PROFILE" = peer-search || "$FLUTTER_TEST_PROFILE" = audio-input ]]; then
@@ -1357,10 +575,6 @@ elif [ "$MODE" = flutter-model-tests ]; then
         readonly OVERLAY_SIZE=24G
         readonly VM_MEMORY=8192
     fi
-elif [ "$MODE" = network-impairment-probe ]; then
-    readonly VM_TIMEOUT_SECONDS=150
-    readonly OVERLAY_SIZE=6G
-    readonly VM_MEMORY=2048
 elif [ "$MODE" = android-owner-tests ]; then
     readonly VM_TIMEOUT_SECONDS=300
     readonly OVERLAY_SIZE=8G
@@ -1373,12 +587,8 @@ elif [ "$MODE" = libyuv-port-tests ]; then
     readonly VM_TIMEOUT_SECONDS=900
     readonly OVERLAY_SIZE=12G
     readonly VM_MEMORY=8192
-elif [ "$MODE" = debian-package-tests ] || [ "$MODE" = linux-launcher-tests ]; then
-    readonly VM_TIMEOUT_SECONDS=300
-    readonly OVERLAY_SIZE=8G
-    readonly VM_MEMORY=2048
-elif [ "$MODE" = pe-canonicalizer-tests ] || [ "$MODE" = windows-service-result-tests ] || [ "$MODE" = fixed-archive-tests ] || { [ "$MODE" = debian-polkit-tests ] || [ "$MODE" = debian-elf-role-tests ]; } || [ "$MODE" = ledger-token-count ] || [ "$MODE" = host-network-tests ] || [ "$MODE" = dependency-inventory ]; then
-    readonly VM_TIMEOUT_SECONDS=150
+elif [ "$MODE" = harness-tests ]; then
+    readonly VM_TIMEOUT_SECONDS=420
     readonly OVERLAY_SIZE=6G
     readonly VM_MEMORY=2048
 elif [ "$MODE" = linux-service-receiver-tests ]; then
@@ -1386,14 +596,6 @@ elif [ "$MODE" = linux-service-receiver-tests ]; then
         readonly VM_TIMEOUT_SECONDS=780
     else
         readonly VM_TIMEOUT_SECONDS=300
-    fi
-    readonly OVERLAY_SIZE=12G
-    readonly VM_MEMORY=4096
-elif [ "$MODE" = android-frame-tests ] || [ "$MODE" = x11-display-tests ]; then
-    if [ "$X11_CLIPBOARD_ONLY" -eq 1 ]; then
-        readonly VM_TIMEOUT_SECONDS=300
-    else
-        readonly VM_TIMEOUT_SECONDS=240
     fi
     readonly OVERLAY_SIZE=12G
     readonly VM_MEMORY=4096
@@ -1689,19 +891,14 @@ engine_prepare_input_inventory() {
             && [ "$(/usr/bin/readlink -f -- "$root")" = "$root" ] \
             && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$root")" = "$HOST_UID:$HOST_GID:700" ] \
             || fail "engine candidate root authority differs: $root"
-        /usr/bin/stat -c '%n:%d:%i:%u:%g:%a' -- "$root"
         for path in "$root"/*; do
             [ -f "$path" ] && [ ! -L "$path" ] \
                 && [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$path")" = "$HOST_UID:$HOST_GID:400:1" ] \
                 || fail "engine candidate file authority differs: $path"
-            /usr/bin/stat -c '%n:%d:%i:%u:%g:%a:%h:%s:%y:%z' -- "$path"
-            /usr/bin/sha256sum -- "$path"
         done
         [ -z "$(/usr/bin/find "$root" -mindepth 1 -maxdepth 1 -name '.*' -print -quit)" ] \
             || fail "hidden engine candidate entry: $root"
     done
-    /usr/bin/stat -c '%n:%d:%i:%u:%g:%a:%h:%s:%y:%z' -- "$DEV_CHECK_IMAGE_ARCHIVE" "$VIRTIOFSD_PACKAGE"
-    /usr/bin/sha256sum -- "$DEV_CHECK_IMAGE_ARCHIVE" "$VIRTIOFSD_PACKAGE"
     engine_xvfb_input_inventory
 }
 
@@ -1717,7 +914,6 @@ engine_xvfb_input_inventory() {
         [ -f "$file" ] && [ ! -L "$file" ] \
             && [ "$(/usr/bin/stat -c '%u:%g:%h' -- "$file")" = "$HOST_UID:$HOST_GID:1" ] \
             || fail 'engine Xvfb source authority differs'
-        verify_committed_test_source "$file"
     done
     while IFS=$'\t' read -r name size digest url extra; do
         [ -n "$name" ] || continue
@@ -1736,9 +932,6 @@ engine_xvfb_input_inventory() {
     [ "$count" -eq 7 ] \
         && [ "$(/usr/bin/find "$root" -mindepth 1 -maxdepth 1 -printf x)" = xxxxxxx ] \
         || fail 'engine Xvfb package closure differs'
-    /usr/bin/stat -c '%n:%d:%i:%u:%g:%a' -- "$root"
-    /usr/bin/stat -c '%n:%d:%i:%u:%g:%a:%h:%s:%y:%z' -- "${files[@]}"
-    /usr/bin/sha256sum -- "${files[@]}"
 }
 
 linux_receiver_input_inventory() {
@@ -1765,15 +958,12 @@ linux_receiver_input_inventory() {
         "$REPO_ROOT/res/service-managers/openrc/rustdesk" \
         "$REPO_ROOT/libs/libxdo-sys-stub/native/"{build.py,xdo.c,xdo.h,xdo_version.h,COPYRIGHT,SOURCE.txt}; do
         [ -f "$file" ] && [ ! -L "$file" ] || fail 'Linux receiver source is absent or ambiguous'
-        verify_committed_test_source "$file"
         files+=("$file")
     done
     git_closed -C "$REPO_ROOT" diff --quiet "$ANDROID_RUNTIME_PEER_COMMIT" HEAD -- \
         src libs Cargo.toml Cargo.lock build.rs .cargo examples/probe_client.rs examples/smoke_readiness.rs \
         res/rustdesk.service res/com.carriez.RustDesk.policy \
         || fail 'Linux receiver production sources differ from the retained binary source'
-    /usr/bin/stat -c '%n:%d:%i:%u:%g:%a:%h:%s:%y:%z' -- "${files[@]}"
-    /usr/bin/sha256sum -- "${files[@]}"
     engine_xvfb_input_inventory
 }
 
@@ -1803,12 +993,6 @@ installed_settings_input_inventory() {
                  "$HOST_UID:$HOST_GID:400:1:$PA_RUNTIME_CANDIDATE_ARCHIVE_SIZE" ] \
             || fail 'installed audio candidate authority differs'
         verify_sha256 "$PA_RUNTIME_CANDIDATE" "$PA_RUNTIME_CANDIDATE_ARCHIVE_SHA256"
-        /usr/bin/stat -c '%n:%d:%i:%u:%g:%a:%h:%s:%y:%z' -- "$PA_RUNTIME_CANDIDATE"
-        /usr/bin/sha256sum -- "$PA_RUNTIME_CANDIDATE"
-        for file in test-linux-installed-audio.py verify-pa-runtime-candidate.py; do
-            verify_committed_test_source "$SCRIPT_DIR/$file"
-            /usr/bin/sha256sum -- "$SCRIPT_DIR/$file"
-        done
     fi
     if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 8 ]; then
         local previous=$FLUTTER_APP_STATE_ROOT/$DEBIAN_UPGRADE_APP_COMMIT
@@ -1821,7 +1005,6 @@ installed_settings_input_inventory() {
             [ -d "$file" ] && [ ! -L "$file" ] && [ "$(/usr/bin/readlink -f -- "$file")" = "$file" ] \
                 && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$file")" = "$HOST_UID:$HOST_GID:$mode" ] \
                 || fail 'Debian upgrade baseline parent authority differs'
-            /usr/bin/stat -c '%n:%d:%i:%u:%g:%a:%y:%z' -- "$file"
         done
         [ -z "$(/usr/bin/findmnt -rn -o TARGET --submounts "$previous")" ] \
             || fail 'Debian upgrade baseline contains a descendant mount'
@@ -1830,8 +1013,6 @@ installed_settings_input_inventory() {
             [ -f "$file" ] && [ ! -L "$file" ] \
                 && [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$file")" = "$HOST_UID:$HOST_GID:400:1" ] \
                 || fail 'Debian upgrade baseline file authority differs'
-            /usr/bin/stat -c '%n:%d:%i:%u:%g:%a:%h:%s:%y:%z' -- "$file"
-            /usr/bin/sha256sum -- "$file"
         done
         [ "$(/usr/bin/stat -c '%s' -- "$previous/linux-x86_64-flutter-app/app-manifest.json")" -le 524288 ] \
             && [ "$(/usr/bin/stat -c '%s' -- "$previous/linux-x86_64-flutter-app/bundle/lib/librustdesk.so")" = "$DEBIAN_UPGRADE_CORE_SIZE" ] \
@@ -1857,14 +1038,6 @@ installed_settings_input_inventory() {
             && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$runtime")" = "$HOST_UID:$HOST_GID:400:1:$DEBIAN_RUNTIME_CANDIDATE_ARCHIVE_SIZE" ] \
             || fail 'Debian installation input authority differs'
         verify_sha256 "$runtime" "$DEBIAN_RUNTIME_CANDIDATE_ARCHIVE_SHA256"
-        /usr/bin/stat -c '%n:%d:%i:%u:%g:%a:%h:%s:%y:%z' -- "$runtime"
-        /usr/bin/sha256sum -- "$runtime"
-        verify_committed_test_source "$SCRIPT_DIR/test-linux-debian-install.py"
-        /usr/bin/sha256sum -- "$SCRIPT_DIR/test-linux-debian-install.py"
-    fi
-    if [ "$FLUTTER_ALLOCATOR" -eq 1 ]; then
-        verify_committed_test_source "$SCRIPT_DIR/linux-viewer-allocator.c"
-        /usr/bin/sha256sum -- "$SCRIPT_DIR/linux-viewer-allocator.c"
     fi
     if [ "$FLUTTER_HEAPTRACK" -eq 1 ]; then
         local profiler=$PROJECT_STORAGE/online/candidates/heaptrack/heaptrack-candidate.tar.gz
@@ -1876,8 +1049,6 @@ installed_settings_input_inventory() {
             && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$profiler")" = "$HOST_UID:$HOST_GID:400:1:$HEAPTRACK_CANDIDATE_ARCHIVE_SIZE" ] \
             || fail 'allocation profiler input authority differs'
         verify_sha256 "$profiler" "$HEAPTRACK_CANDIDATE_ARCHIVE_SHA256"
-        /usr/bin/stat -c '%n:%d:%i:%u:%g:%a:%h:%s:%y:%z' -- "$profiler"
-        /usr/bin/sha256sum -- "$profiler"
     fi
     if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 4 ]; then
         local agent=$PROJECT_STORAGE/online/candidates/polkit-agent/polkit-agent-candidate.tar.gz
@@ -1888,10 +1059,6 @@ installed_settings_input_inventory() {
             && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$agent")" = "$HOST_UID:$HOST_GID:400:1:$POLKIT_AGENT_ARCHIVE_SIZE" ] \
             || fail 'installed graphical agent input authority differs'
         verify_sha256 "$agent" "$POLKIT_AGENT_ARCHIVE_SHA256"
-        /usr/bin/stat -c '%n:%d:%i:%u:%g:%a:%h:%s:%y:%z' -- "$agent"
-        /usr/bin/sha256sum -- "$agent"
-        verify_committed_test_source "$SCRIPT_DIR/linux-polkit-dialog-x11.c"
-        /usr/bin/sha256sum -- "$SCRIPT_DIR/linux-polkit-dialog-x11.c"
     fi
     if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 6 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 7 ] \
        || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 4 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 1 ] \
@@ -1908,15 +1075,10 @@ installed_settings_input_inventory() {
         # the retained app. The archive validator exact-matches their bytes.
         for file in DEBIAN/preinst DEBIAN/postinst DEBIAN/prerm DEBIAN/postrm rustdesk.service; do
             app_sources+=(":(exclude)res/$file")
-            verify_committed_test_source "$REPO_ROOT/res/$file"
-            /usr/bin/stat -c '%n:%d:%i:%u:%g:%a:%h:%s:%y:%z' -- "$REPO_ROOT/res/$file"
-            /usr/bin/sha256sum -- "$REPO_ROOT/res/$file"
         done
     fi
     git_closed -C "$REPO_ROOT" diff --quiet "$FLUTTER_APP_COMMIT" HEAD -- "${app_sources[@]}" \
         || fail 'installed settings app production sources differ from the current source'
-    /usr/bin/stat -c '%n:%d:%i:%u:%g:%a:%h:%s:%y:%z' -- "$archive"
-    /usr/bin/sha256sum -- "$archive"
     for file in "${probe_root%/*/*}" "${probe_root%/*}"; do
         [ -d "$file" ] && [ ! -L "$file" ] \
             && [ "$(/usr/bin/readlink -f -- "$file")" = "$file" ] \
@@ -1931,38 +1093,12 @@ installed_settings_input_inventory() {
         [ -f "$file" ] && [ ! -L "$file" ] \
             && [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$file")" = "$HOST_UID:$HOST_GID:400:1" ] \
             || fail 'installed settings probe input authority differs'
-        /usr/bin/stat -c '%n:%d:%i:%u:%g:%a:%h:%s:%y:%z' -- "$file"
     done
     [ "$(/usr/bin/stat -c '%s' -- "$probe_root/probe_client")" = "$INSTALLED_SETTINGS_PROBE_SIZE" ] \
         && [ "$(/usr/bin/stat -c '%s' -- "$probe_root/peer-manifest.json")" -le 8192 ] \
         || fail 'installed settings probe input size differs'
     verify_sha256 "$probe_root/probe_client" "$INSTALLED_SETTINGS_PROBE_SHA256"
     verify_sha256 "$probe_root/peer-manifest.json" "$INSTALLED_SETTINGS_PROBE_MANIFEST_SHA256"
-    /usr/bin/sha256sum -- "$probe_root/probe_client" "$probe_root/peer-manifest.json"
-    for file in test-linux-installed-settings.py linux-installed-settings-x11.c \
-        test-linux-service-receiver-native.py test-linux-logind-session-selection.py; do
-        verify_committed_test_source "$SCRIPT_DIR/$file"
-        /usr/bin/sha256sum -- "$SCRIPT_DIR/$file"
-    done
-    if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 10 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 11 ]; then
-        for file in test-linux-installed-camera.py flutter-peer-camera.py flutter-peer-presentation-x11.c; do
-            verify_committed_test_source "$SCRIPT_DIR/$file"
-            /usr/bin/sha256sum -- "$SCRIPT_DIR/$file"
-        done
-    elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 12 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 13 ] \
-         || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 14 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 15 ] \
-         || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 16 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 17 ] \
-         || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 18 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 19 ] \
-         || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 20 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 21 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 22 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 23 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 24 ]; then
-        for file in test-linux-installed-remote.py flutter-peer-netem.py flutter-peer-source-x11.c flutter-peer-presentation-x11.c; do
-            verify_committed_test_source "$SCRIPT_DIR/$file"
-            /usr/bin/sha256sum -- "$SCRIPT_DIR/$file"
-        done
-        if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 20 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 21 ]; then
-            verify_committed_test_source "$SCRIPT_DIR/flutter-peer-soak.py"
-            /usr/bin/sha256sum -- "$SCRIPT_DIR/flutter-peer-soak.py"
-        fi
-    fi
 }
 
 ANDROID_OWNER_KOTLIN_JARS=()
@@ -2275,219 +1411,11 @@ capture_final_listeners() {
     LISTENER_AFTER_RECORDED=1
 }
 
-android_owner_input_inventory() {
-    /usr/bin/stat -c '%d:%i:%u:%g:%a' -- "$ONLINE_INPUTS" "$ONLINE_INPUTS/gradle-home"
-    /usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' -- \
-        "$ANDROID_BUILDER_ARCHIVE" "$VIRTIOFSD_PACKAGE" \
-        "${ANDROID_OWNER_KOTLIN_JARS[@]}"
-    /usr/bin/sha256sum -- "$ANDROID_BUILDER_ARCHIVE" "$VIRTIOFSD_PACKAGE" \
-        "${ANDROID_OWNER_KOTLIN_JARS[@]}"
-}
-
 [ -f "$BASE_METADATA_SOURCE" ] && [ ! -L "$BASE_METADATA_SOURCE" ] \
     || fail 'Debian verifier-VM base admission source is absent or ambiguous'
 source "$BASE_METADATA_SOURCE"
 
-verify_committed_test_source() {
-    local source=$1 relative expected actual
-    source="$(/usr/bin/readlink -f -- "$source")" \
-        || fail 'cannot resolve the focused-test source path'
-    [[ "$source" == "$REPO_ROOT/"* ]] \
-        || fail "focused-test source is outside the repository: $source"
-    relative=${source#"$REPO_ROOT/"}
-    expected="$(git_closed -C "$REPO_ROOT" cat-file blob "$FOCUSED_TEST_COMMIT:$relative" \
-        | /usr/bin/sha256sum | /usr/bin/awk '{ print $1 }')" \
-        || fail "cannot resolve committed focused-test source: $relative"
-    actual="$(/usr/bin/sha256sum "$source" | /usr/bin/awk '{ print $1 }')" \
-        || fail "cannot digest focused-test source: $relative"
-    [ "$actual" = "$expected" ] || fail "focused-test source differs from committed bytes: $relative"
-}
-
-android_frame_input_inventory() {
-    local file name size digest url extra count=0
-    local -a files=(
-        "$SCRIPT_DIR/android-emulator-frame.py" "$SCRIPT_DIR/flutter-peer-source-x11.c"
-        "$SCRIPT_DIR/android-peer-soak.py"
-        "$SCRIPT_DIR/x11-frame-oracle.h" "$SCRIPT_DIR/test-x11-frame-oracle.c"
-        "$SCRIPT_DIR/flutter-peer-presentation-x11.c"
-        "$SCRIPT_DIR/flutter-peer-native-components.h"
-        "$SCRIPT_DIR/flutter-peer-wakelock.h" "$SCRIPT_DIR/flutter-peer-recent-search.h"
-        "$SCRIPT_DIR/test-android-frame-native.py" "$SCRIPT_DIR/smoke-xvfb-prepare.sh"
-        "$SCRIPT_DIR/build-x11-frame-source.py"
-        "$SCRIPT_DIR/smoke-xvfb-packages.tsv" "$SCRIPT_DIR/smoke-xvfb-files.tsv"
-        "$DEV_CHECK_IMAGE_ARCHIVE"
-    )
-    if [ "$MODE" = x11-display-tests ]; then
-        files+=("$SCRIPT_DIR/test-x11-display-native.py" "$SCRIPT_DIR/test-x11-display.rs"
-            "$SCRIPT_DIR/test-linux-cursor-image.py" "$SCRIPT_DIR/test-linux-cursor-image.cc"
-            "$REPO_ROOT/flutter/third_party/flutter_custom_cursor/linux/flutter_custom_cursor_plugin.cc"
-            "$SCRIPT_DIR/test-x11-monitor-topology.c"
-            "$SCRIPT_DIR/test-x11-thread-context.rs"
-            "$SCRIPT_DIR/fixtures/x11-thread-context-before-retry.rs"
-            "$SCRIPT_DIR/test-x11-enigo-route.rs"
-            "$SCRIPT_DIR/test-x11-enigo-cleanup.c"
-            "$SCRIPT_DIR/test-x11-text-observer.c"
-            "$SCRIPT_DIR/test-xdo-keymap-lifetime.c"
-            "$SCRIPT_DIR/test-xdo-mouse-modifiers.c"
-            "$SCRIPT_DIR/test-xdo-scratch-key.c"
-            "$SCRIPT_DIR/test-xdo-constructor.c"
-            "$SCRIPT_DIR/test-xdo-input-state.c"
-            "$SCRIPT_DIR/verify-debian-package-authority.py"
-            "$REPO_ROOT/libs/libxdo-sys-stub/native/build.py"
-            "$REPO_ROOT/libs/libxdo-sys-stub/native/xdo.c"
-            "$REPO_ROOT/libs/libxdo-sys-stub/native/xdo.h"
-            "$REPO_ROOT/libs/libxdo-sys-stub/native/xdo_version.h"
-            "$REPO_ROOT/libs/libxdo-sys-stub/native/COPYRIGHT"
-            "$REPO_ROOT/libs/libxdo-sys-stub/native/SOURCE.txt"
-            "$REPO_ROOT/libs/enigo/src/lib.rs"
-            "$REPO_ROOT/libs/enigo/src/keyboard_state.rs"
-            "$REPO_ROOT/libs/enigo/src/linux/xdo.rs"
-            "$CARGO_VENDOR_ROOT/log-0.4.22/.cargo-checksum.json"
-            "$CARGO_VENDOR_ROOT/log-0.4.22/src/lib.rs"
-            "$CARGO_VENDOR_ROOT/log-0.4.22/src/macros.rs"
-            "$CARGO_VENDOR_ROOT/log-0.4.22/src/__private_api.rs"
-            "$CARGO_VENDOR_ROOT/log-0.4.22/src/serde.rs"
-            "$SCRIPT_DIR/test-x11-window-focus.rs" "$SCRIPT_DIR/test-x11-window-focus.c"
-            "$SCRIPT_DIR/test-x11-focus-lifecycle.rs"
-            "$SCRIPT_DIR/fixtures/x11-window-focus-before-deadline.rs"
-            "$SCRIPT_DIR/fixtures/x11-focus-auth-before-bounded-file.rs"
-            "$REPO_ROOT/src/platform/linux.rs" "$REPO_ROOT/src/platform/linux/native_context.rs"
-            "$REPO_ROOT/src/platform/linux/x11_context.rs"
-            "$REPO_ROOT/src/platform/linux/x11_cursor.rs" "$REPO_ROOT/src/platform/mod.rs"
-            "$REPO_ROOT/src/platform/macos/cursor_snapshot.rs" "$REPO_ROOT/src/platform/macos.rs"
-            "$REPO_ROOT/src/server/input_service.rs"
-            "$REPO_ROOT/libs/hbb_common/src/platform/mod.rs"
-            "$REPO_ROOT/libs/hbb_common/src/platform/x11_display.rs"
-            "$REPO_ROOT/src/platform/linux/window_focus.rs"
-            "$REPO_ROOT/src/platform/linux/window_focus_deadline.rs"
-            "$REPO_ROOT/src/platform/linux/window_focus_auth.rs"
-            "$SCRIPT_DIR/fixtures/x11-display-iter-before.rs"
-            "$SCRIPT_DIR/fixtures/x11-server-before-local-route.rs"
-            "$REPO_ROOT/libs/scrap/src/x11/iter.rs" "$REPO_ROOT/libs/scrap/src/x11/ffi.rs"
-            "$REPO_ROOT/libs/scrap/src/x11/server.rs" "$REPO_ROOT/libs/scrap/src/x11/display.rs"
-            "$REPO_ROOT/libs/scrap/src/x11/capturer.rs"
-            "$REPO_ROOT/libs/scrap/src/common/x11.rs"
-            "$REPO_ROOT/libs/scrap/src/common/frame_compare.rs")
-        verify_sha256 "$CARGO_VENDOR_ROOT/log-0.4.22/.cargo-checksum.json" \
-            eface4bae11ea2b6ba81ed2b07f0705d076456e4a61e2ca7409bb5649ce0c894
-        if [ "$X11_CLIPBOARD_ONLY" -eq 0 ]; then
-            files+=("$SCRIPT_DIR/test-xdo-loader-native.py" "$SCRIPT_DIR/test-xdo-loader.rs"
-                "$SCRIPT_DIR/stage-debian-systemd-runtime-libs.sh"
-                "$SCRIPT_DIR/test-xdo-enigo.rs" "$REPO_ROOT/libs/enigo/src/linux/mod.rs"
-                "$REPO_ROOT/libs/enigo/src/linux/nix_impl.rs"
-                "$SCRIPT_DIR/fixtures/xdo-loader-common.rs" "$SCRIPT_DIR/xdo-loader-inputs.txt"
-                "$SCRIPT_DIR/fixtures/xdo-input-exports.txt"
-                "$SCRIPT_DIR/fixtures/xdo-retired-apis.txt"
-                "$REPO_ROOT/libs/libxdo-sys-stub/src/lib.rs" "$REPO_ROOT/Cargo.lock")
-            local loader_package loader_expected loader_extra
-            while read -r loader_package loader_expected loader_extra; do
-                [[ "$loader_package" == \#* ]] && continue
-                [[ "$loader_package" =~ ^[A-Za-z0-9._-]+$ ]] \
-                    && [[ "$loader_expected" =~ ^[0-9a-f]{64}$ ]] && [ -z "$loader_extra" ] \
-                    || fail 'XDO loader dependency record differs'
-                file="$CARGO_VENDOR_ROOT/$loader_package/.cargo-checksum.json"
-                verify_sha256 "$file" "$loader_expected"
-                files+=("$file")
-            done <"$SCRIPT_DIR/xdo-loader-inputs.txt"
-        fi
-    fi
-    if [ "$X11_CLIPBOARD_ONLY" -eq 1 ]; then
-        files+=("$SCRIPT_DIR/test-native-clipboard-listener.py" "$SCRIPT_DIR/test-native-clipboard-listener.rs"
-            "$SCRIPT_DIR/test-native-clipboard-authority-lifetime.rs"
-            "$SCRIPT_DIR/fixtures/clipboard-error-before-stop.rs" "$SCRIPT_DIR/clipboard-listener-inputs.txt"
-            "$REPO_ROOT/src/clipboard.rs" "$REPO_ROOT/Cargo.lock" "$REPO_ROOT/Cargo.toml")
-        local package expected extra_field
-        while read -r package expected extra_field; do
-            [[ "$package" == \#* ]] && continue
-            [[ "$package" =~ ^[A-Za-z0-9._-]+$ ]] && [[ "$expected" =~ ^[0-9a-f]{64}$ ]] \
-                && [ -z "$extra_field" ] || fail 'clipboard dependency record differs'
-            file="$CARGO_VENDOR_ROOT/$package/.cargo-checksum.json"
-            verify_sha256 "$file" "$expected"
-            files+=("$file")
-        done <"$SCRIPT_DIR/clipboard-listener-inputs.txt"
-    fi
-    while IFS=$'\t' read -r name size digest url extra; do
-        [ -n "$name" ] || continue
-        [[ "$name" == \#* ]] && continue
-        [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]] && [ -z "$extra" ] \
-            || fail 'Android frame-test package record differs'
-        file="$ONLINE_INPUTS/xvfb-debs/$name.deb"
-        [ -f "$file" ] && [ ! -L "$file" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$file")" = \
-                 "$HOST_UID:$HOST_GID:400:1:$size" ] \
-            || fail 'Android frame-test package authority differs'
-        verify_sha256 "$file" "$digest"
-        files+=("$file")
-        count=$((count + 1))
-    done <"$SCRIPT_DIR/smoke-xvfb-packages.tsv"
-    [ "$count" -eq 7 ] \
-        && [ "$(/usr/bin/find "$ONLINE_INPUTS/xvfb-debs" -mindepth 1 -maxdepth 1 -printf x)" = xxxxxxx ] \
-        || fail 'Android frame-test package closure differs'
-    for file in "${files[@]}"; do
-        [ -f "$file" ] && [ ! -L "$file" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%h' -- "$file")" = "$HOST_UID:$HOST_GID:1" ] \
-            || fail 'Android frame-test input owner or type differs'
-        if [[ "$file" == "$REPO_ROOT/"* ]] && [[ "$file" != "$ONLINE_INPUTS/"* ]]; then
-            verify_committed_test_source "$file"
-        fi
-    done
-    /usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' -- "${files[@]}"
-    /usr/bin/sha256sum -- "${files[@]}"
-}
-
-android_emulator_input_inventory() {
-    /usr/bin/stat -c '%d:%i:%u:%g:%a' -- \
-        "$SEALED_INPUT_ROOT" "$PROJECT_STORAGE/online/candidates" \
-        "$ANDROID_EMULATOR_CANDIDATE_ROOT" "$ONLINE_INPUTS" \
-        "$ANDROID_EMULATOR_FLUTTER_MAVEN" \
-        "$ONLINE_INPUTS/android-sdk" "$ONLINE_INPUTS/android-sdk/platform-tools" \
-        "$ANDROID_EMULATOR_CANDIDATE_ROOT/vcpkg" \
-        "$ANDROID_EMULATOR_CANDIDATE_ROOT/vcpkg/installed" \
-        "$ANDROID_EMULATOR_X86_VCPKG"
-    /usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' -- \
-        "$ANDROID_EMULATOR_ARCHIVE" "$ANDROID_EMULATOR_SYSTEM_IMAGE_ARCHIVE" \
-        "$ANDROID_EMULATOR_X86_STD" "$ANDROID_EMULATOR_ADB" \
-        "$DEV_CHECK_IMAGE_ARCHIVE" "$ANDROID_BUILDER_ARCHIVE" \
-        "$ANDROID_EMULATOR_FLUTTER_EMBEDDING_JAR" \
-        "$ANDROID_EMULATOR_FLUTTER_EMBEDDING_POM" \
-        "$ANDROID_EMULATOR_FLUTTER_X86_64_JAR" \
-        "$ANDROID_EMULATOR_FLUTTER_X86_64_POM" \
-        "$VIRTIOFSD_PACKAGE"
-    /usr/bin/sha256sum -- \
-        "$ANDROID_EMULATOR_ARCHIVE" "$ANDROID_EMULATOR_SYSTEM_IMAGE_ARCHIVE" \
-        "$ANDROID_EMULATOR_X86_STD" "$ANDROID_EMULATOR_ADB" \
-        "$DEV_CHECK_IMAGE_ARCHIVE" "$ANDROID_BUILDER_ARCHIVE" \
-        "$ANDROID_EMULATOR_FLUTTER_EMBEDDING_JAR" \
-        "$ANDROID_EMULATOR_FLUTTER_EMBEDDING_POM" \
-        "$ANDROID_EMULATOR_FLUTTER_X86_64_JAR" \
-        "$ANDROID_EMULATOR_FLUTTER_X86_64_POM" \
-        "$VIRTIOFSD_PACKAGE"
-    /usr/bin/find "$ANDROID_EMULATOR_X86_VCPKG" -mindepth 1 -type d \
-        -printf '%p\0' | LC_ALL=C /usr/bin/sort -z \
-        | /usr/bin/xargs -0 -r /usr/bin/stat -c '%d:%i:%u:%g:%a'
-    /usr/bin/find "$ANDROID_EMULATOR_X86_VCPKG" -type f -printf '%p\0' \
-        | LC_ALL=C /usr/bin/sort -z \
-        | /usr/bin/xargs -0 -r /usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s'
-    /usr/bin/find "$ANDROID_EMULATOR_X86_VCPKG" -type f -printf '%p\0' \
-        | LC_ALL=C /usr/bin/sort -z \
-        | /usr/bin/xargs -0 -r /usr/bin/sha256sum
-}
-
 android_emulator_runtime_input_inventory() {
-    /usr/bin/stat -c '%d:%i:%u:%g:%a' -- \
-        "$SEALED_INPUT_ROOT" "$PROJECT_STORAGE/online/candidates" \
-        "$ANDROID_EMULATOR_CANDIDATE_ROOT" "$ONLINE_INPUTS" \
-        "$ONLINE_INPUTS/android-sdk" "$ONLINE_INPUTS/android-sdk/platform-tools" \
-        "$CARGO_VENDOR_ROOT" "$ONLINE_INPUTS/gradle-home" \
-        "$ONLINE_INPUTS/xvfb-debs"
-    /usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' -- \
-        "$ANDROID_EMULATOR_ARCHIVE" "$ANDROID_EMULATOR_SYSTEM_IMAGE_ARCHIVE" \
-        "$ANDROID_EMULATOR_ADB" "$DEV_CHECK_IMAGE_ARCHIVE" \
-        "$ANDROID_BUILDER_ARCHIVE" "$CARGO_VENDOR_CONFIG" "$VIRTIOFSD_PACKAGE"
-    /usr/bin/sha256sum -- \
-        "$ANDROID_EMULATOR_ARCHIVE" "$ANDROID_EMULATOR_SYSTEM_IMAGE_ARCHIVE" \
-        "$ANDROID_EMULATOR_ADB" "$DEV_CHECK_IMAGE_ARCHIVE" \
-        "$ANDROID_BUILDER_ARCHIVE" "$CARGO_VENDOR_CONFIG" "$VIRTIOFSD_PACKAGE"
     android_emulator_observer_dependency_inventory
     if [ "$ANDROID_RUNTIME_SCENARIO" = peer-lifecycle ]; then
         [ -f "$PA_RUNTIME_CANDIDATE" ] && [ ! -L "$PA_RUNTIME_CANDIDATE" ] \
@@ -2495,8 +1423,6 @@ android_emulator_runtime_input_inventory() {
                  "$HOST_UID:$HOST_GID:400:1:$PA_RUNTIME_CANDIDATE_ARCHIVE_SIZE" ] \
             || fail 'Android peer PulseAudio candidate metadata differs'
         verify_sha256 "$PA_RUNTIME_CANDIDATE" "$PA_RUNTIME_CANDIDATE_ARCHIVE_SHA256"
-        /usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' -- "$PA_RUNTIME_CANDIDATE"
-        /usr/bin/sha256sum -- "$PA_RUNTIME_CANDIDATE"
     fi
 }
 
@@ -2546,32 +1472,13 @@ android_emulator_observer_dependency_inventory() {
                 ;;
             *) return 1 ;;
         esac
-        /usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' -- "$path"
-        /usr/bin/sha256sum -- "$path"
         records=$((records + 1))
     done <"$ANDROID_EMULATOR_OBSERVER_DEPENDENCIES"
     [ "$records:$jars:$protoc" = 32:31:1 ]
 }
 
-android_runtime_artifact_inventory() {
-    local destination apk checksum test_apk test_checksum
-    destination="$ANDROID_ARTIFACT_INPUT_ROOT/$ANDROID_ARTIFACT_DESTINATION"
-    apk="$destination/rustdesk-x86_64-runtime-test.apk"
-    checksum="$apk.sha256"
-    test_apk="$destination/rustdesk-x86_64-instrumentation-test.apk"
-    test_checksum="$test_apk.sha256"
-    /usr/bin/stat -c '%d:%i:%u:%g:%a' -- \
-        "$ANDROID_ARTIFACT_INPUT_ROOT" "$destination"
-    /usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' -- \
-        "$apk" "$checksum" "$test_apk" "$test_checksum"
-    /usr/bin/sha256sum -- "$apk" "$checksum" "$test_apk" "$test_checksum"
-    /usr/bin/find "$ANDROID_ARTIFACT_INPUT_ROOT" -xdev -mindepth 1 \
-        -printf '%P:%y\n' | LC_ALL=C /usr/bin/sort
-}
-
 android_peer_runtime_inventory() {
     local name path size
-    /usr/bin/stat -c '%d:%i:%u:%g:%a' -- "$ANDROID_PEER_SHARE_ROOT" "$ANDROID_PEER_INPUT_ROOT"
     for name in rustdesk seed_password probe_client smoke_readiness \
         flutter-peer-source-x11 smoke-bind-loopback.so smoke-server-launcher peer-manifest.json; do
         path="$ANDROID_PEER_INPUT_ROOT/$name"
@@ -2581,11 +1488,7 @@ android_peer_runtime_inventory() {
         size=$(/usr/bin/stat -c '%s' -- "$path") || return 1
         [ "$size" -ge 1 ] && [ "$size" -le 536870912 ] || return 1
         [ "$name" != peer-manifest.json ] || [ "$size" -le 8192 ] || return 1
-        /usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' -- "$path"
-        /usr/bin/sha256sum -- "$path"
     done
-    /usr/bin/find "$ANDROID_PEER_INPUT_ROOT" -xdev -mindepth 1 -maxdepth 1 \
-        -printf '%f:%y\n' | LC_ALL=C /usr/bin/sort
 }
 
 linux_flutter_engine_inventory() {
@@ -2595,7 +1498,6 @@ linux_flutter_engine_inventory() {
         && [ "$(/usr/bin/stat -c '%d:%i:%u:%g:%a' -- "$FLUTTER_APP_ENGINE_ROOT")" = "$FLUTTER_APP_ENGINE_ID:$HOST_UID:$HOST_GID:700" ] \
         && [ "$(/usr/bin/find "$FLUTTER_APP_ENGINE_ROOT" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C /usr/bin/sort)" = \
              $'flutter-linux-engine.tar\nflutter-linux-engine.tar.sha256' ] || return 1
-    /usr/bin/stat -c '%d:%i:%u:%g:%a:%y:%z' -- "$FLUTTER_APP_ENGINE_ROOT"
     for path in "$FLUTTER_APP_ENGINE_ROOT/flutter-linux-engine.tar" "$FLUTTER_APP_ENGINE_ROOT/flutter-linux-engine.tar.sha256"; do
         [ -f "$path" ] && [ ! -L "$path" ] \
             && [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$path")" = "$HOST_UID:$HOST_GID:400:1" ] \
@@ -2603,8 +1505,6 @@ linux_flutter_engine_inventory() {
         if [ "${path##*/}" = flutter-linux-engine.tar.sha256 ]; then
             [ "$(/usr/bin/stat -c '%s' -- "$path")" -le 256 ] || return 1
         fi
-        /usr/bin/stat -c '%n:%d:%i:%u:%g:%a:%h:%s:%y:%z' -- "$path" || return 1
-        /usr/bin/sha256sum -- "$path" || return 1
     done
 }
 
@@ -2612,7 +1512,6 @@ linux_flutter_app_inventory() {
     local path kind count=0 files=0 directories=0 bytes=0 size
     [ "$(/usr/bin/find "$FLUTTER_APP_INPUT_PARENT" -mindepth 1 -maxdepth 1 -printf '%f\n')" = linux-x86_64-flutter-app ] \
         || return 1
-    /usr/bin/stat -c '%d:%i:%u:%g:%a:%y:%z' -- "$FLUTTER_APP_INPUT_PARENT"
     while IFS= read -r -d '' path; do
         count=$((count + 1))
         [ "$count" -le 641 ] || return 1
@@ -2629,20 +1528,11 @@ linux_flutter_app_inventory() {
                 bytes=$((bytes + size))
                 [ "$files" -le 513 ] && [ "$size" -le 536870912 ] && [ "$bytes" -le 2148007936 ] \
                     && [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$path")" = "$HOST_UID:$HOST_GID:400:1" ] || return 1
-                /usr/bin/sha256sum -- "$path" || return 1
                 ;;
             *) return 1 ;;
         esac
-        /usr/bin/stat -c '%n:%d:%i:%u:%g:%a:%h:%s:%y:%z' -- "$path" || return 1
     done < <(/usr/bin/find "$FLUTTER_APP_INPUT_ROOT" -xdev -print0 | LC_ALL=C /usr/bin/sort -z)
     [ "$files" -ge 8 ] && [ "$directories" -ge 4 ]
-}
-
-android_rust_target_input_inventory() {
-    /usr/bin/stat -c '%d:%i:%u:%g:%a' -- "$ONLINE_INPUTS"
-    /usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' -- \
-        "$ANDROID_BUILDER_ARCHIVE" "$VIRTIOFSD_PACKAGE"
-    /usr/bin/sha256sum -- "$ANDROID_BUILDER_ARCHIVE" "$VIRTIOFSD_PACKAGE"
 }
 
 publish_android_runtime_artifact() {
@@ -2770,16 +1660,8 @@ publish_linux_flutter_app_artifact() {
     ARTIFACT_PUBLISHED=1
 }
 
-android_peer_input_inventory() {
-    /usr/bin/stat -c '%d:%i:%u:%g:%a' -- "$ONLINE_INPUTS" "$CARGO_VENDOR_ROOT"
-    /usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' -- \
-        "$DEV_CHECK_IMAGE_ARCHIVE" "$CARGO_VENDOR_CONFIG" "$VIRTIOFSD_PACKAGE"
-    /usr/bin/sha256sum -- "$DEV_CHECK_IMAGE_ARCHIVE" "$CARGO_VENDOR_CONFIG" "$VIRTIOFSD_PACKAGE"
-}
-
 cm_pa_input_inventory() {
     local name size digest url extra count=0 file
-    android_peer_input_inventory
     if [ "$CM_DIRECTORY_DOWNLOAD" -eq 1 ]; then
         return 0
     fi
@@ -2792,9 +1674,6 @@ cm_pa_input_inventory() {
              "$HOST_UID:$HOST_GID:400:1:$PA_RUNTIME_CANDIDATE_ARCHIVE_SIZE" ] \
         || fail 'CM PulseAudio candidate metadata differs'
     verify_sha256 "$PA_RUNTIME_CANDIDATE" "$PA_RUNTIME_CANDIDATE_ARCHIVE_SHA256"
-    /usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' -- "$PA_RUNTIME_CANDIDATE"
-    /usr/bin/sha256sum -- "$PA_RUNTIME_CANDIDATE"
-    /usr/bin/stat -c '%d:%i:%u:%g:%a' -- "$ONLINE_INPUTS/xvfb-debs"
     while IFS=$'\t' read -r name size digest url extra; do
         [ -n "$name" ] || continue
         [[ "$name" == \#* ]] && continue
@@ -2806,8 +1685,6 @@ cm_pa_input_inventory() {
                  "$HOST_UID:$HOST_GID:400:1:$size" ] \
             || fail "CM PulseAudio Xvfb package metadata differs: $name"
         verify_sha256 "$file" "$digest"
-        /usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' -- "$file"
-        /usr/bin/sha256sum -- "$file"
         count=$((count + 1))
     done <"$SCRIPT_DIR/smoke-xvfb-packages.tsv"
     [ "$count" -eq 7 ] \
@@ -3038,13 +1915,9 @@ admit_source() {
         || fail 'cannot inspect Git replacement refs'
     [ -z "$replacement_refs" ] || fail 'Git replacement refs are forbidden'
     # These run on the host before the full harness source check.
-    for source in "$VM_STORAGE_SOURCE" "$SCRIPT_DIR/vm-transient-storage.sh" "$CLEANUP_HELPER"; do
-        verify_committed_test_source "$source"
-    done
 }
 # Only the main checkout publishes the shared boot cache, and it runs alone while it does.
-if [ "$REPO_ROOT" = "$MAIN_CHECKOUT" ] && [ "$BASE_READONLY_TEST" -eq 0 ] \
-   && [ ! -d "$INPUT_ROOT/direct-boot-${VERIFIER_VM_KERNEL_RELEASE}" ]; then
+if [ "$REPO_ROOT" = "$MAIN_CHECKOUT" ] && [ ! -d "$INPUT_ROOT/direct-boot-${VERIFIER_VM_KERNEL_RELEASE}" ]; then
     VM_WRITES_INPUTS=1
 fi
 if [ "$MODE" = debian-systemd-lifecycle ]; then
@@ -3064,20 +1937,12 @@ fi
 ANDROID_EMULATOR_SOURCE_COMMIT=$FOCUSED_TEST_COMMIT
 ANDROID_EMULATOR_SOURCE_TREE=$FOCUSED_TEST_TREE
 ANDROID_EMULATOR_SOURCE_ARCHIVE_SHA256=
-if [ "$MODE" = network-impairment-probe ]; then
-    verify_committed_test_source "$SCRIPT_DIR/test-network-impairment-native.py"
-    verify_committed_test_source "$SCRIPT_DIR/flutter-peer-netem.py"
-fi
 debian_maintainer_sources=()
 if [ "$MODE" = debian-maintainer-tests ]; then
     debian_maintainer_sources=("$SCRIPT_DIR/test-debian-maintainer-native.py"
         "$REPO_ROOT/res/DEBIAN/preinst" "$REPO_ROOT/res/DEBIAN/postinst"
         "$REPO_ROOT/res/DEBIAN/prerm" "$REPO_ROOT/res/DEBIAN/postrm"
         "$REPO_ROOT/res/rustdesk.init" "$REPO_ROOT/res/rustdesk.service")
-    for source in "${debian_maintainer_sources[@]}"; do
-        [ -f "$source" ] && [ ! -L "$source" ] || fail 'Debian maintainer source is absent or ambiguous'
-        verify_committed_test_source "$source"
-    done
 fi
 if [ "$MODE" = media-kernel-tests ] || [ "$FLUTTER_CAMERA_NATIVE" -eq 1 ]; then
     media_sources=("$MEDIA_BOOT_SOURCE" "$MEDIA_GUEST_SOURCE" "$PIN_SOURCE" "$VM_STORAGE_SOURCE" "$SCRIPT_DIR/vm-transient-storage.sh")
@@ -3100,10 +1965,6 @@ if [ "$MODE" = media-kernel-tests ] || [ "$FLUTTER_CAMERA_NATIVE" -eq 1 ]; then
             "$REPO_ROOT/libs/nokhwa-bindings-linux/README.md" "$REPO_ROOT/libs/nokhwa-bindings-linux/LICENSE"
             "$SCRIPT_DIR/online-input-provenance.py")
     fi
-    for source in "${media_sources[@]}"; do
-        [ -f "$source" ] && [ ! -L "$source" ] || fail 'media source is absent or ambiguous'
-        verify_committed_test_source "$source"
-    done
     [ -f "$MEDIA_KERNEL_PACKAGE" ] && [ ! -L "$MEDIA_KERNEL_PACKAGE" ] \
         && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' "$MEDIA_KERNEL_PACKAGE")" = \
              "$HOST_UID:$HOST_GID:400:1:$SIZE_VERIFIER_MEDIA_KERNEL_PACKAGE" ] \
@@ -3125,67 +1986,9 @@ if [ "$MODE" = media-kernel-tests ] || [ "$FLUTTER_CAMERA_NATIVE" -eq 1 ]; then
         done
     fi
 fi
-for source in "$VM_HOST_NETWORK_SOURCE" "$VM_HOST_NETWORK_TEST" "$VM_RUN_SOCKETS_SOURCE"; do
-    [ -f "$source" ] && [ ! -L "$source" ] || fail 'host network source is absent or ambiguous'
-    verify_committed_test_source "$source"
-done
-if [ "$MODE" = dependency-inventory ]; then
-    inventory_sources=(
-        scripts/dependency-inventory.py Cargo.lock flutter/pubspec.yaml flutter/pubspec.lock
-        .github/workflows/DISABLED.md build.rs libs/clipboard/build.rs libs/enigo/build.rs
-        libs/hbb_common/build.rs libs/libsodium-sys/build.rs libs/portable/build.rs libs/protobuf/build.rs
-        libs/protobuf_it/build.rs libs/scrap/build.rs
-        scripts/camera-native-probe/build.rs
-    )
-    for source in "${inventory_sources[@]}"; do
-        verify_committed_test_source "$REPO_ROOT/$source"
-    done
-    inventory_index="$(git_closed -C "$REPO_ROOT" rev-parse --path-format=absolute --git-path index)" \
-        || fail 'cannot locate the dependency inventory index'
-    [ -f "$inventory_index" ] && [ ! -L "$inventory_index" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%h' "$inventory_index")" = "$HOST_UID:$HOST_GID:1" ] \
-        && [ "$(/usr/bin/stat -c '%s' "$inventory_index")" -le 16777216 ] \
-        || fail 'dependency inventory index authority or bound differs'
-    inventory_index_sha=$(/usr/bin/sha256sum "$inventory_index" | /usr/bin/awk '{print $1}')
-    inventory_helper_sha=$(/usr/bin/sha256sum "$SCRIPT_DIR/dependency-inventory.py" | /usr/bin/awk '{print $1}')
-fi
-if [ "$MODE" = ledger-token-count ]; then
-    ledger_count_sources=("$LEDGER_TOKEN_COUNT_SOURCE" "$HARDENING_SOURCE" "$PIN_SOURCE" "$VM_STORAGE_SOURCE" "$STORAGE_WATCH_TEST")
-    requirements_input_sha=
-    requirements_input_bytes=0
-    if [ "$COUNT_REQUIREMENTS" -eq 1 ]; then
-        ledger_count_sources+=("$REQUIREMENTS_SOURCE")
-        requirements_input_sha=$(/usr/bin/sha256sum "$REQUIREMENTS_SOURCE" | /usr/bin/awk '{print $1}')
-        requirements_input_bytes=$(/usr/bin/stat -c '%s' "$REQUIREMENTS_SOURCE")
-    fi
-    for source in "${ledger_count_sources[@]}"; do
-        [ -f "$source" ] && [ ! -L "$source" ] || fail 'ledger token-count source is absent or ambiguous'
-        verify_committed_test_source "$source"
-    done
-    [ -f "$LEDGER_TOKENIZER_ARCHIVE" ] && [ ! -L "$LEDGER_TOKENIZER_ARCHIVE" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' "$LEDGER_TOKENIZER_ARCHIVE")" = \
-            "$HOST_UID:$HOST_GID:400:1:$LEDGER_TOKENIZER_ARCHIVE_SIZE" ] \
-        || fail 'ledger tokenizer candidate authority differs'
-    verify_sha256 "$LEDGER_TOKENIZER_ARCHIVE" "$SHA256_LEDGER_TOKENIZER_ARCHIVE"
-    ledger_count_sources+=("$LEDGER_TOKENIZER_ARCHIVE")
-    ledger_input_sha=$(/usr/bin/sha256sum "$HARDENING_SOURCE" | /usr/bin/awk '{print $1}')
-    ledger_recipe_sha=$(/usr/bin/sha256sum "$LEDGER_TOKEN_COUNT_SOURCE" | /usr/bin/awk '{print $1}')
-fi
-if { [ "$MODE" = debian-polkit-tests ] || [ "$MODE" = debian-elf-role-tests ] || [ "$MODE" = debian-package-tests ]; }; then
-    for source in "$DEBIAN_CONTROL_SOURCE" "$DEBIAN_PACKAGE_AUTHORITY_SOURCE"; do
-        [ -f "$source" ] && [ ! -L "$source" ] || fail 'Debian polkit-test source is absent or ambiguous'
-        verify_committed_test_source "$source"
-    done
-fi
-if [ "$MODE" = linux-launcher-tests ]; then
-    launcher_sources=("$REPO_ROOT/flutter/linux/main.cc" "$REPO_ROOT/flutter/linux/my_application.h"
-        "$SCRIPT_DIR/test-linux-launcher-native.py")
-    for source in "${launcher_sources[@]}"; do verify_committed_test_source "$source"; done
-fi
 if [ "$MODE" = libyuv-port-tests ]; then
     libyuv_sources=("$SCRIPT_DIR/test-libyuv-port.py" "$SCRIPT_DIR/test-libyuv-port.cc"
         "$REPO_ROOT/libs/scrap/build.rs" "$REPO_ROOT/res/vcpkg/libyuv/"*)
-    for source in "${libyuv_sources[@]}"; do verify_committed_test_source "$source"; done
     libyuv_archive="$ONLINE_INPUTS/libyuv-$LIBYUV_COMMIT.tar.gz"
     for input in "$libyuv_archive" "$DEB_BUILDER_ARCHIVE"; do
         [ -f "$input" ] && [ ! -L "$input" ] \
@@ -3196,33 +1999,6 @@ if [ "$MODE" = libyuv-port-tests ]; then
     [ "$(/usr/bin/stat -c '%s' "$DEB_BUILDER_ARCHIVE")" = "$DEB_BUILDER_IMAGE_ARCHIVE_SIZE" ] \
         || fail 'libyuv port builder image size differs'
     verify_sha256 "$DEB_BUILDER_ARCHIVE" "$SHA256_DEB_BUILDER_IMAGE_ARCHIVE"
-fi
-if [ "$MODE" = debian-package-tests ] || [ "$MODE" = linux-launcher-tests ]; then
-    [ "$MODE" != debian-package-tests ] || verify_committed_test_source "$REPO_ROOT/res/com.carriez.RustDesk.policy"
-    [ -f "$DEV_CHECK_IMAGE_ARCHIVE" ] && [ ! -L "$DEV_CHECK_IMAGE_ARCHIVE" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' "$DEV_CHECK_IMAGE_ARCHIVE")" = \
-            "$HOST_UID:$HOST_GID:400:1:$SIZE_DEV_CHECK_IMAGE_ARCHIVE" ] \
-        || fail 'Debian package-test compiler image authority differs'
-    verify_sha256 "$DEV_CHECK_IMAGE_ARCHIVE" "$SHA256_DEV_CHECK_IMAGE_ARCHIVE"
-fi
-if [ "$MODE" = pe-canonicalizer-tests ]; then
-    [ -f "$PE_CANONICALIZER_SOURCE" ] && [ ! -L "$PE_CANONICALIZER_SOURCE" ] \
-        || fail 'PE canonicalizer source is absent or ambiguous'
-    verify_committed_test_source "$PE_CANONICALIZER_SOURCE"
-fi
-if [ "$MODE" = windows-service-result-tests ]; then
-    for source in "$WINDOWS_SERVICE_RESULT_SOURCE" "$WINDOWS_SERVICE_HASH_TEST"; do
-        [ -f "$source" ] && [ ! -L "$source" ] || fail 'Windows service-result source is absent or ambiguous'
-        verify_committed_test_source "$source"
-    done
-fi
-if [ "$MODE" = fixed-archive-tests ]; then
-    for source in "$FIXED_ARCHIVE_HELPER" \
-        "$FIXED_ARCHIVE_MANIFEST" "$FIXED_ARCHIVE_WINDOWS_TOOLS" "$BASE_METADATA_TEST" "$BASE_METADATA_SOURCE" \
-        "$FIXED_ARCHIVE_WIX_RETIRE"; do
-        [ -f "$source" ] && [ ! -L "$source" ] || fail 'fixed-archive test source is absent or ambiguous'
-        verify_committed_test_source "$source"
-    done
 fi
 FLUTTER_REPLAY_INPUT_SOURCE=
 if [ "$MODE" = android-emulator-runtime ] && [ "$ANDROID_RUNTIME_SCENARIO" = peer-lifecycle ]; then
@@ -3269,57 +2045,16 @@ if [ "$MODE" = android-emulator-app ] || [ "$MODE" = android-peer-build ] \
     VM_RESULT_ROOT="$ARTIFACT_PUBLICATION_STATE_ROOT/$FOCUSED_TEST_COMMIT"
 fi
 reserve_vm_storage
-base_derivation_root=$INPUT_ROOT
 canonical_base_before=
-if [ "$BASE_READONLY_TEST" -eq 1 ]; then
-    verify_debian_vm_base_metadata "$INPUT_ROOT/$IMAGE_NAME" "$SIZE_DEBIAN_SYSTEMD_SMOKE_IMAGE"
-    verify_sha512 "$INPUT_ROOT/$IMAGE_NAME" "$SHA512_DEBIAN_SYSTEMD_SMOKE_IMAGE"
-    canonical_base_before="$(/usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' -- "$INPUT_ROOT/$IMAGE_NAME"):$(/usr/bin/sha512sum "$INPUT_ROOT/$IMAGE_NAME")"
-    base_derivation_root=$VM_TRANSIENT/base-inputs
-    /usr/bin/mkdir -m 0700 -- "$base_derivation_root"
-    /usr/bin/cp --reflink=auto --sparse=always -- "$INPUT_ROOT/$IMAGE_NAME" "$base_derivation_root/$IMAGE_NAME"
-    /usr/bin/chmod 0444 -- "$base_derivation_root/$IMAGE_NAME"
-    readonly BASE="$base_derivation_root/$IMAGE_NAME"
-else
-    readonly BASE="$INPUT_ROOT/$IMAGE_NAME"
-fi
-readonly BOOT_ROOT="$base_derivation_root/direct-boot-${VERIFIER_VM_KERNEL_RELEASE}"
+readonly BASE="$INPUT_ROOT/$IMAGE_NAME"
+readonly BOOT_ROOT="$INPUT_ROOT/direct-boot-${VERIFIER_VM_KERNEL_RELEASE}"
 readonly KERNEL="$BOOT_ROOT/vmlinuz"
 readonly INITRD="$BOOT_ROOT/initrd.img"
-if [ "$BASE_READONLY_TEST" -eq 1 ]; then
-    for fixture in missing foreign identity; do
-        scratch=$VM_TRANSIENT
-        scratch_id=$VM_TRANSIENT_ID
-        expected='cold boot derivation storage admission differs'
-        case "$fixture" in
-            missing) scratch=; expected='cold boot derivation requires an owned VM workspace' ;;
-            foreign) scratch=$RUN; scratch_id=$RUN_ID ;;
-            identity) scratch_id=0:0 ;;
-        esac
-        status=0
-        (
-            ulimit -f 8
-            VERIFIER_VM_INPUT_ROOT="$base_derivation_root" \
-                VERIFIER_VM_TRANSIENT_ROOT="$scratch" VERIFIER_VM_TRANSIENT_ID="$scratch_id" \
-                VERIFIER_VM_MEMORY_MIB="$VM_MEMORY" "$BOOT_DERIVER"
-        ) >"$RUN/boot-storage-$fixture.log" 2>&1 || status=$?
-        [ "$status" -eq 1 ] \
-            && /usr/bin/grep -Fxq "verifier-VM boot derivation: $expected" "$RUN/boot-storage-$fixture.log" \
-            && [ ! -e "$BOOT_ROOT" ] && [ ! -L "$BOOT_ROOT" ] \
-            || fail "cold boot storage refusal failed: $fixture"
-    done
-    printf 'VERIFIER_VM_BOOT_STORAGE_REFUSAL=pass cases=3 missing=refused foreign=refused identity=refused\n'
-fi
 if [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engine-build ]; then
     [ "$HOST_UID:$HOST_GID" = 1000:1000 ] || fail 'engine candidate consumer requires UID/GID 1000'
     case "$SHA256_FLUTTER_ENGINE_GRAPH_MANIFEST:$SHA256_FLUTTER_ENGINE_GIT_METADATA_MANIFEST:$SHA256_FLUTTER_ENGINE_SYSROOTS_MANIFEST" in
         *"$SHA_PENDING"*) fail 'the engine sources of this Flutter version are not acquired or not pinned yet: run scripts/online-fetch.sh --maintenance-stage-flutter-engine-sources and record its values in scripts/pins.env' ;;
     esac
-    verify_committed_test_source "$ENGINE_PREPARE_SOURCE"
-    verify_committed_test_source "$ENGINE_RETIREMENT_PATCH"
-    verify_committed_test_source "$ENGINE_RETIREMENT_TEST"
-    verify_committed_test_source "$ENGINE_SETTINGS_TEST"
-    verify_committed_test_source "$ENGINE_COMPOSITOR_TEST"
     for input in \
         "$DEV_CHECK_IMAGE_ARCHIVE:$SIZE_DEV_CHECK_IMAGE_ARCHIVE:$SHA256_DEV_CHECK_IMAGE_ARCHIVE" \
         "$VIRTIOFSD_PACKAGE:$SIZE_VERIFIER_VM_VIRTIOFSD_PACKAGE:$SHA256_VERIFIER_VM_VIRTIOFSD_PACKAGE" \
@@ -3335,14 +2070,6 @@ if [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engin
     verify_sha512 "$VIRTIOFSD_PACKAGE" "$SHA512_VERIFIER_VM_VIRTIOFSD_PACKAGE"
     engine_prepare_input_inventory >/dev/null \
         || fail 'cannot inventory engine preparation inputs'
-fi
-if [ "$MODE" = android-frame-tests ] || [ "$MODE" = x11-display-tests ]; then
-    [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$DEV_CHECK_IMAGE_ARCHIVE")" = \
-      "$HOST_UID:$HOST_GID:400:1:$SIZE_DEV_CHECK_IMAGE_ARCHIVE" ] \
-        || fail 'Android frame-test image archive authority differs'
-    verify_sha256 "$DEV_CHECK_IMAGE_ARCHIVE" "$SHA256_DEV_CHECK_IMAGE_ARCHIVE"
-    android_frame_input_inventory >/dev/null \
-        || fail 'Android frame-test inputs cannot be captured'
 fi
 verify_debian_vm_base_metadata "$BASE" "$SIZE_DEBIAN_SYSTEMD_SMOKE_IMAGE"
 for input in "$DOCKER_BUNDLE:$SIZE_VERIFIER_VM_DOCKER_STATIC" \
@@ -3364,44 +2091,17 @@ verify_sha256 "$GIT_PACKAGE" "$SHA256_VERIFIER_VM_GIT_PACKAGE"
     && [ "$(/usr/bin/dpkg-deb --field "$GIT_PACKAGE" Architecture)" = amd64 ] \
     || fail 'authenticated verifier-VM Git package identity differs'
 /usr/bin/qemu-img check -q "$BASE" || fail 'Debian verifier-VM base failed qcow2 validation'
-# Only this image has a libsodium to link; the image of the release build has none.
-hbb_uses_devcheck_image() {
-    [ "$HBB_LOGIND_NATIVE" -eq 1 ] || { [ "$MODE" = hbb-common-fs ] && [ "$RUST_TEST_PROFILE" = file-metadata ]; }
-}
-if [ "$MODE" = hbb-common-fs ] || [ "$MODE" = cpace-recovery-tests ] \
-   || [ "$MODE" = linux-pa-authority-tests ] || [ "$MODE" = linux-service-uid-tests ] \
-   || [ "$MODE" = linux-systemd-notification-tests ] || [ "$MODE" = linux-ipc-parent-tests ]; then
+if [ "$MODE" = rust-tests ]; then
     [ -d "$ONLINE_INPUTS" ] && [ ! -L "$ONLINE_INPUTS" ] \
         && [ "$(/usr/bin/readlink -f -- "$ONLINE_INPUTS")" = "$ONLINE_INPUTS" ] \
         && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ONLINE_INPUTS")" = \
              "$HOST_UID:$HOST_GID:700" ] \
         || fail 'sealed focused-test input root metadata differs'
-    if hbb_uses_devcheck_image; then
-        focused_input_files=(
-            "$CARGO_VENDOR_CONFIG:$SIZE_CARGO_VENDOR_CONFIG:$SHA256_CARGO_VENDOR_CONFIG"
-            "$DEV_CHECK_IMAGE_ARCHIVE:$SIZE_DEV_CHECK_IMAGE_ARCHIVE:$SHA256_DEV_CHECK_IMAGE_ARCHIVE"
-            "$VIRTIOFSD_PACKAGE:$SIZE_VERIFIER_VM_VIRTIOFSD_PACKAGE:$SHA256_VERIFIER_VM_VIRTIOFSD_PACKAGE"
-        )
-    elif [[ "$MODE" = linux-service-uid-tests || "$MODE" = linux-systemd-notification-tests || "$MODE" = linux-ipc-parent-tests ]]; then
-        focused_input_files=(
-            "$DEV_CHECK_IMAGE_ARCHIVE:$SIZE_DEV_CHECK_IMAGE_ARCHIVE:$SHA256_DEV_CHECK_IMAGE_ARCHIVE"
-            "$VIRTIOFSD_PACKAGE:$SIZE_VERIFIER_VM_VIRTIOFSD_PACKAGE:$SHA256_VERIFIER_VM_VIRTIOFSD_PACKAGE"
-        )
-    elif [ "$MODE" = linux-pa-authority-tests ]; then
-        focused_input_files=(
-            "$CARGO_VENDOR_CONFIG:$SIZE_CARGO_VENDOR_CONFIG:$SHA256_CARGO_VENDOR_CONFIG"
-            "$DEV_CHECK_IMAGE_ARCHIVE:$SIZE_DEV_CHECK_IMAGE_ARCHIVE:$SHA256_DEV_CHECK_IMAGE_ARCHIVE"
-            "$PA_RUNTIME_CANDIDATE:$PA_RUNTIME_CANDIDATE_ARCHIVE_SIZE:$PA_RUNTIME_CANDIDATE_ARCHIVE_SHA256"
-            "$VIRTIOFSD_PACKAGE:$SIZE_VERIFIER_VM_VIRTIOFSD_PACKAGE:$SHA256_VERIFIER_VM_VIRTIOFSD_PACKAGE"
-        )
-    else
-        focused_input_files=(
-            "$RUST_TEST_ARCHIVE:$SIZE_RUST_1_75:$SHA256_RUST_1_75"
-            "$CARGO_VENDOR_CONFIG:$SIZE_CARGO_VENDOR_CONFIG:$SHA256_CARGO_VENDOR_CONFIG"
-            "$DEB_BUILDER_ARCHIVE:$DEB_BUILDER_IMAGE_ARCHIVE_SIZE:$SHA256_DEB_BUILDER_IMAGE_ARCHIVE"
-            "$VIRTIOFSD_PACKAGE:$SIZE_VERIFIER_VM_VIRTIOFSD_PACKAGE:$SHA256_VERIFIER_VM_VIRTIOFSD_PACKAGE"
-        )
-    fi
+    focused_input_files=(
+        "$CARGO_VENDOR_CONFIG:$SIZE_CARGO_VENDOR_CONFIG:$SHA256_CARGO_VENDOR_CONFIG"
+        "$DEV_CHECK_IMAGE_ARCHIVE:$SIZE_DEV_CHECK_IMAGE_ARCHIVE:$SHA256_DEV_CHECK_IMAGE_ARCHIVE"
+        "$VIRTIOFSD_PACKAGE:$SIZE_VERIFIER_VM_VIRTIOFSD_PACKAGE:$SHA256_VERIFIER_VM_VIRTIOFSD_PACKAGE"
+    )
     for input in "${focused_input_files[@]}"; do
         path=${input%%:*}
         remainder=${input#*:}
@@ -3419,11 +2119,13 @@ if [ "$MODE" = hbb-common-fs ] || [ "$MODE" = cpace-recovery-tests ] \
              "$VERIFIER_VM_VIRTIOFSD_PACKAGE_VERSION" ] \
         && [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Architecture)" = amd64 ] \
         || fail 'authenticated virtiofsd package identity differs'
-    if [[ "$MODE" != linux-service-uid-tests && "$MODE" != linux-systemd-notification-tests && "$MODE" != linux-ipc-parent-tests ]]; then
-        [ -d "$CARGO_VENDOR_ROOT" ] && [ ! -L "$CARGO_VENDOR_ROOT" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$CARGO_VENDOR_ROOT")" = \
-                 "$HOST_UID:$HOST_GID:500" ] \
-            || fail 'sealed Cargo vendor root metadata differs'
+    [ -d "$CARGO_VENDOR_ROOT" ] && [ ! -L "$CARGO_VENDOR_ROOT" ] \
+        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$CARGO_VENDOR_ROOT")" = "$HOST_UID:$HOST_GID:500" ] \
+        || fail 'sealed Cargo vendor root metadata differs'
+    if [ "${RUST_TEST_COMMAND[0]}" = native ]; then
+        [ -f "$PA_RUNTIME_CANDIDATE" ] && [ ! -L "$PA_RUNTIME_CANDIDATE" ] || fail 'the sound server is not prepared'
+        verify_sha256 "$PA_RUNTIME_CANDIDATE" "$PA_RUNTIME_CANDIDATE_ARCHIVE_SHA256"
+        engine_xvfb_input_inventory >/dev/null || fail 'the X server is not prepared'
     fi
 elif [ "$MODE" = apple-conform ]; then
     [ -d "$ONLINE_INPUTS" ] && [ ! -L "$ONLINE_INPUTS" ] \
@@ -3455,96 +2157,6 @@ elif [ "$MODE" = apple-conform ]; then
         && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$CARGO_VENDOR_ROOT")" = \
              "$HOST_UID:$HOST_GID:500" ] \
         || fail 'sealed Apple-conformance Cargo vendor root metadata differs'
-elif [ "$MODE" = android-rust-lifecycle-tests ]; then
-    [ -d "$ONLINE_INPUTS" ] && [ ! -L "$ONLINE_INPUTS" ] \
-        && [ "$(/usr/bin/readlink -f -- "$ONLINE_INPUTS")" = "$ONLINE_INPUTS" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ONLINE_INPUTS")" = \
-             "$HOST_UID:$HOST_GID:700" ] \
-        || fail 'sealed Android Rust-lifecycle input root metadata differs'
-    rust_lifecycle_inputs=(
-        "$CARGO_VENDOR_CONFIG:$SIZE_CARGO_VENDOR_CONFIG:$SHA256_CARGO_VENDOR_CONFIG"
-        "$DEV_CHECK_IMAGE_ARCHIVE:$SIZE_DEV_CHECK_IMAGE_ARCHIVE:$SHA256_DEV_CHECK_IMAGE_ARCHIVE"
-        "$VIRTIOFSD_PACKAGE:$SIZE_VERIFIER_VM_VIRTIOFSD_PACKAGE:$SHA256_VERIFIER_VM_VIRTIOFSD_PACKAGE"
-    )
-    rust_lifecycle_dirs=("$ONLINE_INPUTS" "$CARGO_VENDOR_ROOT")
-    rust_lifecycle_files=()
-    if [[ "$RUST_TEST_PROFILE" = integration || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack || "$RUST_TEST_PROFILE" = windows-rust-check ]]; then
-        rust_lifecycle_inputs+=(
-            "$RUST_TEST_ARCHIVE:$SIZE_RUST_1_75:$SHA256_RUST_1_75"
-            "$FLUTTER_ARCHIVE:$SIZE_FLUTTER_LINUX:$SHA256_FLUTTER_LINUX"
-            "$LLVM_TEST_ARCHIVE:$SIZE_LLVM_15_0_6:$SHA256_LLVM_15_0_6"
-            "$DEB_BUILDER_ARCHIVE:$DEB_BUILDER_IMAGE_ARCHIVE_SIZE:$SHA256_DEB_BUILDER_IMAGE_ARCHIVE"
-        )
-        rust_lifecycle_dirs+=("$PUB_CACHE_ROOT")
-    fi
-    if [ "$RUST_TEST_PROFILE" = windows-rust-check ]; then
-        rust_lifecycle_inputs+=("$ONLINE_INPUTS/rust-std-${RUST_VERSION}-x86_64-pc-windows-msvc.tar.xz:$SIZE_RUST_STD_WINDOWS_1_75:$SHA256_RUST_STD_WINDOWS_1_75")
-        rust_lifecycle_dirs+=("$ONLINE_INPUTS/vcpkg/installed/x64-linux")
-    fi
-    for input in "${rust_lifecycle_inputs[@]}"; do
-        path=${input%%:*}
-        remainder=${input#*:}
-        size=${remainder%%:*}
-        digest=${remainder#*:}
-        [ -f "$path" ] && [ ! -L "$path" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$path")" = \
-                 "$HOST_UID:$HOST_GID:400:1:$size" ] \
-            || fail "sealed Android Rust-lifecycle input metadata differs: $path"
-        verify_sha256 "$path" "$digest"
-        rust_lifecycle_files+=("$path")
-    done
-    if [[ "$RUST_TEST_PROFILE" = integration || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack || "$RUST_TEST_PROFILE" = windows-rust-check ]]; then
-        [ -f "$FRB_CODEGEN" ] && [ ! -L "$FRB_CODEGEN" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$FRB_CODEGEN")" = \
-                 "$HOST_UID:$HOST_GID:500:1:$SIZE_FLUTTER_PEER_FRB_CODEGEN" ] \
-            || fail "sealed Android Rust-lifecycle executable metadata differs: $FRB_CODEGEN"
-        verify_sha256 "$FRB_CODEGEN" "$SHA256_FLUTTER_PEER_FRB_CODEGEN"
-        rust_lifecycle_files+=("$FRB_CODEGEN")
-    fi
-    readonly -a rust_lifecycle_inputs rust_lifecycle_dirs rust_lifecycle_files
-    verify_sha512 "$VIRTIOFSD_PACKAGE" "$SHA512_VERIFIER_VM_VIRTIOFSD_PACKAGE"
-    [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Package)" = virtiofsd ] \
-        && [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Version)" = \
-             "$VERIFIER_VM_VIRTIOFSD_PACKAGE_VERSION" ] \
-        && [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Architecture)" = amd64 ] \
-        || fail 'authenticated virtiofsd package identity differs'
-    [ -d "$CARGO_VENDOR_ROOT" ] && [ ! -L "$CARGO_VENDOR_ROOT" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$CARGO_VENDOR_ROOT")" = \
-             "$HOST_UID:$HOST_GID:500" ] \
-        || fail 'sealed Cargo vendor root metadata differs'
-    if [[ "$RUST_TEST_PROFILE" = integration || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack || "$RUST_TEST_PROFILE" = windows-rust-check ]]; then
-        [ -d "$PUB_CACHE_ROOT" ] && [ ! -L "$PUB_CACHE_ROOT" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$PUB_CACHE_ROOT")" = \
-                 "$HOST_UID:$HOST_GID:500" ] \
-            || fail "sealed Pub cache is absent or its metadata differs: $PUB_CACHE_ROOT"
-    fi
-elif [ "$MODE" = android-rust-target-check ]; then
-    [ -d "$ONLINE_INPUTS" ] && [ ! -L "$ONLINE_INPUTS" ] \
-        && [ "$(/usr/bin/readlink -f -- "$ONLINE_INPUTS")" = "$ONLINE_INPUTS" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ONLINE_INPUTS")" = \
-             "$HOST_UID:$HOST_GID:700" ] \
-        || fail 'sealed Android Rust target-check input root metadata differs'
-    for input in \
-        "$ANDROID_BUILDER_ARCHIVE:$ANDROID_BUILDER_IMAGE_ARCHIVE_SIZE:$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE" \
-        "$VIRTIOFSD_PACKAGE:$SIZE_VERIFIER_VM_VIRTIOFSD_PACKAGE:$SHA256_VERIFIER_VM_VIRTIOFSD_PACKAGE"; do
-        path=${input%%:*}
-        remainder=${input#*:}
-        size=${remainder%%:*}
-        digest=${remainder#*:}
-        [ -f "$path" ] && [ ! -L "$path" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$path")" = \
-                 "$HOST_UID:$HOST_GID:400:1:$size" ] \
-            || fail "sealed Android Rust target-check input metadata differs: $path"
-        verify_sha256 "$path" "$digest"
-    done
-    verify_sha512 "$VIRTIOFSD_PACKAGE" "$SHA512_VERIFIER_VM_VIRTIOFSD_PACKAGE"
-    [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Package)" = virtiofsd ] \
-        && [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Version)" = \
-             "$VERIFIER_VM_VIRTIOFSD_PACKAGE_VERSION" ] \
-        && [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Architecture)" = amd64 ] \
-        || fail 'authenticated virtiofsd package identity differs'
-    android_rust_target_input_inventory >/dev/null \
-        || fail 'cannot inventory Android Rust target-check inputs'
 elif [ "$MODE" = flutter-model-tests ]; then
     model_count_file=$SCRIPT_DIR/flutter-model-test-count.txt
     [ -f "$model_count_file" ] && [ ! -L "$model_count_file" ] \
@@ -3639,8 +2251,6 @@ elif [ "$MODE" = android-owner-tests ]; then
         || fail 'authenticated virtiofsd package identity differs'
     [ "${#ANDROID_OWNER_KOTLIN_JARS[@]}" -eq 7 ] \
         || fail 'focused Android owner-state Kotlin compiler closure differs'
-    android_owner_input_inventory >/dev/null \
-        || fail 'cannot inventory focused Android owner-state inputs'
 elif [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ]; then
     [ -d "$ONLINE_INPUTS" ] && [ ! -L "$ONLINE_INPUTS" ] \
         && [ "$(/usr/bin/readlink -f -- "$ONLINE_INPUTS")" = "$ONLINE_INPUTS" ] \
@@ -3827,8 +2437,6 @@ elif [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-app ]; 
              "$VERIFIER_VM_VIRTIOFSD_PACKAGE_VERSION" ] \
         && [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Architecture)" = amd64 ] \
         || fail 'authenticated virtiofsd package identity differs'
-    android_emulator_input_inventory >/dev/null \
-        || fail 'cannot inventory the sealed Android emulator inputs'
 elif [ "$MODE" = flutter-peer-presentation ]; then
     [ -d "$SEALED_INPUT_ROOT" ] && [ ! -L "$SEALED_INPUT_ROOT" ] \
         && [ "$(/usr/bin/readlink -f -- "$SEALED_INPUT_ROOT")" = "$SEALED_INPUT_ROOT" ] \
@@ -3935,74 +2543,15 @@ if data.get("format") != "qcow2" or data.get("backing-filename") is not None:
 if data.get("virtual-size") != 3 * 1024 * 1024 * 1024:
     raise SystemExit("verifier-VM base virtual size differs")
 PY
-for source in "$OUTER_SOURCE" "$GUEST_SCRIPT" "$ENTRY_PREFLIGHT" "$RELEASE_PUBLISHER_SOURCE" "$RUN_ADMISSION_TEST" "$ANDROID_PEER_ARTIFACT_SOURCE" "$ANDROID_PEER_ARTIFACT_TEST" "$ANDROID_RUNTIME_PROGRESS_TEST" "$FORK_VERSION_SOURCE" "$APPLE_CHECK_SOURCE" "$FLUTTER_PEER_SOURCE" "$FLUTTER_TOOLS_FINALIZER_SOURCE" "$VERIFY_SCAN_SOURCE" "$FRB_CODEGEN_SOURCE" \
-    "$SMOKE_SERVER_SOURCE" "$RUST_AUDIT_SOURCE" "$RUST_AUDIT_POLICY_SOURCE" "$RUST_AUDIT_DOCKERFILE_SOURCE" \
-    "$ANDROID_KEYSTORE_SOURCE" "$ANDROID_KEYSTORE_INNER" \
-    "$ANDROID_BUILDER_SOURCE" "$ANDROID_APK_BUILD_SOURCE" \
-    "$ANDROID_GRADLE_SOURCE" \
-    "$SYSTEMD_RUNTIME_LIBS_SOURCE" "$SYSTEMD_LIFECYCLE_GUEST_SOURCE" \
-    "$SYSTEMD_LOGINCTL_SOURCE" "$DEBIAN_PACKAGE_AUTHORITY_SOURCE" \
-    "$SYSTEMD_UNIT_SOURCE" "$DEV_CHECK_DOCKERFILE_SOURCE" \
-    "$WINDOWS_HELPER_RUNTIME_TEST" \
-    "$ANDROID_BUILDER_DOCKERFILE" "$DEB_BUILDER_DOCKERFILE" \
-    "$WIN_HELPER_DOCKERFILE" "$BUILDER_BOOTSTRAP_SEAL_DOCKERFILE" \
-    "$ANDROID_BUILDER_CERTIFICATION_DOCKERFILE" \
-    "$DEB_BUILDER_CERTIFICATION_DOCKERFILE" "$WIN_HELPER_CERTIFICATION_DOCKERFILE" \
-    "$WINDOWS_HELPER_RUNTIME_SOURCE" "$WINDOWS_HELPER_EXTRACTOR" \
-    "$WINDOWS_GOLDEN_INSPECTOR" "$WINDOWS_BUILD_SOURCE" \
-    "$WINDOWS_PROVISION_SOURCE" "$WINDOWS_GOLDEN_SOURCE" \
-    "$ANDROID_RUST_SOURCE" "$ANDROID_EMULATOR_BOOT_SOURCE" \
-    "$ANDROID_EMULATOR_APP_SOURCE" "$ANDROID_EMULATOR_RUNTIME_SOURCE" \
-    "$ANDROID_RECENTS_DRIVER_SOURCE" \
-    "$ANDROID_EMULATOR_OBSERVER_DEPENDENCIES" \
-    "$ANDROID_EMULATOR_APK_VERIFIER" "$ANDROID_APK_MANIFEST_VERIFIER" \
-    "$ARTIFACT_RESULT_PUBLISHER_SOURCE" \
-    "$OFFLINE_IMAGE_PROVENANCE_SOURCE" "$ONLINE_FETCH_SOURCE" \
-    "$ONLINE_FETCH_VM_SOURCE" "$ONLINE_FETCH_VM_GUEST_SOURCE" \
-    "$ONLINE_FETCH_ENTRY_PREFLIGHT" \
-    "$DART_AUDIT_SOURCE" "$DART_AUDIT_RESULT_SOURCE" \
-    "$LINUX_FLUTTER_ARTIFACT_SOURCE" "$LINUX_FLUTTER_ARTIFACT_TEST" \
-    "$REQUIREMENTS_SOURCE" "$HARDENING_SOURCE" \
-    "$BOOT_DERIVER" "$BASE_METADATA_SOURCE" "$CAPTURE_HELPER" "$CLEANUP_HELPER" "$VIRTIOFSD_LAUNCHER" \
-    "$LIB_SOURCE" "$PIN_SOURCE"; do
-    [ -f "$source" ] && [ ! -L "$source" ] \
-        || fail "verifier-VM source is absent or symlinked: $source"
-    if [ "$MODE" != debian-systemd-lifecycle ]; then
-        verify_committed_test_source "$source"
-    fi
-done
 ANDROID_EMULATOR_OBSERVER_DEPENDENCIES_SHA256="$(/usr/bin/sha256sum \
     "$ANDROID_EMULATOR_OBSERVER_DEPENDENCIES" | /usr/bin/awk '{ print $1 }')" \
     || fail 'cannot digest the Android frame-observer dependency manifest'
 [[ "$ANDROID_EMULATOR_OBSERVER_DEPENDENCIES_SHA256" =~ ^[0-9a-f]{64}$ ]] \
     || fail 'Android frame-observer dependency manifest digest is malformed'
 readonly ANDROID_EMULATOR_OBSERVER_DEPENDENCIES_SHA256
-[ -x "$GUEST_SCRIPT" ] && [ -x "$ENTRY_PREFLIGHT" ] \
-    && [ -x "$RELEASE_PUBLISHER_SOURCE" ] \
-    && [ -x "$FRB_CODEGEN_SOURCE" ] \
-    && [ -x "$FLUTTER_PEER_SOURCE" ] \
-    && [ -x "$SMOKE_SERVER_SOURCE" ] \
-    && [ -x "$RUST_AUDIT_SOURCE" ] \
-    && [ -x "$ANDROID_KEYSTORE_SOURCE" ] \
-    && [ -x "$ANDROID_BUILDER_SOURCE" ] \
-    && [ -x "$ANDROID_GRADLE_SOURCE" ] \
-    && [ -x "$SYSTEMD_RUNTIME_LIBS_SOURCE" ] \
-    && [ -x "$SYSTEMD_LIFECYCLE_GUEST_SOURCE" ] \
-    && [ -x "$SYSTEMD_LOGINCTL_SOURCE" ] \
-    && [ -x "$ANDROID_RUST_SOURCE" ] \
-    && [ -x "$ANDROID_EMULATOR_APP_SOURCE" ] \
-    && [ -x "$ANDROID_EMULATOR_RUNTIME_SOURCE" ] \
-    && [ -x "$DART_AUDIT_SOURCE" ] \
-    && [ -x "$WINDOWS_HELPER_RUNTIME_TEST" ] \
-    && [ -x "$CAPTURE_HELPER" ] && [ -x "$CLEANUP_HELPER" ] \
-    || fail 'verifier-VM scripts must be executable'
-[ -x "$BOOT_DERIVER" ] || fail 'verifier-VM boot deriver must be executable'
-[ "$MODE" = debian-systemd-lifecycle ] \
-    || [ -x "$VIRTIOFSD_LAUNCHER" ] \
-    || fail 'sealed-input virtiofsd launcher must be executable'
-[ "$VM_WRITES_INPUTS" -eq 1 ] || [ "$base_derivation_root" != "$INPUT_ROOT" ] || [ -d "$BOOT_ROOT" ] \
-    || fail 'there is no boot cache for this kernel; derive it from the main checkout, or test a changed deriver with --base-readonly-test'
-VERIFIER_VM_INPUT_ROOT="$base_derivation_root" \
+[ "$VM_WRITES_INPUTS" -eq 1 ] || [ -d "$BOOT_ROOT" ] \
+    || fail 'there is no boot cache for this kernel; a run from the main checkout makes it'
+VERIFIER_VM_INPUT_ROOT="$INPUT_ROOT" \
     VERIFIER_VM_TRANSIENT_ROOT="$VM_TRANSIENT" VERIFIER_VM_TRANSIENT_ID="$VM_TRANSIENT_ID" \
     VERIFIER_VM_MEMORY_MIB="$VM_MEMORY" "$BOOT_DERIVER"
 [ -d "$BOOT_ROOT" ] && [ ! -L "$BOOT_ROOT" ] \
@@ -4086,8 +2635,6 @@ if [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ] || [ "$FLUTTER_APP_REPLAY" -eq 1 ]; then
          archive_sha256:$archive, manifest_sha256:$manifest,
          core:.files["libflutter_linux_gtk.so"], icu:.files["icudtl.dat"]}' "$RUN/app-engine-manifest.json")" \
         || fail 'selected engine manifest does not match independent source, patch, SDK and artifact authority'
-    [ "$(linux_flutter_engine_inventory)" = "$FLUTTER_APP_ENGINE_INVENTORY" ] \
-        || fail 'selected engine changed during context admission'
     app_context_commit=$FLUTTER_PEER_SOURCE_COMMIT
     app_context_tree=$FLUTTER_PEER_SOURCE_TREE
     if [ "$FLUTTER_APP_REPLAY" -eq 1 ]; then
@@ -4354,8 +2901,6 @@ if [ "$MODE" = android-emulator-runtime ]; then
         || fail 'Android runtime artifact root contains a descendant mount'
     ANDROID_ARTIFACT_INPUT_ID="$(/usr/bin/stat -c '%d:%i' -- \
         "$ANDROID_ARTIFACT_INPUT_ROOT")"
-    android_runtime_artifact_inventory >/dev/null \
-        || fail 'cannot inventory the commit-bound Android runtime artifact'
     exec {ANDROID_ARTIFACT_INPUT_FD}<"$ANDROID_ARTIFACT_INPUT_ROOT" \
         || fail 'cannot retain the commit-bound Android runtime artifact root'
     [ "$(/usr/bin/stat -Lc '%d:%i' -- "/proc/$$/fd/$ANDROID_ARTIFACT_INPUT_FD")" = \
@@ -4436,7 +2981,6 @@ readonly NEW_DURING=$RUN/listeners.new-during
 readonly NEW_AFTER=$RUN/listeners.new-after
 LISTENER_OBSERVATION_NUMBER=0
 readonly RUST_TEST_SOURCE_ARCHIVE=$VM_TRANSIENT/source.tar
-readonly FUSE_BEFORE_SOURCE=$VM_TRANSIENT/fuse-before.rs
 readonly APPLE_SOURCE_ARCHIVE=$VM_TRANSIENT/apple-source.tar
 readonly FLUTTER_SOURCE_ARCHIVE=$VM_TRANSIENT/flutter-source.tar
 readonly ANDROID_OWNER_SOURCE_ARCHIVE=$VM_TRANSIENT/android-owner-source.tar
@@ -4465,7 +3009,7 @@ if [ "$MODE" = flutter-peer-presentation ] && [ "$FLUTTER_APP_BUILD_ONLY" -eq 0 
         || fail 'Flutter peer failure-output authority metadata differs'
 fi
 
-if [ "$MODE" = android-emulator-runtime ] || [ "$MODE" = android-runtime-log-tests ]; then
+if [ "$MODE" = android-emulator-runtime ]; then
     /usr/bin/install -d -m 0700 -- "$ANDROID_FAILURE_ROOT"
     [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ANDROID_FAILURE_ROOT")" = "$HOST_UID:$HOST_GID:700" ] \
         && [ -z "$(/usr/bin/find "$ANDROID_FAILURE_ROOT" -mindepth 1 -print -quit)" ] \
@@ -4517,9 +3061,6 @@ if [ "$MODE" = cm-file-replay ]; then
     cm_pa_input_inventory >/dev/null || fail 'CM PulseAudio product-pair inputs differ'
 elif [ "$MODE" = android-emulator-runtime ]; then
     android_emulator_runtime_input_inventory >/dev/null || fail 'Android runtime inputs differ'
-elif [ "$MODE" = android-rust-lifecycle-tests ] \
-   && [[ "$RUST_TEST_PROFILE" = whiteboard-display-lifetime || "$RUST_TEST_PROFILE" = whiteboard-helper-lifetime || "$RUST_TEST_PROFILE" = input-revocation || "$RUST_TEST_PROFILE" = input-release || "$RUST_TEST_PROFILE" = input-lifetime || "$RUST_TEST_PROFILE" = clipboard || "$RUST_TEST_PROFILE" = video-vpx ]]; then
-    engine_xvfb_input_inventory >/dev/null || fail 'Xvfb inputs differ'
 fi
 capture_listeners >"$LISTENERS_BEFORE"
 report_listener_delta before ''
@@ -4528,24 +3069,7 @@ vm_source_command /usr/bin/qemu-img create -q -f qcow2 -F qcow2 -b "$BASE" "$OVE
 [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$OVERLAY")" = "$HOST_UID:$HOST_GID:600:1" ] \
     || fail 'pass-private overlay metadata differs'
 
-if [ "$MODE" = android-runtime-log-tests ]; then
-    [ -f "$VIRTIOFSD_PACKAGE" ] && [ ! -L "$VIRTIOFSD_PACKAGE" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$VIRTIOFSD_PACKAGE")" = \
-             "$HOST_UID:$HOST_GID:400:1:$SIZE_VERIFIER_VM_VIRTIOFSD_PACKAGE" ] \
-        || fail 'runtime-log output exporter package authority differs'
-    verify_sha256 "$VIRTIOFSD_PACKAGE" "$SHA256_VERIFIER_VM_VIRTIOFSD_PACKAGE"
-    verify_sha512 "$VIRTIOFSD_PACKAGE" "$SHA512_VERIFIER_VM_VIRTIOFSD_PACKAGE"
-    /usr/bin/install -d -m 0700 -- "$RUN/virtiofsd-package"
-    /usr/bin/dpkg-deb --extract "$VIRTIOFSD_PACKAGE" "$RUN/virtiofsd-package" \
-        || fail 'cannot extract the authenticated runtime-log output exporter'
-    VIRTIOFSD_BINARY="$RUN/virtiofsd-package/usr/libexec/virtiofsd"
-    [ -f "$VIRTIOFSD_BINARY" ] && [ ! -L "$VIRTIOFSD_BINARY" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%h:%s' -- "$VIRTIOFSD_BINARY")" = \
-             "$HOST_UID:$HOST_GID:1:$SIZE_VERIFIER_VM_VIRTIOFSD_BINARY" ] \
-        || fail 'runtime-log output exporter binary authority differs'
-    /usr/bin/chmod 0500 "$VIRTIOFSD_BINARY"
-    verify_sha256 "$VIRTIOFSD_BINARY" "$SHA256_VERIFIER_VM_VIRTIOFSD_BINARY"
-elif [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engine-build ]; then
+if [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engine-build ]; then
     /usr/bin/install -d -m 0700 -- "$RUN/virtiofsd-package"
     /usr/bin/dpkg-deb --extract "$VIRTIOFSD_PACKAGE" "$RUN/virtiofsd-package" \
         || fail 'cannot extract the authenticated engine-input exporter privately'
@@ -4556,12 +3080,7 @@ elif [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-eng
         || fail 'engine-input exporter metadata differs'
     /usr/bin/chmod 0500 "$VIRTIOFSD_BINARY"
     verify_sha256 "$VIRTIOFSD_BINARY" "$SHA256_VERIFIER_VM_VIRTIOFSD_BINARY"
-elif [ "$MODE" = hbb-common-fs ] || [ "$MODE" = cpace-recovery-tests ] \
-   || [ "$MODE" = linux-pa-authority-tests ] \
-   || [ "$MODE" = linux-service-uid-tests ] \
-   || [ "$MODE" = linux-systemd-notification-tests ] || [ "$MODE" = linux-ipc-parent-tests ] \
-   || [ "$MODE" = android-rust-lifecycle-tests ] \
-   || [ "$MODE" = android-rust-target-check ]; then
+elif [ "$MODE" = rust-tests ]; then
     vm_source_command git_closed -C "$REPO_ROOT" archive --format=tar "$RUST_TEST_SOURCE_COMMIT" \
         >"$RUST_TEST_SOURCE_ARCHIVE" \
         || fail 'cannot create the exact focused Rust-workload source archive'
@@ -4572,16 +3091,6 @@ elif [ "$MODE" = hbb-common-fs ] || [ "$MODE" = cpace-recovery-tests ] \
     RUST_TEST_SOURCE_ARCHIVE_SHA256="$(
         /usr/bin/sha256sum "$RUST_TEST_SOURCE_ARCHIVE" | /usr/bin/awk '{ print $1 }'
     )"
-    if [ "$HBB_FUSE_READ_TESTS" -eq 1 ]; then
-        git_closed -C "$REPO_ROOT" merge-base --is-ancestor \
-            70104b58483ab48d14ea337f662650b87c31d8f7 "$RUST_TEST_SOURCE_COMMIT" \
-            || fail 'FUSE comparison source is not on the reviewed source history'
-        vm_source_command git_closed -C "$REPO_ROOT" show \
-            70104b58483ab48d14ea337f662650b87c31d8f7:libs/clipboard/src/platform/unix/fuse/cs.rs \
-            >"$FUSE_BEFORE_SOURCE" || fail 'cannot stage exact earlier FUSE source'
-        /usr/bin/chmod 0400 "$FUSE_BEFORE_SOURCE"
-        verify_sha256 "$FUSE_BEFORE_SOURCE" 3c7fad9d747cec3489ca6d4f09f41a81c59d1ae66d72b20c9f122d1c7cff6154
-    fi
     /usr/bin/install -d -m 0700 -- "$RUN/virtiofsd-package"
     /usr/bin/dpkg-deb --extract "$VIRTIOFSD_PACKAGE" "$RUN/virtiofsd-package" \
         || fail 'cannot extract the authenticated virtiofsd package privately'
@@ -4733,26 +3242,18 @@ elif [ "$MODE" = rust-audit ]; then
     verify_sha256 "$VIRTIOFSD_BINARY" "$SHA256_VERIFIER_VM_VIRTIOFSD_BINARY"
 fi
 
+# The guest reads the files of the commit, whatever happens to this worktree during the run.
+/usr/bin/mkdir -m 0700 -- "$VM_TRANSIENT/repo"
+vm_source_command git_closed -C "$REPO_ROOT" archive --format=tar "${FOCUSED_TEST_COMMIT:-HEAD}" \
+    | /usr/bin/tar --extract --no-same-owner --directory "$VM_TRANSIENT/repo" \
+    || fail 'cannot extract the source of the commit'
 payload_identity=()
 lifecycle_payload_grafts=()
-if [ "$MODE" = network-impairment-probe ]; then
-    lifecycle_payload_grafts=(
-        "repo/scripts/test-network-impairment-native.py=$SCRIPT_DIR/test-network-impairment-native.py"
-        "repo/scripts/flutter-peer-netem.py=$SCRIPT_DIR/flutter-peer-netem.py"
-    )
-elif [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engine-build ]; then
+if [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engine-build ]; then
     payload_identity=(-uid 1000 -gid 1000)
     lifecycle_payload_grafts=(
         "devcheck.docker.tar.gz=$DEV_CHECK_IMAGE_ARCHIVE"
-        "repo/scripts/prepare-flutter-linux-engine.py=$ENGINE_PREPARE_SOURCE"
-        "repo/res/flutter/linux-accessibility-retirement.patch=$ENGINE_RETIREMENT_PATCH"
-        "repo/scripts/test-flutter-linux-accessible-retirement.cc=$ENGINE_RETIREMENT_TEST"
-        "repo/scripts/test-flutter-linux-settings.cc=$ENGINE_SETTINGS_TEST"
-        "repo/scripts/test-flutter-linux-compositor.cc=$ENGINE_COMPOSITOR_TEST"
         "xvfb-debs=$ONLINE_INPUTS/xvfb-debs"
-        "repo/scripts/smoke-xvfb-prepare.sh=$SCRIPT_DIR/smoke-xvfb-prepare.sh"
-        "repo/scripts/smoke-xvfb-packages.tsv=$SCRIPT_DIR/smoke-xvfb-packages.tsv"
-        "repo/scripts/smoke-xvfb-files.tsv=$SCRIPT_DIR/smoke-xvfb-files.tsv"
     )
 elif [ "$MODE" = debian-systemd-lifecycle ]; then
     payload_identity=(-uid 4000 -gid 4000)
@@ -4760,18 +3261,10 @@ elif [ "$MODE" = debian-systemd-lifecycle ]; then
         "devcheck.docker.tar.gz=$DEV_CHECK_ARCHIVE"
         "artifact/rustdesk-x86_64.deb=$LIFECYCLE_ARTIFACT"
     )
-elif [ "$MODE" = hbb-common-fs ] || [ "$MODE" = cpace-recovery-tests ] \
-   || [ "$MODE" = linux-pa-authority-tests ] \
-   || [ "$MODE" = linux-service-uid-tests ] \
-   || [ "$MODE" = linux-systemd-notification-tests ] || [ "$MODE" = linux-ipc-parent-tests ] \
-   || [ "$MODE" = android-rust-lifecycle-tests ] \
-   || [ "$MODE" = android-rust-target-check ]; then
+elif [ "$MODE" = rust-tests ]; then
     payload_identity=(-uid 4000 -gid 4000)
     lifecycle_payload_grafts=("source.tar=$RUST_TEST_SOURCE_ARCHIVE")
-    if [ "$HBB_FUSE_READ_TESTS" -eq 1 ]; then
-        lifecycle_payload_grafts+=("fuse-before.rs=$FUSE_BEFORE_SOURCE")
-    fi
-    if [ "$MODE" = linux-pa-authority-tests ]; then
+    if [ "${RUST_TEST_COMMAND[0]}" = native ]; then
         lifecycle_payload_grafts+=("pa-runtime-candidate.tar.gz=$PA_RUNTIME_CANDIDATE")
     fi
 elif [ "$MODE" = apple-conform ]; then
@@ -4785,9 +3278,6 @@ elif [ "$MODE" = android-owner-tests ]; then
     lifecycle_payload_grafts=("source.tar=$ANDROID_OWNER_SOURCE_ARCHIVE")
 elif [ "$MODE" = debian-maintainer-tests ]; then
     payload_identity=(-uid 0 -gid 0)
-    for source in "${debian_maintainer_sources[@]}"; do
-        lifecycle_payload_grafts+=("repo/${source#"$REPO_ROOT/"}=$source")
-    done
     debian_prerm_baseline=$VM_TRANSIENT/debian-prerm-before
     (set -o noclobber; git_closed -C "$REPO_ROOT" show \
         a5d3fb539999e11bb2a15543fbc70366c1a3df41:res/DEBIAN/prerm >"$debian_prerm_baseline") \
@@ -4811,72 +3301,8 @@ elif [ "$MODE" = libyuv-port-tests ]; then
     payload_identity=(-uid 4000 -gid 4000)
     lifecycle_payload_grafts=("deb-builder.docker.tar.gz=$DEB_BUILDER_ARCHIVE"
         "repo/inputs/libyuv.tar.gz=$libyuv_archive")
-    for source in "${libyuv_sources[@]}"; do
-        lifecycle_payload_grafts+=("repo/${source#"$REPO_ROOT/"}=$source")
-    done
-elif [ "$MODE" = linux-launcher-tests ]; then
+elif [ "$MODE" = harness-tests ]; then
     payload_identity=(-uid 4000 -gid 4000)
-    lifecycle_payload_grafts=("devcheck.docker.tar.gz=$DEV_CHECK_IMAGE_ARCHIVE")
-    for source in "${launcher_sources[@]}"; do
-        lifecycle_payload_grafts+=("repo/${source#"$REPO_ROOT/"}=$source")
-    done
-    launcher_baseline=$VM_TRANSIENT/linux-launcher-before.cc
-    (set -o noclobber; git_closed -C "$REPO_ROOT" show \
-        53f66299854ff3b962b9a8b1172920c9c648c645:flutter/linux/main.cc >"$launcher_baseline") \
-        || fail 'cannot export the Linux launcher baseline'
-    verify_sha256 "$launcher_baseline" c05ef73020005d87a3c67603aac39f9075f1a41596115c869979a684b5ccbf28
-    /usr/bin/chmod 400 "$launcher_baseline"
-    lifecycle_payload_grafts+=("repo/flutter/linux/main-before.cc=$launcher_baseline")
-elif { [ "$MODE" = debian-polkit-tests ] || [ "$MODE" = debian-elf-role-tests ] || [ "$MODE" = debian-package-tests ]; }; then
-    payload_identity=(-uid 4000 -gid 4000)
-    lifecycle_payload_grafts=("repo/build.py=$DEBIAN_CONTROL_SOURCE")
-    if [ "$MODE" = debian-package-tests ]; then
-        lifecycle_payload_grafts+=(
-            "devcheck.docker.tar.gz=$DEV_CHECK_IMAGE_ARCHIVE"
-            "repo/res/com.carriez.RustDesk.policy=$REPO_ROOT/res/com.carriez.RustDesk.policy"
-        )
-    fi
-    if [ "$MODE" = debian-elf-role-tests ]; then
-        debian_elf_baseline=$VM_TRANSIENT/debian-elf-role-baseline.py
-        (
-            set -o noclobber
-            git_closed -C "$REPO_ROOT" show \
-                f41c04622656869b43cf0742b9ceb79cce81a2e7:scripts/verify-debian-package-authority.py \
-                >"$debian_elf_baseline"
-        ) || fail 'cannot export the exact historical Debian ELF baseline'
-        [ "$(/usr/bin/sha256sum "$debian_elf_baseline" | /usr/bin/awk '{print $1}')" = \
-            1da47d4ea90bc8901a92c4cc7ef4bf6a94a7f1b1dc6f1127e7429ca0ea2b49c0 ] \
-            || fail 'historical Debian ELF baseline digest differs'
-        /usr/bin/chmod 400 "$debian_elf_baseline"
-        lifecycle_payload_grafts+=("repo/scripts/debian-elf-role-baseline.py=$debian_elf_baseline")
-    fi
-elif [ "$MODE" = dependency-inventory ]; then
-    payload_identity=(-uid 1000 -gid 1000)
-    inventory_git=$VM_TRANSIENT/inventory-git
-    git_closed -c init.defaultBranch=master \
-        init --quiet --template= --object-format=sha1 "$inventory_git"
-    /usr/bin/cp -- "$inventory_index" "$inventory_git/.git/index"
-    [ "$(/usr/bin/sha256sum "$inventory_git/.git/index" | /usr/bin/awk '{print $1}')" = "$inventory_index_sha" ] \
-        || fail 'dependency inventory index changed while staging'
-    lifecycle_payload_grafts=("repo/.git=$inventory_git/.git" "repo/.github/workflows=$REPO_ROOT/.github/workflows")
-    for source in "${inventory_sources[@]}"; do
-        [ "$source" != .github/workflows/DISABLED.md ] || continue
-        lifecycle_payload_grafts+=("repo/$source=$REPO_ROOT/$source")
-    done
-
-elif [ "$MODE" = ledger-token-count ]; then
-    payload_identity=(-uid 4000 -gid 4000)
-    lifecycle_payload_grafts=(
-        "ledger-tokenizer-inputs.tar.gz=$LEDGER_TOKENIZER_ARCHIVE"
-        "repo/scripts/count-ledger-tokens.py=$LEDGER_TOKEN_COUNT_SOURCE"
-        "repo/scripts/test-vm-storage-watch.py=$STORAGE_WATCH_TEST"
-    )
-elif [ "$MODE" = host-network-tests ]; then
-    payload_identity=(-uid 4000 -gid 4000)
-    lifecycle_payload_grafts=(
-        "repo/scripts/test-vm-host-network.py=$VM_HOST_NETWORK_TEST"
-        "repo/scripts/vm-run-sockets.py=$VM_RUN_SOCKETS_SOURCE"
-    )
 elif [ "$MODE" = linux-service-receiver-tests ]; then
     payload_identity=(-uid 1000 -gid 1000)
     lifecycle_payload_grafts=(
@@ -4886,177 +3312,8 @@ elif [ "$MODE" = linux-service-receiver-tests ]; then
         "receiver/probe_client=$ANDROID_PEER_INPUT_ROOT/probe_client"
         "receiver/smoke_readiness=$ANDROID_PEER_INPUT_ROOT/smoke_readiness"
         "receiver/peer-manifest.json=$ANDROID_PEER_INPUT_ROOT/peer-manifest.json"
-        "repo/scripts/test-linux-service-receiver-native.py=$SCRIPT_DIR/test-linux-service-receiver-native.py"
-        "repo/scripts/test-linux-logind-session-selection.py=$SCRIPT_DIR/test-linux-logind-session-selection.py"
-        "repo/scripts/verify-linux-service-password-ipc.py=$SCRIPT_DIR/verify-linux-service-password-ipc.py"
-        "repo/src/ipc.rs=$REPO_ROOT/src/ipc.rs"
-        "repo/src/ipc/password.rs=$REPO_ROOT/src/ipc/password.rs"
-        "repo/src/ipc/auth.rs=$REPO_ROOT/src/ipc/auth.rs"
-        "repo/src/ipc/uid_policy.rs=$REPO_ROOT/src/ipc/uid_policy.rs"
-        "repo/src/ipc/fs.rs=$REPO_ROOT/src/ipc/fs.rs"
-        "repo/src/core_main.rs=$REPO_ROOT/src/core_main.rs"
-        "repo/src/ui_interface.rs=$REPO_ROOT/src/ui_interface.rs"
-        "repo/src/flutter_ffi.rs=$REPO_ROOT/src/flutter_ffi.rs"
-        "repo/src/common.rs=$REPO_ROOT/src/common.rs"
-        "repo/src/platform/linux.rs=$REPO_ROOT/src/platform/linux.rs"
-        "repo/src/platform/windows.rs=$REPO_ROOT/src/platform/windows.rs"
-        "repo/src/server.rs=$REPO_ROOT/src/server.rs"
-        "repo/libs/hbb_common/src/config.rs=$REPO_ROOT/libs/hbb_common/src/config.rs"
-        "repo/libs/libxdo-sys-stub/native=$REPO_ROOT/libs/libxdo-sys-stub/native"
-        "repo/res/com.carriez.RustDesk.policy=$REPO_ROOT/res/com.carriez.RustDesk.policy"
-        "repo/res/service-managers/openrc/rustdesk=$REPO_ROOT/res/service-managers/openrc/rustdesk"
         "xvfb-debs=$ONLINE_INPUTS/xvfb-debs"
-        "repo/scripts/smoke-xvfb-prepare.sh=$SCRIPT_DIR/smoke-xvfb-prepare.sh"
-        "repo/scripts/smoke-xvfb-packages.tsv=$SCRIPT_DIR/smoke-xvfb-packages.tsv"
-        "repo/scripts/smoke-xvfb-files.tsv=$SCRIPT_DIR/smoke-xvfb-files.tsv"
     )
-elif [ "$MODE" = pe-canonicalizer-tests ]; then
-    payload_identity=(-uid 4000 -gid 4000)
-    lifecycle_payload_grafts=("repo/scripts/canonicalize-pe.py=$PE_CANONICALIZER_SOURCE")
-elif [ "$MODE" = windows-service-result-tests ]; then
-    payload_identity=(-uid 4000 -gid 4000)
-    lifecycle_payload_grafts=(
-        "repo/scripts/verify-windows-installed-service-result.py=$WINDOWS_SERVICE_RESULT_SOURCE"
-        "repo/scripts/test-windows-installed-service-hash.py=$WINDOWS_SERVICE_HASH_TEST"
-    )
-elif [ "$MODE" = fixed-archive-tests ]; then
-    payload_identity=(-uid 4000 -gid 4000)
-    lifecycle_payload_grafts=(
-        "repo/scripts/online-fixed-archive-output.py=$FIXED_ARCHIVE_HELPER"
-        "repo/scripts/online-wix-nuget-retire.py=$FIXED_ARCHIVE_WIX_RETIRE"
-        "repo/res/vcpkg/libvpx/fixed-archive-acquisition-v1.txt=$FIXED_ARCHIVE_MANIFEST"
-        "repo/res/vcpkg/libvpx/windows-tools.sha512=$FIXED_ARCHIVE_WINDOWS_TOOLS"
-        "repo/scripts/test-verifier-vm-base-metadata.sh=$BASE_METADATA_TEST"
-        "repo/scripts/derive-verifier-vm-boot-assets.sh=$BOOT_DERIVER"
-    )
-elif [ "$MODE" = android-frame-tests ] || [ "$MODE" = x11-display-tests ]; then
-    payload_identity=(-uid 4000 -gid 4000)
-    lifecycle_payload_grafts=(
-        "devcheck.docker.tar.gz=$DEV_CHECK_IMAGE_ARCHIVE"
-        "xvfb-debs=$ONLINE_INPUTS/xvfb-debs"
-        "repo/scripts/android-emulator-frame.py=$SCRIPT_DIR/android-emulator-frame.py"
-        "repo/scripts/flutter-peer-source-x11.c=$SCRIPT_DIR/flutter-peer-source-x11.c"
-        "repo/scripts/x11-frame-oracle.h=$SCRIPT_DIR/x11-frame-oracle.h"
-        "repo/scripts/test-x11-frame-oracle.c=$SCRIPT_DIR/test-x11-frame-oracle.c"
-        "repo/scripts/flutter-peer-presentation-x11.c=$SCRIPT_DIR/flutter-peer-presentation-x11.c"
-        "repo/scripts/flutter-peer-native-components.h=$SCRIPT_DIR/flutter-peer-native-components.h"
-        "repo/scripts/flutter-peer-wakelock.h=$SCRIPT_DIR/flutter-peer-wakelock.h"
-        "repo/scripts/flutter-peer-recent-search.h=$SCRIPT_DIR/flutter-peer-recent-search.h"
-        "repo/scripts/test-android-frame-native.py=$SCRIPT_DIR/test-android-frame-native.py"
-        "repo/scripts/build-x11-frame-source.py=$SCRIPT_DIR/build-x11-frame-source.py"
-        "repo/scripts/smoke-xvfb-prepare.sh=$SCRIPT_DIR/smoke-xvfb-prepare.sh"
-        "repo/scripts/smoke-xvfb-packages.tsv=$SCRIPT_DIR/smoke-xvfb-packages.tsv"
-        "repo/scripts/smoke-xvfb-files.tsv=$SCRIPT_DIR/smoke-xvfb-files.tsv"
-    )
-    if [ "$MODE" = android-frame-tests ]; then
-        soak_before=$VM_TRANSIENT/flutter-peer-soak-before.c
-        (set -o noclobber; git_closed -C "$REPO_ROOT" show \
-            f1b704e177d2eebb3e97409909dae8cdff8039be:scripts/flutter-peer-presentation-x11.c \
-            >"$soak_before") || fail 'cannot export the exact historical soak controller'
-        [ "$(/usr/bin/sha256sum "$soak_before" | /usr/bin/awk '{print $1}')" = \
-          4dac44e4709a163f32afedffd7bde5e2d47ee8bf52c8801ed4048bde3ad3326d ] \
-            || fail 'historical soak controller digest differs'
-        /usr/bin/chmod 400 "$soak_before"
-        lifecycle_payload_grafts+=("repo/scripts/flutter-peer-soak-before.c=$soak_before")
-    fi
-    if [ "$MODE" = x11-display-tests ]; then
-        lifecycle_payload_grafts+=(
-            "repo/scripts/test-linux-cursor-image.py=$SCRIPT_DIR/test-linux-cursor-image.py"
-            "repo/scripts/test-linux-cursor-image.cc=$SCRIPT_DIR/test-linux-cursor-image.cc"
-            "repo/flutter/third_party/flutter_custom_cursor/linux/flutter_custom_cursor_plugin.cc=$REPO_ROOT/flutter/third_party/flutter_custom_cursor/linux/flutter_custom_cursor_plugin.cc"
-            "repo/scripts/test-x11-display-native.py=$SCRIPT_DIR/test-x11-display-native.py"
-            "repo/scripts/test-x11-display.rs=$SCRIPT_DIR/test-x11-display.rs"
-            "repo/scripts/test-x11-monitor-topology.c=$SCRIPT_DIR/test-x11-monitor-topology.c"
-            "repo/scripts/test-x11-thread-context.rs=$SCRIPT_DIR/test-x11-thread-context.rs"
-            "repo/scripts/fixtures/x11-thread-context-before-retry.rs=$SCRIPT_DIR/fixtures/x11-thread-context-before-retry.rs"
-            "repo/scripts/test-x11-enigo-route.rs=$SCRIPT_DIR/test-x11-enigo-route.rs"
-            "repo/scripts/test-x11-enigo-cleanup.c=$SCRIPT_DIR/test-x11-enigo-cleanup.c"
-            "repo/scripts/test-x11-text-observer.c=$SCRIPT_DIR/test-x11-text-observer.c"
-            "repo/scripts/test-xdo-keymap-lifetime.c=$SCRIPT_DIR/test-xdo-keymap-lifetime.c"
-            "repo/scripts/test-xdo-mouse-modifiers.c=$SCRIPT_DIR/test-xdo-mouse-modifiers.c"
-            "repo/scripts/test-xdo-scratch-key.c=$SCRIPT_DIR/test-xdo-scratch-key.c"
-            "repo/scripts/test-xdo-constructor.c=$SCRIPT_DIR/test-xdo-constructor.c"
-            "repo/scripts/test-xdo-input-state.c=$SCRIPT_DIR/test-xdo-input-state.c"
-            "repo/scripts/verify-debian-package-authority.py=$SCRIPT_DIR/verify-debian-package-authority.py"
-            "repo/libs/libxdo-sys-stub/native/build.py=$REPO_ROOT/libs/libxdo-sys-stub/native/build.py"
-            "repo/libs/libxdo-sys-stub/native/xdo.c=$REPO_ROOT/libs/libxdo-sys-stub/native/xdo.c"
-            "repo/libs/libxdo-sys-stub/native/xdo.h=$REPO_ROOT/libs/libxdo-sys-stub/native/xdo.h"
-            "repo/libs/libxdo-sys-stub/native/xdo_version.h=$REPO_ROOT/libs/libxdo-sys-stub/native/xdo_version.h"
-            "repo/libs/libxdo-sys-stub/native/COPYRIGHT=$REPO_ROOT/libs/libxdo-sys-stub/native/COPYRIGHT"
-            "repo/libs/libxdo-sys-stub/native/SOURCE.txt=$REPO_ROOT/libs/libxdo-sys-stub/native/SOURCE.txt"
-            "repo/libs/enigo/src/lib.rs=$REPO_ROOT/libs/enigo/src/lib.rs"
-            "repo/libs/enigo/src/keyboard_state.rs=$REPO_ROOT/libs/enigo/src/keyboard_state.rs"
-            "repo/libs/enigo/src/linux/xdo.rs=$REPO_ROOT/libs/enigo/src/linux/xdo.rs"
-            "repo/test-inputs/log-0.4.22/.cargo-checksum.json=$CARGO_VENDOR_ROOT/log-0.4.22/.cargo-checksum.json"
-            "repo/test-inputs/log-0.4.22/src/lib.rs=$CARGO_VENDOR_ROOT/log-0.4.22/src/lib.rs"
-            "repo/test-inputs/log-0.4.22/src/macros.rs=$CARGO_VENDOR_ROOT/log-0.4.22/src/macros.rs"
-            "repo/test-inputs/log-0.4.22/src/__private_api.rs=$CARGO_VENDOR_ROOT/log-0.4.22/src/__private_api.rs"
-            "repo/test-inputs/log-0.4.22/src/serde.rs=$CARGO_VENDOR_ROOT/log-0.4.22/src/serde.rs"
-            "repo/scripts/test-x11-window-focus.rs=$SCRIPT_DIR/test-x11-window-focus.rs"
-            "repo/scripts/test-x11-window-focus.c=$SCRIPT_DIR/test-x11-window-focus.c"
-            "repo/scripts/test-x11-focus-lifecycle.rs=$SCRIPT_DIR/test-x11-focus-lifecycle.rs"
-            "repo/scripts/fixtures/x11-window-focus-before-deadline.rs=$SCRIPT_DIR/fixtures/x11-window-focus-before-deadline.rs"
-            "repo/scripts/fixtures/x11-focus-auth-before-bounded-file.rs=$SCRIPT_DIR/fixtures/x11-focus-auth-before-bounded-file.rs"
-            "repo/src/platform/linux.rs=$REPO_ROOT/src/platform/linux.rs"
-            "repo/src/platform/linux/native_context.rs=$REPO_ROOT/src/platform/linux/native_context.rs"
-            "repo/src/platform/linux/x11_context.rs=$REPO_ROOT/src/platform/linux/x11_context.rs"
-            "repo/src/platform/linux/x11_cursor.rs=$REPO_ROOT/src/platform/linux/x11_cursor.rs"
-            "repo/src/platform/mod.rs=$REPO_ROOT/src/platform/mod.rs"
-            "repo/src/platform/macos/cursor_snapshot.rs=$REPO_ROOT/src/platform/macos/cursor_snapshot.rs"
-            "repo/src/platform/macos.rs=$REPO_ROOT/src/platform/macos.rs"
-            "repo/src/server/input_service.rs=$REPO_ROOT/src/server/input_service.rs"
-            "repo/libs/hbb_common/src/platform/mod.rs=$REPO_ROOT/libs/hbb_common/src/platform/mod.rs"
-            "repo/libs/hbb_common/src/platform/x11_display.rs=$REPO_ROOT/libs/hbb_common/src/platform/x11_display.rs"
-            "repo/src/platform/linux/window_focus.rs=$REPO_ROOT/src/platform/linux/window_focus.rs"
-            "repo/src/platform/linux/window_focus_deadline.rs=$REPO_ROOT/src/platform/linux/window_focus_deadline.rs"
-            "repo/src/platform/linux/window_focus_auth.rs=$REPO_ROOT/src/platform/linux/window_focus_auth.rs"
-            "repo/scripts/fixtures/x11-display-iter-before.rs=$SCRIPT_DIR/fixtures/x11-display-iter-before.rs"
-            "repo/scripts/fixtures/x11-server-before-local-route.rs=$SCRIPT_DIR/fixtures/x11-server-before-local-route.rs"
-            "repo/libs/scrap/src/x11/iter.rs=$REPO_ROOT/libs/scrap/src/x11/iter.rs"
-            "repo/libs/scrap/src/x11/ffi.rs=$REPO_ROOT/libs/scrap/src/x11/ffi.rs"
-            "repo/libs/scrap/src/x11/server.rs=$REPO_ROOT/libs/scrap/src/x11/server.rs"
-            "repo/libs/scrap/src/x11/display.rs=$REPO_ROOT/libs/scrap/src/x11/display.rs"
-            "repo/libs/scrap/src/x11/capturer.rs=$REPO_ROOT/libs/scrap/src/x11/capturer.rs"
-            "repo/libs/scrap/src/common/x11.rs=$REPO_ROOT/libs/scrap/src/common/x11.rs"
-            "repo/libs/scrap/src/common/frame_compare.rs=$REPO_ROOT/libs/scrap/src/common/frame_compare.rs"
-        )
-        if [ "$X11_CLIPBOARD_ONLY" -eq 0 ]; then
-            lifecycle_payload_grafts+=(
-                "repo/scripts/test-xdo-loader-native.py=$SCRIPT_DIR/test-xdo-loader-native.py"
-                "repo/scripts/stage-debian-systemd-runtime-libs.sh=$SCRIPT_DIR/stage-debian-systemd-runtime-libs.sh"
-                "repo/scripts/test-xdo-loader.rs=$SCRIPT_DIR/test-xdo-loader.rs"
-                "repo/scripts/test-xdo-enigo.rs=$SCRIPT_DIR/test-xdo-enigo.rs"
-                "repo/libs/enigo/src/linux/mod.rs=$REPO_ROOT/libs/enigo/src/linux/mod.rs"
-                "repo/libs/enigo/src/linux/nix_impl.rs=$REPO_ROOT/libs/enigo/src/linux/nix_impl.rs"
-                "repo/scripts/fixtures/xdo-loader-common.rs=$SCRIPT_DIR/fixtures/xdo-loader-common.rs"
-                "repo/scripts/fixtures/xdo-input-exports.txt=$SCRIPT_DIR/fixtures/xdo-input-exports.txt"
-                "repo/scripts/fixtures/xdo-retired-apis.txt=$SCRIPT_DIR/fixtures/xdo-retired-apis.txt"
-                "repo/scripts/xdo-loader-inputs.txt=$SCRIPT_DIR/xdo-loader-inputs.txt"
-                "repo/libs/libxdo-sys-stub/src/lib.rs=$REPO_ROOT/libs/libxdo-sys-stub/src/lib.rs"
-                "repo/Cargo.lock=$REPO_ROOT/Cargo.lock"
-            )
-            while read -r loader_package loader_expected loader_extra; do
-                [[ "$loader_package" == \#* ]] && continue
-                lifecycle_payload_grafts+=("repo/xdo-vendor/$loader_package=$CARGO_VENDOR_ROOT/$loader_package")
-            done <"$SCRIPT_DIR/xdo-loader-inputs.txt"
-        fi
-    fi
-    if [ "$X11_CLIPBOARD_ONLY" -eq 1 ]; then
-        lifecycle_payload_grafts+=(
-            "repo/scripts/test-native-clipboard-listener.py=$SCRIPT_DIR/test-native-clipboard-listener.py"
-            "repo/scripts/test-native-clipboard-listener.rs=$SCRIPT_DIR/test-native-clipboard-listener.rs"
-            "repo/scripts/test-native-clipboard-authority-lifetime.rs=$SCRIPT_DIR/test-native-clipboard-authority-lifetime.rs"
-            "repo/scripts/fixtures/clipboard-error-before-stop.rs=$SCRIPT_DIR/fixtures/clipboard-error-before-stop.rs"
-            "repo/scripts/clipboard-listener-inputs.txt=$SCRIPT_DIR/clipboard-listener-inputs.txt"
-            "repo/src/clipboard.rs=$REPO_ROOT/src/clipboard.rs"
-            "repo/Cargo.lock=$REPO_ROOT/Cargo.lock"
-            "repo/Cargo.toml=$REPO_ROOT/Cargo.toml"
-        )
-        while read -r package expected extra_field; do
-            [[ "$package" == \#* ]] && continue
-            lifecycle_payload_grafts+=("repo/clipboard-vendor/$package=$CARGO_VENDOR_ROOT/$package")
-        done <"$SCRIPT_DIR/clipboard-listener-inputs.txt"
-    fi
 elif [ "$MODE" = cm-file-replay ]; then
     payload_identity=(-uid 4000 -gid 4000)
     lifecycle_payload_grafts=("source.tar=$ANDROID_EMULATOR_SOURCE_ARCHIVE")
@@ -5064,9 +3321,6 @@ elif [ "$MODE" = cm-file-replay ]; then
     lifecycle_payload_grafts+=(
         "pa-runtime-candidate.tar.gz=$PA_RUNTIME_CANDIDATE"
         "xvfb-debs=$ONLINE_INPUTS/xvfb-debs"
-        "repo/scripts/smoke-xvfb-prepare.sh=$SCRIPT_DIR/smoke-xvfb-prepare.sh"
-        "repo/scripts/smoke-xvfb-packages.tsv=$SCRIPT_DIR/smoke-xvfb-packages.tsv"
-        "repo/scripts/smoke-xvfb-files.tsv=$SCRIPT_DIR/smoke-xvfb-files.tsv"
     )
     fi
 elif [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-app ] \
@@ -5080,8 +3334,6 @@ elif [ "$MODE" = flutter-peer-presentation ]; then
         if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 12 ]; then
             lifecycle_payload_grafts+=(
                 "pa-runtime-candidate.tar.gz=$PA_RUNTIME_CANDIDATE"
-                "repo/scripts/test-linux-installed-audio.py=$SCRIPT_DIR/test-linux-installed-audio.py"
-                "repo/scripts/verify-pa-runtime-candidate.py=$SCRIPT_DIR/verify-pa-runtime-candidate.py"
             )
         fi
         if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 9 ]; then
@@ -5115,7 +3367,6 @@ elif [ "$MODE" = flutter-peer-presentation ]; then
            || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 21 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 22 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 23 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 24 ]; then
             lifecycle_payload_grafts+=(
                 "debian-runtime-candidate.tar.gz=$PROJECT_STORAGE/online/candidates/debian-runtime/debian-runtime-candidate.tar.gz"
-                "repo/scripts/test-linux-debian-install.py=$SCRIPT_DIR/test-linux-debian-install.py"
             )
         fi
         if [ "$FLUTTER_HEAPTRACK" -eq 1 ]; then
@@ -5127,32 +3378,10 @@ elif [ "$MODE" = flutter-peer-presentation ]; then
         if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 4 ]; then
             lifecycle_payload_grafts+=("polkit-agent-candidate.tar.gz=$PROJECT_STORAGE/online/candidates/polkit-agent/polkit-agent-candidate.tar.gz")
         fi
-        if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 10 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 11 ]; then
-            lifecycle_payload_grafts+=(
-                "repo/scripts/test-linux-installed-camera.py=$SCRIPT_DIR/test-linux-installed-camera.py"
-                "repo/scripts/flutter-peer-camera.py=$SCRIPT_DIR/flutter-peer-camera.py"
-            )
-        elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 12 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 13 ] \
-             || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 14 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 15 ] \
-             || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 16 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 17 ] \
-             || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 18 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 19 ] \
-             || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 20 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 21 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 22 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 23 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 24 ]; then
-            lifecycle_payload_grafts+=(
-                "repo/scripts/test-linux-installed-remote.py=$SCRIPT_DIR/test-linux-installed-remote.py"
-                "repo/scripts/flutter-peer-netem.py=$SCRIPT_DIR/flutter-peer-netem.py"
-            )
-            if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 20 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 21 ]; then
-                lifecycle_payload_grafts+=("repo/scripts/flutter-peer-soak.py=$SCRIPT_DIR/flutter-peer-soak.py")
-            fi
-        fi
         lifecycle_payload_grafts+=(
             "settings-probe/probe_client=$ANDROID_PEER_STATE_ROOT/$INSTALLED_SETTINGS_PROBE_COMMIT/linux-x86_64-peer/probe_client"
             "settings-probe/peer-manifest.json=$ANDROID_PEER_STATE_ROOT/$INSTALLED_SETTINGS_PROBE_COMMIT/linux-x86_64-peer/peer-manifest.json"
             "polkit-runtime-candidate.tar.gz=$PROJECT_STORAGE/online/candidates/polkit-runtime/polkit-runtime-candidate.tar.gz"
-            "repo/scripts/test-linux-installed-settings.py=$SCRIPT_DIR/test-linux-installed-settings.py"
-            "repo/scripts/test-linux-service-receiver-native.py=$SCRIPT_DIR/test-linux-service-receiver-native.py"
-            "repo/scripts/test-linux-logind-session-selection.py=$SCRIPT_DIR/test-linux-logind-session-selection.py"
-            "repo/res/com.carriez.RustDesk.policy=$REPO_ROOT/res/com.carriez.RustDesk.policy"
         )
     fi
 elif [ "$MODE" = dart-audit ]; then
@@ -5232,7 +3461,6 @@ PY
             "media/backend=$REPO_ROOT/libs/nokhwa-bindings-linux"
             "media/product-Cargo.toml=$REPO_ROOT/Cargo.toml"
             "media/product-Cargo.lock=$REPO_ROOT/Cargo.lock"
-            "repo/scripts/online-input-provenance.py=$SCRIPT_DIR/online-input-provenance.py"
             "media/devcheck.docker.tar.gz=$DEV_CHECK_IMAGE_ARCHIVE"
             "media/cargo-vendor=$CARGO_VENDOR_ROOT"
             "media/cargo-vendor-config.toml=$CARGO_VENDOR_CONFIG"
@@ -5242,84 +3470,7 @@ fi
 vm_iso_command /usr/bin/xorriso -as mkisofs -quiet -iso-level 3 -volid RD_VERIFIER_INPUTS \
     -joliet -rock -dir-mode 0555 "${payload_identity[@]}" -graft-points -output "$PAYLOAD" \
     "guest.sh=$GUEST_SCRIPT" \
-    "repo/scripts/publish-github-release.sh=$RELEASE_PUBLISHER_SOURCE" \
-    "repo/scripts/fork-version.sh=$FORK_VERSION_SOURCE" \
-    "repo/scripts/apple-conform-check.sh=$APPLE_CHECK_SOURCE" \
-    "repo/scripts/apple-toolchain-release.py=$APPLE_TOOLCHAIN_RELEASE_SOURCE" \
-    "repo/scripts/smoke-flutter-peer-presentation.sh=$FLUTTER_PEER_SOURCE" \
-    "repo/scripts/finalize-flutter-tools-offline.sh=$FLUTTER_TOOLS_FINALIZER_SOURCE" \
-    "repo/scripts/frb-codegen.sh=$FRB_CODEGEN_SOURCE" \
-    "repo/scripts/smoke-server.sh=$SMOKE_SERVER_SOURCE" \
-    "repo/scripts/audit.sh=$RUST_AUDIT_SOURCE" \
-    "repo/scripts/rust-audit-policy.py=$RUST_AUDIT_POLICY_SOURCE" \
-    "repo/scripts/Dockerfile.audit=$RUST_AUDIT_DOCKERFILE_SOURCE" \
-    "repo/scripts/gen-android-keystore.sh=$ANDROID_KEYSTORE_SOURCE" \
-    "repo/scripts/android-keystore-generate.sh=$ANDROID_KEYSTORE_INNER" \
-    "repo/scripts/build-android.sh=$ANDROID_BUILDER_SOURCE" \
-    "repo/scripts/android-apk-build.sh=$ANDROID_APK_BUILD_SOURCE" \
-    "repo/scripts/test-android-gradle-cache.sh=$ANDROID_GRADLE_SOURCE" \
-    "repo/scripts/stage-debian-systemd-runtime-libs.sh=$SYSTEMD_RUNTIME_LIBS_SOURCE" \
-    "repo/scripts/smoke-debian-systemd-lifecycle-guest.sh=$SYSTEMD_LIFECYCLE_GUEST_SOURCE" \
-    "repo/scripts/smoke-debian-systemd-loginctl.sh=$SYSTEMD_LOGINCTL_SOURCE" \
-    "repo/scripts/verify-debian-package-authority.py=$DEBIAN_PACKAGE_AUTHORITY_SOURCE" \
-    "repo/scripts/test-windows-helper-vm-runtime.sh=$WINDOWS_HELPER_RUNTIME_TEST" \
-    "repo/scripts/Dockerfile.android-builder=$ANDROID_BUILDER_DOCKERFILE" \
-    "repo/scripts/Dockerfile.deb-builder=$DEB_BUILDER_DOCKERFILE" \
-    "repo/scripts/Dockerfile.win-helper=$WIN_HELPER_DOCKERFILE" \
-    "repo/scripts/Dockerfile.builder-bootstrap-seal=$BUILDER_BOOTSTRAP_SEAL_DOCKERFILE" \
-    "repo/scripts/Dockerfile.android-builder-certify=$ANDROID_BUILDER_CERTIFICATION_DOCKERFILE" \
-    "repo/scripts/Dockerfile.deb-builder-certify=$DEB_BUILDER_CERTIFICATION_DOCKERFILE" \
-    "repo/scripts/Dockerfile.win-helper-certify=$WIN_HELPER_CERTIFICATION_DOCKERFILE" \
-    "repo/scripts/windows-helper-runtime.sh=$WINDOWS_HELPER_RUNTIME_SOURCE" \
-    "repo/scripts/windows-helper-extract-kernel.py=$WINDOWS_HELPER_EXTRACTOR" \
-    "repo/scripts/windows-golden-inspect.sh=$WINDOWS_GOLDEN_INSPECTOR" \
-    "repo/scripts/build-windows-vm.sh=$WINDOWS_BUILD_SOURCE" \
-    "repo/scripts/provision-windows-vm.sh=$WINDOWS_PROVISION_SOURCE" \
-    "repo/scripts/verify-windows-golden.sh=$WINDOWS_GOLDEN_SOURCE" \
-    "repo/scripts/android-rust-check.sh=$ANDROID_RUST_SOURCE" \
-    "repo/scripts/smoke-android-emulator-boot.sh=$ANDROID_EMULATOR_BOOT_SOURCE" \
-    "repo/scripts/android-peer-soak.py=$SCRIPT_DIR/android-peer-soak.py" \
-    "repo/scripts/android-peer-input.py=$SCRIPT_DIR/android-peer-input.py" \
-    "repo/scripts/android-emulator-app-check.sh=$ANDROID_EMULATOR_APP_SOURCE" \
-    "repo/scripts/android-emulator-runtime-check.sh=$ANDROID_EMULATOR_RUNTIME_SOURCE" \
-    "repo/scripts/AndroidRecentsDismiss.java=$ANDROID_RECENTS_DRIVER_SOURCE" \
-    "repo/scripts/android-emulator-frame-observer-dependencies.tsv=$ANDROID_EMULATOR_OBSERVER_DEPENDENCIES" \
-    "repo/scripts/verify-android-emulator-apk.py=$ANDROID_EMULATOR_APK_VERIFIER" \
-    "repo/scripts/verify-android-apk-manifest.py=$ANDROID_APK_MANIFEST_VERIFIER" \
-    "repo/scripts/publish-artifact-result.py=$ARTIFACT_RESULT_PUBLISHER_SOURCE" \
-    "repo/scripts/offline-image-provenance.py=$OFFLINE_IMAGE_PROVENANCE_SOURCE" \
-    "repo/scripts/online-fetch.sh=$ONLINE_FETCH_SOURCE" \
-    "repo/scripts/online-fetch-vm.sh=$ONLINE_FETCH_VM_SOURCE" \
-    "repo/scripts/online-fetch-vm-guest.sh=$ONLINE_FETCH_VM_GUEST_SOURCE" \
-    "repo/scripts/verify-online-fetch-vm-entry.sh=$ONLINE_FETCH_ENTRY_PREFLIGHT" \
-    "repo/scripts/launch-landlocked-virtiofsd.py=$VIRTIOFSD_LAUNCHER" \
-    "repo/scripts/online-pub-cache-output.py=$ONLINE_PUB_CACHE_OUTPUT_SOURCE" \
-    "repo/scripts/online-gradle-output.py=$ONLINE_GRADLE_OUTPUT_SOURCE" \
-    "repo/scripts/android-gradle-cache.py=$ANDROID_GRADLE_CACHE_PROJECTOR" \
-    "repo/flutter/android/gradle/wrapper/gradle-wrapper.properties=$ANDROID_GRADLE_WRAPPER_PROPERTIES" \
-    "repo/scripts/dart-audit.sh=$DART_AUDIT_SOURCE" \
-    "repo/scripts/dart-audit-result.py=$DART_AUDIT_RESULT_SOURCE" \
-    "repo/scripts/verify-vm-entry-preflight.sh=$ENTRY_PREFLIGHT" \
-    "repo/scripts/verify-scan.sh=$VERIFY_SCAN_SOURCE" \
-    "repo/scripts/verify-private-tree-closure.py=$CLEANUP_HELPER" \
-    "repo/scripts/vm-transient-storage.py=$VM_STORAGE_SOURCE" \
-    "repo/scripts/vm-transient-storage.sh=$SCRIPT_DIR/vm-transient-storage.sh" \
-    "repo/scripts/vm-host-network.py=$VM_HOST_NETWORK_SOURCE" \
-    "repo/scripts/smoke-verifier-vm-authority.sh=$OUTER_SOURCE" \
-    "repo/scripts/test-verifier-vm-run-admission.sh=$RUN_ADMISSION_TEST" \
-    "repo/scripts/android-peer-artifact.py=$ANDROID_PEER_ARTIFACT_SOURCE" \
-    "repo/scripts/test-android-peer-artifact.py=$ANDROID_PEER_ARTIFACT_TEST" \
-    "repo/scripts/test-android-runtime-progress.py=$ANDROID_RUNTIME_PROGRESS_TEST" \
-    "repo/scripts/bounded-unix-stream-capture.py=$CAPTURE_HELPER" \
-    "repo/scripts/linux-flutter-artifact.py=$LINUX_FLUTTER_ARTIFACT_SOURCE" \
-    "repo/scripts/test-linux-flutter-artifact.py=$LINUX_FLUTTER_ARTIFACT_TEST" \
-    "repo/scripts/smoke-verifier-vm-authority-guest.sh=$GUEST_SCRIPT" \
-    "repo/scripts/lib.sh=$LIB_SOURCE" "repo/scripts/pins.env=$PIN_SOURCE" \
-    "repo/scripts/verifier-vm-base-metadata.sh=$BASE_METADATA_SOURCE" \
-    "repo/requirements.html=$REQUIREMENTS_SOURCE" \
-    "repo/HARDENING_STATUS.md=$HARDENING_SOURCE" \
-    "repo/res/rustdesk.service=$SYSTEMD_UNIT_SOURCE" \
-    "repo/scripts/Dockerfile.devcheck=$DEV_CHECK_DOCKERFILE_SOURCE" \
+    "repo=$VM_TRANSIENT/repo" \
     "docker.tgz=$DOCKER_BUNDLE" \
     "git.deb=$GIT_PACKAGE" \
     "${lifecycle_payload_grafts[@]}"
@@ -5339,35 +3490,12 @@ elif [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-eng
     fi
 elif [ "$MODE" = debian-systemd-lifecycle ]; then
     guest_invocation+=" --debian-systemd-lifecycle /mnt/rustdesk-verifier-inputs/devcheck.docker.tar.gz /mnt/rustdesk-verifier-inputs/artifact/rustdesk-x86_64.deb $LIFECYCLE_ARTIFACT_SHA256 $LIFECYCLE_COMMIT"
-elif [ "$MODE" = network-impairment-probe ]; then
-    guest_invocation+=' --network-impairment-tests'
-elif [ "$MODE" = android-execution-probe ]; then
-    guest_invocation+=' --android-execution-probe'
-elif [ "$MODE" = android-runtime-log-tests ]; then
-    guest_invocation+=' --android-runtime-log-tests'
-elif [ "$MODE" = fixed-archive-tests ]; then
-    guest_invocation+=' --fixed-archive-tests'
-elif [ "$MODE" = pe-canonicalizer-tests ]; then
-    guest_invocation+=' --pe-canonicalizer-tests'
-elif [ "$MODE" = windows-service-result-tests ]; then
-    guest_invocation+=' --windows-service-result-tests'
-elif [ "$MODE" = debian-elf-role-tests ]; then
-    guest_invocation+=' --debian-elf-role-tests'
-elif [ "$MODE" = debian-polkit-tests ]; then
-    guest_invocation+=' --debian-polkit-tests'
-elif [ "$MODE" = debian-package-tests ] || [ "$MODE" = linux-launcher-tests ] || [ "$MODE" = libyuv-port-tests ]; then
+elif [ "$MODE" = libyuv-port-tests ]; then
     guest_invocation+=" --$MODE"
 elif [ "$MODE" = debian-maintainer-tests ]; then
     guest_invocation+=' --debian-maintainer-tests'
-elif [ "$MODE" = dependency-inventory ]; then
-    guest_invocation+=" --dependency-inventory $inventory_index_sha $inventory_helper_sha"
-elif [ "$MODE" = ledger-token-count ]; then
-    guest_invocation+=" --ledger-token-count $ledger_input_sha $ledger_recipe_sha"
-    if [ "$COUNT_REQUIREMENTS" -eq 1 ]; then
-        guest_invocation+=" $requirements_input_sha"
-    fi
-elif [ "$MODE" = host-network-tests ]; then
-    guest_invocation+=" --host-network-tests"
+elif [ "$MODE" = harness-tests ]; then
+    guest_invocation+=" --harness-tests"
 elif [ "$MODE" = linux-service-receiver-tests ]; then
     linux_receiver_guest_flag=--linux-service-receiver-tests
     if [ "$LINUX_RECEIVER_PROFILE" = superseded-child ]; then
@@ -5404,83 +3532,8 @@ elif [ "$MODE" = linux-service-receiver-tests ]; then
         linux_receiver_guest_flag=--linux-service-stopped-child-tests
     fi
     guest_invocation+=" $linux_receiver_guest_flag $ANDROID_RUNTIME_PEER_COMMIT $ANDROID_RUNTIME_PEER_TREE $ANDROID_RUNTIME_PEER_MANIFEST_SHA256 $FOCUSED_TEST_COMMIT"
-elif [ "$MODE" = linux-flutter-artifact-tests ]; then
-    guest_invocation+=' --linux-flutter-artifact-tests'
-elif [ "$MODE" = android-frame-tests ] || [ "$MODE" = x11-display-tests ]; then
-    guest_invocation+=" --$MODE"
-    if [ "$X11_CLIPBOARD_ONLY" -eq 1 ]; then
-        guest_invocation+=' --clipboard-listener'
-    elif [ "$X11_KEY_INPUT_ONLY" -eq 1 ]; then
-        guest_invocation+=' --key-input'
-    elif [ "$X11_FOCUS_ONLY" -eq 1 ]; then
-        guest_invocation+=' --focus'
-    elif [ "$X11_CAPTURE_MAPPING_ONLY" -eq 1 ]; then
-        guest_invocation+=' --capture-mapping'
-    elif [ "$X11_CAPTURE_AUTH_ONLY" -eq 1 ]; then
-        guest_invocation+=' --capture-auth'
-    elif [ "$X11_CONTEXTS_ONLY" -eq 1 ]; then
-        guest_invocation+=' --contexts'
-    elif [ "$X11_MONITOR_TOPOLOGY_ONLY" -eq 1 ]; then
-        guest_invocation+=' --monitor-topology'
-    elif [ "$X11_CURSOR_IMAGE_ONLY" -eq 1 ]; then
-        guest_invocation+=' --cursor-image'
-    fi
-elif [ "$MODE" = hbb-common-fs ]; then
-    guest_invocation+=" --hbb-common-fs /mnt/rustdesk-verifier-inputs/source.tar $RUST_TEST_SOURCE_COMMIT $RUST_TEST_SOURCE_TREE $RUST_TEST_SOURCE_ARCHIVE_SHA256"
-    if [ "$HBB_LOGIND_NATIVE" -eq 1 ]; then
-        guest_invocation+=' --native-logind'
-    elif [ "$HBB_FUSE_READ_TESTS" -eq 1 ]; then
-        guest_invocation+=' --fuse-reads'
-    elif [ "$HBB_SEND_DIGEST_TESTS" -eq 1 ]; then
-        guest_invocation+=' --send-digest'
-    elif [ "$RUST_TEST_PROFILE" = file-send-log ]; then
-        guest_invocation+=' --file-send-log'
-    elif [ "$RUST_TEST_PROFILE" = file-metadata ]; then
-        guest_invocation+=' --file-metadata'
-    elif [ "$RUST_TEST_PROFILE" = writer-retirement ]; then
-        guest_invocation+=' --writer-retirement'
-    elif [ "$RUST_TEST_PROFILE" = version-number ]; then
-        guest_invocation+=' --version-number'
-    elif [ "$RUST_TEST_PROFILE" = nfc-conformance ]; then
-        guest_invocation+=' --nfc-conformance'
-    elif [ "$RUST_TEST_PROFILE" = prs-derivation ]; then
-        guest_invocation+=' --prs-derivation'
-    elif [ "$RUST_TEST_PROFILE" = compression ]; then
-        guest_invocation+=' --compression'
-    elif [ "$RUST_TEST_PROFILE" = file-logging ]; then
-        guest_invocation+=' --file-logging'
-    elif [ "$RUST_TEST_PROFILE" = protobuf-parser ]; then
-        guest_invocation+=' --protobuf-parser'
-    elif [ "$RUST_TEST_PROFILE" = tcp-key-transition ]; then
-        guest_invocation+=' --tcp-key-transition'
-    elif [ "$RUST_TEST_PROFILE" = config-options ]; then
-        guest_invocation+=' --config-options'
-        if [ "$HBB_CONFIG_NATIVE" -eq 1 ]; then
-            guest_invocation+=' --native-service-config'
-        fi
-    fi
-elif [ "$MODE" = cpace-recovery-tests ]; then
-    guest_invocation+=" --cpace-recovery-tests /mnt/rustdesk-verifier-inputs/source.tar $RUST_TEST_SOURCE_COMMIT $RUST_TEST_SOURCE_TREE $RUST_TEST_SOURCE_ARCHIVE_SHA256"
-elif [ "$MODE" = linux-pa-authority-tests ]; then
-    guest_invocation+=" --linux-pa-authority-tests /mnt/rustdesk-verifier-inputs/source.tar $RUST_TEST_SOURCE_COMMIT $RUST_TEST_SOURCE_TREE $RUST_TEST_SOURCE_ARCHIVE_SHA256"
-    if [ "$LINUX_PA_PLAYBACK" -eq 1 ]; then
-        guest_invocation+=' --playback'
-    fi
-elif [ "$MODE" = linux-service-uid-tests ]; then
-    guest_invocation+=" --linux-service-uid-tests /mnt/rustdesk-verifier-inputs/source.tar $RUST_TEST_SOURCE_COMMIT $RUST_TEST_SOURCE_TREE $RUST_TEST_SOURCE_ARCHIVE_SHA256"
-elif [ "$MODE" = linux-ipc-parent-tests ]; then
-    guest_invocation+=" --linux-ipc-parent-tests /mnt/rustdesk-verifier-inputs/source.tar $RUST_TEST_SOURCE_COMMIT $RUST_TEST_SOURCE_TREE $RUST_TEST_SOURCE_ARCHIVE_SHA256"
-elif [ "$MODE" = linux-systemd-notification-tests ]; then
-    guest_invocation+=" --linux-systemd-notification-tests /mnt/rustdesk-verifier-inputs/source.tar $RUST_TEST_SOURCE_COMMIT $RUST_TEST_SOURCE_TREE $RUST_TEST_SOURCE_ARCHIVE_SHA256"
-elif [ "$MODE" = android-rust-lifecycle-tests ]; then
-    guest_invocation+=" --android-rust-lifecycle-tests /mnt/rustdesk-verifier-inputs/source.tar $RUST_TEST_SOURCE_COMMIT $RUST_TEST_SOURCE_TREE $RUST_TEST_SOURCE_ARCHIVE_SHA256"
-    if [ "${#NAMED_TEST_ARGUMENTS[@]}" -ne 0 ]; then
-        guest_invocation+=" --named-tests ${NAMED_TEST_ARGUMENTS[*]}"
-    elif [ "$RUST_TEST_PROFILE" != integration ]; then
-        guest_invocation+=" --$RUST_TEST_PROFILE"
-    fi
-elif [ "$MODE" = android-rust-target-check ]; then
-    guest_invocation+=" --android-rust-target-check /mnt/rustdesk-verifier-inputs/source.tar $RUST_TEST_SOURCE_COMMIT $RUST_TEST_SOURCE_TREE $RUST_TEST_SOURCE_ARCHIVE_SHA256"
+elif [ "$MODE" = rust-tests ]; then
+    guest_invocation+=" --rust-tests /mnt/rustdesk-verifier-inputs/source.tar $RUST_TEST_SOURCE_COMMIT $RUST_TEST_SOURCE_TREE $RUST_TEST_SOURCE_ARCHIVE_SHA256 ${RUST_TEST_COMMAND[*]}"
 elif [ "$MODE" = apple-conform ]; then
     guest_invocation+=" --apple-conform /mnt/rustdesk-verifier-inputs/source.tar $APPLE_SOURCE_COMMIT $APPLE_SOURCE_TREE $APPLE_SOURCE_ARCHIVE_SHA256"
     if [ "$APPLE_CURSOR_ONLY" -eq 1 ]; then
@@ -5738,22 +3791,7 @@ if [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engin
     /usr/bin/comm -13 "$LISTENERS_BEFORE" "$LISTENERS_DURING" >"$NEW_DURING"
     report_listener_delta during "$NEW_DURING"
 fi
-if [ "$MODE" = hbb-common-fs ] || [ "$MODE" = cpace-recovery-tests ] \
-   || [ "$MODE" = linux-pa-authority-tests ] \
-   || [ "$MODE" = linux-service-uid-tests ] \
-   || [ "$MODE" = linux-systemd-notification-tests ] || [ "$MODE" = linux-ipc-parent-tests ] \
-   || [ "$MODE" = android-rust-lifecycle-tests ] \
-   || [ "$MODE" = android-rust-target-check ] \
-   || [ "$MODE" = apple-conform ] \
-   || [ "$MODE" = flutter-model-tests ] \
-   || [ "$MODE" = android-owner-tests ] \
-   || [ "$MODE" = android-peer-build ] \
-   || [ "$MODE" = cm-file-replay ] \
-   || [ "$MODE" = android-emulator-boot ] \
-   || [ "$MODE" = android-emulator-app ] \
-   || [ "$MODE" = android-emulator-runtime ] \
-   || [ "$MODE" = flutter-peer-presentation ] \
-   || [ "$MODE" = rust-audit ]; then
+if [ "$MODE" = rust-tests ] || [ "$MODE" = apple-conform ] || [ "$MODE" = flutter-model-tests ] || [ "$MODE" = android-owner-tests ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ] || [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-app ] || [ "$MODE" = android-emulator-runtime ] || [ "$MODE" = flutter-peer-presentation ] || [ "$MODE" = rust-audit ]; then
     start_virtiofsd sealed-input "$SEALED_INPUT_ROOT" \
         "$(/usr/bin/stat -c '%d:%i' -- "$SEALED_INPUT_ROOT")" \
         "$VIRTIOFS_SOCKET" "$VIRTIOFSD_LOG"
@@ -5823,7 +3861,7 @@ if [ "$MODE" = hbb-common-fs ] || [ "$MODE" = cpace-recovery-tests ] \
     /usr/bin/comm -13 "$LISTENERS_BEFORE" "$LISTENERS_DURING" >"$NEW_DURING"
     report_listener_delta during "$NEW_DURING"
 fi
-if [ "$MODE" = android-emulator-runtime ] || [ "$MODE" = android-runtime-log-tests ]; then
+if [ "$MODE" = android-emulator-runtime ]; then
     start_virtiofsd bounded-result "$ANDROID_FAILURE_ROOT" \
         "$(/usr/bin/stat -c '%d:%i' -- "$ANDROID_FAILURE_ROOT")" \
         "$ANDROID_FAILURE_VIRTIOFS_SOCKET" "$ANDROID_FAILURE_VIRTIOFSD_LOG"
@@ -6047,10 +4085,6 @@ fi
 # Every run reads these files.
 [ "$(/usr/bin/sha512sum "$BASE")" = "$base_before" ] \
     || fail 'read-only Debian base changed'
-if [ "$BASE_READONLY_TEST" -eq 1 ]; then
-    [ "$(/usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' -- "$INPUT_ROOT/$IMAGE_NAME"):$(/usr/bin/sha512sum "$INPUT_ROOT/$IMAGE_NAME")" = "$canonical_base_before" ] \
-        || fail 'read-only base test changed the shared base'
-fi
 [ "$(/usr/bin/sha256sum "$DOCKER_BUNDLE")" = "$docker_before" ] \
     || fail 'read-only Docker bundle changed'
 [ "$(/usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' -- "$GIT_PACKAGE"):$(/usr/bin/sha256sum "$GIT_PACKAGE")" = \

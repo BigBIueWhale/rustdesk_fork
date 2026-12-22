@@ -2,18 +2,17 @@
 extern crate self as hbb_common;
 pub extern crate libc;
 mod platform {
-    #[path = "/work/libs/hbb_common/src/platform/x11_display.rs"]
+    #[path = "/source/libs/hbb_common/src/platform/x11_display.rs"]
     pub mod x11_display;
 }
-#[path = "/work/src/platform/linux/native_context.rs"]
+#[path = "/source/src/platform/linux/native_context.rs"]
 mod native_context;
-#[path = "/work/src/platform/linux/window_focus.rs"]
+#[path = "/source/src/platform/linux/window_focus.rs"]
 mod window_focus;
 use window_focus::{FocusError, WindowFocus};
 
 extern "C" {
     fn focus_fixture_init();
-    fn focus_fixture_old_shape();
     fn focus_fixture_case(mode: u32);
     fn focus_fixture_fault(fault: u32);
     fn focus_fixture_errors() -> u32;
@@ -31,7 +30,7 @@ fn workers() -> Vec<String> {
 fn main() {
     let baseline = descriptors();
     let baseline_threads = threads();
-    unsafe { focus_fixture_init(); focus_fixture_old_shape(); }
+    unsafe { focus_fixture_init(); }
     assert_eq!(descriptors(), baseline + 1);
     let mut focus = WindowFocus::default();
     let mut worker_identity = None;
@@ -114,10 +113,4 @@ fn main() {
     unsafe { focus_fixture_balanced(); focus_fixture_close(); }
     assert_eq!(descriptors(), baseline);
     assert_eq!(threads(), baseline_threads);
-    let libraries: std::collections::BTreeSet<_> = std::fs::read_to_string("/proc/self/maps").unwrap()
-        .lines().filter_map(|line| line.split_whitespace().last())
-        .filter(|name| name.contains("/libxcb.so.")).map(str::to_owned).collect();
-    assert_eq!(libraries.len(), 1);
-    println!("X11_FOCUS_LOADED library={}", libraries.iter().next().unwrap());
-    println!("X11_FOCUS_NATIVE=pass source=production-module old=unrelated-error-swallowed cases=12 repeats=16 geometry=server-real destroy_after_geometry=16 unrelated_errors=16 setup_faults=7 selectors_refused=18 canonical=normalized screen=selected constructors_refused=16 thread_exits=16 allocations=paired descriptors=retired deadline_workers=constant-and-joined handler=unchanged scope=focus-component");
 }

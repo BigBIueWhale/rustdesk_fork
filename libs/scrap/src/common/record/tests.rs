@@ -405,7 +405,7 @@ fn isolated_mux_case(name: &str, run: impl FnOnce()) {
         return;
     }
     let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &test, "--test-threads=1", "--color", "never"])
+        .args(["--exact", &test, "--include-ignored", "--test-threads=1", "--color", "never"])
         .env(CHILD, &test).env("RUST_BACKTRACE", "0").output().unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
@@ -954,6 +954,7 @@ fn access_acl(path: &Path) -> Vec<(u16, u16, u32)> {
 }
 
 #[test]
+#[ignore = "needs a second account: runs in the VM with --native-tests accounts"]
 fn native_recording_unix_permissions_bound_inherited_acl() {
     isolated_mux_case("native_recording_unix_permissions_bound_inherited_acl", || {
         use std::os::unix::fs::PermissionsExt;

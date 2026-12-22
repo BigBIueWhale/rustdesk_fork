@@ -3,6 +3,7 @@ use enigo::{Enigo, ModifierKey, NumLockState, KeyboardControllable, MouseButton,
 use hbb_common::{libc, x11::xlib::*};
 use std::{ptr, thread, time::{Duration, Instant}};
 
+#[link(name = "X11")]
 #[link(name = "Xtst")]
 extern "C" {
     fn XTestFakeKeyEvent(display: *mut Display, keycode: u32, down: i32, delay: libc::c_ulong) -> i32;
@@ -87,7 +88,6 @@ unsafe fn character_shortcuts(enigo: &mut Enigo, display: *mut Display, window: 
 }
 
 fn main() {
-    assert_eq!(unsafe { libc::geteuid() }, 4000);
     let scenario = std::env::args().nth(1).unwrap();
     let baseline = descriptors();
     let display = DisplayOwner(unsafe { XOpenDisplay(ptr::null()) });
@@ -109,7 +109,6 @@ fn main() {
         }
         drop(display);
         assert_eq!(descriptors(), baseline);
-        println!("XDO_ENIGO_COMPONENT=pass scenario={scenario} attempts=8 text=unavailable mouse=unavailable descriptors=retired");
         return;
     }
     unsafe {
@@ -225,10 +224,4 @@ fn main() {
     drop(display);
     assert_eq!(descriptors(), baseline);
     assert_eq!(std::fs::read_dir("/proc/self/task").unwrap().count(), 1);
-    if scenario == "complete" {
-        println!("XDO_ENIGO_SHORTCUTS=pass contexts=8 chords=4 control_sides=both shift=both native_text=ctrl_a native_pairs=32 held_keys=preserved released=confirmed");
-        println!("XDO_ENIGO_STATE=pass contexts=8 modifiers=8 locks=2 exact_sides=distinct family=union state=server-observed source=complete-linux-crate");
-    }
-    println!("XDO_ENIGO_COMPONENT=pass scenario={scenario} attempts=8 text={} pointer=actual descriptors=retired",
-             if scenario == "complete" { "delivered" } else { "native-modifier-error" });
 }

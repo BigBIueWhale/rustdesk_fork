@@ -9,7 +9,10 @@ use crate::{ClipboardData, ClipboardFormat};
 use std::{
 	collections::VecDeque,
 	io::{self, Read, Write},
-	os::unix::net::{UnixListener, UnixStream},
+	os::{
+		linux::net::SocketAddrExt,
+		unix::net::{SocketAddr, UnixListener, UnixStream},
+	},
 	sync::{Arc, Mutex},
 	thread,
 	time::{Duration, Instant},
@@ -243,8 +246,10 @@ impl Connection {
 
 #[test]
 fn a_hostile_owner_spoils_only_its_own_items() {
-	let path = std::env::temp_dir().join(format!("arboard-x11-{}", std::process::id()));
-	let listener = UnixListener::bind(&path).unwrap();
+	// The library tries this abstract socket of a display before the one in the file system.
+	let display = 50_000 + std::process::id() % 5_000;
+	let address = SocketAddr::from_abstract_name(format!("/tmp/.X11-unix/X{display}")).unwrap();
+	let listener = UnixListener::bind_addr(&address).unwrap();
 	thread::spawn(move || {
 		let atoms = Arc::new(Mutex::new(Vec::new()));
 		for (stream, id) in listener.incoming().zip(1..) {
@@ -260,7 +265,7 @@ fn a_hostile_owner_spoils_only_its_own_items() {
 		}
 	});
 	// The only test of this crate's test list that connects to a display.
-	std::env::set_var("DISPLAY", &path);
+	std::env::set_var("DISPLAY", format!(":{display}"));
 	let clipboard = Clipboard::new().unwrap();
 	let formats = [
 		ClipboardFormat::Text,
@@ -274,7 +279,6 @@ fn a_hostile_owner_spoils_only_its_own_items() {
 	let items = clipboard.get_formats(&formats, LinuxClipboardKind::Clipboard);
 	let elapsed = started.elapsed();
 	drop(clipboard);
-	std::fs::remove_file(&path).unwrap();
 
 	let items = items.unwrap();
 	assert_eq!(items.len(), formats.len());

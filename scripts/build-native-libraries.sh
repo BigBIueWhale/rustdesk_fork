@@ -53,7 +53,8 @@ logged() { # A build prints a lot, so show it only when it fails.
 if [ "$triplet" = x64-windows-static ]; then
     unset LINK # linker options such as /Brepro: bash would turn them into a path, and nothing is linked here
     vs=$(cygpath -u "$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -products '*' -latest -property installationPath)")
-    build() { logged "$vs/MSBuild/Current/Bin/MSBuild.exe" "$1" -p:Configuration="$2" -p:Platform=x64 -p:PlatformToolset=v143 -p:WindowsTargetPlatformVersion=10.0 -m -nologo; }
+    # Rust cannot read the symbols of objects that Microsoft's linker is to optimize (/GL).
+    build() { logged "$vs/MSBuild/Current/Bin/MSBuild.exe" "$1" -p:Configuration="$2" -p:Platform=x64 -p:PlatformToolset=v143 -p:WindowsTargetPlatformVersion=10.0 -p:WholeProgramOptimization=false -m -nologo; }
 
     unpack libsodium "$inputs/vcpkg-distfiles/libsodium-1.0.22.tar.gz" 1
     build builds/msvc/vs2022/libsodium/libsodium.vcxproj ReleaseLIB

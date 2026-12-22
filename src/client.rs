@@ -545,6 +545,7 @@ impl Client {
         }
 
         let ticket = LocalConfig::get_ticket(&id);
+        let is_proved = lch.read().unwrap().proved_prs == derived_prs;
         let prs = &derived_prs;
         let session = &lch;
         let key = |mut stream| async move {
@@ -554,17 +555,30 @@ impl Client {
         let keyed = match again {
             Some(last) => network_return::find(peer, prs, last, key).await,
             None => {
-                let stream = connect_tcp_local(peer, None, CONNECT_TIMEOUT)
-                    .await
-                    .context(Unreachable)?;
-                let (stream, keyed) = key(stream).await;
-                keyed.map(|ticket| (stream, ticket))
+                let mut refusals = network_return::Refusals::default();
+                loop {
+                    let stream = connect_tcp_local(peer, None, CONNECT_TIMEOUT)
+                        .await
+                        .context(Unreachable)?;
+                    let (stream, keyed) = key(stream).await;
+                    match keyed {
+                        Err(error)
+                            if is_proved
+                                && network_return::is_refusal(error)
+                                && !refusals.add(error) =>
+                        {
+                            hbb_common::sleep(network_return::BETWEEN_REFUSALS.as_secs_f32()).await;
+                        }
+                        keyed => break keyed.map(|ticket| (stream, ticket)),
+                    }
+                }
             }
         };
         if matches!(keyed, Err(WRONG)) {
             lch.write().unwrap().refused_prs = derived_prs.clone();
         }
         let (stream, ticket) = keyed?;
+        lch.write().unwrap().proved_prs = derived_prs.clone();
         if let Some(next) = ticket {
             if let Err(error) = LocalConfig::set_ticket(&id, Some(next)) {
                 log::warn!("The next connection will be one of a stranger until it is keyed: {error}");
@@ -1631,6 +1645,8 @@ pub struct LoginConfigHandler {
     /// of its address. The saved one stays on the disk, because anybody on the way can forge such an
     /// answer, and a good password may be stored nowhere else.
     pub(crate) refused_prs: String,
+    /// The one with which this session has reached the computer.
+    proved_prs: String,
     pub(crate) lost_proofs: LostProofs,
     pub remember: bool,
     config: PeerConfig,

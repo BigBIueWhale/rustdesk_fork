@@ -8842,6 +8842,7 @@ impl Connection {
         use hbb_common::tcp::moving::TUNNEL_MESSAGE;
         if let Some(forward) = self.port_forward_socket.take() {
             log::info!("Running port forwarding loop");
+            let program = hbb_common::tcp::ProgramEnd::of(forward.get_ref())?;
             let (writer, mut reader) = forward.split();
             let mut local_writer = Some(writer);
             let mut local_read_closed = false;
@@ -8866,6 +8867,7 @@ impl Connection {
                     if is_ending {
                         stream.tcp().say_end();
                         if signals.is_delivered() && !stream.is_lost() {
+                            program.is_whole();
                             stream.flush_writer().await?;
                             bail!("Forward reset by the peer");
                         }
@@ -8916,6 +8918,7 @@ impl Connection {
                                     Ok::<_, hbb_common::anyhow::Error>(writer)
                                 }));
                             } else {
+                                program.is_whole();
                                 bail!("Stream reset by the peer");
                             }
                         },

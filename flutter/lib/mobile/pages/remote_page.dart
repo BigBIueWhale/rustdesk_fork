@@ -202,6 +202,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       _resumePresentation();
       trySyncClipboard();
     } else {
+      if (state == AppLifecycleState.inactive) {
+        bind.sessionAskForPhoneClip(sessionId: sessionId);
+      }
       _suspendPresentation(stopFrames: state != AppLifecycleState.inactive);
     }
   }

@@ -368,6 +368,25 @@ void main() {
     } finally { model.close(); }
   });
 
+  test('a drag goes on below a bar that lies over the picture', () {
+    final model = _CoordinateInput(_CoordinateOwner(kPeerPlatformAndroid));
+    (String, String) last() =>
+        (model.messages.last['x'] as String, model.messages.last['y'] as String);
+    const inPicture = Offset(30, 70);
+    try {
+      model.move(1, position: const Offset(60, 80));
+      model.move(1, position: inPicture);
+      final position = last();
+      model.tryMoveEdgeOnExit(inPicture);
+      expect(last(), position, reason: 'the drag jumped');
+      model.tryMoveEdgeOnExit(const Offset(-40, 70));
+      expect(last().$1, '0', reason: 'a drag out of the picture ends at its edge');
+      model.up();
+      model.tryMoveEdgeOnExit(inPicture);
+      expect(last(), isNot(position), reason: 'without a button the pointer goes to the edge');
+    } finally { model.close(); }
+  });
+
   for (final release in ['up', 'cancel', 'partial', 'hover', 'after-timeout']) {
     test('physical mouse local takeover preserves $release release', () {
       final clock = _MouseControlClock();

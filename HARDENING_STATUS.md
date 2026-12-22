@@ -658,7 +658,6 @@ app over a dangerous button, and twenty crashes of the entry in a row.
 - When the screen got dim and bright again twice within five minutes, Android itself keeps it on for up to ten minutes, also
   after the session. (seen on 14, and read)
 - Not tried yet: a consent that is used only hours later, and crashes on another version than Android 14.
-- A call from an app in the background records silence, because the service lacks the type `microphone`.
 - The service holds the processor awake all the time, also without a connection.
 - An app with hostile controls can hold the main thread for about 12 seconds for one key on Android 11 and 12.
 - The app counts a touch that another program makes, such as Android's service for remote control, as two fingers

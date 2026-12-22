@@ -1568,13 +1568,15 @@ class MainService : Service() {
             description = "RustDesk Service Channel"
         }
         channel.lightColor = Color.BLUE
-        channel.lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         notificationManager.createNotificationChannel(channel)
         notificationBuilder = NotificationCompat.Builder(this, notificationChannel)
             .setSmallIcon(R.mipmap.ic_stat_logo)
             .setDefaults(Notification.DEFAULT_ALL)
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
+            // While the screen is shared, Android 15 and later hide a private one, and a tap on it does
+            // nothing. Then nobody could answer a call from it. There is no secret in it.
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(openApp())
             .setColor(ContextCompat.getColor(this, R.color.primary))
     }

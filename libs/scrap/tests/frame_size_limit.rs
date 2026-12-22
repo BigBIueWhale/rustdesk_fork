@@ -212,7 +212,7 @@ fn a_frame_of_a_forbidden_size_is_refused_before_it_is_allocated() {
         let mut decoder = decoder(codec);
         assert_decodes(&mut decoder, &small, 1024, 1024);
         let error = without_memory(|| decoder.decode(&large).err()).expect("this picture was decoded without memory for it");
-        assert!(error.to_string().contains("VPX_CODEC_MEM_ERROR"), "{:?}: {}", codec, error);
+        assert!(matches!(error, Error::NoMemory { .. }), "{:?}: {}", codec, error);
         assert_decodes(&mut decoder, &small, 1024, 1024);
         assert_decodes(&mut decoder, &large, 8192, 5120);
     }

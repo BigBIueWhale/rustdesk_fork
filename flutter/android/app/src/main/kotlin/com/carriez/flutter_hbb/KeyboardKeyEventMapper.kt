@@ -37,7 +37,18 @@ object KeyEventConverter {
             action = KeyEvent.ACTION_UP
         }
 
-        return KeyEvent(0, 0, action, chrValue, 0, modifiers)
+        // Apps ask for Ctrl or Shift, whichever of the two keys is held.
+        return KeyEvent(0, 0, action, chrValue, 0, KeyEvent.normalizeMetaState(modifiers))
+    }
+
+    /** Whether a key is held with which a letter does something instead of being typed. */
+    fun isShortcut(keyEventProto: hbb.MessageOuterClass.KeyEvent): Boolean {
+        val held = keyEventProto.getModifiersList()
+        // Ctrl and Alt together are AltGr on a Windows keyboard, and that types characters like @.
+        return held.any {
+            it == ControlKey.Control || it == ControlKey.RControl ||
+                it == ControlKey.Meta || it == ControlKey.RWin
+        } && held.none { it == ControlKey.Alt || it == ControlKey.RAlt }
     }
 
     private fun convertModifier(controlKey: hbb.MessageOuterClass.ControlKey): Int {
@@ -60,10 +71,8 @@ object KeyEventConverter {
     private fun convertUnicodeToKeyCode(unicode: Int): Int {
         val charMap = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
         val events = charMap.getEvents(charArrayOf(unicode.toChar()))
-        if (events != null && events.size > 0) {
-            return events[0].keyCode
-        }
-        return 0
+        // For a capital letter the first event is that of Shift.
+        return events?.firstOrNull { !KeyEvent.isModifierKey(it.keyCode) }?.keyCode ?: 0
     }
 
     private fun convertControlKeyToKeyCode(controlKey: hbb.MessageOuterClass.ControlKey): Int {

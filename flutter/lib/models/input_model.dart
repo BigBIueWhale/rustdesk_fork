@@ -2255,7 +2255,9 @@ class InputModel {
     x += rect.left;
     y += rect.top;
 
-    if (onExit) {
+    // A bar of the viewer can lie over the picture. A drag goes on below it.
+    final isCovered = _lastButtons != 0 && rect.contains(Offset(x, y));
+    if (onExit && !isCovered) {
       final pos = setNearestEdge(x, y, rect);
       x = pos.dx;
       y = pos.dy;

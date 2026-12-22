@@ -10,11 +10,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(any(target_os = "android", test))]
 mod android_clip;
 #[cfg(target_os = "android")]
+pub(crate) mod android_host;
+#[cfg(target_os = "android")]
 pub(crate) mod android_viewer;
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod clipboard_session;
 pub(crate) mod gate;
 pub(crate) mod limits;
+#[cfg(any(target_os = "android", test))]
+mod phone_clip;
 #[cfg(any(target_os = "android", test))]
 mod viewer_clip;
 pub(crate) mod wire;
@@ -1496,9 +1500,19 @@ pub fn handle_msg_multi_clipboards(mcb: MultiClipboards) {
     }
 }
 
+/// The clock with which Android records when a clip was copied.
+#[cfg(target_os = "android")]
+fn clock_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|time| i64::try_from(time.as_millis()).ok())
+        .unwrap_or(0)
+}
+
 /// The message that carries a clip of this phone to a peer.
 #[cfg(target_os = "android")]
-fn android_clip_message(mut clipboards: MultiClipboards) -> Option<Message> {
+pub(crate) fn android_clip_message(mut clipboards: MultiClipboards) -> Option<Message> {
     let mut msg = Message::new();
     for c in &mut clipboards.clipboards {
         let compressed = match hbb_common::compress::compress(&c.content) {

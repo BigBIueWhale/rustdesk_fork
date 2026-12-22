@@ -1680,17 +1680,23 @@ fn restore_windows_service_configuration(last_error: &mut Option<String>) {
 }
 
 /// Hands the request channel to the password listener once one exists. Until then the service keeps
-/// it, so that the next attempt can use it.
+/// it, so that the next attempt can use it. Before somebody logs on, there is none.
 fn bind_service_password_listener(
     requests: &mut Option<mpsc::Sender<WindowsServiceOwnedPasswordRequest>>,
+    last_error: &mut Option<String>,
 ) -> Option<WindowsSensitivePasswordListener> {
     match start_windows_service_owned_password_listener(requests.as_ref()?.clone()) {
         Ok(listener) => {
             requests.take();
+            *last_error = None;
             Some(listener)
         }
         Err(err) => {
-            log::error!("Service password changes are unavailable for now: {err}");
+            let error = Some(err.to_string());
+            if error != *last_error {
+                log::error!("Service password changes are unavailable for now: {err}");
+                *last_error = error;
+            }
             None
         }
     }
@@ -2848,7 +2854,9 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
     let mut sas_incoming = ipc::new_listener(ipc::WINDOWS_SERVICE_SAS_IPC_POSTFIX)
         .await
         .ok();
-    let mut password_listener = bind_service_password_listener(&mut unclaimed_password_requests);
+    let mut password_listener_error = None;
+    let mut password_listener =
+        bind_service_password_listener(&mut unclaimed_password_requests, &mut password_listener_error);
     let mut next_upkeep = Instant::now() + WINDOWS_SERVICE_UPKEEP_INTERVAL;
     let mut next_password_search = Instant::now() + WINDOWS_SERVICE_PASSWORD_SEARCH_INTERVAL;
     let mut upkeep_error = None;
@@ -3050,7 +3058,7 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                     }
                     if password_listener.is_none() {
                         password_listener =
-                            bind_service_password_listener(&mut unclaimed_password_requests);
+                            bind_service_password_listener(&mut unclaimed_password_requests, &mut password_listener_error);
                     }
                     if !restarts_are_ensured {
                         restarts_are_ensured = ensure_restarts();

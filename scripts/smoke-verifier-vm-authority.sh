@@ -42,7 +42,7 @@ readonly MAIN_CHECKOUT="${GIT_COMMON_ROOT%/.git}"
     && [ "$(/usr/bin/stat -c '%u' -- "$MAIN_CHECKOUT")" = "$HOST_UID" ] \
     || { echo 'verifier-VM authority smoke: the main checkout is ambiguous' >&2; exit 1; }
 
-MODE=authority-smoke
+MODE=
 BASE_READONLY_TEST=0
 FLUTTER_TEST_PROFILE=models
 RUST_TEST_PROFILE=integration
@@ -132,11 +132,6 @@ case "$#:${1:-}" in
             || { echo 'base read-only test input/run overrides are forbidden' >&2; exit 2; }
         BASE_READONLY_TEST=1
         MODE=ledger-token-count
-        ;;
-    0:)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
-            && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'verifier-VM input/run overrides are lifecycle-internal' >&2; exit 2; }
         ;;
     1:--hbb-common-fs|1:--linux-logind-tests|1:--linux-fuse-read-tests|1:--file-send-digest-tests|1:--file-send-log-tests|1:--file-metadata-tests|1:--writer-retirement-tests|1:--version-number-tests|1:--nfc-conformance-tests|1:--prs-derivation-tests|1:--guess-limiter-tests|1:--config-options-tests|1:--compression-tests|1:--file-logging-tests|1:--protobuf-parser-tests|1:--tcp-key-transition-tests)
         [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] \
@@ -4173,7 +4168,7 @@ readonly ANDROID_EMULATOR_OBSERVER_DEPENDENCIES_SHA256
     && [ -x "$CAPTURE_HELPER" ] && [ -x "$CLEANUP_HELPER" ] \
     || fail 'verifier-VM scripts must be executable'
 [ -x "$BOOT_DERIVER" ] || fail 'verifier-VM boot deriver must be executable'
-[ "$MODE" = authority-smoke ] || [ "$MODE" = debian-systemd-lifecycle ] \
+[ "$MODE" = debian-systemd-lifecycle ] \
     || [ -x "$VIRTIOFSD_LAUNCHER" ] \
     || fail 'sealed-input virtiofsd launcher must be executable'
 [ "$VM_WRITES_INPUTS" -eq 1 ] || [ "$base_derivation_root" != "$INPUT_ROOT" ] || [ -d "$BOOT_ROOT" ] \

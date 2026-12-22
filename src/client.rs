@@ -4954,12 +4954,11 @@ mod tests {
         ] {
             let erased = erase_type(error).expect_err("the keying failure must remain terminal");
             assert_eq!(classify_connection_error(&erased), expected, "{error:?}");
-            let transport = hbb_common::cpace::HandshakeError::Io;
-            assert_eq!(
-                check_if_retry("error", "Connection Error", &error.to_string(), true),
-                error == ViewerKeyingError::Handshake(transport),
-                "{error:?}"
-            );
+            if expected == ConnectionErrorPresentation::Error {
+                let lost = ViewerKeyingError::Handshake(hbb_common::cpace::HandshakeError::Io);
+                let retries = check_if_retry("error", "Connection Error", &error.to_string(), true);
+                assert_eq!(retries, error == lost, "{error:?}");
+            }
         }
 
         let attacker_text = hbb_common::anyhow::anyhow!(

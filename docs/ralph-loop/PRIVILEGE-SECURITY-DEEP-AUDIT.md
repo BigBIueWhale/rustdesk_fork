@@ -154885,7 +154885,7 @@ reasons that hold: capture, the reason to leave a phone unattended, cannot come 
 process that a hostile input ended would offer the same input again. A third holds only without the battery
 exemption: the restarted service may then not call `startForeground` on Android 12 and later and would crash again
 (`ActiveServices.java:2282-2297`). The cost is that after any crash only a person or a reboot restores
-access, and nobody is told. `HARDENING_STATUS.md` records that as open, with a proposal.
+access. The entry on the notice below says how a person learns of it.
 
 **Limits.** Any app can still bring RustDesk to the front or show the confirmation for a link; it cannot answer
 it. Nothing here was compiled or run on a device. `HARDENING_STATUS.md` lists the emulator checks.
@@ -154927,6 +154927,189 @@ permission to "ask" every time, until it is granted. A permission withdrawn in t
 refused for good (`AppPermissionViewModel.kt:800`), so the dialog appears again.
 
 **Limits.** Reasoning over the code and AOSP only. Nothing was compiled or run on a device.
+
+## 2026-12-22 — Android consent and injected input (R-S14, R-S11ei)
+
+**Defect (confirmed).** `startCapture` opens the capture prompt when a Remote session starts without a projection.
+A service with a bound accessibility service may do that from the background, and `rustPointerInput` asked only for
+a Remote session. The peer could therefore tap "Start now", blind but at a predictable place. The dialog sets
+`setFilterTouchesWhenObscured` and hides foreign overlays (`MediaProjectionPermissionActivity`, AOSP 11 to 16).
+Neither concerns injected touches. `View.onFilterTouchEventForSecurity` drops those only from Android 16 on and only
+for views marked as sensitive, which this dialog's code does not do.
+
+**Rule.** Let P be a held projection, S a permission screen that the app opened, and K the lock screen.
+
+| State | Input of a peer |
+| --- | --- |
+| no P | dropped |
+| P, S, no K; a press, touch start, wheel turn or key | dropped, and the screen is closed |
+| P, S, no K; movement, or the rest of an earlier touch | dropped |
+| P, S, K | delivered; the lock screen covers S |
+| P, no S | delivered |
+
+The first version closed the screen on every event. A desktop viewer reports each movement of its pointer, so a
+person could not grant anything while one was connected. Movement presses nothing on Android, and dropping it is
+enough. A peer that keeps clicking or typing can still close every such screen. That denies a grant through the app
+but gives the peer nothing; the person can use Android's own settings or press Stop.
+
+**Why it holds.**
+
+- Every capture prompt opens without P. `start_screen_sharing` refuses with P, `requestMediaProjection` follows only
+  a missing or released projection, and `PermissionRequestTransparentActivity` closes itself if P exists. A
+  second prompt from before P is closed when the projection is installed.
+- P is the field `mediaProjection`, read and written under the monitor of the service, as is the input call. A
+  configuration change restarts the capture pipeline but not P, so it does not interrupt a peer.
+- S is set before the system screen starts and ends when its result arrives or `MainActivity` resumes with no
+  request open. If the Activity was destroyed below the screen, S stays set until it resumes again.
+- Input that was admitted earlier is ended before P falls and before S opens: queued keys and wheel gestures,
+  delayed long presses and a continuing touch (`retireServiceGeneration`). A gesture that Android already runs
+  belongs to the window that received its start.
+- `closePermissionScreen` opens `MainActivity`, which is `singleTask`, so Android closes everything above it. The
+  bound accessibility service exempts that start from the background rule, and without it there is no input.
+- A dropped event returns success, because a refusal ends the connection. The rest of a touch whose start was
+  dropped is dropped as well; `InputService` would refuse it.
+
+Considered and rejected: blocking all input until a permission screen returns, which would lock a peer out for as
+long as somebody left that screen open, and refusing to open one during a session, which needs a second rule for
+screens that are already open.
+
+**Not covered.** A peer with P has the full control that R-S16 grants and can open Android's settings itself. A
+dialog of the app, such as the confirmation of a link, can be answered by it as well; that gives it nothing that it
+could not enter by hand.
+
+**Stop and a waiting start.** The start waits for permissions, dialogs and a password, and it owned the only command
+latch. A Stop in that time was dropped silently. Stop now cancels the start, which checks this after every wait,
+and closes its dialog and an open capture prompt. An answer that Android still delivers to a closed prompt is
+ignored, because it would start the service again. A prompt that the service or the page requested just before Stop
+can appear after it, when `dismissAll` has already run. It says whether it was requested for a running service, and
+closes itself if none runs any more. Comparing the exact generation would be wrong here: a start on an unhealthy
+service replaces the generation first, and the prompt that the person asked for would close itself.
+
+**Limits.** `InjectedInputGuard` has a JVM test for the table and for interrupted touches; it is queued. The rest is
+reasoning over the code and AOSP. Nothing was compiled for or run on a device.
+
+## 2026-12-22 — Android: a notice after an unexpected end of the service (R-D7a)
+
+The service is not restarted, so somebody has to learn that it is gone. `ServiceEndNotice` stores the process ID
+and the boot count when a start succeeds and clears them in `MainService.onDestroy`, which every orderly end
+passes. `MainApplication.onCreate` checks them when the main process starts, but not in `:launch`.
+
+| Mark | How the process ended | Notice |
+| --- | --- | --- |
+| absent | Stop | no |
+| this boot, app updated since | the update, whatever the record says | yes |
+| this boot | crash, ANR, low memory or any other cause | yes |
+| this boot | Force Stop, or Stop in Android's list of active apps | no |
+| earlier boot, battery exemption granted | restart of the phone | no; `BootReceiver` starts the service |
+| earlier boot, no exemption | restart of the phone | yes; nothing else would say so |
+
+**Hostile records.** Android keeps 16 exit records for all processes of a package together
+(`config_app_exit_info_history_list_size`), and any app can add records by crashing `:launch`. The query names the
+process ID, and the record must also carry the name of the main process. A record of `:launch` can therefore not
+silence the notice, and if ours was pushed out, the mark alone decides for the notice.
+
+**Updates.** Android records an update as such only since version 14; before, it can look as if a person had ended the
+process. The mark therefore also holds the package's `lastUpdateTime`, and a change counts as unexpected.
+
+**Failure.** The check runs while the process starts and catches every runtime exception. The mark is removed
+before the notice is posted, so one end causes one notice. A crash within the few milliseconds before the mark
+reaches the disk is missed.
+
+**Limits.** Reasoning over the code and AOSP 11 and 14. Nothing was compiled or run on a device.
+
+## Installer integrity, package versions and removal (2026-12-21)
+
+Scope: the Windows setup, the versions of the MSI, Debian and Android packages, and the Debian maintainer
+scripts, at `4fd83dfa`. Method: reasoning over the source and vendor documentation, plus tests of the version
+arithmetic. Nothing was built or installed.
+
+**1. Windows setup loaded `msi.dll` from its own folder (HIGH, confirmed in source).** Principal: anyone who can
+put a file beside the downloaded setup, for example a web page that triggers a download, or a process of the same
+user. `windows` 0.61.1 declares `MsiInstallProductW` with `windows_link::link!("msi.dll" ...)`, a `raw-dylib`
+import, so `msi.dll` is in the import table. It is not a KnownDLL, and Windows searches the folder of the
+application before System32. `ShellExecuteExW` with `runas` starts the same file in the same folder
+(`libs/portable/src/main.rs`, `relaunch_self_for_protected_install`), so the planted DLL runs as administrator
+before `main`. It also ran in the first, unelevated process. `6b7dcc50` introduced the import when it replaced a
+System32 `msiexec` child.
+
+The imports the source can produce, before link-time elimination:
+
+| DLL | From | KnownDLL |
+| --- | --- | --- |
+| kernel32, advapi32, shell32, ole32, oleaut32, user32, ws2_32 | setup, `windows` crates, Rust std | yes |
+| ntdll | Rust std | always mapped |
+| api-ms-win-core-winrt-* | `windows-core`, `windows-result` | API set, resolved before any folder |
+| msi | setup | no |
+| bcrypt, userenv | Rust std 1.75 | no |
+
+Correction, the same as rustup's installer uses: `/DEPENDENTLOADFLAG:0x800`, `/DELAYLOAD` for the last three, and
+`SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` as the first statement of `main`. Microsoft documents
+that the linker flag is ignored before Windows 10 1607; the delay load covers those versions. The C runtime is
+static and the Rust runtime loads none of the three before `main`. The embedded manifest makes Windows ignore a
+`.local` redirection file. The installed application was checked as well and needs no change; the ledger item
+R-S11bu lists what protects it.
+
+**2. Package versions did not change between releases (HIGH for updates, confirmed).** The MSI ProductCode was a
+UUID of `RustDesk-1.4.7.28333333`, where the fourth field is the pinned build epoch in minutes. It was the same for
+all six releases, as were `Version: 1.4.7` and versionCode 2065 (65 from `pubspec.yaml` plus Flutter's 2000 for
+arm64; an earlier entry here records 2065 from a built APK). The effect is error 1638 on Windows, a package that
+`apt` may treat as already installed on Debian, and no protection from an older signed APK on Android. The new
+scheme and its limits are in `docs/VERSIONING.md`. Three traps shaped it. Windows Installer ignores a fourth
+version field, so the release counter must be in the third. Flutter adds `ABI * 1000` to the versionCode, so that
+digit stays free. The Windows runner takes its file version from `pubspec.yaml`, and lowering the build number
+there would make Windows Installer keep the old key file, so it stays at 65.
+
+**3. Debian removal left another manager's supervisor running (MEDIUM, confirmed).** `prerm` ran
+`invoke-rc.d rustdesk stop`, and `do_stop` returns success without a pidfile. An administrator who runs the shipped
+runit or manual template then removed the package while root's supervisor kept serving remote access from the
+deleted binary. The scripts now try the lease that every supervisor holds, and refuse while it is held. Two
+neighbouring defects: a failed upgrade left the service stopped, because `postinst` ignored the `abort-*` calls, and
+an upgrade under runit left the old binary running after `dpkg` reported success.
+
+**4. Smaller points.** Setup turned 3010 into 0 and suppressed the restart prompt, so nobody learned that a restart
+was needed. It now returns 3010 and tells an interactive user. The Print button in the WiX license dialog runs
+`uica.dll` through an immediate action in the installer's client, which is elevated here; the button is gone, and with
+it the only DLL action of the user interface. Uninstalling on Windows keeps the password, like `apt remove`. This is
+now documented with the command that deletes it. A `RemoveFile` row on uninstall would also run when an upgrade
+removes the old product, and would delete the password then.
+
+### Follow-up after the independent review of the installer slice (2026-12-22)
+
+**The new MSI version could break an installation of the original RustDesk (HIGH, confirmed by reasoning).** The
+fork had the UpgradeCode and 15 component codes of the original (`uuid5(OID, "RustDesk.exe")`; `App.exe` is
+`620F0F69-...` in both, compared with the original's 1.4.7 to 1.4.9 sources). Encoded as `1.4.7007`, the fork is newer
+than the original's `1.4.8`. Windows Installer costs components before `RemoveExistingProducts`, and it does not
+install a component whose key file is already present in a higher version. So it would skip our `RustDesk.exe`
+(1.4.7.65), then remove the original's (1.4.8.66), and report success without an application or service.
+
+Microsoft says that an UpgradeCode represents a related set of products, that a component must be a new one if it is
+incompatible, and that two components may share a target only if they are never installed together. Three designs:
+
+| Design | Problem |
+| --- | --- |
+| Launch condition on the installed file version | Decides by a symptom. The original at 1.4.7 or older is still replaced silently, with shared component codes. |
+| Own UpgradeCode and own component codes | The products cannot see each other. The original's MSI of any version, and `hardened.1` to `.6`, install into our folder and service unnoticed, and we lose the refusal of those downgrades. |
+| Shared UpgradeCode, own component codes, replace only our own releases (chosen) | The original's MSI from 1.5.0 on still replaces fork releases based on 1.4.x, but as a clean removal and installation. |
+
+A fork release is recognized by its ProductCode: each one records it in the registry, and `WIX_UPGRADE_DETECTED` must
+equal that value. A stale value cannot match another product. `hardened.1` to `.6` recorded nothing, but all six
+have the same code, because the version, the pinned epoch and the formula did not change between their commits.
+The version numbers alone cannot decide this: `1.5.0-hardened.1` becomes `1.5.1`, which the original also used.
+
+**Silent installation over a self-installed release (MEDIUM, confirmed).** Only a dialog checked for it, and a
+silent installation shows none. The old `RustDesk.exe` has the same file version, so it stayed, without the DLL
+restrictions of the current one. Both checks are launch conditions now. Their properties are marked secure, because
+an interactive installation searches the registry only in the user interface sequence.
+
+**systemd could delete the lease first (MEDIUM, confirmed).** `RuntimeDirectory=rustdesk` belongs to the unit, but
+the lease in it can belong to a supervisor of another manager. If the unit keeps failing on that lease, stopping it
+deletes the folder, and the check then found no file. Opening the lease before the stop was not enough: the refused
+removal started the unit again with a new lease, and the second `apt remove` tested only that one. The unit now has
+`RuntimeDirectoryPreserve=yes`.
+
+**Side-by-side redirection (LOW, not reproduced).** The review reports that `<exe>.local` can redirect the
+Common-Controls assembly although setup has a manifest. Setup no longer names that assembly and refuses to run beside
+such a folder. Windows Installer's dialogs use the older controls as a result.
 
 ## 2026-12-22 — sessions that the host ends, the microphone, and the macOS login window
 

@@ -18,11 +18,9 @@ import android.content.Intent
 import android.content.ClipboardManager
 import android.net.Uri
 import android.os.Bundle
-import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import android.view.WindowManager
-import androidx.annotation.RequiresApi
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -120,6 +118,10 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (permissionRequest == null) {
+            // This Activity is on top of its task again, so no permission screen is above it.
+            MainService.permissionScreenClosed()
+        }
         val inputPer = InputService.isOpen
         activity.runOnUiThread {
             flutterMethodChannel?.invokeMethod(
@@ -129,9 +131,10 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun requestMediaProjection() {
+    private fun requestMediaProjection(serviceRuns: Boolean) {
         val intent = Intent(this, PermissionRequestTransparentActivity::class.java).apply {
             action = ACT_REQUEST_MEDIA_PROJECTION
+            putExtra(EXT_FOR_RUNNING_SERVICE, serviceRuns)
         }
         startActivity(intent)
     }
@@ -150,6 +153,7 @@ class MainActivity : FlutterActivity() {
             finishPermissionRequest()
             return true
         }
+        MainService.permissionScreenOpens()
         when (type) {
             Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS ->
                 requestPermissions(arrayOf(type), REQ_PERMISSION)
@@ -178,6 +182,7 @@ class MainActivity : FlutterActivity() {
     private fun finishPermissionRequest() {
         val request = permissionRequest ?: return
         permissionRequest = null
+        MainService.permissionScreenClosed()
         activityFlutterMethodChannel?.invokeMethod(
             "on_android_permission_result",
             mapOf(
@@ -310,12 +315,7 @@ class MainActivity : FlutterActivity() {
             action = ACT_ENSURE_CONTROLLED_SERVICE
         }
         return try {
-            val component = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(intent)
-            } else {
-                startService(intent)
-            }
-            if (component == null) {
+            if (startForegroundService(intent) == null) {
                 Log.e(logTag, "Android refused the explicit MainService health-check start")
                 false
             } else {
@@ -398,11 +398,13 @@ class MainActivity : FlutterActivity() {
                         result.success(false)
                         return@setMethodCallHandler
                     }
-                    requestMediaProjection()
+                    requestMediaProjection(serviceRuns = status != null)
                     result.success(true)
                 }
                 "stop_service" -> {
                     Log.d(logTag, "Stop service")
+                    // A capture prompt from before Stop must not start the service again.
+                    PermissionRequestTransparentActivity.dismissAll()
                     // The service is only ever started, never bound, so this ends it. onDestroy is
                     // MainService's sole resource-teardown owner.
                     try {
@@ -434,6 +436,7 @@ class MainActivity : FlutterActivity() {
                             result.success(requestPermission(type, id))
                         } catch (e: RuntimeException) {
                             permissionRequest = null
+                            MainService.permissionScreenClosed()
                             Log.e(logTag, "Failed to dispatch Android permission request", e)
                             result.error(
                                 "PERMISSION_REQUEST_FAILED",
@@ -471,9 +474,7 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 "stop_input" -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                        InputService.ctx?.disableSelf()
-                    }
+                    InputService.ctx?.disableSelf()
                     InputService.ctx = null
                     Companion.flutterMethodChannel?.invokeMethod(
                         "on_state_changed",
@@ -508,7 +509,7 @@ class MainActivity : FlutterActivity() {
                 GET_VALUE -> {
                     if (call.arguments is String) {
                         if (call.arguments == KEY_IS_SUPPORT_VOICE_CALL) {
-                            result.success(isSupportVoiceCall())
+                            result.success(true)
                         } else {
                             result.error("-1", "No such key", null)
                         }

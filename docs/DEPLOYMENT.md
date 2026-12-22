@@ -80,13 +80,25 @@ None of the templates searches for a child by name, argv, or process-table text.
 These files are packaged inputs for an administrator or downstream package that has already
 selected its native service manager. They are deliberately not auto-installed into OpenRC
 runlevels, runit service directories, or an administrator's manual supervisor topology by the
-Debian maintainer scripts. Only one service manager may own `rustdesk --service`; stop the
-currently selected systemd/SysV service before installing or enabling a native replacement.
+Debian maintainer scripts. Only one service manager may own `rustdesk --service`; stop and disable the
+currently selected systemd/SysV service (`systemctl disable --now rustdesk`, or `/etc/init.d/rustdesk stop` and
+`update-rc.d rustdesk disable`) before installing or enabling a native replacement.
 For OpenRC, install the template as `/etc/init.d/rustdesk`. For runit, install `run` as the
 mode-0755 `/etc/sv/rustdesk/run` file and expose that service directory through the host's
 administrator-owned runsvdir layout. For another process supervisor, use
 `rustdesk-service` as its exact foreground command and have the supervisor send `TERM` to that
 owned process for normal stop. Do not add a separate `rustdesk --server` cleanup command.
+
+The package cannot stop a supervisor that runit or your own manager runs. Stop it there before you upgrade or
+remove the package, for example with `sv stop rustdesk`, and start it again after an upgrade. While it runs,
+upgrade and removal stop with a message and leave the installed version and its service as they are. The same
+happens if a `policy-rc.d` forbids the package to stop the service. After a removal, delete the service
+definition you added as well.
+
+The package recognizes a running supervisor by the lock on `/run/rustdesk/service-supervisor.lock`. It cannot
+recognize two cases, so stop the supervisor yourself in both: releases up to `hardened.6` hold no such lock, and
+if you replaced the systemd unit without `RuntimeDirectoryPreserve=yes`, systemd deletes the file when that unit
+stops.
 
 ---
 
@@ -198,9 +210,25 @@ runs after cold A==B comparison. Deployment checks do not supply that release ev
 
 - **Updates:** authenticate each complete release set before installing its `.deb`.
   Package upgrade scripts request stop/start through the selected service manager
-  and preserve administrator-owned unit files and masks. There is no auto-updater.
+  and preserve administrator-owned unit files and masks. From `hardened.7` on, the installed
+  version starts again if an upgrade or removal fails. There is no auto-updater. A new release installs over every
+  older one, and an older release does not install over a newer one; for the version numbers and the
+  exceptions see [`VERSIONING.md`](./VERSIONING.md#package-versions).
 - **Stop/disable:** `sudo systemctl disable --now rustdesk`. The `prerm` stops/disables
-  the unit on package removal.
+  the unit on package removal, and stops the removal while a supervisor still runs under another manager.
+- **Uninstall and the host password:** removing the application does not remove the password, so a later
+  installation accepts the old one. This lets you reinstall without setting it again.
+  - Debian: `sudo apt remove rustdesk` keeps it. `sudo apt purge rustdesk` deletes it with the configuration
+    and `/run/rustdesk`.
+  - Windows: uninstalling keeps it in `%ProgramData%\RustDesk`. To delete it, uninstall first, then run
+    `Remove-Item -Recurse -Force "$env:ProgramData\RustDesk"` in PowerShell as administrator. This also
+    deletes everything else the service keeps there, such as recordings.
+  - Android: uninstalling the app deletes it.
+- **Windows versions:** 64-bit Windows 10 version 1607 or later, or Windows 11. Flutter supports nothing older,
+  and older versions ignore the option that makes setup load its libraries from System32 only.
+- **Windows setup and restarts:** `rustdesk-setup.exe` never restarts Windows. If Windows must restart to
+  finish the installation, setup says so and exits with code 3010. `--silent-install` shows nothing and only
+  returns the code: 0 is success, 3010 is success with a restart needed, and any other code is a failure.
 - **Logs:** use the selected supervisor's output and RustDesk's process-specific file
   logs described in §6.
 - **Migration:** machine-identifier wrapping is reversible storage protection, not a

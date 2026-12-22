@@ -99,9 +99,8 @@ fn run_port_cli(args: &[String]) -> i32 {
     let refused = match public_port::change(port) {
         Ok(PublicPortChange::Open) => {
             show();
-            let usual = i32::from(port) == config::DIRECT_PORT;
-            if !usual {
-                println!("Viewers need it in the address now, as in 203.0.113.7:{port}");
+            if i32::from(port) != config::DIRECT_PORT {
+                println!("Viewers need port {port} in the address now, as in 203.0.113.7:{port}");
             }
             return 0;
         }

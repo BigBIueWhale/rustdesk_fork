@@ -123,7 +123,8 @@ class _PublicPortSettingState extends State<PublicPortSetting> {
         true,
       _ => false,
     };
-    if (isSaved) await _load();
+    // After a failure, the service may be gone.
+    if (isSaved || outcome == PublicPortChange.Failed) await _load();
     if (!mounted) return;
     setState(() {
       _busy = false;
@@ -191,7 +192,8 @@ class _PublicPortSettingState extends State<PublicPortSetting> {
         ]),
         if (_busy) const LinearProgressIndicator(minHeight: 2),
         if (!_busy && _port == null)
-          Text(widget.translate('The service does not answer.')),
+          Text(widget.translate(
+              'The service does not answer. If RustDesk was updated, close this window and open it again.')),
         if (former != null)
           Text(
               '${_about('Port {} stays open too until somebody has logged in on the new one from another computer, because a firewall may block that.', former)} '

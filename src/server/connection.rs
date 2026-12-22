@@ -42,6 +42,8 @@ mod host_end;
 use host_end::{HostEndRequest, HostEndRequests, HostEndWatch};
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod host_end_tests;
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod peer_display_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod voice_call_tests;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -115,6 +117,28 @@ const INPUT_EVENT_MAX_BYTES: usize = 4 * 1024;
 const INPUT_KEY_SEQUENCE_MAX_BYTES: usize = 1024;
 const INPUT_MODIFIER_MAX_ENTRIES: usize = 16;
 const INPUT_SCROLL_MAX_DELTA: i32 = 64;
+
+/// What the display index of a peer means at this moment.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PeerDisplay {
+    Present(usize),
+    /// The host has told this peer about the display, and it is gone since. The peer could not know
+    /// that yet, so the host ignores the request. The new list of displays is on its way.
+    Vanished,
+    /// The peer never heard of such a display.
+    Invalid,
+}
+
+impl PeerDisplay {
+    /// `present` is the number of displays now, and `announced` the largest that the peer was told.
+    fn resolve(raw_display: i32, present: usize, announced: usize) -> Self {
+        match usize::try_from(raw_display) {
+            Ok(display) if display < present => Self::Present(display),
+            Ok(display) if display < announced => Self::Vanished,
+            _ => Self::Invalid,
+        }
+    }
+}
 
 fn capture_display_has_exactly_one_operation(displays: &CaptureDisplays) -> bool {
     usize::from(!displays.add.is_empty())
@@ -5304,6 +5328,8 @@ pub struct Connection {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     terminal_service_lease: Option<terminal_service::TerminalServiceLease>,
     display_control_reject_log: DisplayControlRejectLog,
+    /// The largest number of displays that the peer was told about.
+    displays_announced: usize,
 }
 
 impl ConnInner {
@@ -6806,6 +6832,7 @@ impl Connection {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             terminal_service_lease: None,
             display_control_reject_log: Default::default(),
+            displays_announced: 0,
         };
         let mailboxes = ConnectionMailboxes {
             tx_from_cm_holder,
@@ -7344,13 +7371,14 @@ impl Connection {
                                 _ => {},
                             }
                         }
-                        Some(message::Union::PeerInfo(_pi)) => {
+                        Some(message::Union::PeerInfo(pi)) => {
+                            conn.note_announced_displays(pi.displays.len());
                             if !conn.refresh_video_display(None) {
                                 conn.on_close("video service retired before refresh", false).await;
                                 break;
                             }
                             #[cfg(target_os = "macos")]
-                            conn.retina.set_displays(&_pi.displays);
+                            conn.retina.set_displays(&pi.displays);
                         }
                         Some(message::Union::CursorPosition(pos)) => {
                             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -8254,6 +8282,7 @@ impl Connection {
             }
             #[cfg(not(target_os = "linux"))]
             { pi.displays = camera::Cameras::all_info().unwrap_or(Vec::new()); }
+            self.note_announced_displays(pi.displays.len());
             pi.current_display = camera::PRIMARY_CAMERA_IDX as _;
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {
@@ -8299,6 +8328,7 @@ impl Connection {
                     {
                         self.retina.set_displays(&displays);
                     }
+                    self.note_announced_displays(displays.len());
                     pi.displays = displays;
                     pi.current_display = self.display_idx as _;
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -10425,9 +10455,7 @@ impl Connection {
                         {
                             return false;
                         }
-                        let Some(display_count) = self.peer_display_count() else {
-                            return false;
-                        };
+                        let display_count = self.peer_display_count();
                         let Some(add) = self.validate_peer_display_indexes(
                             &displays.add,
                             "capture add",
@@ -10449,7 +10477,8 @@ impl Connection {
                         ) else {
                             return false;
                         };
-                        if !self.capture_displays(&add, &sub, &set).await {
+                        let all_vanished = add.is_empty() && sub.is_empty() && set.is_empty();
+                        if !all_vanished && !self.capture_displays(&add, &sub, &set).await {
                             return false;
                         }
                     }
@@ -10489,13 +10518,14 @@ impl Connection {
                         self.update_auto_disconnect_timer();
                     }
                     Some(misc::Union::RefreshVideoDisplay(display)) => {
-                        let Some(display) =
-                            self.validate_peer_display_index(display, "refresh video display")
-                        else {
-                            return false;
-                        };
-                        if !self.request_video_refresh(Some(display)) {
-                            return false;
+                        match self.validate_peer_display_index(display, "refresh video display") {
+                            PeerDisplay::Present(display) => {
+                                if !self.request_video_refresh(Some(display)) {
+                                    return false;
+                                }
+                            }
+                            PeerDisplay::Vanished => {}
+                            PeerDisplay::Invalid => return false,
                         }
                         self.update_auto_disconnect_timer();
                     }
@@ -10624,7 +10654,7 @@ impl Connection {
                         }
                     }
                     Some(misc::Union::MessageQuery(mq)) => {
-                        let Some(display) = self.validate_peer_display_index(
+                        let PeerDisplay::Present(display) = self.validate_peer_display_index(
                             mq.switch_display,
                             "message query switch display",
                         ) else {
@@ -10731,7 +10761,7 @@ impl Connection {
                             );
                             return true;
                         }
-                        let Some(display) =
+                        let PeerDisplay::Present(display) =
                             self.validate_peer_display_index(request.display, "screenshot request")
                         else {
                             return true;
@@ -10990,12 +11020,18 @@ impl Connection {
         }
     }
 
-    fn peer_display_count(&mut self) -> Option<usize> {
+    fn note_announced_displays(&mut self, displays: usize) {
+        self.displays_announced = self.displays_announced.max(displays);
+    }
+
+    /// The displays that a peer can have right now. While they cannot be listed there are none, as
+    /// between the removal of a display and the arrival of the next one.
+    fn peer_display_count(&mut self) -> usize {
         if self.view_camera {
             #[cfg(target_os = "linux")]
-            { self.camera_catalog.as_ref().map(|_| 1) }
+            { self.camera_catalog.as_ref().map_or(0, |_| 1) }
             #[cfg(not(target_os = "linux"))]
-            { Some(camera::Cameras::get_sync_cameras().len()) }
+            { camera::Cameras::get_sync_cameras().len() }
         } else {
             #[cfg(target_os = "android")]
             let displays =
@@ -11003,24 +11039,22 @@ impl Connection {
             #[cfg(not(target_os = "android"))]
             let displays = display_service::try_get_displays();
             match displays {
-                Ok(displays) => Some(displays.len()),
+                Ok(displays) => displays.len(),
                 Err(err) => {
                     self.note_display_control_reject(format_args!(
                         "failed to enumerate displays: {err}"
                     ));
-                    None
+                    0
                 }
             }
         }
     }
 
-    fn validate_peer_display_index(&mut self, raw_display: i32, context: &str) -> Option<usize> {
+    fn validate_peer_display_index(&mut self, raw_display: i32, context: &str) -> PeerDisplay {
         if !self.validate_peer_display_index_syntax(raw_display, context) {
-            return None;
+            return PeerDisplay::Invalid;
         }
-        let Some(display_count) = self.peer_display_count() else {
-            return None;
-        };
+        let display_count = self.peer_display_count();
         self.validate_peer_display_index_against_count(raw_display, context, display_count)
     }
 
@@ -11069,73 +11103,36 @@ impl Connection {
         raw_display: i32,
         context: &str,
         display_count: usize,
-    ) -> Option<usize> {
-        let display = match usize::try_from(raw_display) {
-            Ok(display) => display,
-            Err(_) => {
-                self.note_display_control_reject(format_args!(
-                    "{context}: negative display index {raw_display}"
-                ));
-                return None;
-            }
+    ) -> PeerDisplay {
+        let display = PeerDisplay::resolve(raw_display, display_count, self.displays_announced);
+        let state = match display {
+            PeerDisplay::Present(_) => return display,
+            PeerDisplay::Vanished => "has vanished",
+            PeerDisplay::Invalid => "was never announced",
         };
-        if display >= display_count {
-            self.note_display_control_reject(format_args!(
-                "{context}: display index {display} outside display_count={display_count}"
-            ));
-            return None;
-        }
-        Some(display)
+        self.note_display_control_reject(format_args!(
+            "{context}: display index {raw_display} {state}, display_count={display_count}"
+        ));
+        display
     }
 
+    /// Returns those of `displays` that are still there, or `None` if one was never announced. The
+    /// caller has checked the syntax.
     fn validate_peer_display_indexes(
         &mut self,
         displays: &[i32],
         context: &str,
         display_count: usize,
     ) -> Option<Vec<usize>> {
-        if displays.len() > MAX_PEER_CAPTURE_DISPLAY_ENTRIES {
-            self.note_display_control_reject(format_args!(
-                "{context}: {} display entries exceeds cap {}",
-                displays.len(),
-                MAX_PEER_CAPTURE_DISPLAY_ENTRIES
-            ));
-            return None;
-        }
-        if displays.len() > display_count {
-            self.note_display_control_reject(format_args!(
-                "{context}: {} display entries exceeds display_count={display_count}",
-                displays.len()
-            ));
-            return None;
-        }
-        let mut out = Vec::with_capacity(displays.len());
-        let mut seen = HashSet::with_capacity(displays.len());
+        let mut present = Vec::with_capacity(displays.len());
         for raw in displays {
-            let display = match usize::try_from(*raw) {
-                Ok(display) => display,
-                Err(_) => {
-                    self.note_display_control_reject(format_args!(
-                        "{context}: negative display index {raw}"
-                    ));
-                    return None;
-                }
-            };
-            if display >= display_count {
-                self.note_display_control_reject(format_args!(
-                    "{context}: display index {display} outside display_count={display_count}"
-                ));
-                return None;
+            match self.validate_peer_display_index_against_count(*raw, context, display_count) {
+                PeerDisplay::Present(display) => present.push(display),
+                PeerDisplay::Vanished => {}
+                PeerDisplay::Invalid => return None,
             }
-            if !seen.insert(display) {
-                self.note_display_control_reject(format_args!(
-                    "{context}: duplicate display index {display}"
-                ));
-                return None;
-            }
-            out.push(display);
         }
-        Some(out)
+        Some(present)
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -11169,9 +11166,10 @@ impl Connection {
             ));
             return false;
         }
-        let Some(display_idx) = self.validate_peer_display_index(s.display, "switch display")
-        else {
-            return false;
+        let display_idx = match self.validate_peer_display_index(s.display, "switch display") {
+            PeerDisplay::Present(display) => display,
+            PeerDisplay::Vanished => return true,
+            PeerDisplay::Invalid => return false,
         };
         let Some(server) = self.server.upgrade() else {
             self.note_display_control_reject(format_args!(
